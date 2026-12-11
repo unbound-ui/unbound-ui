@@ -31,8 +31,8 @@ use crate::custom_pass::{
     CustomViewportPass, ViewportCamera3D, ViewportId, ViewportReadback, ViewportRenderPassDesc,
 };
 use crate::data::{
-    BlendMode, CLIP_NONE, FramePushConstants, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
-    GpuScatterPatch, GpuTransform, PassLayer, PrimType, PushConstants,
+    BlendMode, CLIP_NONE, FramePushConstants, GpuClipNode, GpuInspectorParams, GpuPayload,
+    GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, PassLayer, PrimType, PushConstants,
 };
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
@@ -656,6 +656,16 @@ pub struct Renderer {
     lut_generation: u64,
     /// 各在飞帧槽位已刷入的 LUT 代次，用于跳过静态帧的重复刷写。
     lut_slot_generations: Vec<u64>,
+    /// 扩展检视参数按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配并支持动态扩容）。
+    inspector_params_buffer: Option<Buffer>,
+    /// 单个扩展检视参数槽位的对齐字节步长。
+    inspector_params_slot_stride: u64,
+    /// CPU 侧暂存的当前帧扩展检视参数列表（索引与 `GpuPayload::_reserved[1]` 一一对应）。
+    inspector_params_entries: Vec<GpuInspectorParams>,
+    /// 扩展检视参数写入代次；每次更新递增。
+    inspector_params_generation: u64,
+    /// 各在飞帧槽位已刷入的扩展检视参数代次。
+    inspector_params_slot_generations: Vec<u64>,
     /// 启用按需计时时的多槽位 GPU 时间戳查询环（ADR-0071）。
     timing: Option<crate::timing::TimestampRing>,
     /// 当前正在录制的在飞帧槽位下标。
@@ -1117,6 +1127,11 @@ impl Renderer {
             lut_entries: [[0u16; 4]; 512],
             lut_generation: 0,
             lut_slot_generations: vec![0; lut_slot_count],
+            inspector_params_buffer: None,
+            inspector_params_slot_stride: 0,
+            inspector_params_entries: Vec::new(),
+            inspector_params_generation: 0,
+            inspector_params_slot_generations: vec![0; lut_slot_count],
             timing: None,
             current_frame_slot: 0,
             retired_visible: 0,
@@ -1250,6 +1265,111 @@ impl Renderer {
     /// 透传 Vulkan 调用错误。
     pub fn write_theme_lut(&mut self, lut: &unbound_theme::ThemeLut) -> Result<(), GpuError> {
         self.write_theme(lut.entries())
+    }
+
+    /// 整体写入当前帧的 64B 扩展检视参数列表（经 `PushConstants::scratch_bda5` BDA 通道传递）。
+    ///
+    /// 传入空切片等价于清空扩展检视参数，后续图形 Pass 的 `scratch_bda5` 将置 `0`。
+    pub fn write_inspector_params(&mut self, params: &[GpuInspectorParams]) {
+        self.inspector_params_entries.clear();
+        self.inspector_params_entries.extend_from_slice(params);
+        self.inspector_params_generation = self.inspector_params_generation.saturating_add(1).max(1);
+    }
+
+    /// 向当前帧扩展检视参数缓冲追加一条 64B 参数记录并返回对应的 `inspector_idx`。
+    #[must_use]
+    pub fn push_inspector_params(&mut self, params: GpuInspectorParams) -> u32 {
+        let idx = self.inspector_params_entries.len() as u32;
+        self.inspector_params_entries.push(params);
+        self.inspector_params_generation = self.inspector_params_generation.saturating_add(1).max(1);
+        idx
+    }
+
+    /// 清空当前帧的扩展检视参数列表（图形 Pass 的 `scratch_bda5` 回归 `0`）。
+    pub fn clear_inspector_params(&mut self) {
+        if self.inspector_params_entries.is_empty() {
+            return;
+        }
+        self.inspector_params_entries.clear();
+        self.inspector_params_generation = self.inspector_params_generation.saturating_add(1).max(1);
+    }
+
+    /// 返回指定在飞帧槽位对应的扩展检视参数 BDA 物理地址（无有效参数时返回 `0`）。
+    #[must_use]
+    pub fn inspector_params_address_for_slot(&self, frame_slot: usize) -> u64 {
+        if self.inspector_params_entries.is_empty() {
+            return 0;
+        }
+        let Some(buf) = &self.inspector_params_buffer else {
+            return 0;
+        };
+        let slot = frame_slot % self.inspector_params_slot_generations.len().max(1);
+        buf.address + (slot as u64) * self.inspector_params_slot_stride
+    }
+
+    /// 将最新扩展检视参数刷入已退役的 `frame_slot` 槽位（按需懒分配或动态扩容，旧缓冲延迟回收）。
+    fn sync_inspector_params_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
+        let slot_count = self.inspector_params_slot_generations.len().max(1);
+        let slot = frame_slot % slot_count;
+        if self.inspector_params_slot_generations[slot] == self.inspector_params_generation {
+            return Ok(());
+        }
+        if self.inspector_params_entries.is_empty() {
+            self.inspector_params_slot_generations[slot] = self.inspector_params_generation;
+            return Ok(());
+        }
+
+        let raw_bytes = self
+            .inspector_params_entries
+            .len()
+            .saturating_mul(GpuInspectorParams::STRIDE) as u64;
+        let align = self
+            .gpu
+            .properties
+            .limits
+            .min_storage_buffer_offset_alignment
+            .max(self.gpu.properties.limits.non_coherent_atom_size)
+            .max(16);
+        let needed_stride = align_up(raw_bytes.max(GpuInspectorParams::STRIDE as u64), align);
+
+        if self.inspector_params_buffer.is_none() || needed_stride > self.inspector_params_slot_stride {
+            let grown_stride = align_up(
+                needed_stride.next_power_of_two().max(4096),
+                align,
+            );
+            let total_bytes = grown_stride.saturating_mul(slot_count as u64);
+            let new_buf = self.gpu.create_buffer(
+                total_bytes,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+                MemoryKind::HostVisible,
+                "inspector-params",
+            )?;
+            if let Some(old_buf) = self.inspector_params_buffer.replace(new_buf) {
+                let frames_in_flight = self.frames.len().max(1) as u32;
+                self.deferred_ring_destroys
+                    .defer(self.frame_index, frames_in_flight, old_buf);
+            }
+            self.inspector_params_slot_stride = grown_stride;
+            // 缓冲重建后所有槽位均需重新刷写。
+            self.inspector_params_slot_generations.fill(0);
+        }
+
+        let offset = (slot as u64) * self.inspector_params_slot_stride;
+        let bytes = bytemuck::cast_slice(&self.inspector_params_entries);
+        let flush_len = align_up(bytes.len() as u64, align).min(self.inspector_params_slot_stride);
+        if let Some(buf) = &self.inspector_params_buffer {
+            // SAFETY: `inspector_params_buffer` 为宿主可见映射缓冲，目标槽位已通过围栏退役，
+            // 且 `bytes.len() <= inspector_params_slot_stride`。
+            unsafe {
+                let ptr = buf
+                    .host_ptr(offset)
+                    .ok_or_else(|| GpuError::Allocation("inspector params buffer not mapped".into()))?;
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                self.gpu.flush(buf, offset, flush_len);
+            }
+        }
+        self.inspector_params_slot_generations[slot] = self.inspector_params_generation;
+        Ok(())
     }
 
     /// 设置根背景清屏 alpha。
@@ -1550,6 +1670,7 @@ impl Renderer {
             frame_count,
         );
         self.sync_lut_slot(frame_slot)?;
+        self.sync_inspector_params_slot(frame_slot)?;
         self.pipelines.sync_atlas_bindings(&self.gpu);
         {
             let gpu = &self.gpu;
@@ -5416,8 +5537,9 @@ impl Renderer {
             offset: vk::Offset2D { x: 0, y: 0 },
             extent,
         };
-        let pc = PushConstants::from_frame(
+        let pc = PushConstants::from_frame_with_inspector(
             self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
+            self.inspector_params_address_for_slot(frame_slot),
         );
 
         // SAFETY: 处于录制状态；所有句柄均存活且归 `self` 所有。
@@ -5816,6 +5938,9 @@ impl Renderer {
             });
             this.target.destroy(&this.gpu);
             this.backdrop_blur.destroy_blur_targets(&this.gpu);
+            if let Some(buf) = &this.inspector_params_buffer {
+                this.gpu.destroy_buffer(buf);
+            }
             for b in [
                 &this.pool_buffer,
                 &this.ring_buffer,
