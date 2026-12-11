@@ -1158,7 +1158,7 @@ impl OverlayEntry {
             kind: OverlayKind::Tooltip,
             bounds,
             focus_scope: None,
-            pass_through_outside_pointer: false,
+            pass_through_outside_pointer: true,
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,

@@ -3742,6 +3742,10 @@ mod tests {
                 Arc::new(unbound_widgets::TextInputDesc::new(input_rect)),
             ),
         );
+        runner.runtime.collector.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(201))
+                .with_text_input(unbound_input::TextInputMode::active(true)),
+        );
         runner.runtime.focus_node(Some(201));
         assert_eq!(
             focused_ime_cursor_area(runner.runtime()),
@@ -3756,13 +3760,17 @@ mod tests {
             .borrow_mut()
             .insert_state(202, unbound_widgets::TextAreaState::new());
         runner.runtime.sub_widget_rects.insert(202, area_rect);
+        runner.runtime.collector.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(202))
+                .with_text_input(unbound_input::TextInputMode::active(true)),
+        );
         runner.runtime.focus_node(Some(202));
         assert_eq!(
             focused_ime_cursor_area(runner.runtime()),
             Some((45, 75, 450, 180))
         );
 
-        // 聚焦 PasswordBoxDesc：按 1.5x 缩放为 (60, 120, 270, 54)。
+        // 聚焦 PasswordBoxDesc：按 ADR-0087 开启文本编辑保护但禁用平台 IME，光标区域返回 None。
         let pwd_rect = unbound_math::Rect::new(40.0, 80.0, 180.0, 36.0);
         runner.runtime.mounted_widgets.insert(
             203,
@@ -3771,11 +3779,14 @@ mod tests {
                 Arc::new(unbound_widgets::PasswordBoxDesc::new(pwd_rect)),
             ),
         );
-        runner.runtime.focus_node(Some(203));
-        assert_eq!(
-            focused_ime_cursor_area(runner.runtime()),
-            Some((60, 120, 270, 54))
+        runner.runtime.collector.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(203))
+                .with_text_input(unbound_input::TextInputMode::active(false)),
         );
+        runner.runtime.focus_node(Some(203));
+        assert!(runner.runtime().context().is_text_input_active());
+        assert!(!runner.runtime().context().is_ime_allowed());
+        assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
 
         // 聚焦非文本控件 ButtonDesc 返回 None。
         let btn_rect = unbound_math::Rect::new(10.0, 10.0, 120.0, 32.0);
@@ -3786,6 +3797,10 @@ mod tests {
                 Arc::new(unbound_widgets::ButtonDesc::new(btn_rect, "Submit")),
             ),
         );
+        runner
+            .runtime
+            .collector
+            .push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(204)));
         runner.runtime.focus_node(Some(204));
         assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
 

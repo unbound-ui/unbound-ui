@@ -5562,6 +5562,7 @@ impl<'a> ViewBuilder<'a> {
     pub fn focus_scope(&mut self, scope: FocusScope, build: impl FnOnce(&mut Self)) {
         let node = self.parent;
         let z_base = self.z_base;
+        self.collector.begin_focus_scope(scope);
         self.pending.push(PendingWidget {
             key: scope.id.raw(),
             node,
@@ -5569,6 +5570,7 @@ impl<'a> ViewBuilder<'a> {
             z_base,
         });
         build(self);
+        self.collector.end_focus_scope();
         self.pending.push(PendingWidget {
             key: 0,
             node,
@@ -13186,10 +13188,18 @@ impl<A: Application> AppRuntime<A> {
         self.shortcut_engine.clear_pending_sequence();
     }
 
+    fn sync_text_input_key_context(&mut self) {
+        self.ctx.text_input_key_context = self.key_context.as_deref() == Some("TextInput")
+            || self
+                .shortcut_context_stack
+                .context_names()
+                .contains(&"TextInput");
+    }
+
     /// 设置当前激活的快捷键作用域（`"TextInput"`、`"Modal"` 等）。
     pub fn set_key_context(&mut self, context: Option<&str>) {
         self.key_context = context.map(str::to_owned);
-        self.ctx.text_input_key_context = self.key_context.as_deref() == Some("TextInput");
+        self.sync_text_input_key_context();
         self.shortcut_engine.clear_pending_sequence();
     }
 
@@ -13276,6 +13286,7 @@ impl<A: Application> AppRuntime<A> {
     /// 整体更新运行时快捷键上下文栈。
     pub fn set_shortcut_context_stack(&mut self, stack: ShortcutContextStack) {
         self.shortcut_context_stack = stack;
+        self.sync_text_input_key_context();
         self.shortcut_engine.clear_pending_sequence();
     }
 
@@ -15756,6 +15767,7 @@ impl<A: Application> AppRuntime<A> {
         if is_blocking {
             let _ = self.dismiss_managed_tooltip(false);
         }
+        let _ = self.focus.reconcile(self.collector.focus_tree());
         self.sync_focus_context();
         self.sync_overlay_context();
         self.mark(DirtyFlags::PAINT);
@@ -15965,6 +15977,44 @@ impl<A: Application> AppRuntime<A> {
                     self.mark(flags);
                     return flags;
                 }
+            }
+        }
+        // 若栈中存在模态浮层，且指针既未命中该模态（或其上方浮层）边界，
+        // 命中的目标节点也不属于该模态（或其上方浮层）子树，则阻断底层指针事件穿透。
+        if !select_popup_hit
+            && self.active_context_menu_slider_drag.is_none()
+            && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
+            && let Some((top_modal_node, top_modal_bounds)) = self
+                .overlays
+                .stack()
+                .entries()
+                .iter()
+                .rev()
+                .find(|entry| entry.kind == unbound_widgets::overlay::OverlayKind::Modal)
+                .map(|entry| (entry.node, entry.bounds))
+        {
+            let picked_node = self.router.pick(pos).map(|hit| hit.node);
+            let hit_modal_or_above = top_modal_bounds.contains(pos)
+                || picked_node
+                    .is_some_and(|node| self.is_node_descendant_of_overlay(node, top_modal_node))
+                || self
+                    .overlays
+                    .stack()
+                    .entries()
+                    .iter()
+                    .rev()
+                    .take_while(|entry| entry.node != top_modal_node)
+                    .any(|entry| {
+                        entry.bounds.contains(pos)
+                            || picked_node.is_some_and(|node| {
+                                self.is_node_descendant_of_overlay(node, entry.node)
+                            })
+                    });
+            if !hit_modal_or_above {
+                self.ctx.pointer = pos;
+                self.suppress_pointer_up_button = Some(button);
+                self.mark(flags);
+                return flags;
             }
         }
         if let Some(hit) = self.router.pick(pos) {
@@ -16649,7 +16699,7 @@ impl<A: Application> AppRuntime<A> {
             return (DirtyFlags::PAINT, true);
         }
         if pressed && key == AppKey::Escape && self.drag_arbitrator.active().is_marquee_select() {
-            let _ = self.cancel_marquee_select();
+            flags = flags.merge(self.cancel_pointer());
             flags = flags.merge(DirtyFlags::PAINT);
             self.mark(flags);
             return (flags, true);
@@ -16677,6 +16727,15 @@ impl<A: Application> AppRuntime<A> {
 
         // ── 第 2 级：IME 组合态保护（preedit 非空时独占 Esc/Enter/方向键/字符键）──
         if self.ctx.ime_preedit_active && InputArbiter::is_ime_exclusive_key(key, modifiers) {
+            if pressed && key == AppKey::Escape {
+                let ime_flags = self.ime(ImeUpdate {
+                    cancelled: true,
+                    ..ImeUpdate::default()
+                });
+                flags = flags.merge(ime_flags);
+                self.mark(flags);
+                return (flags, true);
+            }
             if let Some(focused_key) = self.ctx.focused_raw() {
                 self.ctx.event_target = Some(focused_key);
                 let outcome = self.dispatch_outcome(AppEvent::Key {
@@ -16954,26 +17013,34 @@ impl<A: Application> AppRuntime<A> {
         (flags, stopped)
     }
 
-    /// 收集当前快捷键匹配上下文列表：先按聚焦节点的 `FocusScope` 祖先链由内向外，再叠加业务上下文栈与显式 `key_context`。
+    /// 收集当前快捷键匹配上下文列表（外层在前、内层在后，配合 `ShortcutEngine::context_rank` 的 `rposition` 由内向外优先匹配）。
     fn collect_active_shortcut_contexts(&self) -> Vec<String> {
         let mut contexts = Vec::new();
-        if let Some(focused_id) = self.ctx.focused_id() {
-            for scope_id in self.collector.focus_tree().ancestors(focused_id) {
-                if let Some(name) = self.scope_shortcut_contexts.get(&scope_id) {
-                    if !contexts.iter().any(|c| c == name) {
-                        contexts.push(name.clone());
-                    }
-                }
-            }
-        }
         for name in self.shortcut_context_stack.context_names() {
             if !contexts.iter().any(|c| c == name) {
                 contexts.push(name.to_owned());
             }
         }
         if let Some(ref kc) = self.key_context {
-            if !contexts.iter().any(|c| c == kc) {
-                contexts.push(kc.clone());
+            if let Some(pos) = contexts.iter().position(|c| c == kc) {
+                contexts.remove(pos);
+            }
+            contexts.push(kc.clone());
+        }
+        if let Some(focused_id) = self.ctx.focused_id() {
+            for scope_id in self
+                .collector
+                .focus_tree()
+                .ancestors(focused_id)
+                .into_iter()
+                .rev()
+            {
+                if let Some(name) = self.scope_shortcut_contexts.get(&scope_id) {
+                    if let Some(pos) = contexts.iter().position(|c| c == name) {
+                        contexts.remove(pos);
+                    }
+                    contexts.push(name.clone());
+                }
             }
         }
         contexts

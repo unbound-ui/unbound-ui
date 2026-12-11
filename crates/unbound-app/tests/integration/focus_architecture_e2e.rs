@@ -452,12 +452,15 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
 
     // 纯文本输入框：TextInputMode::Active { ime_allowed: true }，阻止裸单键快捷键。
     rt.focus_node(Some(TEXT_K));
-    assert_eq!(
+    assert!(matches!(
         rt.scene()
             .focus_tree()
             .text_input_mode(FocusId::new(TEXT_K)),
-        TextInputMode::active(true)
-    );
+        TextInputMode::Active {
+            ime_allowed: true,
+            ..
+        }
+    ));
     assert!(rt.context().is_text_input_active());
     assert!(rt.focus().is_ime_allowed(rt.scene().focus_tree()));
     let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
@@ -465,10 +468,13 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
 
     // 密码框：TextInputMode::Active { ime_allowed: false }，禁用 IME 但仍保护裸单键快捷键。
     rt.focus_node(Some(PWD_K));
-    assert_eq!(
+    assert!(matches!(
         rt.scene().focus_tree().text_input_mode(FocusId::new(PWD_K)),
-        TextInputMode::active(false)
-    );
+        TextInputMode::Active {
+            ime_allowed: false,
+            ..
+        }
+    ));
     assert!(rt.context().is_text_input_active());
     assert!(!rt.focus().is_ime_allowed(rt.scene().focus_tree()));
     let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
@@ -840,12 +846,7 @@ fn declarative_overlay_unmount_and_anchor_clip_restore_focus_and_ring() {
                             ScopeId::from_raw(MODAL_NODE),
                         ),
                         |host| {
-                            host.focus_scope(
-                                FocusScope::new(ScopeId::from_raw(MODAL_NODE)),
-                                |scope| {
-                                    scope.button(MODAL_BTN, ButtonDesc::label("Dialog Ok"));
-                                },
-                            );
+                            host.button(MODAL_BTN, ButtonDesc::label("Dialog Ok"));
                         },
                     );
                 }

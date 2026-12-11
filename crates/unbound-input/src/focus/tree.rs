@@ -148,8 +148,8 @@ impl FocusTree {
             return;
         }
 
-        if self.scope_map.contains_key(&scope.id) {
-            self.scope_stack.push(None);
+        if let Some(&existing_idx) = self.scope_map.get(&scope.id) {
+            self.scope_stack.push(Some(existing_idx));
             return;
         }
 
@@ -421,16 +421,38 @@ impl FocusTree {
     /// 若节点不存在或处于禁用态（即便设置了 `focusable_when_disabled`），统一返回 [`TextInputMode::None`]。
     #[must_use]
     pub fn text_input_mode(&self, id: FocusId) -> TextInputMode {
-        let Some(&node_idx) = self.node_map.get(&id) else {
-            return TextInputMode::None;
-        };
-        let Some(entry) = self.nodes.get(node_idx as usize) else {
-            return TextInputMode::None;
-        };
-        if !entry.effective_enabled {
-            return TextInputMode::None;
+        if let Some(&node_idx) = self.node_map.get(&id) {
+            let Some(entry) = self.nodes.get(node_idx as usize) else {
+                return TextInputMode::None;
+            };
+            if !entry.effective_enabled {
+                return TextInputMode::None;
+            }
+            return entry.config.text_input;
         }
-        entry.config.text_input
+        if let Some(&scope_idx) = self.scope_map.get(&ScopeId::new(id)) {
+            let Some(scope) = self.scopes.get(scope_idx as usize) else {
+                return TextInputMode::None;
+            };
+            if !scope.effective_enabled || !scope.config.self_focusable {
+                return TextInputMode::None;
+            }
+            let mut child = scope.first_child;
+            while let Some(child_idx) = child {
+                let Some(link) = self.children.get(child_idx as usize) else {
+                    break;
+                };
+                if let ChildTarget::Node(node_idx) = link.target
+                    && let Some(node) = self.nodes.get(node_idx as usize)
+                    && node.effective_enabled
+                    && node.config.text_input.is_active()
+                {
+                    return node.config.text_input;
+                }
+                child = link.next_sibling;
+            }
+        }
+        TextInputMode::None
     }
 
     /// 按声明前序收集有效（已启用且含可聚焦目标）的地标作用域（Landmark）。
