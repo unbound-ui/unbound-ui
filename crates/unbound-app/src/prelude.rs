@@ -379,12 +379,13 @@ pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTra
 
 pub use crate::avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
-    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP,
+    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
 };
 pub use crate::flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
-    FlyoutTierAssignment, MAX_FLYOUT_BACKDROP_TIERS, assign_non_overlapping_flyout_tiers,
+    FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
+    assign_non_overlapping_flyout_tiers,
 };
 pub use crate::rasterize_drag_snapshot_composite;
 pub use unbound_gpu::{SharedSnapshotTexture, SnapshotFeather, compute_snapshot_physical_size};

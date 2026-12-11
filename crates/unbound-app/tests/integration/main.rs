@@ -6,6 +6,7 @@
 mod adr0061_framework_contract;
 mod appearance_ledger;
 mod asset_pipeline;
+mod avoidance_runtime;
 mod bc7_atlas_pipeline;
 mod browser_live_tab_drag;
 mod canvas_primitives_offscreen;

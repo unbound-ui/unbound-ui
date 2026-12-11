@@ -1,39 +1,79 @@
-//! 统一 `Flyout` 单帧自适应测量落位与非重叠同级 `split_z` 合批阶段。
+//! 统一 `Flyout` 单帧自适应测量落位、声明式排除区实时解析与非重叠同级 `split_z` 合批阶段。
 //!
 //! 在 `layout_pending` 首趟 Taffy 求解结束之后、图元发射循环开始之前运行：
-//! 1. 用本帧最新 `anchor_rect` 与首趟 Taffy 实测固有尺寸调用 `place_adaptive_popup`
-//!    （自动扣除视口级 [`crate::avoidance_session::AvoidanceSession`] 收集的跨层 `ExclusionZone`）；
-//! 2. 无空间压缩时仅原地平移子树（`flyout_subtree_relayout_count == 0`）；
-//! 3. 仅当可用空间小于固有尺寸需要压缩时调用一次 `layout.solve_subtree_with_measurer`
-//!    （`flyout_subtree_relayout_count == 1`）并回写 `OverlayEntry.bounds`；
-//! 4. 对无 `parent_overlay` 嵌套且屏幕 AABB 不相交的同级 `Flyout` 合并共享同一 `split_z`，
-//!    并对超 `MAX_FLYOUT_BACKDROP_TIERS (4)`、切入 `prefer_native_popup` 或拖拽/缩放过渡帧
-//!    自动通过 `SurfaceOverride` 降级跳过模糊 Pass。
+//! 1. 先实时解析本帧声明式 [`crate::flyout::FrameExclusionZoneDecl`]（绑定 `NodeKey` 的条目直接读取
+//!    Taffy 刚算出的 `world_rect`，零帧滞后），无条件刷新 `AvoidanceSession` 帧级排除区；
+//! 2. 对配置了 `avoidance` 的自由定位 `Flyout` 使用尊重节点 `safe_margin` 的安全视口（不对贴边
+//!    `ExclusionZone` 双重扣减）调用 `AvoidanceSession::solve`，传入真实 `dt_sec` 与
+//!    `motion_policy.reduced_motion`，并在 `out.animating == true` 时调度重绘唤醒；
+//! 3. 对判定为 `AutoSuspended` 的浮层归零其边界并返回整棵子树 `NodeId`，在图元发射阶段彻底跳过
+//!    图元、命中区、滚动区与焦点注册；
+//! 4. 对存活的 `Anchored` / `Floating` 浮层执行无压缩平移或单次局部子树重排，并完成非重叠同级
+//!    `split_z` 合批与材质降级。
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::Dim;
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::{SurfaceOverride, SurfaceStyle};
 use unbound_widgets::Placement;
-use unbound_widgets::avoidance::{AvoidanceItem, AvoidanceLayoutConfig};
+use unbound_widgets::avoidance::{AvoidanceItem, AvoidanceLayoutConfig, ExclusionZone};
 use unbound_widgets::overlay::{POPUP_GAP, place_adaptive_popup};
 use unbound_world::{NodeId, UiWorld};
 
 use crate::flyout::{
-    FlyoutBatchInput, FlyoutPlacement, MAX_FLYOUT_BACKDROP_TIERS,
-    assign_non_overlapping_flyout_tiers,
+    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutBatchInput, FlyoutPlacement, FrameExclusionZoneDecl,
+    MAX_FLYOUT_BACKDROP_TIERS, PendingFlyoutPlacement, assign_non_overlapping_flyout_tiers,
 };
-use crate::{AppRuntime, Application, WidgetSpec, scale_text_style};
+use crate::{AppRuntime, Application, DirtyFlags, WidgetSpec, scale_text_style};
 
 impl<A: Application> AppRuntime<A> {
-    /// 单帧自适应落位与非重叠同级 `Flyout` `split_z` 合批主入口。
+    /// 在 Taffy 首趟布局求解后实时解析本帧声明式排除区，并无条件刷新 `AvoidanceSession` 帧级存储。
+    ///
+    /// 当本帧未声明任何排除区时，同样会清空上一帧的帧级排除区（且不影响持久命令式排除区），
+    /// 彻底消除障碍消失后的幽灵残留与 `NodeKey` 绑定排除区的 1 帧滞后。
     #[inline(never)]
-    pub(super) fn resolve_adaptive_flyouts_and_batch_split_z(&mut self, font_scale: f32) {
+    pub(super) fn resolve_frame_avoidance_exclusion_zones(&mut self) {
+        let decls = core::mem::take(&mut self.pending_frame_exclusion_zones);
+        let mut resolved = Vec::with_capacity(decls.len());
+        for decl in decls {
+            match decl {
+                FrameExclusionZoneDecl::Static(zone) => {
+                    if !zone.rect.is_empty() && zone.rect.is_finite() {
+                        resolved.push(zone);
+                    }
+                }
+                FrameExclusionZoneDecl::NodeKey { node_key, gap } => {
+                    if let Some(rect) = self.resolve_live_anchor_rect(node_key)
+                        && !rect.is_empty()
+                        && rect.is_finite()
+                    {
+                        let mut zone = ExclusionZone::new(rect);
+                        if let Some(g) = gap {
+                            zone = zone.with_gap(g);
+                        }
+                        resolved.push(zone);
+                    }
+                }
+            }
+        }
+        self.avoidance_session.set_frame_exclusion_zones(resolved);
+    }
+
+    /// 单帧自适应落位与非重叠同级 `Flyout` `split_z` 合批主入口。
+    ///
+    /// 返回因 `AutoSuspended` 而被挂起的浮层子树全部 `NodeId` 集合，供后续图元发射循环彻底跳过。
+    #[inline(never)]
+    pub(super) fn resolve_adaptive_flyouts_and_batch_split_z(
+        &mut self,
+        font_scale: f32,
+    ) -> FxHashSet<NodeId> {
         self.flyout_subtree_relayout_count = 0;
+        let raw_dt_sec = core::mem::take(&mut self.pending_avoidance_dt_sec);
         let placements = core::mem::take(&mut self.pending_flyout_placements);
         if placements.is_empty() {
-            return;
+            self.has_active_avoidance_animations = false;
+            return FxHashSet::default();
         }
 
         let viewport_rect = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
@@ -49,28 +89,37 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         if surviving.is_empty() {
-            return;
+            self.has_active_avoidance_animations = false;
+            return FxHashSet::default();
         }
 
         // 若存在配置了 `avoidance` 的自由定位 Flyout，先统一经由视口级 `AvoidanceSession` 求解。
         let mut avoidance_rects: FxHashMap<u64, Rect> = FxHashMap::default();
+        let mut suspended_keys: FxHashSet<u64> = FxHashSet::default();
         let mut avoidance_items: Vec<AvoidanceItem> = Vec::new();
+        let mut effective_safe_margin: Option<f32> = None;
+
         for p in &surviving {
             if let (Some(avoid_cfg), FlyoutPlacement::Floating { desired_rect }) =
                 (&p.avoidance, p.placement)
             {
                 if let Some(node) = self.world.get(p.overlay_node) {
+                    let margin = if p.safe_margin.is_finite() && p.safe_margin >= 0.0 {
+                        p.safe_margin
+                    } else {
+                        DEFAULT_FLYOUT_SAFE_MARGIN
+                    };
+                    effective_safe_margin =
+                        Some(effective_safe_margin.map_or(margin, |cur| cur.max(margin)));
                     let measured_size = node.world_rect.size;
-                    let safe_vp = self
-                        .avoidance_session
-                        .compute_safe_viewport(viewport_rect, p.safe_margin);
+                    let safe_for_sizing = inset_viewport(viewport_rect, margin);
                     let desired = Rect::new(
                         desired_rect.origin.x,
                         desired_rect.origin.y,
                         measured_size.x.max(1.0),
                         measured_size.y.max(1.0),
                     );
-                    let min_sz = p.sizing.min_size(safe_vp.size);
+                    let min_sz = p.sizing.min_size(safe_for_sizing.size);
                     avoidance_items.push(avoid_cfg.to_avoidance_item(
                         p.overlay_key,
                         desired,
@@ -79,17 +128,35 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
+
         if !avoidance_items.is_empty() {
-            let safe_vp = self
-                .avoidance_session
-                .compute_safe_viewport(viewport_rect, 8.0);
-            let cfg = AvoidanceLayoutConfig::new(safe_vp);
+            // 直接按节点声明的 `safe_margin` 内缩主视口作为 `safe_area`，
+            // 不再预先调用 `compute_safe_viewport` 裁剪 `ExclusionZone`，避免与求解器内部注入形成双重扣减。
+            let safe_area = inset_viewport(
+                viewport_rect,
+                effective_safe_margin.unwrap_or(DEFAULT_FLYOUT_SAFE_MARGIN),
+            );
+            let cfg = AvoidanceLayoutConfig::new(safe_area);
             let now_ms = self.now_ms();
-            let out = self
-                .avoidance_session
-                .solve(&avoidance_items, &cfg, now_ms, 0.016, false);
+            let policy = self.ctx.motion_policy;
+            let reduced_motion = policy.reduced_motion || policy.speed_scale <= 0.0;
+            let dt_sec = (raw_dt_sec * policy.speed_scale).clamp(0.0, 0.25);
+            let out = self.avoidance_session.solve(
+                &avoidance_items,
+                &cfg,
+                now_ms,
+                dt_sec,
+                reduced_motion,
+            );
+            self.has_active_avoidance_animations = out.animating;
+            if out.animating {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
             for item in &out.solution.items {
-                if !item.is_suspended() {
+                if item.is_suspended() {
+                    suspended_keys.insert(item.id);
+                } else {
                     let anim_rect = self
                         .avoidance_session
                         .animated_rect_of(item.id)
@@ -97,11 +164,23 @@ impl<A: Application> AppRuntime<A> {
                     avoidance_rects.insert(item.id, anim_rect);
                 }
             }
+        } else {
+            self.has_active_avoidance_animations = false;
         }
 
+        let mut suspended_nodes: FxHashSet<NodeId> = FxHashSet::default();
+        let mut active_surviving: Vec<&PendingFlyoutPlacement> =
+            Vec::with_capacity(surviving.len());
         let mut batch_inputs: Vec<FlyoutBatchInput> = Vec::with_capacity(surviving.len());
 
         for p in &surviving {
+            if suspended_keys.contains(&p.overlay_key) {
+                // `AutoSuspended` 真隐藏：归零子树边界与浮层命中区，登记整棵子树以跳过全部发射。
+                zero_and_collect_subtree(&mut self.world, p.overlay_node, &mut suspended_nodes);
+                let _ = self.overlays.set_entry_bounds(p.overlay_key, Rect::ZERO);
+                continue;
+            }
+
             let Some(measured_rect) = self.world.get(p.overlay_node).map(|n| n.world_rect) else {
                 continue;
             };
@@ -228,6 +307,7 @@ impl<A: Application> AppRuntime<A> {
                 .map_or(placed_rect, |n| n.world_rect);
             let _ = self.overlays.set_entry_bounds(p.overlay_key, final_rect);
 
+            active_surviving.push(p);
             batch_inputs.push(FlyoutBatchInput {
                 key: p.overlay_key,
                 bounds: final_rect,
@@ -240,7 +320,7 @@ impl<A: Application> AppRuntime<A> {
         let assignments = assign_non_overlapping_flyout_tiers(&batch_inputs);
         let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
             FxHashMap::default();
-        for (p, assign) in surviving.iter().zip(assignments.iter()) {
+        for (p, assign) in active_surviving.iter().zip(assignments.iter()) {
             let resolved_override = if let Some(explicit) = p.explicit_surface_override {
                 Some(explicit)
             } else if assign.tier_rank >= MAX_FLYOUT_BACKDROP_TIERS
@@ -256,6 +336,9 @@ impl<A: Application> AppRuntime<A> {
         }
 
         for entry in &mut self.pending {
+            if suspended_nodes.contains(&entry.node) {
+                continue;
+            }
             let Some((batched_z, resolved_override)) =
                 find_ancestor_flyout_batch(&self.world, entry.node, &node_batch_map)
             else {
@@ -267,10 +350,12 @@ impl<A: Application> AppRuntime<A> {
                 chrome.surface_override = resolved_override;
             }
         }
+
+        suspended_nodes
     }
 
     /// 优先从本帧最新布局树读取锚点矩形，消除上一帧缓存导致的 1 帧滞后。
-    fn resolve_live_anchor_rect(&self, anchor_key: u64) -> Option<Rect> {
+    pub(super) fn resolve_live_anchor_rect(&self, anchor_key: u64) -> Option<Rect> {
         if let Some(&anchor_node) = self.node_keys.get(&anchor_key) {
             if let Some(node) = self.world.get(anchor_node) {
                 if !node.world_rect.is_empty() {
@@ -288,6 +373,25 @@ impl<A: Application> AppRuntime<A> {
             .map(|(rect, _)| *rect)
             .filter(|rect| !rect.is_empty())
     }
+}
+
+/// 按给定边缘留白内缩主视口（确保内缩量不超过视口半宽/半高，绝不产出负尺寸）。
+fn inset_viewport(viewport: Rect, margin: f32) -> Rect {
+    let m = if margin.is_finite() && margin > 0.0 {
+        margin
+    } else {
+        0.0
+    };
+    let vw = viewport.width().max(0.0);
+    let vh = viewport.height().max(0.0);
+    let ix = m.min(vw * 0.5);
+    let iy = m.min(vh * 0.5);
+    Rect::new(
+        viewport.origin.x + ix,
+        viewport.origin.y + iy,
+        (vw - ix * 2.0).max(0.0),
+        (vh - iy * 2.0).max(0.0),
+    )
 }
 
 /// 在不修改 `place_adaptive_popup` 纯函数签名的前提下，将自定义 `gap` 相对 `POPUP_GAP` 的差值
@@ -324,17 +428,7 @@ fn adjust_anchor_for_gap(anchor: Rect, placement: Placement, gap: f32) -> Rect {
 
 /// 将自由定位矩形钳制在扣除 `margin` 的安全视口内。
 fn clamp_floating_to_safe(rect: Rect, safe_viewport: Rect, margin: f32) -> Rect {
-    let m = margin.max(0.0);
-    let vw = safe_viewport.width().max(0.0);
-    let vh = safe_viewport.height().max(0.0);
-    let inset_x = m.min(vw * 0.5);
-    let inset_y = m.min(vh * 0.5);
-    let inner = Rect::new(
-        safe_viewport.origin.x + inset_x,
-        safe_viewport.origin.y + inset_y,
-        (vw - inset_x * 2.0).max(0.0),
-        (vh - inset_y * 2.0).max(0.0),
-    );
+    let inner = inset_viewport(safe_viewport, margin);
     let w = rect.width().min(inner.width()).max(1.0);
     let h = rect.height().min(inner.height()).max(1.0);
     let max_x = (inner.max().x - w).max(inner.origin.x);
@@ -342,6 +436,24 @@ fn clamp_floating_to_safe(rect: Rect, safe_viewport: Rect, margin: f32) -> Rect 
     let x = rect.origin.x.clamp(inner.origin.x, max_x);
     let y = rect.origin.y.clamp(inner.origin.y, max_y);
     Rect::new(x, y, w, h)
+}
+
+/// 归零挂起浮层整棵子树全部节点的矩形，并将所有节点 `NodeId` 收集至 `out`。
+fn zero_and_collect_subtree(world: &mut UiWorld, root: NodeId, out: &mut FxHashSet<NodeId>) {
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !out.insert(id) {
+            continue;
+        }
+        if let Some(node) = world.get_mut(id) {
+            node.world_rect = Rect::ZERO;
+            node.rect = Rect::ZERO;
+        }
+        let children: Vec<NodeId> = world.children(id).collect();
+        for child in children {
+            stack.push(child);
+        }
+    }
 }
 
 /// 递归平移指定子树全部节点的 `world_rect`（根节点同步平移局部 `rect`）。

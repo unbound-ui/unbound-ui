@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-**Related**: [ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[#543](https://github.com/unbound-ui/unbound-ui/issues/543)、[#544](https://github.com/unbound-ui/unbound-ui/issues/544)、[#1101](https://github.com/unbound-ui/unbound-ui/issues/1101)
+**Related**: [ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[#543](https://github.com/unbound-ui/unbound-ui/issues/543)、[#544](https://github.com/unbound-ui/unbound-ui/issues/544)、[#1101](https://github.com/unbound-ui/unbound-ui/issues/1101)、[#1208](https://github.com/unbound-ui/unbound-ui/issues/1208)
 
 ## Context
 
@@ -14,7 +14,7 @@
 ## Decision
 
 1. **引入正交于 `ZBand` 的分层 UI 自动避让纯函数内核（`AvoidanceLayerId` + `LayeredAvoidanceSolver`）**：
-   - `AvoidanceLayerId` 与五段式 `ZBand` 严格正交：同一 `AvoidanceLayerId` 内的节点按 `priority` 降序、`AvoidanceRole`（`Fixed` / `Movable`）与最近交互活跃序号 `last_active_seq`（同优先级时淘汰最久未交互的 LRU 节点）自动避让、互不重叠；不同避让层之间完全互不干扰。
+   - `AvoidanceLayerId` 与五段式 `ZBand` 严格正交：同一 `AvoidanceLayerId` 内的节点按角色顺序 `Fixed > Dragging > Movable`、`priority` 降序与最近交互活跃序号 `last_active_seq`（同优先级时淘汰最久未交互的 LRU 节点）自动避让、互不重叠；`Dragging` 角色可高优推开同层 `Movable` 兄弟，同时自身仍受同层 `Fixed` 硬障碍、`ExclusionZone` 与 `safe_area` 硬约束；不同避让层之间完全互不干扰。
    - **四级渐进退让阶梯（`AvoidancePlacementState`）**：`LayeredAvoidanceSolver` 保持纯函数无状态内核，对可移动节点依次执行：
      1. **第 1 级（`Full`）**：保持完整期望尺寸，依次尝试首选位 → 方向偏好迭代滑移 → 安全区镜像换边；
      2. **第 2 级（`Shrunk`）**：若声明了 `min_size` 与 `shrink_axes`（`None` / `Horizontal` / `Vertical` / `Both`），在允许轴向内弹性压缩至 `min_size` 并优先保留最大可用面积；
@@ -22,7 +22,7 @@
      4. **第 4 级（`OverflowPolicy`）**：默认 `OverflowPolicy::OverlapFallback` 回退至安全区内总重叠面积最小的落位（`Overlapped`），绝不擅自隐藏用户界面；显式声明 `OverflowPolicy::Suspend` 的节点标记为 `AutoSuspended` 且不占用同层 `placed` 空间，将剩余槽位让渡给后续可容纳节点。
    - **单向跨层排除区（`ExclusionZone`）与安全内缩（`safe_insets`）**：`AvoidanceLayoutConfig` 支持注入单向跨层 `ExclusionZone` 或通过 `with_safe_insets` 扣减安全区，使 `POPUP` 等独立避让层能够单向避开底层播控条、底栏等固定占位，而反向绝不推挤底层常驻 Chrome，消除业务侧重复硬编码底边距魔数。
    - **临时渲染矩形与双维平滑过渡（`AvoidanceRectAnimator`）**：求解结果仅产出相对 `desired_rect` 的临时落位矩形与偏移量，绝不覆写调用方持久化的用户自定义坐标；原仅支持位移插值的 `AvoidanceOffsetAnimator` 已零兼容替换为 `AvoidanceRectAnimator`，同时平滑插值 `origin` 与 `size`，支持 `reduced_motion` 与 `snap_immediately` 瞬切模式（如窗口连续缩放帧）。
-   - **轴分离拖拽辅助原语**：在 `avoidance` 模块统一提供 `axis_separated_detour_move`（切线绕行）与 `axis_separated_slide_move`（贴边约束滑动），与 `EdgeAnchoredOffset`、`build_draggable_avoidance_item` 共同构成浮动面板拖拽原语集。
+   - **连续扫掠拖拽硬阻挡原语（`solve_drag_constraint`）**：移除存在穿模、缺间距、多障碍顺序依赖与抓点漂移缺陷的旧轴分离辅助函数，统一提供无状态纯函数 `solve_drag_constraint(prev_valid, desired_origin, safe_area, gap, hard_obstacles, policy) -> DragConstraintResult`（默认 `DragBarrierPolicy::HardSlide`，预留 `SlideOrJumpOver`）。拖拽期基于锚定虚拟期望坐标 `desired_origin` 执行连续 Swept AABB 推演并按 `gap` 外扩硬障碍严格贴边滑移，起手已重叠时首帧最小位移投影脱困，保证拖进障碍再回拉零漂移、松手零回弹。
 2. **隐藏态默认保留避让占位不变量（`keeps_footprint_when_hidden = true`）**：
    - 浮动 UI 因空闲自动隐藏进入视觉淡出态时，默认继续保留同层避让占位，仅做不透明度淡出与命中穿透，保证同层常驻或豁免隐藏的兄弟控件绝不发生位移跳动。
 3. **补齐跨平台隐藏光标与通用空闲自动隐藏控制器（`CursorIcon::Hidden` + `IdleAutoHideController`）**：

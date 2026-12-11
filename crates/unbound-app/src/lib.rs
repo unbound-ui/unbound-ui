@@ -113,12 +113,13 @@ pub mod overlay_manager;
 
 pub use avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
-    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP,
+    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
 };
 pub use flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
-    FlyoutTierAssignment, MAX_FLYOUT_BACKDROP_TIERS, assign_non_overlapping_flyout_tiers,
+    FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
+    assign_non_overlapping_flyout_tiers,
 };
 pub mod performance;
 pub mod persistence;
@@ -6034,7 +6035,7 @@ pub struct ViewBuilder<'a> {
     declared_overlays: &'a mut FxHashSet<u64>,
     overlay_pending_ranges: &'a mut Vec<(u64, NodeId, usize, usize)>,
     pending_flyout_placements: &'a mut Vec<crate::flyout::PendingFlyoutPlacement>,
-    avoidance_exclusion_zones: &'a mut Vec<unbound_widgets::avoidance::ExclusionZone>,
+    avoidance_exclusion_zones: &'a mut Vec<crate::flyout::FrameExclusionZoneDecl>,
     window_content_overlay: &'a mut WindowContentOverlayState,
     workspace_pending_ranges: &'a mut Vec<(usize, usize)>,
     /// 当前是否处于 `OverlayKind::Tooltip` 构建作用域内（用于强制剥离命中区与焦点）。
@@ -13885,6 +13886,14 @@ pub struct AppRuntime<A: Application> {
     tooltip_pending_indices: FxHashSet<usize>,
     /// 视口级防震荡避让会话（封装四级避让求解内核、非对称滞回与跨层排除区）。
     avoidance_session: crate::avoidance_session::AvoidanceSession,
+    /// 本帧通过 `ViewBuilder` 声明的帧级排除区列表（在 Taffy 布局后实时解析并无条件刷新）。
+    pending_frame_exclusion_zones: Vec<crate::flyout::FrameExclusionZoneDecl>,
+    /// 距离上一次避让动画求解累积的真实时间步长（秒）。
+    pending_avoidance_dt_sec: f32,
+    /// 最近一帧避让矩形动画是否仍在收敛中（用于驱动重绘与 `next_wake_in` 唤醒）。
+    has_active_avoidance_animations: bool,
+    /// 窗口连续缩放结束后的自动静默解锁时间戳（毫秒；到期后自动调用 `set_resizing(false)`）。
+    resize_settle_deadline_ms: Option<u64>,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
     /// 本帧因可用空间不足触发局部子树重排的 Flyout 确定性计数器（快路径为 0，单压缩为 1）。
@@ -14135,6 +14144,10 @@ impl<A: Application> AppRuntime<A> {
             active_native_popups: FxHashMap::default(),
             tooltip_pending_indices: FxHashSet::default(),
             avoidance_session: crate::avoidance_session::AvoidanceSession::default(),
+            pending_frame_exclusion_zones: Vec::new(),
+            pending_avoidance_dt_sec: 0.0,
+            has_active_avoidance_animations: false,
+            resize_settle_deadline_ms: None,
             pending_flyout_placements: Vec::new(),
             flyout_subtree_relayout_count: 0,
             last_frame_split_z_tiers: 0,
@@ -15631,11 +15644,19 @@ impl<A: Application> AppRuntime<A> {
             .min()
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
         let caret_blink_wake = self.caret_blink.next_wake_in(now_ms);
+        let avoidance_anim_wake = self
+            .has_active_avoidance_animations
+            .then_some(Duration::from_millis(8));
+        let resize_settle_wake = self
+            .resize_settle_deadline_ms
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
         [
             timer_wake,
             auto_scroll_wake,
             nested_hover_wake,
             caret_blink_wake,
+            avoidance_anim_wake,
+            resize_settle_wake,
         ]
         .into_iter()
         .flatten()
@@ -17280,6 +17301,40 @@ impl<A: Application> AppRuntime<A> {
     /// 可变访问视口级防震荡避让会话（用于注册跨层 `ExclusionZone` 或标记活跃 `resize` 状态）。
     pub fn avoidance_session_mut(&mut self) -> &mut crate::avoidance_session::AvoidanceSession {
         &mut self.avoidance_session
+    }
+
+    /// 导出当前帧指定避让层的只读拖拽硬阻挡快照（聚合 `safe_area`、`ExclusionZone` 与同层 `Fixed` 障碍）。
+    #[must_use]
+    pub fn drag_barrier_snapshot(
+        &self,
+        layer: unbound_widgets::avoidance::AvoidanceLayerId,
+        exclude_id: Option<u64>,
+    ) -> crate::avoidance_session::DragBarrierSnapshot {
+        self.avoidance_session
+            .drag_barrier_snapshot(layer, exclude_id)
+    }
+
+    /// 显式切换视口活跃缩放周期状态（联动 [`AvoidanceSession::set_resizing`]）。
+    ///
+    /// 退出缩放态时立即标脏布局与绘制，允许先前被锁定的浮层恢复升级与正常材质。
+    pub fn set_viewport_resizing(&mut self, resizing: bool) {
+        let was_resizing = self.avoidance_session.is_resizing();
+        self.avoidance_session.set_resizing(resizing);
+        if resizing {
+            self.resize_settle_deadline_ms = Some(self.now_ms().saturating_add(180));
+        } else {
+            self.resize_settle_deadline_ms = None;
+            if was_resizing {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+        }
+    }
+
+    /// 内部辅助：视口尺寸变化时激活缩放锁并刷新静默自动解锁截止时间。
+    fn begin_viewport_resize(&mut self) {
+        self.avoidance_session.set_resizing(true);
+        self.resize_settle_deadline_ms = Some(self.now_ms().saturating_add(180));
     }
 
     /// 查询最近一帧因空间不足触发 `solve_subtree_with_measurer` 局部子树重排的 Flyout 次数。
@@ -19034,6 +19089,7 @@ impl<A: Application> AppRuntime<A> {
     /// 处理逻辑视口尺寸调整（无头测试或直接指定逻辑尺寸时调用；同步更新物理视口基准）。
     pub fn resize(&mut self, size: Vec2) -> DirtyFlags {
         let size = Vec2::new(size.x.max(1.0), size.y.max(1.0));
+        let prev_full = self.full_viewport;
         let scale = self.ctx.effective_scale();
         self.full_viewport = size;
         self.ctx.physical_viewport = Vec2::new(size.x * scale, size.y * scale);
@@ -19041,6 +19097,9 @@ impl<A: Application> AppRuntime<A> {
         self.last_devtools_content_viewport = content_vp;
         self.ctx.viewport = content_vp.size;
         self.last_effective_scale = scale;
+        if (size - prev_full).length() > 0.01 {
+            self.begin_viewport_resize();
+        }
         self.force_rebuild = true;
         let flags = self
             .dispatch(AppEvent::Resize {
@@ -19074,6 +19133,9 @@ impl<A: Application> AppRuntime<A> {
         let next_scale = self.ctx.effective_scale();
         if (next_full - prev_full).length() > 0.01 || (next_scale - prev_scale).abs() > 1e-4 {
             self.last_effective_scale = next_scale;
+            if self.frame_count > 0 {
+                self.begin_viewport_resize();
+            }
             self.force_rebuild = true;
             let flags = self
                 .dispatch(AppEvent::Resize {
@@ -19207,6 +19269,23 @@ impl<A: Application> AppRuntime<A> {
         let clock_step = clock_dt.max(step);
         self.time += f64::from(clock_step);
         self.ctx.time = self.time;
+        if step > 0.0 {
+            self.pending_avoidance_dt_sec = (self.pending_avoidance_dt_sec + step).min(0.25);
+        }
+        if let Some(deadline_ms) = self.resize_settle_deadline_ms
+            && self.now_ms() >= deadline_ms
+        {
+            self.resize_settle_deadline_ms = None;
+            if self.avoidance_session.is_resizing() {
+                self.avoidance_session.set_resizing(false);
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+        }
+        if step > 0.0 && self.has_active_avoidance_animations {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
         if self.ctx.tick_scale_osd(step) {
             self.force_rebuild = true;
             self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -19757,9 +19836,7 @@ impl<A: Application> AppRuntime<A> {
             let mut declared_overlays = FxHashSet::default();
             let mut overlay_pending_ranges = Vec::new();
             self.pending_flyout_placements.clear();
-            let mut frame_avoidance_exclusion_zones: Vec<
-                unbound_widgets::avoidance::ExclusionZone,
-            > = Vec::new();
+            self.pending_frame_exclusion_zones.clear();
             let mut workspace_pending_ranges = Vec::new();
             let prev_window_overlay_key = self.window_content_overlay.begin_frame();
             let event_sender = self.ctx.event_sender();
@@ -19809,7 +19886,7 @@ impl<A: Application> AppRuntime<A> {
                 declared_overlays: &mut declared_overlays,
                 overlay_pending_ranges: &mut overlay_pending_ranges,
                 pending_flyout_placements: &mut self.pending_flyout_placements,
-                avoidance_exclusion_zones: &mut frame_avoidance_exclusion_zones,
+                avoidance_exclusion_zones: &mut self.pending_frame_exclusion_zones,
                 window_content_overlay: &mut self.window_content_overlay,
                 workspace_pending_ranges: &mut workspace_pending_ranges,
                 in_tooltip_overlay: false,
@@ -19878,10 +19955,7 @@ impl<A: Application> AppRuntime<A> {
                 &overlay_pending_ranges,
                 &workspace_pending_ranges,
             );
-            if !frame_avoidance_exclusion_zones.is_empty() {
-                self.avoidance_session
-                    .set_exclusion_zones(frame_avoidance_exclusion_zones);
-            }
+            // 帧级声明式排除区统一在 `layout_pending` 首趟 Taffy 求解后实时解析并无条件刷新。
             self.reconcile_managed_tooltip_after_view();
             let vanished: Vec<(u64, NodeId)> = self
                 .node_keys
