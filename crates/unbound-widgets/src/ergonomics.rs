@@ -7570,7 +7570,12 @@ mod tests {
         let lines: Vec<String> = (1..=30).map(|i| format!("line-{i}")).collect();
         let populated = TerminalViewDesc::new(rect).with_lines(lines);
         let mut st = TerminalViewState::new();
-        st.scroll_by(200.0, 30, populated.effective_line_height(rect), rect.height());
+        st.scroll_by(
+            200.0,
+            30,
+            populated.effective_line_height(rect),
+            rect.height(),
+        );
         assert!(st.scroll_y > 0.0);
         let scrolled_out =
             populated.emit_laid_out(22, rect, ControlState::default(), &st, &mut ctx);

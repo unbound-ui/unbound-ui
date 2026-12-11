@@ -627,7 +627,8 @@ fn scale_erased_ui_widget_for_font_scale(
             let zoom = scaled.effective_zoom();
             return (Arc::new(scaled), Some(zoom));
         }
-        return (widget, Some(d.effective_zoom()));
+        let zoom = d.effective_zoom();
+        return (widget, Some(zoom));
     }
     if let Some(d) = any.downcast_ref::<unbound_widgets::CodeBlockDesc>() {
         if scale_active {
@@ -635,7 +636,8 @@ fn scale_erased_ui_widget_for_font_scale(
             let zoom = scaled.effective_zoom();
             return (Arc::new(scaled), Some(zoom));
         }
-        return (widget, Some(d.effective_zoom()));
+        let zoom = d.effective_zoom();
+        return (widget, Some(zoom));
     }
     if let Some(d) = any.downcast_ref::<unbound_widgets::TerminalViewDesc>() {
         if scale_active {
@@ -643,7 +645,8 @@ fn scale_erased_ui_widget_for_font_scale(
             let zoom = scaled.effective_zoom();
             return (Arc::new(scaled), Some(zoom));
         }
-        return (widget, Some(d.effective_zoom()));
+        let zoom = d.effective_zoom();
+        return (widget, Some(zoom));
     }
     if let Some(d) = any.downcast_ref::<unbound_widgets::HexViewDesc>() {
         if scale_active {
@@ -651,7 +654,8 @@ fn scale_erased_ui_widget_for_font_scale(
             let zoom = scaled.effective_zoom();
             return (Arc::new(scaled), Some(zoom));
         }
-        return (widget, Some(d.effective_zoom()));
+        let zoom = d.effective_zoom();
+        return (widget, Some(zoom));
     }
     (widget, None)
 }

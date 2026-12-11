@@ -1635,23 +1635,21 @@ impl TextEngine {
         spans: &[TextSpan],
         max_width: Option<f32>,
     ) -> Arc<ShapedText> {
-        let mut span_hash = 0u64;
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const FNV_PRIME: u64 = 0x100_0000_01b3;
+        let mut style_hash = FNV_OFFSET;
+        base.hash_into(&mut style_hash);
+        style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ (spans.len() as u64);
         for span in spans {
             // 塑形几何仅取决于字节范围与字体样式，排除颜色、背景、下划线、删除线、dim 与 link_id，
-            // 使纯着色变化保持近 100% 塑形缓存命中。
-            span_hash ^= (span.range.start as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                ^ (span.range.end as u64);
-            let mut style_hash = 0u64;
+            // 使纯着色变化保持近 100% 塑形缓存命中；顺序混入避免单 span 与 base 同样式时异或抵消。
+            style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ (span.range.start as u64);
+            style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ (span.range.end as u64);
             span.style.hash_into(&mut style_hash);
-            span_hash = span_hash.wrapping_mul(0x100_0000_01b3) ^ style_hash;
         }
-        let mut style_hash = 0u64;
-        base.hash_into(&mut style_hash);
         let width_key = max_width.map_or(0, |width| (width.max(1.0) * 4.0).round() as u32);
-        let key = (
-            Self::hash_text(text),
-            style_hash ^ span_hash ^ u64::from(width_key).rotate_left(32),
-        );
+        style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ u64::from(width_key);
+        let key = (Self::hash_text(text), style_hash);
         if let Some(cached) = self.shape_cache.get(&key) {
             self.stats.shape_hits += 1;
             return cached;
@@ -1659,7 +1657,8 @@ impl TextEngine {
         self.stats.shape_misses += 1;
 
         // 先构建 `Attrs` 文本段，再借用字体系统：文本段仅借用 spans，绝不借用 `self`。
-        //
+        // 当单个 span 的字号或行高偏离 `base` 时显式写入 `Attrs::metrics`，确保富文本混排字号真实生效。
+        let metrics = self.effective_metrics(base);
         let mut runs: Vec<(&str, Attrs<'_>)> = Vec::new();
         let mut cursor = 0usize;
         for span in spans {
@@ -1672,7 +1671,15 @@ impl TextEngine {
             }
             if end > start {
                 if let Some(slice) = text.get(start..end) {
-                    runs.push((slice, self.attrs(&span.style)));
+                    let span_metrics = self.effective_metrics(&span.style);
+                    let span_attrs = if (span_metrics.font_size - metrics.font_size).abs() > 1e-3
+                        || (span_metrics.line_height - metrics.line_height).abs() > 1e-3
+                    {
+                        self.attrs(&span.style).metrics(span_metrics)
+                    } else {
+                        self.attrs(&span.style)
+                    };
+                    runs.push((slice, span_attrs));
                 }
             }
             cursor = end.max(cursor);
@@ -1686,7 +1693,6 @@ impl TextEngine {
             runs.push((text, self.attrs(base)));
         }
         let default = self.attrs(base);
-        let metrics = self.effective_metrics(base);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         let wrap = match self.settings.line_break {
             LineBreakMode::Word => cosmic_text::Wrap::Word,

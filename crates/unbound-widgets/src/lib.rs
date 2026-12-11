@@ -1131,9 +1131,8 @@ pub fn sanitize_widget_zoom(zoom: f32) -> f32 {
 
 pub use code_block::{
     CODE_DEFAULT_FONT_SIZE, CODE_GUTTER, CODE_LINE_HEIGHT, COPY_CONFIRM_SECONDS, CodeBlockDesc,
-    CodeBlockState,
-    CodeLanguage, CodeSpan, SyntaxToken, advance_block_comment_state, emit_code_block,
-    emit_code_block_colored, highlight_line, highlight_line_for_language,
+    CodeBlockState, CodeLanguage, CodeSpan, SyntaxToken, advance_block_comment_state,
+    emit_code_block, emit_code_block_colored, highlight_line, highlight_line_for_language,
     highlight_line_to_text_spans, highlight_line_with_language, highlight_line_with_state,
     prescan_block_comments,
 };
@@ -1142,9 +1141,8 @@ pub use code_editor::{
     CODE_EDITOR_MAX_UNDO_TOTAL_BYTES, CodeEditorDesc, CodeEditorState, CodeHighlightProvider,
     CodeHighlightSpan, CodeHighlighter, LanguageHighlighter, char_display_cols, emit_code_editor,
     emit_code_editor_colored, gutter_width_for_digits, gutter_width_for_digits_zoomed,
-    gutter_width_for_lines,
-    line_visual_cols_up_to, monospace_col_advance, render_code_editor_with_blink,
-    render_code_editor_with_colored_glyphs,
+    gutter_width_for_lines, line_visual_cols_up_to, monospace_col_advance,
+    render_code_editor_with_blink, render_code_editor_with_colored_glyphs,
 };
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
