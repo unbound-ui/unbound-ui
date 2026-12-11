@@ -217,6 +217,55 @@ pub const fn should_emit_capture_lost(releasing_self: bool, new_capture_is_self:
     !releasing_self && !new_capture_is_self
 }
 
+/// 纯逻辑判定收到 `WM_CAPTURECHANGED` 时是否应派发 [`PlatformEvent::CaptureLost`]（含外拖隔离态）。
+///
+/// 当线程正在执行原生外拖（`DoDragDrop`）前的 `ReleaseCapture()` 或处于模态外拖循环中时，
+/// `outbound_drag_isolated` 为 `true`，此时由外拖交接触发的 `WM_CAPTURECHANGED` 属于正常捕获交接，
+/// 绝不应向应用派发 `CaptureLost` 误杀正在进行的拖拽会话。
+#[must_use]
+pub const fn should_emit_capture_lost_with_drag(
+    releasing_self: bool,
+    new_capture_is_self: bool,
+    outbound_drag_isolated: bool,
+) -> bool {
+    !outbound_drag_isolated && should_emit_capture_lost(releasing_self, new_capture_is_self)
+}
+
+std::thread_local! {
+    /// 当前 UI 线程是否处于原生外拖（`DoDragDrop`）捕获隔离窗口内的嵌套深度计数。
+    static OUTBOUND_DRAG_CAPTURE_ISOLATION_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 原生外拖捕获隔离 RAII 守卫：在 `ReleaseCapture()` 与 `DoDragDrop` 模态循环期间隔离
+/// `WM_CAPTURECHANGED` -> [`PlatformEvent::CaptureLost`]，退出或 panic unwind 时自动恢复。
+#[derive(Debug)]
+pub struct OutboundDragCaptureIsolationGuard {
+    _private: (),
+}
+
+impl Drop for OutboundDragCaptureIsolationGuard {
+    fn drop(&mut self) {
+        OUTBOUND_DRAG_CAPTURE_ISOLATION_DEPTH.with(|depth| {
+            depth.set(depth.get().saturating_sub(1));
+        });
+    }
+}
+
+/// 进入原生外拖捕获隔离窗口（支持同线程重入嵌套）。
+#[must_use]
+pub fn enter_outbound_drag_capture_isolation() -> OutboundDragCaptureIsolationGuard {
+    OUTBOUND_DRAG_CAPTURE_ISOLATION_DEPTH.with(|depth| {
+        depth.set(depth.get().saturating_add(1));
+    });
+    OutboundDragCaptureIsolationGuard { _private: () }
+}
+
+/// 查询当前 UI 线程是否正处于原生外拖捕获隔离窗口内。
+#[must_use]
+pub fn is_outbound_drag_capture_isolated() -> bool {
+    OUTBOUND_DRAG_CAPTURE_ISOLATION_DEPTH.with(|depth| depth.get() > 0)
+}
+
 /// Win32 `WM_MOUSEMOVE` `wParam` 中的物理鼠标按键位掩码常量。
 pub const MK_LBUTTON_MASK: usize = 0x0001;
 pub const MK_RBUTTON_MASK: usize = 0x0002;
@@ -2065,7 +2114,11 @@ mod win32 {
                 data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 let new_capture_is_self = lparam.0 == hwnd.0 as isize;
-                if should_emit_capture_lost(data.releasing_capture.get(), new_capture_is_self) {
+                if should_emit_capture_lost_with_drag(
+                    data.releasing_capture.get(),
+                    new_capture_is_self,
+                    is_outbound_drag_capture_isolated(),
+                ) {
                     data.events.borrow_mut().push(PlatformEvent::CaptureLost);
                 }
                 LRESULT(0)
@@ -4259,5 +4312,34 @@ mod style_tests {
             Some("ImmersiveColorSet"),
         ));
         assert!(!should_emit_wallpaper_changed_for_message(0x000F, 0, None));
+    }
+
+    #[test]
+    fn outbound_drag_capture_isolation_suppresses_capture_lost_and_restores_on_drop() {
+        assert!(!is_outbound_drag_capture_isolated());
+        assert!(should_emit_capture_lost_with_drag(false, false, false));
+        assert!(!should_emit_capture_lost_with_drag(false, false, true));
+
+        {
+            let _outer = enter_outbound_drag_capture_isolation();
+            assert!(is_outbound_drag_capture_isolated());
+            assert!(!should_emit_capture_lost_with_drag(
+                false,
+                false,
+                is_outbound_drag_capture_isolated(),
+            ));
+            {
+                let _inner = enter_outbound_drag_capture_isolation();
+                assert!(is_outbound_drag_capture_isolated());
+            }
+            // 内层守卫释放后外层仍处于隔离态。
+            assert!(is_outbound_drag_capture_isolated());
+        }
+        assert!(!is_outbound_drag_capture_isolated());
+        assert!(should_emit_capture_lost_with_drag(
+            false,
+            false,
+            is_outbound_drag_capture_isolated(),
+        ));
     }
 }

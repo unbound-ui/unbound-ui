@@ -1327,6 +1327,7 @@ impl<A: Application> WindowedRunner<A> {
                 crate::WindowCommand::BeginCrossWindowDrag { .. }
                 | crate::WindowCommand::EndCrossWindowDrag { .. }
                 | crate::WindowCommand::SyncDragProxyGhost { .. }
+                | crate::WindowCommand::SyncDragProxyComposite { .. }
                 | crate::WindowCommand::CloseDragProxyGhost
                 | crate::WindowCommand::SetTargetOuterPosition { .. }
                 | crate::WindowCommand::SetTargetVisible { .. }
@@ -1338,7 +1339,8 @@ impl<A: Application> WindowedRunner<A> {
             }
         }
         if let Some(request) = outbound_drag {
-            let _ = self.runtime.cancel_pointer();
+            // 仅清理底层指针按压态并标记外拖接管，绝不向应用派发误杀内部拖拽会话的 `PointerCancel`。
+            let _ = self.runtime.handoff_pointer_to_outbound_drag();
             let feedback_log =
                 std::rc::Rc::new(std::cell::RefCell::new(Vec::<ExternalDragFeedback>::new()));
             let feedback_sink = std::rc::Rc::clone(&feedback_log);
@@ -2303,7 +2305,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         .wheel(self.pointer, Vec2::new(delta_x as f32, delta_y as f32));
                 }
                 PlatformEvent::CaptureLost => {
-                    let _ = self.runtime.cancel_pointer();
+                    if !self.runtime.is_outbound_drag_active() {
+                        let _ = self.runtime.cancel_pointer();
+                    }
                     state.pacer.note_activity(Instant::now());
                 }
                 PlatformEvent::CloseRequested => {
@@ -2672,7 +2676,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 let _ = self.runtime.set_window_focused(focused);
             }
             PlatformEvent::CaptureLost => {
-                let _ = self.runtime.cancel_pointer();
+                if !self.runtime.is_outbound_drag_active() {
+                    let _ = self.runtime.cancel_pointer();
+                }
                 state.pacer.note_activity(Instant::now());
             }
             PlatformEvent::Minimized(minimized) => {

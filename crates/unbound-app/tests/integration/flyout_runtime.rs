@@ -16,7 +16,7 @@ use unbound_widgets::avoidance::{
     AvoidanceShrinkAxes, ExclusionZone,
 };
 use unbound_widgets::overlay::OverlayGroupId;
-use unbound_widgets::{Placement, ScrollPersistence};
+use unbound_widgets::{Placement, ScrollAxis, ScrollPersistence, ScrollbarAxis};
 use unbound_world::NodeId;
 
 const ANCHOR_KEY: u64 = 10_001;
@@ -41,6 +41,9 @@ struct FlyoutTestState {
     last_virtual_window: Cell<(usize, usize, f32)>,
     header_probe_node: Cell<Option<NodeId>>,
     footer_probe_node: Cell<Option<NodeId>>,
+    adaptive_scroll_axis: ScrollAxis,
+    adaptive_item_width: f32,
+    adaptive_item_height: f32,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -58,6 +61,7 @@ enum FlyoutTestMode {
     NativePopupSingle,
     VirtualTenThousandList,
     StackedScrollablePair,
+    AdaptiveAutoAxis,
 }
 
 struct FlyoutTestApp;
@@ -327,6 +331,35 @@ impl Application for FlyoutTestApp {
                             body.container(50_000 + row_idx as u64, row_desc, |row| {
                                 row.text_wrapped(60_000 + row_idx as u64, "Virtual Row", 12.0, 400);
                             });
+                        }
+                    });
+                });
+            }
+            FlyoutTestMode::AdaptiveAutoAxis => {
+                let desc = FlyoutDesc::floating(Rect::new(24.0, 24.0, 260.0, 180.0))
+                    .with_sizing(
+                        FlyoutSizing::default()
+                            .with_width(FlyoutExtent::auto(140.0, 380.0))
+                            .with_height(FlyoutExtent::auto(80.0, f32::INFINITY)),
+                    )
+                    .with_padding(FlyoutPadding::Comfortable)
+                    .with_scroll(
+                        FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral)
+                            .with_axis(state.adaptive_scroll_axis),
+                    );
+                ui.flyout(FLYOUT_A_KEY, desc, |slots| {
+                    slots.header(|hdr| {
+                        hdr.text_wrapped(36_001, "Adaptive Axis Flyout", 14.0, 600);
+                    });
+                    slots.body(|body| {
+                        let count = state.long_items.max(1);
+                        let item_w = state.adaptive_item_width.max(40.0);
+                        let item_h = state.adaptive_item_height.max(20.0);
+                        for idx in 0..count {
+                            let row_desc = RawNodeDesc::container()
+                                .width(Dim::px(item_w))
+                                .height(Dim::px(item_h));
+                            body.container(46_000 + idx as u64, row_desc, |_| {});
                         }
                     });
                 });
@@ -848,5 +881,261 @@ fn stacked_flyouts_keep_top_scrollbar_z_strictly_above_both_backdrops_and_right_
         has_top_scrollbar_primitive,
         "expected top flyout right-edge scrollbar primitive with z > top_backdrop.z ({})",
         top_backdrop.z
+    );
+}
+
+#[test]
+fn adaptive_auto_flyout_both_axis_shrinks_without_scrollbars_and_activates_per_overflow_axis() {
+    // 1. 短且窄内容：宽/高均紧贴内容收缩且双向均不显示滚动条。
+    let mut runtime = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 600.0));
+    runtime.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
+    runtime.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
+    runtime.state_mut().long_items = 2;
+    runtime.state_mut().adaptive_item_width = 160.0;
+    runtime.state_mut().adaptive_item_height = 28.0;
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+
+    let short_bounds = runtime
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("short flyout entry")
+        .bounds;
+    assert!(
+        short_bounds.width() < 260.0,
+        "expected narrow auto flyout to shrink tightly, got width={}",
+        short_bounds.width()
+    );
+    assert!(
+        short_bounds.height() < 200.0,
+        "expected short auto flyout to shrink tightly, got height={}",
+        short_bounds.height()
+    );
+
+    let short_scroll = runtime
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("flyout scroll area")
+        .clone();
+    assert_eq!(short_scroll.axis, ScrollAxis::Both);
+    assert!(
+        short_scroll.content_size.x <= short_scroll.viewport.width() + 0.5,
+        "unexpected horizontal overflow for narrow content: content={} viewport={}",
+        short_scroll.content_size.x,
+        short_scroll.viewport.width()
+    );
+    assert!(
+        short_scroll.content_size.y <= short_scroll.viewport.height() + 0.5,
+        "unexpected vertical overflow for short content: content={} viewport={}",
+        short_scroll.content_size.y,
+        short_scroll.viewport.height()
+    );
+    assert!(
+        runtime
+            .scrollbar_thumb_rect(short_scroll.id, ScrollbarAxis::Vertical)
+            .is_none(),
+        "short content must not render vertical scrollbar thumb"
+    );
+    assert!(
+        runtime
+            .scrollbar_thumb_rect(short_scroll.id, ScrollbarAxis::Horizontal)
+            .is_none(),
+        "narrow content must not render horizontal scrollbar thumb"
+    );
+
+    // 2. 仅纵向溢出（超高但窄）：高度受安全区钳制，仅激活纵向滚动条，横向仍不溢出。
+    let mut tall_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 320.0));
+    tall_rt.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
+    tall_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
+    tall_rt.state_mut().long_items = 20;
+    tall_rt.state_mut().adaptive_item_width = 160.0;
+    tall_rt.state_mut().adaptive_item_height = 32.0;
+    tall_rt.invalidate();
+    let _ = tall_rt.frame(0.016);
+
+    let tall_bounds = tall_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("tall flyout entry")
+        .bounds;
+    assert!(
+        tall_bounds.height() <= 304.5,
+        "tall flyout height {} must clamp to safe viewport (<= 304)",
+        tall_bounds.height()
+    );
+    let tall_scroll = tall_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("tall scroll area")
+        .clone();
+    assert_eq!(tall_scroll.axis, ScrollAxis::Both);
+    assert!(
+        tall_scroll.content_size.y > tall_scroll.viewport.height() + 10.0,
+        "expected vertical overflow: content={} viewport={}",
+        tall_scroll.content_size.y,
+        tall_scroll.viewport.height()
+    );
+    assert!(
+        tall_scroll.content_size.x <= tall_scroll.viewport.width() + 0.5,
+        "expected no horizontal overflow for narrow tall list: content={} viewport={}",
+        tall_scroll.content_size.x,
+        tall_scroll.viewport.width()
+    );
+    assert!(
+        tall_rt
+            .scrollbar_thumb_rect(tall_scroll.id, ScrollbarAxis::Vertical)
+            .is_some(),
+        "tall overflow must activate vertical scrollbar thumb"
+    );
+    assert!(
+        tall_rt
+            .scrollbar_thumb_rect(tall_scroll.id, ScrollbarAxis::Horizontal)
+            .is_none(),
+        "narrow tall overflow must not activate horizontal scrollbar thumb"
+    );
+
+    // 3. 仅横向溢出（极窄视口 + 超宽子项，但高度很短）：宽度受安全区钳制，仅激活横向滚动条，不截断丢失内容。
+    let mut wide_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(260.0, 500.0));
+    wide_rt.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
+    wide_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
+    wide_rt.state_mut().long_items = 2;
+    wide_rt.state_mut().adaptive_item_width = 520.0;
+    wide_rt.state_mut().adaptive_item_height = 28.0;
+    wide_rt.invalidate();
+    let _ = wide_rt.frame(0.016);
+
+    let wide_bounds = wide_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("wide flyout entry")
+        .bounds;
+    assert!(
+        wide_bounds.width() <= 244.5,
+        "wide flyout width {} must clamp to narrow safe viewport (<= 244)",
+        wide_bounds.width()
+    );
+    let wide_scroll = wide_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("wide scroll area")
+        .clone();
+    assert_eq!(wide_scroll.axis, ScrollAxis::Both);
+    assert!(
+        wide_scroll.content_size.x >= 520.0,
+        "wide content must expand naturally (>= 520) without truncation, got {}",
+        wide_scroll.content_size.x
+    );
+    assert!(
+        wide_scroll.content_size.x > wide_scroll.viewport.width() + 10.0,
+        "expected horizontal overflow: content={} viewport={}",
+        wide_scroll.content_size.x,
+        wide_scroll.viewport.width()
+    );
+    assert!(
+        wide_scroll.content_size.y <= wide_scroll.viewport.height() + 0.5,
+        "expected no vertical overflow for short wide list: content={} viewport={}",
+        wide_scroll.content_size.y,
+        wide_scroll.viewport.height()
+    );
+    assert!(
+        wide_rt
+            .scrollbar_thumb_rect(wide_scroll.id, ScrollbarAxis::Horizontal)
+            .is_some(),
+        "wide overflow must activate horizontal scrollbar thumb"
+    );
+    assert!(
+        wide_rt
+            .scrollbar_thumb_rect(wide_scroll.id, ScrollbarAxis::Vertical)
+            .is_none(),
+        "short wide overflow must not activate vertical scrollbar thumb"
+    );
+
+    // 4. 双向同时溢出（极窄且极矮视口 + 超宽超高内容）：宽/高均受安全区钳制，双向滚动条同时激活。
+    let mut both_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(260.0, 240.0));
+    both_rt.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
+    both_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
+    both_rt.state_mut().long_items = 18;
+    both_rt.state_mut().adaptive_item_width = 520.0;
+    both_rt.state_mut().adaptive_item_height = 32.0;
+    both_rt.invalidate();
+    let _ = both_rt.frame(0.016);
+
+    let both_bounds = both_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("both overflow flyout entry")
+        .bounds;
+    assert!(both_bounds.width() <= 244.5);
+    assert!(both_bounds.height() <= 224.5);
+    let both_scroll = both_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("both scroll area")
+        .clone();
+    assert_eq!(both_scroll.axis, ScrollAxis::Both);
+    assert!(both_scroll.content_size.x >= 520.0);
+    assert!(both_scroll.content_size.x > both_scroll.viewport.width() + 10.0);
+    assert!(both_scroll.content_size.y > both_scroll.viewport.height() + 10.0);
+    assert!(
+        both_rt
+            .scrollbar_thumb_rect(both_scroll.id, ScrollbarAxis::Vertical)
+            .is_some(),
+        "both overflow must activate vertical scrollbar thumb"
+    );
+    assert!(
+        both_rt
+            .scrollbar_thumb_rect(both_scroll.id, ScrollbarAxis::Horizontal)
+            .is_some(),
+        "both overflow must activate horizontal scrollbar thumb"
+    );
+}
+
+#[test]
+fn adaptive_auto_flyout_horizontal_only_axis_propagates_and_activates_horizontal_scrollbar() {
+    let mut runtime = AppRuntime::new(FlyoutTestApp, Vec2::new(260.0, 400.0));
+    runtime.state_mut().mode = FlyoutTestMode::AdaptiveAutoAxis;
+    runtime.state_mut().adaptive_scroll_axis = ScrollAxis::Horizontal;
+    runtime.state_mut().long_items = 2;
+    runtime.state_mut().adaptive_item_width = 480.0;
+    runtime.state_mut().adaptive_item_height = 28.0;
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+
+    let scroll = runtime
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("horizontal scroll area")
+        .clone();
+    assert_eq!(scroll.axis, ScrollAxis::Horizontal);
+    assert!(scroll.content_size.x >= 480.0);
+    assert!(scroll.content_size.x > scroll.viewport.width() + 10.0);
+    assert!(
+        runtime
+            .scrollbar_thumb_rect(scroll.id, ScrollbarAxis::Horizontal)
+            .is_some(),
+        "horizontal-only flyout must activate horizontal scrollbar thumb"
+    );
+    assert!(
+        runtime
+            .scrollbar_thumb_rect(scroll.id, ScrollbarAxis::Vertical)
+            .is_none(),
+        "horizontal-only flyout must not activate vertical scrollbar thumb"
     );
 }

@@ -64,6 +64,9 @@ const KNOBS_INFO_BAR: &[KnobSpec] = &[
 const KNOBS_BANNER: &[KnobSpec] = &[
     KnobSpec::segmented("Severity", &["Info", "Success", "Warning", "Error"], 0),
     KnobSpec::toggle("Disabled", false),
+    KnobSpec::segmented("Mode", &["Standard", "Custom"], 0),
+    KnobSpec::segmented("Status", &["Idle", "Loading", "Ready", "Error"], 0),
+    KnobSpec::slider("Progress", 0.0, 100.0, 5.0, 65.0, "%"),
 ];
 
 const KNOBS_INFO_BADGE: &[KnobSpec] = &[
@@ -74,6 +77,13 @@ const KNOBS_INFO_BADGE: &[KnobSpec] = &[
     ),
     KnobSpec::toggle("Show Dot", true),
     KnobSpec::toggle("Dot Only", false),
+    KnobSpec::segmented("Mode", &["Standard", "Custom"], 0),
+    KnobSpec::segmented(
+        "Status",
+        &["Hidden", "Idle", "Loading", "Ready", "Error"],
+        2,
+    ),
+    KnobSpec::slider("Progress", 0.0, 100.0, 5.0, 65.0, "%"),
 ];
 
 const KNOBS_SKELETON: &[KnobSpec] = &[
@@ -813,6 +823,17 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             out
         }
         WidgetCatalogId::Banner => {
+            if seg_idx(ctx, 2) % 2 == 1 {
+                let disabled = ctx.knob_on(1);
+                let preset =
+                    super::update_sandbox::UpdateSandboxPreset::from_segment(seg_idx(ctx, 3));
+                let progress = (ctx.knob(4) / 100.0).clamp(0.0, 1.0);
+                let output = super::update_sandbox::render_update_banner_sandbox(
+                    ctx, node, stage, preset, progress, disabled,
+                );
+                ctx.canvas.widget_output(id, node, &output);
+                return true;
+            }
             let (severity, msg) = match seg_idx(ctx, 0) % 4 {
                 0 => (
                     Severity::Info,
@@ -848,6 +869,21 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             emit_banner(node, &desc, state, &glyphs)
         }
         WidgetCatalogId::InfoBadge => {
+            if seg_idx(ctx, 3) % 2 == 1 {
+                let compact_dot = ctx.knob_on(2);
+                let state_idx = seg_idx(ctx, 4);
+                let progress = (ctx.knob(5) / 100.0).clamp(0.0, 1.0);
+                let output = super::update_sandbox::render_update_status_badge_sandbox(
+                    ctx,
+                    node,
+                    stage,
+                    state_idx,
+                    progress,
+                    compact_dot,
+                );
+                ctx.canvas.widget_output(id, node, &output);
+                return true;
+            }
             let (variant, text) = match seg_idx(ctx, 0) % 5 {
                 0 => (BadgeVariant::Neutral, "Draft"),
                 1 => (BadgeVariant::Primary, "Active"),

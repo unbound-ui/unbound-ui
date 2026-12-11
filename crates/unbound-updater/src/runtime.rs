@@ -1,0 +1,2117 @@
+//! 统一应用更新运行时（[`AppUpdaterRuntime`]）与设置事件桥接器（[`UpdateSettingsBridge`]）。
+//!
+//! 本模块位于 Layer 2（`unbound-updater`），向下单向依赖 `unbound-settings` 的纯内存状态与事件定义，
+//! 向上向桌面宿主提供开箱即用的应用级更新闭环：
+//! - 仅需注入 [`AppUpdaterConfig`] 即可托管后台检查/下载/本地包暂存线程、镜像测速与代理热重载；
+//! - 统一处理启动 `auto_check` 触发与退出 `on_exit` 延迟交接；
+//! - 将 [`UpdateCoordinator`] 与共享网络档案投影至 `SettingsState`、[`UpdateBannerSnapshot`] 与
+//!   [`UpdateStatusBadgeSnapshot`]；
+//! - 完整分发全部 `SettingsEvent::Network*` 与 `SettingsEvent::Update*` 意图事件，并严守三类安装权限边界
+//!   （用户可写、Windows UAC 提权、Linux 只读受管目录阻断原地覆写并保留三联手动下载链接）。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use pengj_updater::ManifestSignatureVerifier;
+use unbound_settings::{
+    MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView,
+    NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
+    ProxyMode as SettingsProxyMode, ProxyProtocol as SettingsProxyProtocol, ProxySettingsView,
+    SettingsEvent, SettingsState, UpdateChannel, UpdateDeltaSummary,
+    UpdateDownloadLinks as SettingsDownloadLinks, UpdateInstallCapability, UpdatePhaseState,
+    UpdateSettingsState, UpdateVerificationLevel, apply_event,
+};
+
+use crate::engine::{
+    ArtifactFetcher, CoordinatorPhase, IncrementalUpdateRequest, MirrorArtifactFetcher,
+    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics, UpdateDownloadLinks,
+};
+use crate::error::{UpdaterError, UpdaterResult};
+use crate::handoff::{
+    ExternalUpdaterLaunchPlan, InstallCapability, ProcessLauncher, SystemProcessLauncher,
+    detect_install_capability,
+};
+use crate::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
+use crate::network::{
+    DetectedSystemProxy, ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand,
+    MirrorProbeResult, MirrorRequestOptions, MirrorRuleMode, NetworkProfileMode,
+    NetworkProfileStore, ProxyAuth, ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule,
+    detect_system_proxy,
+};
+use crate::progress::{ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot};
+
+/// 默认只读受管安装目录的外部更新提示文案。
+pub const DEFAULT_MANAGED_READONLY_HINT: &str =
+    "Installed in a read-only or package-managed directory. Download the latest package manually.";
+
+/// 应用级更新运行时配置（下游宿主仅需填写此配置即可零样板接入完整更新闭环）。
+#[derive(Clone)]
+pub struct AppUpdaterConfig {
+    /// 公开 GitHub 发布仓库（格式 `"owner/repo"`）。
+    pub repo: String,
+    /// 应用标识名称（用于 HTTP User-Agent 与网络档案命名空间）。
+    pub app_name: String,
+    /// 当前已安装语义化版本号（例如 `"0.1.0"`）。
+    pub current_version: String,
+    /// 初始订阅发布通道。
+    pub channel: UpdateChannel,
+    /// 同目录外部更新器可执行文件名（如 `"app-updater"` 或 `"app-updater.exe"`）。
+    pub external_updater_name: String,
+    /// 可选 Ed25519 清单签名校验器。
+    pub signature_verifier: Option<Arc<dyn ManifestSignatureVerifier + Send + Sync>>,
+    /// 可选目标平台标识覆盖（缺省按当前编译目标自动推导，如 `windows-x64` / `linux-x64`）。
+    pub target_platform: Option<String>,
+    /// 可选应用安装根目录覆盖（缺省取当前可执行文件父目录）。
+    pub app_dir: Option<PathBuf>,
+    /// 可选更新工作目录覆盖（缺省取 `app_dir/updates`）。
+    pub updates_dir: Option<PathBuf>,
+    /// 可选重拉主程序路径覆盖（缺省取 `std::env::current_exe()`）。
+    pub relaunch_exe: Option<PathBuf>,
+    /// 可选发布资产基址覆盖（缺省为 `https://github.com/<repo>/releases/latest/download`）。
+    pub asset_base_url_override: Option<String>,
+    /// 可选显式清单 URL 覆盖（便于自定义发布端点或离线测试）。
+    pub manifest_url_override: Option<String>,
+    /// 可选共享网络档案命名空间覆盖。
+    pub network_namespace: Option<String>,
+    /// 可选本应用独立网络档案路径覆盖。
+    pub app_network_profile_path: Option<PathBuf>,
+    /// 可选安装权限形态覆盖（便于确定性测试三类权限边界）。
+    pub install_capability_override: Option<InstallCapability>,
+    /// 可选只读受管目录提示文案。
+    pub managed_readonly_hint: Option<String>,
+    /// 是否默认开启启动自动检查更新。
+    pub auto_check: bool,
+    /// 是否默认开启应用正常退出时自动交接已暂存更新。
+    pub apply_on_exit: bool,
+    /// 后台线程状态变化时触发的唤醒回调（宿主可传入 `WakeHandle::wake()`）。
+    pub on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for AppUpdaterConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppUpdaterConfig")
+            .field("repo", &self.repo)
+            .field("app_name", &self.app_name)
+            .field("current_version", &self.current_version)
+            .field("channel", &self.channel)
+            .field("external_updater_name", &self.external_updater_name)
+            .field("has_signature_verifier", &self.signature_verifier.is_some())
+            .field("target_platform", &self.target_platform)
+            .field("app_dir", &self.app_dir)
+            .field("updates_dir", &self.updates_dir)
+            .field("auto_check", &self.auto_check)
+            .field("apply_on_exit", &self.apply_on_exit)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppUpdaterConfig {
+    /// 使用最核心的四个宿主参数构造默认应用更新配置。
+    #[must_use]
+    pub fn new(
+        repo: impl Into<String>,
+        app_name: impl Into<String>,
+        current_version: impl Into<String>,
+        external_updater_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            repo: repo.into(),
+            app_name: app_name.into(),
+            current_version: current_version.into(),
+            channel: UpdateChannel::Stable,
+            external_updater_name: external_updater_name.into(),
+            signature_verifier: None,
+            target_platform: None,
+            app_dir: None,
+            updates_dir: None,
+            relaunch_exe: None,
+            asset_base_url_override: None,
+            manifest_url_override: None,
+            network_namespace: None,
+            app_network_profile_path: None,
+            install_capability_override: None,
+            managed_readonly_hint: None,
+            auto_check: true,
+            apply_on_exit: true,
+            on_wake: None,
+        }
+    }
+
+    /// 设置初始发布通道。
+    #[must_use]
+    pub fn with_channel(mut self, channel: UpdateChannel) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    /// 注入可选 Ed25519 清单签名校验器。
+    #[must_use]
+    pub fn with_signature_verifier(
+        mut self,
+        verifier: Arc<dyn ManifestSignatureVerifier + Send + Sync>,
+    ) -> Self {
+        self.signature_verifier = Some(verifier);
+        self
+    }
+
+    /// 显式指定安装目录、更新工作目录与重拉主程序路径。
+    #[must_use]
+    pub fn with_paths(
+        mut self,
+        app_dir: PathBuf,
+        updates_dir: PathBuf,
+        relaunch_exe: PathBuf,
+    ) -> Self {
+        self.app_dir = Some(app_dir);
+        self.updates_dir = Some(updates_dir);
+        self.relaunch_exe = Some(relaunch_exe);
+        self
+    }
+
+    /// 注入后台状态更新唤醒回调。
+    #[must_use]
+    pub fn with_wake(mut self, on_wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_wake = Some(on_wake);
+        self
+    }
+
+    /// 覆盖自动探测到的安装目录权限形态（常用于跨平台集成测试）。
+    #[must_use]
+    pub const fn with_install_capability(mut self, capability: InstallCapability) -> Self {
+        self.install_capability_override = Some(capability);
+        self
+    }
+
+    /// 设置初始启动自动检查与退出自动交接开关。
+    #[must_use]
+    pub const fn with_lifecycle_flags(mut self, auto_check: bool, apply_on_exit: bool) -> Self {
+        self.auto_check = auto_check;
+        self.apply_on_exit = apply_on_exit;
+        self
+    }
+
+    /// 推导当前生效的目标平台标识（如 `windows-x64`、`linux-x64`、`macos-arm64`）。
+    #[must_use]
+    pub fn resolved_target_platform(&self) -> String {
+        if let Some(ref explicit) = self.target_platform {
+            return explicit.clone();
+        }
+        let os = match std::env::consts::OS {
+            "windows" => "windows",
+            "macos" => "macos",
+            _ => "linux",
+        };
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            _ => "x64",
+        };
+        format!("{os}-{arch}")
+    }
+
+    /// 推导发布资产基址 URL。
+    #[must_use]
+    pub fn resolved_asset_base_url(&self) -> String {
+        if let Some(ref explicit) = self.asset_base_url_override {
+            return explicit.clone();
+        }
+        format!(
+            "https://github.com/{}/releases/latest/download",
+            self.repo.trim_matches('/')
+        )
+    }
+
+    /// 推导 HTTP User-Agent。
+    #[must_use]
+    pub fn user_agent(&self) -> String {
+        format!("{}/{}", self.app_name, self.current_version)
+    }
+
+    /// 推导应用安装根目录。
+    #[must_use]
+    pub fn resolved_app_dir(&self) -> PathBuf {
+        if let Some(ref dir) = self.app_dir {
+            return dir.clone();
+        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// 推导更新工作目录（`updates/`）。
+    #[must_use]
+    pub fn resolved_updates_dir(&self) -> PathBuf {
+        if let Some(ref dir) = self.updates_dir {
+            return dir.clone();
+        }
+        self.resolved_app_dir().join("updates")
+    }
+
+    /// 推导重启拉起的主程序路径。
+    #[must_use]
+    pub fn resolved_relaunch_exe(&self) -> PathBuf {
+        if let Some(ref exe) = self.relaunch_exe {
+            return exe.clone();
+        }
+        std::env::current_exe().unwrap_or_else(|_| self.resolved_app_dir().join(&self.app_name))
+    }
+
+    /// 推导同目录外部更新器可执行文件路径。
+    #[must_use]
+    pub fn resolved_updater_binary(&self) -> PathBuf {
+        let candidate = PathBuf::from(&self.external_updater_name);
+        if candidate.is_absolute() {
+            candidate
+        } else {
+            self.resolved_app_dir().join(candidate)
+        }
+    }
+}
+
+/// 面向全局 `UpdateBanner` 纯视图组件的无 I/O 状态快照投影。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateBannerSnapshot {
+    /// 当前无需展示横幅（空闲、检查中、已是最新或已取消）。
+    Hidden,
+    /// 发现可用更新（或只读受管目录引导手动下载）。
+    Available {
+        /// 目标版本号。
+        target_version: String,
+        /// 预计下载字节数。
+        download_bytes: u64,
+        /// 等效整包字节数。
+        full_package_bytes: u64,
+        /// 是否走增量差分更新。
+        is_incremental: bool,
+        /// 是否处于只读受管目录（需要引导手动下载）。
+        managed_readonly: bool,
+    },
+    /// 正在下载、暂停、校验或暂存更新。
+    Downloading {
+        /// 目标版本号。
+        target_version: String,
+        /// 真实下载进度百分比（`0..=100`，未知总长时为 `None`）。
+        progress_percent: Option<u8>,
+        /// 当前是否处于暂停态。
+        paused: bool,
+        /// 当前阶段细分文案。
+        stage_detail: String,
+    },
+    /// 已暂存校验完成，等待重启交接。
+    ReadyToRestart {
+        /// 目标版本号。
+        target_version: String,
+        /// 是否需要管理员 UAC 提权。
+        requires_elevation: bool,
+    },
+    /// 更新失败（保留网络故障与可续传标志）。
+    Failed {
+        /// 错误摘要。
+        summary: String,
+        /// 是否属于网络故障。
+        is_network_related: bool,
+        /// 是否可从断点继续下载。
+        can_resume: bool,
+    },
+}
+
+/// 面向导航栏/状态栏 `UpdateStatusBadge` 纯视图组件的无 I/O 徽标快照投影。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateStatusBadgeSnapshot {
+    /// 无徽标提示。
+    None,
+    /// 有可用更新的红点提示。
+    AvailableDot {
+        /// 目标版本号。
+        target_version: String,
+    },
+    /// 正在下载或暂停的进度徽标。
+    Progress {
+        /// 真实下载进度百分比（`0..=100`，未知总长时为 `None`）。
+        progress_percent: Option<u8>,
+        /// 当前是否已暂停。
+        paused: bool,
+    },
+    /// 已就绪待重启的高亮徽标。
+    ReadyToRestart {
+        /// 是否需要 UAC 提权。
+        requires_elevation: bool,
+    },
+    /// 更新失败警示徽标。
+    Error,
+}
+
+/// 将 [`UpdateSettingsState`] 纯函数投影为 [`UpdateBannerSnapshot`]。
+#[must_use]
+pub fn project_banner_snapshot(updates: &UpdateSettingsState) -> UpdateBannerSnapshot {
+    match &updates.phase {
+        UpdatePhaseState::Idle
+        | UpdatePhaseState::Checking
+        | UpdatePhaseState::UpToDate
+        | UpdatePhaseState::Cancelled => UpdateBannerSnapshot::Hidden,
+        UpdatePhaseState::Available {
+            target_version,
+            delta,
+            ..
+        } => UpdateBannerSnapshot::Available {
+            target_version: target_version.clone(),
+            download_bytes: delta.download_bytes,
+            full_package_bytes: delta.full_package_bytes,
+            is_incremental: delta.is_incremental,
+            managed_readonly: updates.install_capability
+                == UpdateInstallCapability::ManagedReadOnly,
+        },
+        UpdatePhaseState::ExternallyManaged { .. } => {
+            if updates.download_links.has_any() {
+                UpdateBannerSnapshot::Available {
+                    target_version: updates.current_version.clone(),
+                    download_bytes: updates.active_delta.map_or(0, |delta| delta.download_bytes),
+                    full_package_bytes: updates
+                        .active_delta
+                        .map_or(0, |delta| delta.full_package_bytes),
+                    is_incremental: false,
+                    managed_readonly: true,
+                }
+            } else {
+                UpdateBannerSnapshot::Hidden
+            }
+        }
+        UpdatePhaseState::Downloading {
+            target_version,
+            progress_percent,
+            stage_detail,
+            ..
+        } => UpdateBannerSnapshot::Downloading {
+            target_version: target_version.clone(),
+            progress_percent: *progress_percent,
+            paused: false,
+            stage_detail: stage_detail.clone(),
+        },
+        UpdatePhaseState::Paused {
+            target_version,
+            progress_percent,
+            ..
+        } => UpdateBannerSnapshot::Downloading {
+            target_version: target_version.clone(),
+            progress_percent: *progress_percent,
+            paused: true,
+            stage_detail: String::from("paused"),
+        },
+        UpdatePhaseState::Verifying { target_version } => UpdateBannerSnapshot::Downloading {
+            target_version: target_version.clone(),
+            progress_percent: Some(100),
+            paused: false,
+            stage_detail: String::from("verifying"),
+        },
+        UpdatePhaseState::Staging { target_version } => UpdateBannerSnapshot::Downloading {
+            target_version: target_version.clone(),
+            progress_percent: Some(100),
+            paused: false,
+            stage_detail: String::from("staging"),
+        },
+        UpdatePhaseState::ReadyToRestart {
+            target_version,
+            requires_elevation,
+        } => UpdateBannerSnapshot::ReadyToRestart {
+            target_version: target_version.clone(),
+            requires_elevation: *requires_elevation,
+        },
+        UpdatePhaseState::Failed {
+            summary,
+            is_network_related,
+            can_resume,
+            ..
+        } => UpdateBannerSnapshot::Failed {
+            summary: summary.clone(),
+            is_network_related: *is_network_related,
+            can_resume: *can_resume,
+        },
+    }
+}
+
+/// 将 [`UpdateSettingsState`] 纯函数投影为 [`UpdateStatusBadgeSnapshot`]。
+#[must_use]
+pub fn project_badge_snapshot(updates: &UpdateSettingsState) -> UpdateStatusBadgeSnapshot {
+    match &updates.phase {
+        UpdatePhaseState::Idle
+        | UpdatePhaseState::Checking
+        | UpdatePhaseState::UpToDate
+        | UpdatePhaseState::Cancelled => UpdateStatusBadgeSnapshot::None,
+        UpdatePhaseState::Available { target_version, .. } => {
+            UpdateStatusBadgeSnapshot::AvailableDot {
+                target_version: target_version.clone(),
+            }
+        }
+        UpdatePhaseState::ExternallyManaged { .. } => {
+            if updates.download_links.has_any() {
+                UpdateStatusBadgeSnapshot::AvailableDot {
+                    target_version: updates.current_version.clone(),
+                }
+            } else {
+                UpdateStatusBadgeSnapshot::None
+            }
+        }
+        UpdatePhaseState::Downloading {
+            progress_percent, ..
+        } => UpdateStatusBadgeSnapshot::Progress {
+            progress_percent: *progress_percent,
+            paused: false,
+        },
+        UpdatePhaseState::Paused {
+            progress_percent, ..
+        } => UpdateStatusBadgeSnapshot::Progress {
+            progress_percent: *progress_percent,
+            paused: true,
+        },
+        UpdatePhaseState::Verifying { .. } | UpdatePhaseState::Staging { .. } => {
+            UpdateStatusBadgeSnapshot::Progress {
+                progress_percent: Some(100),
+                paused: false,
+            }
+        }
+        UpdatePhaseState::ReadyToRestart {
+            requires_elevation, ..
+        } => UpdateStatusBadgeSnapshot::ReadyToRestart {
+            requires_elevation: *requires_elevation,
+        },
+        UpdatePhaseState::Failed { .. } => UpdateStatusBadgeSnapshot::Error,
+    }
+}
+
+/// 映射安装目录权限形态到 `unbound-settings` 视图枚举。
+#[must_use]
+pub const fn map_install_capability(capability: InstallCapability) -> UpdateInstallCapability {
+    match capability {
+        InstallCapability::WritableUserOrPortable => {
+            UpdateInstallCapability::WritableUserOrPortable
+        }
+        InstallCapability::RequiresElevationUac => UpdateInstallCapability::RequiresElevationUac,
+        InstallCapability::ManagedReadOnly => UpdateInstallCapability::ManagedReadOnly,
+    }
+}
+
+/// 映射手动下载链接集合到 `unbound-settings` 视图结构。
+#[must_use]
+pub fn map_download_links(links: &UpdateDownloadLinks) -> SettingsDownloadLinks {
+    SettingsDownloadLinks {
+        mirror_url: links.mirror_url.clone(),
+        direct_url: links.direct_url.clone(),
+        release_page_url: links.release_page_url.clone(),
+    }
+}
+
+/// 映射增量下载指标到 `unbound-settings` 视图结构。
+#[must_use]
+pub const fn map_delta_metrics(delta: &UpdateDeltaMetrics) -> UpdateDeltaSummary {
+    UpdateDeltaSummary {
+        download_bytes: delta.download_bytes,
+        full_package_bytes: delta.full_package_bytes,
+        skipped_components: delta.skipped_components,
+        is_incremental: delta.is_incremental,
+    }
+}
+
+/// 将共享网络档案转换为 `unbound-settings` 的 [`NetworkSettingsState`] 视图态。
+#[must_use]
+pub fn profile_to_network_settings(
+    profile: &SharedNetworkProfile,
+    mode: NetworkProfileMode,
+) -> NetworkSettingsState {
+    let profile_mode = match mode {
+        NetworkProfileMode::InheritShared => SettingsNetworkProfileMode::Shared,
+        NetworkProfileMode::AppOverride => SettingsNetworkProfileMode::AppOverride,
+    };
+    let proxy_mode = match profile.proxy.mode {
+        ProxyMode::Auto => SettingsProxyMode::Auto,
+        ProxyMode::Manual => SettingsProxyMode::Manual,
+        ProxyMode::Direct => SettingsProxyMode::Direct,
+    };
+    let ep = &profile.proxy.manual;
+    let protocol = match ep.protocol {
+        ProxyProtocol::Http => SettingsProxyProtocol::Http,
+        ProxyProtocol::Https => SettingsProxyProtocol::Https,
+        ProxyProtocol::Socks5 => SettingsProxyProtocol::Socks5,
+    };
+    let (username, password_set) = match &ep.auth {
+        Some(auth) => (
+            auth.username.clone(),
+            auth.password.as_deref().is_some_and(|p| !p.is_empty()),
+        ),
+        None => (String::new(), false),
+    };
+    let host = ep.host.clone();
+    let port = ep.port;
+
+    let mirror_rules = profile
+        .mirror_rules
+        .iter()
+        .map(|rule| MirrorRuleView {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+            enabled: rule.enabled,
+            source_hosts: rule.match_patterns.clone(),
+            mode: match rule.mode {
+                MirrorRuleMode::PrefixWrap => MirrorRewriteMode::PrefixWrap,
+                MirrorRuleMode::HostReplace => MirrorRewriteMode::HostReplace,
+            },
+            target: rule.target.clone(),
+            priority: u32::try_from(rule.priority).unwrap_or(0),
+            bypass_proxy: rule.bypass_proxy,
+            fallback_to_origin: rule.fallback_to_origin,
+            builtin: rule.is_builtin_github_mirror(),
+            probe_status: match rule.last_latency_ms {
+                Some(latency_ms) => MirrorProbeStatus::Reachable {
+                    latency_ms: u32::try_from(latency_ms).unwrap_or(u32::MAX),
+                },
+                None => MirrorProbeStatus::Idle,
+            },
+        })
+        .collect();
+
+    NetworkSettingsState {
+        profile_mode,
+        proxy: ProxySettingsView {
+            mode: proxy_mode,
+            protocol,
+            host,
+            port,
+            username,
+            password_set,
+            password_draft: String::new(),
+            bypass_list: profile.proxy.no_proxy.clone(),
+            timeout_secs: u16::try_from(profile.proxy.timeout_secs).unwrap_or(u16::MAX),
+            detected_system_proxy: None,
+        },
+        mirror_rules,
+        is_dirty: false,
+        connectivity_status: None,
+        probing_all: false,
+    }
+}
+
+/// 将 `unbound-settings` 的网络表单草稿写回 [`SharedNetworkProfile`]（保留未改动的已存代理密码）。
+#[must_use]
+pub fn network_settings_to_profile(
+    view: &NetworkSettingsState,
+    existing: &SharedNetworkProfile,
+) -> SharedNetworkProfile {
+    let mut profile = existing.clone();
+    profile.proxy.mode = match view.proxy.mode {
+        SettingsProxyMode::Auto => ProxyMode::Auto,
+        SettingsProxyMode::Manual => ProxyMode::Manual,
+        SettingsProxyMode::Direct => ProxyMode::Direct,
+    };
+    profile.proxy.timeout_secs = u64::from(view.proxy.clamped_timeout_secs());
+    profile.proxy.no_proxy = view.proxy.bypass_list.clone();
+
+    if view.proxy.host.trim().is_empty() {
+        profile.proxy.manual = ManualProxyEndpoint::default();
+    } else {
+        let protocol = match view.proxy.protocol {
+            SettingsProxyProtocol::Http => ProxyProtocol::Http,
+            SettingsProxyProtocol::Https => ProxyProtocol::Https,
+            SettingsProxyProtocol::Socks5 => ProxyProtocol::Socks5,
+        };
+        let existing_password = existing
+            .proxy
+            .manual
+            .auth
+            .as_ref()
+            .and_then(|a| a.password.clone())
+            .unwrap_or_default();
+        let password = if !view.proxy.password_draft.is_empty() {
+            view.proxy.password_draft.clone()
+        } else if view.proxy.password_set {
+            existing_password
+        } else {
+            String::new()
+        };
+        let auth = if view.proxy.username.trim().is_empty() && password.is_empty() {
+            None
+        } else {
+            Some(ProxyAuth::new(view.proxy.username.trim(), password))
+        };
+        profile.proxy.manual = ManualProxyEndpoint {
+            protocol,
+            host: view.proxy.host.trim().to_string(),
+            port: view.proxy.port,
+            auth,
+        };
+    }
+
+    profile.mirror_rules = view
+        .mirror_rules
+        .iter()
+        .map(|rule| UrlMirrorRule {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+            enabled: rule.enabled,
+            match_patterns: rule.source_hosts.clone(),
+            mode: match rule.mode {
+                MirrorRewriteMode::PrefixWrap => MirrorRuleMode::PrefixWrap,
+                MirrorRewriteMode::HostReplace => MirrorRuleMode::HostReplace,
+            },
+            target: rule.target.clone(),
+            priority: i32::try_from(rule.priority).unwrap_or(i32::MAX),
+            bypass_proxy: rule.bypass_proxy,
+            fallback_to_origin: rule.fallback_to_origin,
+            last_latency_ms: match rule.probe_status {
+                MirrorProbeStatus::Reachable { latency_ms } => Some(u64::from(latency_ms)),
+                _ => None,
+            },
+            builtin: rule.builtin,
+        })
+        .collect();
+
+    profile
+}
+
+/// 应用更新运行时后端策略接缝（隔离真实 HTTP、镜像测速、系统代理探测与外部进程拉起）。
+pub trait UpdaterBackend: Send + Sync {
+    /// 基于当前生效的网络档案构造制品下载器。
+    fn build_fetcher(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+    ) -> UpdaterResult<Arc<dyn ArtifactFetcher>>;
+
+    /// 对单条镜像规则执行主动探针测速。
+    fn probe_mirror(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        rule: &UrlMirrorRule,
+    ) -> MirrorProbeResult;
+
+    /// 使用当前网络档案执行连通性自检，返回面向用户的脱敏摘要。
+    fn test_connectivity(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        probe_url: &str,
+    ) -> Result<String, String>;
+
+    /// 探测当前操作系统代理配置。
+    fn detect_system_proxy(&self) -> DetectedSystemProxy;
+
+    /// 从用户指定 URL 拉取镜像规则文本（TOML / JSON）。
+    fn fetch_rules_document(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        url: &str,
+    ) -> UpdaterResult<String>;
+
+    /// 返回外部更新器进程启动器。
+    fn process_launcher(&self) -> Arc<dyn ProcessLauncher>;
+}
+
+/// 生产环境默认更新后端实现（委托 [`MirrorHttpClient`] 与 [`SystemProcessLauncher`]）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DefaultUpdaterBackend;
+
+impl UpdaterBackend for DefaultUpdaterBackend {
+    fn build_fetcher(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+    ) -> UpdaterResult<Arc<dyn ArtifactFetcher>> {
+        let client = MirrorHttpClient::new(profile.clone(), user_agent)?;
+        Ok(Arc::new(MirrorArtifactFetcher::new(client)))
+    }
+
+    fn probe_mirror(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        rule: &UrlMirrorRule,
+    ) -> MirrorProbeResult {
+        match MirrorHttpClient::new(profile.clone(), user_agent) {
+            Ok(client) => client.probe_mirror_rule(rule, None),
+            Err(err) => MirrorProbeResult {
+                rule_id: rule.id.clone(),
+                probed_url: rule.target.clone(),
+                reachable: false,
+                latency_ms: None,
+                status_code: None,
+                method_used: "NONE",
+                band: MirrorLatencyBand::SlowOrFailed,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    fn test_connectivity(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        probe_url: &str,
+    ) -> Result<String, String> {
+        let client = MirrorHttpClient::new(profile.clone(), user_agent)
+            .map_err(|err| format!("failed to build HTTP client: {err}"))?;
+        let started = Instant::now();
+        let resp = client
+            .get_bytes(probe_url, &MirrorRequestOptions::public_read_only(), None)
+            .map_err(|err| format!("connectivity check failed: {err}"))?;
+        let elapsed_ms = started.elapsed().as_millis();
+        let via = resp
+            .active_mirror_name
+            .unwrap_or_else(|| String::from("direct"));
+        Ok(format!(
+            "Reachable via {via} (HTTP {}, {elapsed_ms} ms)",
+            resp.status_code
+        ))
+    }
+
+    fn detect_system_proxy(&self) -> DetectedSystemProxy {
+        detect_system_proxy()
+    }
+
+    fn fetch_rules_document(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        url: &str,
+    ) -> UpdaterResult<String> {
+        let client = MirrorHttpClient::new(profile.clone(), user_agent)?;
+        let resp = client.get_bytes(url, &MirrorRequestOptions::public_read_only(), None)?;
+        String::from_utf8(resp.bytes).map_err(|err| {
+            UpdaterError::InvalidConfig(format!("imported mirror rules are not valid UTF-8: {err}"))
+        })
+    }
+
+    fn process_launcher(&self) -> Arc<dyn ProcessLauncher> {
+        Arc::new(SystemProcessLauncher)
+    }
+}
+
+struct RuntimeSharedState {
+    updates: UpdateSettingsState,
+    network: NetworkSettingsState,
+    probe_overrides: BTreeMap<String, MirrorProbeStatus>,
+    last_check: Option<UpdateCheckSummary>,
+    auto_check_triggered: bool,
+    active_target_version: Option<String>,
+}
+
+/// 统一应用级更新与网络设置运行时。
+///
+/// 封装全部后台线程调度、代理热重载、镜像测速、权限三分类边界、启动 `auto_check` 与退出 `on_exit` 交接。
+pub struct AppUpdaterRuntime {
+    config: AppUpdaterConfig,
+    coordinator: Arc<UpdateCoordinator>,
+    backend: Arc<dyn UpdaterBackend>,
+    profile_store: Arc<Mutex<NetworkProfileStore>>,
+    active_profile: Arc<Mutex<SharedNetworkProfile>>,
+    shared: Arc<Mutex<RuntimeSharedState>>,
+    inflight_workers: Arc<AtomicUsize>,
+    install_capability: InstallCapability,
+}
+
+impl std::fmt::Debug for AppUpdaterRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppUpdaterRuntime")
+            .field("config", &self.config)
+            .field("install_capability", &self.install_capability)
+            .field(
+                "inflight_workers",
+                &self.inflight_workers.load(Ordering::Relaxed),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppUpdaterRuntime {
+    /// 使用生产默认后端初始化应用更新运行时。
+    pub fn new(config: AppUpdaterConfig) -> UpdaterResult<Self> {
+        Self::with_backend(config, Arc::new(DefaultUpdaterBackend))
+    }
+
+    /// 使用自定义 [`UpdaterBackend`] 接缝初始化运行时（供确定性离线测试使用）。
+    pub fn with_backend(
+        config: AppUpdaterConfig,
+        backend: Arc<dyn UpdaterBackend>,
+    ) -> UpdaterResult<Self> {
+        let app_dir = config.resolved_app_dir();
+        let install_capability = config
+            .install_capability_override
+            .unwrap_or_else(|| detect_install_capability(&app_dir));
+
+        let shared_profile_path =
+            crate::network::resolve_shared_profile_path(config.network_namespace.as_deref());
+        let mut store = NetworkProfileStore::new(
+            shared_profile_path,
+            config.app_network_profile_path.clone(),
+            NetworkProfileMode::InheritShared,
+        );
+        let initial_profile = match store.reload_if_changed() {
+            Ok((profile, _)) => profile.clone(),
+            Err(_) => SharedNetworkProfile::default(),
+        };
+
+        let mut updates = UpdateSettingsState {
+            channel: config.channel.clone(),
+            auto_check: config.auto_check,
+            apply_on_exit: config.apply_on_exit,
+            current_version: config.current_version.clone(),
+            install_capability: map_install_capability(install_capability),
+            allowed_release_repo: Some(config.repo.clone()),
+            ..UpdateSettingsState::default()
+        };
+        if install_capability == InstallCapability::ManagedReadOnly {
+            updates.phase = UpdatePhaseState::ExternallyManaged {
+                manager_hint: config
+                    .managed_readonly_hint
+                    .clone()
+                    .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
+            };
+        }
+
+        let network =
+            profile_to_network_settings(&initial_profile, NetworkProfileMode::InheritShared);
+
+        let shared = Arc::new(Mutex::new(RuntimeSharedState {
+            updates,
+            network,
+            probe_overrides: BTreeMap::new(),
+            last_check: None,
+            auto_check_triggered: false,
+            active_target_version: None,
+        }));
+
+        let shared_for_progress = Arc::clone(&shared);
+        let wake_for_progress = config.on_wake.clone();
+        let reporter = ThrottledProgressReporter::new(Arc::new(move |snap| {
+            apply_progress_snapshot(&shared_for_progress, &snap);
+            if let Some(ref wake) = wake_for_progress {
+                wake();
+            }
+        }));
+        let coordinator = Arc::new(UpdateCoordinator::new(reporter));
+
+        Ok(Self {
+            config,
+            coordinator,
+            backend,
+            profile_store: Arc::new(Mutex::new(store)),
+            active_profile: Arc::new(Mutex::new(initial_profile)),
+            shared,
+            inflight_workers: Arc::new(AtomicUsize::new(0)),
+            install_capability,
+        })
+    }
+
+    /// 返回当前生效的运行时配置引用。
+    #[must_use]
+    pub fn config(&self) -> &AppUpdaterConfig {
+        &self.config
+    }
+
+    /// 返回底层 [`UpdateCoordinator`] 引用。
+    #[must_use]
+    pub fn coordinator(&self) -> &Arc<UpdateCoordinator> {
+        &self.coordinator
+    }
+
+    /// 返回当前安装目录的更新权限形态。
+    #[must_use]
+    pub const fn install_capability(&self) -> InstallCapability {
+        self.install_capability
+    }
+
+    /// 返回当前生效的共享网络档案快照。
+    #[must_use]
+    pub fn active_profile(&self) -> SharedNetworkProfile {
+        self.active_profile
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 在应用启动阶段按 `auto_check` 偏好幂等触发一次后台更新检查。
+    ///
+    /// 返回 `true` 表示本次调用成功启动了后台检查；若已触发过或 `auto_check == false` 则返回 `false`。
+    pub fn maybe_trigger_startup_auto_check(&self) -> bool {
+        let should_run = {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.auto_check_triggered || !guard.updates.auto_check {
+                false
+            } else {
+                guard.auto_check_triggered = true;
+                true
+            }
+        };
+        if should_run {
+            self.check_for_updates()
+        } else {
+            false
+        }
+    }
+
+    /// 在后台线程中检查远端增量更新清单（只读预检，不写入安装目录）。
+    pub fn check_for_updates(&self) -> bool {
+        if self.coordinator.is_busy() {
+            return false;
+        }
+        let coordinator = Arc::clone(&self.coordinator);
+        let backend = Arc::clone(&self.backend);
+        let shared = Arc::clone(&self.shared);
+        let profile = self.active_profile();
+        let req = self.build_incremental_request();
+        let user_agent = self.config.user_agent();
+        let capability = self.install_capability;
+        let managed_hint = self
+            .config
+            .managed_readonly_hint
+            .clone()
+            .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT));
+        let wake = self.config.on_wake.clone();
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+
+        {
+            let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.updates.phase = UpdatePhaseState::Checking;
+        }
+        notify_wake(&wake);
+
+        thread::spawn(move || {
+            let _guard = worker_guard;
+            let fetcher = match backend.build_fetcher(&profile, &user_agent) {
+                Ok(f) => f,
+                Err(err) => {
+                    record_runtime_failure(&shared, &err, false);
+                    notify_wake(&wake);
+                    return;
+                }
+            };
+
+            match coordinator.check_incremental_update(fetcher.as_ref(), &req, None) {
+                Ok(summary) => {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    let delta = map_delta_metrics(&summary.delta);
+                    guard.updates.download_links = map_download_links(&summary.download_links);
+                    guard.updates.active_delta = Some(delta);
+                    guard.updates.last_checked_display = Some(summary.published_at.clone());
+                    guard.active_target_version = Some(summary.target_version.clone());
+
+                    if !summary.update_available {
+                        guard.updates.phase = if capability == InstallCapability::ManagedReadOnly {
+                            UpdatePhaseState::ExternallyManaged {
+                                manager_hint: managed_hint,
+                            }
+                        } else {
+                            UpdatePhaseState::UpToDate
+                        };
+                    } else if capability == InstallCapability::ManagedReadOnly {
+                        guard.updates.phase = UpdatePhaseState::ExternallyManaged {
+                            manager_hint: managed_hint,
+                        };
+                        guard.updates.manual_download_expanded = Some(true);
+                    } else {
+                        guard.updates.phase = UpdatePhaseState::Available {
+                            target_version: summary.target_version.clone(),
+                            published_date: Some(summary.published_at.clone()),
+                            delta,
+                            release_notes: Vec::new(),
+                            raw_release_notes: None,
+                        };
+                    }
+                    guard.last_check = Some(summary);
+                }
+                Err(err) => {
+                    record_runtime_failure(&shared, &err, false);
+                }
+            }
+            notify_wake(&wake);
+        });
+
+        true
+    }
+
+    /// 在后台线程中执行增量下载、校验与隔离暂存（支持断点续传；只读受管目录直接阻断并引导手动下载）。
+    pub fn download_update(&self) -> bool {
+        if self.install_capability == InstallCapability::ManagedReadOnly {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.updates.phase = UpdatePhaseState::ExternallyManaged {
+                manager_hint: self
+                    .config
+                    .managed_readonly_hint
+                    .clone()
+                    .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
+            };
+            guard.updates.manual_download_expanded = Some(true);
+            drop(guard);
+            notify_wake(&self.config.on_wake);
+            return false;
+        }
+        if self.coordinator.is_busy() {
+            return false;
+        }
+
+        let coordinator = Arc::clone(&self.coordinator);
+        let backend = Arc::clone(&self.backend);
+        let shared = Arc::clone(&self.shared);
+        let profile = self.active_profile();
+        let req = self.build_incremental_request();
+        let user_agent = self.config.user_agent();
+        let capability = self.install_capability;
+        let wake = self.config.on_wake.clone();
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+
+        thread::spawn(move || {
+            let _guard = worker_guard;
+            let fetcher = match backend.build_fetcher(&profile, &user_agent) {
+                Ok(f) => f,
+                Err(err) => {
+                    record_runtime_failure(&shared, &err, false);
+                    notify_wake(&wake);
+                    return;
+                }
+            };
+
+            match coordinator.stage_incremental_update(fetcher.as_ref(), &req, None) {
+                Ok(report) => {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.updates.active_delta = Some(map_delta_metrics(&report.delta));
+                    guard.updates.staged_verification_level = UpdateVerificationLevel::Verified;
+                    guard.active_target_version = Some(report.target_version.clone());
+                    guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                        target_version: report.target_version,
+                        requires_elevation: report.handoff.requires_elevation
+                            || capability.requires_elevation(),
+                    };
+                }
+                Err(UpdaterError::Paused) => {
+                    sync_phase_from_coordinator(&shared, &coordinator);
+                }
+                Err(UpdaterError::Cancelled) => {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.updates.phase = UpdatePhaseState::Cancelled;
+                }
+                Err(err) => {
+                    let phase = coordinator.phase();
+                    let can_resume = matches!(
+                        phase,
+                        CoordinatorPhase::Failed {
+                            can_resume: true,
+                            ..
+                        }
+                    );
+                    record_runtime_failure(&shared, &err, can_resume);
+                }
+            }
+            notify_wake(&wake);
+        });
+
+        true
+    }
+
+    /// 暂停当前正在进行的下载任务（保留磁盘 `.part` 与下载缓存以支持续传）。
+    pub fn pause_download(&self) -> bool {
+        self.coordinator.pause_active().is_some()
+    }
+
+    /// 从磁盘断点恢复或重试下载任务。
+    pub fn resume_download(&self) -> bool {
+        self.download_update()
+    }
+
+    /// 取消当前正在进行的检查或下载任务。
+    pub fn cancel_active(&self) -> bool {
+        self.coordinator.cancel_active().is_some()
+    }
+
+    /// 在后台线程中校验并暂存用户选择的本地离线安装包。
+    pub fn stage_local_package(&self, path: PathBuf, expected_sha256: Option<String>) -> bool {
+        if self.install_capability == InstallCapability::ManagedReadOnly {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.updates.phase = UpdatePhaseState::ExternallyManaged {
+                manager_hint: self
+                    .config
+                    .managed_readonly_hint
+                    .clone()
+                    .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
+            };
+            drop(guard);
+            notify_wake(&self.config.on_wake);
+            return false;
+        }
+        if self.coordinator.is_busy() {
+            return false;
+        }
+
+        let coordinator = Arc::clone(&self.coordinator);
+        let shared = Arc::clone(&self.shared);
+        let capability = self.install_capability;
+        let wake = self.config.on_wake.clone();
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+
+        let relaunch_exe = self.config.resolved_relaunch_exe();
+        let expected_executable_name = relaunch_exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map_or_else(|| self.config.app_name.clone(), str::to_owned);
+
+        let req = LocalPackageStageRequest {
+            archive_path: path,
+            expected_executable_name,
+            target_version: None,
+            app_dir: self.config.resolved_app_dir(),
+            updates_dir: self.config.resolved_updates_dir(),
+            updater_binary: self.config.resolved_updater_binary(),
+            relaunch_exe,
+            expected_sha256: expected_sha256.filter(|s| !s.trim().is_empty()),
+            signature_verifier: self.config.signature_verifier.clone(),
+        };
+
+        thread::spawn(move || {
+            let _guard = worker_guard;
+            match coordinator.stage_local_package(&req, None) {
+                Ok(report) => {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.updates.staged_verification_level = match report.verification_level {
+                        LocalPackageVerificationLevel::SignedManifest
+                        | LocalPackageVerificationLevel::HashVerified => {
+                            UpdateVerificationLevel::Verified
+                        }
+                        LocalPackageVerificationLevel::LocalUnverified => {
+                            UpdateVerificationLevel::LocalUnverified
+                        }
+                    };
+                    guard.active_target_version = Some(report.target_version.clone());
+                    guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                        target_version: report.target_version,
+                        requires_elevation: report.handoff.requires_elevation
+                            || capability.requires_elevation(),
+                    };
+                }
+                Err(err) => {
+                    record_runtime_failure(&shared, &err, false);
+                }
+            }
+            notify_wake(&wake);
+        });
+
+        true
+    }
+
+    /// 显式提交已暂存更新并拉起外部更新器进程（Windows 受保护目录自动走 UAC 提权）。
+    pub fn commit_and_restart(&self) -> UpdaterResult<ExternalUpdaterLaunchPlan> {
+        if self.install_capability == InstallCapability::ManagedReadOnly {
+            return Err(UpdaterError::ManagedReadOnlyInstall {
+                target_dir: self
+                    .config
+                    .resolved_app_dir()
+                    .to_string_lossy()
+                    .into_owned(),
+            });
+        }
+        let updates_dir = self.config.resolved_updates_dir();
+        let launcher = self.backend.process_launcher();
+        self.coordinator
+            .commit_and_restart(&updates_dir, launcher.as_ref())
+    }
+
+    /// 宿主正常退出钩子：若开启了 `apply_on_exit` 且存在有效未过期的 `pending-update.json`，
+    /// 则在退出临界区拉起外部更新器进程。
+    pub fn on_exit(&self) -> UpdaterResult<Option<ExternalUpdaterLaunchPlan>> {
+        let apply_on_exit = {
+            let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.updates.apply_on_exit
+        };
+        if !apply_on_exit || self.install_capability == InstallCapability::ManagedReadOnly {
+            return Ok(None);
+        }
+        let updates_dir = self.config.resolved_updates_dir();
+        let launcher = self.backend.process_launcher();
+        self.coordinator.on_exit(&updates_dir, launcher.as_ref())
+    }
+
+    /// 保存网络配置草稿至活跃档案并立即热重载生效。
+    pub fn save_network_settings(&self, draft: &NetworkSettingsState) -> UpdaterResult<()> {
+        let existing = self.active_profile();
+        let updated = network_settings_to_profile(draft, &existing);
+        updated.validate()?;
+
+        let mode = match draft.profile_mode {
+            SettingsNetworkProfileMode::Shared => NetworkProfileMode::InheritShared,
+            SettingsNetworkProfileMode::AppOverride => NetworkProfileMode::AppOverride,
+        };
+        {
+            let mut store = self
+                .profile_store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            store.set_mode(mode);
+            store.save_active(&updated)?;
+        }
+        {
+            let mut active = self
+                .active_profile
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *active = updated.clone();
+        }
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.network = profile_to_network_settings(&updated, mode);
+            guard.network.is_dirty = false;
+        }
+        notify_wake(&self.config.on_wake);
+        Ok(())
+    }
+
+    /// 放弃未保存的网络设置草稿并恢复为当前已持久化的网络档案快照。
+    #[must_use]
+    pub fn discard_network_draft(&self) -> NetworkSettingsState {
+        let (profile, mode) = {
+            let mut store = self
+                .profile_store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mode = if store.active_path() == store.shared_path() {
+                NetworkProfileMode::InheritShared
+            } else {
+                NetworkProfileMode::AppOverride
+            };
+            let profile = match store.reload_if_changed() {
+                Ok((p, _)) => p.clone(),
+                Err(_) => store.cached().clone(),
+            };
+            (profile, mode)
+        };
+        {
+            let mut active = self
+                .active_profile
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *active = profile.clone();
+        }
+        let view = profile_to_network_settings(&profile, mode);
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.network = view.clone();
+        }
+        view
+    }
+
+    /// 切换网络档案模式（共享档案 / 应用独立覆盖）并加载对应档案。
+    pub fn set_network_profile_mode(
+        &self,
+        mode: SettingsNetworkProfileMode,
+    ) -> NetworkSettingsState {
+        let target_mode = match mode {
+            SettingsNetworkProfileMode::Shared => NetworkProfileMode::InheritShared,
+            SettingsNetworkProfileMode::AppOverride => NetworkProfileMode::AppOverride,
+        };
+        let profile = {
+            let mut store = self
+                .profile_store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            store.set_mode(target_mode);
+            match store.reload_if_changed() {
+                Ok((p, _)) => p.clone(),
+                Err(_) => store.cached().clone(),
+            }
+        };
+        {
+            let mut active = self
+                .active_profile
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *active = profile.clone();
+        }
+        let view = profile_to_network_settings(&profile, target_mode);
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.network = view.clone();
+        }
+        view
+    }
+
+    /// 异步探测操作系统代理配置并写回状态。
+    pub fn detect_system_proxy_async(&self) {
+        let backend = Arc::clone(&self.backend);
+        let shared = Arc::clone(&self.shared);
+        let wake = self.config.on_wake.clone();
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+
+        thread::spawn(move || {
+            let _guard = worker_guard;
+            let detected = backend.detect_system_proxy();
+            let summary = format_detected_system_proxy(&detected);
+            {
+                let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.network.proxy.detected_system_proxy = Some(summary);
+            }
+            notify_wake(&wake);
+        });
+    }
+
+    /// 使用当前生效配置异步执行网络连通性自检。
+    pub fn test_connectivity_async(&self) {
+        let backend = Arc::clone(&self.backend);
+        let shared = Arc::clone(&self.shared);
+        let profile = self.active_profile();
+        let user_agent = self.config.user_agent();
+        let probe_url = self.build_incremental_request().manifest_url();
+        let wake = self.config.on_wake.clone();
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+
+        {
+            let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.network.connectivity_status = Some(String::from("Testing connectivity..."));
+        }
+        notify_wake(&wake);
+
+        thread::spawn(move || {
+            let _guard = worker_guard;
+            let status = match backend.test_connectivity(&profile, &user_agent, &probe_url) {
+                Ok(msg) | Err(msg) => msg,
+            };
+            {
+                let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.network.connectivity_status = Some(status);
+            }
+            notify_wake(&wake);
+        });
+    }
+
+    /// 异步对全部启用镜像规则执行探针测速。
+    pub fn probe_all_mirrors_async(&self) {
+        let backend = Arc::clone(&self.backend);
+        let shared = Arc::clone(&self.shared);
+        let profile = self.active_profile();
+        let user_agent = self.config.user_agent();
+        let wake = self.config.on_wake.clone();
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+
+        let rules: Vec<UrlMirrorRule> = profile
+            .mirror_rules
+            .iter()
+            .filter(|r| r.is_active())
+            .cloned()
+            .collect();
+
+        {
+            let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.network.probing_all = true;
+            for rule in &rules {
+                guard
+                    .probe_overrides
+                    .insert(rule.id.clone(), MirrorProbeStatus::Probing);
+            }
+            let state = &mut *guard;
+            apply_probe_overrides(&mut state.network, &state.probe_overrides);
+        }
+        notify_wake(&wake);
+
+        thread::spawn(move || {
+            let _guard = worker_guard;
+            for rule in &rules {
+                let result = backend.probe_mirror(&profile, &user_agent, rule);
+                let status = map_probe_result(&result);
+                let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.probe_overrides.insert(rule.id.clone(), status);
+                let state = &mut *guard;
+                apply_probe_overrides(&mut state.network, &state.probe_overrides);
+                drop(guard);
+                notify_wake(&wake);
+            }
+            {
+                let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.network.probing_all = false;
+            }
+            notify_wake(&wake);
+        });
+    }
+
+    /// 异步对指定 ID 的单条镜像规则执行探针测速。
+    pub fn probe_single_mirror_async(&self, rule_id: String) {
+        let backend = Arc::clone(&self.backend);
+        let shared = Arc::clone(&self.shared);
+        let profile = self.active_profile();
+        let user_agent = self.config.user_agent();
+        let wake = self.config.on_wake.clone();
+
+        let Some(rule) = profile
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == rule_id)
+            .cloned()
+        else {
+            return;
+        };
+
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+        {
+            let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .probe_overrides
+                .insert(rule_id.clone(), MirrorProbeStatus::Probing);
+            let state = &mut *guard;
+            apply_probe_overrides(&mut state.network, &state.probe_overrides);
+        }
+        notify_wake(&wake);
+
+        thread::spawn(move || {
+            let _guard = worker_guard;
+            let result = backend.probe_mirror(&profile, &user_agent, &rule);
+            let status = map_probe_result(&result);
+            {
+                let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.probe_overrides.insert(rule_id, status);
+                let state = &mut *guard;
+                apply_probe_overrides(&mut state.network, &state.probe_overrides);
+            }
+            notify_wake(&wake);
+        });
+    }
+
+    /// 恢复内置公开 HTTPS GitHub 镜像预设并热重载保存。
+    pub fn restore_builtin_mirrors(&self) -> UpdaterResult<NetworkSettingsState> {
+        let mut profile = self.active_profile();
+        let _ = profile.restore_builtin_github_mirrors();
+        let mode = {
+            let mut store = self
+                .profile_store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            store.save_active(&profile)?;
+            if store.active_path() == store.shared_path() {
+                NetworkProfileMode::InheritShared
+            } else {
+                NetworkProfileMode::AppOverride
+            }
+        };
+        {
+            let mut active = self
+                .active_profile
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *active = profile.clone();
+        }
+        let view = profile_to_network_settings(&profile, mode);
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.network = view.clone();
+        }
+        notify_wake(&self.config.on_wake);
+        Ok(view)
+    }
+
+    /// 从 TOML / JSON 文本导入网络档案并热重载生效。
+    pub fn import_network_profile_str(&self, raw: &str) -> UpdaterResult<NetworkSettingsState> {
+        let imported = SharedNetworkProfile::import_from_str(raw)?;
+        imported.validate()?;
+        let mode = {
+            let mut store = self
+                .profile_store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            store.save_active(&imported)?;
+            if store.active_path() == store.shared_path() {
+                NetworkProfileMode::InheritShared
+            } else {
+                NetworkProfileMode::AppOverride
+            }
+        };
+        {
+            let mut active = self
+                .active_profile
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *active = imported.clone();
+        }
+        let view = profile_to_network_settings(&imported, mode);
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.network = view.clone();
+        }
+        notify_wake(&self.config.on_wake);
+        Ok(view)
+    }
+
+    /// 导出脱敏后的当前网络档案 TOML 文本（默认剥离代理密码）。
+    pub fn export_network_profile_toml(&self) -> UpdaterResult<String> {
+        self.active_profile().export_toml_redacted()
+    }
+
+    /// 从用户指定 URL 异步导入镜像规则集并更新当前档案。
+    pub fn import_mirror_rules_from_url_async(&self, url: String) {
+        let backend = Arc::clone(&self.backend);
+        let shared = Arc::clone(&self.shared);
+        let profile_store = Arc::clone(&self.profile_store);
+        let active_profile = Arc::clone(&self.active_profile);
+        let profile = self.active_profile();
+        let user_agent = self.config.user_agent();
+        let wake = self.config.on_wake.clone();
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+
+        thread::spawn(move || {
+            let _guard = worker_guard;
+            match backend.fetch_rules_document(&profile, &user_agent, &url) {
+                Ok(raw) => match SharedNetworkProfile::import_from_str(&raw) {
+                    Ok(imported) => {
+                        let mut merged = profile;
+                        merged.mirror_rules = imported.mirror_rules;
+                        if let Err(err) = merged.validate() {
+                            let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            guard.network.connectivity_status =
+                                Some(format!("Imported rules invalid: {err}"));
+                            notify_wake(&wake);
+                            return;
+                        }
+                        let mode = {
+                            let mut store =
+                                profile_store.lock().unwrap_or_else(PoisonError::into_inner);
+                            let _ = store.save_active(&merged);
+                            if store.active_path() == store.shared_path() {
+                                NetworkProfileMode::InheritShared
+                            } else {
+                                NetworkProfileMode::AppOverride
+                            }
+                        };
+                        {
+                            let mut active = active_profile
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner);
+                            *active = merged.clone();
+                        }
+                        {
+                            let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            guard.network = profile_to_network_settings(&merged, mode);
+                            guard.network.connectivity_status = Some(format!(
+                                "Imported {} mirror rule(s)",
+                                merged.mirror_rules.len()
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard.network.connectivity_status =
+                            Some(format!("Failed to parse imported rules: {err}"));
+                    }
+                },
+                Err(err) => {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.network.connectivity_status =
+                        Some(format!("Failed to download rules from URL: {err}"));
+                }
+            }
+            notify_wake(&wake);
+        });
+    }
+
+    /// 将更新偏好变更同步到运行时（通道、启动自动检查、退出自动交接）。
+    pub fn update_preferences(
+        &self,
+        channel: UpdateChannel,
+        auto_check: bool,
+        apply_on_exit: bool,
+    ) {
+        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.updates.channel = channel;
+        guard.updates.auto_check = auto_check;
+        guard.updates.apply_on_exit = apply_on_exit;
+    }
+
+    /// 将运行时权威状态投影同步至 [`SettingsState`]（保留用户尚未保存的网络草稿编辑）。
+    pub fn sync_to_settings(&self, settings: &mut SettingsState) {
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+
+        // 同步更新状态（保留用户 UI 折叠与输入框缓冲状态）
+        let prev_notes_expanded = settings.updates.release_notes_expanded;
+        let prev_manual_expanded = settings.updates.manual_download_expanded;
+        let prev_local_path = settings.updates.local_package_path.clone();
+        let prev_local_sha = settings.updates.local_package_sha256.clone();
+
+        settings.updates = guard.updates.clone();
+        settings.updates.release_notes_expanded = prev_notes_expanded;
+        if prev_manual_expanded.is_some() {
+            settings.updates.manual_download_expanded = prev_manual_expanded;
+        }
+        settings.updates.local_package_path = prev_local_path;
+        settings.updates.local_package_sha256 = prev_local_sha;
+
+        // 同步网络状态：若用户正在编辑未保存草稿，仅同步测速、连通性与系统代理探测结果
+        if settings.network.is_dirty {
+            settings.network.probing_all = guard.network.probing_all;
+            settings.network.connectivity_status = guard.network.connectivity_status.clone();
+            settings.network.proxy.detected_system_proxy =
+                guard.network.proxy.detected_system_proxy.clone();
+            apply_probe_overrides(&mut settings.network, &guard.probe_overrides);
+        } else {
+            settings.network = guard.network.clone();
+        }
+    }
+
+    /// 获取当前面向 `UpdateBanner` 的纯数据状态快照。
+    #[must_use]
+    pub fn banner_snapshot(&self) -> UpdateBannerSnapshot {
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        project_banner_snapshot(&guard.updates)
+    }
+
+    /// 获取当前面向 `UpdateStatusBadge` 的纯数据状态快照。
+    #[must_use]
+    pub fn badge_snapshot(&self) -> UpdateStatusBadgeSnapshot {
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        project_badge_snapshot(&guard.updates)
+    }
+
+    /// 等待所有后台工作线程完成（主要用于集成测试确定性同步）。
+    pub fn wait_for_idle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.inflight_workers.load(Ordering::Acquire) == 0 && !self.coordinator.is_busy() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.inflight_workers.load(Ordering::Acquire) == 0 && !self.coordinator.is_busy()
+    }
+
+    fn build_incremental_request(&self) -> IncrementalUpdateRequest {
+        IncrementalUpdateRequest {
+            target_platform: self.config.resolved_target_platform(),
+            asset_base_url: self.config.resolved_asset_base_url(),
+            manifest_url_override: self.config.manifest_url_override.clone(),
+            current_version: self.config.current_version.clone(),
+            app_dir: self.config.resolved_app_dir(),
+            updates_dir: self.config.resolved_updates_dir(),
+            updater_binary: self.config.resolved_updater_binary(),
+            relaunch_exe: self.config.resolved_relaunch_exe(),
+            signature_verifier: self.config.signature_verifier.clone(),
+            full_package_fallback: None,
+        }
+    }
+}
+
+/// 需要宿主平台壳层配合执行的边界动作（剪贴板、系统浏览器、原生文件框、应用退出）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeHostAction {
+    /// 将指定链接写入系统剪贴板。
+    CopyToClipboard(String),
+    /// 使用系统默认浏览器打开指定 URL。
+    OpenExternalUrl(String),
+    /// 弹出系统文件选择框以选择本地离线安装包。
+    BrowseLocalPackageFile,
+    /// 弹出系统文件选择框以导入外部网络档案。
+    ImportNetworkProfileFile,
+    /// 弹出系统保存对话框以导出脱敏网络档案 TOML。
+    ExportNetworkProfileFile {
+        /// 已脱敏的 TOML 文本内容。
+        suggested_toml: String,
+    },
+    /// 已成功拉起外部更新器，宿主应立即优雅退出主进程。
+    RequestAppExitAfterHandoff(ExternalUpdaterLaunchPlan),
+}
+
+/// [`UpdateSettingsBridge::handle_event`] 的分发结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeEventOutcome {
+    /// 事件已由更新/网络桥接器内部消费处理。
+    Handled,
+    /// 非更新/网络事件，交由宿主常规设置归约流程处理。
+    Ignored,
+    /// 已完成内部状态处理，并请求宿主执行特定平台动作。
+    HostAction(BridgeHostAction),
+}
+
+/// 面向 `unbound-settings` 的统一事件桥接器。
+///
+/// 宿主在事件循环中直接将 [`SettingsEvent`] 交给 [`UpdateSettingsBridge::handle_event`]，
+/// 并在渲染前调用 [`UpdateSettingsBridge::sync`] 即可零样板打通全部 `Network*` 与 `Update*` 事件。
+#[derive(Debug, Clone)]
+pub struct UpdateSettingsBridge {
+    runtime: Arc<AppUpdaterRuntime>,
+}
+
+impl UpdateSettingsBridge {
+    /// 使用 [`AppUpdaterRuntime`] 构造设置事件桥接器。
+    #[must_use]
+    pub fn new(runtime: Arc<AppUpdaterRuntime>) -> Self {
+        Self { runtime }
+    }
+
+    /// 便捷构造：直接通过 [`AppUpdaterConfig`] 初始化运行时与桥接器。
+    pub fn from_config(config: AppUpdaterConfig) -> UpdaterResult<Self> {
+        let runtime = Arc::new(AppUpdaterRuntime::new(config)?);
+        Ok(Self::new(runtime))
+    }
+
+    /// 返回底层 [`AppUpdaterRuntime`] 引用。
+    #[must_use]
+    pub fn runtime(&self) -> &Arc<AppUpdaterRuntime> {
+        &self.runtime
+    }
+
+    /// 启动阶段按 `auto_check` 触发一次自动更新检查。
+    pub fn maybe_trigger_startup_auto_check(&self) -> bool {
+        self.runtime.maybe_trigger_startup_auto_check()
+    }
+
+    /// 应用退出钩子：交接已暂存待应用的更新事务。
+    pub fn on_exit(&self) -> UpdaterResult<Option<ExternalUpdaterLaunchPlan>> {
+        self.runtime.on_exit()
+    }
+
+    /// 将最新运行时状态同步投影至 [`SettingsState`]。
+    pub fn sync(&self, settings: &mut SettingsState) {
+        self.runtime.sync_to_settings(settings);
+    }
+
+    /// 获取当前 `UpdateBanner` 纯数据状态快照。
+    #[must_use]
+    pub fn banner_snapshot(&self) -> UpdateBannerSnapshot {
+        self.runtime.banner_snapshot()
+    }
+
+    /// 获取当前 `UpdateStatusBadge` 纯数据状态快照。
+    #[must_use]
+    pub fn badge_snapshot(&self) -> UpdateStatusBadgeSnapshot {
+        self.runtime.badge_snapshot()
+    }
+
+    /// 统一处理全部 `SettingsEvent::Network*` 与 `SettingsEvent::Update*` 事件。
+    pub fn handle_event(
+        &self,
+        event: &SettingsEvent,
+        settings: &mut SettingsState,
+    ) -> BridgeEventOutcome {
+        match event {
+            // ── 更新模块：纯内存偏好与折叠状态 ──
+            SettingsEvent::UpdateSettingsChanged {
+                channel,
+                auto_check,
+                apply_on_exit,
+            } => {
+                apply_event(settings, event);
+                self.runtime
+                    .update_preferences(channel.clone(), *auto_check, *apply_on_exit);
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::UpdateReleaseNotesToggled(_)
+            | SettingsEvent::UpdateManualDownloadToggled(_)
+            | SettingsEvent::UpdateLocalPackagePathChanged(_)
+            | SettingsEvent::UpdateLocalPackageSha256Changed(_) => {
+                apply_event(settings, event);
+                BridgeEventOutcome::Handled
+            }
+
+            // ── 更新模块：异步操作意图 ──
+            SettingsEvent::UpdateCheckRequested => {
+                let _ = self.runtime.check_for_updates();
+                self.runtime.sync_to_settings(settings);
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::UpdateDownloadRequested => {
+                let _ = self.runtime.download_update();
+                self.runtime.sync_to_settings(settings);
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::UpdatePauseRequested => {
+                let _ = self.runtime.pause_download();
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::UpdateResumeRequested => {
+                let _ = self.runtime.resume_download();
+                self.runtime.sync_to_settings(settings);
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::UpdateCancelRequested => {
+                let _ = self.runtime.cancel_active();
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::UpdateRestartNowRequested => match self.runtime.commit_and_restart() {
+                Ok(plan) => BridgeEventOutcome::HostAction(
+                    BridgeHostAction::RequestAppExitAfterHandoff(plan),
+                ),
+                Err(err) => {
+                    record_runtime_failure(&self.runtime.shared, &err, false);
+                    self.runtime.sync_to_settings(settings);
+                    BridgeEventOutcome::Handled
+                }
+            },
+            SettingsEvent::UpdateCopyDownloadLinkRequested(url) => {
+                BridgeEventOutcome::HostAction(BridgeHostAction::CopyToClipboard(url.clone()))
+            }
+            SettingsEvent::UpdateOpenDownloadLinkRequested(url) => {
+                BridgeEventOutcome::HostAction(BridgeHostAction::OpenExternalUrl(url.clone()))
+            }
+            SettingsEvent::UpdateBrowseLocalPackageRequested => {
+                BridgeEventOutcome::HostAction(BridgeHostAction::BrowseLocalPackageFile)
+            }
+            SettingsEvent::UpdateInstallLocalPackageRequested {
+                path,
+                expected_sha256,
+            } => {
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    record_runtime_failure(
+                        &self.runtime.shared,
+                        &UpdaterError::InvalidConfig(String::from(
+                            "local package path must not be empty",
+                        )),
+                        false,
+                    );
+                } else {
+                    let _ = self
+                        .runtime
+                        .stage_local_package(PathBuf::from(trimmed), expected_sha256.clone());
+                }
+                self.runtime.sync_to_settings(settings);
+                BridgeEventOutcome::Handled
+            }
+
+            // ── 网络模块：纯内存草稿归约 ──
+            SettingsEvent::NetworkProfileModeChanged(mode) => {
+                let loaded = self.runtime.set_network_profile_mode(*mode);
+                settings.network = loaded;
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::NetworkSettingsDraftChanged(_)
+            | SettingsEvent::MirrorRuleReordered { .. }
+            | SettingsEvent::MirrorRulesSortedByLatency => {
+                apply_event(settings, event);
+                BridgeEventOutcome::Handled
+            }
+
+            // ── 网络模块：异步操作意图 ──
+            SettingsEvent::NetworkSaveRequested => {
+                match self.runtime.save_network_settings(&settings.network) {
+                    Ok(()) => {
+                        settings.network.is_dirty = false;
+                        self.runtime.sync_to_settings(settings);
+                    }
+                    Err(err) => {
+                        settings.network.connectivity_status =
+                            Some(format!("Failed to save network profile: {err}"));
+                    }
+                }
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::NetworkDiscardDraftRequested => {
+                settings.network = self.runtime.discard_network_draft();
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::NetworkDetectSystemProxyRequested => {
+                self.runtime.detect_system_proxy_async();
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::NetworkTestConnectivityRequested => {
+                self.runtime.test_connectivity_async();
+                self.runtime.sync_to_settings(settings);
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::NetworkProbeMirrorsRequested => {
+                self.runtime.probe_all_mirrors_async();
+                self.runtime.sync_to_settings(settings);
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::NetworkProbeSingleMirrorRequested(rule_id) => {
+                self.runtime.probe_single_mirror_async(rule_id.clone());
+                self.runtime.sync_to_settings(settings);
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::NetworkImportProfileRequested => {
+                BridgeEventOutcome::HostAction(BridgeHostAction::ImportNetworkProfileFile)
+            }
+            SettingsEvent::NetworkExportProfileRequested => {
+                match self.runtime.export_network_profile_toml() {
+                    Ok(suggested_toml) => {
+                        BridgeEventOutcome::HostAction(BridgeHostAction::ExportNetworkProfileFile {
+                            suggested_toml,
+                        })
+                    }
+                    Err(err) => {
+                        settings.network.connectivity_status =
+                            Some(format!("Failed to export network profile: {err}"));
+                        BridgeEventOutcome::Handled
+                    }
+                }
+            }
+            SettingsEvent::NetworkImportRulesFromUrlRequested(url) => {
+                self.runtime.import_mirror_rules_from_url_async(url.clone());
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::NetworkRestoreBuiltinMirrorsRequested => {
+                match self.runtime.restore_builtin_mirrors() {
+                    Ok(view) => {
+                        settings.network = view;
+                    }
+                    Err(err) => {
+                        settings.network.connectivity_status =
+                            Some(format!("Failed to restore builtin mirrors: {err}"));
+                    }
+                }
+                BridgeEventOutcome::Handled
+            }
+
+            _ => BridgeEventOutcome::Ignored,
+        }
+    }
+}
+
+struct WorkerCounterGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl WorkerCounterGuard {
+    fn enter(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self { counter }
+    }
+}
+
+impl Drop for WorkerCounterGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn notify_wake(wake: &Option<Arc<dyn Fn() + Send + Sync>>) {
+    if let Some(cb) = wake {
+        cb();
+    }
+}
+
+fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &UpdateProgressSnapshot) {
+    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    let target_version = guard
+        .active_target_version
+        .clone()
+        .unwrap_or_else(|| guard.updates.current_version.clone());
+    let progress_percent = snap
+        .progress
+        .map(|ratio| (ratio.clamp(0.0, 1.0) * 100.0).round() as u8);
+
+    match snap.phase {
+        UpdateProgressPhase::Checking => {
+            guard.updates.phase = UpdatePhaseState::Checking;
+        }
+        UpdateProgressPhase::Downloading => {
+            guard.updates.phase = UpdatePhaseState::Downloading {
+                target_version,
+                downloaded_bytes: snap.downloaded_bytes,
+                total_bytes: snap.total_bytes,
+                bytes_per_sec: snap.bytes_per_sec,
+                progress_percent,
+                stage_detail: snap.stage_detail.clone(),
+                active_mirror_name: snap.active_mirror_name.clone(),
+            };
+        }
+        UpdateProgressPhase::Paused => {
+            guard.updates.phase = UpdatePhaseState::Paused {
+                target_version,
+                downloaded_bytes: snap.downloaded_bytes,
+                total_bytes: snap.total_bytes,
+                progress_percent,
+                active_mirror_name: snap.active_mirror_name.clone(),
+            };
+        }
+        UpdateProgressPhase::Verifying => {
+            guard.updates.phase = UpdatePhaseState::Verifying { target_version };
+        }
+        UpdateProgressPhase::Staging => {
+            guard.updates.phase = UpdatePhaseState::Staging { target_version };
+        }
+        UpdateProgressPhase::UpToDate
+        | UpdateProgressPhase::ReadyToRestart
+        | UpdateProgressPhase::Failed
+        | UpdateProgressPhase::Cancelled => {
+            // 终态由任务完成分支写入完整元数据（含 requires_elevation、delta 与诊断摘要）
+        }
+    }
+}
+
+fn sync_phase_from_coordinator(
+    shared: &Arc<Mutex<RuntimeSharedState>>,
+    coordinator: &UpdateCoordinator,
+) {
+    let phase = coordinator.phase();
+    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    if let CoordinatorPhase::Paused {
+        target_version,
+        downloaded_bytes,
+        total_bytes,
+        active_mirror_name,
+    } = phase
+    {
+        let progress_percent = UpdateProgressSnapshot::compute_ratio(downloaded_bytes, total_bytes)
+            .map(|r| (r.clamp(0.0, 1.0) * 100.0).round() as u8);
+        guard.updates.phase = UpdatePhaseState::Paused {
+            target_version,
+            downloaded_bytes,
+            total_bytes,
+            progress_percent,
+            active_mirror_name,
+        };
+    }
+}
+
+fn record_runtime_failure(
+    shared: &Arc<Mutex<RuntimeSharedState>>,
+    err: &UpdaterError,
+    can_resume: bool,
+) {
+    let is_network_related = err.is_network_related();
+    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.updates.phase = UpdatePhaseState::Failed {
+        summary: err.to_string(),
+        diagnostic_detail: Some(format!("{err:?}")),
+        is_network_related,
+        can_resume,
+        retry_count: 0,
+        active_mirror_name: None,
+    };
+}
+
+fn map_probe_result(result: &MirrorProbeResult) -> MirrorProbeStatus {
+    if result.reachable {
+        MirrorProbeStatus::Reachable {
+            latency_ms: u32::try_from(result.latency_ms.unwrap_or(0)).unwrap_or(u32::MAX),
+        }
+    } else {
+        MirrorProbeStatus::Failed {
+            reason: result
+                .error
+                .clone()
+                .unwrap_or_else(|| String::from("unreachable")),
+        }
+    }
+}
+
+fn apply_probe_overrides(
+    network: &mut NetworkSettingsState,
+    overrides: &BTreeMap<String, MirrorProbeStatus>,
+) {
+    for rule in &mut network.mirror_rules {
+        if let Some(status) = overrides.get(&rule.id) {
+            rule.probe_status = status.clone();
+        }
+    }
+}
+
+fn format_detected_system_proxy(detected: &DetectedSystemProxy) -> String {
+    if !detected.has_any_proxy() {
+        return String::from("Direct (no system proxy detected)");
+    }
+    let mut parts = Vec::new();
+    if let Some(ref p) = detected.https_proxy {
+        parts.push(format!("HTTPS={p}"));
+    }
+    if let Some(ref p) = detected.http_proxy {
+        parts.push(format!("HTTP={p}"));
+    }
+    if let Some(ref p) = detected.all_proxy {
+        parts.push(format!("ALL={p}"));
+    }
+    parts.join(", ")
+}

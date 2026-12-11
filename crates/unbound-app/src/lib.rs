@@ -329,10 +329,11 @@ pub use unbound_widgets::{
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
     DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
     DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY, DRAG_COUNT_BADGE_MIN_WIDTH_DP,
-    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositeQuadrant, DragCountBadgeLayout,
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudPlacement, DragHudTokens, DragHudTone,
-    DragPreviewSource, Draw2dColor, Draw2dCommand, Draw2dListDesc, ExternalDropHint,
-    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositePreview, DragCompositeQuadrant,
+    DragCompositeWidget, DragCountBadgeLayout, DragFeedbackHudLayout, DragFeedbackHudSpec,
+    DragFeedbackHudWidget, DragHudPlacement, DragHudTokens, DragHudTone, DragPreviewSource,
+    Draw2dColor, Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection,
+    GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
     build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_composite,
     emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
     emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
@@ -377,8 +378,26 @@ pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometry
 /// 1. 保证亚克力背板始终提交正的 `split_z`，由 GPU 在 `z < split_z` 底层场景之后、
 ///    `z >= split_z` 浮岛子控件之前执行 Dual-Kawase 模糊与亚克力合成；
 /// 2. 避免误升至 `PORTAL_LAYER` 导致常规流兄弟滚动区/画布滚轮被拦截；
-/// 3. 子控件叠加后的最高深度仍严格低于 `ZBand::POPUP_BASE`（`2000`），不遮挡右键菜单与弹层。
+/// 3. 子控件叠加后的最高深度对齐 `ZBand::WindowOverlay` 上界（`9_999`），严格低于 `ZBand::POPUP_BASE`（`10_000`），
+///    既避免被 `ZBand::Flow (999)` 误钳制压扁浮岛内部子控件 Z 序，又不遮挡右键菜单与弹层。
 pub const FLOATING_ACRYLIC_Z_BASE: u16 = 960;
+
+pub use unbound_widgets::ZBandOverflowRecord;
+
+/// 解析节点根 `z_base` 对应的 `ZBand` 上界守卫。
+///
+/// `FLOATING_ACRYLIC_Z_BASE`（`960..ZBand::WINDOW_OVERLAY_BASE`）为非 Portal 全悬浮亚克力浮岛通道：
+/// 它刻意低于 [`PORTAL_Z_BASE`]（`1_000`）以维持 `UI_LAYER` 非 Portal 命中语义（不拦截兄弟滚动区与画布滚轮），
+/// 同时其浮岛背板与子控件（`960 + 700..=705`）共享 [`unbound_abi::ZBand::WindowOverlay`] 上界（`9_999`），
+/// 避免被 `Flow (999)` 误钳制压扁内部 Z 序，亦严禁越过 [`unbound_abi::ZBand::POPUP_BASE`]（`10_000`）。
+#[must_use]
+pub(crate) const fn z_band_for_base(z_base: u16) -> unbound_abi::ZBand {
+    if z_base >= FLOATING_ACRYLIC_Z_BASE && z_base < unbound_abi::ZBand::WINDOW_OVERLAY_BASE {
+        unbound_abi::ZBand::WindowOverlay
+    } else {
+        unbound_abi::ZBand::classify(z_base)
+    }
+}
 
 /// 将节点描述符声明的 [`NodeCursorIcon`] 映射为输入层 [`CursorKind`]。
 ///
@@ -4080,6 +4099,40 @@ impl AppContext {
             });
     }
 
+    /// Requests the coordinator to show, move, or update the transparent `DragProxy` window
+    /// with a full composite payload (preview snapshot/texture, multi-select count badge, and `DragFeedbackHud`).
+    pub fn sync_drag_proxy_composite(
+        &mut self,
+        title: impl Into<String>,
+        screen_rect: unbound_platform::ScreenRect,
+        visible: bool,
+        content: DragProxyContent,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SyncDragProxyComposite {
+                title: title.into(),
+                screen_rect,
+                visible,
+                content,
+            });
+    }
+
+    /// Convenience helper that drives the transparent `DragProxy` window with a standalone `DragFeedbackHud`.
+    pub fn sync_drag_proxy_hud(
+        &mut self,
+        screen_rect: unbound_platform::ScreenRect,
+        visible: bool,
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+    ) {
+        let title = unbound_widgets::build_drag_hud_layout(&hud_spec).primary_label;
+        self.sync_drag_proxy_composite(
+            title,
+            screen_rect,
+            visible,
+            DragProxyContent::hud_only(hud_spec),
+        );
+    }
+
     /// Requests the coordinator to close the cross-screen drag proxy ghost window.
     pub fn close_drag_proxy_ghost(&mut self) {
         self.pending_window_commands
@@ -6057,7 +6110,10 @@ impl<'a> ViewBuilder<'a> {
         }
         self.resolve_output_icons(&mut output);
         if self.pending.is_empty() {
+            self.collector
+                .set_active_z_guard(Some((self.z_base, z_band_for_base(self.z_base))));
             self.collector.push(key, output);
+            self.collector.set_active_z_guard(None);
         } else {
             self.pending.push(PendingWidget {
                 key,
@@ -11762,7 +11818,10 @@ impl<'a> ViewBuilder<'a> {
     /// 渲染器据此激活毛玻璃管线。列表为空时渲染图将完全跳过模糊通道。
     ///
     pub fn request_backdrop(&mut self, request: BackdropRequest) {
-        self.collector.backdrops.push(request);
+        self.collector
+            .set_active_z_guard(Some((self.z_base, z_band_for_base(self.z_base))));
+        self.collector.push_backdrop(request);
+        self.collector.set_active_z_guard(None);
     }
 
     /// 以原点为基准的视口矩形。
@@ -11885,7 +11944,9 @@ impl<'a> ViewBuilder<'a> {
                 .max(i32::from(self.z_base));
             let popup_z = highest_overlay_z
                 .saturating_add(900)
-                .max(2900)
+                .max(i32::from(
+                    unbound_abi::ZBand::POPUP_BASE.saturating_add(900),
+                ))
                 .min(i32::from(
                     unbound_abi::ZBand::TOP_MOST_BASE.saturating_sub(200),
                 ));
@@ -12453,6 +12514,113 @@ impl DeferredRevealState {
     }
 }
 
+/// Composite visual content rendered inside the transparent `GhostPurpose::DragProxy` window
+/// via standard [`unbound_widgets::UiWidget`] + [`unbound_widgets::TextCtx`] shaping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragProxyContent {
+    /// Unified `DragFeedbackHud` specification (primary/secondary copy, tone, key hints, reject reason).
+    pub hud_spec: unbound_widgets::DragFeedbackHudSpec,
+    /// Optional inline primitive snapshot replayed verbatim inside the transparent proxy surface.
+    pub preview_snapshot: Option<Arc<unbound_widgets::DragSnapshotComposite>>,
+    /// Optional registered external GPU texture slot rendered as the preview body.
+    pub preview_texture_slot: Option<u32>,
+    /// Logical size of the preview body in dp (`Vec2::ZERO` renders HUD/badge only).
+    pub preview_size: Vec2,
+    /// Total selected item count (`>= 2` renders the multi-selection count badge).
+    pub total_count: usize,
+    /// Rounded corner radius of the preview body in dp.
+    pub corner_radius: f32,
+    /// Preview opacity in `0.0..=1.0`.
+    pub opacity: f32,
+    /// Optional pre-solved composite layout; when `None`, solved automatically against proxy viewport.
+    pub layout: Option<unbound_widgets::DragCompositeLayout>,
+}
+
+impl DragProxyContent {
+    /// Creates a HUD-only payload with no preview body.
+    #[must_use]
+    pub fn hud_only(hud_spec: unbound_widgets::DragFeedbackHudSpec) -> Self {
+        Self {
+            hud_spec,
+            preview_snapshot: None,
+            preview_texture_slot: None,
+            preview_size: Vec2::ZERO,
+            total_count: 1,
+            corner_radius: 8.0,
+            opacity: 0.94,
+            layout: None,
+        }
+    }
+
+    /// Creates a composite payload backed by an inline [`unbound_widgets::DragSnapshotComposite`].
+    #[must_use]
+    pub fn with_snapshot(
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+        snapshot: Arc<unbound_widgets::DragSnapshotComposite>,
+        total_count: usize,
+    ) -> Self {
+        let preview_size = snapshot.content_size;
+        Self {
+            hud_spec,
+            preview_snapshot: Some(snapshot),
+            preview_texture_slot: None,
+            preview_size,
+            total_count,
+            corner_radius: 8.0,
+            opacity: 0.94,
+            layout: None,
+        }
+    }
+
+    /// Creates a composite payload backed by an external GPU texture bindless slot.
+    #[must_use]
+    pub fn with_texture_slot(
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+        tex_slot: u32,
+        preview_size: Vec2,
+        total_count: usize,
+    ) -> Self {
+        Self {
+            hud_spec,
+            preview_snapshot: None,
+            preview_texture_slot: Some(tex_slot),
+            preview_size,
+            total_count,
+            corner_radius: 8.0,
+            opacity: 0.94,
+            layout: None,
+        }
+    }
+
+    /// Attaches a pre-solved [`unbound_widgets::DragCompositeLayout`].
+    #[must_use]
+    pub fn with_layout(mut self, layout: unbound_widgets::DragCompositeLayout) -> Self {
+        self.layout = Some(layout);
+        self
+    }
+
+    /// Sets the total selected item count (`>= 2` displays the count badge).
+    #[must_use]
+    pub const fn with_total_count(mut self, total_count: usize) -> Self {
+        self.total_count = total_count;
+        self
+    }
+
+    /// Sets the preview corner radius in logical dp.
+    #[must_use]
+    pub const fn with_corner_radius(mut self, corner_radius: f32) -> Self {
+        self.corner_radius = corner_radius;
+        self
+    }
+
+    /// Sets the preview opacity in `0.0..=1.0`.
+    #[must_use]
+    pub const fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+}
+
 /// 标题栏通过冒泡兜底产出的窗口控制意图，由窗口运行器在输入处理后消费执行。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowCommand {
@@ -12613,6 +12781,17 @@ pub enum WindowCommand {
         screen_rect: unbound_platform::ScreenRect,
         /// Whether the drag proxy ghost window should be visible.
         visible: bool,
+    },
+    /// Synchronizes position, visibility, and composite render content of the transparent `DragProxy` window.
+    SyncDragProxyComposite {
+        /// Visible title for the drag proxy ghost window.
+        title: String,
+        /// Target outer rectangle in physical screen coordinates.
+        screen_rect: unbound_platform::ScreenRect,
+        /// Whether the drag proxy ghost window should be visible.
+        visible: bool,
+        /// Composite preview + `DragFeedbackHud` payload rendered via standard `UiWidget` + `TextCtx`.
+        content: DragProxyContent,
     },
     /// Closes the cross-screen drag proxy ghost window immediately.
     CloseDragProxyGhost,
@@ -13183,6 +13362,10 @@ pub struct AppRuntime<A: Application> {
     edge_autoscroll: Option<EdgeAutoScrollLease>,
     drag_arbitrator: DragSessionArbitrator,
     suppress_pointer_up_button: Option<PointerButton>,
+    /// 当前窗口是否正处于原生外拖（`DoDragDrop`）模态接管期间；期间禁止失焦或 `CaptureLost` 误发 `PointerCancel`。
+    outbound_drag_active: bool,
+    /// 当前窗口作为 `GhostPurpose::DragProxy` 透明代理窗时的内置复合渲染载荷。
+    drag_proxy_content: Option<DragProxyContent>,
     /// 本次左键按下是否已被运行时滚动条交互（滑块拖拽或轨道翻页/跳转）接管。
     scrollbar_press_consumed: bool,
     /// 抑制紧随滚动条按压释放后的孤儿 `Click` 事件，防止误触滚动条下方控件。
@@ -13471,6 +13654,8 @@ impl<A: Application> AppRuntime<A> {
             edge_autoscroll: None,
             drag_arbitrator: DragSessionArbitrator::new(),
             suppress_pointer_up_button: None,
+            outbound_drag_active: false,
+            drag_proxy_content: None,
             scrollbar_press_consumed: false,
             suppress_scrollbar_click: false,
             suppress_scrollbar_double_click: false,
@@ -16603,6 +16788,12 @@ impl<A: Application> AppRuntime<A> {
         self.last_frame_split_z_tiers
     }
 
+    /// 返回最近一帧被 `ZBand` 上界防穿透守卫捕获并钳制的越界诊断记录切片（ADR-0060）。
+    #[must_use]
+    pub fn last_frame_z_band_overflows(&self) -> &[ZBandOverflowRecord] {
+        self.collector.z_band_overflows()
+    }
+
     /// 可变借用运行时覆盖层与焦点陷阱管理器。
     pub fn overlays_mut(&mut self) -> &mut OverlayManager {
         &mut self.overlays
@@ -17155,6 +17346,44 @@ impl<A: Application> AppRuntime<A> {
         let _ = self.dismiss_managed_tooltip(false);
         self.mark(flags);
         flags
+    }
+
+    /// 在启动原生系统外拖（如 Win32 `DoDragDrop`）前将底层指针按压态和平滑交接给外拖模态循环：
+    /// 仅清理底层按压/悬停/滚动条与框架内部拖动态并标记外拖接管，**绝不**向应用层派发
+    /// `AppEvent::PointerCancel`，避免误杀正在进行的内部拖拽会话。
+    pub fn handoff_pointer_to_outbound_drag(&mut self) -> DirtyFlags {
+        self.outbound_drag_active = true;
+        self.suppress_pointer_up_button = None;
+        self.scale_osd_captured_left = false;
+        let _ = self.ctx.set_scale_osd_pressed(None);
+        self.app_cursor_override = None;
+        self.inspector.cancel_drags();
+        self.inspector.clear_pick_swallow_next_up();
+        self.inspector.clear_panel_swallow_next_up();
+        self.exit_auto_scroll();
+        self.clear_edge_autoscroll();
+        // 清理底层 router 的按下与捕获态，但丢弃返回事件，不派发 `AppEvent::PointerCancel`。
+        let _ = self.router.cancel();
+        self.sync_router_context();
+        let mut flags = self.cleanup_internal_pointer_drags();
+        if let Some(leave_event) = self.local_hover.clear() {
+            flags = flags.merge(self.dispatch(leave_event));
+        }
+        self.managed_tooltip.last_pointer_hover = None;
+        let _ = self.dismiss_managed_tooltip(false);
+        self.mark(flags);
+        flags
+    }
+
+    /// 结束原生外拖接管标记（供模态守卫 `Drop` 与外拖完成通知复用，确保 panic unwind 也能复位）。
+    pub fn finish_outbound_drag_handoff(&mut self) {
+        self.outbound_drag_active = false;
+    }
+
+    /// 返回当前窗口是否正处于原生外拖接管期间。
+    #[must_use]
+    pub const fn is_outbound_drag_active(&self) -> bool {
+        self.outbound_drag_active
     }
 
     /// 在 `pos` 处触发一次滚轮滚动。
@@ -19099,7 +19328,11 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.viewport.y.max(0.0) as u32
                 ),
             );
-            self.app.view(&self.state, &mut view);
+            if let Some(proxy_content) = self.drag_proxy_content.clone() {
+                Self::emit_drag_proxy_view(&mut view, self.ctx.viewport, proxy_content);
+            } else {
+                self.app.view(&self.state, &mut view);
+            }
             view.render_open_select_popups();
             custom_scale_osd_drawn = if let Some(ref osd_frame) = scale_osd_frame_snapshot {
                 self.app.draw_scale_osd(&self.state, osd_frame, &mut view)
@@ -20581,6 +20814,133 @@ impl<A: Application> AppRuntime<A> {
             });
     }
 
+    /// Queues a command to show, move, or update the transparent `DragProxy` window
+    /// with a full composite payload (preview snapshot/texture, multi-select count badge, and `DragFeedbackHud`).
+    pub fn sync_drag_proxy_composite(
+        &mut self,
+        title: impl Into<String>,
+        screen_rect: unbound_platform::ScreenRect,
+        visible: bool,
+        content: DragProxyContent,
+    ) {
+        self.window_commands
+            .push(WindowCommand::SyncDragProxyComposite {
+                title: title.into(),
+                screen_rect,
+                visible,
+                content,
+            });
+    }
+
+    /// Convenience helper that drives the transparent `DragProxy` window with a standalone `DragFeedbackHud`.
+    pub fn sync_drag_proxy_hud(
+        &mut self,
+        screen_rect: unbound_platform::ScreenRect,
+        visible: bool,
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+    ) {
+        let title = unbound_widgets::build_drag_hud_layout(&hud_spec).primary_label;
+        self.sync_drag_proxy_composite(
+            title,
+            screen_rect,
+            visible,
+            DragProxyContent::hud_only(hud_spec),
+        );
+    }
+
+    /// Sets or clears the built-in composite payload rendered when this runtime hosts a `DragProxy` ghost window.
+    pub fn set_drag_proxy_content(&mut self, content: Option<DragProxyContent>) {
+        self.drag_proxy_content = content;
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// Returns the active built-in `DragProxy` composite payload on this runtime, if any.
+    #[must_use]
+    pub fn drag_proxy_content(&self) -> Option<&DragProxyContent> {
+        self.drag_proxy_content.as_ref()
+    }
+
+    /// 通过标准 `UiWidget`（携带真实 `TextCtx`）在透明代理窗内构建复合预览、多选角标与 `DragFeedbackHud`。
+    fn emit_drag_proxy_view(view: &mut ViewBuilder<'_>, viewport: Vec2, content: DragProxyContent) {
+        const DRAG_PROXY_ROOT_KEY: u64 = 0xD2A6_9001_0000_0001;
+        const DRAG_PROXY_WIDGET_KEY: u64 = 0xD2A6_9001_0000_0002;
+        const DRAG_PROXY_Z_BASE: u16 = 900;
+
+        let vp_w = viewport.x.max(1.0);
+        let vp_h = viewport.y.max(1.0);
+        view.scope(DRAG_PROXY_ROOT_KEY, |ui| {
+            let has_preview = content.preview_snapshot.is_some()
+                || content.preview_texture_slot.is_some()
+                || (content.preview_size.x > 0.5 && content.preview_size.y > 0.5);
+
+            if !has_preview && content.total_count <= 1 && content.layout.is_none() {
+                let hud_layout = unbound_widgets::build_drag_hud_layout(&content.hud_spec);
+                let hud_w = hud_layout.preferred_size.x.min(vp_w).max(1.0);
+                let hud_h = hud_layout.preferred_size.y.min(vp_h).max(1.0);
+                let hud_x = ((vp_w - hud_w) * 0.5).max(0.0);
+                let hud_y = ((vp_h - hud_h) * 0.5).max(0.0);
+                let desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(hud_x, hud_y, hud_w, hud_h)
+                    .z_index(i32::from(DRAG_PROXY_Z_BASE));
+                ui.add_with_layout(
+                    DRAG_PROXY_WIDGET_KEY,
+                    desc,
+                    unbound_widgets::DragFeedbackHudWidget::new(
+                        content.hud_spec,
+                        DRAG_PROXY_Z_BASE,
+                    ),
+                );
+                return;
+            }
+
+            let preview = if let Some(snapshot) = content.preview_snapshot {
+                unbound_widgets::DragCompositePreview::Snapshot(snapshot)
+            } else if let Some(tex_slot) = content.preview_texture_slot {
+                unbound_widgets::DragCompositePreview::Texture {
+                    tex_slot,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    corner_radius: content.corner_radius,
+                    opacity: content.opacity,
+                }
+            } else {
+                unbound_widgets::DragCompositePreview::None
+            };
+
+            let layout = content.layout.unwrap_or_else(|| {
+                let cfg = unbound_widgets::DragCompositeLayoutConfig {
+                    cursor_offset: Vec2::new(4.0, 4.0),
+                    ..unbound_widgets::DragCompositeLayoutConfig::default()
+                };
+                unbound_widgets::DragCompositeLayout::solve(
+                    Vec2::ZERO,
+                    Rect::new(0.0, 0.0, vp_w, vp_h),
+                    Vec2::new(
+                        content.preview_size.x.max(1.0),
+                        content.preview_size.y.max(1.0),
+                    ),
+                    content.total_count,
+                    &content.hud_spec,
+                    &cfg,
+                    DRAG_PROXY_Z_BASE,
+                )
+            });
+
+            let target_w = layout.window_bounds.size.x.max(1.0).min(vp_w);
+            let target_h = layout.window_bounds.size.y.max(1.0).min(vp_h);
+            let desc = RawNodeDesc::container()
+                .absolute()
+                .bounds(0.0, 0.0, target_w, target_h)
+                .z_index(i32::from(layout.preview_z));
+            ui.add_with_layout(
+                DRAG_PROXY_WIDGET_KEY,
+                desc,
+                unbound_widgets::DragCompositeWidget::new(preview, content.hud_spec, layout),
+            );
+        });
+    }
+
     /// Queues a command to close the cross-screen drag proxy ghost window.
     pub fn close_drag_proxy_ghost(&mut self) {
         self.window_commands
@@ -20615,6 +20975,7 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         outcome: unbound_platform::OutboundFileDragOutcome,
     ) -> DirtyFlags {
+        self.outbound_drag_active = false;
         let flags = self.dispatch(AppEvent::ExternalFileDragFinished(outcome));
         self.mark(flags);
         flags
@@ -20799,7 +21160,9 @@ impl<A: Application> AppRuntime<A> {
                             extra_flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
                     }
                 }
-                extra_flags = extra_flags.merge(self.cancel_pointer());
+                if !self.outbound_drag_active {
+                    extra_flags = extra_flags.merge(self.cancel_pointer());
+                }
             }
             self.sync_focus_context();
             let flags = self
@@ -20814,7 +21177,7 @@ impl<A: Application> AppRuntime<A> {
                 self.set_modifiers(Modifiers::default());
                 self.shortcut_engine.clear_pending_sequence();
                 self.ctx.ime_preedit_active = false;
-                if self.has_active_pointer_interaction() {
+                if !self.outbound_drag_active && self.has_active_pointer_interaction() {
                     return self.cancel_pointer();
                 }
                 self.clear_edge_autoscroll();
@@ -27246,7 +27609,7 @@ mod tests {
                     },
                 );
 
-                // 第 1 层 Portal 含默认 ExternalTexture（z 偏移 690 -> 2000 + 690 = 2690）。
+                // 第 1 层 Modal Portal 含默认 ExternalTexture（z 偏移 690 -> MODAL_BASE + 690）。
                 ui.overlay_layer(
                     100,
                     unbound_widgets::overlay::OverlayEntry::modal(
@@ -27266,7 +27629,7 @@ mod tests {
                     },
                 );
 
-                // 第 2 层 Portal 含 BoxSurface + Badge + Text（z_base = 3000，BoxSurface >= 3080 > 2690）。
+                // 第 2 层 Modal Portal 含 BoxSurface + Badge + Text（z_base = MODAL_BASE + 1000，严格压过第 1 层）。
                 ui.overlay_layer(
                     200,
                     unbound_widgets::overlay::OverlayEntry::modal(
@@ -32833,6 +33196,184 @@ mod tests {
         let picked = rt.router().pick(pt).expect("top hit region");
         assert_eq!(picked.node, CORNER_KEY);
         assert_eq!(picked.cursor, Some(CursorKind::ResizeNorthWestSouthEast));
+    }
+
+    #[test]
+    fn floating_acrylic_z_base_preserves_child_button_z_order_non_portal_hit_and_zero_overflows() {
+        const ISLAND_KEY: u64 = 0x1222_0001;
+        const ISLAND_BTN_KEY: u64 = 0x1222_0002;
+        const ISLAND_TEXT_KEY: u64 = 0x1222_0003;
+        const OVERFLOW_BD_KEY: u64 = 0x1222_0004;
+
+        struct FloatingAcrylicBaseApp {
+            inject_overflow_backdrop: bool,
+        }
+
+        impl Application for FloatingAcrylicBaseApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let prev_z = core::mem::replace(&mut ui.z_base, FLOATING_ACRYLIC_Z_BASE);
+                let chrome = unbound_widgets::SurfaceChrome::overlay(
+                    Rect::new(24.0, 24.0, 280.0, 120.0),
+                    FLOATING_ACRYLIC_Z_BASE,
+                )
+                .with_node(ISLAND_KEY);
+                ui.push(
+                    ISLAND_KEY,
+                    unbound_widgets::WidgetOutput::default().with_surface(chrome),
+                );
+                ui.container(
+                    0x1222_0010,
+                    RawNodeDesc::container()
+                        .column()
+                        .absolute()
+                        .bounds(24.0, 24.0, 280.0, 120.0)
+                        .gap(8.0),
+                    |island| {
+                        island.button(
+                            ISLAND_BTN_KEY,
+                            unbound_widgets::ButtonDesc::label("Floating Action")
+                                .variant(unbound_widgets::ButtonVariant::Primary),
+                        );
+                        island.text_primary(ISLAND_TEXT_KEY, "Island Caption", 14.0, 500);
+                        if self.inject_overflow_backdrop {
+                            let req = unbound_widgets::BackdropRequest::new(
+                                OVERFLOW_BD_KEY,
+                                Rect::new(24.0, 24.0, 120.0, 48.0),
+                                18.0,
+                            )
+                            .expect("valid backdrop")
+                            .with_z(10_500);
+                            island.request_backdrop(req);
+                        }
+                    },
+                );
+                ui.z_base = prev_z;
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            FloatingAcrylicBaseApp {
+                inject_overflow_backdrop: false,
+            },
+            Vec2::new(640.0, 420.0),
+        );
+        rt.set_theme(ThemeKind::Dark);
+        rt.frame(1.0 / 60.0);
+
+        // 1. 浮岛背板(960) < 按钮背景(960+703) <= 按钮文字(960+703) < 子文字(960+705) < POPUP_BASE(10_000)，
+        //    绝不被 ZBand::Flow(999) 误钳制压扁内部层级。
+        let island_bd = rt
+            .scene()
+            .backdrops
+            .iter()
+            .find(|b| b.node == ISLAND_KEY)
+            .expect("floating acrylic island must emit backdrop");
+        assert_eq!(island_bd.z, FLOATING_ACRYLIC_Z_BASE);
+
+        let btn_span = rt
+            .scene()
+            .node_spans
+            .get(&ISLAND_BTN_KEY)
+            .copied()
+            .expect("floating acrylic button must emit primitive span");
+        let btn_prims = &rt.scene().primitives[btn_span.0 as usize..btn_span.1 as usize];
+        let bg_max_z = btn_prims
+            .iter()
+            .filter(|p| p.prim_type() != unbound_gpu::data::PrimType::Glyph)
+            .map(|p| p.depth_u16())
+            .max()
+            .expect("button must emit background primitives");
+        let btn_text_min_z = btn_prims
+            .iter()
+            .filter(|p| p.prim_type() == unbound_gpu::data::PrimType::Glyph)
+            .map(|p| p.depth_u16())
+            .min()
+            .expect("button must emit glyph primitives");
+        let caption_span = rt
+            .scene()
+            .node_spans
+            .get(&ISLAND_TEXT_KEY)
+            .copied()
+            .expect("floating acrylic text must emit primitive span");
+        let caption_min_z = rt.scene().primitives[caption_span.0 as usize..caption_span.1 as usize]
+            .iter()
+            .map(|p| p.depth_u16())
+            .min()
+            .expect("text must emit glyph primitives");
+        assert!(
+            island_bd.z < bg_max_z
+                && bg_max_z > unbound_abi::ZBand::FLOW_MAX
+                && bg_max_z <= btn_text_min_z
+                && btn_text_min_z < caption_min_z
+                && caption_min_z < unbound_abi::ZBand::POPUP_BASE,
+            "floating acrylic child z hierarchy must stay unflattened: backdrop={}, btn_bg={}, btn_text={}, caption={}",
+            island_bd.z,
+            bg_max_z,
+            btn_text_min_z,
+            caption_min_z
+        );
+
+        // 2. 按钮命中热区保持非 Portal 的 UI_LAYER，不误拦截常规流兄弟滚动区/画布滚轮。
+        let btn_hit = rt
+            .router()
+            .regions()
+            .iter()
+            .find(|r| r.node == ISLAND_BTN_KEY)
+            .expect("floating acrylic button must emit hit region");
+        assert_eq!(
+            btn_hit.layer,
+            unbound_input::UI_LAYER,
+            "FLOATING_ACRYLIC_Z_BASE button hit must remain on non-portal UI_LAYER"
+        );
+
+        // 3. 合法浮岛严禁触发任何 ZBand 越界诊断。
+        assert!(
+            rt.last_frame_z_band_overflows().is_empty(),
+            "valid FLOATING_ACRYLIC_Z_BASE island must emit zero overflows, got {:?}",
+            rt.last_frame_z_band_overflows()
+        );
+
+        // 4. 同一浮岛内经 ViewBuilder::request_backdrop 提交越过 WINDOW_OVERLAY_MAX 的背板时，
+        //    必须按 WindowOverlay 上界 (9_999) 钳制并记录越界诊断。
+        let mut rt_ov = AppRuntime::new(
+            FloatingAcrylicBaseApp {
+                inject_overflow_backdrop: true,
+            },
+            Vec2::new(640.0, 420.0),
+        );
+        rt_ov.set_theme(ThemeKind::Dark);
+        rt_ov.frame(1.0 / 60.0);
+        let clamped_bd = rt_ov
+            .scene()
+            .backdrops
+            .iter()
+            .find(|b| b.node == OVERFLOW_BD_KEY)
+            .expect("request_backdrop must emit backdrop");
+        assert_eq!(clamped_bd.z, unbound_abi::ZBand::WINDOW_OVERLAY_MAX);
+        assert!(
+            rt_ov.last_frame_z_band_overflows().iter().any(|r| {
+                r.key == OVERFLOW_BD_KEY
+                    && r.band == unbound_abi::ZBand::WindowOverlay
+                    && r.z_base == FLOATING_ACRYLIC_Z_BASE
+                    && r.attempted_z == 10_500
+                    && r.clamped_z == unbound_abi::ZBand::WINDOW_OVERLAY_MAX
+            }),
+            "expected WindowOverlay overflow record for request_backdrop, got {:?}",
+            rt_ov.last_frame_z_band_overflows()
+        );
     }
 
     #[test]

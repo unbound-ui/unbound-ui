@@ -116,6 +116,13 @@ pub use unbound_widgets::{
     render_toggle_split_button_with_part_states, toggle_split_dropdown_node,
     toggle_split_main_node,
 };
+pub use unbound_widgets::{
+    UPDATE_BANNER_DEFAULT_HEIGHT, UPDATE_STATUS_BADGE_DEFAULT_SIZE, UpdateBannerAction,
+    UpdateBannerDesc, UpdateBannerLabels, UpdateBannerLayout, UpdateBannerPartStates,
+    UpdateBannerState, UpdateStatusBadgeDesc, UpdateStatusBadgeState, emit_update_banner,
+    emit_update_banner_with_shaper, emit_update_status_badge, update_banner_action_for_hit,
+    update_banner_dismiss_node, update_banner_primary_node, update_banner_secondary_node,
+};
 
 pub use unbound_app::{
     DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, ExternalTextureAddressMode, ExternalTextureFilter,

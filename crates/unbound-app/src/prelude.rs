@@ -1,6 +1,7 @@
 //! lang-allow: 中文注释与文档
 //! 常用图元、应用契约、描述符与运行时类型重导出。
 
+pub use crate::DragProxyContent;
 pub use crate::MeshViewportOp;
 pub use crate::appearance::{
     AppearanceCaps, AppearanceDiff, AppearanceIntent, BackdropChannel, WindowAppearance,
@@ -96,8 +97,9 @@ pub use crate::{
     VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
     ViewContext, Viewport3DFrameEntry, WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec,
     WindowClosePolicy, WindowCommand, WindowContentOverlayDesc, WindowContentOverlayMode,
-    WindowContentOverlayState, WindowResidencyState, const_fnv1a_hash, cursor_icon_from_kind,
-    decide_window_close, global_locale, mix_key, set_global_locale, should_exit_windowless, ui_key,
+    WindowContentOverlayState, WindowResidencyState, ZBandOverflowRecord, const_fnv1a_hash,
+    cursor_icon_from_kind, decide_window_close, global_locale, mix_key, set_global_locale,
+    should_exit_windowless, ui_key,
 };
 
 pub use accesskit::Role;
@@ -389,8 +391,8 @@ pub use unbound_widgets::{
     DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP,
     DRAG_COUNT_BADGE_GAP_DP, DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY,
-    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositeQuadrant, DragCountBadgeLayout,
-    DragHudPlacement, DragPreviewSource, DragSnapshotComposite, DragSnapshotCompositeConfig,
-    DragSnapshotLayerStyle, ElementPrimitiveSnapshot, compose_drag_snapshot, emit_drag_composite,
-    format_drag_count_badge,
+    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositePreview, DragCompositeQuadrant,
+    DragCompositeWidget, DragCountBadgeLayout, DragFeedbackHudWidget, DragHudPlacement,
+    DragPreviewSource, DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
+    ElementPrimitiveSnapshot, compose_drag_snapshot, emit_drag_composite, format_drag_count_badge,
 };

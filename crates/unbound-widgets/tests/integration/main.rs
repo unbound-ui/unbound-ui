@@ -48,6 +48,7 @@ mod symbol_font_fallback;
 mod text_input;
 mod tooltip_timer;
 mod unified_icon_system_regression;
+mod update_widgets;
 mod viewport_2d_contract;
 mod viewport_3d_gizmo;
 mod viewport_3d_hud;

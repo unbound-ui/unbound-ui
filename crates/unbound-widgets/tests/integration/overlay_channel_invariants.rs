@@ -27,6 +27,14 @@ use unbound_widgets::{ControlState, OverlaySurface, SceneCollector, WidgetOutput
 #[test]
 fn z_band_partitions_are_strictly_ordered_and_disjoint() {
     assert_eq!(ZBand::WINDOW_OVERLAY_BASE, PORTAL_Z_BASE as u16);
+    assert_eq!(ZBand::WINDOW_OVERLAY_BASE, 1_000);
+    assert_eq!(ZBand::WINDOW_OVERLAY_MAX, 9_999);
+    assert_eq!(ZBand::POPUP_BASE, 10_000);
+    assert_eq!(ZBand::POPUP_MAX, 49_999);
+    assert_eq!(ZBand::MODAL_BASE, 50_000);
+    assert_eq!(ZBand::MODAL_MAX, 59_999);
+    assert_eq!(ZBand::TOP_MOST_BASE, 60_000);
+    assert_eq!(ZBand::TOP_MOST_MAX, 64_999);
     const {
         assert!(ZBand::FLOW_MAX < ZBand::WINDOW_OVERLAY_BASE);
         assert!(ZBand::WINDOW_OVERLAY_MAX < ZBand::POPUP_BASE);
@@ -38,13 +46,21 @@ fn z_band_partitions_are_strictly_ordered_and_disjoint() {
     assert_eq!(ZBand::classify(450), ZBand::Flow);
     assert_eq!(ZBand::classify(703), ZBand::Flow);
     assert_eq!(ZBand::classify(999), ZBand::Flow);
-    assert_eq!(ZBand::classify(1000), ZBand::WindowOverlay);
-    assert_eq!(ZBand::classify(2000), ZBand::Popup);
+    assert_eq!(ZBand::classify(1_000), ZBand::WindowOverlay);
+    assert_eq!(ZBand::classify(1_999), ZBand::WindowOverlay);
+    assert_eq!(ZBand::classify(2_000), ZBand::WindowOverlay);
+    assert_eq!(ZBand::classify(9_999), ZBand::WindowOverlay);
+    assert_eq!(ZBand::classify(10_000), ZBand::Popup);
+    assert_eq!(ZBand::classify(49_999), ZBand::Popup);
     assert_eq!(ZBand::classify(50_000), ZBand::Modal);
+    assert_eq!(ZBand::classify(59_999), ZBand::Modal);
     assert_eq!(ZBand::classify(60_000), ZBand::TopMost);
+    assert_eq!(ZBand::classify(64_999), ZBand::TopMost);
     assert!(ZBand::is_flow(703));
     assert!(!ZBand::is_portal(703));
-    assert!(ZBand::is_portal(2000));
+    assert!(ZBand::is_portal(1_000));
+    assert!(ZBand::is_portal(2_000));
+    assert!(ZBand::is_portal(10_000));
 }
 
 #[test]

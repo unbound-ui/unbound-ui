@@ -58,6 +58,8 @@ fn main() {
         "tiling",
         "tree_search_filter",
         "title_bar",
+        "update_banner",
+        "update_status_badge",
         "vertical_tab_strip",
         "viewport_3d_camera_inspector",
         "viewport_3d_scale_bar",
