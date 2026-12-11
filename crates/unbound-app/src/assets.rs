@@ -197,6 +197,16 @@ struct ExternalTextureRecord {
     managed_pipeline: bool,
 }
 
+impl ExternalTextureRecord {
+    /// 按记录的像素格式与完整 Mipmap 层级计算该外部纹理的估算显存字节数。
+    #[must_use]
+    const fn total_bytes(&self) -> u64 {
+        ManagedExternalTextureDesc::new_with_format(self.width, self.height, self.format)
+            .with_mip_levels(self.mip_levels)
+            .total_bytes()
+    }
+}
+
 fn validate_rgba8_len(width: u32, height: u32, len: usize) -> bool {
     if width == 0 || height == 0 {
         return false;
@@ -1144,6 +1154,24 @@ impl AssetHub {
         self.external_textures.get(&handle).map(|r| r.state)
     }
 
+    /// 查询外部纹理逻辑句柄对应的像素格式（未找到返回 `None`）。
+    #[must_use]
+    pub fn external_texture_format(
+        &self,
+        handle: ExternalTextureHandle,
+    ) -> Option<ExternalTextureFormat> {
+        self.external_textures.get(&handle).map(|r| r.format)
+    }
+
+    /// 判断外部纹理是否为线性浮点格式（`Rgba16Float` 或 `R32Float`）。
+    #[must_use]
+    pub fn external_texture_is_linear_float(&self, handle: ExternalTextureHandle) -> bool {
+        matches!(
+            self.external_texture_format(handle),
+            Some(ExternalTextureFormat::Rgba16Float | ExternalTextureFormat::R32Float)
+        )
+    }
+
     /// 取出并清空本帧待由窗口运行器执行的外部纹理 GPU 操作队列。
     pub fn take_external_texture_ops(&mut self) -> Vec<ExternalTextureOp> {
         core::mem::take(&mut self.external_ops)
@@ -1641,11 +1669,7 @@ impl AssetHub {
             .external_textures
             .values()
             .fold(0u64, |acc, record| match record.state {
-                ExternalTextureState::Ready { width, height, .. } => acc.saturating_add(
-                    (width as u64)
-                        .saturating_mul(height as u64)
-                        .saturating_mul(4),
-                ),
+                ExternalTextureState::Ready { .. } => acc.saturating_add(record.total_bytes()),
                 ExternalTextureState::Pending
                 | ExternalTextureState::Failed
                 | ExternalTextureState::Released => acc,
@@ -2281,5 +2305,68 @@ mod tests {
                 .with_debug_label("bc7://hero-banner");
         let bc7_id = hub.submit_compressed_bc7(payload).expect("submit bc7");
         assert_eq!(hub.asset_label(bc7_id), Some("bc7://hero-banner"));
+    }
+
+    #[test]
+    fn estimated_tracked_vram_bytes_accounts_for_external_formats_and_mipmaps() {
+        let mut hub = AssetHub::new();
+        assert_eq!(hub.estimated_tracked_vram_bytes(), 0);
+
+        // 1. Rgba8Unorm 单层纹理（4x3 * 4 = 48 字节），未 Ready 前不计入。
+        let rgba8_handle = hub.upload_external_rgba8(4, 3, false, vec![0u8; 48]);
+        assert_eq!(hub.estimated_tracked_vram_bytes(), 0);
+        hub.commit_external_texture_slot(rgba8_handle, Ok(48));
+        assert_eq!(hub.estimated_tracked_vram_bytes(), 48);
+
+        // 2. Rgba16Float 多级 Mipmap（4x4, 3 mips: 128 + 32 + 8 = 168 字节）。
+        let hdr_desc =
+            ManagedExternalTextureDesc::new_with_format(4, 4, ExternalTextureFormat::Rgba16Float)
+                .with_mip_levels(3);
+        let hdr_handle =
+            hub.upload_external_texture_mips(hdr_desc, &[&[0u8; 128], &[0u8; 32], &[0u8; 8]]);
+        hub.commit_external_texture_slot(hdr_handle, Ok(49));
+        assert_eq!(hub.estimated_tracked_vram_bytes(), 48 + 168);
+
+        // 3. R32Float 多级 Mipmap（4x2, 3 mips: 32 + 8 + 4 = 44 字节）。
+        let r32f_desc =
+            ManagedExternalTextureDesc::new_with_format(4, 2, ExternalTextureFormat::R32Float)
+                .with_mip_levels(3);
+        let r32f_handle =
+            hub.upload_external_texture_mips(r32f_desc, &[&[0u8; 32], &[0u8; 8], &[0u8; 4]]);
+        hub.commit_external_texture_slot(r32f_handle, Ok(50));
+        assert_eq!(hub.estimated_tracked_vram_bytes(), 48 + 168 + 44);
+
+        // 释放后应准确扣减。
+        assert!(hub.release_external_texture(rgba8_handle));
+        assert!(hub.release_external_texture(hdr_handle));
+        assert!(hub.release_external_texture(r32f_handle));
+        assert_eq!(hub.estimated_tracked_vram_bytes(), 0);
+
+        // 4. 8K Rgba16Float 单层应精确为 7680 * 4320 * 8 = 265_420_800 字节。
+        let hdr_8k_handle = ExternalTextureHandle(9001);
+        hub.external_textures.insert(
+            hdr_8k_handle,
+            ExternalTextureRecord {
+                state: ExternalTextureState::Ready {
+                    slot: 51,
+                    width: 7680,
+                    height: 4320,
+                },
+                width: 7680,
+                height: 4320,
+                format: ExternalTextureFormat::Rgba16Float,
+                mip_levels: 1,
+                filter: ExternalTextureFilter::Linear,
+                address_mode: TextureAddressMode::ClampToEdge,
+                managed_pipeline: true,
+            },
+        );
+        assert_eq!(hub.estimated_tracked_vram_bytes(), 265_420_800);
+
+        // 升级为 2 级 Mipmap 后应计入全部层级（265_420_800 + 3840 * 2160 * 8 = 331_776_000）。
+        if let Some(record) = hub.external_textures.get_mut(&hdr_8k_handle) {
+            record.mip_levels = 2;
+        }
+        assert_eq!(hub.estimated_tracked_vram_bytes(), 331_776_000);
     }
 }

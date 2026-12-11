@@ -588,6 +588,113 @@ pub const IMAGE_FLAG_LINEAR_SOURCE: u32 = 1 << 13;
 /// （`p0/p1` 保存图集子区 UV，`p2 = tile_uv0`、`line_width = tile_uv1[0]`、`extra = tile_uv1[1].to_bits()`）。
 pub const IMAGE_FLAG_SUBRECT_TILE: u32 = 1 << 14;
 
+/// [`GpuPayload::flags`] 第 15 位：置位时启用 64B 扩展检视参数 BDA 通道
+/// （`_reserved[1]` 存放 `inspector_idx`，通过 `PushConstants::scratch_bda5` 指向的 `GpuInspectorParams` 缓冲索引）。
+///
+/// 与 [`IMAGE_FLAG_SUBRECT_TILE`]（第 14 位）完全正交，可同时启用以在子区平铺模式下执行 HDR 9 步检视管线。
+pub const IMAGE_FLAG_EXTENDED_INSPECTOR: u32 = 1 << 15;
+
+/// 扩展检视器色调映射算子枚举常量：直接线性截断 `[0, 1]`。
+pub const INSPECTOR_TONEMAP_LINEAR: u32 = 0;
+/// 扩展检视器色调映射算子枚举常量：ACES Filmic（Narkowicz 拟合曲线）。
+pub const INSPECTOR_TONEMAP_ACES_FILMIC: u32 = 1;
+/// 扩展检视器色调映射算子枚举常量：AgX 高光保色曲线。
+pub const INSPECTOR_TONEMAP_AGX: u32 = 2;
+/// 扩展检视器色调映射算子枚举常量：Khronos PBR Neutral 低色偏曲线。
+pub const INSPECTOR_TONEMAP_KHRONOS_PBR_NEUTRAL: u32 = 3;
+/// 扩展检视器色调映射算子枚举常量：Reinhard Extended（带白点参数）。
+pub const INSPECTOR_TONEMAP_REINHARD_EXTENDED: u32 = 4;
+
+/// 扩展检视器通道模式常量：完整 RGBA。
+pub const INSPECTOR_CHANNEL_RGBA: u32 = 0;
+/// 扩展检视器通道模式常量：仅 RGB（强制不透明）。
+pub const INSPECTOR_CHANNEL_RGB: u32 = 1;
+/// 扩展检视器通道模式常量：单通道 R 灰度。
+pub const INSPECTOR_CHANNEL_RED: u32 = 2;
+/// 扩展检视器通道模式常量：单通道 G 灰度。
+pub const INSPECTOR_CHANNEL_GREEN: u32 = 3;
+/// 扩展检视器通道模式常量：单通道 B 灰度。
+pub const INSPECTOR_CHANNEL_BLUE: u32 = 4;
+/// 扩展检视器通道模式常量：单通道 Alpha 灰度。
+pub const INSPECTOR_CHANNEL_ALPHA: u32 = 5;
+/// 扩展检视器通道模式常量：Rec.709 感知亮度灰度。
+pub const INSPECTOR_CHANNEL_LUMA: u32 = 6;
+
+/// 扩展检视器 Alpha 模式常量：Straight Alpha。
+pub const INSPECTOR_ALPHA_STRAIGHT: u32 = 0;
+/// 扩展检视器 Alpha 模式常量：Premultiplied Alpha（在线性空间反预乘）。
+pub const INSPECTOR_ALPHA_PREMULTIPLIED: u32 = 1;
+/// 扩展检视器 Alpha 模式常量：强制不透明（`A = 1.0`）。
+pub const INSPECTOR_ALPHA_OPAQUE: u32 = 2;
+
+/// 扩展检视器法线重建模式常量：关闭。
+pub const INSPECTOR_NORMAL_NONE: u32 = 0;
+/// 扩展检视器法线重建模式常量：标准双通道切线空间法线（`x = R, y = G`）。
+pub const INSPECTOR_NORMAL_RG_RECONSTRUCT_Z: u32 = 1;
+/// 扩展检视器法线重建模式常量：DXT5nm / BC3n 打包法线（`x = A, y = G`）。
+pub const INSPECTOR_NORMAL_DXT5NM: u32 = 2;
+
+/// [`GpuInspectorParams::flags`] 第 0 位：启用标准 IEC 61966-2-1 sRGB 输出编码。
+pub const INSPECTOR_FLAG_SRGB_OUTPUT: u32 = 1 << 0;
+/// [`GpuInspectorParams::flags`] 第 1 位：源纹理采样值为 sRGB 编码，需先解码至线性空间。
+pub const INSPECTOR_FLAG_SOURCE_SRGB: u32 = 1 << 1;
+/// [`GpuInspectorParams::flags`] 第 2 位：启用自定义值域映射 `[range_min, range_max] -> [0, 1]`。
+pub const INSPECTOR_FLAG_RANGE_ENABLED: u32 = 1 << 2;
+/// [`GpuInspectorParams::flags`] 第 3 位：启用有符号归一化 SNORM 重映射（`[-1, 1] -> [0, 1]`，并指示法线源为有符号空间）。
+pub const INSPECTOR_FLAG_SNORM_REMAP: u32 = 1 << 3;
+/// [`GpuInspectorParams::flags`] 第 4 位：翻转法线贴图绿通道 Y 轴（DirectX `-Y` 与 OpenGL `+Y` 切换）。
+pub const INSPECTOR_FLAG_FLIP_NORMAL_GREEN: u32 = 1 << 4;
+/// [`GpuInspectorParams::flags`] 第 5 位：启用 RenderDoc 级异常诊断叠加层总开关。
+pub const INSPECTOR_FLAG_DIAG_ENABLED: u32 = 1 << 5;
+/// [`GpuInspectorParams::flags`] 第 6 位：高亮 `NaN` 异常像素（`#FF00FF`）。
+pub const INSPECTOR_FLAG_DIAG_NAN: u32 = 1 << 6;
+/// [`GpuInspectorParams::flags`] 第 7 位：高亮 `±Inf` 异常像素（`#00FFFF`）。
+pub const INSPECTOR_FLAG_DIAG_INF: u32 = 1 << 7;
+/// [`GpuInspectorParams::flags`] 第 8 位：高亮负值 `< 0.0` 像素（`#4830FF`）。
+pub const INSPECTOR_FLAG_DIAG_NEGATIVE: u32 = 1 << 8;
+/// [`GpuInspectorParams::flags`] 第 9 位：高亮超过阈值的 HDR 过曝像素（`#FF4818` 斜纹斑马纹）。
+pub const INSPECTOR_FLAG_DIAG_OVEREXPOSED: u32 = 1 << 9;
+
+/// 64 字节 GPU 扩展检视参数块（经 `PushConstants::scratch_bda5` 物理设备地址按索引读取）。
+///
+/// 与 `shaders/common.glsl` 中的 `struct InspectorParams` 按 std430 字节严格镜像，
+/// 通过单次 64B 对齐读取承载 HDR 9 步检视管线的完整参数集，且不扩容 128B `PushConstants`。
+#[repr(C, align(16))]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct GpuInspectorParams {
+    /// 色调映射算子（[`INSPECTOR_TONEMAP_LINEAR`]..=[`INSPECTOR_TONEMAP_REINHARD_EXTENDED`]）。
+    pub tone_map_op: u32,
+    /// 通道隔离模式（[`INSPECTOR_CHANNEL_RGBA`]..=[`INSPECTOR_CHANNEL_LUMA`]）。
+    pub channel_mode: u32,
+    /// Alpha 解释模式（[`INSPECTOR_ALPHA_STRAIGHT`]..=[`INSPECTOR_ALPHA_OPAQUE`]）。
+    pub alpha_mode: u32,
+    /// 法线 Z 重建模式（[`INSPECTOR_NORMAL_NONE`]..=[`INSPECTOR_NORMAL_DXT5NM`]）。
+    pub normal_mode: u32,
+    /// 曝光补偿（EV 档位，范围 `-12.0..=+12.0`，乘数 `2^EV`）。
+    pub exposure_ev: f32,
+    /// 显示 Gamma（默认 `1.0`）。
+    pub gamma: f32,
+    /// Reinhard Extended 算子白点参数 `L_white`（默认 `4.0`）。
+    pub reinhard_white_point: f32,
+    /// 显式采样 Mipmap 层级（`< 0.0` 表示交由硬件/平铺隐式 LOD 估算）。
+    pub mip_level: f32,
+    /// 值域映射下界 `range_min`。
+    pub range_min: f32,
+    /// 值域映射上界 `range_max`。
+    pub range_max: f32,
+    /// HDR 过曝斑马纹判定阈值（默认 `1.0`）。
+    pub overexposure_threshold: f32,
+    /// 布尔开关位掩码（`INSPECTOR_FLAG_*`）。
+    pub flags: u32,
+    /// 16 字节尾部保留槽位，锁定结构体总长 64B 并为后续扩展预留。
+    pub _reserved: [u32; 4],
+}
+
+impl GpuInspectorParams {
+    /// 单个扩展检视参数条目的字节步长（64B）。
+    pub const STRIDE: usize = core::mem::size_of::<Self>();
+}
+
 /// 统一 7 档图像采样重建滤波模式。
 ///
 /// 供 `unbound-gpu`、`ExternalTextureDesc` 与 `Draw2dCommand::ExternalImage` 共享，
@@ -1101,6 +1208,36 @@ impl GpuPayload {
         }
     }
 
+    /// 为图像载荷绑定 64B 扩展检视参数索引，将 `idx` 写入 `_reserved[1]`（`pad1`）并置位 [`IMAGE_FLAG_EXTENDED_INSPECTOR`]。
+    ///
+    /// 本方法绝不清除 [`IMAGE_FLAG_SUBRECT_TILE`]（第 14 位），也不触碰 `p2`/`line_width`/`extra`，
+    /// 因此可与 [`Self::with_image_subrect_tiling`] 任意顺序组合调用、完全正交共存。
+    #[inline]
+    #[must_use]
+    pub const fn with_extended_inspector_idx(mut self, idx: u32) -> Self {
+        self.flags |= IMAGE_FLAG_EXTENDED_INSPECTOR;
+        self._reserved[1] = idx;
+        self
+    }
+
+    /// 判断图像载荷是否启用了 64B 扩展检视参数通道（第 15 位）。
+    #[inline]
+    #[must_use]
+    pub const fn image_has_extended_inspector(&self) -> bool {
+        (self.flags & IMAGE_FLAG_EXTENDED_INSPECTOR) != 0
+    }
+
+    /// 若图像载荷启用了 64B 扩展检视参数通道，则返回其缓冲索引 `inspector_idx`。
+    #[inline]
+    #[must_use]
+    pub const fn image_extended_inspector_idx(&self) -> Option<u32> {
+        if (self.flags & IMAGE_FLAG_EXTENDED_INSPECTOR) != 0 {
+            Some(self._reserved[1])
+        } else {
+            None
+        }
+    }
+
     /// 构造程序化 SDF 网格载荷（次网格与主网格两级间距、线宽及颜色打包在同一 48B 载荷中）。
     #[must_use]
     #[allow(clippy::too_many_arguments)]
@@ -1286,6 +1423,19 @@ impl PushConstants {
     pub fn from_frame(frame: FramePushConstants) -> Self {
         Self {
             frame,
+            ..Default::default()
+        }
+    }
+
+    /// 构建包含帧前缀与扩展检视参数 BDA 的图形 Pass Push Constant 块。
+    ///
+    /// 复用计算阶段专用的 `scratch_bda5`（偏移 120）传递当前帧的 `GpuInspectorParams`
+    /// 物理设备地址（无扩展检视参数时为 `0`），保持 128B 总尺寸零扩容。
+    #[must_use]
+    pub fn from_frame_with_inspector(frame: FramePushConstants, inspector_params_bda: u64) -> Self {
+        Self {
+            frame,
+            scratch_bda5: inspector_params_bda,
             ..Default::default()
         }
     }
@@ -1654,6 +1804,82 @@ mod tests {
         assert_eq!(offset_of!(PushConstants, aux), 84);
         assert_eq!(offset_of!(PushConstants, scratch_bda), 88);
         assert_eq!(offset_of!(PushConstants, scratch_bda5), 120);
+    }
+
+    #[test]
+    fn gpu_inspector_params_is_64_bytes_aligned_16() {
+        assert_eq!(size_of::<GpuInspectorParams>(), 64);
+        assert_eq!(align_of::<GpuInspectorParams>(), 16);
+        assert_eq!(GpuInspectorParams::STRIDE, 64);
+        assert_eq!(offset_of!(GpuInspectorParams, tone_map_op), 0);
+        assert_eq!(offset_of!(GpuInspectorParams, channel_mode), 4);
+        assert_eq!(offset_of!(GpuInspectorParams, alpha_mode), 8);
+        assert_eq!(offset_of!(GpuInspectorParams, normal_mode), 12);
+        assert_eq!(offset_of!(GpuInspectorParams, exposure_ev), 16);
+        assert_eq!(offset_of!(GpuInspectorParams, gamma), 20);
+        assert_eq!(offset_of!(GpuInspectorParams, reinhard_white_point), 24);
+        assert_eq!(offset_of!(GpuInspectorParams, mip_level), 28);
+        assert_eq!(offset_of!(GpuInspectorParams, range_min), 32);
+        assert_eq!(offset_of!(GpuInspectorParams, range_max), 36);
+        assert_eq!(offset_of!(GpuInspectorParams, overexposure_threshold), 40);
+        assert_eq!(offset_of!(GpuInspectorParams, flags), 44);
+        assert_eq!(offset_of!(GpuInspectorParams, _reserved), 48);
+
+        let pc = PushConstants::from_frame_with_inspector(
+            FramePushConstants::default(),
+            0xDEAD_BEEF_CAFE_0000,
+        );
+        assert_eq!(pc.scratch_bda5, 0xDEAD_BEEF_CAFE_0000);
+        assert_eq!(size_of::<FramePushConstants>(), 72);
+    }
+
+    #[test]
+    fn extended_inspector_and_subrect_tiling_are_orthogonal() {
+        assert_eq!(IMAGE_FLAG_EXTENDED_INSPECTOR, 1 << 15);
+        assert_eq!(IMAGE_FLAG_EXTENDED_INSPECTOR & IMAGE_FLAG_SUBRECT_TILE, 0);
+        assert_eq!(
+            IMAGE_FLAG_EXTENDED_INSPECTOR & IMAGE_FLAG_INSPECTOR_PARAMS,
+            0
+        );
+
+        // 先平铺后扩展检视：两者标志与数据均完整保留。
+        let tile_then_ext = GpuPayload::image_sampled(
+            [0.1, 0.2],
+            [0.6, 0.8],
+            ImageChannelMask::Rgba,
+            true,
+            ExternalTextureFilter::Bicubic,
+            false,
+        )
+        .with_image_subrect_tiling([0.0, 0.0], [3.0, 3.0])
+        .with_extended_inspector_idx(7);
+        assert_eq!(
+            tile_then_ext.image_subrect_tiling(),
+            Some(([0.0, 0.0], [3.0, 3.0]))
+        );
+        assert!(tile_then_ext.image_has_extended_inspector());
+        assert_eq!(tile_then_ext.image_extended_inspector_idx(), Some(7));
+        assert!(!tile_then_ext.image_has_inspector_params());
+
+        // 先扩展检视后平铺：with_image_subrect_tiling 仅清除旧 bit 12，保留 bit 15 与 _reserved[1]。
+        let ext_then_tile = GpuPayload::image_sampled(
+            [0.1, 0.2],
+            [0.6, 0.8],
+            ImageChannelMask::Rgba,
+            true,
+            ExternalTextureFilter::Lanczos3,
+            false,
+        )
+        .with_image_inspector_params(0.0, 1.0, 1.0, 1.0, 0.0)
+        .with_extended_inspector_idx(42)
+        .with_image_subrect_tiling([-1.0, -1.0], [2.0, 2.0]);
+        assert_eq!(
+            ext_then_tile.image_subrect_tiling(),
+            Some(([-1.0, -1.0], [2.0, 2.0]))
+        );
+        assert!(ext_then_tile.image_has_extended_inspector());
+        assert_eq!(ext_then_tile.image_extended_inspector_idx(), Some(42));
+        assert!(!ext_then_tile.image_has_inspector_params());
     }
 
     #[test]

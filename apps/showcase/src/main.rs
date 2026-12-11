@@ -1627,9 +1627,19 @@ fn sync_shot_viewports_3d(
                 id,
                 vertices,
                 indices,
+                submeshes,
             } => {
                 renderer
-                    .upload_viewport_mesh(id, &vertices, indices.as_deref())
+                    .upload_viewport_mesh(id, &vertices, indices.as_deref(), &submeshes)
+                    .map_err(|e| e.to_string())?;
+            }
+            unbound_app::MeshViewportOp::UpdateVertices {
+                id,
+                vertices,
+                recompute_aabb,
+            } => {
+                renderer
+                    .update_viewport_mesh_vertices(id, &vertices, recompute_aabb)
                     .map_err(|e| e.to_string())?;
             }
             unbound_app::MeshViewportOp::UpdateCamera { id, camera } => {

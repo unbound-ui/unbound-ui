@@ -156,6 +156,7 @@ impl<A: Application> AppRuntime<A> {
         });
         let output = if needs_asset_resolve {
             let mut resolved = Vec::with_capacity(commands.len());
+            let mut linear_float_slots = Vec::new();
             for cmd in commands {
                 match cmd {
                     Draw2dCommand::ExternalImage {
@@ -170,11 +171,14 @@ impl<A: Application> AppRuntime<A> {
                         filter,
                         halo_uv,
                         rotate_ccw90,
+                        hdr_inspector,
                     } => {
-                        if let Some((slot, _, _)) = self
-                            .asset_hub
-                            .external_texture_slot(ExternalTextureHandle(*handle))
+                        let ext_handle = ExternalTextureHandle(*handle);
+                        if let Some((slot, _, _)) = self.asset_hub.external_texture_slot(ext_handle)
                         {
+                            if self.asset_hub.external_texture_is_linear_float(ext_handle) {
+                                linear_float_slots.push(slot);
+                            }
                             resolved.push(Draw2dCommand::ExternalImage {
                                 rect: *img_rect,
                                 handle: u64::from(slot),
@@ -187,6 +191,7 @@ impl<A: Application> AppRuntime<A> {
                                 filter: *filter,
                                 halo_uv: *halo_uv,
                                 rotate_ccw90: *rotate_ccw90,
+                                hdr_inspector: *hdr_inspector,
                             });
                         }
                     }
@@ -225,6 +230,7 @@ impl<A: Application> AppRuntime<A> {
                                     filter: ExternalTextureFilter::Bilinear,
                                     halo_uv: false,
                                     rotate_ccw90: resolved_img.rotate_ccw90,
+                                    hdr_inspector: None,
                                 });
                             }
                         }
@@ -237,7 +243,7 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 rect
             };
-            unbound_widgets::emit_draw_list_in_layer_with_text(
+            let mut out = unbound_widgets::emit_draw_list_in_layer_with_text(
                 emit_bounds,
                 &resolved,
                 draw_z,
@@ -245,7 +251,20 @@ impl<A: Application> AppRuntime<A> {
                 *pass_layer,
                 *chunk_id,
                 &mut text_ctx,
-            )
+            );
+            if !linear_float_slots.is_empty() {
+                for prim in &out.primitives {
+                    if prim.prim_type() == unbound_gpu::data::PrimType::Image
+                        && linear_float_slots.contains(&prim.border_token_or_tex)
+                    {
+                        if let Some(payload) = out.payloads.get_mut(prim.extra_payload_idx as usize)
+                        {
+                            *payload = payload.with_image_linear_input(true);
+                        }
+                    }
+                }
+            }
+            out
         } else {
             let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
                 Rect::new(0.0, 0.0, rect.width().max(1.0), rect.height().max(1.0))

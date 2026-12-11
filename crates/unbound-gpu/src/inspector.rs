@@ -328,6 +328,620 @@ impl TextureInspectorParams {
     }
 }
 
+/// 扩展检视器曝光 EV 调节下限。
+pub const HDR_EXPOSURE_EV_MIN: f32 = -12.0;
+
+/// 扩展检视器曝光 EV 调节上限。
+pub const HDR_EXPOSURE_EV_MAX: f32 = 12.0;
+
+/// HDR 扩展检视器色调映射算子。
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HdrToneMapOp {
+    /// 直接线性截断 `[0, 1]`（裸检原始数值与过曝边界）。
+    Linear = crate::data::INSPECTOR_TONEMAP_LINEAR,
+    /// ACES Filmic（Krzysztof Narkowicz 拟合曲线，默认）。
+    #[default]
+    AcesFilmic = crate::data::INSPECTOR_TONEMAP_ACES_FILMIC,
+    /// AgX（高光保色曲线）。
+    AgX = crate::data::INSPECTOR_TONEMAP_AGX,
+    /// Khronos PBR Neutral（PBR 材质检视低色偏标准）。
+    KhronosPbrNeutral = crate::data::INSPECTOR_TONEMAP_KHRONOS_PBR_NEUTRAL,
+    /// Reinhard Extended（带白点参数 `L_white` 扩展解析式）。
+    ReinhardExtended = crate::data::INSPECTOR_TONEMAP_REINHARD_EXTENDED,
+}
+
+/// HDR 扩展检视器 Alpha 解释模式。
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HdrAlphaMode {
+    /// 按 Straight Alpha 解释（直接透传，默认）。
+    #[default]
+    Straight = crate::data::INSPECTOR_ALPHA_STRAIGHT,
+    /// 按 Premultiplied Alpha 解释（在线性空间执行反预乘）。
+    Premultiplied = crate::data::INSPECTOR_ALPHA_PREMULTIPLIED,
+    /// 强制不透明（`A = 1.0`）。
+    Opaque = crate::data::INSPECTOR_ALPHA_OPAQUE,
+}
+
+/// HDR 扩展检视器法线贴图 Z 轴重建模式。
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HdrNormalMode {
+    /// 关闭法线重建模式（默认）。
+    #[default]
+    None = crate::data::INSPECTOR_NORMAL_NONE,
+    /// 标准双通道切线空间法线（`BC5` / `RG`：`x = R, y = G`）。
+    RgReconstructZ = crate::data::INSPECTOR_NORMAL_RG_RECONSTRUCT_Z,
+    /// `DXT5nm` / `BC3n` 打包法线（`x = A, y = G`）。
+    Dxt5nm = crate::data::INSPECTOR_NORMAL_DXT5NM,
+}
+
+/// HDR 扩展检视器通道隔离模式。
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HdrChannelMode {
+    /// 完整 RGBA 四通道（默认）。
+    #[default]
+    Rgba = crate::data::INSPECTOR_CHANNEL_RGBA,
+    /// 仅 RGB 通道（忽略 Alpha，强制不透明）。
+    Rgb = crate::data::INSPECTOR_CHANNEL_RGB,
+    /// 仅 R 通道（灰度广播）。
+    Red = crate::data::INSPECTOR_CHANNEL_RED,
+    /// 仅 G 通道（灰度广播）。
+    Green = crate::data::INSPECTOR_CHANNEL_GREEN,
+    /// 仅 B 通道（灰度广播）。
+    Blue = crate::data::INSPECTOR_CHANNEL_BLUE,
+    /// 仅 Alpha 通道（灰度广播）。
+    Alpha = crate::data::INSPECTOR_CHANNEL_ALPHA,
+    /// Rec.709 感知亮度灰度（Luma）。
+    Luma = crate::data::INSPECTOR_CHANNEL_LUMA,
+}
+
+/// HDR 扩展检视器异常值诊断叠加层配置。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct HdrDiagnosticsConfig {
+    /// 诊断总开关（关闭时所有异常高亮均不生效）。
+    pub enabled: bool,
+    /// 高亮 `NaN` 像素（亮洋红 `#FF00FF`）。
+    pub highlight_nan: bool,
+    /// 高亮 `±Inf` 像素（亮青 `#00FFFF`）。
+    pub highlight_inf: bool,
+    /// 高亮负值 `< 0.0` 像素（蓝紫 `#4830FF`）。
+    pub highlight_negative: bool,
+    /// 高亮 HDR 过曝（`> overexposure_threshold`）像素（`#FF4818` 屏幕空间斜纹斑马纹）。
+    pub highlight_overexposed: bool,
+    /// HDR 过曝判定阈值（默认 `1.0`）。
+    pub overexposure_threshold: f32,
+}
+
+impl Default for HdrDiagnosticsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            highlight_nan: true,
+            highlight_inf: true,
+            highlight_negative: true,
+            highlight_overexposed: true,
+            overexposure_threshold: 1.0,
+        }
+    }
+}
+
+/// 面向 9 步 HDR 着色管线的高级扩展检视参数集。
+///
+/// 通过 [`Self::to_gpu_params`] 打包为 64B [`crate::data::GpuInspectorParams`] 上传至 BDA 通道，
+/// 并提供与 `uber.frag` 100% 数学一致的 CPU 参考求值器 [`Self::evaluate_texel`]。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct HdrInspectorParams {
+    /// HDR 色调映射算子（默认 ACES Filmic）。
+    pub tone_map: HdrToneMapOp,
+    /// Reinhard Extended 算子白点参数 `L_white`（默认 `4.0`）。
+    pub reinhard_white_point: f32,
+    /// 曝光 EV（范围 `-12.0..=+12.0`，乘数 `2^EV`）。
+    pub exposure_ev: f32,
+    /// 显示 Gamma（默认 `1.0`；非 1.0 时叠加 `pow(c, 1.0 / gamma)`）。
+    pub gamma: f32,
+    /// 是否启用标准 IEC 61966-2-1 sRGB 输出编码（关闭时直接按 `gamma` 曲线输出，GPU 侧自动预补偿）。
+    pub srgb_output: bool,
+    /// 源纹理采样值是否为 sRGB 编码（置位时先经 `srgb_to_linear` 还原至线性空间）。
+    pub source_srgb: bool,
+    /// 是否启用自定义值域映射（Range Control）。
+    pub range_enabled: bool,
+    /// 值域映射下界 `range_min`。
+    pub range_min: f32,
+    /// 值域映射上界 `range_max`。
+    pub range_max: f32,
+    /// 显式采样 Mipmap 层级（`< 0.0` 表示交由硬件或平铺隐式 LOD 估算）。
+    pub mip_level: f32,
+    /// 通道隔离模式。
+    pub channel_mode: HdrChannelMode,
+    /// Alpha 解释模式。
+    pub alpha_mode: HdrAlphaMode,
+    /// 有符号归一化 `SNORM` 重映射开关（`[-1, 1] -> [0, 1]`；同时指示法线重建源为有符号区间）。
+    pub snorm_remap: bool,
+    /// 法线贴图 Z 轴重建模式。
+    pub normal_mode: HdrNormalMode,
+    /// 法线绿通道 Y 轴翻转（DirectX `-Y` 与 OpenGL `+Y` 切换）。
+    pub flip_normal_green: bool,
+    /// 异常值诊断叠加层配置。
+    pub diagnostics: HdrDiagnosticsConfig,
+}
+
+impl Default for HdrInspectorParams {
+    fn default() -> Self {
+        Self {
+            tone_map: HdrToneMapOp::AcesFilmic,
+            reinhard_white_point: 4.0,
+            exposure_ev: 0.0,
+            gamma: 1.0,
+            srgb_output: true,
+            source_srgb: false,
+            range_enabled: false,
+            range_min: 0.0,
+            range_max: 1.0,
+            mip_level: 0.0,
+            channel_mode: HdrChannelMode::Rgba,
+            alpha_mode: HdrAlphaMode::Straight,
+            snorm_remap: false,
+            normal_mode: HdrNormalMode::None,
+            flip_normal_green: false,
+            diagnostics: HdrDiagnosticsConfig::default(),
+        }
+    }
+}
+
+/// 标准 IEC 61966-2-1 线性转 sRGB（自动净化 `NaN`/`Inf` 并截断至 `[0, 1]`）。
+#[inline]
+fn hdr_linear_to_srgb(v: f32) -> f32 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0.0;
+    }
+    if v >= 1.0 {
+        return 1.0;
+    }
+    if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// 标准 IEC 61966-2-1 sRGB 转线性浮点（自动净化 `NaN`/`Inf` 并截断至 `[0, 1]`）。
+#[inline]
+fn hdr_srgb_to_linear(v: f32) -> f32 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0.0;
+    }
+    if v >= 1.0 {
+        return 1.0;
+    }
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn hdr_rec709_luma(rgb: [f32; 3]) -> f32 {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}
+
+#[inline]
+fn hdr_sanitize_non_negative(v: f32) -> f32 {
+    if v.is_nan() || v <= 0.0 {
+        0.0
+    } else if v.is_infinite() {
+        1.0e6
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn hdr_aces_filmic_channel(x: f32) -> f32 {
+    let num = x * (2.51 * x + 0.03);
+    let den = x * (2.43 * x + 0.59) + 0.14;
+    if den <= 0.0 || !num.is_finite() || !den.is_finite() {
+        return 1.0;
+    }
+    (num / den).clamp(0.0, 1.0)
+}
+
+fn hdr_agx_tone_map(rgb: [f32; 3]) -> [f32; 3] {
+    const INSET: [[f32; 3]; 3] = [
+        [0.842_479_06, 0.078_433_6, 0.079_223_75],
+        [0.042_328_24, 0.878_468_63, 0.079_166_13],
+        [0.042_375_655, 0.078_433_6, 0.879_143],
+    ];
+    const OUTSET: [[f32; 3]; 3] = [
+        [1.196_879, -0.098_020_88, -0.099_029_74],
+        [-0.052_896_85, 1.151_903_1, -0.098_961_18],
+        [-0.052_971_636, -0.098_043_45, 1.151_073_7],
+    ];
+    const MIN_EV: f32 = -12.473_93;
+    const MAX_EV: f32 = 4.026_069;
+
+    let mut work = [0.0_f32; 3];
+    for (dst, row) in work.iter_mut().zip(INSET.iter()) {
+        let v = row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2];
+        let log_v = v.max(1.0e-10).log2().clamp(MIN_EV, MAX_EV);
+        let x = (log_v - MIN_EV) / (MAX_EV - MIN_EV);
+        let x2 = x * x;
+        let x4 = x2 * x2;
+        *dst = (15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
+            + 0.4298 * x2
+            + 0.1191 * x
+            - 0.002_32)
+            .clamp(0.0, 1.0);
+    }
+
+    let mut out = [0.0_f32; 3];
+    for (dst, row) in out.iter_mut().zip(OUTSET.iter()) {
+        let encoded = (row[0] * work[0] + row[1] * work[1] + row[2] * work[2]).clamp(0.0, 1.0);
+        *dst = encoded.powf(2.2).clamp(0.0, 1.0);
+    }
+    out
+}
+
+fn hdr_khronos_pbr_neutral(rgb: [f32; 3]) -> [f32; 3] {
+    const START_COMPRESSION: f32 = 0.8 - 0.04;
+    const DESATURATION: f32 = 0.15;
+
+    let x = rgb[0].min(rgb[1]).min(rgb[2]);
+    let offset = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
+    let mut c = [rgb[0] - offset, rgb[1] - offset, rgb[2] - offset];
+
+    let peak = c[0].max(c[1]).max(c[2]);
+    if peak < START_COMPRESSION {
+        return [
+            c[0].clamp(0.0, 1.0),
+            c[1].clamp(0.0, 1.0),
+            c[2].clamp(0.0, 1.0),
+        ];
+    }
+
+    let d = 1.0 - START_COMPRESSION;
+    let new_peak = 1.0 - d * d / (peak + d - START_COMPRESSION);
+    let scale = new_peak / peak;
+    c[0] *= scale;
+    c[1] *= scale;
+    c[2] *= scale;
+
+    let g = 1.0 / (DESATURATION * (peak - new_peak) + 1.0);
+    [
+        (c[0] * g + new_peak * (1.0 - g)).clamp(0.0, 1.0),
+        (c[1] * g + new_peak * (1.0 - g)).clamp(0.0, 1.0),
+        (c[2] * g + new_peak * (1.0 - g)).clamp(0.0, 1.0),
+    ]
+}
+
+fn hdr_reinhard_extended(rgb: [f32; 3], white_point: f32) -> [f32; 3] {
+    let luma = hdr_rec709_luma(rgb);
+    if luma <= 1.0e-7 {
+        return [0.0, 0.0, 0.0];
+    }
+    let lw = if white_point.is_finite() && white_point > 1.0e-3 {
+        white_point
+    } else {
+        4.0
+    };
+    let lw2 = lw * lw;
+    let luma_out = (luma * (1.0 + luma / lw2)) / (1.0 + luma);
+    let scale = luma_out / luma;
+    [
+        (rgb[0] * scale).clamp(0.0, 1.0),
+        (rgb[1] * scale).clamp(0.0, 1.0),
+        (rgb[2] * scale).clamp(0.0, 1.0),
+    ]
+}
+
+fn hdr_apply_tone_map(rgb: [f32; 3], op: HdrToneMapOp, reinhard_white_point: f32) -> [f32; 3] {
+    let r = hdr_sanitize_non_negative(rgb[0]);
+    let g = hdr_sanitize_non_negative(rgb[1]);
+    let b = hdr_sanitize_non_negative(rgb[2]);
+    match op {
+        HdrToneMapOp::Linear => [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)],
+        HdrToneMapOp::AcesFilmic => [
+            hdr_aces_filmic_channel(r),
+            hdr_aces_filmic_channel(g),
+            hdr_aces_filmic_channel(b),
+        ],
+        HdrToneMapOp::AgX => hdr_agx_tone_map([r, g, b]),
+        HdrToneMapOp::KhronosPbrNeutral => hdr_khronos_pbr_neutral([r, g, b]),
+        HdrToneMapOp::ReinhardExtended => hdr_reinhard_extended([r, g, b], reinhard_white_point),
+    }
+}
+
+fn hdr_reconstruct_normal_z(x_in: f32, y_in: f32, is_signed: bool, flip_green: bool) -> [f32; 3] {
+    let x_raw = if x_in.is_finite() { x_in } else { 0.0 };
+    let y_raw = if y_in.is_finite() { y_in } else { 0.0 };
+    let nx = if is_signed {
+        x_raw.clamp(-1.0, 1.0)
+    } else {
+        (x_raw * 2.0 - 1.0).clamp(-1.0, 1.0)
+    };
+    let mut ny = if is_signed {
+        y_raw.clamp(-1.0, 1.0)
+    } else {
+        (y_raw * 2.0 - 1.0).clamp(-1.0, 1.0)
+    };
+    if flip_green {
+        ny = -ny;
+    }
+    let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+    if len > 1.0e-6 {
+        [nx / len, ny / len, nz / len]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+#[inline]
+fn hdr_encode_display_channel(v: f32, srgb_output: bool, gamma: f32) -> f32 {
+    let clamped = if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let has_gamma = gamma.is_finite() && gamma > 1.0e-3 && (gamma - 1.0).abs() > 1.0e-4;
+    let adjusted = if has_gamma {
+        if clamped <= 0.0 {
+            0.0
+        } else {
+            clamped.powf(1.0 / gamma.max(1.0e-4)).clamp(0.0, 1.0)
+        }
+    } else {
+        clamped
+    };
+    if srgb_output {
+        hdr_linear_to_srgb(adjusted)
+    } else {
+        adjusted
+    }
+}
+
+impl HdrInspectorParams {
+    /// 将高级参数打包为 64B [`crate::data::GpuInspectorParams`]，直接写入帧级 BDA 缓冲。
+    #[must_use]
+    pub const fn to_gpu_params(&self) -> crate::data::GpuInspectorParams {
+        let mut flags = 0u32;
+        if self.srgb_output {
+            flags |= crate::data::INSPECTOR_FLAG_SRGB_OUTPUT;
+        }
+        if self.source_srgb {
+            flags |= crate::data::INSPECTOR_FLAG_SOURCE_SRGB;
+        }
+        if self.range_enabled {
+            flags |= crate::data::INSPECTOR_FLAG_RANGE_ENABLED;
+        }
+        if self.snorm_remap {
+            flags |= crate::data::INSPECTOR_FLAG_SNORM_REMAP;
+        }
+        if self.flip_normal_green {
+            flags |= crate::data::INSPECTOR_FLAG_FLIP_NORMAL_GREEN;
+        }
+        if self.diagnostics.enabled {
+            flags |= crate::data::INSPECTOR_FLAG_DIAG_ENABLED;
+        }
+        if self.diagnostics.highlight_nan {
+            flags |= crate::data::INSPECTOR_FLAG_DIAG_NAN;
+        }
+        if self.diagnostics.highlight_inf {
+            flags |= crate::data::INSPECTOR_FLAG_DIAG_INF;
+        }
+        if self.diagnostics.highlight_negative {
+            flags |= crate::data::INSPECTOR_FLAG_DIAG_NEGATIVE;
+        }
+        if self.diagnostics.highlight_overexposed {
+            flags |= crate::data::INSPECTOR_FLAG_DIAG_OVEREXPOSED;
+        }
+
+        crate::data::GpuInspectorParams {
+            tone_map_op: self.tone_map as u32,
+            channel_mode: self.channel_mode as u32,
+            alpha_mode: self.alpha_mode as u32,
+            normal_mode: self.normal_mode as u32,
+            exposure_ev: self.exposure_ev,
+            gamma: self.gamma,
+            reinhard_white_point: self.reinhard_white_point,
+            mip_level: self.mip_level,
+            range_min: self.range_min,
+            range_max: self.range_max,
+            overexposure_threshold: self.diagnostics.overexposure_threshold,
+            flags,
+            _reserved: [0; 4],
+        }
+    }
+
+    /// 对单个原始浮点 RGBA 纹素执行与 `uber.frag` 100% 数学一致的 9 步 HDR 检视管线。
+    ///
+    /// 输出为 sRGB 编码后的 `[0.0, 1.0]` RGBA，可直接与离屏 `*_SRGB` 交换链回读字节逐像素比对。
+    #[must_use]
+    pub fn evaluate_texel(&self, raw_rgba: [f32; 4], frag_xy: [f32; 2]) -> [f32; 4] {
+        // 1. RenderDoc 级硬异常诊断叠加（NaN / ±Inf / 负值），优先覆写高对比警示色。
+        let threshold = if self.diagnostics.overexposure_threshold.is_finite() {
+            self.diagnostics.overexposure_threshold
+        } else {
+            1.0
+        };
+        let mut is_nan = false;
+        let mut is_inf = false;
+        let mut is_negative = false;
+        let mut is_overexposed = false;
+        for (idx, &v) in raw_rgba.iter().enumerate() {
+            if v.is_nan() {
+                is_nan = true;
+            } else if v.is_infinite() {
+                is_inf = true;
+            } else if idx < 3 {
+                if v < 0.0 {
+                    is_negative = true;
+                }
+                if v > threshold {
+                    is_overexposed = true;
+                }
+            }
+        }
+        if self.diagnostics.enabled {
+            if self.diagnostics.highlight_nan && is_nan {
+                return [1.0, 0.0, 1.0, 1.0];
+            }
+            if self.diagnostics.highlight_inf && is_inf {
+                return [0.0, 1.0, 1.0, 1.0];
+            }
+            if self.diagnostics.highlight_negative && is_negative {
+                return [72.0 / 255.0, 48.0 / 255.0, 1.0, 1.0];
+            }
+        }
+
+        // 2. 法线贴图 Z 轴重建模式（双通道切线空间法线可视化，直出显示域 [0, 1]）。
+        if self.normal_mode != HdrNormalMode::None {
+            let (x_ch, y_ch) = match self.normal_mode {
+                HdrNormalMode::RgReconstructZ => (raw_rgba[0], raw_rgba[1]),
+                HdrNormalMode::Dxt5nm => (raw_rgba[3], raw_rgba[1]),
+                HdrNormalMode::None => (0.0, 0.0),
+            };
+            let n = hdr_reconstruct_normal_z(x_ch, y_ch, self.snorm_remap, self.flip_normal_green);
+            let disp = [n[0] * 0.5 + 0.5, n[1] * 0.5 + 0.5, n[2] * 0.5 + 0.5];
+            return match self.channel_mode {
+                HdrChannelMode::Rgba | HdrChannelMode::Rgb => [disp[0], disp[1], disp[2], 1.0],
+                HdrChannelMode::Red => [disp[0], disp[0], disp[0], 1.0],
+                HdrChannelMode::Green => [disp[1], disp[1], disp[1], 1.0],
+                HdrChannelMode::Blue => [disp[2], disp[2], disp[2], 1.0],
+                HdrChannelMode::Alpha => [1.0, 1.0, 1.0, 1.0],
+                HdrChannelMode::Luma => {
+                    let l = hdr_rec709_luma(disp).clamp(0.0, 1.0);
+                    [l, l, l, 1.0]
+                }
+            };
+        }
+
+        // 3. 源数据空间归一化：若源数据标记为 sRGB 编码，先还原至线性空间。
+        let mut rgb = if self.source_srgb {
+            [
+                hdr_srgb_to_linear(raw_rgba[0]),
+                hdr_srgb_to_linear(raw_rgba[1]),
+                hdr_srgb_to_linear(raw_rgba[2]),
+            ]
+        } else {
+            [raw_rgba[0], raw_rgba[1], raw_rgba[2]]
+        };
+        let mut alpha = if raw_rgba[3].is_finite() {
+            raw_rgba[3].clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        // 4. Alpha 语义处理（在线性空间执行反预乘或强制不透明）。
+        match self.alpha_mode {
+            HdrAlphaMode::Opaque => {
+                alpha = 1.0;
+            }
+            HdrAlphaMode::Premultiplied => {
+                if alpha > 1.0e-5 {
+                    let inv_a = 1.0 / alpha;
+                    rgb[0] *= inv_a;
+                    rgb[1] *= inv_a;
+                    rgb[2] *= inv_a;
+                } else {
+                    rgb = [0.0, 0.0, 0.0];
+                }
+            }
+            HdrAlphaMode::Straight => {}
+        }
+
+        // 5. SNORM [-1, 1] -> [0, 1] 偏置重映射。
+        if self.snorm_remap {
+            rgb = [rgb[0] * 0.5 + 0.5, rgb[1] * 0.5 + 0.5, rgb[2] * 0.5 + 0.5];
+        }
+
+        // 6. 值域映射（Range Control）[range_min, range_max] -> [0, 1]。
+        if self.range_enabled {
+            let span = self.range_max - self.range_min;
+            if span.is_finite() && span.abs() > 1.0e-7 {
+                let inv_span = 1.0 / span;
+                rgb = [
+                    (rgb[0] - self.range_min) * inv_span,
+                    (rgb[1] - self.range_min) * inv_span,
+                    (rgb[2] - self.range_min) * inv_span,
+                ];
+            }
+        }
+
+        // 7. 曝光 EV 乘法（2^EV）。
+        let ev = self
+            .exposure_ev
+            .clamp(HDR_EXPOSURE_EV_MIN, HDR_EXPOSURE_EV_MAX);
+        let exposure_scale = if ev.abs() > 1.0e-6 { ev.exp2() } else { 1.0 };
+        rgb = [
+            rgb[0] * exposure_scale,
+            rgb[1] * exposure_scale,
+            rgb[2] * exposure_scale,
+        ];
+
+        // 8. 通道隔离、HDR 色调映射与输出曲线编码。
+        let mut out = match self.channel_mode {
+            HdrChannelMode::Alpha => [alpha, alpha, alpha, 1.0],
+            HdrChannelMode::Rgba => {
+                let tm = hdr_apply_tone_map(rgb, self.tone_map, self.reinhard_white_point);
+                [
+                    hdr_encode_display_channel(tm[0], self.srgb_output, self.gamma),
+                    hdr_encode_display_channel(tm[1], self.srgb_output, self.gamma),
+                    hdr_encode_display_channel(tm[2], self.srgb_output, self.gamma),
+                    alpha,
+                ]
+            }
+            HdrChannelMode::Rgb => {
+                let tm = hdr_apply_tone_map(rgb, self.tone_map, self.reinhard_white_point);
+                [
+                    hdr_encode_display_channel(tm[0], self.srgb_output, self.gamma),
+                    hdr_encode_display_channel(tm[1], self.srgb_output, self.gamma),
+                    hdr_encode_display_channel(tm[2], self.srgb_output, self.gamma),
+                    1.0,
+                ]
+            }
+            HdrChannelMode::Red => {
+                let tm = hdr_apply_tone_map(rgb, self.tone_map, self.reinhard_white_point);
+                let v = hdr_encode_display_channel(tm[0], self.srgb_output, self.gamma);
+                [v, v, v, 1.0]
+            }
+            HdrChannelMode::Green => {
+                let tm = hdr_apply_tone_map(rgb, self.tone_map, self.reinhard_white_point);
+                let v = hdr_encode_display_channel(tm[1], self.srgb_output, self.gamma);
+                [v, v, v, 1.0]
+            }
+            HdrChannelMode::Blue => {
+                let tm = hdr_apply_tone_map(rgb, self.tone_map, self.reinhard_white_point);
+                let v = hdr_encode_display_channel(tm[2], self.srgb_output, self.gamma);
+                [v, v, v, 1.0]
+            }
+            HdrChannelMode::Luma => {
+                let tm = hdr_apply_tone_map(rgb, self.tone_map, self.reinhard_white_point);
+                let l = hdr_rec709_luma(tm);
+                let v = hdr_encode_display_channel(l, self.srgb_output, self.gamma);
+                [v, v, v, 1.0]
+            }
+        };
+
+        // 9. HDR 过曝（> threshold）屏幕空间斜纹斑马纹叠加。
+        if self.diagnostics.enabled && self.diagnostics.highlight_overexposed && is_overexposed {
+            let px = frag_xy[0].floor() as i32;
+            let py = frag_xy[1].floor() as i32;
+            let stripe = ((px.wrapping_add(py)).div_euclid(4) & 1) == 0;
+            if stripe {
+                out = [1.0, 72.0 / 255.0, 24.0 / 255.0, 1.0];
+            } else {
+                out = [out[0] * 0.55, out[1] * 0.55, out[2] * 0.55, 1.0];
+            }
+        }
+
+        out
+    }
+}
+
 /// 已导入的外部共享纹理句柄包（持有 `VkImage`、`VkDeviceMemory`、`VkImageView` 与分配的 Bindless 槽位）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ImportedExternalTexture {
@@ -739,5 +1353,108 @@ mod tests {
         assert_eq!(payload.image_inspector_exposure(), 1.5);
         assert_eq!(payload.image_inspector_gamma(), 2.2);
         assert_eq!(payload.image_inspector_mip_level(), 2.0);
+    }
+
+    #[test]
+    fn hdr_inspector_params_to_gpu_params_and_tone_maps_work() {
+        let mut params = HdrInspectorParams {
+            tone_map: HdrToneMapOp::ReinhardExtended,
+            reinhard_white_point: 6.0,
+            exposure_ev: 1.5,
+            gamma: 2.2,
+            srgb_output: true,
+            source_srgb: true,
+            range_enabled: true,
+            range_min: 0.1,
+            range_max: 2.5,
+            mip_level: 3.0,
+            channel_mode: HdrChannelMode::Rgb,
+            alpha_mode: HdrAlphaMode::Premultiplied,
+            snorm_remap: true,
+            normal_mode: HdrNormalMode::Dxt5nm,
+            flip_normal_green: true,
+            diagnostics: HdrDiagnosticsConfig {
+                enabled: true,
+                highlight_nan: true,
+                highlight_inf: true,
+                highlight_negative: true,
+                highlight_overexposed: true,
+                overexposure_threshold: 1.5,
+            },
+        };
+        let gpu = params.to_gpu_params();
+        assert_eq!(
+            gpu.tone_map_op,
+            crate::data::INSPECTOR_TONEMAP_REINHARD_EXTENDED
+        );
+        assert_eq!(gpu.channel_mode, crate::data::INSPECTOR_CHANNEL_RGB);
+        assert_eq!(gpu.alpha_mode, crate::data::INSPECTOR_ALPHA_PREMULTIPLIED);
+        assert_eq!(gpu.normal_mode, crate::data::INSPECTOR_NORMAL_DXT5NM);
+        assert_eq!(gpu.exposure_ev, 1.5);
+        assert_eq!(gpu.gamma, 2.2);
+        assert_eq!(gpu.reinhard_white_point, 6.0);
+        assert_eq!(gpu.mip_level, 3.0);
+        assert_eq!(gpu.range_min, 0.1);
+        assert_eq!(gpu.range_max, 2.5);
+        assert_eq!(gpu.overexposure_threshold, 1.5);
+        assert_ne!(gpu.flags & crate::data::INSPECTOR_FLAG_SRGB_OUTPUT, 0);
+        assert_ne!(gpu.flags & crate::data::INSPECTOR_FLAG_SOURCE_SRGB, 0);
+        assert_ne!(gpu.flags & crate::data::INSPECTOR_FLAG_RANGE_ENABLED, 0);
+        assert_ne!(gpu.flags & crate::data::INSPECTOR_FLAG_SNORM_REMAP, 0);
+        assert_ne!(gpu.flags & crate::data::INSPECTOR_FLAG_FLIP_NORMAL_GREEN, 0);
+        assert_ne!(gpu.flags & crate::data::INSPECTOR_FLAG_DIAG_ENABLED, 0);
+
+        // 验证 5 种色调映射均在 [0, 1] 有限输出且无 NaN。
+        params = HdrInspectorParams::default();
+        for op in [
+            HdrToneMapOp::Linear,
+            HdrToneMapOp::AcesFilmic,
+            HdrToneMapOp::AgX,
+            HdrToneMapOp::KhronosPbrNeutral,
+            HdrToneMapOp::ReinhardExtended,
+        ] {
+            params.tone_map = op;
+            let px = params.evaluate_texel([4.0, 1.5, 0.25, 0.8], [0.5, 0.5]);
+            assert!(px.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)));
+            assert!((px[3] - 0.8).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn hdr_inspector_diagnostics_and_normal_reconstruction_match_spec() {
+        let mut params = HdrInspectorParams {
+            diagnostics: HdrDiagnosticsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            params.evaluate_texel([f32::NAN, 0.5, 0.5, 1.0], [0.5, 0.5]),
+            [1.0, 0.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            params.evaluate_texel([f32::INFINITY, 0.5, 0.5, 1.0], [0.5, 0.5]),
+            [0.0, 1.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            params.evaluate_texel([-0.25, 0.5, 0.5, 1.0], [0.5, 0.5]),
+            [72.0 / 255.0, 48.0 / 255.0, 1.0, 1.0]
+        );
+        // 过曝斑马纹：奇偶条纹交替。
+        let stripe_on = params.evaluate_texel([2.0, 0.5, 0.5, 1.0], [0.5, 0.5]);
+        assert_eq!(stripe_on, [1.0, 72.0 / 255.0, 24.0 / 255.0, 1.0]);
+        let stripe_off = params.evaluate_texel([2.0, 0.5, 0.5, 1.0], [4.5, 0.5]);
+        assert_ne!(stripe_off, stripe_on);
+        assert_eq!(stripe_off[3], 1.0);
+
+        // 法线 Z 重建：平面法线 (0.5, 0.5) -> (0, 0, 1) -> (0.5, 0.5, 1.0)。
+        params.diagnostics.enabled = false;
+        params.normal_mode = HdrNormalMode::RgReconstructZ;
+        let flat_n = params.evaluate_texel([0.5, 0.5, 0.0, 1.0], [0.5, 0.5]);
+        assert!((flat_n[0] - 0.5).abs() < 1e-5);
+        assert!((flat_n[1] - 0.5).abs() < 1e-5);
+        assert!((flat_n[2] - 1.0).abs() < 1e-5);
+        assert_eq!(flat_n[3], 1.0);
     }
 }

@@ -846,12 +846,29 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                     id,
                     vertices,
                     indices,
+                    submeshes,
                 } => {
                     if let Err(error) =
-                        renderer.upload_viewport_mesh(id, &vertices, indices.as_deref())
+                        renderer.upload_viewport_mesh(id, &vertices, indices.as_deref(), &submeshes)
                     {
                         eprintln!(
                             "[unbound-app] Could not upload mesh for viewport {id:?}: {error:?}"
+                        );
+                        if is_device_lost(&error) {
+                            return true;
+                        }
+                    }
+                }
+                crate::MeshViewportOp::UpdateVertices {
+                    id,
+                    vertices,
+                    recompute_aabb,
+                } => {
+                    if let Err(error) =
+                        renderer.update_viewport_mesh_vertices(id, &vertices, recompute_aabb)
+                    {
+                        eprintln!(
+                            "[unbound-app] Could not update mesh vertices for viewport {id:?}: {error:?}"
                         );
                         if is_device_lost(&error) {
                             return true;

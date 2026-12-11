@@ -278,6 +278,7 @@ pub use scale_osd::{
 };
 pub use scene_upload::{
     collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera,
+    sync_scene_inspector_params,
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
@@ -319,8 +320,8 @@ pub use unbound_devtools::{
     DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_gpu::{
-    MeshShadingMode, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode,
-    ViewPreset, ViewportCamera3D, ViewportId, ViewportUpAxis,
+    MeshAlphaMode, MeshShadingMode, MeshSubmesh, MeshSurfaceTextureSlot, MeshVertex3D,
+    MeshViewportParams, ProjectionMode, ViewPreset, ViewportCamera3D, ViewportId, ViewportUpAxis,
 };
 pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
@@ -363,7 +364,7 @@ pub use viewport_2d_state::{
     TextureQualityTier, TextureSource, TextureTransitionEntry, ViewportFitMode, ViewportSnapshot,
 };
 pub use viewport_3d_state::{
-    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, MeshSurfaceTexture, Viewport3DState,
+    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, MeshSubmeshMaterial, MeshSurfaceTexture, Viewport3DState,
 };
 pub use window_content_overlay::{
     ActiveWindowContentOverlay, OcclusionCullingStats, WINDOW_CONTENT_OVERLAY_Z_BASE,
@@ -453,7 +454,9 @@ pub use unbound_gpu::device::{
     VramBudgetAvailability,
 };
 pub use unbound_gpu::{
-    ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
+    ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, HdrAlphaMode,
+    HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
+    ImageChannelMask, ManagedExternalTextureDesc, TextureAddressMode, VideoUploadTier,
 };
 pub use unbound_input::{
     F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
@@ -1887,7 +1890,7 @@ pub struct AppContext {
     /// 已提交的 3D 视口 GPU Bindless 纹理槽位镜像（由运行时同步，供应用只读查询）。
     viewport_3d_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
     /// 应用通过 [`AppContext`] 排队等待运行时执行的内置 3D 网格视口命令队列。
-    pending_mesh_viewport_ops: Vec<MeshViewportOp>,
+    pending_mesh_viewport_ops: Vec<PendingMeshViewportOp>,
     /// 应用通过 [`AppContext`] 排队等待运行时同步的 3D 视口渲染倍率覆写队列。
     pending_viewport_render_scales: Vec<(unbound_gpu::ViewportId, f32)>,
     /// Queued per-viewport 3D navigation configurations waiting to sync into `AppRuntime`.
@@ -4419,21 +4422,50 @@ impl AppContext {
         params: unbound_gpu::MeshViewportParams,
     ) {
         self.pending_mesh_viewport_ops
-            .push(MeshViewportOp::Register { id, desc, params });
+            .push(PendingMeshViewportOp::Register { id, desc, params });
     }
 
-    /// 入队上传或更新指定 3D 视口的持久化顶点与索引缓冲。
+    /// 入队上传或更新指定 3D 视口的持久化顶点与索引缓冲（单材质兼容路径）。
     pub fn upload_viewport_mesh(
         &mut self,
         id: unbound_gpu::ViewportId,
         vertices: Vec<unbound_gpu::MeshVertex3D>,
         indices: Option<Vec<u32>>,
     ) {
+        self.upload_viewport_mesh_with_submeshes(id, vertices, indices, Vec::new());
+    }
+
+    /// 入队上传或更新指定 3D 视口的持久化顶点、索引缓冲及多材质子网格列表。
+    ///
+    /// 每个子网格中的 [`MeshSurfaceTexture`] 句柄在同步至 GPU 时由运行时自动解析为 Bindless 槽位。
+    pub fn upload_viewport_mesh_with_submeshes(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        vertices: Vec<unbound_gpu::MeshVertex3D>,
+        indices: Option<Vec<u32>>,
+        submeshes: Vec<MeshSubmeshMaterial>,
+    ) {
         self.pending_mesh_viewport_ops
-            .push(MeshViewportOp::UploadMesh {
+            .push(PendingMeshViewportOp::UploadMesh {
                 id,
                 vertices,
                 indices,
+                submeshes,
+            });
+    }
+
+    /// 入队动画顶点零分配热更新命令（原地覆写当帧 VBO 环槽位，不重建索引缓冲）。
+    pub fn update_viewport_mesh_vertices(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        vertices: Vec<unbound_gpu::MeshVertex3D>,
+        recompute_aabb: bool,
+    ) {
+        self.pending_mesh_viewport_ops
+            .push(PendingMeshViewportOp::UpdateVertices {
+                id,
+                vertices,
+                recompute_aabb,
             });
     }
 
@@ -4444,7 +4476,7 @@ impl AppContext {
         camera: unbound_gpu::ViewportCamera3D,
     ) {
         self.pending_mesh_viewport_ops
-            .push(MeshViewportOp::UpdateCamera { id, camera });
+            .push(PendingMeshViewportOp::UpdateCamera { id, camera });
     }
 
     /// 入队更新指定内置网格视口的着色模式与辅助显示参数。
@@ -4454,19 +4486,19 @@ impl AppContext {
         params: unbound_gpu::MeshViewportParams,
     ) {
         self.pending_mesh_viewport_ops
-            .push(MeshViewportOp::UpdateParams { id, params });
+            .push(PendingMeshViewportOp::UpdateParams { id, params });
     }
 
     /// 入队清空指定 3D 视口的持久化网格缓冲。
     pub fn clear_viewport_mesh(&mut self, id: unbound_gpu::ViewportId) {
         self.pending_mesh_viewport_ops
-            .push(MeshViewportOp::ClearMesh { id });
+            .push(PendingMeshViewportOp::ClearMesh { id });
     }
 
     /// 入队注销指定 3D 视口并释放对应 Bindless 槽位。
     pub fn unregister_mesh_viewport(&mut self, id: unbound_gpu::ViewportId) {
         self.pending_mesh_viewport_ops
-            .push(MeshViewportOp::Unregister { id });
+            .push(PendingMeshViewportOp::Unregister { id });
     }
 }
 
@@ -4669,6 +4701,8 @@ pub struct ExternalTextureDesc {
     pub opacity: f32,
     /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 `TextureBlurParams::NONE` 直通）。
     pub blur: unbound_gpu::TextureBlurParams,
+    /// 可选 64B 扩展 HDR 检视参数（曝光、色调映射、通道隔离、法线重建与异常诊断，默认 `None`）。
+    pub hdr_inspector: Option<unbound_gpu::HdrInspectorParams>,
 }
 
 impl ExternalTextureDesc {
@@ -4703,6 +4737,7 @@ impl ExternalTextureDesc {
             tile_rect: None,
             opacity: 1.0,
             blur: unbound_gpu::TextureBlurParams::NONE,
+            hdr_inspector: None,
         }
     }
 
@@ -4893,6 +4928,20 @@ impl ExternalTextureDesc {
     #[must_use]
     pub const fn with_blur(mut self, blur: unbound_gpu::TextureBlurParams) -> Self {
         self.blur = blur;
+        self
+    }
+
+    /// 设置 64B 扩展 HDR 检视参数。
+    #[must_use]
+    pub const fn with_hdr_inspector(mut self, params: unbound_gpu::HdrInspectorParams) -> Self {
+        self.hdr_inspector = Some(params);
+        self
+    }
+
+    /// 设置可选 64B 扩展 HDR 检视参数（传入 `None` 关闭扩展检视）。
+    #[must_use]
+    pub const fn hdr_inspector(mut self, params: Option<unbound_gpu::HdrInspectorParams>) -> Self {
+        self.hdr_inspector = params;
         self
     }
 
@@ -5448,6 +5497,7 @@ pub struct Viewport3DStatsOverlaySpec {
     pub z: u16,
     pub hovered_toggle: bool,
     pub interactive: bool,
+    pub extra_rows: Vec<(String, String)>,
     pub alt: String,
 }
 
@@ -5515,6 +5565,11 @@ fn build_viewport_3d_spec(desc: &unbound_widgets::Viewport3DDesc<'_>) -> WidgetS
                 z: s.z,
                 hovered_toggle: s.hovered_toggle,
                 interactive: s.interactive,
+                extra_rows: s
+                    .extra_rows
+                    .iter()
+                    .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect(),
                 alt: s.alt.to_owned(),
             }),
         scale_bar: desc.scale_bar.as_ref().map(|sb| Viewport3DScaleBarSpec {
@@ -13338,6 +13393,41 @@ pub struct Viewport3DFrameEntry {
     pub fallback_external_texture: Option<ExternalTextureHandle>,
 }
 
+/// 应用侧通过 [`AppContext`] 排队的 3D 网格视口待解析命令（携带逻辑纹理句柄）。
+#[derive(Debug, Clone)]
+enum PendingMeshViewportOp {
+    Register {
+        id: unbound_gpu::ViewportId,
+        desc: unbound_gpu::ViewportRenderPassDesc,
+        params: unbound_gpu::MeshViewportParams,
+    },
+    UploadMesh {
+        id: unbound_gpu::ViewportId,
+        vertices: Vec<unbound_gpu::MeshVertex3D>,
+        indices: Option<Vec<u32>>,
+        submeshes: Vec<MeshSubmeshMaterial>,
+    },
+    UpdateVertices {
+        id: unbound_gpu::ViewportId,
+        vertices: Vec<unbound_gpu::MeshVertex3D>,
+        recompute_aabb: bool,
+    },
+    UpdateCamera {
+        id: unbound_gpu::ViewportId,
+        camera: unbound_gpu::ViewportCamera3D,
+    },
+    UpdateParams {
+        id: unbound_gpu::ViewportId,
+        params: unbound_gpu::MeshViewportParams,
+    },
+    ClearMesh {
+        id: unbound_gpu::ViewportId,
+    },
+    Unregister {
+        id: unbound_gpu::ViewportId,
+    },
+}
+
 /// 挂起等待主渲染器同步执行的内置 3D 网格视口命令。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MeshViewportOp {
@@ -13347,11 +13437,18 @@ pub enum MeshViewportOp {
         desc: unbound_gpu::ViewportRenderPassDesc,
         params: unbound_gpu::MeshViewportParams,
     },
-    /// 上传或更新指定 3D 视口的持久化顶点与索引缓冲。
+    /// 上传或更新指定 3D 视口的持久化顶点、索引缓冲及已解析 Bindless 槽位的子网格列表。
     UploadMesh {
         id: unbound_gpu::ViewportId,
         vertices: Vec<unbound_gpu::MeshVertex3D>,
         indices: Option<Vec<u32>>,
+        submeshes: Vec<unbound_gpu::MeshSubmesh>,
+    },
+    /// 动画顶点零分配热更新：原地覆写当帧 VBO 环槽位，不重建索引缓冲。
+    UpdateVertices {
+        id: unbound_gpu::ViewportId,
+        vertices: Vec<unbound_gpu::MeshVertex3D>,
+        recompute_aabb: bool,
     },
     /// 更新指定 3D 视口的轨道相机参数。
     UpdateCamera {
@@ -13376,6 +13473,7 @@ struct MeshViewportShadow {
     register_params: unbound_gpu::MeshViewportParams,
     vertices: Option<Vec<unbound_gpu::MeshVertex3D>>,
     indices: Option<Vec<u32>>,
+    submeshes: Vec<MeshSubmeshMaterial>,
     camera: Option<unbound_gpu::ViewportCamera3D>,
     params: Option<unbound_gpu::MeshViewportParams>,
     render_scale: Option<f32>,
@@ -13631,6 +13729,7 @@ pub struct AppRuntime<A: Application> {
     collector: SceneCollector,
     previous_primitives: Vec<GpuPrimitiveInstance>,
     previous_payloads: Vec<GpuPayload>,
+    previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
     previous_transforms: Vec<GpuTransform>,
     previous_clips: Vec<GpuClipNode>,
     diff: SceneDiff,
@@ -13966,6 +14065,7 @@ impl<A: Application> AppRuntime<A> {
             collector: SceneCollector::new(ROOT),
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
+            previous_inspector_params: Vec::new(),
             previous_transforms: Vec::new(),
             previous_clips: Vec::new(),
             diff: SceneDiff::Whole,
@@ -16730,6 +16830,7 @@ impl<A: Application> AppRuntime<A> {
                         register_params: params,
                         vertices: None,
                         indices: None,
+                        submeshes: Vec::new(),
                         camera: None,
                         params: None,
                         render_scale,
@@ -16742,21 +16843,70 @@ impl<A: Application> AppRuntime<A> {
         self.mark(DirtyFlags::PAINT);
     }
 
-    /// 入队上传或更新指定 3D 视口的持久化顶点与索引缓冲。
+    /// 将应用层多材质子网格列表解析为 GPU 侧 Bindless 槽位列表。
+    fn resolve_submesh_materials(
+        &self,
+        submeshes: &[MeshSubmeshMaterial],
+    ) -> Vec<unbound_gpu::MeshSubmesh> {
+        submeshes
+            .iter()
+            .map(|sub| {
+                sub.resolve_with(|handle| {
+                    self.asset_hub
+                        .external_texture_slot(handle)
+                        .map(|(slot, _, _)| slot)
+                })
+            })
+            .collect()
+    }
+
+    /// 入队上传或更新指定 3D 视口的持久化顶点与索引缓冲（单材质兼容路径）。
     pub fn upload_viewport_mesh(
         &mut self,
         id: unbound_gpu::ViewportId,
         vertices: Vec<unbound_gpu::MeshVertex3D>,
         indices: Option<Vec<u32>>,
     ) {
+        self.upload_viewport_mesh_with_submeshes(id, vertices, indices, Vec::new());
+    }
+
+    /// 入队上传或更新指定 3D 视口的持久化顶点、索引缓冲及多材质子网格列表。
+    pub fn upload_viewport_mesh_with_submeshes(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        vertices: Vec<unbound_gpu::MeshVertex3D>,
+        indices: Option<Vec<u32>>,
+        submeshes: Vec<MeshSubmeshMaterial>,
+    ) {
+        let resolved = self.resolve_submesh_materials(&submeshes);
         if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
             shadow.vertices = Some(vertices.clone());
             shadow.indices = indices.clone();
+            shadow.submeshes = submeshes;
         }
         self.mesh_viewport_ops.push(MeshViewportOp::UploadMesh {
             id,
             vertices,
             indices,
+            submeshes: resolved,
+        });
+        self.mark(DirtyFlags::PAINT);
+    }
+
+    /// 入队动画顶点零分配热更新命令，并同步刷新影子表中的最新顶点快照以支持 `DeviceLost` 恢复。
+    pub fn update_viewport_mesh_vertices(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        vertices: Vec<unbound_gpu::MeshVertex3D>,
+        recompute_aabb: bool,
+    ) {
+        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
+            shadow.vertices = Some(vertices.clone());
+        }
+        self.mesh_viewport_ops.push(MeshViewportOp::UpdateVertices {
+            id,
+            vertices,
+            recompute_aabb,
         });
         self.mark(DirtyFlags::PAINT);
     }
@@ -16794,6 +16944,7 @@ impl<A: Application> AppRuntime<A> {
         if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
             shadow.vertices = None;
             shadow.indices = None;
+            shadow.submeshes.clear();
         }
         self.mesh_viewport_ops
             .push(MeshViewportOp::ClearMesh { id });
@@ -16814,26 +16965,34 @@ impl<A: Application> AppRuntime<A> {
             let ops = core::mem::take(&mut self.ctx.pending_mesh_viewport_ops);
             for op in ops {
                 match op {
-                    MeshViewportOp::Register { id, desc, params } => {
+                    PendingMeshViewportOp::Register { id, desc, params } => {
                         self.register_mesh_viewport(id, desc, params);
                     }
-                    MeshViewportOp::UploadMesh {
+                    PendingMeshViewportOp::UploadMesh {
                         id,
                         vertices,
                         indices,
+                        submeshes,
                     } => {
-                        self.upload_viewport_mesh(id, vertices, indices);
+                        self.upload_viewport_mesh_with_submeshes(id, vertices, indices, submeshes);
                     }
-                    MeshViewportOp::UpdateCamera { id, camera } => {
+                    PendingMeshViewportOp::UpdateVertices {
+                        id,
+                        vertices,
+                        recompute_aabb,
+                    } => {
+                        self.update_viewport_mesh_vertices(id, vertices, recompute_aabb);
+                    }
+                    PendingMeshViewportOp::UpdateCamera { id, camera } => {
                         self.update_viewport_camera(id, camera);
                     }
-                    MeshViewportOp::UpdateParams { id, params } => {
+                    PendingMeshViewportOp::UpdateParams { id, params } => {
                         self.update_viewport_mesh_params(id, params);
                     }
-                    MeshViewportOp::ClearMesh { id } => {
+                    PendingMeshViewportOp::ClearMesh { id } => {
                         self.clear_viewport_mesh(id);
                     }
-                    MeshViewportOp::Unregister { id } => {
+                    PendingMeshViewportOp::Unregister { id } => {
                         self.unregister_mesh_viewport(id);
                     }
                 }
@@ -16970,10 +17129,22 @@ impl<A: Application> AppRuntime<A> {
                 params: shadow.register_params,
             });
             if let Some(vertices) = shadow.vertices.as_ref() {
+                let resolved_submeshes = shadow
+                    .submeshes
+                    .iter()
+                    .map(|sub| {
+                        sub.resolve_with(|handle| {
+                            self.asset_hub
+                                .external_texture_slot(handle)
+                                .map(|(slot, _, _)| slot)
+                        })
+                    })
+                    .collect();
                 self.mesh_viewport_ops.push(MeshViewportOp::UploadMesh {
                     id,
                     vertices: vertices.clone(),
                     indices: shadow.indices.clone(),
+                    submeshes: resolved_submeshes,
                 });
             }
             if let Some(camera) = shadow.camera {
@@ -20402,7 +20573,8 @@ impl<A: Application> AppRuntime<A> {
         }
         let structure_changed = self.collector.transforms != self.previous_transforms
             || self.collector.clips != self.previous_clips;
-        let aux_changed = self.collector.payloads != self.previous_payloads;
+        let aux_changed = self.collector.payloads != self.previous_payloads
+            || self.collector.inspector_params != self.previous_inspector_params;
         let diff = diff_primitives(
             &self.previous_primitives,
             &self.collector.primitives,
@@ -20416,6 +20588,9 @@ impl<A: Application> AppRuntime<A> {
         self.previous_payloads.clear();
         self.previous_payloads
             .extend_from_slice(&self.collector.payloads);
+        self.previous_inspector_params.clear();
+        self.previous_inspector_params
+            .extend_from_slice(&self.collector.inspector_params);
         self.previous_transforms.clear();
         self.previous_transforms
             .extend_from_slice(&self.collector.transforms);
@@ -34305,6 +34480,7 @@ mod tests {
                     id,
                     vertices: verts,
                     indices: Some(vec![0]),
+                    submeshes: Vec::new(),
                 },
                 MeshViewportOp::UpdateCamera { id, camera: cam },
                 MeshViewportOp::UpdateParams { id, params },
@@ -34368,6 +34544,7 @@ mod tests {
                     id,
                     vertices: verts,
                     indices: Some(vec![0, 0, 0]),
+                    submeshes: Vec::new(),
                 },
                 MeshViewportOp::UpdateCamera { id, camera: cam },
                 MeshViewportOp::UpdateParams {
@@ -34455,11 +34632,128 @@ mod tests {
                     id,
                     vertices: verts,
                     indices,
+                    submeshes: Vec::new(),
                 },
                 MeshViewportOp::UpdateCamera { id, camera: cam },
                 MeshViewportOp::UpdateParams {
                     id,
                     params: updated_params,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn submesh_material_resolves_bindless_slots_and_device_lost_replays_latest_vertices() {
+        struct SubmeshReplayApp;
+        impl Application for SubmeshReplayApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(SubmeshReplayApp, Vec2::new(320.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let tex_handle =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(4, 4, true, vec![255u8; 4 * 4 * 4]);
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(tex_handle, Ok(61));
+
+        let id = unbound_gpu::ViewportId::new(209);
+        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
+        let init_params = unbound_gpu::MeshViewportParams::default();
+        let initial_verts = vec![
+            unbound_gpu::MeshVertex3D::new([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            unbound_gpu::MeshVertex3D::new([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            unbound_gpu::MeshVertex3D::new([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+        ];
+        let animated_verts = vec![
+            unbound_gpu::MeshVertex3D::new([0.0, 0.5, 0.0], [0.0, 1.0, 0.0]),
+            unbound_gpu::MeshVertex3D::new([1.0, 0.5, 0.0], [0.0, 1.0, 0.0]),
+            unbound_gpu::MeshVertex3D::new([0.0, 1.5, 0.0], [0.0, 1.0, 0.0]),
+        ];
+        let indices = Some(vec![0, 1, 2]);
+        let materials = vec![
+            MeshSubmeshMaterial::new(0, 3)
+                .with_base_color([0.9, 0.2, 0.1, 1.0])
+                .with_roughness(0.3)
+                .with_metallic(0.2)
+                .with_surface_texture(MeshSurfaceTexture::Albedo(tex_handle))
+                .with_alpha_mode(MeshAlphaMode::Mask { cutoff: 0.5 })
+                .with_double_sided(false),
+        ];
+
+        rt.context_mut()
+            .register_mesh_viewport(id, desc, init_params);
+        rt.context_mut().upload_viewport_mesh_with_submeshes(
+            id,
+            initial_verts.clone(),
+            indices.clone(),
+            materials,
+        );
+        rt.context_mut()
+            .update_viewport_mesh_vertices(id, animated_verts.clone(), false);
+
+        let ops = rt.drain_mesh_viewport_ops();
+        let expected_sub = MeshSubmesh::new(0, 3)
+            .with_base_color([0.9, 0.2, 0.1, 1.0])
+            .with_roughness(0.3)
+            .with_metallic(0.2)
+            .with_surface_texture(MeshSurfaceTextureSlot::Albedo(61))
+            .with_alpha_mode(MeshAlphaMode::Mask { cutoff: 0.5 })
+            .with_double_sided(false);
+        assert_eq!(
+            ops,
+            vec![
+                MeshViewportOp::Register {
+                    id,
+                    desc,
+                    params: init_params,
+                },
+                MeshViewportOp::UploadMesh {
+                    id,
+                    vertices: initial_verts,
+                    indices: indices.clone(),
+                    submeshes: vec![expected_sub],
+                },
+                MeshViewportOp::UpdateVertices {
+                    id,
+                    vertices: animated_verts.clone(),
+                    recompute_aabb: false,
+                },
+            ]
+        );
+
+        // Simulate DeviceLost recovery: external texture re-bound to a new slot 73;
+        // shadow replay must restore the latest animated vertices AND re-resolved submeshes.
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(tex_handle, Ok(73));
+        rt.replay_mesh_viewports_after_device_lost();
+        let replayed = rt.drain_mesh_viewport_ops();
+        let replayed_sub = expected_sub.with_surface_texture(MeshSurfaceTextureSlot::Albedo(73));
+        assert_eq!(
+            replayed,
+            vec![
+                MeshViewportOp::Register {
+                    id,
+                    desc,
+                    params: init_params,
+                },
+                MeshViewportOp::UploadMesh {
+                    id,
+                    vertices: animated_verts,
+                    indices,
+                    submeshes: vec![replayed_sub],
                 },
             ]
         );

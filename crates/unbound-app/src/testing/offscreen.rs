@@ -585,6 +585,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                 caps,
                 self.runtime.context().theme,
             );
+            crate::sync_scene_inspector_params(&mut renderer, scene_data);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
             let swapchain_meta = unbound_gpu::vram_inventory::SwapchainVramMeta {
@@ -1027,8 +1028,21 @@ impl<A: Application> OffscreenTestHarness<A> {
                     id,
                     vertices,
                     indices,
+                    submeshes,
                 } => {
-                    let _ = renderer.upload_viewport_mesh(id, &vertices, indices.as_deref());
+                    let _ = renderer.upload_viewport_mesh(
+                        id,
+                        &vertices,
+                        indices.as_deref(),
+                        &submeshes,
+                    );
+                }
+                crate::MeshViewportOp::UpdateVertices {
+                    id,
+                    vertices,
+                    recompute_aabb,
+                } => {
+                    let _ = renderer.update_viewport_mesh_vertices(id, &vertices, recompute_aabb);
                 }
                 crate::MeshViewportOp::UpdateCamera { id, camera } => {
                     let _ = renderer.update_viewport_camera(id, camera);
@@ -1577,6 +1591,7 @@ impl OffscreenSurface {
             appearance.set_host_clear_alpha(runtime.clear_alpha());
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
             let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
+            crate::sync_scene_inspector_params(&mut renderer, scene_data);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
             self.uploaded_scene_revision = Some(current_revision);

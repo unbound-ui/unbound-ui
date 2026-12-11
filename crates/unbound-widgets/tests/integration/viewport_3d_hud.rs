@@ -299,3 +299,48 @@ fn viewport_3d_built_in_hud_slots_rebase_payloads_and_win_hit_priority() {
     let picked_vp = pick(&regions, vp_rect.center()).expect("viewport base hit");
     assert_eq!(picked_vp.node, 2000);
 }
+
+#[test]
+fn stats_overlay_extra_rows_grow_card_height_and_render_lines() {
+    let host = Rect::new(0.0, 0.0, 640.0, 480.0);
+    let base_desc =
+        Viewport3DStatsOverlayDesc::new(Viewport3DStatsData::new().with_counts(2048, 1024));
+    let base_height = base_desc.overlay_rect(host).height();
+    assert!((base_height - 108.0).abs() < 1e-4);
+    assert_eq!(base_desc.all_formatted_lines().len(), 5);
+
+    let extra = [("Materials", "4"), ("Anim", "24 fps")];
+    let ext_desc = base_desc.with_extra_rows(&extra);
+    let ext_height = ext_desc.overlay_rect(host).height();
+    assert!(
+        (ext_height - (base_height + 2.0 * 15.0)).abs() < 1e-4,
+        "expected expanded height {}, got {}",
+        base_height + 30.0,
+        ext_height
+    );
+
+    let lines = ext_desc.all_formatted_lines();
+    assert_eq!(lines.len(), 7);
+    assert_eq!(lines[5], "Materials: 4");
+    assert_eq!(lines[6], "Anim: 24 fps");
+
+    let mut shaped_texts = Vec::new();
+    let _out = unbound_widgets::emit_viewport_3d_stats_overlay_with_shaper(
+        500,
+        host,
+        &ext_desc,
+        ControlState::default(),
+        |text, _origin, _size| {
+            shaped_texts.push(text.to_owned());
+            Vec::new()
+        },
+    );
+    assert!(
+        shaped_texts.iter().any(|t| t == "Materials: 4"),
+        "missing Materials row in shaped texts: {shaped_texts:?}"
+    );
+    assert!(
+        shaped_texts.iter().any(|t| t == "Anim: 24 fps"),
+        "missing Anim row in shaped texts: {shaped_texts:?}"
+    );
+}

@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use unbound_canvas::ResolvedTileDraw;
+use unbound_gpu::HdrInspectorParams;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
     GpuTransform, ImageChannelMask, PassLayer, PrimFlags, PrimType, SubElement, TRIANGLE_EDGE_AA_0,
@@ -147,6 +148,7 @@ pub enum Draw2dCommand {
         filter: ExternalTextureFilter,
         halo_uv: bool,
         rotate_ccw90: bool,
+        hdr_inspector: Option<HdrInspectorParams>,
     },
     /// 异步资源图集图像批量绘制命令（传入 `AssetId.0`，支持归一化 UV 裁切、圆角与不透明度）。
     ///
@@ -332,6 +334,7 @@ impl Draw2dCommand {
             filter: ExternalTextureFilter::Bilinear,
             halo_uv: false,
             rotate_ccw90: false,
+            hdr_inspector: None,
         }
     }
 
@@ -558,6 +561,32 @@ impl Draw2dCommand {
         } = &mut self
         {
             *slot = rotate_ccw90;
+        }
+        self
+    }
+
+    /// 为 [`Self::ExternalImage`] 设置 64B 扩展 HDR 检视参数。
+    #[must_use]
+    pub fn with_hdr_inspector(mut self, params: HdrInspectorParams) -> Self {
+        if let Self::ExternalImage {
+            hdr_inspector: slot,
+            ..
+        } = &mut self
+        {
+            *slot = Some(params);
+        }
+        self
+    }
+
+    /// 为 [`Self::ExternalImage`] 设置可选 64B 扩展 HDR 检视参数（传入 `None` 关闭扩展检视）。
+    #[must_use]
+    pub fn hdr_inspector(mut self, params: Option<HdrInspectorParams>) -> Self {
+        if let Self::ExternalImage {
+            hdr_inspector: slot,
+            ..
+        } = &mut self
+        {
+            *slot = params;
         }
         self
     }
@@ -1399,6 +1428,7 @@ fn emit_draw_list_inner(
                 filter,
                 halo_uv,
                 rotate_ccw90,
+                hdr_inspector,
             } => {
                 let clamped_opacity = if opacity.is_finite() {
                     opacity.clamp(0.0, 1.0)
@@ -1424,17 +1454,22 @@ fn emit_draw_list_inner(
                     rect.height(),
                 );
                 let payload_idx = u32::try_from(output.payloads.len()).unwrap_or(u32::MAX);
-                output.payloads.push(
-                    GpuPayload::image_sampled(
-                        [u0, v0],
-                        [u1, v1],
-                        *channel_mask,
-                        *enable_alpha,
-                        *filter,
-                        *halo_uv,
-                    )
-                    .with_image_rotate_ccw90(*rotate_ccw90),
-                );
+                let mut payload = GpuPayload::image_sampled(
+                    [u0, v0],
+                    [u1, v1],
+                    *channel_mask,
+                    *enable_alpha,
+                    *filter,
+                    *halo_uv,
+                )
+                .with_image_rotate_ccw90(*rotate_ccw90);
+                if let Some(hdr) = hdr_inspector {
+                    let idx = output.push_inspector_params(hdr.to_gpu_params());
+                    payload = payload
+                        .with_image_linear_input(!hdr.source_srgb)
+                        .with_extended_inspector_idx(idx);
+                }
+                output.payloads.push(payload);
                 let transform_idx = resolve_local_affine_to_world(origin, *transform)
                     .map_or(0, |gpu_tf| output.push_transform(gpu_tf));
                 let mut prim = primitive::instance(
@@ -2710,5 +2745,27 @@ mod tests {
         assert_eq!(default_tiles.z, None);
         let canvas_tiles = CanvasTileLayerDesc::canvas(Vec::new()).with_z(24);
         assert_eq!(canvas_tiles.z, Some(24));
+    }
+
+    #[test]
+    fn draw_list_external_image_forwards_hdr_inspector_params() {
+        let hdr = unbound_gpu::HdrInspectorParams {
+            exposure_ev: 2.25,
+            source_srgb: false,
+            ..unbound_gpu::HdrInspectorParams::default()
+        };
+        let cmd = Draw2dCommand::external_image(
+            Rect::new(0.0, 0.0, 128.0, 128.0),
+            5,
+            [0.0, 0.0, 1.0, 1.0],
+            0.0,
+            1.0,
+        )
+        .with_hdr_inspector(hdr);
+        let out = emit_draw_list(Rect::new(0.0, 0.0, 256.0, 256.0), &[cmd], 10, false);
+        assert_eq!(out.inspector_params.len(), 1);
+        assert_eq!(out.inspector_params[0], hdr.to_gpu_params());
+        assert_eq!(out.payloads[0].image_extended_inspector_idx(), Some(0));
+        assert!(out.payloads[0].image_linear_input());
     }
 }

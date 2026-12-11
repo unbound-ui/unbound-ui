@@ -82,6 +82,41 @@
 #define IMAGE_FLAG_LINEAR_INPUT       (1u << 11)
 #define IMAGE_FLAG_INSPECTOR_PARAMS   (1u << 12)
 #define IMAGE_FLAG_SUBRECT_TILE       (1u << 14)
+#define IMAGE_FLAG_EXTENDED_INSPECTOR (1u << 15)
+
+// 64B 扩展检视参数枚举与标志位（镜像 Rust `unbound_gpu::data`）。
+#define INSPECTOR_TONEMAP_LINEAR              0u
+#define INSPECTOR_TONEMAP_ACES_FILMIC         1u
+#define INSPECTOR_TONEMAP_AGX                 2u
+#define INSPECTOR_TONEMAP_KHRONOS_PBR_NEUTRAL 3u
+#define INSPECTOR_TONEMAP_REINHARD_EXTENDED   4u
+
+#define INSPECTOR_CHANNEL_RGBA  0u
+#define INSPECTOR_CHANNEL_RGB   1u
+#define INSPECTOR_CHANNEL_RED   2u
+#define INSPECTOR_CHANNEL_GREEN 3u
+#define INSPECTOR_CHANNEL_BLUE  4u
+#define INSPECTOR_CHANNEL_ALPHA 5u
+#define INSPECTOR_CHANNEL_LUMA  6u
+
+#define INSPECTOR_ALPHA_STRAIGHT      0u
+#define INSPECTOR_ALPHA_PREMULTIPLIED 1u
+#define INSPECTOR_ALPHA_OPAQUE        2u
+
+#define INSPECTOR_NORMAL_NONE           0u
+#define INSPECTOR_NORMAL_RG_RECONSTRUCT 1u
+#define INSPECTOR_NORMAL_DXT5NM         2u
+
+#define INSPECTOR_FLAG_SRGB_OUTPUT       (1u << 0)
+#define INSPECTOR_FLAG_SOURCE_SRGB       (1u << 1)
+#define INSPECTOR_FLAG_RANGE_ENABLED     (1u << 2)
+#define INSPECTOR_FLAG_SNORM_REMAP       (1u << 3)
+#define INSPECTOR_FLAG_FLIP_NORMAL_GREEN (1u << 4)
+#define INSPECTOR_FLAG_DIAG_ENABLED      (1u << 5)
+#define INSPECTOR_FLAG_DIAG_NAN          (1u << 6)
+#define INSPECTOR_FLAG_DIAG_INF          (1u << 7)
+#define INSPECTOR_FLAG_DIAG_NEGATIVE     (1u << 8)
+#define INSPECTOR_FLAG_DIAG_OVEREXPOSED  (1u << 9)
 
 #define IMAGE_FILTER_BILINEAR    0u
 #define IMAGE_FILTER_NEAREST     1u
@@ -162,6 +197,27 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer PayloadBuf 
 // 主题 LUT：每个令牌占一个 RGBA16F 条目，以两个 uvec2 半部存储。
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer LutBuf {
     uvec2 e[];
+};
+
+// 64B 扩展检视参数块（与 Rust `GpuInspectorParams` 严格同布局）。
+struct InspectorParams {
+    uint  tone_map_op;            //  0
+    uint  channel_mode;           //  4
+    uint  alpha_mode;             //  8
+    uint  normal_mode;            // 12
+    float exposure_ev;            // 16
+    float gamma;                  // 20
+    float reinhard_white_point;   // 24
+    float mip_level;              // 28
+    float range_min;              // 32
+    float range_max;              // 36
+    float overexposure_threshold; // 40
+    uint  flags;                  // 44
+    uvec4 reserved;               // 48..64
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer InspectorParamsBuf {
+    InspectorParams items[];
 };
 
 // 帧内所有管线共用的 Push Constant 块。
@@ -408,6 +464,14 @@ vec3 srgb_to_linear(vec3 c) {
     vec3 lo = c / 12.92;
     vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
     return mix(lo, hi, step(vec3(0.04045), c));
+}
+
+// 线性光 → 标准 IEC 61966-2-1 sRGB（自动钳制至 [0, 1]）。
+vec3 linear_to_srgb(vec3 c) {
+    vec3 x = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 lo = x * 12.92;
+    vec3 hi = 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), x));
 }
 
 #endif // UNBOUND_COMMON_GLSL

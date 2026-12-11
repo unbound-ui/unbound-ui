@@ -268,10 +268,71 @@ impl ManagedExternalTextureDesc {
         Ok(packed)
     }
 
+    /// 计算该描述（含像素格式与全部 Mipmap 层级）对应的总像素字节数（饱和运算，不溢出）。
+    ///
+    /// 当宽高或 `mip_levels` 为 `0` 时返回 `0`；若 `mip_levels` 超出最大合法层级，则按
+    /// [`Self::max_mip_levels`] 钳位。
+    #[must_use]
+    pub const fn total_bytes(self) -> u64 {
+        if self.width == 0 || self.height == 0 || self.mip_levels == 0 {
+            return 0;
+        }
+        let max_mips = Self::max_mip_levels(self.width, self.height);
+        let levels = if self.mip_levels > max_mips {
+            max_mips
+        } else {
+            self.mip_levels
+        };
+        let bpp = self.format.bytes_per_pixel() as u64;
+        let mut total = 0u64;
+        let mut level = 0u32;
+        while level < levels {
+            let shift = if level > 31 { 31 } else { level };
+            let w = self.width >> shift;
+            let h = self.height >> shift;
+            let mip_w = if w == 0 { 1 } else { w } as u64;
+            let mip_h = if h == 0 { 1 } else { h } as u64;
+            let level_bytes = mip_w.saturating_mul(mip_h).saturating_mul(bpp);
+            total = total.saturating_add(level_bytes);
+            level += 1;
+        }
+        total
+    }
+
     /// 返回该纹理对应的 Vulkan 像素格式。
     #[must_use]
     pub const fn vk_format(self) -> vk::Format {
         self.format.vk_format()
+    }
+}
+
+/// 根据物理设备对目标像素格式的线性过滤能力解析实际生效的采样过滤模式。
+///
+/// 当请求 [`ExternalTextureFilter::Linear`] 但物理设备对该浮点格式不支持
+/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR` 时，安全降级为
+/// [`ExternalTextureFilter::Nearest`]，避免触发 Vulkan Validation 报错。
+#[must_use]
+pub const fn resolve_effective_filter(
+    format: ExternalTextureFormat,
+    requested: ExternalTextureFilter,
+    supports_linear: bool,
+) -> ExternalTextureFilter {
+    match (format, requested) {
+        (
+            ExternalTextureFormat::R32Float | ExternalTextureFormat::Rgba16Float,
+            ExternalTextureFilter::Linear,
+        ) if !supports_linear => ExternalTextureFilter::Nearest,
+        _ => requested,
+    }
+}
+
+/// 查询物理设备是否支持指定外部纹理格式的线性过滤采样。
+#[must_use]
+const fn supports_linear_filter(gpu: &Gpu, format: ExternalTextureFormat) -> bool {
+    match format {
+        ExternalTextureFormat::Rgba8Unorm => true,
+        ExternalTextureFormat::Rgba16Float => gpu.rgba16_float_filter_linear(),
+        ExternalTextureFormat::R32Float => gpu.r32_float_filter_linear(),
     }
 }
 
@@ -682,9 +743,7 @@ impl ExternalTextureManager {
                 desc: entry.desc,
                 storage_capable: entry.storage_capable,
                 allocation_bytes: entry.allocation_bytes,
-                estimated_bytes: u64::from(entry.desc.width)
-                    .saturating_mul(u64::from(entry.desc.height))
-                    .saturating_mul(4),
+                estimated_bytes: entry.desc.total_bytes(),
             })
             .collect();
         entries.sort_unstable_by_key(|e| e.slot);
@@ -738,13 +797,20 @@ impl ExternalTextureManager {
             external_slots.release(slot);
             return Err(error);
         }
-        let sampler = pipelines.sampler_for(desc.filter, desc.address_mode);
+        let effective_filter = resolve_effective_filter(
+            desc.format,
+            desc.filter,
+            supports_linear_filter(gpu, desc.format),
+        );
+        let sampler = pipelines.sampler_for(effective_filter, desc.address_mode);
         if let Err(error) = pipelines.bind_external_texture(gpu, slot, texture.view, sampler) {
             // SAFETY: 描述符绑定失败，无帧引用该纹理，可立即销毁。
             unsafe { texture.destroy(gpu) };
             external_slots.release(slot);
             return Err(error);
         }
+        let mut texture = texture;
+        texture.desc.filter = effective_filter;
         self.managed.insert(slot, texture);
         self.bump_slot_generation(slot);
         Ok(slot)
@@ -778,9 +844,14 @@ impl ExternalTextureManager {
             )));
         }
         if let Some(texture) = self.managed.get_mut(&slot) {
-            let sampler = pipelines.sampler_for(filter, address_mode);
+            let effective_filter = resolve_effective_filter(
+                texture.desc.format,
+                filter,
+                supports_linear_filter(gpu, texture.desc.format),
+            );
+            let sampler = pipelines.sampler_for(effective_filter, address_mode);
             pipelines.bind_external_texture(gpu, slot, texture.view, sampler)?;
-            texture.desc.filter = filter;
+            texture.desc.filter = effective_filter;
             texture.desc.address_mode = address_mode;
             return Ok(());
         }
@@ -999,7 +1070,7 @@ impl ExternalTextureManager {
     }
 }
 
-/// 单个托管外部 RGBA8 纹理的只读显存元信息。
+/// 单个托管外部纹理的只读显存元信息。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternalTextureEntryInfo {
     pub slot: u32,
@@ -1013,9 +1084,12 @@ pub(crate) struct ExternalTextureEntryInfo {
 mod tests {
     use ash::vk;
 
-    use super::{ExternalTextureFormat, ExternalTextureManager, ManagedExternalTextureDesc};
+    use super::{
+        ExternalTextureFormat, ExternalTextureManager, ManagedExternalTextureDesc,
+        resolve_effective_filter,
+    };
     use crate::device::GpuError;
-    use crate::pipeline::EXTERNAL_TEXTURE_BASE;
+    use crate::pipeline::{EXTERNAL_TEXTURE_BASE, ExternalTextureFilter};
 
     #[test]
     fn managed_external_desc_validates_dimensions_and_byte_length() {
@@ -1063,7 +1137,7 @@ mod tests {
                 .with_mip_levels(3);
         assert_eq!(hdr.vk_format(), vk::Format::R16G16B16A16_SFLOAT);
         assert!(hdr.format.is_linear());
-        // 4x4*8 (128) + 2x2*8 (32) + 1x1*8 (8) = 168 bytes
+        // 4x4*8 (128) + 2x2*8 (32) + 1x1*8 (8) = 168 字节
         assert_eq!(hdr.expected_byte_len().unwrap(), 168);
         assert_eq!(hdr.mip_extent(0), Some((4, 4)));
         assert_eq!(hdr.mip_extent(1), Some((2, 2)));
@@ -1074,7 +1148,7 @@ mod tests {
             ManagedExternalTextureDesc::new_with_format(4, 2, ExternalTextureFormat::R32Float)
                 .with_mip_levels(3);
         assert_eq!(r32f.vk_format(), vk::Format::R32_SFLOAT);
-        // 4x2*4 (32) + 2x1*4 (8) + 1x1*4 (4) = 44 bytes
+        // 4x2*4 (32) + 2x1*4 (8) + 1x1*4 (4) = 44 字节
         assert_eq!(r32f.expected_byte_len().unwrap(), 44);
 
         // 超过最大层级数或 0 级均返回 InvalidArgument。
@@ -1099,5 +1173,123 @@ mod tests {
 
         let default_manager = ExternalTextureManager::default();
         assert_eq!(default_manager.pending_destroys(), 0);
+    }
+
+    #[test]
+    fn managed_external_desc_total_bytes_covers_formats_and_mip_chains() {
+        // Rgba8Unorm 单层与多级 Mipmap。
+        let rgba8_single = ManagedExternalTextureDesc::new(4, 3, false);
+        assert_eq!(rgba8_single.total_bytes(), 48);
+        let rgba8_mips = ManagedExternalTextureDesc::new(4, 4, false).with_mip_levels(3);
+        // 4x4*4 (64) + 2x2*4 (16) + 1x1*4 (4) = 84 字节
+        assert_eq!(rgba8_mips.total_bytes(), 84);
+
+        // Rgba16Float 8K 单层与多级 Mipmap。
+        let hdr_8k = ManagedExternalTextureDesc::new_with_format(
+            7680,
+            4320,
+            ExternalTextureFormat::Rgba16Float,
+        );
+        assert_eq!(hdr_8k.total_bytes(), 265_420_800);
+        let hdr_mips =
+            ManagedExternalTextureDesc::new_with_format(4, 4, ExternalTextureFormat::Rgba16Float)
+                .with_mip_levels(3);
+        // 4x4*8 (128) + 2x2*8 (32) + 1x1*8 (8) = 168 字节
+        assert_eq!(hdr_mips.total_bytes(), 168);
+
+        // R32Float 单层与多级 Mipmap。
+        let r32f_single =
+            ManagedExternalTextureDesc::new_with_format(16, 8, ExternalTextureFormat::R32Float);
+        assert_eq!(r32f_single.total_bytes(), 512);
+        let r32f_mips =
+            ManagedExternalTextureDesc::new_with_format(4, 2, ExternalTextureFormat::R32Float)
+                .with_mip_levels(3);
+        // 4x2*4 (32) + 2x1*4 (8) + 1x1*4 (4) = 44 字节
+        assert_eq!(r32f_mips.total_bytes(), 44);
+
+        // 非法零尺寸或零 Mip 返回 0；越界 Mip 层数按最大合法层级钳位。
+        assert_eq!(
+            ManagedExternalTextureDesc::new(0, 4, false).total_bytes(),
+            0
+        );
+        assert_eq!(
+            ManagedExternalTextureDesc::new(4, 0, false).total_bytes(),
+            0
+        );
+        assert_eq!(hdr_mips.with_mip_levels(0).total_bytes(), 0);
+        assert_eq!(hdr_mips.with_mip_levels(10).total_bytes(), 168);
+    }
+
+    #[test]
+    fn resolve_effective_filter_downgrades_unsupported_float_linear() {
+        // 不支持线性过滤时，浮点格式 Linear 请求必须安全降级为 Nearest。
+        assert_eq!(
+            resolve_effective_filter(
+                ExternalTextureFormat::R32Float,
+                ExternalTextureFilter::Linear,
+                false,
+            ),
+            ExternalTextureFilter::Nearest
+        );
+        assert_eq!(
+            resolve_effective_filter(
+                ExternalTextureFormat::Rgba16Float,
+                ExternalTextureFilter::Linear,
+                false,
+            ),
+            ExternalTextureFilter::Nearest
+        );
+
+        // 支持线性过滤时，保留 Linear 请求。
+        assert_eq!(
+            resolve_effective_filter(
+                ExternalTextureFormat::R32Float,
+                ExternalTextureFilter::Linear,
+                true,
+            ),
+            ExternalTextureFilter::Linear
+        );
+        assert_eq!(
+            resolve_effective_filter(
+                ExternalTextureFormat::Rgba16Float,
+                ExternalTextureFilter::Linear,
+                true,
+            ),
+            ExternalTextureFilter::Linear
+        );
+
+        // 显式请求 Nearest 时保持 Nearest；Rgba8Unorm 保留请求值。
+        assert_eq!(
+            resolve_effective_filter(
+                ExternalTextureFormat::R32Float,
+                ExternalTextureFilter::Nearest,
+                true,
+            ),
+            ExternalTextureFilter::Nearest
+        );
+        assert_eq!(
+            resolve_effective_filter(
+                ExternalTextureFormat::Rgba16Float,
+                ExternalTextureFilter::Nearest,
+                false,
+            ),
+            ExternalTextureFilter::Nearest
+        );
+        assert_eq!(
+            resolve_effective_filter(
+                ExternalTextureFormat::Rgba8Unorm,
+                ExternalTextureFilter::Linear,
+                true,
+            ),
+            ExternalTextureFilter::Linear
+        );
+        assert_eq!(
+            resolve_effective_filter(
+                ExternalTextureFormat::Rgba8Unorm,
+                ExternalTextureFilter::Nearest,
+                true,
+            ),
+            ExternalTextureFilter::Nearest
+        );
     }
 }

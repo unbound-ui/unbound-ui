@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use unbound_app::{AppContext, collect_backdrops, scene_upload};
+use unbound_app::{AppContext, collect_backdrops, scene_upload, sync_scene_inspector_params};
 use unbound_gpu::atlas::{AtlasSet, AtlasUpload};
 use unbound_gpu::device::{Gpu, create_headless_gpu};
 use unbound_gpu::{Camera, GpuError, Renderer};
@@ -213,6 +213,7 @@ impl OffscreenPixelSource {
         // 上传代次必须每帧递增：版本号相同时渲染器会整帧跳过上传。
         self.generation = self.generation.wrapping_add(1).max(1);
         let upload = scene_upload(scene, &backdrops, camera, self.generation, &[], false);
+        sync_scene_inspector_params(&mut self.renderer, scene);
         self.renderer.render(&upload)?;
         Ok(())
     }

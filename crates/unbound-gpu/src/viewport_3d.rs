@@ -14,7 +14,7 @@ use crate::custom_pass::{
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Gpu, GpuError, MemoryKind};
 use crate::frame::image_barrier;
-use crate::mesh_viewport::{MeshVertex3D, MeshViewportParams, MeshViewportRenderer};
+use crate::mesh_viewport::{MeshSubmesh, MeshVertex3D, MeshViewportParams, MeshViewportRenderer};
 use crate::pipeline::{DEPTH_FORMAT, EXTERNAL_TEXTURE_SLOTS, ExternalTextureSlots, Pipelines};
 
 /// 3D 视口离屏颜色附件格式（与托管外部纹理及 `uber.frag` 的 `srgb_to_linear` 路径保持一致）。
@@ -443,7 +443,11 @@ impl Viewport3DManager {
         Ok(slot)
     }
 
-    /// 上传或更新指定网格视口的持久化 VBO/IBO 数据。
+    /// 上传或更新指定网格视口的持久化 VBO/IBO 数据及可选多材质子网格列表。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal viewport manager mesh upload forwarding"
+    )]
     pub(crate) fn upload_mesh(
         &mut self,
         gpu: &Gpu,
@@ -452,6 +456,7 @@ impl Viewport3DManager {
         id: ViewportId,
         vertices: &[MeshVertex3D],
         indices: Option<&[u32]>,
+        submeshes: &[MeshSubmesh],
     ) -> Result<(), GpuError> {
         if !self.passes.contains_key(&id) {
             return Err(GpuError::InvalidArgument(format!(
@@ -461,7 +466,40 @@ impl Viewport3DManager {
         }
         let completed = self.last_completed_generation;
         let renderer = self.ensure_mesh_renderer(gpu, bindless_set_layout)?;
-        renderer.upload_mesh(gpu, frame_index, completed, id, vertices, indices)
+        renderer.upload_mesh(
+            gpu,
+            frame_index,
+            completed,
+            id,
+            vertices,
+            indices,
+            submeshes,
+        )
+    }
+
+    /// 原地热更新指定网格视口当前帧槽位的顶点缓冲，不重建索引缓冲。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal viewport manager animated vertex update forwarding"
+    )]
+    pub(crate) fn update_mesh_vertices(
+        &mut self,
+        gpu: &Gpu,
+        bindless_set_layout: vk::DescriptorSetLayout,
+        frame_index: u64,
+        frame_slot: usize,
+        id: ViewportId,
+        vertices: &[MeshVertex3D],
+        recompute_aabb: bool,
+    ) -> Result<(), GpuError> {
+        if !self.passes.contains_key(&id) {
+            return Err(GpuError::InvalidArgument(format!(
+                "viewport pass {} is not registered",
+                id.raw()
+            )));
+        }
+        let renderer = self.ensure_mesh_renderer(gpu, bindless_set_layout)?;
+        renderer.update_vertices(gpu, frame_index, frame_slot, id, vertices, recompute_aabb)
     }
 
     /// 更新指定视口的 3D 轨道相机参数。

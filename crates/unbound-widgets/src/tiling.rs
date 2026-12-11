@@ -8,11 +8,11 @@
 //! - **GPU 实例化平铺路径**：当使用 `ClampToEdge`、非匹配寻址模式或 `HalfBrick` 模式时，
 //!   按可见晶格范围发射逐图块实例并共享旋转变换。
 
-use unbound_gpu::TextureAddressMode;
 use unbound_gpu::data::{
     BlendMode, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
     ImageChannelMask, PrimFlags, PrimType, SubElement,
 };
+use unbound_gpu::{HdrInspectorParams, TextureAddressMode};
 use unbound_math::{Affine2, Rect, Vec2};
 use unbound_theme::Token;
 
@@ -318,6 +318,8 @@ pub struct TiledImageDesc {
     pub opacity: f32,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选 64B 扩展 HDR 检视参数（与单四边形子区平铺标志位正交共存，默认 `None`）。
+    pub hdr_inspector: Option<HdrInspectorParams>,
 }
 
 impl Default for TiledImageDesc {
@@ -339,7 +341,24 @@ impl Default for TiledImageDesc {
             pre_rotated_cw90: false,
             opacity: 1.0,
             z: 690,
+            hdr_inspector: None,
         }
+    }
+}
+
+impl TiledImageDesc {
+    /// 设置 64B 扩展 HDR 检视参数。
+    #[must_use]
+    pub const fn with_hdr_inspector(mut self, params: HdrInspectorParams) -> Self {
+        self.hdr_inspector = Some(params);
+        self
+    }
+
+    /// 设置可选 64B 扩展 HDR 检视参数（传入 `None` 关闭扩展检视）。
+    #[must_use]
+    pub const fn hdr_inspector(mut self, params: Option<HdrInspectorParams>) -> Self {
+        self.hdr_inspector = params;
+        self
     }
 }
 
@@ -382,6 +401,10 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
         || (desc.address_mode == TextureAddressMode::MirroredRepeat
             && desc.tiling_mode.supports_hardware_mirror_repeat());
     let opacity = desc.opacity.clamp(0.0, 1.0);
+    let ext_inspector = desc.hdr_inspector.map(|hdr| {
+        let idx = output.push_inspector_params(hdr.to_gpu_params());
+        (idx, !hdr.source_srgb)
+    });
 
     if supports_single_quad {
         // 统一单扩展四边形着色器平铺管线：
@@ -407,7 +430,7 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
             (range.min_y as f32, range.max_y as f32 + 1.0)
         };
         let uv = desc.sample_uv.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
-        let payload = GpuPayload::image_sampled(
+        let mut payload = GpuPayload::image_sampled(
             [uv.origin.x, uv.origin.y],
             [uv.origin.x + uv.width(), uv.origin.y + uv.height()],
             desc.channel_mask,
@@ -418,6 +441,11 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
         .with_image_address_mode(desc.address_mode)
         .with_image_rotate_ccw90(desc.pre_rotated_cw90)
         .with_image_subrect_tiling([u0, v0], [u1, v1]);
+        if let Some((idx, linear_input)) = ext_inspector {
+            payload = payload
+                .with_image_linear_input(linear_input)
+                .with_extended_inspector_idx(idx);
+        }
         let mut prim = instance(
             expanded_rect,
             [0.0; 4],
@@ -482,17 +510,21 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
                 } else {
                     (v_min, v_max)
                 };
-                output.payloads.push(
-                    GpuPayload::image_sampled(
-                        [pu0, pv0],
-                        [pu1, pv1],
-                        desc.channel_mask,
-                        desc.enable_alpha,
-                        desc.filter,
-                        false,
-                    )
-                    .with_image_rotate_ccw90(desc.pre_rotated_cw90),
-                );
+                let mut payload = GpuPayload::image_sampled(
+                    [pu0, pv0],
+                    [pu1, pv1],
+                    desc.channel_mask,
+                    desc.enable_alpha,
+                    desc.filter,
+                    false,
+                )
+                .with_image_rotate_ccw90(desc.pre_rotated_cw90);
+                if let Some((idx, linear_input)) = ext_inspector {
+                    payload = payload
+                        .with_image_linear_input(linear_input)
+                        .with_extended_inspector_idx(idx);
+                }
+                output.payloads.push(payload);
             }
         }
     } else {
@@ -511,17 +543,21 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
         } else {
             (v_min, v_max)
         };
-        output.payloads.push(
-            GpuPayload::image_sampled(
-                [u0, v0],
-                [u1, v1],
-                desc.channel_mask,
-                desc.enable_alpha,
-                desc.filter,
-                false,
-            )
-            .with_image_rotate_ccw90(desc.pre_rotated_cw90),
-        );
+        let mut payload = GpuPayload::image_sampled(
+            [u0, v0],
+            [u1, v1],
+            desc.channel_mask,
+            desc.enable_alpha,
+            desc.filter,
+            false,
+        )
+        .with_image_rotate_ccw90(desc.pre_rotated_cw90);
+        if let Some((idx, linear_input)) = ext_inspector {
+            payload = payload
+                .with_image_linear_input(linear_input)
+                .with_extended_inspector_idx(idx);
+        }
+        output.payloads.push(payload);
     }
 
     let tile_type_flags = GpuPrimitiveInstance::pack_type(
@@ -660,6 +696,7 @@ mod tests {
             pre_rotated_cw90: false,
             opacity: 1.0,
             z: 690,
+            hdr_inspector: None,
         };
         let (out, tf) = emit_tiled_image(&desc);
         assert_eq!(out.primitives.len(), 1);
@@ -698,6 +735,7 @@ mod tests {
             pre_rotated_cw90: false,
             opacity: 0.75,
             z: 500,
+            hdr_inspector: None,
         };
         let (out, tf) = emit_tiled_image(&desc);
         assert!(tf.is_none());
@@ -727,6 +765,7 @@ mod tests {
             pre_rotated_cw90: false,
             opacity: 1.0,
             z: 500,
+            hdr_inspector: None,
         };
         let (out, tf) = emit_tiled_image(&desc);
         assert!(tf.is_none());
@@ -758,6 +797,7 @@ mod tests {
             pre_rotated_cw90: false,
             opacity: 1.0,
             z: 500,
+            hdr_inspector: None,
         };
         let (out, tf) = emit_tiled_image(&desc);
         assert!(tf.is_none());
@@ -805,6 +845,7 @@ mod tests {
             pre_rotated_cw90: false,
             opacity: 1.0,
             z: 500,
+            hdr_inspector: None,
         };
         let (h_out, h_tf) = emit_tiled_image(&h_desc);
         assert!(h_tf.is_none());
@@ -885,6 +926,7 @@ mod tests {
             pre_rotated_cw90: false,
             opacity: 1.0,
             z: 500,
+            hdr_inspector: None,
         };
         let (out, tf) = emit_tiled_image(&desc);
         assert!(tf.is_none());
@@ -941,6 +983,7 @@ mod tests {
                 pre_rotated_cw90: false,
                 opacity: 1.0,
                 z: 690,
+                hdr_inspector: None,
             };
             let mut collector = crate::SceneCollector::new(1);
             collector.push_tiled_image(0x7100, &desc);
@@ -985,6 +1028,7 @@ mod tests {
                 pre_rotated_cw90: false,
                 opacity: 1.0,
                 z: 690,
+                hdr_inspector: None,
             };
             let mut collector = crate::SceneCollector::new(1);
             collector.push_tiled_image(0x7101, &desc);
@@ -1025,6 +1069,7 @@ mod tests {
             pre_rotated_cw90: false,
             opacity: 1.0,
             z: 690,
+            hdr_inspector: None,
         };
         collector.push_tiled_image(0x7102, &desc);
         collector.pop_clip();
@@ -1238,5 +1283,47 @@ mod tests {
             approx(out.payloads[3].p0, [u_max, v_max])
                 && approx(out.payloads[3].p1, [u_min, v_min])
         );
+    }
+
+    #[test]
+    fn tiled_image_preserves_subrect_tile_and_extended_inspector_orthogonally() {
+        let hdr = unbound_gpu::HdrInspectorParams {
+            exposure_ev: -2.0,
+            source_srgb: false,
+            ..unbound_gpu::HdrInspectorParams::default()
+        };
+        let single_quad = TiledImageDesc {
+            tile_rect: Rect::new(20.0, 20.0, 64.0, 64.0),
+            viewport: Rect::new(0.0, 0.0, 256.0, 256.0),
+            texture_layer: 12,
+            tiling_mode: TilingMode::FourWay,
+            address_mode: TextureAddressMode::Repeat,
+            sample_uv: Some(Rect::new(0.1, 0.2, 0.5, 0.4)),
+            ..TiledImageDesc::default()
+        }
+        .with_hdr_inspector(hdr);
+        let (out_single, _) = emit_tiled_image(&single_quad);
+        assert_eq!(out_single.primitives.len(), 1);
+        assert_eq!(out_single.inspector_params.len(), 1);
+        assert_eq!(out_single.inspector_params[0], hdr.to_gpu_params());
+        let pl = out_single.payloads[0];
+        assert!(pl.image_subrect_tiling().is_some());
+        assert_eq!(pl.image_extended_inspector_idx(), Some(0));
+        assert!(pl.image_linear_input());
+
+        // 多 Quad 实例化路径应共享单条检视参数并全部携带相同索引。
+        let instanced = single_quad.hdr_inspector(Some(hdr));
+        let instanced = TiledImageDesc {
+            tiling_mode: TilingMode::Mirror,
+            address_mode: TextureAddressMode::ClampToEdge,
+            ..instanced
+        };
+        let (out_inst, _) = emit_tiled_image(&instanced);
+        assert!(out_inst.primitives.len() > 1);
+        assert_eq!(out_inst.inspector_params.len(), 1);
+        for payload in &out_inst.payloads {
+            assert_eq!(payload.image_extended_inspector_idx(), Some(0));
+            assert!(payload.image_linear_input());
+        }
     }
 }

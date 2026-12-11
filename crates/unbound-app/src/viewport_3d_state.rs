@@ -6,8 +6,8 @@
 //! during pointer drags, and reduced-motion-aware orbit inertia damping.
 
 use unbound_gpu::{
-    CameraPresetTransition, MeshSurfaceTextureSlot, MeshViewportParams, ViewportCamera3D,
-    ViewportId, clamp_render_scale,
+    CameraPresetTransition, MeshAlphaMode, MeshSubmesh, MeshSurfaceTextureSlot, MeshViewportParams,
+    ViewportCamera3D, ViewportId, clamp_render_scale,
 };
 use unbound_math::Vec2;
 use unbound_widgets::{Viewport3DEvent, Viewport3DGesture, Viewport3DNavigationConfig};
@@ -44,6 +44,127 @@ pub enum MeshSurfaceTexture {
     Albedo(ExternalTextureHandle),
     /// Samples an external RGBA texture as a view-space normal MatCap sphere map.
     MatCap(ExternalTextureHandle),
+}
+
+/// 应用层多材质子网格描述符，使用逻辑 [`MeshSurfaceTexture`] 句柄，
+/// 同步至 GPU 时由运行时自动将 [`ExternalTextureHandle`] 解析为 Bindless 槽位。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshSubmeshMaterial {
+    /// 起始索引偏移（`first_index`）。
+    pub index_offset: u32,
+    /// 本子网格绘制的索引数量（`index_count`）。
+    pub index_count: u32,
+    /// 表面基础色乘子（线性 RGBA）。
+    pub base_color: [f32; 4],
+    /// GGX 粗糙度（`[0.04, 1.0]`）。
+    pub roughness: f32,
+    /// GGX 金属度（`[0.0, 1.0]`）。
+    pub metallic: f32,
+    /// 逻辑单槽表面纹理句柄。
+    pub surface_texture: MeshSurfaceTexture,
+    /// Alpha 裁剪或混合模式（默认 `Opaque`）。
+    pub alpha_mode: MeshAlphaMode,
+    /// 是否双面渲染（`false` 时启用背面剔除）。
+    pub double_sided: bool,
+}
+
+impl Default for MeshSubmeshMaterial {
+    fn default() -> Self {
+        Self {
+            index_offset: 0,
+            index_count: 0,
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            roughness: 0.45,
+            metallic: 0.0,
+            surface_texture: MeshSurfaceTexture::None,
+            alpha_mode: MeshAlphaMode::Opaque,
+            double_sided: true,
+        }
+    }
+}
+
+impl MeshSubmeshMaterial {
+    /// 创建指定索引区间且使用默认材质参数的子网格描述符。
+    #[must_use]
+    pub const fn new(index_offset: u32, index_count: u32) -> Self {
+        Self {
+            index_offset,
+            index_count,
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            roughness: 0.45,
+            metallic: 0.0,
+            surface_texture: MeshSurfaceTexture::None,
+            alpha_mode: MeshAlphaMode::Opaque,
+            double_sided: true,
+        }
+    }
+
+    /// 设置基础色乘子（线性 RGBA）。
+    #[must_use]
+    pub const fn with_base_color(mut self, base_color: [f32; 4]) -> Self {
+        self.base_color = base_color;
+        self
+    }
+
+    /// 设置 GGX 粗糙度。
+    #[must_use]
+    pub const fn with_roughness(mut self, roughness: f32) -> Self {
+        self.roughness = roughness;
+        self
+    }
+
+    /// 设置 GGX 金属度。
+    #[must_use]
+    pub const fn with_metallic(mut self, metallic: f32) -> Self {
+        self.metallic = metallic;
+        self
+    }
+
+    /// 设置逻辑表面纹理句柄。
+    #[must_use]
+    pub const fn with_surface_texture(mut self, surface_texture: MeshSurfaceTexture) -> Self {
+        self.surface_texture = surface_texture;
+        self
+    }
+
+    /// 设置 Alpha 裁剪或混合模式。
+    #[must_use]
+    pub const fn with_alpha_mode(mut self, alpha_mode: MeshAlphaMode) -> Self {
+        self.alpha_mode = alpha_mode;
+        self
+    }
+
+    /// 设置是否双面渲染（`false` 为背面剔除）。
+    #[must_use]
+    pub const fn with_double_sided(mut self, double_sided: bool) -> Self {
+        self.double_sided = double_sided;
+        self
+    }
+
+    /// 通过外部纹理槽位解析闭包转换为 GPU 侧 [`MeshSubmesh`]。
+    #[must_use]
+    pub fn resolve_with<F>(&self, mut resolve_slot: F) -> MeshSubmesh
+    where
+        F: FnMut(ExternalTextureHandle) -> Option<u32>,
+    {
+        let surface_texture = match self.surface_texture {
+            MeshSurfaceTexture::None => MeshSurfaceTextureSlot::None,
+            MeshSurfaceTexture::Albedo(handle) => resolve_slot(handle)
+                .map_or(MeshSurfaceTextureSlot::None, MeshSurfaceTextureSlot::Albedo),
+            MeshSurfaceTexture::MatCap(handle) => resolve_slot(handle)
+                .map_or(MeshSurfaceTextureSlot::None, MeshSurfaceTextureSlot::MatCap),
+        };
+        MeshSubmesh {
+            index_offset: self.index_offset,
+            index_count: self.index_count,
+            base_color: self.base_color,
+            roughness: self.roughness,
+            metallic: self.metallic,
+            surface_texture,
+            alpha_mode: self.alpha_mode,
+            double_sided: self.double_sided,
+        }
+    }
 }
 
 /// Authoritative state machine for a single 3D viewport.
