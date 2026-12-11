@@ -789,6 +789,58 @@ impl ScrollBarDesc {
         (start_offset + delta).clamp(0.0, max_scroll)
     }
 
+    /// 计算沿滚动轴指针位置相对当前滑块起点的抓取偏移量（夹紧至 `[0.0, thumb_len]`）。
+    #[must_use]
+    pub fn grab_offset_in_thumb(&self, pointer: f32) -> f32 {
+        let thumb = self.thumb_rect();
+        let (thumb_origin, thumb_len) = if self.axis.horizontal() {
+            (thumb.origin.x, thumb.width())
+        } else {
+            (thumb.origin.y, thumb.height())
+        };
+        if !pointer.is_finite() || thumb_len <= 0.0 {
+            return (thumb_len * 0.5).max(0.0);
+        }
+        (pointer - thumb_origin).clamp(0.0, thumb_len)
+    }
+
+    /// 基于起拖点相对滑块起点的抓取偏移 `grab_offset_in_thumb`，按当前帧有效轨道绝对比例映射目标滚动偏移。
+    ///
+    /// 相比基于历史 `start_offset` 的相对增量算法，该映射在拖拽途中 `content_extent` 或视口尺寸动态变化时
+    /// 不会产生累计漂移或贴底回弹，且拖至轨道底端恒定收敛至 `max_offset()`。
+    #[must_use]
+    pub fn offset_for_drag_with_grab(&self, grab_offset_in_thumb: f32, pointer: f32) -> f32 {
+        let max_scroll = self.max_offset();
+        let track = self.track_rect();
+        let (track_origin, track_length) = if self.axis.horizontal() {
+            (track.origin.x, track.width())
+        } else {
+            (track.origin.y, track.height())
+        };
+        if !self.is_overflowing() || track_length <= 0.0 || max_scroll <= 0.0 {
+            return 0.0;
+        }
+        if !pointer.is_finite() {
+            return if pointer.is_sign_positive() && pointer.is_infinite() {
+                max_scroll
+            } else {
+                0.0
+            };
+        }
+        let thumb_len = thumb_length(track_length, self.viewport_extent(), self.content_extent);
+        let usable = (track_length - thumb_len).max(0.0);
+        if usable <= 0.0 {
+            return 0.0;
+        }
+        let grab = if grab_offset_in_thumb.is_finite() {
+            grab_offset_in_thumb.clamp(0.0, thumb_len)
+        } else {
+            thumb_len * 0.5
+        };
+        let ratio = ((pointer - grab - track_origin) / usable).clamp(0.0, 1.0);
+        (ratio * max_scroll).clamp(0.0, max_scroll)
+    }
+
     /// 点击滑块之外的轨道区域时，直接计算将滑块中心跳转至点击位置的目标偏移量。
     ///
     /// 若未溢出、点击落在滑块内或轨道外则返回 `None`。
@@ -904,28 +956,77 @@ impl ScrollBarOutput {
     }
 }
 
-/// 发射独立的 Win11 按需叠加滚动条图元与独立命中区（不接管宿主 `clip` / `transform`）。
-#[must_use]
-pub fn emit_scrollbar(owner_node: u64, desc: &ScrollBarDesc) -> ScrollBarOutput {
-    if !desc.is_visible() {
-        return ScrollBarOutput::default();
-    }
-
-    let track = desc.track_rect();
-    if track.width() <= 0.0 || track.height() <= 0.0 {
-        return ScrollBarOutput::default();
-    }
-    let thumb = desc.thumb_rect();
-    let horizontal = desc.axis.horizontal();
-    let expanded = desc.is_expanded();
-    let visible_width = if expanded {
-        desc.expanded_thumb_thickness.max(1.0)
+/// 清洗非负 `f64` 长度参数，防止 `NaN` 或负值破坏轨道与滑块几何。
+fn sanitize_non_negative_f64(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
     } else {
-        desc.idle_thumb_thickness.max(1.0)
-    };
-    let visible_thumb = visible_thumb_rect(thumb, visible_width, horizontal);
+        0.0
+    }
+}
 
-    let thumb_token = if desc.disabled {
+/// 清洗归一化比例至 `[0.0, 1.0]`，`NaN` 回退至 `0.0`，`+inf` 收敛至 `1.0`，`-inf` 收敛至 `0.0`。
+fn sanitize_unit_f64(value: f64) -> f64 {
+    if value.is_nan() {
+        0.0
+    } else if value == f64::INFINITY {
+        1.0
+    } else if value == f64::NEG_INFINITY {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
+/// 清洗视口占比至 `[0.0, 1.0]`，`NaN` 或 `+inf` 安全回退至 `1.0`（视为未溢出）。
+fn sanitize_viewport_fraction_f64(value: f64) -> f64 {
+    if value.is_nan() || value == f64::INFINITY {
+        1.0
+    } else if value == f64::NEG_INFINITY {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
+/// 清洗最小滑块长度参数，`NaN` 或非有限值回退至默认 [`MIN_THUMB`]。
+fn sanitize_min_thumb_f64(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(1.0)
+    } else {
+        f64::from(MIN_THUMB)
+    }
+}
+
+/// 物理滚动条与 `f64` 逻辑滚动条共用的内部视觉发射参数。
+struct ScrollbarVisualParams {
+    axis: ScrollbarAxis,
+    track: Rect,
+    thumb: Rect,
+    expanded: bool,
+    disabled: bool,
+    width: f32,
+    idle_thumb_thickness: f32,
+    expanded_thumb_thickness: f32,
+    z: u16,
+    layer: u8,
+    opacity_override: Option<f32>,
+}
+
+/// 复用 Win11 按需叠加滚动条视觉与命中区契约的公共发射内核。
+fn emit_scrollbar_visual(owner_node: u64, params: ScrollbarVisualParams) -> ScrollBarOutput {
+    if params.track.width() <= 0.0 || params.track.height() <= 0.0 {
+        return ScrollBarOutput::default();
+    }
+    let horizontal = params.axis.horizontal();
+    let visible_width = if params.expanded {
+        params.expanded_thumb_thickness.max(1.0)
+    } else {
+        params.idle_thumb_thickness.max(1.0)
+    };
+    let visible_thumb = visible_thumb_rect(params.thumb, visible_width, horizontal);
+
+    let thumb_token = if params.disabled {
         // WinUI `ScrollBarThumbFillDisabled` = `ControlStrongFillColorDisabledBrush`。
         Token::CONTROL_DISABLED_THUMB
     } else {
@@ -933,9 +1034,9 @@ pub fn emit_scrollbar(owner_node: u64, desc: &ScrollBarDesc) -> ScrollBarOutput 
         // 悬停与静止态同色，视觉变化由宽度（2 → 6）、不透明度与轨道胶囊体现。
         Token::CONTROL_TRACK_STROKE
     };
-    let thumb_opacity = desc
+    let thumb_opacity = params
         .opacity_override
-        .unwrap_or(if expanded {
+        .unwrap_or(if params.expanded {
             SCROLLBAR_EXPANDED_OPACITY
         } else {
             SCROLLBAR_IDLE_OPACITY
@@ -946,9 +1047,9 @@ pub fn emit_scrollbar(owner_node: u64, desc: &ScrollBarDesc) -> ScrollBarOutput 
     // 不改变图元计数，满足 `stable_shape` 零重建差分契约：静止态轨道胶囊不透明度为 0.0，
     // 展开态显现为半透明轨道胶囊。
     let mut primitives = Vec::with_capacity(2);
-    let track_radius = desc.width * 0.5;
-    let mut track_primitive = surface(track, track_radius, Token::OVERLAY_BG, desc.z);
-    let track_opacity = if expanded {
+    let track_radius = params.width * 0.5;
+    let mut track_primitive = surface(params.track, track_radius, Token::OVERLAY_BG, params.z);
+    let track_opacity = if params.expanded {
         (SCROLLBAR_TRACK_CAPSULE_OPACITY * thumb_opacity).clamp(0.0, 1.0)
     } else {
         0.0
@@ -956,18 +1057,18 @@ pub fn emit_scrollbar(owner_node: u64, desc: &ScrollBarDesc) -> ScrollBarOutput 
     set_opacity(&mut track_primitive, track_opacity);
     primitives.push(track_primitive);
 
-    let thumb_z = desc.z.saturating_add(1);
+    let thumb_z = params.z.saturating_add(1);
     let mut thumb_primitive = surface(visible_thumb, visible_width * 0.5, thumb_token, thumb_z);
     set_opacity(&mut thumb_primitive, thumb_opacity);
     primitives.push(thumb_primitive);
 
-    let thumb_node = scrollbar_thumb_node(owner_node, desc.axis);
-    let track_node = scrollbar_track_node(owner_node, desc.axis);
+    let thumb_node = scrollbar_thumb_node(owner_node, params.axis);
+    let track_node = scrollbar_track_node(owner_node, params.axis);
     // 滑块命中区位于更高 z，确保点击滑块优先触发拖拽；轨道命中区覆盖整条轨道，支持点击翻页与热区悬停。
     let hits = vec![
-        HitRegion::new(thumb_node, desc.layer, u32::from(desc.z) + 2, thumb)
+        HitRegion::new(thumb_node, params.layer, u32::from(params.z) + 2, params.thumb)
             .with_cursor(CursorKind::Pointer),
-        HitRegion::new(track_node, desc.layer, u32::from(desc.z) + 1, track)
+        HitRegion::new(track_node, params.layer, u32::from(params.z) + 1, params.track)
             .with_cursor(CursorKind::Pointer),
     ];
 
@@ -980,13 +1081,532 @@ pub fn emit_scrollbar(owner_node: u64, desc: &ScrollBarDesc) -> ScrollBarOutput 
             focusable: false,
             ..Default::default()
         },
-        track_rect: Some(track),
-        thumb_rect: Some(thumb),
+        track_rect: Some(params.track),
+        thumb_rect: Some(params.thumb),
         visible_thumb_rect: Some(visible_thumb),
         hits,
         track_node: Some(track_node),
         thumb_node: Some(thumb_node),
     }
+}
+
+/// 发射独立的 Win11 按需叠加滚动条图元与独立命中区（不接管宿主 `clip` / `transform`）。
+#[must_use]
+pub fn emit_scrollbar(owner_node: u64, desc: &ScrollBarDesc) -> ScrollBarOutput {
+    if !desc.is_visible() {
+        return ScrollBarOutput::default();
+    }
+    emit_scrollbar_visual(
+        owner_node,
+        ScrollbarVisualParams {
+            axis: desc.axis,
+            track: desc.track_rect(),
+            thumb: desc.thumb_rect(),
+            expanded: desc.is_expanded(),
+            disabled: desc.disabled,
+            width: desc.width,
+            idle_thumb_thickness: desc.idle_thumb_thickness,
+            expanded_thumb_thickness: desc.expanded_thumb_thickness,
+            z: desc.z,
+            layer: desc.layer,
+            opacity_override: desc.opacity_override,
+        },
+    )
+}
+
+/// 基于 `f64` 归一化比例的逻辑滚动条轨道映射与拖拽交互原语。
+///
+/// 以起拖点相对滑块起点的偏移 `grab_offset_in_thumb` 做有效轨道绝对比例映射，
+/// 拖拽过程中 `viewport_fraction` 或 `track_length_px` 动态变化时零累计漂移、零贴底回弹。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LogicalScrollbar {
+    /// 轨道总长度（逻辑像素，`>= 0.0`）。
+    pub track_length_px: f64,
+    /// 滑块最小长度下限（逻辑像素，默认 [`MIN_THUMB`] = 30.0）。
+    pub min_thumb_px: f64,
+    /// 当前归一化滚动比例（`[0.0, 1.0]`）。
+    pub scroll_ratio: f64,
+    /// 当前视口占逻辑总空间的比例（`[0.0, 1.0]`；`>= 1.0` 表示未溢出）。
+    pub viewport_fraction: f64,
+    /// 拖拽中记录的指针相对滑块起点的像素偏移。
+    grab_offset_in_thumb: Option<f64>,
+}
+
+impl Default for LogicalScrollbar {
+    fn default() -> Self {
+        Self::new(0.0, f64::from(MIN_THUMB), 1.0)
+    }
+}
+
+impl LogicalScrollbar {
+    /// 构造指定轨道长度、最小滑块长度与视口占比的 `f64` 逻辑滚动条状态。
+    #[must_use]
+    pub fn new(track_length_px: f64, min_thumb_px: f64, viewport_fraction: f64) -> Self {
+        Self {
+            track_length_px: sanitize_non_negative_f64(track_length_px),
+            min_thumb_px: sanitize_min_thumb_f64(min_thumb_px),
+            scroll_ratio: 0.0,
+            viewport_fraction: sanitize_viewport_fraction_f64(viewport_fraction),
+            grab_offset_in_thumb: None,
+        }
+    }
+
+    /// 从 [`LogicalScrollBarDesc`] 构造同步的逻辑滚动条交互状态。
+    #[must_use]
+    pub fn from_desc(desc: &LogicalScrollBarDesc) -> Self {
+        Self::new(
+            desc.track_length_px(),
+            desc.min_thumb_px,
+            desc.viewport_fraction,
+        )
+        .with_scroll_ratio(desc.scroll_ratio)
+    }
+
+    /// 以链式风格设置初始归一化滚动比例（夹紧至 `[0.0, 1.0]`）。
+    #[must_use]
+    pub fn with_scroll_ratio(mut self, ratio: f64) -> Self {
+        self.set_scroll_ratio(ratio);
+        self
+    }
+
+    /// 从最新帧的 [`LogicalScrollBarDesc`] 同步轨道长度、最小滑块长度、视口占比与滚动比例。
+    pub fn sync_from_desc(&mut self, desc: &LogicalScrollBarDesc) {
+        self.set_metrics(desc.track_length_px(), desc.viewport_fraction);
+        self.set_min_thumb_px(desc.min_thumb_px);
+        self.set_scroll_ratio(desc.scroll_ratio);
+    }
+
+    /// 内容是否溢出视口（存在可滚动轨道空间）。
+    #[must_use]
+    pub fn is_overflowing(&self) -> bool {
+        sanitize_non_negative_f64(self.track_length_px) > 0.0
+            && sanitize_viewport_fraction_f64(self.viewport_fraction) < 1.0
+    }
+
+    /// 计算经 `min_thumb_px` 与 `track_length_px` 双端钳制后的滑块长度（逻辑像素）。
+    #[must_use]
+    pub fn thumb_size_px(&self) -> f64 {
+        let track = sanitize_non_negative_f64(self.track_length_px);
+        if track <= 0.0 {
+            return 0.0;
+        }
+        let min_t = sanitize_min_thumb_f64(self.min_thumb_px).min(track);
+        let frac = sanitize_viewport_fraction_f64(self.viewport_fraction);
+        (track * frac).clamp(min_t, track)
+    }
+
+    /// 计算滑块沿轨道可移动的有效行程 `track_usable = (track_length - thumb_size).max(0.0)`。
+    #[must_use]
+    pub fn track_usable_px(&self) -> f64 {
+        let track = sanitize_non_negative_f64(self.track_length_px);
+        (track - self.thumb_size_px()).max(0.0)
+    }
+
+    /// 计算当前 `scroll_ratio` 对应的滑块起点相对轨道起点的像素偏移。
+    #[must_use]
+    pub fn thumb_top_px(&self) -> f64 {
+        sanitize_unit_f64(self.scroll_ratio) * self.track_usable_px()
+    }
+
+    /// 更新当前帧的轨道总长度与视口占比（保留拖拽中的 `grab_offset_in_thumb`）。
+    pub fn set_metrics(&mut self, track_length_px: f64, viewport_fraction: f64) {
+        self.track_length_px = sanitize_non_negative_f64(track_length_px);
+        self.viewport_fraction = sanitize_viewport_fraction_f64(viewport_fraction);
+    }
+
+    /// 更新最小滑块长度下限。
+    pub fn set_min_thumb_px(&mut self, min_thumb_px: f64) {
+        self.min_thumb_px = sanitize_min_thumb_f64(min_thumb_px);
+    }
+
+    /// 设置归一化滚动比例（安全清洗至 `[0.0, 1.0]`）。
+    pub fn set_scroll_ratio(&mut self, ratio: f64) {
+        self.scroll_ratio = sanitize_unit_f64(ratio);
+    }
+
+    /// 返回当前拖拽会话锁定的滑块内抓取偏移量（未拖拽时为 `None`）。
+    #[must_use]
+    pub const fn grab_offset_in_thumb(&self) -> Option<f64> {
+        self.grab_offset_in_thumb
+    }
+
+    /// 在相对轨道起点的像素坐标 `pointer_px` 处开始拖拽。
+    ///
+    /// 若指针命中滑块内部，则锁定精确 `grab_offset_in_thumb` 且保持当前 `scroll_ratio` 不跳变；
+    /// 若点击滑块外轨道空白区，则以滑块中心为抓点并立即跳转至对应比例。
+    pub fn begin_drag(&mut self, pointer_px: f64) -> f64 {
+        let usable = self.track_usable_px();
+        let size = self.thumb_size_px();
+        if usable <= 0.0 {
+            self.scroll_ratio = 0.0;
+            self.grab_offset_in_thumb = Some(size * 0.5);
+            return 0.0;
+        }
+        if !pointer_px.is_finite() {
+            self.scroll_ratio = if pointer_px == f64::INFINITY {
+                1.0
+            } else if pointer_px == f64::NEG_INFINITY {
+                0.0
+            } else {
+                sanitize_unit_f64(self.scroll_ratio)
+            };
+            self.grab_offset_in_thumb = Some(size * 0.5);
+            return self.scroll_ratio;
+        }
+        let top = self.thumb_top_px();
+        if pointer_px >= top && pointer_px <= top + size {
+            self.grab_offset_in_thumb = Some(pointer_px - top);
+            self.scroll_ratio = sanitize_unit_f64(self.scroll_ratio);
+            self.scroll_ratio
+        } else {
+            self.grab_offset_in_thumb = Some(size * 0.5);
+            self.drag_to(pointer_px)
+        }
+    }
+
+    /// 将相对轨道起点的指针位置 `pointer_px` 直接映射为归一化比例 `scroll_ratio ∈ [0.0, 1.0]`。
+    pub fn drag_to(&mut self, pointer_px: f64) -> f64 {
+        let usable = self.track_usable_px();
+        if usable <= 0.0 {
+            self.scroll_ratio = 0.0;
+            return 0.0;
+        }
+        if !pointer_px.is_finite() {
+            self.scroll_ratio = if pointer_px == f64::INFINITY {
+                1.0
+            } else if pointer_px == f64::NEG_INFINITY {
+                0.0
+            } else {
+                sanitize_unit_f64(self.scroll_ratio)
+            };
+            return self.scroll_ratio;
+        }
+        let thumb_size = self.thumb_size_px();
+        let grab = self
+            .grab_offset_in_thumb
+            .filter(|g| g.is_finite())
+            .unwrap_or(thumb_size * 0.5)
+            .clamp(0.0, thumb_size);
+        let desired_thumb_top = pointer_px - grab;
+        self.scroll_ratio = (desired_thumb_top / usable).clamp(0.0, 1.0);
+        self.scroll_ratio
+    }
+
+    /// 使用屏幕坐标与 [`LogicalScrollBarDesc`] 发起拖拽（命中轨道外或未溢出时返回 `None`）。
+    pub fn begin_drag_at(&mut self, desc: &LogicalScrollBarDesc, point: Vec2) -> Option<f64> {
+        if !desc.is_overflowing() || !desc.track_rect().contains_point(point) {
+            return None;
+        }
+        self.sync_from_desc(desc);
+        Some(self.begin_drag(desc.pointer_along_track(point)))
+    }
+
+    /// 在活跃拖拽会话中，结合当前帧 [`LogicalScrollBarDesc`] 与屏幕坐标更新归一化比例。
+    pub fn drag_to_point(&mut self, desc: &LogicalScrollBarDesc, point: Vec2) -> Option<f64> {
+        if !self.is_dragging() {
+            return None;
+        }
+        self.set_metrics(desc.track_length_px(), desc.viewport_fraction);
+        self.set_min_thumb_px(desc.min_thumb_px);
+        Some(self.drag_to(desc.pointer_along_track(point)))
+    }
+
+    /// 结束当前拖拽会话并清空抓取偏移。
+    pub fn end_drag(&mut self) {
+        self.grab_offset_in_thumb = None;
+    }
+
+    /// 当前是否处于拖拽会话中。
+    #[must_use]
+    pub const fn is_dragging(&self) -> bool {
+        self.grab_offset_in_thumb.is_some()
+    }
+}
+
+/// 由外部 `f64` 归一化比例与视口占比驱动的逻辑叠加滚动条描述符。
+///
+/// 复用 Win11 按需叠加滚动条的视觉呈现、命中带与动效契约，但不依赖物理 `f32` 内容总尺寸，
+/// 支持垂直与水平双轴以及任意规模的逻辑虚拟空间。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogicalScrollBarDesc {
+    /// 宿主可滚动内容视口矩形（逻辑像素）。
+    pub viewport_rect: Rect,
+    /// 沿滚动轴的归一化滚动比例（`[0.0, 1.0]`）。
+    pub scroll_ratio: f64,
+    /// 当前视口占逻辑总空间的比例（`[0.0, 1.0]`；`>= 1.0` 视为未溢出）。
+    pub viewport_fraction: f64,
+    /// 滑块最小长度下限（逻辑像素，默认 [`MIN_THUMB`] = 30.0）。
+    pub min_thumb_px: f64,
+    /// 滚动轴方向。
+    pub axis: ScrollbarAxis,
+    /// 可见性策略（默认 [`ScrollBarVisibility::Auto`]）。
+    pub visibility: ScrollBarVisibility,
+    /// 绘制顺序键（展开态轨道胶囊位于 `z`，滑块位于 `z + 1`）。
+    pub z: u16,
+    /// 命中层（默认 [`SCROLL_LAYER`]）。
+    pub layer: u8,
+    /// 滚动条占据的命中带宽（逻辑像素，默认 [`SCROLLBAR_WIDTH`] = 12）。
+    pub width: f32,
+    /// 静止（收起）态滑块可见厚度（逻辑像素，默认 [`SCROLLBAR_THUMB_IDLE_WIDTH`] = 2）。
+    pub idle_thumb_thickness: f32,
+    /// 展开（悬停 / 拖拽 / `AlwaysExpanded`）态滑块可见厚度（逻辑像素，默认 [`SCROLLBAR_THUMB_WIDTH`] = 6）。
+    pub expanded_thumb_thickness: f32,
+    /// 是否由宿主拦截空白滑道左键按压（默认 `false`）。
+    pub intercept_track_click: bool,
+    /// 沿滚动轴末端预留的避让长度（双轴并存时避免角落交叠；默认 `0.0`）。
+    pub end_inset: f32,
+    /// 指针是否悬停在滚动条热区（轨道或滑块）上。
+    pub hovered: bool,
+    /// 滑块是否正在被拖拽或按压。
+    pub dragging: bool,
+    /// 滚动条是否处于禁用态。
+    pub disabled: bool,
+    /// 可选的外部不透明度覆盖；为 `None` 时按 Win11 策略自动取静止 0.55 / 展开 1.0。
+    pub opacity_override: Option<f32>,
+}
+
+impl LogicalScrollBarDesc {
+    /// 构造指定坐标轴的 `f64` 逻辑叠加滚动条描述符。
+    #[must_use]
+    pub fn new(
+        viewport_rect: Rect,
+        scroll_ratio: f64,
+        viewport_fraction: f64,
+        axis: ScrollbarAxis,
+    ) -> Self {
+        Self {
+            viewport_rect,
+            scroll_ratio: sanitize_unit_f64(scroll_ratio),
+            viewport_fraction: sanitize_viewport_fraction_f64(viewport_fraction),
+            min_thumb_px: f64::from(MIN_THUMB),
+            axis,
+            visibility: ScrollBarVisibility::Auto,
+            z: 700,
+            layer: SCROLL_LAYER,
+            width: SCROLLBAR_WIDTH,
+            idle_thumb_thickness: SCROLLBAR_THUMB_IDLE_WIDTH,
+            expanded_thumb_thickness: SCROLLBAR_THUMB_WIDTH,
+            intercept_track_click: false,
+            end_inset: 0.0,
+            hovered: false,
+            dragging: false,
+            disabled: false,
+            opacity_override: None,
+        }
+    }
+
+    /// 构造垂直 `f64` 逻辑叠加滚动条描述符。
+    #[must_use]
+    pub fn vertical(viewport_rect: Rect, scroll_ratio: f64, viewport_fraction: f64) -> Self {
+        Self::new(
+            viewport_rect,
+            scroll_ratio,
+            viewport_fraction,
+            ScrollbarAxis::Vertical,
+        )
+    }
+
+    /// 构造水平 `f64` 逻辑叠加滚动条描述符。
+    #[must_use]
+    pub fn horizontal(viewport_rect: Rect, scroll_ratio: f64, viewport_fraction: f64) -> Self {
+        Self::new(
+            viewport_rect,
+            scroll_ratio,
+            viewport_fraction,
+            ScrollbarAxis::Horizontal,
+        )
+    }
+
+    /// 设置滑块最小长度下限（逻辑像素）。
+    #[must_use]
+    pub fn with_min_thumb_px(mut self, min_thumb_px: f64) -> Self {
+        self.min_thumb_px = sanitize_min_thumb_f64(min_thumb_px);
+        self
+    }
+
+    /// 设置滚动条可见性策略。
+    #[must_use]
+    pub const fn with_visibility(mut self, visibility: ScrollBarVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
+    /// 应用 [`ScrollBarStyle`] 人机厚度与轨道交互配置。
+    #[must_use]
+    pub fn with_style(mut self, style: ScrollBarStyle) -> Self {
+        self.width = style.hit_width.max(1.0);
+        self.idle_thumb_thickness = style.idle_thumb_thickness.max(1.0);
+        self.expanded_thumb_thickness = style.expanded_thumb_thickness.max(1.0);
+        self.intercept_track_click = style.intercept_track_click;
+        self
+    }
+
+    /// 提取当前描述符等效的 [`ScrollBarStyle`]。
+    #[must_use]
+    pub const fn style(&self) -> ScrollBarStyle {
+        ScrollBarStyle {
+            hit_width: self.width,
+            idle_thumb_thickness: self.idle_thumb_thickness,
+            expanded_thumb_thickness: self.expanded_thumb_thickness,
+            intercept_track_click: self.intercept_track_click,
+        }
+    }
+
+    /// 滚动条轨道矩形（命中带与展开态轨道胶囊共用）。
+    #[must_use]
+    pub fn track_rect(&self) -> Rect {
+        match self.axis {
+            ScrollbarAxis::Horizontal => {
+                let len = (self.viewport_rect.width() - self.end_inset).max(0.0);
+                Rect::new(
+                    self.viewport_rect.origin.x,
+                    self.viewport_rect.max().y - self.width,
+                    len,
+                    self.width,
+                )
+            }
+            ScrollbarAxis::Vertical => {
+                let len = (self.viewport_rect.height() - self.end_inset).max(0.0);
+                Rect::new(
+                    self.viewport_rect.max().x - self.width,
+                    self.viewport_rect.origin.y,
+                    self.width,
+                    len,
+                )
+            }
+        }
+    }
+
+    /// 沿当前滚动轴的轨道起点坐标（`f64`）。
+    #[must_use]
+    pub fn track_origin_px(&self) -> f64 {
+        let track = self.track_rect();
+        if self.axis.horizontal() {
+            f64::from(track.origin.x)
+        } else {
+            f64::from(track.origin.y)
+        }
+    }
+
+    /// 沿当前滚动轴的轨道总长度（`f64`）。
+    #[must_use]
+    pub fn track_length_px(&self) -> f64 {
+        let track = self.track_rect();
+        let len = if self.axis.horizontal() {
+            f64::from(track.width())
+        } else {
+            f64::from(track.height())
+        };
+        sanitize_non_negative_f64(len)
+    }
+
+    /// 内容是否溢出视口。
+    #[must_use]
+    pub fn is_overflowing(&self) -> bool {
+        self.track_length_px() > 0.0 && sanitize_viewport_fraction_f64(self.viewport_fraction) < 1.0
+    }
+
+    /// 在当前可见性策略与溢出状态下，是否应当发射滚动条图元与命中区。
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.visibility != ScrollBarVisibility::Hidden && self.is_overflowing()
+    }
+
+    /// 当前是否处于展开态（6px 粗滑块 + 半透明轨道胶囊）。
+    #[must_use]
+    pub fn is_expanded(&self) -> bool {
+        self.visibility == ScrollBarVisibility::AlwaysExpanded || self.hovered || self.dragging
+    }
+
+    /// 构造与当前描述符几何参数一致的 [`LogicalScrollbar`] 内核快照。
+    #[must_use]
+    pub fn logical_scrollbar(&self) -> LogicalScrollbar {
+        LogicalScrollbar::from_desc(self)
+    }
+
+    /// 当前归一化滚动比例对应的滑块命中矩形（保持 [`Self::width`] 全宽）。
+    #[must_use]
+    pub fn thumb_rect(&self) -> Rect {
+        let track = self.track_rect();
+        if !self.is_overflowing() {
+            return track;
+        }
+        let logical = self.logical_scrollbar();
+        let thumb_len = logical.thumb_size_px() as f32;
+        let thumb_offset = logical.thumb_top_px() as f32;
+        if self.axis.horizontal() {
+            Rect::new(
+                track.origin.x + thumb_offset,
+                track.origin.y,
+                thumb_len,
+                track.height(),
+            )
+        } else {
+            Rect::new(
+                track.origin.x,
+                track.origin.y + thumb_offset,
+                track.width(),
+                thumb_len,
+            )
+        }
+    }
+
+    /// 将屏幕坐标转换为沿当前滚动轴相对轨道起点的 `f64` 像素坐标。
+    #[must_use]
+    pub fn pointer_along_track(&self, point: Vec2) -> f64 {
+        let coord = if self.axis.horizontal() {
+            f64::from(point.x)
+        } else {
+            f64::from(point.y)
+        };
+        coord - self.track_origin_px()
+    }
+
+    /// 点击滑块之外的轨道空白区时，计算将滑块中心跳转至点击位置的归一化目标比例。
+    ///
+    /// 若未溢出、点击落在滑块内或轨道外则返回 `None`。
+    #[must_use]
+    pub fn jump_ratio_for_track_click(&self, click_pos: Vec2) -> Option<f64> {
+        if !self.is_overflowing() {
+            return None;
+        }
+        let track = self.track_rect();
+        if !track.contains_point(click_pos) {
+            return None;
+        }
+        let thumb = self.thumb_rect();
+        if thumb.contains_point(click_pos) {
+            return None;
+        }
+        let mut logical = self.logical_scrollbar();
+        Some(logical.begin_drag(self.pointer_along_track(click_pos)))
+    }
+}
+
+/// 发射基于 `f64` 归一化比例的 Win11 按需叠加逻辑滚动条图元与独立命中区。
+///
+/// 视觉呈现、两槽位 `stable_shape` 契约与命中区层级完全复用 [`emit_scrollbar`]。
+#[must_use]
+pub fn emit_logical_scrollbar(owner_node: u64, desc: &LogicalScrollBarDesc) -> ScrollBarOutput {
+    if !desc.is_visible() {
+        return ScrollBarOutput::default();
+    }
+    emit_scrollbar_visual(
+        owner_node,
+        ScrollbarVisualParams {
+            axis: desc.axis,
+            track: desc.track_rect(),
+            thumb: desc.thumb_rect(),
+            expanded: desc.is_expanded(),
+            disabled: desc.disabled,
+            width: desc.width,
+            idle_thumb_thickness: desc.idle_thumb_thickness,
+            expanded_thumb_thickness: desc.expanded_thumb_thickness,
+            z: desc.z,
+            layer: desc.layer,
+            opacity_override: desc.opacity_override,
+        },
+    )
 }
 
 /// 滚动视口的纯数据描述符。
@@ -1160,6 +1780,7 @@ struct Drag {
     axis: ScrollbarAxis,
     start_pointer: f32,
     start_offset: Vec2,
+    grab_offset_in_thumb: Option<f32>,
 }
 
 /// 实时滚动偏移量及其弹簧状态。
@@ -1376,42 +1997,70 @@ impl ScrollState {
     }
 
     /// 开始拖拽滚动条滑块。
+    ///
+    /// 若起拖时尚未提供布局描述符，将在首次 [`Self::drag_to`] 时按起拖偏移解析并锁定
+    /// `grab_offset_in_thumb`；若已持有 [`ScrollViewDesc`]，推荐直接调用 [`Self::begin_drag_with_desc`]。
     pub fn begin_drag(&mut self, axis: ScrollbarAxis, pointer: f32) {
         self.drag = Some(Drag {
             axis,
             start_pointer: pointer,
             start_offset: self.offset,
+            grab_offset_in_thumb: None,
+        });
+        self.reveal_scrollbar();
+    }
+
+    /// 结合当前帧 [`ScrollViewDesc`] 开始拖拽滚动条滑块，立即锁定指针相对滑块起点的 `grab_offset_in_thumb`。
+    ///
+    /// 即使在起拖后、首次移动前 `content_size` 即发生动态变化，仍可保证零跳动与零漂移。
+    pub fn begin_drag_with_desc(
+        &mut self,
+        desc: &ScrollViewDesc,
+        axis: ScrollbarAxis,
+        pointer: f32,
+    ) {
+        let bar = desc.scrollbar_desc(self.offset, axis);
+        let grab = bar.grab_offset_in_thumb(pointer);
+        self.drag = Some(Drag {
+            axis,
+            start_pointer: pointer,
+            start_offset: self.offset,
+            grab_offset_in_thumb: Some(grab),
         });
         self.reveal_scrollbar();
     }
 
     /// 更新滚动条拖拽。
     ///
-    /// 滑块在轨道空间移动，内容在内容空间按相同比例移动，使滑块始终紧跟指针。
+    /// 基于起拖点锁定的 `grab_offset_in_thumb`，按当前帧有效轨道长度做绝对比例映射，
+    /// 确保拖拽途中 `content_size` 或视口尺寸动态变化时滑块始终紧跟指针、零漂移且贴底无回弹。
     pub fn drag_to(&mut self, desc: &ScrollViewDesc, pointer: f32) {
-        let Some(drag) = self.drag else {
+        let Some(mut drag) = self.drag else {
             return;
         };
-        let bar = desc.scrollbar_desc(drag.start_offset, drag.axis);
+        let bar = desc.scrollbar_desc(self.offset, drag.axis);
         if !bar.is_overflowing() {
+            let mut offset = self.offset;
+            if drag.axis.horizontal() {
+                offset.x = 0.0;
+            } else {
+                offset.y = 0.0;
+            }
+            self.jump_to(desc, offset);
             return;
         }
-        let track = bar.track_rect();
-        let track_length = if drag.axis.horizontal() {
-            track.width()
-        } else {
-            track.height()
+        let grab = match drag.grab_offset_in_thumb {
+            Some(grab) => grab,
+            None => {
+                let start_bar = desc.scrollbar_desc(drag.start_offset, drag.axis);
+                let resolved = start_bar.grab_offset_in_thumb(drag.start_pointer);
+                drag.grab_offset_in_thumb = Some(resolved);
+                self.drag = Some(drag);
+                resolved
+            }
         };
-        if track_length <= 0.0 {
-            return;
-        }
-        let start = if drag.axis.horizontal() {
-            drag.start_offset.x
-        } else {
-            drag.start_offset.y
-        };
-        let next = bar.offset_for_drag(start, drag.start_pointer, pointer);
-        let mut offset = drag.start_offset;
+        let next = bar.offset_for_drag_with_grab(grab, pointer);
+        let mut offset = self.offset;
         if drag.axis.horizontal() {
             offset.x = next;
         } else {
@@ -1537,14 +2186,14 @@ impl ScrollState {
                 if desc.axis.vertical() && desc.content_size.y > desc.rect.height() {
                     let thumb = desc.thumb_rect(self.offset(), false);
                     if thumb.contains_point(pos) {
-                        self.begin_drag(ScrollbarAxis::Vertical, pos.y);
+                        self.begin_drag_with_desc(desc, ScrollbarAxis::Vertical, pos.y);
                         return true;
                     }
                 }
                 if desc.axis.horizontal() && desc.content_size.x > desc.rect.width() {
                     let thumb = desc.thumb_rect(self.offset(), true);
                     if thumb.contains_point(pos) {
-                        self.begin_drag(ScrollbarAxis::Horizontal, pos.x);
+                        self.begin_drag_with_desc(desc, ScrollbarAxis::Horizontal, pos.x);
                         return true;
                     }
                 }
