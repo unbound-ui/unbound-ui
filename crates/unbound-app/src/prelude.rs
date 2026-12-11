@@ -97,8 +97,9 @@ pub use crate::{
     VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
     ViewContext, Viewport3DFrameEntry, WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec,
     WindowClosePolicy, WindowCommand, WindowContentOverlayDesc, WindowContentOverlayMode,
-    WindowContentOverlayState, WindowResidencyState, const_fnv1a_hash, cursor_icon_from_kind,
-    decide_window_close, global_locale, mix_key, set_global_locale, should_exit_windowless, ui_key,
+    WindowContentOverlayState, WindowResidencyState, ZBandOverflowRecord, const_fnv1a_hash,
+    cursor_icon_from_kind, decide_window_close, global_locale, mix_key, set_global_locale,
+    should_exit_windowless, ui_key,
 };
 
 pub use accesskit::Role;
