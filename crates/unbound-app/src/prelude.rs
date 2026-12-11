@@ -156,6 +156,15 @@ pub use unbound_theme::{
     Token, snap_ui_scale, step_ui_scale, typography,
 };
 pub use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+pub use unbound_widgets::light_direction_pad_3d::{
+    LIGHT_PAD_3D_DEFAULT_PAD_SIZE, LIGHT_PAD_3D_DEFAULT_WIDTH, LIGHT_PAD_3D_DEFAULT_Z,
+    LIGHT_PAD_MAX_ROUGHNESS, LIGHT_PAD_MIN_ROUGHNESS, LIGHT_PAD_MIN_Z_COMPONENT,
+    LightDirectionPad3DDesc, LightDirectionPad3DLabels, LightDirectionPadLayout,
+    LightDirectionPadPart, WIREFRAME_COLOR_SWATCHES, compute_light_pad_layout,
+    emit_light_direction_pad_3d, emit_light_direction_pad_3d_with_shaper,
+    hemisphere_point_to_light_dir, light_dir_to_hemisphere_point, light_pad_event_for_interaction,
+    light_pad_event_for_part,
+};
 pub use unbound_widgets::marquee::{
     DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
     DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
@@ -168,6 +177,15 @@ pub use unbound_widgets::marquee::{
 pub use unbound_widgets::overlay::{
     OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind,
     OverlayStack,
+};
+pub use unbound_widgets::viewport_3d_camera_inspector::{
+    CAMERA_INSPECTOR_DEFAULT_TARGET_RANGE, CAMERA_INSPECTOR_DEFAULT_WIDTH,
+    CAMERA_INSPECTOR_DEFAULT_Z, CAMERA_INSPECTOR_MAX_FOV_DEG, CAMERA_INSPECTOR_MIN_FOV_DEG,
+    CameraInspectorLayout, CameraInspectorParamRowLayout, CameraInspectorPart,
+    Viewport3DCameraInspectorDesc, Viewport3DCameraInspectorLabels, camera_inspector_drag_event,
+    camera_inspector_drag_event_with_target_range, camera_inspector_event_for_hit,
+    compute_camera_inspector_layout, emit_viewport_3d_camera_inspector,
+    emit_viewport_3d_camera_inspector_with_shaper,
 };
 pub use unbound_widgets::virtual_masonry::MasonryItem;
 pub use unbound_widgets::{

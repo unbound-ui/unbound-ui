@@ -128,6 +128,21 @@ pub use unbound_devtools::{
     ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_widgets::{
+    CAMERA_INSPECTOR_DEFAULT_TARGET_RANGE, CAMERA_INSPECTOR_DEFAULT_WIDTH,
+    CAMERA_INSPECTOR_DEFAULT_Z, CAMERA_INSPECTOR_MAX_FOV_DEG, CAMERA_INSPECTOR_MIN_FOV_DEG,
+    CameraInspectorLayout, CameraInspectorParamRowLayout, CameraInspectorPart,
+    LIGHT_PAD_3D_DEFAULT_PAD_SIZE, LIGHT_PAD_3D_DEFAULT_WIDTH, LIGHT_PAD_3D_DEFAULT_Z,
+    LIGHT_PAD_MAX_ROUGHNESS, LIGHT_PAD_MIN_ROUGHNESS, LIGHT_PAD_MIN_Z_COMPONENT,
+    LightDirectionPad3DDesc, LightDirectionPad3DLabels, LightDirectionPadLayout,
+    LightDirectionPadPart, Viewport3DCameraInspectorDesc, Viewport3DCameraInspectorLabels,
+    WIREFRAME_COLOR_SWATCHES, camera_inspector_drag_event,
+    camera_inspector_drag_event_with_target_range, camera_inspector_event_for_hit,
+    compute_camera_inspector_layout, compute_light_pad_layout, emit_light_direction_pad_3d,
+    emit_light_direction_pad_3d_with_shaper, emit_viewport_3d_camera_inspector,
+    emit_viewport_3d_camera_inspector_with_shaper, hemisphere_point_to_light_dir,
+    light_dir_to_hemisphere_point, light_pad_event_for_interaction, light_pad_event_for_part,
+};
+pub use unbound_widgets::{
     CodeBlockDesc, CodeBlockState, TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState,
     emit_code_block, emit_terminal_view, emit_terminal_view_with_glyphs,
 };
