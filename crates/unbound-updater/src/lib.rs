@@ -2,9 +2,10 @@
 //!
 //! 本 crate 通过 `unbound-ui` 的可选 `feature = "updater"`（默认关闭）暴露，
 //! 严守 `unbound-app` 零磁盘/网络 I/O 边界，并向宿主应用统一提供三大能力：
-//! 1. [`network`]：跨应用共享网络档案（[`SharedNetworkProfile`]）、代理配置（[`NetworkProxyConfig`]）、
-//!    零硬编码第三方域名的 URL 镜像重写引擎（[`UrlMirrorRule`]）及出站 `reqwest` 传输客户端工厂
-//!    （[`MirrorHttpClient`]）；
+//! 1. [`network`]：跨应用共享网络档案（[`SharedNetworkProfile`]，v2 一次性播种不覆写用户配置）、
+//!    代理配置（[`NetworkProxyConfig`]）、受控内置公开 HTTPS GitHub 镜像预设与会话降权防环路
+//!    URL 镜像重写引擎（[`UrlMirrorRule`]、[`MirrorHealthTracker`]，强制认证头剥离与终态 SHA-256 校验）
+//!    及出站 `reqwest` 传输客户端工厂（[`MirrorHttpClient`]）；
 //! 2. [`engine`]：基于 `pengj-updater` 的严格单槽防重入增量更新协调器（[`UpdateCoordinator`]），
 //!    支持 `immutable` 组件跳过、`.pjdelta` 差分还原、单文件归档回退、整包兜底（排除 `.portable`）、
 //!    SHA-256 与可选 Ed25519 验签及隔离暂存；
@@ -33,15 +34,19 @@ pub use handoff::{
     prepare_external_updater_launch, run_exit_handoff,
 };
 pub use network::{
-    DEFAULT_MAX_REDIRECTS, DEFAULT_NETWORK_NAMESPACE, DEFAULT_TIMEOUT_SECS, DetectedSystemProxy,
-    DownloadChunkCallback, ENV_NETWORK_NAMESPACE, ENV_NETWORK_PROFILE_PATH,
-    FORCED_LOOPBACK_NO_PROXY, HttpDownloadResponse, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS,
-    ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
+    BUILTIN_GITHUB_MATCH_HOSTS, BUILTIN_GITHUB_MIRROR_ID_PREFIX, DEFAULT_MAX_REDIRECTS,
+    DEFAULT_MIRROR_COOLDOWN_SECS, DEFAULT_MIRROR_FAILURE_THRESHOLD, DEFAULT_NETWORK_NAMESPACE,
+    DEFAULT_TIMEOUT_SECS, DetectedSystemProxy, DownloadChunkCallback, ENV_NETWORK_NAMESPACE,
+    ENV_NETWORK_PROFILE_PATH, FORCED_LOOPBACK_NO_PROXY, HttpDownloadResponse, MAX_TIMEOUT_SECS,
+    MIN_TIMEOUT_SECS, ManualProxyEndpoint, MirrorHealthRecord, MirrorHealthTier,
+    MirrorHealthTracker, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
     MirrorRequestOptions, MirrorRuleMode, NETWORK_PROFILE_FILE_NAME,
-    NETWORK_PROFILE_SCHEMA_VERSION, NetworkProfileMode, NetworkProfileStore, NetworkProxyConfig,
-    ProxyAuth, ProxyMode, ProxyProtocol, RewrittenCandidate, SharedNetworkProfile, UrlMirrorRule,
-    build_reqwest_client, build_rewrite_candidates, detect_system_proxy, is_loopback_host,
-    is_same_origin, redact_proxy_url, resolve_shared_profile_path, sort_rules_by_latency,
+    NETWORK_PROFILE_SCHEMA_VERSION, NETWORK_PROFILE_SCHEMA_VERSION_V1, NetworkProfileMode,
+    NetworkProfileStore, NetworkProxyConfig, ProxyAuth, ProxyMode, ProxyProtocol,
+    RewrittenCandidate, SharedNetworkProfile, UrlMirrorRule, build_reqwest_client,
+    build_rewrite_candidates, build_rewrite_candidates_with_health,
+    build_rewrite_candidates_with_health_at, detect_system_proxy, is_loopback_host, is_same_origin,
+    redact_proxy_url, resolve_shared_profile_path, sort_rules_by_latency,
     strip_sensitive_auth_headers, write_file_atomic_private,
 };
 pub use progress::{
