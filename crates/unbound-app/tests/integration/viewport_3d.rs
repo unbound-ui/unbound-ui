@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use unbound_abi::{Dim, RawNodeDesc};
+use unbound_abi::{Dim, Edges, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
     ExternalTextureHandle, Modifiers, ViewBuilder,
@@ -1492,4 +1492,172 @@ fn unified_viewport_3d_builtin_hud_toolbar_stats_and_scale_bar_e2e() {
         r_stats.viewport_gesture_events.is_empty(),
         "stats badge click must not emit orbit gestures"
     );
+}
+
+/// 用于验证 `ViewBuilder::viewport_3d_with_layout` 显式布局尺寸约束与固有尺寸回退契约的测试应用。
+struct ViewportLayoutConstraintApp {
+    parent_size: Vec2,
+    node_desc: RawNodeDesc,
+}
+
+impl Application for ViewportLayoutConstraintApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        let parent_desc = RawNodeDesc::container().size(self.parent_size.x, self.parent_size.y);
+        let node_desc = self.node_desc;
+        view.container(9100, parent_desc, |parent| {
+            parent.viewport_3d_with_layout(
+                VP_KEY_1,
+                node_desc,
+                Viewport3DDesc::new(ViewportId::new(11)),
+            );
+        });
+    }
+}
+
+fn layout_viewport_with_desc(
+    parent_size: Vec2,
+    node_desc: RawNodeDesc,
+) -> (Rect, Option<(u32, u32)>) {
+    let app = ViewportLayoutConstraintApp {
+        parent_size,
+        node_desc,
+    };
+    let mut rt = AppRuntime::new(app, Vec2::new(1280.0, 960.0));
+    let report = rt.frame(0.0);
+    assert_eq!(report.active_viewports_3d, 1);
+    assert_eq!(report.viewports_3d.len(), 1);
+    let node_id = rt
+        .world()
+        .find_key(VP_KEY_1)
+        .expect("viewport node must exist in world");
+    let rect = rt
+        .world()
+        .get(node_id)
+        .expect("viewport node data must exist")
+        .rect;
+    (rect, report.viewports_3d[0].physical_size)
+}
+
+/// 8. Issue #1195 回归：`viewport_3d_with_layout` 在固定尺寸父容器（`800×600`）中声明 `width: 100%, height: 100%`（常规布局与绝对定位 `inset(0)`）时，布局结果等于父容器尺寸而不被固有尺寸 `320×200` 覆写。
+#[test]
+fn viewport_3d_with_layout_percent_full_fills_fixed_parent() {
+    let parent_size = Vec2::new(800.0, 600.0);
+
+    // 常规流式百分比铺满父容器。
+    let (rect_flow, phys_flow) = layout_viewport_with_desc(
+        parent_size,
+        RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0)),
+    );
+    assert!(
+        (rect_flow.width() - 800.0).abs() < 1e-3 && (rect_flow.height() - 600.0).abs() < 1e-3,
+        "expected flow 100%x100% viewport rect 800x600, got {}x{}",
+        rect_flow.width(),
+        rect_flow.height()
+    );
+    assert_eq!(phys_flow, Some((800, 600)));
+
+    // 绝对定位 `inset(0)` + `100% × 100%` 铺满父容器。
+    let (rect_abs, phys_abs) = layout_viewport_with_desc(
+        parent_size,
+        RawNodeDesc::container()
+            .absolute()
+            .inset(Edges::all(0.0))
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0)),
+    );
+    assert!(
+        rect_abs.origin.x.abs() < 1e-3 && rect_abs.origin.y.abs() < 1e-3,
+        "expected absolute inset(0) origin (0, 0), got ({}, {})",
+        rect_abs.origin.x,
+        rect_abs.origin.y
+    );
+    assert!(
+        (rect_abs.width() - 800.0).abs() < 1e-3 && (rect_abs.height() - 600.0).abs() < 1e-3,
+        "expected absolute 100%x100% viewport rect 800x600, got {}x{}",
+        rect_abs.width(),
+        rect_abs.height()
+    );
+    assert_eq!(phys_abs, Some((800, 600)));
+}
+
+/// 9. Issue #1195 回归：单轴显式约束 + 另一轴 `Auto` 时，显式轴生效、仅 `Auto` 轴回退固有尺寸。
+#[test]
+fn viewport_3d_with_layout_single_axis_explicit_preserves_auto_fallback() {
+    let parent_size = Vec2::new(800.0, 600.0);
+
+    // `width: 100%, height: Auto` -> `800×200`。
+    let (rect_w_only, phys_w_only) = layout_viewport_with_desc(
+        parent_size,
+        RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::AUTO),
+    );
+    assert!(
+        (rect_w_only.width() - 800.0).abs() < 1e-3 && (rect_w_only.height() - 200.0).abs() < 1e-3,
+        "expected width=100% height=Auto -> 800x200, got {}x{}",
+        rect_w_only.width(),
+        rect_w_only.height()
+    );
+    assert_eq!(phys_w_only, Some((800, 200)));
+
+    // `width: Auto, height: 100%` -> `320×600`。
+    let (rect_h_only, phys_h_only) = layout_viewport_with_desc(
+        parent_size,
+        RawNodeDesc::container()
+            .width(Dim::AUTO)
+            .height(Dim::percent(100.0)),
+    );
+    assert!(
+        (rect_h_only.width() - 320.0).abs() < 1e-3 && (rect_h_only.height() - 600.0).abs() < 1e-3,
+        "expected width=Auto height=100% -> 320x600, got {}x{}",
+        rect_h_only.width(),
+        rect_h_only.height()
+    );
+    assert_eq!(phys_h_only, Some((320, 600)));
+}
+
+/// 10. Issue #1195 回归：双轴均为 `Auto`（`RawNodeDesc::default()`）时仍回退至固有尺寸 `320×200`。
+#[test]
+fn viewport_3d_with_layout_both_auto_falls_back_to_intrinsic_size() {
+    let (rect, phys) = layout_viewport_with_desc(Vec2::new(800.0, 600.0), RawNodeDesc::default());
+    assert!(
+        (rect.width() - 320.0).abs() < 1e-3 && (rect.height() - 200.0).abs() < 1e-3,
+        "expected default Auto x Auto -> 320x200, got {}x{}",
+        rect.width(),
+        rect.height()
+    );
+    assert_eq!(phys, Some((320, 200)));
+}
+
+/// 11. Issue #1195 回归：显式像素尺寸（`640×480`）不被 `Viewport3DDesc::new` 固有尺寸 `320×200` 覆写。
+#[test]
+fn viewport_3d_with_layout_explicit_pixel_size_not_overwritten_by_intrinsic() {
+    let (rect, phys) = layout_viewport_with_desc(
+        Vec2::new(800.0, 600.0),
+        RawNodeDesc::container()
+            .width(Dim::px(640.0))
+            .height(Dim::px(480.0)),
+    );
+    assert!(
+        (rect.width() - 640.0).abs() < 1e-3 && (rect.height() - 480.0).abs() < 1e-3,
+        "expected explicit 640x480 px viewport, got {}x{}",
+        rect.width(),
+        rect.height()
+    );
+    assert_eq!(phys, Some((640, 480)));
 }
