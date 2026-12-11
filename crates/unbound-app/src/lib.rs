@@ -328,10 +328,11 @@ pub use unbound_widgets::{
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
     DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
     DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY, DRAG_COUNT_BADGE_MIN_WIDTH_DP,
-    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositeQuadrant, DragCountBadgeLayout,
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudPlacement, DragHudTokens, DragHudTone,
-    DragPreviewSource, Draw2dColor, Draw2dCommand, Draw2dListDesc, ExternalDropHint,
-    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositePreview, DragCompositeQuadrant,
+    DragCompositeWidget, DragCountBadgeLayout, DragFeedbackHudLayout, DragFeedbackHudSpec,
+    DragFeedbackHudWidget, DragHudPlacement, DragHudTokens, DragHudTone, DragPreviewSource,
+    Draw2dColor, Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection,
+    GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
     build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_composite,
     emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
     emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
@@ -4075,6 +4076,40 @@ impl AppContext {
                 screen_rect,
                 visible,
             });
+    }
+
+    /// Requests the coordinator to show, move, or update the transparent `DragProxy` window
+    /// with a full composite payload (preview snapshot/texture, multi-select count badge, and `DragFeedbackHud`).
+    pub fn sync_drag_proxy_composite(
+        &mut self,
+        title: impl Into<String>,
+        screen_rect: unbound_platform::ScreenRect,
+        visible: bool,
+        content: DragProxyContent,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SyncDragProxyComposite {
+                title: title.into(),
+                screen_rect,
+                visible,
+                content,
+            });
+    }
+
+    /// Convenience helper that drives the transparent `DragProxy` window with a standalone `DragFeedbackHud`.
+    pub fn sync_drag_proxy_hud(
+        &mut self,
+        screen_rect: unbound_platform::ScreenRect,
+        visible: bool,
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+    ) {
+        let title = unbound_widgets::build_drag_hud_layout(&hud_spec).primary_label;
+        self.sync_drag_proxy_composite(
+            title,
+            screen_rect,
+            visible,
+            DragProxyContent::hud_only(hud_spec),
+        );
     }
 
     /// Requests the coordinator to close the cross-screen drag proxy ghost window.
@@ -12433,6 +12468,113 @@ impl DeferredRevealState {
     }
 }
 
+/// Composite visual content rendered inside the transparent `GhostPurpose::DragProxy` window
+/// via standard [`unbound_widgets::UiWidget`] + [`unbound_widgets::TextCtx`] shaping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragProxyContent {
+    /// Unified `DragFeedbackHud` specification (primary/secondary copy, tone, key hints, reject reason).
+    pub hud_spec: unbound_widgets::DragFeedbackHudSpec,
+    /// Optional inline primitive snapshot replayed verbatim inside the transparent proxy surface.
+    pub preview_snapshot: Option<Arc<unbound_widgets::DragSnapshotComposite>>,
+    /// Optional registered external GPU texture slot rendered as the preview body.
+    pub preview_texture_slot: Option<u32>,
+    /// Logical size of the preview body in dp (`Vec2::ZERO` renders HUD/badge only).
+    pub preview_size: Vec2,
+    /// Total selected item count (`>= 2` renders the multi-selection count badge).
+    pub total_count: usize,
+    /// Rounded corner radius of the preview body in dp.
+    pub corner_radius: f32,
+    /// Preview opacity in `0.0..=1.0`.
+    pub opacity: f32,
+    /// Optional pre-solved composite layout; when `None`, solved automatically against proxy viewport.
+    pub layout: Option<unbound_widgets::DragCompositeLayout>,
+}
+
+impl DragProxyContent {
+    /// Creates a HUD-only payload with no preview body.
+    #[must_use]
+    pub fn hud_only(hud_spec: unbound_widgets::DragFeedbackHudSpec) -> Self {
+        Self {
+            hud_spec,
+            preview_snapshot: None,
+            preview_texture_slot: None,
+            preview_size: Vec2::ZERO,
+            total_count: 1,
+            corner_radius: 8.0,
+            opacity: 0.94,
+            layout: None,
+        }
+    }
+
+    /// Creates a composite payload backed by an inline [`unbound_widgets::DragSnapshotComposite`].
+    #[must_use]
+    pub fn with_snapshot(
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+        snapshot: Arc<unbound_widgets::DragSnapshotComposite>,
+        total_count: usize,
+    ) -> Self {
+        let preview_size = snapshot.content_size;
+        Self {
+            hud_spec,
+            preview_snapshot: Some(snapshot),
+            preview_texture_slot: None,
+            preview_size,
+            total_count,
+            corner_radius: 8.0,
+            opacity: 0.94,
+            layout: None,
+        }
+    }
+
+    /// Creates a composite payload backed by an external GPU texture bindless slot.
+    #[must_use]
+    pub fn with_texture_slot(
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+        tex_slot: u32,
+        preview_size: Vec2,
+        total_count: usize,
+    ) -> Self {
+        Self {
+            hud_spec,
+            preview_snapshot: None,
+            preview_texture_slot: Some(tex_slot),
+            preview_size,
+            total_count,
+            corner_radius: 8.0,
+            opacity: 0.94,
+            layout: None,
+        }
+    }
+
+    /// Attaches a pre-solved [`unbound_widgets::DragCompositeLayout`].
+    #[must_use]
+    pub fn with_layout(mut self, layout: unbound_widgets::DragCompositeLayout) -> Self {
+        self.layout = Some(layout);
+        self
+    }
+
+    /// Sets the total selected item count (`>= 2` displays the count badge).
+    #[must_use]
+    pub const fn with_total_count(mut self, total_count: usize) -> Self {
+        self.total_count = total_count;
+        self
+    }
+
+    /// Sets the preview corner radius in logical dp.
+    #[must_use]
+    pub const fn with_corner_radius(mut self, corner_radius: f32) -> Self {
+        self.corner_radius = corner_radius;
+        self
+    }
+
+    /// Sets the preview opacity in `0.0..=1.0`.
+    #[must_use]
+    pub const fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+}
+
 /// 标题栏通过冒泡兜底产出的窗口控制意图，由窗口运行器在输入处理后消费执行。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowCommand {
@@ -12593,6 +12735,17 @@ pub enum WindowCommand {
         screen_rect: unbound_platform::ScreenRect,
         /// Whether the drag proxy ghost window should be visible.
         visible: bool,
+    },
+    /// Synchronizes position, visibility, and composite render content of the transparent `DragProxy` window.
+    SyncDragProxyComposite {
+        /// Visible title for the drag proxy ghost window.
+        title: String,
+        /// Target outer rectangle in physical screen coordinates.
+        screen_rect: unbound_platform::ScreenRect,
+        /// Whether the drag proxy ghost window should be visible.
+        visible: bool,
+        /// Composite preview + `DragFeedbackHud` payload rendered via standard `UiWidget` + `TextCtx`.
+        content: DragProxyContent,
     },
     /// Closes the cross-screen drag proxy ghost window immediately.
     CloseDragProxyGhost,
@@ -13162,6 +13315,10 @@ pub struct AppRuntime<A: Application> {
     edge_autoscroll: Option<EdgeAutoScrollLease>,
     drag_arbitrator: DragSessionArbitrator,
     suppress_pointer_up_button: Option<PointerButton>,
+    /// 当前窗口是否正处于原生外拖（`DoDragDrop`）模态接管期间；期间禁止失焦或 `CaptureLost` 误发 `PointerCancel`。
+    outbound_drag_active: bool,
+    /// 当前窗口作为 `GhostPurpose::DragProxy` 透明代理窗时的内置复合渲染载荷。
+    drag_proxy_content: Option<DragProxyContent>,
     /// 本次左键按下是否已被运行时滚动条交互（滑块拖拽或轨道翻页/跳转）接管。
     scrollbar_press_consumed: bool,
     /// 抑制紧随滚动条按压释放后的孤儿 `Click` 事件，防止误触滚动条下方控件。
@@ -13449,6 +13606,8 @@ impl<A: Application> AppRuntime<A> {
             edge_autoscroll: None,
             drag_arbitrator: DragSessionArbitrator::new(),
             suppress_pointer_up_button: None,
+            outbound_drag_active: false,
+            drag_proxy_content: None,
             scrollbar_press_consumed: false,
             suppress_scrollbar_click: false,
             suppress_scrollbar_double_click: false,
@@ -17135,6 +17294,44 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
+    /// 在启动原生系统外拖（如 Win32 `DoDragDrop`）前将底层指针按压态和平滑交接给外拖模态循环：
+    /// 仅清理底层按压/悬停/滚动条与框架内部拖动态并标记外拖接管，**绝不**向应用层派发
+    /// `AppEvent::PointerCancel`，避免误杀正在进行的内部拖拽会话。
+    pub fn handoff_pointer_to_outbound_drag(&mut self) -> DirtyFlags {
+        self.outbound_drag_active = true;
+        self.suppress_pointer_up_button = None;
+        self.scale_osd_captured_left = false;
+        let _ = self.ctx.set_scale_osd_pressed(None);
+        self.app_cursor_override = None;
+        self.inspector.cancel_drags();
+        self.inspector.clear_pick_swallow_next_up();
+        self.inspector.clear_panel_swallow_next_up();
+        self.exit_auto_scroll();
+        self.clear_edge_autoscroll();
+        // 清理底层 router 的按下与捕获态，但丢弃返回事件，不派发 `AppEvent::PointerCancel`。
+        let _ = self.router.cancel();
+        self.sync_router_context();
+        let mut flags = self.cleanup_internal_pointer_drags();
+        if let Some(leave_event) = self.local_hover.clear() {
+            flags = flags.merge(self.dispatch(leave_event));
+        }
+        self.managed_tooltip.last_pointer_hover = None;
+        let _ = self.dismiss_managed_tooltip(false);
+        self.mark(flags);
+        flags
+    }
+
+    /// 结束原生外拖接管标记（供模态守卫 `Drop` 与外拖完成通知复用，确保 panic unwind 也能复位）。
+    pub fn finish_outbound_drag_handoff(&mut self) {
+        self.outbound_drag_active = false;
+    }
+
+    /// 返回当前窗口是否正处于原生外拖接管期间。
+    #[must_use]
+    pub const fn is_outbound_drag_active(&self) -> bool {
+        self.outbound_drag_active
+    }
+
     /// 在 `pos` 处触发一次滚轮滚动。
     ///
     /// 增量按从顶层到底层的顺序遍历命中栈。每个处理器通过 [`AppContext::consume_scroll`]
@@ -19077,7 +19274,11 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.viewport.y.max(0.0) as u32
                 ),
             );
-            self.app.view(&self.state, &mut view);
+            if let Some(proxy_content) = self.drag_proxy_content.clone() {
+                Self::emit_drag_proxy_view(&mut view, self.ctx.viewport, proxy_content);
+            } else {
+                self.app.view(&self.state, &mut view);
+            }
             view.render_open_select_popups();
             custom_scale_osd_drawn = if let Some(ref osd_frame) = scale_osd_frame_snapshot {
                 self.app.draw_scale_osd(&self.state, osd_frame, &mut view)
@@ -20555,6 +20756,133 @@ impl<A: Application> AppRuntime<A> {
             });
     }
 
+    /// Queues a command to show, move, or update the transparent `DragProxy` window
+    /// with a full composite payload (preview snapshot/texture, multi-select count badge, and `DragFeedbackHud`).
+    pub fn sync_drag_proxy_composite(
+        &mut self,
+        title: impl Into<String>,
+        screen_rect: unbound_platform::ScreenRect,
+        visible: bool,
+        content: DragProxyContent,
+    ) {
+        self.window_commands
+            .push(WindowCommand::SyncDragProxyComposite {
+                title: title.into(),
+                screen_rect,
+                visible,
+                content,
+            });
+    }
+
+    /// Convenience helper that drives the transparent `DragProxy` window with a standalone `DragFeedbackHud`.
+    pub fn sync_drag_proxy_hud(
+        &mut self,
+        screen_rect: unbound_platform::ScreenRect,
+        visible: bool,
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+    ) {
+        let title = unbound_widgets::build_drag_hud_layout(&hud_spec).primary_label;
+        self.sync_drag_proxy_composite(
+            title,
+            screen_rect,
+            visible,
+            DragProxyContent::hud_only(hud_spec),
+        );
+    }
+
+    /// Sets or clears the built-in composite payload rendered when this runtime hosts a `DragProxy` ghost window.
+    pub fn set_drag_proxy_content(&mut self, content: Option<DragProxyContent>) {
+        self.drag_proxy_content = content;
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// Returns the active built-in `DragProxy` composite payload on this runtime, if any.
+    #[must_use]
+    pub fn drag_proxy_content(&self) -> Option<&DragProxyContent> {
+        self.drag_proxy_content.as_ref()
+    }
+
+    /// 通过标准 `UiWidget`（携带真实 `TextCtx`）在透明代理窗内构建复合预览、多选角标与 `DragFeedbackHud`。
+    fn emit_drag_proxy_view(view: &mut ViewBuilder<'_>, viewport: Vec2, content: DragProxyContent) {
+        const DRAG_PROXY_ROOT_KEY: u64 = 0xD2A6_9001_0000_0001;
+        const DRAG_PROXY_WIDGET_KEY: u64 = 0xD2A6_9001_0000_0002;
+        const DRAG_PROXY_Z_BASE: u16 = 900;
+
+        let vp_w = viewport.x.max(1.0);
+        let vp_h = viewport.y.max(1.0);
+        view.scope(DRAG_PROXY_ROOT_KEY, |ui| {
+            let has_preview = content.preview_snapshot.is_some()
+                || content.preview_texture_slot.is_some()
+                || (content.preview_size.x > 0.5 && content.preview_size.y > 0.5);
+
+            if !has_preview && content.total_count <= 1 && content.layout.is_none() {
+                let hud_layout = unbound_widgets::build_drag_hud_layout(&content.hud_spec);
+                let hud_w = hud_layout.preferred_size.x.min(vp_w).max(1.0);
+                let hud_h = hud_layout.preferred_size.y.min(vp_h).max(1.0);
+                let hud_x = ((vp_w - hud_w) * 0.5).max(0.0);
+                let hud_y = ((vp_h - hud_h) * 0.5).max(0.0);
+                let desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(hud_x, hud_y, hud_w, hud_h)
+                    .z_index(i32::from(DRAG_PROXY_Z_BASE));
+                ui.add_with_layout(
+                    DRAG_PROXY_WIDGET_KEY,
+                    desc,
+                    unbound_widgets::DragFeedbackHudWidget::new(
+                        content.hud_spec,
+                        DRAG_PROXY_Z_BASE,
+                    ),
+                );
+                return;
+            }
+
+            let preview = if let Some(snapshot) = content.preview_snapshot {
+                unbound_widgets::DragCompositePreview::Snapshot(snapshot)
+            } else if let Some(tex_slot) = content.preview_texture_slot {
+                unbound_widgets::DragCompositePreview::Texture {
+                    tex_slot,
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    corner_radius: content.corner_radius,
+                    opacity: content.opacity,
+                }
+            } else {
+                unbound_widgets::DragCompositePreview::None
+            };
+
+            let layout = content.layout.unwrap_or_else(|| {
+                let cfg = unbound_widgets::DragCompositeLayoutConfig {
+                    cursor_offset: Vec2::new(4.0, 4.0),
+                    ..unbound_widgets::DragCompositeLayoutConfig::default()
+                };
+                unbound_widgets::DragCompositeLayout::solve(
+                    Vec2::ZERO,
+                    Rect::new(0.0, 0.0, vp_w, vp_h),
+                    Vec2::new(
+                        content.preview_size.x.max(1.0),
+                        content.preview_size.y.max(1.0),
+                    ),
+                    content.total_count,
+                    &content.hud_spec,
+                    &cfg,
+                    DRAG_PROXY_Z_BASE,
+                )
+            });
+
+            let target_w = layout.window_bounds.size.x.max(1.0).min(vp_w);
+            let target_h = layout.window_bounds.size.y.max(1.0).min(vp_h);
+            let desc = RawNodeDesc::container()
+                .absolute()
+                .bounds(0.0, 0.0, target_w, target_h)
+                .z_index(i32::from(layout.preview_z));
+            ui.add_with_layout(
+                DRAG_PROXY_WIDGET_KEY,
+                desc,
+                unbound_widgets::DragCompositeWidget::new(preview, content.hud_spec, layout),
+            );
+        });
+    }
+
     /// Queues a command to close the cross-screen drag proxy ghost window.
     pub fn close_drag_proxy_ghost(&mut self) {
         self.window_commands
@@ -20589,6 +20917,7 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         outcome: unbound_platform::OutboundFileDragOutcome,
     ) -> DirtyFlags {
+        self.outbound_drag_active = false;
         let flags = self.dispatch(AppEvent::ExternalFileDragFinished(outcome));
         self.mark(flags);
         flags
@@ -20773,7 +21102,9 @@ impl<A: Application> AppRuntime<A> {
                             extra_flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
                     }
                 }
-                extra_flags = extra_flags.merge(self.cancel_pointer());
+                if !self.outbound_drag_active {
+                    extra_flags = extra_flags.merge(self.cancel_pointer());
+                }
             }
             self.sync_focus_context();
             let flags = self
@@ -20788,7 +21119,7 @@ impl<A: Application> AppRuntime<A> {
                 self.set_modifiers(Modifiers::default());
                 self.shortcut_engine.clear_pending_sequence();
                 self.ctx.ime_preedit_active = false;
-                if self.has_active_pointer_interaction() {
+                if !self.outbound_drag_active && self.has_active_pointer_interaction() {
                     return self.cancel_pointer();
                 }
                 self.clear_edge_autoscroll();

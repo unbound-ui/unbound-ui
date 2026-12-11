@@ -642,6 +642,7 @@ mod win32 {
         DROPEFFECT, DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize,
     };
     use ::windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
     use ::windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
     use ::windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, HWND_TOPMOST, KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SetTimer, SetWindowPos,
@@ -1156,6 +1157,14 @@ mod win32 {
         // `DoDragDrop` 会在主线程接管 Win32 同步模态消息泵，挂载 RAII 模态守卫防止看门狗误判卡死，
         // 并确保即使回调 panic unwind 也能恢复主循环阶段。
         let _modal_guard = crate::heartbeat::MainLoopHeartbeat::global().enter_modal_guard();
+
+        // 在调用 `DoDragDrop` 前隔离 `WM_CAPTURECHANGED` -> `CaptureLost` 并主动释放源窗口捕获，
+        // 避免 OLE 接管鼠标捕获时触发伪 `CaptureLost` 误杀应用层拖拽会话。
+        let _capture_guard = crate::backend::enter_outbound_drag_capture_isolation();
+        // SAFETY: 在当前 UI 线程释放可能由源窗口持有的鼠标捕获；`_capture_guard` 会抑制由此重入的 `CaptureLost`。
+        if !unsafe { GetCapture() }.is_invalid() {
+            let _ = unsafe { ReleaseCapture() };
+        }
 
         // SAFETY: `data_object` 与 `drop_source` 为合法 COM 对象，`final_effect` 为有效输出指针，
         // 且当前线程已由 `_ole` 确保处于 OLE STA 状态。
