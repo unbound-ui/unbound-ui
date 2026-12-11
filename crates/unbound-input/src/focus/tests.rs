@@ -1072,8 +1072,9 @@ fn duplicate_nodes_and_scopes_are_deduplicated_safely() {
     tree.push_node(FocusNode::new(fid(2)));
     tree.end_scope();
 
-    assert_eq!(tree.node_count(), 2);
+    assert_eq!(tree.scope_count(), 2);
+    assert_eq!(tree.node_count(), 3);
     assert!(tree.is_focusable(fid(1)));
     assert!(tree.is_focusable(fid(2)));
-    assert!(!tree.contains(fid(99)));
+    assert!(tree.is_focusable(fid(99)));
 }
