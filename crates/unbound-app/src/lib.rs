@@ -21,6 +21,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell, RefMut};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -1606,6 +1607,12 @@ pub struct AppContext {
     text_input_key_context: bool,
     /// 当前正在分发的事件是否已被框架内置挂载控件消费（仅在 `reduce` 回调期间有效）。
     widget_consumed: bool,
+    /// 已提交的 3D 视口 GPU Bindless 纹理槽位镜像（由运行时同步，供应用只读查询）。
+    viewport_3d_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
+    /// 应用通过 [`AppContext`] 排队等待运行时执行的内置 3D 网格视口命令队列。
+    pending_mesh_viewport_ops: Vec<MeshViewportOp>,
+    /// 应用通过 [`AppContext`] 排队等待运行时同步的 3D 视口渲染倍率覆写队列。
+    pending_viewport_render_scales: Vec<(unbound_gpu::ViewportId, f32)>,
 }
 
 impl core::fmt::Debug for AppContext {
@@ -1766,6 +1773,9 @@ impl AppContext {
             readonly_text_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
             text_input_key_context: false,
             widget_consumed: false,
+            viewport_3d_slots: FxHashMap::default(),
+            pending_mesh_viewport_ops: Vec::new(),
+            pending_viewport_render_scales: Vec::new(),
         }
     }
 
@@ -3998,6 +4008,75 @@ impl AppContext {
     pub fn activate_target_window(&mut self, target: unbound_platform::WindowId) {
         self.pending_window_commands
             .push(WindowCommand::ActivateTargetWindow { target });
+    }
+
+    /// 查询指定 3D 视口当前已提交的 GPU Bindless 纹理槽位。
+    #[must_use]
+    pub fn viewport_3d_slot(&self, id: unbound_gpu::ViewportId) -> Option<u32> {
+        self.viewport_3d_slots.get(&id).copied()
+    }
+
+    /// 动态调整指定 3D 视口的渲染分辨率倍率，由运行时在下一帧轻量同步。
+    pub fn set_viewport_render_scale(&mut self, id: unbound_gpu::ViewportId, render_scale: f32) {
+        self.pending_viewport_render_scales.push((id, render_scale));
+    }
+
+    /// 入队注册内置持久化 VBO/IBO 三维网格视口（由运行时同步至 `Renderer`）。
+    pub fn register_mesh_viewport(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        desc: unbound_gpu::ViewportRenderPassDesc,
+        params: unbound_gpu::MeshViewportParams,
+    ) {
+        self.pending_mesh_viewport_ops
+            .push(MeshViewportOp::Register { id, desc, params });
+    }
+
+    /// 入队上传或更新指定 3D 视口的持久化顶点与索引缓冲。
+    pub fn upload_viewport_mesh(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        vertices: Vec<unbound_gpu::MeshVertex3D>,
+        indices: Option<Vec<u32>>,
+    ) {
+        self.pending_mesh_viewport_ops
+            .push(MeshViewportOp::UploadMesh {
+                id,
+                vertices,
+                indices,
+            });
+    }
+
+    /// 入队更新指定 3D 视口的轨道相机参数。
+    pub fn update_viewport_camera(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        camera: unbound_gpu::ViewportCamera3D,
+    ) {
+        self.pending_mesh_viewport_ops
+            .push(MeshViewportOp::UpdateCamera { id, camera });
+    }
+
+    /// 入队更新指定内置网格视口的着色模式与辅助显示参数。
+    pub fn update_viewport_mesh_params(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        params: unbound_gpu::MeshViewportParams,
+    ) {
+        self.pending_mesh_viewport_ops
+            .push(MeshViewportOp::UpdateParams { id, params });
+    }
+
+    /// 入队清空指定 3D 视口的持久化网格缓冲。
+    pub fn clear_viewport_mesh(&mut self, id: unbound_gpu::ViewportId) {
+        self.pending_mesh_viewport_ops
+            .push(MeshViewportOp::ClearMesh { id });
+    }
+
+    /// 入队注销指定 3D 视口并释放对应 Bindless 槽位。
+    pub fn unregister_mesh_viewport(&mut self, id: unbound_gpu::ViewportId) {
+        self.pending_mesh_viewport_ops
+            .push(MeshViewportOp::Unregister { id });
     }
 }
 
@@ -12255,6 +12334,18 @@ pub enum MeshViewportOp {
     Unregister { id: unbound_gpu::ViewportId },
 }
 
+/// 持久化记录已注册内置 3D 网格视口的最新状态，供 `DeviceLost` 重建渲染器后自动重放。
+#[derive(Debug, Clone)]
+struct MeshViewportShadow {
+    desc: unbound_gpu::ViewportRenderPassDesc,
+    register_params: unbound_gpu::MeshViewportParams,
+    vertices: Option<Vec<unbound_gpu::MeshVertex3D>>,
+    indices: Option<Vec<u32>>,
+    camera: Option<unbound_gpu::ViewportCamera3D>,
+    params: Option<unbound_gpu::MeshViewportParams>,
+    render_scale: Option<f32>,
+}
+
 /// 重建单帧的结果。
 #[derive(Clone, Debug)]
 pub struct FrameReport {
@@ -12739,6 +12830,8 @@ pub struct AppRuntime<A: Application> {
     viewport_3d_frame_resize_count: u32,
     /// 挂起等待主渲染器同步执行的内置 3D 网格视口命令队列。
     mesh_viewport_ops: Vec<MeshViewportOp>,
+    /// 已注册内置 3D 网格视口的持久化影子状态表（供 `DeviceLost` 后完整重放）。
+    mesh_viewport_shadow: BTreeMap<unbound_gpu::ViewportId, MeshViewportShadow>,
     /// 最近一次观测到的键盘修饰键状态。
     current_modifiers: Modifiers,
     /// 与 `AppContext` 共享的托管系统托盘宿主。
@@ -12927,6 +13020,7 @@ impl<A: Application> AppRuntime<A> {
             viewport_3d_scale_dirty: false,
             viewport_3d_frame_resize_count: 0,
             mesh_viewport_ops: Vec::new(),
+            mesh_viewport_shadow: BTreeMap::new(),
             current_modifiers: Modifiers::default(),
             tray_host,
             waker,
@@ -12934,8 +13028,9 @@ impl<A: Application> AppRuntime<A> {
             scale_osd_captured_left: false,
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
-        // 在首帧推进越过它之前先将其入队。
+        // 在首帧推进越过它之前先将其入队，并同步 `init` 期间入队的 3D 网格视口命令。
         runtime.collect_timer_requests();
+        runtime.collect_mesh_viewport_requests();
         runtime
     }
 
@@ -15425,9 +15520,11 @@ impl<A: Application> AppRuntime<A> {
         match slot {
             Some(s) => {
                 self.viewport_3d_slots.insert(id, s);
+                self.ctx.viewport_3d_slots.insert(id, s);
             }
             None => {
                 self.viewport_3d_slots.remove(&id);
+                self.ctx.viewport_3d_slots.remove(&id);
             }
         }
         if prev != slot {
@@ -15439,7 +15536,10 @@ impl<A: Application> AppRuntime<A> {
     pub fn invalidate_all_viewport_3d_slots(&mut self) {
         if !self.viewport_3d_slots.is_empty() {
             self.viewport_3d_slots.clear();
+            self.ctx.viewport_3d_slots.clear();
             self.mark(DirtyFlags::PAINT);
+        } else if !self.ctx.viewport_3d_slots.is_empty() {
+            self.ctx.viewport_3d_slots.clear();
         }
     }
 
@@ -15453,6 +15553,9 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_viewport_render_scale(&mut self, id: unbound_gpu::ViewportId, render_scale: f32) {
         let clamped = unbound_gpu::clamp_render_scale(render_scale);
         let prev = self.viewport_3d_render_scale_overrides.insert(id, clamped);
+        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
+            shadow.render_scale = Some(clamped);
+        }
         if prev.is_none_or(|old| (old - clamped).abs() > 1e-6) {
             self.viewport_3d_scale_dirty = true;
         }
@@ -15465,6 +15568,33 @@ impl<A: Application> AppRuntime<A> {
         desc: unbound_gpu::ViewportRenderPassDesc,
         params: unbound_gpu::MeshViewportParams,
     ) {
+        let render_scale = self.viewport_3d_render_scale_overrides.get(&id).copied();
+        match self.mesh_viewport_shadow.get_mut(&id) {
+            Some(existing) => {
+                // 与 `Renderer::register_mesh_viewport` 语义一致：覆盖 `desc` 与初始 `params`，保留已上传网格与倍率覆写。
+                existing.desc = desc;
+                existing.register_params = params;
+                existing.camera = None;
+                existing.params = None;
+                if existing.render_scale.is_none() {
+                    existing.render_scale = render_scale;
+                }
+            }
+            None => {
+                self.mesh_viewport_shadow.insert(
+                    id,
+                    MeshViewportShadow {
+                        desc,
+                        register_params: params,
+                        vertices: None,
+                        indices: None,
+                        camera: None,
+                        params: None,
+                        render_scale,
+                    },
+                );
+            }
+        }
         self.mesh_viewport_ops
             .push(MeshViewportOp::Register { id, desc, params });
         self.mark(DirtyFlags::PAINT);
@@ -15477,6 +15607,10 @@ impl<A: Application> AppRuntime<A> {
         vertices: Vec<unbound_gpu::MeshVertex3D>,
         indices: Option<Vec<u32>>,
     ) {
+        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
+            shadow.vertices = Some(vertices.clone());
+            shadow.indices = indices.clone();
+        }
         self.mesh_viewport_ops.push(MeshViewportOp::UploadMesh {
             id,
             vertices,
@@ -15491,6 +15625,9 @@ impl<A: Application> AppRuntime<A> {
         id: unbound_gpu::ViewportId,
         camera: unbound_gpu::ViewportCamera3D,
     ) {
+        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
+            shadow.camera = Some(camera);
+        }
         self.mesh_viewport_ops
             .push(MeshViewportOp::UpdateCamera { id, camera });
         self.mark(DirtyFlags::PAINT);
@@ -15502,6 +15639,9 @@ impl<A: Application> AppRuntime<A> {
         id: unbound_gpu::ViewportId,
         params: unbound_gpu::MeshViewportParams,
     ) {
+        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
+            shadow.params = Some(params);
+        }
         self.mesh_viewport_ops
             .push(MeshViewportOp::UpdateParams { id, params });
         self.mark(DirtyFlags::PAINT);
@@ -15509,6 +15649,10 @@ impl<A: Application> AppRuntime<A> {
 
     /// 入队清空指定 3D 视口的持久化网格缓冲。
     pub fn clear_viewport_mesh(&mut self, id: unbound_gpu::ViewportId) {
+        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
+            shadow.vertices = None;
+            shadow.indices = None;
+        }
         self.mesh_viewport_ops
             .push(MeshViewportOp::ClearMesh { id });
         self.mark(DirtyFlags::PAINT);
@@ -15516,14 +15660,91 @@ impl<A: Application> AppRuntime<A> {
 
     /// 入队注销指定 3D 视口并释放对应 Bindless 槽位。
     pub fn unregister_mesh_viewport(&mut self, id: unbound_gpu::ViewportId) {
+        self.mesh_viewport_shadow.remove(&id);
         self.mesh_viewport_ops
             .push(MeshViewportOp::Unregister { id });
         self.mark(DirtyFlags::PAINT);
     }
 
+    /// 将应用通过 [`AppContext`] 排队的 3D 网格视口命令与渲染倍率覆写同步回运行时队列及影子表。
+    fn collect_mesh_viewport_requests(&mut self) {
+        if !self.ctx.pending_mesh_viewport_ops.is_empty() {
+            let ops = core::mem::take(&mut self.ctx.pending_mesh_viewport_ops);
+            for op in ops {
+                match op {
+                    MeshViewportOp::Register { id, desc, params } => {
+                        self.register_mesh_viewport(id, desc, params);
+                    }
+                    MeshViewportOp::UploadMesh {
+                        id,
+                        vertices,
+                        indices,
+                    } => {
+                        self.upload_viewport_mesh(id, vertices, indices);
+                    }
+                    MeshViewportOp::UpdateCamera { id, camera } => {
+                        self.update_viewport_camera(id, camera);
+                    }
+                    MeshViewportOp::UpdateParams { id, params } => {
+                        self.update_viewport_mesh_params(id, params);
+                    }
+                    MeshViewportOp::ClearMesh { id } => {
+                        self.clear_viewport_mesh(id);
+                    }
+                    MeshViewportOp::Unregister { id } => {
+                        self.unregister_mesh_viewport(id);
+                    }
+                }
+            }
+        }
+        if !self.ctx.pending_viewport_render_scales.is_empty() {
+            let scales = core::mem::take(&mut self.ctx.pending_viewport_render_scales);
+            for (id, render_scale) in scales {
+                self.set_viewport_render_scale(id, render_scale);
+            }
+        }
+    }
+
     /// 取出并清空全部挂起的内置 3D 网格视口命令。
     pub fn drain_mesh_viewport_ops(&mut self) -> Vec<MeshViewportOp> {
+        self.collect_mesh_viewport_requests();
         core::mem::take(&mut self.mesh_viewport_ops)
+    }
+
+    /// 在 `DeviceLost` 设备恢复后清空旧槽位，并按 `Register -> UploadMesh -> UpdateCamera -> UpdateParams` 顺序重放全部已注册 3D 网格视口。
+    pub fn replay_mesh_viewports_after_device_lost(&mut self) {
+        self.collect_mesh_viewport_requests();
+        self.invalidate_all_viewport_3d_slots();
+        self.mesh_viewport_ops.clear();
+        for (&id, shadow) in &self.mesh_viewport_shadow {
+            self.mesh_viewport_ops.push(MeshViewportOp::Register {
+                id,
+                desc: shadow.desc,
+                params: shadow.register_params,
+            });
+            if let Some(vertices) = shadow.vertices.as_ref() {
+                self.mesh_viewport_ops.push(MeshViewportOp::UploadMesh {
+                    id,
+                    vertices: vertices.clone(),
+                    indices: shadow.indices.clone(),
+                });
+            }
+            if let Some(camera) = shadow.camera {
+                self.mesh_viewport_ops
+                    .push(MeshViewportOp::UpdateCamera { id, camera });
+            }
+            if let Some(params) = shadow.params {
+                self.mesh_viewport_ops
+                    .push(MeshViewportOp::UpdateParams { id, params });
+            }
+            if let Some(scale) = shadow.render_scale {
+                self.viewport_3d_render_scale_overrides.insert(id, scale);
+                self.viewport_3d_scale_dirty = true;
+            }
+        }
+        if !self.mesh_viewport_ops.is_empty() {
+            self.mark(DirtyFlags::PAINT);
+        }
     }
 
     /// 移动指针，产生悬停 / 移动事件。
@@ -17546,6 +17767,7 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
         }
+        self.collect_mesh_viewport_requests();
         let dirty = core::mem::replace(&mut self.dirty, DirtyFlags::NONE);
         if dirty == DirtyFlags::NONE && !self.force_rebuild {
             let video_metrics = self.asset_hub.video_surface_metrics();
@@ -22233,6 +22455,7 @@ impl<A: Application> AppRuntime<A> {
         }
         self.sync_focus_context();
         self.collect_timer_requests();
+        self.collect_mesh_viewport_requests();
         self.mark(outcome.dirty);
         outcome
     }
@@ -31451,6 +31674,209 @@ mod tests {
                 MeshViewportOp::Unregister { id },
             ]
         );
+        assert!(rt.drain_mesh_viewport_ops().is_empty());
+    }
+
+    #[test]
+    fn app_context_forwards_mesh_viewport_ops_render_scale_and_slot_queries() {
+        struct ContextMeshApp;
+        impl Application for ContextMeshApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(ContextMeshApp, Vec2::new(320.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let id = unbound_gpu::ViewportId::new(101);
+        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
+        let init_params = unbound_gpu::MeshViewportParams::default();
+        let next_params = unbound_gpu::MeshViewportParams::default()
+            .with_shading_mode(unbound_gpu::MeshShadingMode::Wireframe);
+        let cam = unbound_gpu::ViewportCamera3D::default();
+        let verts = vec![unbound_gpu::MeshVertex3D::new(
+            [1.0, 2.0, 3.0],
+            [0.0, 1.0, 0.0],
+        )];
+
+        {
+            let ctx = rt.context_mut();
+            ctx.register_mesh_viewport(id, desc, init_params);
+            ctx.upload_viewport_mesh(id, verts.clone(), Some(vec![0, 0, 0]));
+            ctx.update_viewport_camera(id, cam);
+            ctx.update_viewport_mesh_params(id, next_params);
+            ctx.set_viewport_render_scale(id, 0.75);
+        }
+
+        let ops = rt.drain_mesh_viewport_ops();
+        assert_eq!(
+            ops,
+            vec![
+                MeshViewportOp::Register {
+                    id,
+                    desc,
+                    params: init_params,
+                },
+                MeshViewportOp::UploadMesh {
+                    id,
+                    vertices: verts,
+                    indices: Some(vec![0, 0, 0]),
+                },
+                MeshViewportOp::UpdateCamera { id, camera: cam },
+                MeshViewportOp::UpdateParams {
+                    id,
+                    params: next_params,
+                },
+            ]
+        );
+        assert_eq!(
+            rt.viewport_3d_render_scale_overrides.get(&id).copied(),
+            Some(unbound_gpu::clamp_render_scale(0.75))
+        );
+        assert!(rt.viewport_3d_scale_dirty);
+
+        assert_eq!(rt.context().viewport_3d_slot(id), None);
+        rt.commit_viewport_3d_slot(id, Some(9));
+        assert_eq!(rt.context().viewport_3d_slot(id), Some(9));
+        rt.invalidate_all_viewport_3d_slots();
+        assert_eq!(rt.context().viewport_3d_slot(id), None);
+    }
+
+    #[test]
+    fn replay_mesh_viewports_after_device_lost_replays_full_state_in_order() {
+        struct ReplayMeshApp;
+        impl Application for ReplayMeshApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(ReplayMeshApp, Vec2::new(320.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let id = unbound_gpu::ViewportId::new(202);
+        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
+        let init_params = unbound_gpu::MeshViewportParams::default();
+        let updated_params = unbound_gpu::MeshViewportParams::default()
+            .with_shading_mode(unbound_gpu::MeshShadingMode::Wireframe);
+        let cam = unbound_gpu::ViewportCamera3D::default();
+        let verts = vec![
+            unbound_gpu::MeshVertex3D::new([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            unbound_gpu::MeshVertex3D::new([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            unbound_gpu::MeshVertex3D::new([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+        ];
+        let indices = Some(vec![0, 1, 2]);
+
+        rt.register_mesh_viewport(id, desc, init_params);
+        rt.upload_viewport_mesh(id, verts.clone(), indices.clone());
+        rt.update_viewport_camera(id, cam);
+        rt.update_viewport_mesh_params(id, updated_params);
+        rt.set_viewport_render_scale(id, 1.25);
+        rt.commit_viewport_3d_slot(id, Some(7));
+        assert_eq!(rt.drain_mesh_viewport_ops().len(), 4);
+        assert!(rt.drain_mesh_viewport_ops().is_empty());
+
+        // 模拟 DeviceLost 恢复重放：旧槽位清空，渲染倍率脏标志置位，且完整命令按顺序重入队。
+        rt.viewport_3d_scale_dirty = false;
+        rt.replay_mesh_viewports_after_device_lost();
+
+        assert_eq!(rt.viewport_3d_slot(id), None);
+        assert_eq!(rt.context().viewport_3d_slot(id), None);
+        assert!(rt.viewport_3d_scale_dirty);
+        assert_eq!(
+            rt.viewport_3d_render_scale_overrides.get(&id).copied(),
+            Some(unbound_gpu::clamp_render_scale(1.25))
+        );
+        let replayed = rt.drain_mesh_viewport_ops();
+        assert_eq!(
+            replayed,
+            vec![
+                MeshViewportOp::Register {
+                    id,
+                    desc,
+                    params: init_params,
+                },
+                MeshViewportOp::UploadMesh {
+                    id,
+                    vertices: verts,
+                    indices,
+                },
+                MeshViewportOp::UpdateCamera { id, camera: cam },
+                MeshViewportOp::UpdateParams {
+                    id,
+                    params: updated_params,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_mesh_viewports_after_clear_mesh_and_unregister_avoids_stale_memory() {
+        struct CleanupMeshApp;
+        impl Application for CleanupMeshApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(CleanupMeshApp, Vec2::new(320.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let id = unbound_gpu::ViewportId::new(303);
+        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
+        let params = unbound_gpu::MeshViewportParams::default();
+        let cam = unbound_gpu::ViewportCamera3D::default();
+        let verts = vec![unbound_gpu::MeshVertex3D::new(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        )];
+
+        rt.register_mesh_viewport(id, desc, params);
+        rt.upload_viewport_mesh(id, verts, Some(vec![0]));
+        rt.update_viewport_camera(id, cam);
+        rt.clear_viewport_mesh(id);
+        let _ = rt.drain_mesh_viewport_ops();
+
+        // `clear_viewport_mesh` 后重放仅保留注册与相机，不再携带旧网格顶点/索引数据。
+        rt.replay_mesh_viewports_after_device_lost();
+        assert_eq!(
+            rt.drain_mesh_viewport_ops(),
+            vec![
+                MeshViewportOp::Register { id, desc, params },
+                MeshViewportOp::UpdateCamera { id, camera: cam },
+            ]
+        );
+
+        // `unregister_mesh_viewport` 后影子表彻底清理，重放结果为空。
+        rt.unregister_mesh_viewport(id);
+        let _ = rt.drain_mesh_viewport_ops();
+        assert!(rt.mesh_viewport_shadow.is_empty());
+        rt.replay_mesh_viewports_after_device_lost();
         assert!(rt.drain_mesh_viewport_ops().is_empty());
     }
 
