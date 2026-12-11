@@ -1,0 +1,112 @@
+# PENGJ_TEMPLATE_START
+# .github/visual-manifest.toml —— 声明式视觉交付与交互验收契约
+#
+# 本文件是以下三条链路的单一事实源：
+# 1. 服务端视觉门禁（`gate.yml`）：当 PR 改动命中 `ui_paths` 任一路径时，强制校验
+#    PR 正文或评论中存在至少 1 个 GitHub 原生 `user-attachments` 媒体链接；纯重构等
+#    无视觉变化改动可在 PR 正文或评论显式声明 `[skip-visual: <理由>]` 豁免。
+# 2. 云端桌面热机（软光栅实机 / Live DevBox，`qa-accept`）截录采集：声明默认系统
+#    （`windows` = Windows 2025 VDD 1080p 副屏，`linux` = Ubuntu Xvfb :99）、启动命令、
+#    调试叠加层开关与 `[[scenes]]` 核心场景矩阵。
+# 3. 置顶 `[Visual Status]` 活文档 Issue 原地刷新：通过 `module` 字段将各场景映射至
+#    置顶总览的对应折叠区块，随涉及 UI 的父 `spec` 关单自动刷新。
+#
+# 媒体红线：
+# - 统一通过 `gh >= v2.107.0 --attach` 上传 GitHub 原生 `user-attachments`（严禁使用草稿 Release 链接）。
+# - 静态对比与热区/轨迹诊断统一用 PNG（`< 10 MiB`）；动态交互/拖拽/缩放/3D 旋转用 H.264 MP4（`yuv420p`、`<= 20s`、`15–30fps`、`<= 10 MiB`）。
+# - 采集前强制脱敏（清屏 / 仅保留目标窗口，严禁令牌与环境变量入镜）；同 PR 原地更新禁盖楼。
+#
+# 完整 Schema 说明见 pengj-templates 的 `docs/spec/visual-delivery-manifest.md`。
+# 顶部受管说明块随 `pengj-templates-cli update` 刷新；下方配置值归本项目所有（已列入 update_ignore）。
+# PENGJ_TEMPLATE_END
+
+schema_version = 1
+
+# 触发服务端 PR 视觉证据门禁的路径模式（POSIX glob，支持 `**` 跨目录匹配）。
+ui_paths = [
+  "apps/showcase/**",
+  "apps/gallery/**",
+  "assets/**",
+  "crates/unbound-widgets/**",
+  "crates/unbound-app/**",
+  "crates/unbound-gpu/**",
+  "crates/unbound-theme/**",
+  "crates/unbound-icons/**",
+  "crates/unbound-layout/**",
+  "crates/unbound-workspace/**",
+  "crates/unbound-canvas/**",
+  "crates/unbound-backdrop/**",
+  "crates/unbound-text/**",
+  "crates/unbound-vector/**",
+  "crates/unbound-anim/**",
+  "crates/unbound-settings/**",
+  "crates/unbound-platform/**",
+  "crates/unbound-graph/**",
+  "crates/unbound-devtools/**",
+  "crates/unbound-ui/**",
+]
+
+[defaults]
+# 默认云端桌面热机系统："windows"（Windows 2025 + VDD 1080p 副屏）或 "linux"（Ubuntu 24.04 Xvfb :99）。
+os = "windows"
+viewport = "1920x1080"
+launch_cmd = "cargo run -p showcase"
+# Lavapipe 软光栅首帧/重绘收敛等待上限（毫秒）。
+settle_timeout_ms = 8000
+
+[overlay]
+# 热机侧 Pillow 通用叠加：自动绘制鼠标点击点、拖拽轨迹与视口标尺（零应用侵入）。
+bridge_input_trace = true
+# 可选应用侧调试环境变量：开启后渲染控件内部几何热区/安全区框，配合热机侧输出“干净成品图 + 调试诊断图”双帧对照。
+app_debug_env = ""
+
+[visual_status]
+# 仓库唯一置顶活文档 Issue 编号与标题前缀；随涉及 UI 的父 spec 关单原地刷新对应模块。
+issue_number = 1182
+issue_title = "[Visual Status] 当前主干实时视觉状态与待物理显卡实机验证总览"
+
+# 供 `qa-accept` 采集与 `[Visual Status]` 刷新消费的声明式视觉场景矩阵。
+[[scenes]]
+id = "showcase-components"
+module = "Showcase 控件总览"
+description = "1080p 组件展厅全部控件总览页终态"
+media = "png"
+viewport = "1920x1080"
+overlay = false
+script = "cargo run -p showcase -- --page Components"
+
+[[scenes]]
+id = "viewport-3d-kit"
+module = "3D 视口套件"
+description = "1080p 3D 视口旋转、缩放与相机交互演示"
+media = "mp4"
+viewport = "1920x1080"
+overlay = false
+script = "cargo run -p showcase -- --page Viewport"
+
+[[scenes]]
+id = "flyout-adaptive-overlay"
+module = "Flyout 自适应浮层"
+description = "1080p 浮层弹出、视口边界避让与点击热区双帧诊断"
+media = "png"
+viewport = "1920x1080"
+overlay = true
+script = "cargo run -p showcase -- --page Overlays"
+
+[[scenes]]
+id = "workspace-multi-zone-tabs"
+module = "多区标签栏与 Workspace"
+description = "1080p 多区标签栏切换、拖拽停靠与工作区布局交互"
+media = "mp4"
+viewport = "1920x1080"
+overlay = true
+script = "cargo run -p showcase -- --demo docking"
+
+[[scenes]]
+id = "icons-color-duotone"
+module = "彩色与双色图标专题页"
+description = "1080p 统一图标系统彩色与双色语义预设专题页"
+media = "png"
+viewport = "1920x1080"
+overlay = false
+script = "cargo run -p showcase -- --page Icons"
