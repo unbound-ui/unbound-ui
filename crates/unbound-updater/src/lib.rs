@@ -1,7 +1,7 @@
 //! `unbound-updater` —— `unbound-ui` Layer 2 可选增量更新与共享网络/镜像传输层。
 //!
 //! 本 crate 通过 `unbound-ui` 的可选 `feature = "updater"`（默认关闭）暴露，
-//! 严守 `unbound-app` 零磁盘/网络 I/O 边界，并向宿主应用统一提供四大能力：
+//! 严守 `unbound-app` 零磁盘/网络 I/O 边界，并向宿主应用统一提供五大能力：
 //! 1. [`network`]：跨应用共享网络档案（[`SharedNetworkProfile`]，v2 一次性播种不覆写用户配置）、
 //!    代理配置（[`NetworkProxyConfig`]）、受控内置公开 HTTPS GitHub 镜像预设与会话降权防环路
 //!    URL 镜像重写引擎（[`UrlMirrorRule`]、[`MirrorHealthTracker`]，强制认证头剥离与终态 SHA-256 校验）
@@ -13,7 +13,11 @@
 //! 3. [`local_package`]：本地离线安装包（`.zip` / `.tar.gz` / `.tgz`）防路径穿越解包、单层包装目录剥离、
 //!    `.portable` 排除与三级安全校验暂存（[`LocalPackageVerificationLevel`]）；
 //! 4. [`handoff`]：延迟重启交接协议（[`PendingUpdateHandoff`]）、三类安装目录权限边界判定
-//!    （[`InstallCapability`]）与退出临界区外部更新器拉起器（Windows 受保护目录走 UAC 提权）。
+//!    （[`InstallCapability`]）与退出临界区外部更新器拉起器（Windows 受保护目录走 UAC 提权）；
+//! 5. [`runtime`]：应用级统一更新运行时（[`AppUpdaterRuntime`]）与设置事件桥接器
+//!    （[`UpdateSettingsBridge`]），面向宿主应用零样板封装后台检查/下载、镜像测速、代理热重载、
+//!    启动 `auto_check`、退出 `on_exit` 延迟交接、全部 `SettingsEvent::Network*`/`Update*` 分发，
+//!    以及面向全局 `UpdateBanner` / `UpdateStatusBadge` 的纯数据状态快照投影。
 
 pub mod engine;
 pub mod error;
@@ -21,6 +25,7 @@ pub mod handoff;
 pub mod local_package;
 pub mod network;
 pub mod progress;
+pub mod runtime;
 
 pub use engine::{
     ActiveJobHandle, ArtifactFetcher, CoordinatorPhase, FullPackageFallback,
@@ -65,8 +70,16 @@ pub use progress::{
     DEFAULT_PROGRESS_MIN_DELTA, DEFAULT_PROGRESS_THROTTLE_INTERVAL, ProgressSink,
     ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot,
 };
+pub use runtime::{
+    AppUpdaterConfig, AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction,
+    DEFAULT_MANAGED_READONLY_HINT, DefaultUpdaterBackend, UpdateBannerSnapshot,
+    UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterBackend, map_delta_metrics,
+    map_download_links, map_install_capability, network_settings_to_profile,
+    profile_to_network_settings, project_badge_snapshot, project_banner_snapshot,
+};
 
-// 重导出 pengj-updater 核心清单与版本类型，便于宿主实现签名校验与版本策略
+// 重导出 pengj-updater 核心清单、版本与通用外部更新器配置类型，便于宿主复用
 pub use pengj_updater::{
-    ManifestSignatureVerifier, ReleaseChannel, SemVer, UpdateManifest, VersionPolicy,
+    ExternalUpdaterOptions, ManifestSignatureVerifier, ReleaseChannel, SemVer, UpdateManifest,
+    VersionPolicy,
 };

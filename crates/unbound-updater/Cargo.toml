@@ -10,6 +10,7 @@ description = "Optional Layer 2 incremental updater, shared network profile, and
 
 [dependencies]
 pengj-updater.workspace = true
+unbound-settings.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
