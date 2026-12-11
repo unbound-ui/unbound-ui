@@ -6568,6 +6568,13 @@ impl<'a> ViewBuilder<'a> {
         } else {
             0
         };
+        let base_depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        // 显式 sub-portal `z_index`（`1..PORTAL_Z_BASE`）叠加在同深度基准之上并钳制至 `ZBand::FLOW_MAX`，
+        // 避免同深度子节点设置的 `z_index(1 / 2 / 40)` 被 `base_depth_z` 裁平为等价深度，
+        // 同时保证常规流节点绝不越界进入 `PORTAL_Z_BASE`。
+        let depth_z = base_depth_z
+            .saturating_add(sub_portal_z)
+            .min(ZBand::FLOW_MAX);
         let has_clip = desc.has(NodeFlags::CLIP);
         let has_transform = raw_transform_to_affine(desc.transform).is_some();
         let (effective_key, node) = self.reconcile_node(key, desc, caller);
@@ -6593,9 +6600,6 @@ impl<'a> ViewBuilder<'a> {
         let emits_interactive_hit =
             (is_interactive || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
-                .min(480)
-                .max(sub_portal_z);
             let hit_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
                 key: effective_key,
@@ -6612,9 +6616,6 @@ impl<'a> ViewBuilder<'a> {
             // 具备可见背景表面的容器默认注册不透明命中拦截（保持默认光标），
             // 防止浮层/菜单/面板/卡片漏加 `NodeFlags::INTERACTIVE` 时指针穿透到底层舞台；
             // 纯透明无填充的布局包装容器（`!has_surface`）与显式标注 `NodeFlags::POINTER_THROUGH` 的容器不拦截指针。
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
-                .min(480)
-                .max(sub_portal_z);
             let hit_z = next_z_base.saturating_add(depth_z);
             let barrier_key = if effective_key != 0 {
                 effective_key
@@ -6637,9 +6638,6 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         if has_surface {
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
-                .min(480)
-                .max(sub_portal_z);
             let surface_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
                 key: effective_key
@@ -31444,6 +31442,199 @@ mod tests {
             .map(|p| p.depth_u16())
             .expect("child draw list inside elevated container");
         assert_eq!(child_list_z, 15);
+    }
+
+    #[test]
+    fn sub_portal_z_index_preserves_monotonic_hit_order_at_same_depth() {
+        // 故意给低 z_index 节点分配更大的 64 位 key，验证命中完全由显式 z_index 决定而非哈希大小。
+        const ROOT_KEY: u64 = 0xAA01_1000;
+        const CARD_KEY: u64 = 0xAA01_1001;
+        const BASE_KEY: u64 = u64::MAX - 10;
+        const MOVE_KEY: u64 = u64::MAX - 20;
+        const CANVAS_KEY: u64 = u64::MAX - 30;
+        const EDGE_KEY: u64 = 100;
+        const CORNER_KEY: u64 = 10;
+        const MAX_SUB_KEY: u64 = 20;
+
+        struct SubPortalHitApp;
+        impl Application for SubPortalHitApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    ROOT_KEY,
+                    RawNodeDesc::container().size(400.0, 300.0),
+                    |root| {
+                        root.container(
+                            CARD_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(20.0, 20.0, 160.0, 120.0),
+                            |card| {
+                                card.container(
+                                    BASE_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::Default),
+                                    |_| {},
+                                );
+                                card.container(
+                                    MOVE_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .z_index(1)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::Move),
+                                    |_| {},
+                                );
+                                card.container(
+                                    CANVAS_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .z_index(2)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::Grab),
+                                    |_| {},
+                                );
+                                card.container(
+                                    EDGE_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .z_index(40)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::EwResize),
+                                    |_| {},
+                                );
+                                card.container(
+                                    CORNER_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .z_index(45)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::NwseResize),
+                                    |_| {},
+                                );
+                                // 非重叠区域测试 sub-portal 上限钳制（不超过 ZBand::FLOW_MAX）。
+                                card.container(
+                                    MAX_SUB_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(200.0, 0.0, 40.0, 40.0)
+                                        .z_index(999)
+                                        .flags(NodeFlags::INTERACTIVE),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(SubPortalHitApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let z_of = |key: u64| -> u32 {
+            rt.router()
+                .regions()
+                .iter()
+                .find(|r| r.node == key)
+                .map(|r| r.z)
+                .expect("expected HitRegion for key")
+        };
+
+        let z_base = z_of(BASE_KEY);
+        let z_move = z_of(MOVE_KEY);
+        let z_canvas = z_of(CANVAS_KEY);
+        let z_edge = z_of(EDGE_KEY);
+        let z_corner = z_of(CORNER_KEY);
+        let z_max_sub = z_of(MAX_SUB_KEY);
+
+        assert!(
+            z_base < z_move && z_move < z_canvas && z_canvas < z_edge && z_edge < z_corner,
+            "expected strictly monotonic hit z: base={z_base}, move={z_move}, canvas={z_canvas}, edge={z_edge}, corner={z_corner}"
+        );
+        assert!(
+            z_corner < PORTAL_Z_BASE as u32 && z_max_sub <= u32::from(ZBand::FLOW_MAX),
+            "sub-portal hit z must stay within ZBand::Flow: corner={z_corner}, max_sub={z_max_sub}"
+        );
+
+        let pt = Vec2::new(60.0, 60.0);
+        let picked = rt.router().pick(pt).expect("top hit region");
+        assert_eq!(picked.node, CORNER_KEY);
+        assert_eq!(picked.cursor, Some(CursorKind::ResizeNorthWestSouthEast));
+    }
+
+    #[test]
+    fn same_depth_equal_z_siblings_hit_later_declared_node_regardless_of_key_hash() {
+        const ROOT_KEY: u64 = 0xAA01_2000;
+        const FIRST_LARGE_KEY: u64 = u64::MAX - 1;
+        const SECOND_SMALL_KEY: u64 = 10;
+
+        struct TieBreakApp;
+        impl Application for TieBreakApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    ROOT_KEY,
+                    RawNodeDesc::container().size(300.0, 200.0),
+                    |root| {
+                        root.container(
+                            FIRST_LARGE_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(10.0, 10.0, 100.0, 100.0)
+                                .z_index(40)
+                                .flags(NodeFlags::INTERACTIVE)
+                                .cursor_icon(unbound_abi::NodeCursorIcon::Move),
+                            |_| {},
+                        );
+                        root.container(
+                            SECOND_SMALL_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(10.0, 10.0, 100.0, 100.0)
+                                .z_index(40)
+                                .flags(NodeFlags::INTERACTIVE)
+                                .cursor_icon(unbound_abi::NodeCursorIcon::NwseResize),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(TieBreakApp, Vec2::new(300.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let pt = Vec2::new(50.0, 50.0);
+        let _ = rt.pointer_move(pt);
+        assert_eq!(rt.router().hover(), Some(SECOND_SMALL_KEY));
+        assert_eq!(rt.router().cursor(), CursorKind::ResizeNorthWestSouthEast);
+        assert_eq!(rt.router().pick(pt).map(|r| r.node), Some(SECOND_SMALL_KEY));
     }
 
     #[test]
