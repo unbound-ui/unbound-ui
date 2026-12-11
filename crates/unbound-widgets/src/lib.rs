@@ -4404,7 +4404,7 @@ mod tests {
         assert_eq!(collector.payloads[0].image_extended_inspector_idx(), Some(0));
         assert_eq!(collector.payloads[1].image_extended_inspector_idx(), Some(1));
 
-        collector.reset();
+        collector.reset(1);
         assert!(collector.inspector_params.is_empty());
     }
 }

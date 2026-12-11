@@ -1296,7 +1296,7 @@ mod tests {
             tile_rect: Rect::new(20.0, 20.0, 64.0, 64.0),
             viewport: Rect::new(0.0, 0.0, 256.0, 256.0),
             texture_layer: 12,
-            tiling_mode: TilingMode::Tile,
+            tiling_mode: TilingMode::FourWay,
             address_mode: TextureAddressMode::Repeat,
             sample_uv: Some(Rect::new(0.1, 0.2, 0.5, 0.4)),
             ..TiledImageDesc::default()

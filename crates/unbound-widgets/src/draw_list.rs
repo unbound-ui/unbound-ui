@@ -2754,8 +2754,14 @@ mod tests {
             source_srgb: false,
             ..unbound_gpu::HdrInspectorParams::default()
         };
-        let cmd = Draw2dCommand::external_image(Rect::new(0.0, 0.0, 128.0, 128.0), 5)
-            .with_hdr_inspector(hdr);
+        let cmd = Draw2dCommand::external_image(
+            Rect::new(0.0, 0.0, 128.0, 128.0),
+            5,
+            [0.0, 0.0, 1.0, 1.0],
+            0.0,
+            1.0,
+        )
+        .with_hdr_inspector(hdr);
         let out = emit_draw_list(Rect::new(0.0, 0.0, 256.0, 256.0), &[cmd], 10, false);
         assert_eq!(out.inspector_params.len(), 1);
         assert_eq!(out.inspector_params[0], hdr.to_gpu_params());
