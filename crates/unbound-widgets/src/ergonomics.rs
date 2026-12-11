@@ -1816,13 +1816,9 @@ impl UiWidget for SelectDesc {
                     state.open = !state.open;
                     true
                 }
-                KeyName::Named("Escape") => {
-                    if state.open {
-                        state.close();
-                        true
-                    } else {
-                        false
-                    }
+                KeyName::Named("Escape") if state.open => {
+                    state.close();
+                    true
                 }
                 _ => false,
             },

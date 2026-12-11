@@ -16219,7 +16219,7 @@ impl<A: Application> AppRuntime<A> {
                 .map(|entry| (entry.node, entry.bounds))
         {
             let picked_node = self.router.pick(pos).map(|hit| hit.node);
-            let hit_modal_or_above = top_modal_bounds.contains(pos)
+            let hit_modal_or_above = top_modal_bounds.contains_point(pos)
                 || picked_node
                     .is_some_and(|node| self.is_node_descendant_of_overlay(node, top_modal_node))
                 || self
@@ -16230,7 +16230,7 @@ impl<A: Application> AppRuntime<A> {
                     .rev()
                     .take_while(|entry| entry.node != top_modal_node)
                     .any(|entry| {
-                        entry.bounds.contains(pos)
+                        entry.bounds.contains_point(pos)
                             || picked_node.is_some_and(|node| {
                                 self.is_node_descendant_of_overlay(node, entry.node)
                             })
