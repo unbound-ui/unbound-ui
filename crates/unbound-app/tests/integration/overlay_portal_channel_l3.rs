@@ -363,6 +363,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
     const OVERFLOW_EXT: u64 = 0x1206_1003;
     const OVERFLOW_HIT: u64 = 0x1206_1004;
     const OVERFLOW_BACKDROP: u64 = 0x1206_1005;
+    const OVERFLOW_DIRECT_BACKDROP: u64 = 0x1206_1006;
     const POPUP_FLYOUT: u64 = 0x1206_1010;
 
     struct OverflowGuardApp;
@@ -418,6 +419,14 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                     OVERFLOW_BACKDROP,
                     unbound_widgets::WidgetOutput::default().with_surface(chrome),
                 );
+                let direct_req = unbound_widgets::BackdropRequest::new(
+                    OVERFLOW_DIRECT_BACKDROP,
+                    Rect::new(30.0, 30.0, 100.0, 50.0),
+                    16.0,
+                )
+                .expect("valid direct backdrop")
+                .with_z(10_600);
+                ov.request_backdrop(direct_req);
             });
 
             // 同帧 Popup 亚克力浮层（split_z == ZBand::POPUP_BASE == 10_000）。
@@ -521,5 +530,22 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                 && r.clamped_z == ZBand::WINDOW_OVERLAY_MAX
         }),
         "expected overflow record for BackdropRequest, got {overflows:?}"
+    );
+    let clamped_direct_bd = rt
+        .scene()
+        .backdrops
+        .iter()
+        .find(|b| b.node == OVERFLOW_DIRECT_BACKDROP)
+        .expect("direct request_backdrop must still be emitted");
+    assert_eq!(clamped_direct_bd.z, ZBand::WINDOW_OVERLAY_MAX);
+    assert!(
+        overflows.iter().any(|r| {
+            r.key == OVERFLOW_DIRECT_BACKDROP
+                && r.band == ZBand::WindowOverlay
+                && r.z_base == 9_600
+                && r.attempted_z == 10_600
+                && r.clamped_z == ZBand::WINDOW_OVERLAY_MAX
+        }),
+        "expected overflow record for ViewBuilder::request_backdrop, got {overflows:?}"
     );
 }

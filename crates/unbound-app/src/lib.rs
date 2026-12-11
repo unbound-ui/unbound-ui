@@ -376,10 +376,26 @@ pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometry
 /// 1. 保证亚克力背板始终提交正的 `split_z`，由 GPU 在 `z < split_z` 底层场景之后、
 ///    `z >= split_z` 浮岛子控件之前执行 Dual-Kawase 模糊与亚克力合成；
 /// 2. 避免误升至 `PORTAL_LAYER` 导致常规流兄弟滚动区/画布滚轮被拦截；
-/// 3. 子控件叠加后的最高深度仍严格低于 `ZBand::POPUP_BASE`（`10_000`），不遮挡右键菜单与弹层。
+/// 3. 子控件叠加后的最高深度对齐 `ZBand::WindowOverlay` 上界（`9_999`），严格低于 `ZBand::POPUP_BASE`（`10_000`），
+///    既避免被 `ZBand::Flow (999)` 误钳制压扁浮岛内部子控件 Z 序，又不遮挡右键菜单与弹层。
 pub const FLOATING_ACRYLIC_Z_BASE: u16 = 960;
 
 pub use unbound_widgets::ZBandOverflowRecord;
+
+/// 解析节点根 `z_base` 对应的 `ZBand` 上界守卫。
+///
+/// `FLOATING_ACRYLIC_Z_BASE`（`960..ZBand::WINDOW_OVERLAY_BASE`）为非 Portal 全悬浮亚克力浮岛通道：
+/// 它刻意低于 [`PORTAL_Z_BASE`]（`1_000`）以维持 `UI_LAYER` 非 Portal 命中语义（不拦截兄弟滚动区与画布滚轮），
+/// 同时其浮岛背板与子控件（`960 + 700..=705`）共享 [`unbound_abi::ZBand::WindowOverlay`] 上界（`9_999`），
+/// 避免被 `Flow (999)` 误钳制压扁内部 Z 序，亦严禁越过 [`unbound_abi::ZBand::POPUP_BASE`]（`10_000`）。
+#[must_use]
+pub(crate) const fn z_band_for_base(z_base: u16) -> unbound_abi::ZBand {
+    if z_base >= FLOATING_ACRYLIC_Z_BASE && z_base < unbound_abi::ZBand::WINDOW_OVERLAY_BASE {
+        unbound_abi::ZBand::WindowOverlay
+    } else {
+        unbound_abi::ZBand::classify(z_base)
+    }
+}
 
 /// 将节点描述符声明的 [`NodeCursorIcon`] 映射为输入层 [`CursorKind`]。
 ///
@@ -6039,9 +6055,10 @@ impl<'a> ViewBuilder<'a> {
         }
         self.resolve_output_icons(&mut output);
         if self.pending.is_empty() {
-            self.collector.set_active_z_base(Some(self.z_base));
+            self.collector
+                .set_active_z_guard(Some((self.z_base, z_band_for_base(self.z_base))));
             self.collector.push(key, output);
-            self.collector.set_active_z_base(None);
+            self.collector.set_active_z_guard(None);
         } else {
             self.pending.push(PendingWidget {
                 key,
@@ -11746,7 +11763,10 @@ impl<'a> ViewBuilder<'a> {
     /// 渲染器据此激活毛玻璃管线。列表为空时渲染图将完全跳过模糊通道。
     ///
     pub fn request_backdrop(&mut self, request: BackdropRequest) {
-        self.collector.backdrops.push(request);
+        self.collector
+            .set_active_z_guard(Some((self.z_base, z_band_for_base(self.z_base))));
+        self.collector.push_backdrop(request);
+        self.collector.set_active_z_guard(None);
     }
 
     /// 以原点为基准的视口矩形。
@@ -32819,6 +32839,184 @@ mod tests {
         let picked = rt.router().pick(pt).expect("top hit region");
         assert_eq!(picked.node, CORNER_KEY);
         assert_eq!(picked.cursor, Some(CursorKind::ResizeNorthWestSouthEast));
+    }
+
+    #[test]
+    fn floating_acrylic_z_base_preserves_child_button_z_order_non_portal_hit_and_zero_overflows() {
+        const ISLAND_KEY: u64 = 0x1222_0001;
+        const ISLAND_BTN_KEY: u64 = 0x1222_0002;
+        const ISLAND_TEXT_KEY: u64 = 0x1222_0003;
+        const OVERFLOW_BD_KEY: u64 = 0x1222_0004;
+
+        struct FloatingAcrylicBaseApp {
+            inject_overflow_backdrop: bool,
+        }
+
+        impl Application for FloatingAcrylicBaseApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let prev_z = core::mem::replace(&mut ui.z_base, FLOATING_ACRYLIC_Z_BASE);
+                let chrome = unbound_widgets::SurfaceChrome::overlay(
+                    Rect::new(24.0, 24.0, 280.0, 120.0),
+                    FLOATING_ACRYLIC_Z_BASE,
+                )
+                .with_node(ISLAND_KEY);
+                ui.push(
+                    ISLAND_KEY,
+                    unbound_widgets::WidgetOutput::default().with_surface(chrome),
+                );
+                ui.container(
+                    0x1222_0010,
+                    RawNodeDesc::container()
+                        .column()
+                        .absolute()
+                        .bounds(24.0, 24.0, 280.0, 120.0)
+                        .gap(8.0),
+                    |island| {
+                        island.button(
+                            ISLAND_BTN_KEY,
+                            unbound_widgets::ButtonDesc::label("Floating Action")
+                                .variant(unbound_widgets::ButtonVariant::Primary),
+                        );
+                        island.text_primary(ISLAND_TEXT_KEY, "Island Caption", 14.0, 500);
+                        if self.inject_overflow_backdrop {
+                            let req = unbound_widgets::BackdropRequest::new(
+                                OVERFLOW_BD_KEY,
+                                Rect::new(24.0, 24.0, 120.0, 48.0),
+                                18.0,
+                            )
+                            .expect("valid backdrop")
+                            .with_z(10_500);
+                            island.request_backdrop(req);
+                        }
+                    },
+                );
+                ui.z_base = prev_z;
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            FloatingAcrylicBaseApp {
+                inject_overflow_backdrop: false,
+            },
+            Vec2::new(640.0, 420.0),
+        );
+        rt.set_theme(ThemeKind::Dark);
+        rt.frame(1.0 / 60.0);
+
+        // 1. 浮岛背板(960) < 按钮背景(960+703) <= 按钮文字(960+703) < 子文字(960+705) < POPUP_BASE(10_000)，
+        //    绝不被 ZBand::Flow(999) 误钳制压扁内部层级。
+        let island_bd = rt
+            .scene()
+            .backdrops
+            .iter()
+            .find(|b| b.node == ISLAND_KEY)
+            .expect("floating acrylic island must emit backdrop");
+        assert_eq!(island_bd.z, FLOATING_ACRYLIC_Z_BASE);
+
+        let btn_span = rt
+            .scene()
+            .node_spans
+            .get(&ISLAND_BTN_KEY)
+            .copied()
+            .expect("floating acrylic button must emit primitive span");
+        let btn_prims = &rt.scene().primitives[btn_span.0 as usize..btn_span.1 as usize];
+        let bg_max_z = btn_prims
+            .iter()
+            .filter(|p| p.prim_type() != unbound_gpu::data::PrimType::Glyph)
+            .map(|p| p.depth_u16())
+            .max()
+            .expect("button must emit background primitives");
+        let btn_text_min_z = btn_prims
+            .iter()
+            .filter(|p| p.prim_type() == unbound_gpu::data::PrimType::Glyph)
+            .map(|p| p.depth_u16())
+            .min()
+            .expect("button must emit glyph primitives");
+        let caption_span = rt
+            .scene()
+            .node_spans
+            .get(&ISLAND_TEXT_KEY)
+            .copied()
+            .expect("floating acrylic text must emit primitive span");
+        let caption_min_z = rt.scene().primitives[caption_span.0 as usize..caption_span.1 as usize]
+            .iter()
+            .map(|p| p.depth_u16())
+            .min()
+            .expect("text must emit glyph primitives");
+        assert!(
+            island_bd.z < bg_max_z
+                && bg_max_z > unbound_abi::ZBand::FLOW_MAX
+                && bg_max_z <= btn_text_min_z
+                && btn_text_min_z < caption_min_z
+                && caption_min_z < unbound_abi::ZBand::POPUP_BASE,
+            "floating acrylic child z hierarchy must stay unflattened: backdrop={}, btn_bg={}, btn_text={}, caption={}",
+            island_bd.z,
+            bg_max_z,
+            btn_text_min_z,
+            caption_min_z
+        );
+
+        // 2. 按钮命中热区保持非 Portal 的 UI_LAYER，不误拦截常规流兄弟滚动区/画布滚轮。
+        let btn_hit = rt
+            .router()
+            .regions()
+            .iter()
+            .find(|r| r.node == ISLAND_BTN_KEY)
+            .expect("floating acrylic button must emit hit region");
+        assert_eq!(
+            btn_hit.layer,
+            unbound_input::UI_LAYER,
+            "FLOATING_ACRYLIC_Z_BASE button hit must remain on non-portal UI_LAYER"
+        );
+
+        // 3. 合法浮岛严禁触发任何 ZBand 越界诊断。
+        assert!(
+            rt.last_frame_z_band_overflows().is_empty(),
+            "valid FLOATING_ACRYLIC_Z_BASE island must emit zero overflows, got {:?}",
+            rt.last_frame_z_band_overflows()
+        );
+
+        // 4. 同一浮岛内经 ViewBuilder::request_backdrop 提交越过 WINDOW_OVERLAY_MAX 的背板时，
+        //    必须按 WindowOverlay 上界 (9_999) 钳制并记录越界诊断。
+        let mut rt_ov = AppRuntime::new(
+            FloatingAcrylicBaseApp {
+                inject_overflow_backdrop: true,
+            },
+            Vec2::new(640.0, 420.0),
+        );
+        rt_ov.set_theme(ThemeKind::Dark);
+        rt_ov.frame(1.0 / 60.0);
+        let clamped_bd = rt_ov
+            .scene()
+            .backdrops
+            .iter()
+            .find(|b| b.node == OVERFLOW_BD_KEY)
+            .expect("request_backdrop must emit backdrop");
+        assert_eq!(clamped_bd.z, unbound_abi::ZBand::WINDOW_OVERLAY_MAX);
+        assert!(
+            rt_ov.last_frame_z_band_overflows().iter().any(|r| {
+                r.key == OVERFLOW_BD_KEY
+                    && r.band == unbound_abi::ZBand::WindowOverlay
+                    && r.z_base == FLOATING_ACRYLIC_Z_BASE
+                    && r.attempted_z == 10_500
+                    && r.clamped_z == unbound_abi::ZBand::WINDOW_OVERLAY_MAX
+            }),
+            "expected WindowOverlay overflow record for request_backdrop, got {:?}",
+            rt_ov.last_frame_z_band_overflows()
+        );
     }
 
     #[test]

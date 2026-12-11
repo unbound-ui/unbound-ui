@@ -2681,8 +2681,8 @@ pub struct SceneCollector {
     next_modal_slot: u16,
     /// 本帧 `ZBand::TopMost` 下一个分配槽位序号。
     next_topmost_slot: u16,
-    /// 当前发射节点根 `z_base` 激活的 `ZBand` 上界守卫基准（`None` 表示不启用外部基准限制）。
-    active_z_base: Option<u16>,
+    /// 当前发射节点根 `(z_base, ZBand)` 激活的 `ZBand` 上界守卫（`None` 表示不启用外部基准限制）。
+    active_z_guard: Option<(u16, unbound_abi::ZBand)>,
     /// 本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录。
     z_band_overflows: Vec<ZBandOverflowRecord>,
 }
@@ -2733,9 +2733,25 @@ impl SceneCollector {
         self.surface_context
     }
 
-    /// 设置当前节点子树根 `z_base`，使后续收集的图元、背板与命中热区严格受限于该 `ZBand` 上界。
+    /// 设置当前节点子树根 `z_base` 及其上界守卫 `ZBand`，使后续收集的图元、背板与命中热区严格受限于该 `band.max()`。
+    pub const fn set_active_z_guard(&mut self, guard: Option<(u16, unbound_abi::ZBand)>) {
+        self.active_z_guard = guard;
+    }
+
+    /// 设置当前节点子树根 `z_base`，按 [`unbound_abi::ZBand::classify`] 推导上界守卫。
     pub const fn set_active_z_base(&mut self, z_base: Option<u16>) {
-        self.active_z_base = z_base;
+        self.active_z_guard = match z_base {
+            Some(z) => Some((z, unbound_abi::ZBand::classify(z))),
+            None => None,
+        };
+    }
+
+    /// 追加单条背板模糊请求；若当前存在激活的 `ZBand` 上界守卫则执行上界钳制与越界诊断。
+    pub fn push_backdrop(&mut self, mut request: BackdropRequest) {
+        if let Some((z_base, band)) = self.active_z_guard {
+            request.z = self.clamp_z_for_guard(request.node, z_base, band, request.z);
+        }
+        self.backdrops.push(request);
     }
 
     /// 返回本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录切片。
@@ -2744,9 +2760,14 @@ impl SceneCollector {
         &self.z_band_overflows
     }
 
-    /// 将任意 `u16` 绘制深度钳制在 `z_base` 所属 [`unbound_abi::ZBand::max`] 之内，越界时记录诊断。
-    fn clamp_z_for_base(&mut self, key: u64, z_base: u16, z: u16) -> u16 {
-        let band = unbound_abi::ZBand::classify(z_base);
+    /// 将任意 `u16` 绘制深度钳制在指定 `band.max()` 之内，越界时记录诊断。
+    fn clamp_z_for_guard(
+        &mut self,
+        key: u64,
+        z_base: u16,
+        band: unbound_abi::ZBand,
+        z: u16,
+    ) -> u16 {
         let band_max = band.max();
         if z > band_max {
             self.z_band_overflows.push(ZBandOverflowRecord {
@@ -2762,9 +2783,19 @@ impl SceneCollector {
         }
     }
 
-    /// 将任意 `u32` 命中深度钳制在 `z_base` 所属 [`unbound_abi::ZBand::max`] 之内，越界时记录诊断。
-    fn clamp_hit_z_for_base(&mut self, key: u64, z_base: u16, z: u32) -> u32 {
-        let band = unbound_abi::ZBand::classify(z_base);
+    /// 将任意 `u16` 绘制深度钳制在 `z_base` 所属 [`unbound_abi::ZBand::max`] 之内，越界时记录诊断。
+    fn clamp_z_for_base(&mut self, key: u64, z_base: u16, z: u16) -> u16 {
+        self.clamp_z_for_guard(key, z_base, unbound_abi::ZBand::classify(z_base), z)
+    }
+
+    /// 将任意 `u32` 命中深度钳制在指定 `band.max()` 之内，越界时记录诊断。
+    fn clamp_hit_z_for_guard(
+        &mut self,
+        key: u64,
+        z_base: u16,
+        band: unbound_abi::ZBand,
+        z: u32,
+    ) -> u32 {
         let band_max = band.max();
         if z > u32::from(band_max) {
             self.z_band_overflows.push(ZBandOverflowRecord {
@@ -2778,6 +2809,11 @@ impl SceneCollector {
         } else {
             z
         }
+    }
+
+    /// 将任意 `u32` 命中深度钳制在 `z_base` 所属 [`unbound_abi::ZBand::max`] 之内，越界时记录诊断。
+    fn clamp_hit_z_for_base(&mut self, key: u64, z_base: u16, z: u32) -> u32 {
+        self.clamp_hit_z_for_guard(key, z_base, unbound_abi::ZBand::classify(z_base), z)
     }
 
     /// 获取本帧采集构建的 [`FocusTree`] 只读引用，供帧末执行 `FocusManager::reconcile`。
@@ -2853,7 +2889,7 @@ impl SceneCollector {
         self.next_popup_slot = 0;
         self.next_modal_slot = 0;
         self.next_topmost_slot = 0;
-        self.active_z_base = None;
+        self.active_z_guard = None;
         self.z_band_overflows.clear();
         self.semantic_nodes.clear();
         self.semantics.reset(root);
@@ -3267,10 +3303,7 @@ impl SceneCollector {
                     if let Some((_, affine)) = active_transform {
                         backdrop.rect = affine.transform_rect_bounds(&backdrop.rect);
                     }
-                    if let Some(z_base) = self.active_z_base {
-                        backdrop.z = self.clamp_z_for_base(owner_key, z_base, backdrop.z);
-                    }
-                    self.backdrops.push(backdrop);
+                    self.push_backdrop(backdrop);
                 }
             }
             if !surface_primitives.is_empty() {
@@ -3367,20 +3400,20 @@ impl SceneCollector {
             }
         }
 
-        if let Some(z_base) = self.active_z_base {
+        if let Some((z_base, band)) = self.active_z_guard {
             for primitive in &mut output.primitives {
                 let raw_z = primitive.depth_u16();
-                let clamped_z = self.clamp_z_for_base(span_key, z_base, raw_z);
+                let clamped_z = self.clamp_z_for_guard(span_key, z_base, band, raw_z);
                 if clamped_z != raw_z {
                     primitive.z_and_opacity =
                         GpuPrimitiveInstance::pack_z_opacity(clamped_z, primitive.opacity());
                 }
             }
             if let Some(hit) = output.hit.as_mut() {
-                hit.z = self.clamp_hit_z_for_base(hit.node, z_base, hit.z);
+                hit.z = self.clamp_hit_z_for_guard(hit.node, z_base, band, hit.z);
             }
             for sub_hit in &mut output.sub_hits {
-                sub_hit.z = self.clamp_hit_z_for_base(sub_hit.node, z_base, sub_hit.z);
+                sub_hit.z = self.clamp_hit_z_for_guard(sub_hit.node, z_base, band, sub_hit.z);
             }
         }
 
@@ -3749,8 +3782,8 @@ impl SceneCollector {
 
     /// 在当前激活的裁剪与变换作用域下注册独立命中区域（例如滚动条滑块），不拥有任何图元。
     pub fn push_hit(&mut self, mut hit: HitRegion) {
-        if let Some(z_base) = self.active_z_base {
-            hit.z = self.clamp_hit_z_for_base(hit.node, z_base, hit.z);
+        if let Some((z_base, band)) = self.active_z_guard {
+            hit.z = self.clamp_hit_z_for_guard(hit.node, z_base, band, hit.z);
         }
         self.scope_hit(&mut hit);
         self.regions.push(hit);

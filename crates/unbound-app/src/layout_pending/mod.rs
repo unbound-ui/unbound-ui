@@ -361,7 +361,8 @@ impl<A: Application> AppRuntime<A> {
                 state,
                 raster_scale,
             };
-            self.collector.set_active_z_base(Some(entry.z_base));
+            self.collector
+                .set_active_z_guard(Some((entry.z_base, crate::z_band_for_base(entry.z_base))));
             match &entry.spec {
                 WidgetSpec::UiWidget(..) => self.emit_ui_widget(entry, ctx),
                 WidgetSpec::Button(..) => self.emit_button(entry, ctx),
@@ -461,7 +462,7 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.hit_owners.truncate(hit_owners_before);
             }
         }
-        self.collector.set_active_z_base(None);
+        self.collector.set_active_z_guard(None);
         for stale_key in self.registered_address_bar_overlays.drain() {
             if !self.frame_address_bar_overlays.contains(&stale_key) {
                 self.overlays.unregister_hub_overlay(stale_key);
