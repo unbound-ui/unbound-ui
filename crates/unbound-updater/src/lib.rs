@@ -1,28 +1,32 @@
 //! `unbound-updater` —— `unbound-ui` Layer 2 可选增量更新与共享网络/镜像传输层。
 //!
 //! 本 crate 通过 `unbound-ui` 的可选 `feature = "updater"`（默认关闭）暴露，
-//! 严守 `unbound-app` 零磁盘/网络 I/O 边界，并向宿主应用统一提供三大能力：
+//! 严守 `unbound-app` 零磁盘/网络 I/O 边界，并向宿主应用统一提供四大能力：
 //! 1. [`network`]：跨应用共享网络档案（[`SharedNetworkProfile`]，v2 一次性播种不覆写用户配置）、
 //!    代理配置（[`NetworkProxyConfig`]）、受控内置公开 HTTPS GitHub 镜像预设与会话降权防环路
 //!    URL 镜像重写引擎（[`UrlMirrorRule`]、[`MirrorHealthTracker`]，强制认证头剥离与终态 SHA-256 校验）
 //!    及支持单流 HTTP `Range` 磁盘断点续传与指数退避重试的出站传输客户端（[`MirrorHttpClient`]）；
 //! 2. [`engine`]：基于 `pengj-updater` 的严格单槽防重入增量更新协调器（[`UpdateCoordinator`]），
-//!    支持持久化下载缓存分离、暂停/恢复状态机、`immutable` 组件跳过、`.pjdelta` 差分还原、
-//!    单文件归档回退、整包兜底（排除 `.portable`）、SHA-256 与可选 Ed25519 验签及隔离暂存；
-//! 3. [`handoff`]：延迟重启交接协议（[`PendingUpdateHandoff`]）、三类安装目录权限边界判定
+//!    支持手动下载链接推导（[`UpdateDownloadLinks`]）、持久化下载缓存分离、暂停/恢复状态机、
+//!    `immutable` 组件跳过、`.pjdelta` 差分还原、单文件归档回退、整包兜底（排除 `.portable`）、
+//!    SHA-256 与可选 Ed25519 验签及隔离暂存；
+//! 3. [`local_package`]：本地离线安装包（`.zip` / `.tar.gz` / `.tgz`）防路径穿越解包、单层包装目录剥离、
+//!    `.portable` 排除与三级安全校验暂存（[`LocalPackageVerificationLevel`]）；
+//! 4. [`handoff`]：延迟重启交接协议（[`PendingUpdateHandoff`]）、三类安装目录权限边界判定
 //!    （[`InstallCapability`]）与退出临界区外部更新器拉起器（Windows 受保护目录走 UAC 提权）。
 
 pub mod engine;
 pub mod error;
 pub mod handoff;
+pub mod local_package;
 pub mod network;
 pub mod progress;
 
 pub use engine::{
     ActiveJobHandle, ArtifactFetcher, CoordinatorPhase, FullPackageFallback,
     IncrementalUpdateRequest, JobTerminalState, MirrorArtifactFetcher, StagedUpdateReport,
-    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics, version_downloads_dir,
-    version_staging_dir,
+    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics, UpdateDownloadLinks,
+    derive_github_release_page_url, version_downloads_dir, version_staging_dir,
 };
 pub use error::{UpdaterError, UpdaterResult};
 pub use handoff::{
@@ -33,6 +37,10 @@ pub use handoff::{
     SystemProcessLauncher, classify_install_capability, commit_and_launch_updater,
     current_unix_secs, detect_install_capability, format_windows_command_line,
     prepare_external_updater_launch, run_exit_handoff,
+};
+pub use local_package::{
+    LocalPackageArchiveFormat, LocalPackageStageReport, LocalPackageStageRequest,
+    LocalPackageVerificationLevel,
 };
 pub use network::{
     BUILTIN_GITHUB_MATCH_HOSTS, BUILTIN_GITHUB_MIRROR_ID_PREFIX, BackoffSleeper,
