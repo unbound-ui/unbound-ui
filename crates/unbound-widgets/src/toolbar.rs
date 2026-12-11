@@ -773,8 +773,14 @@ pub fn emit_toolbar(desc: &ToolbarDesc, tokens: ToolbarTokens) -> WidgetOutput {
         SubElement::Background,
         desc.z,
     ));
+    let hit = Some(
+        HitRegion::new(0, CONTROL_LAYER, u32::from(desc.z), desc.rect)
+            .with_cursor(CursorKind::Default)
+            .with_block_ancestor_hover(true),
+    );
     WidgetOutput {
         primitives,
+        hit,
         ..WidgetOutput::default()
     }
 }
@@ -871,7 +877,7 @@ pub fn emit_toolbar_item(
                     icon_size,
                     ink,
                     disabled,
-                    desc.z + 1,
+                    desc.z.saturating_add(1),
                     &mut icons,
                 );
             }
@@ -892,9 +898,14 @@ pub fn emit_toolbar_item(
             ));
 
             let hit = (!disabled).then(|| {
-                HitRegion::new(item.id, CONTROL_LAYER, u32::from(desc.z), rect)
-                    .with_shape(Shape::Rounded { radii: [4.0; 4] })
-                    .with_cursor(CursorKind::Pointer)
+                HitRegion::new(
+                    item.id,
+                    CONTROL_LAYER,
+                    u32::from(desc.z.saturating_add(1)),
+                    rect,
+                )
+                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_cursor(CursorKind::Pointer)
             });
             let mut a11y = A11yNode::new(Role::Button, item.label.clone(), rect)
                 .clickable()
@@ -940,10 +951,10 @@ pub fn emit_toolbar_overflow(
         16.0,
         IconRenderOptions::new(tokens.icon)
             .with_disabled(disabled)
-            .with_z(z + 1),
+            .with_z(z.saturating_add(1)),
     ));
     let hit = (!disabled).then(|| {
-        HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
+        HitRegion::new(node, CONTROL_LAYER, u32::from(z.saturating_add(1)), rect)
             .with_shape(Shape::Rounded { radii: [4.0; 4] })
             .with_cursor(CursorKind::Pointer)
     });
@@ -1524,5 +1535,100 @@ mod tests {
             "ToolbarItem 24-state primitive counts diverged: {counts:?}"
         );
         assert!(counts[0] > 2);
+    }
+
+    #[test]
+    fn toolbar_background_blocks_ancestor_hover_and_items_elevate_above_bar() {
+        use unbound_input::{PointerConfig, Router};
+
+        let mut desc = desc();
+        desc.z = 120;
+        let state = ToolbarState::new();
+        let layout = desc.layout();
+        let tokens = ToolbarTokens::standard();
+
+        let bar = emit_toolbar(&desc, tokens);
+        let bar_hit = bar.hit.clone().expect("toolbar bar hit barrier");
+        assert_eq!(bar_hit.node, 0);
+        assert_eq!(bar_hit.layer, CONTROL_LAYER);
+        assert_eq!(bar_hit.z, 120);
+        assert_eq!(bar_hit.bounds, desc.rect);
+        assert_eq!(bar_hit.cursor, Some(CursorKind::Default));
+        assert!(bar_hit.block_ancestor_hover);
+
+        let btn_rect = layout.rects[0].expect("button");
+        let button = emit_toolbar_item(
+            &desc,
+            &state,
+            0,
+            btn_rect,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let btn_hit = button.hit.clone().expect("button hit");
+        assert_eq!(btn_hit.z, 121);
+
+        let toggle_rect = layout.rects[1].expect("toggle");
+        let toggle = emit_toolbar_item(
+            &desc,
+            &state,
+            1,
+            toggle_rect,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let toggle_hit = toggle.hit.clone().expect("toggle hit");
+        assert_eq!(toggle_hit.z, 121);
+
+        // 即使按钮先于工具栏背景推送，按钮仍因 z + 1 胜出；空白间隙则由背景屏障拦截，不穿透至底层舞台。
+        let mut collector = crate::SceneCollector::default();
+        let stage_hit =
+            HitRegion::new(9000, CONTROL_LAYER, 10, desc.rect).with_ancestor_hover(true);
+        collector.push(
+            9000,
+            WidgetOutput {
+                hit: Some(stage_hit),
+                ..WidgetOutput::default()
+            },
+        );
+        collector.push(1, button);
+        collector.push(2, toggle);
+        collector.push(8000, bar);
+
+        let mut router = Router::new(PointerConfig::default());
+        router.set_regions(collector.regions);
+        let _ = router.pointer_move(btn_rect.center());
+        assert_eq!(router.hover(), Some(1));
+        assert!(!router.is_hovered(9000));
+
+        // 悬停在分隔符所在空白处：命中工具栏背景屏障，且不向底层舞台传播祖先悬停。
+        let sep_rect = layout.rects[2].expect("separator");
+        let _ = router.pointer_move(sep_rect.center());
+        assert_eq!(router.hover(), Some(0));
+        assert!(!router.is_hovered(9000));
+
+        // 确认点击按钮同样不会被后推送的背景吞掉。
+        let _ = router.pointer_down(btn_rect.center(), 0.0);
+        assert_eq!(router.hover(), Some(1));
+    }
+
+    #[test]
+    fn toolbar_item_z_saturates_at_u16_max() {
+        let mut desc = desc();
+        desc.z = u16::MAX;
+        let state = ToolbarState::new();
+        let layout = desc.layout();
+        let button = emit_toolbar_item(
+            &desc,
+            &state,
+            0,
+            layout.rects[0].expect("button"),
+            ControlState::default(),
+            &[],
+            ToolbarTokens::standard(),
+        );
+        assert_eq!(button.hit.expect("button hit").z, u32::from(u16::MAX));
     }
 }
