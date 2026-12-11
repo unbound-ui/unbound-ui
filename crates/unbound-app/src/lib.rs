@@ -277,6 +277,7 @@ pub use scale_osd::{
 };
 pub use scene_upload::{
     collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera,
+    sync_scene_inspector_params,
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
@@ -452,7 +453,9 @@ pub use unbound_gpu::device::{
     VramBudgetAvailability,
 };
 pub use unbound_gpu::{
-    ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
+    ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, HdrAlphaMode,
+    HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
+    ImageChannelMask, ManagedExternalTextureDesc, TextureAddressMode, VideoUploadTier,
 };
 pub use unbound_input::{
     F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
@@ -4447,6 +4450,8 @@ pub struct ExternalTextureDesc {
     pub opacity: f32,
     /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 `TextureBlurParams::NONE` 直通）。
     pub blur: unbound_gpu::TextureBlurParams,
+    /// 可选 64B 扩展 HDR 检视参数（曝光、色调映射、通道隔离、法线重建与异常诊断，默认 `None`）。
+    pub hdr_inspector: Option<unbound_gpu::HdrInspectorParams>,
 }
 
 impl ExternalTextureDesc {
@@ -4481,6 +4486,7 @@ impl ExternalTextureDesc {
             tile_rect: None,
             opacity: 1.0,
             blur: unbound_gpu::TextureBlurParams::NONE,
+            hdr_inspector: None,
         }
     }
 
@@ -4671,6 +4677,20 @@ impl ExternalTextureDesc {
     #[must_use]
     pub const fn with_blur(mut self, blur: unbound_gpu::TextureBlurParams) -> Self {
         self.blur = blur;
+        self
+    }
+
+    /// 设置 64B 扩展 HDR 检视参数。
+    #[must_use]
+    pub const fn with_hdr_inspector(mut self, params: unbound_gpu::HdrInspectorParams) -> Self {
+        self.hdr_inspector = Some(params);
+        self
+    }
+
+    /// 设置可选 64B 扩展 HDR 检视参数（传入 `None` 关闭扩展检视）。
+    #[must_use]
+    pub const fn hdr_inspector(mut self, params: Option<unbound_gpu::HdrInspectorParams>) -> Self {
+        self.hdr_inspector = params;
         self
     }
 
@@ -13347,6 +13367,7 @@ pub struct AppRuntime<A: Application> {
     collector: SceneCollector,
     previous_primitives: Vec<GpuPrimitiveInstance>,
     previous_payloads: Vec<GpuPayload>,
+    previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
     previous_transforms: Vec<GpuTransform>,
     previous_clips: Vec<GpuClipNode>,
     diff: SceneDiff,
@@ -13681,6 +13702,7 @@ impl<A: Application> AppRuntime<A> {
             collector: SceneCollector::new(ROOT),
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
+            previous_inspector_params: Vec::new(),
             previous_transforms: Vec::new(),
             previous_clips: Vec::new(),
             diff: SceneDiff::Whole,
@@ -20050,7 +20072,8 @@ impl<A: Application> AppRuntime<A> {
         }
         let structure_changed = self.collector.transforms != self.previous_transforms
             || self.collector.clips != self.previous_clips;
-        let aux_changed = self.collector.payloads != self.previous_payloads;
+        let aux_changed = self.collector.payloads != self.previous_payloads
+            || self.collector.inspector_params != self.previous_inspector_params;
         let diff = diff_primitives(
             &self.previous_primitives,
             &self.collector.primitives,
@@ -20064,6 +20087,9 @@ impl<A: Application> AppRuntime<A> {
         self.previous_payloads.clear();
         self.previous_payloads
             .extend_from_slice(&self.collector.payloads);
+        self.previous_inspector_params.clear();
+        self.previous_inspector_params
+            .extend_from_slice(&self.collector.inspector_params);
         self.previous_transforms.clear();
         self.previous_transforms
             .extend_from_slice(&self.collector.transforms);

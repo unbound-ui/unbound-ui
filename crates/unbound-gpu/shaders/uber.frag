@@ -177,7 +177,9 @@ vec4 sample_image_filtered(
     float mip_level,
     bool linear_input
 ) {
-    float lod = max(mip_level, 0.0);
+    int levels = max(textureQueryLevels(u_atlas_rgba[nonuniformEXT(layer)]), 1);
+    float max_lod = float(levels - 1);
+    float lod = clamp(mip_level, 0.0, max_lod);
     bool is_edge_clamped = !halo_uv && address_mode == IMAGE_ADDRESS_CLAMP_TO_EDGE;
     if ((filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR)
         && !subrect_tile
@@ -187,20 +189,17 @@ vec4 sample_image_filtered(
         }
         return texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
     }
-    int mip_i = explicit_mip ? int(floor(lod + 0.5)) : 0;
+    int mip_i = explicit_mip ? clamp(int(floor(lod + 0.5)), 0, levels - 1) : 0;
     float sample_lod = explicit_mip ? lod : 0.0;
-    if (!explicit_mip && subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
-        int levels = textureQueryLevels(u_atlas_rgba[nonuniformEXT(layer)]);
-        if (levels > 1) {
-            vec2 base_size = vec2(max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0), ivec2(1)));
-            vec2 uv_span = (uv_hi - uv_lo) * base_size;
-            vec2 dx = tile_grid_dx * uv_span;
-            vec2 dy = tile_grid_dy * uv_span;
-            float rho_sq = max(dot(dx, dx), dot(dy, dy));
-            float implicit_lod = clamp(0.5 * log2(max(rho_sq, 1e-12)), 0.0, float(levels - 1));
-            mip_i = int(floor(implicit_lod + 0.5));
-            sample_lod = float(mip_i);
-        }
+    if (!explicit_mip && subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE && levels > 1) {
+        vec2 base_size = vec2(max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0), ivec2(1)));
+        vec2 uv_span = (uv_hi - uv_lo) * base_size;
+        vec2 dx = tile_grid_dx * uv_span;
+        vec2 dy = tile_grid_dy * uv_span;
+        float rho_sq = max(dot(dx, dx), dot(dy, dy));
+        float implicit_lod = clamp(0.5 * log2(max(rho_sq, 1e-12)), 0.0, max_lod);
+        mip_i = clamp(int(floor(implicit_lod + 0.5)), 0, levels - 1);
+        sample_lod = float(mip_i);
     }
     ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], mip_i), ivec2(1));
     vec2 tex_size = vec2(tex_dim);
@@ -317,6 +316,350 @@ vec4 sample_image_filtered(
     return (linear_input || explicit_mip) ? res : clamp(res, vec4(0.0), vec4(1.0));
 }
 
+// ---------------------------------------------------------------------------
+// 9 步 HDR 扩展检视管线（与 Rust `HdrInspectorParams::evaluate_texel` 100% 数学一致）
+// ---------------------------------------------------------------------------
+
+// 使用 `texelFetch` 精确读取原始未滤波纹素，供诊断判定使用，杜绝高阶核负瓣假负值与 NaN 扩散。
+vec4 sample_image_raw_texel(
+    uint layer,
+    vec2 uv,
+    vec2 uv_lo,
+    vec2 uv_hi,
+    uint address_mode,
+    bool subrect_tile,
+    vec2 tile_grid_dx,
+    vec2 tile_grid_dy,
+    bool explicit_mip,
+    float mip_level
+) {
+    int levels = max(textureQueryLevels(u_atlas_rgba[nonuniformEXT(layer)]), 1);
+    int mip_i = explicit_mip ? clamp(int(floor(max(mip_level, 0.0) + 0.5)), 0, levels - 1) : 0;
+    if (!explicit_mip && subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE && levels > 1) {
+        vec2 base_size = vec2(max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0), ivec2(1)));
+        vec2 uv_span = (uv_hi - uv_lo) * base_size;
+        vec2 dx = tile_grid_dx * uv_span;
+        vec2 dy = tile_grid_dy * uv_span;
+        float rho_sq = max(dot(dx, dx), dot(dy, dy));
+        float implicit_lod = clamp(0.5 * log2(max(rho_sq, 1e-12)), 0.0, float(levels - 1));
+        mip_i = clamp(int(floor(implicit_lod + 0.5)), 0, levels - 1);
+    }
+    ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], mip_i), ivec2(1));
+    vec2 tex_size = vec2(tex_dim);
+    ivec2 sub_min = ivec2(0);
+    ivec2 sub_dim = tex_dim;
+    if (subrect_tile || any(greaterThan(uv_lo, vec2(0.0))) || any(lessThan(uv_hi, vec2(1.0)))) {
+        sub_min = clamp(ivec2(floor(uv_lo * tex_size + 0.5)), ivec2(0), tex_dim - ivec2(1));
+        ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 0.5)), sub_min + ivec2(1), tex_dim);
+        sub_dim = max(sub_max - sub_min, ivec2(1));
+    }
+    ivec2 ti = ivec2(floor(uv * tex_size));
+    int wx;
+    int wy;
+    if (address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
+        wx = sub_min.x + wrap_texel_index(ti.x - sub_min.x, sub_dim.x, address_mode);
+        wy = sub_min.y + wrap_texel_index(ti.y - sub_min.y, sub_dim.y, address_mode);
+    } else {
+        wx = clamp(ti.x, sub_min.x, sub_min.x + sub_dim.x - 1);
+        wy = clamp(ti.y, sub_min.y, sub_min.y + sub_dim.y - 1);
+    }
+    return texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(wx, wy), mip_i);
+}
+
+float hdr_sanitize_non_negative(float v) {
+    if (isnan(v) || v <= 0.0) {
+        return 0.0;
+    }
+    if (isinf(v)) {
+        return 1.0e6;
+    }
+    return v;
+}
+
+float hdr_safe_srgb_to_linear_ch(float v) {
+    if (isnan(v) || isinf(v) || v <= 0.0) {
+        return 0.0;
+    }
+    if (v >= 1.0) {
+        return 1.0;
+    }
+    return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+}
+
+vec3 hdr_safe_srgb_to_linear(vec3 c) {
+    return vec3(
+        hdr_safe_srgb_to_linear_ch(c.r),
+        hdr_safe_srgb_to_linear_ch(c.g),
+        hdr_safe_srgb_to_linear_ch(c.b)
+    );
+}
+
+float hdr_aces_filmic_ch(float x) {
+    float num = x * (2.51 * x + 0.03);
+    float den = x * (2.43 * x + 0.59) + 0.14;
+    if (den <= 0.0 || isnan(num) || isinf(num) || isnan(den) || isinf(den)) {
+        return 1.0;
+    }
+    return clamp(num / den, 0.0, 1.0);
+}
+
+vec3 hdr_agx_tone_map(vec3 rgb) {
+    const vec3 INSET_R = vec3(0.84247906, 0.0784336, 0.07922375);
+    const vec3 INSET_G = vec3(0.04232824, 0.87846863, 0.07916613);
+    const vec3 INSET_B = vec3(0.042375655, 0.0784336, 0.879143);
+    const vec3 OUTSET_R = vec3(1.196879, -0.09802088, -0.09902974);
+    const vec3 OUTSET_G = vec3(-0.05289685, 1.1519031, -0.09896118);
+    const vec3 OUTSET_B = vec3(-0.052971636, -0.09804345, 1.1510737);
+    const float MIN_EV = -12.47393;
+    const float MAX_EV = 4.026069;
+
+    vec3 inset = vec3(dot(INSET_R, rgb), dot(INSET_G, rgb), dot(INSET_B, rgb));
+    vec3 log_v = clamp(log2(max(inset, vec3(1.0e-10))), vec3(MIN_EV), vec3(MAX_EV));
+    vec3 x = (log_v - vec3(MIN_EV)) / (MAX_EV - MIN_EV);
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    vec3 work = clamp(
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
+            + 0.4298 * x2 + 0.1191 * x - 0.00232,
+        vec3(0.0),
+        vec3(1.0)
+    );
+    vec3 encoded = clamp(
+        vec3(dot(OUTSET_R, work), dot(OUTSET_G, work), dot(OUTSET_B, work)),
+        vec3(0.0),
+        vec3(1.0)
+    );
+    return clamp(pow(encoded, vec3(2.2)), vec3(0.0), vec3(1.0));
+}
+
+vec3 hdr_khronos_pbr_neutral(vec3 rgb) {
+    const float START_COMPRESSION = 0.8 - 0.04;
+    const float DESATURATION = 0.15;
+
+    float x = min(rgb.r, min(rgb.g, rgb.b));
+    float offset = x < 0.08 ? (x - 6.25 * x * x) : 0.04;
+    vec3 c = rgb - vec3(offset);
+
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak < START_COMPRESSION) {
+        return clamp(c, vec3(0.0), vec3(1.0));
+    }
+
+    float d = 1.0 - START_COMPRESSION;
+    float new_peak = 1.0 - d * d / (peak + d - START_COMPRESSION);
+    c *= (new_peak / peak);
+
+    float g = 1.0 / (DESATURATION * (peak - new_peak) + 1.0);
+    return clamp(c * g + vec3(new_peak * (1.0 - g)), vec3(0.0), vec3(1.0));
+}
+
+vec3 hdr_reinhard_extended(vec3 rgb, float white_point) {
+    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    if (luma <= 1.0e-7) {
+        return vec3(0.0);
+    }
+    float lw = (!isnan(white_point) && !isinf(white_point) && white_point > 1.0e-3)
+        ? white_point
+        : 4.0;
+    float lw2 = lw * lw;
+    float luma_out = (luma * (1.0 + luma / lw2)) / (1.0 + luma);
+    return clamp(rgb * (luma_out / luma), vec3(0.0), vec3(1.0));
+}
+
+vec3 hdr_apply_tone_map(vec3 rgb, uint op, float white_point) {
+    vec3 s = vec3(
+        hdr_sanitize_non_negative(rgb.r),
+        hdr_sanitize_non_negative(rgb.g),
+        hdr_sanitize_non_negative(rgb.b)
+    );
+    if (op == INSPECTOR_TONEMAP_ACES_FILMIC) {
+        return vec3(
+            hdr_aces_filmic_ch(s.r),
+            hdr_aces_filmic_ch(s.g),
+            hdr_aces_filmic_ch(s.b)
+        );
+    }
+    if (op == INSPECTOR_TONEMAP_AGX) {
+        return hdr_agx_tone_map(s);
+    }
+    if (op == INSPECTOR_TONEMAP_KHRONOS_PBR_NEUTRAL) {
+        return hdr_khronos_pbr_neutral(s);
+    }
+    if (op == INSPECTOR_TONEMAP_REINHARD_EXTENDED) {
+        return hdr_reinhard_extended(s, white_point);
+    }
+    return clamp(s, vec3(0.0), vec3(1.0));
+}
+
+vec3 hdr_reconstruct_normal_z(float x_in, float y_in, bool is_signed, bool flip_green) {
+    float xr = (isnan(x_in) || isinf(x_in)) ? 0.0 : x_in;
+    float yr = (isnan(y_in) || isinf(y_in)) ? 0.0 : y_in;
+    float nx = is_signed ? clamp(xr, -1.0, 1.0) : clamp(xr * 2.0 - 1.0, -1.0, 1.0);
+    float ny = is_signed ? clamp(yr, -1.0, 1.0) : clamp(yr * 2.0 - 1.0, -1.0, 1.0);
+    if (flip_green) {
+        ny = -ny;
+    }
+    float nz = sqrt(max(1.0 - nx * nx - ny * ny, 0.0));
+    float len = length(vec3(nx, ny, nz));
+    return len > 1.0e-6 ? (vec3(nx, ny, nz) / len) : vec3(0.0, 0.0, 1.0);
+}
+
+// 输出适配硬件 `*_SRGB` 交换链的线性 RGB：
+// - `srgb_output == true`：返回线性值（按需叠加 gamma），由硬件 `*_SRGB` 完成 sRGB 编码；
+// - `srgb_output == false`：计算编码值后再经 `srgb_to_linear` 预补偿，抵消硬件 sRGB 编码。
+vec3 hdr_encode_output_linear(vec3 c, bool srgb_output, float gamma) {
+    vec3 clamped = vec3(
+        (isnan(c.r) || isinf(c.r)) ? 0.0 : clamp(c.r, 0.0, 1.0),
+        (isnan(c.g) || isinf(c.g)) ? 0.0 : clamp(c.g, 0.0, 1.0),
+        (isnan(c.b) || isinf(c.b)) ? 0.0 : clamp(c.b, 0.0, 1.0)
+    );
+    bool has_gamma = !isnan(gamma) && !isinf(gamma) && gamma > 1.0e-3 && abs(gamma - 1.0) > 1.0e-4;
+    vec3 adjusted = clamped;
+    if (has_gamma) {
+        float inv_g = 1.0 / max(gamma, 1.0e-4);
+        adjusted = vec3(
+            clamped.r <= 0.0 ? 0.0 : clamp(pow(clamped.r, inv_g), 0.0, 1.0),
+            clamped.g <= 0.0 ? 0.0 : clamp(pow(clamped.g, inv_g), 0.0, 1.0),
+            clamped.b <= 0.0 ? 0.0 : clamp(pow(clamped.b, inv_g), 0.0, 1.0)
+        );
+    }
+    return srgb_output ? adjusted : hdr_safe_srgb_to_linear(adjusted);
+}
+
+vec4 evaluate_extended_inspector(vec4 sampled, vec4 raw_texel, InspectorParams ext, vec2 frag_xy) {
+    bool diag_enabled = (ext.flags & INSPECTOR_FLAG_DIAG_ENABLED) != 0u;
+    float threshold = (!isnan(ext.overexposure_threshold) && !isinf(ext.overexposure_threshold))
+        ? ext.overexposure_threshold
+        : 1.0;
+
+    bool is_nan = any(isnan(raw_texel));
+    bool is_inf = any(isinf(raw_texel));
+    bool is_negative =
+        (!isnan(raw_texel.r) && !isinf(raw_texel.r) && raw_texel.r < 0.0) ||
+        (!isnan(raw_texel.g) && !isinf(raw_texel.g) && raw_texel.g < 0.0) ||
+        (!isnan(raw_texel.b) && !isinf(raw_texel.b) && raw_texel.b < 0.0);
+    bool is_overexposed =
+        (!isnan(raw_texel.r) && !isinf(raw_texel.r) && raw_texel.r > threshold) ||
+        (!isnan(raw_texel.g) && !isinf(raw_texel.g) && raw_texel.g > threshold) ||
+        (!isnan(raw_texel.b) && !isinf(raw_texel.b) && raw_texel.b > threshold);
+
+    // 1. RenderDoc 级硬异常诊断叠加（NaN / ±Inf / 负值），警示色经 srgb_to_linear 预补偿输出。
+    if (diag_enabled) {
+        if ((ext.flags & INSPECTOR_FLAG_DIAG_NAN) != 0u && is_nan) {
+            return vec4(hdr_safe_srgb_to_linear(vec3(1.0, 0.0, 1.0)), 1.0);
+        }
+        if ((ext.flags & INSPECTOR_FLAG_DIAG_INF) != 0u && is_inf) {
+            return vec4(hdr_safe_srgb_to_linear(vec3(0.0, 1.0, 1.0)), 1.0);
+        }
+        if ((ext.flags & INSPECTOR_FLAG_DIAG_NEGATIVE) != 0u && is_negative) {
+            return vec4(hdr_safe_srgb_to_linear(vec3(72.0 / 255.0, 48.0 / 255.0, 1.0)), 1.0);
+        }
+    }
+
+    bool snorm_remap = (ext.flags & INSPECTOR_FLAG_SNORM_REMAP) != 0u;
+    bool flip_green = (ext.flags & INSPECTOR_FLAG_FLIP_NORMAL_GREEN) != 0u;
+
+    // 2. 法线贴图 Z 轴重建模式。
+    if (ext.normal_mode != INSPECTOR_NORMAL_NONE) {
+        float x_ch = (ext.normal_mode == INSPECTOR_NORMAL_DXT5NM) ? sampled.a : sampled.r;
+        float y_ch = sampled.g;
+        vec3 n = hdr_reconstruct_normal_z(x_ch, y_ch, snorm_remap, flip_green);
+        vec3 disp = n * 0.5 + vec3(0.5);
+        vec3 out_srgb = disp;
+        if (ext.channel_mode == INSPECTOR_CHANNEL_RED) {
+            out_srgb = vec3(disp.r);
+        } else if (ext.channel_mode == INSPECTOR_CHANNEL_GREEN) {
+            out_srgb = vec3(disp.g);
+        } else if (ext.channel_mode == INSPECTOR_CHANNEL_BLUE) {
+            out_srgb = vec3(disp.b);
+        } else if (ext.channel_mode == INSPECTOR_CHANNEL_ALPHA) {
+            out_srgb = vec3(1.0);
+        } else if (ext.channel_mode == INSPECTOR_CHANNEL_LUMA) {
+            out_srgb = vec3(clamp(dot(disp, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0));
+        }
+        return vec4(hdr_safe_srgb_to_linear(out_srgb), 1.0);
+    }
+
+    // 3. 源数据空间归一化。
+    vec3 rgb = ((ext.flags & INSPECTOR_FLAG_SOURCE_SRGB) != 0u)
+        ? hdr_safe_srgb_to_linear(sampled.rgb)
+        : sampled.rgb;
+    float alpha = (isnan(sampled.a) || isinf(sampled.a)) ? 1.0 : clamp(sampled.a, 0.0, 1.0);
+
+    // 4. Alpha 语义处理（在线性空间反预乘或强制不透明）。
+    if (ext.alpha_mode == INSPECTOR_ALPHA_OPAQUE) {
+        alpha = 1.0;
+    } else if (ext.alpha_mode == INSPECTOR_ALPHA_PREMULTIPLIED) {
+        rgb = (alpha > 1.0e-5) ? (rgb / alpha) : vec3(0.0);
+    }
+
+    // 5. SNORM [-1, 1] -> [0, 1] 偏置重映射。
+    if (snorm_remap) {
+        rgb = rgb * 0.5 + vec3(0.5);
+    }
+
+    // 6. 值域映射（Range Control）[range_min, range_max] -> [0, 1]。
+    if ((ext.flags & INSPECTOR_FLAG_RANGE_ENABLED) != 0u) {
+        float span = ext.range_max - ext.range_min;
+        if (!isnan(span) && !isinf(span) && abs(span) > 1.0e-7) {
+            rgb = (rgb - vec3(ext.range_min)) / span;
+        }
+    }
+
+    // 7. 曝光 EV 乘法（2^EV）。
+    float ev = clamp(ext.exposure_ev, -12.0, 12.0);
+    float exposure_scale = abs(ev) > 1.0e-6 ? exp2(ev) : 1.0;
+    rgb *= exposure_scale;
+
+    // 8. 通道隔离、HDR 色调映射与 sRGB/Gamma 输出曲线编码。
+    bool srgb_output = (ext.flags & INSPECTOR_FLAG_SRGB_OUTPUT) != 0u;
+    vec3 out_linear;
+    float out_a = 1.0;
+    if (ext.channel_mode == INSPECTOR_CHANNEL_ALPHA) {
+        out_linear = hdr_safe_srgb_to_linear(vec3(alpha));
+        out_a = 1.0;
+    } else {
+        vec3 tm = hdr_apply_tone_map(rgb, ext.tone_map_op, ext.reinhard_white_point);
+        if (ext.channel_mode == INSPECTOR_CHANNEL_RGBA) {
+            out_linear = hdr_encode_output_linear(tm, srgb_output, ext.gamma);
+            out_a = alpha;
+        } else if (ext.channel_mode == INSPECTOR_CHANNEL_RGB) {
+            out_linear = hdr_encode_output_linear(tm, srgb_output, ext.gamma);
+            out_a = 1.0;
+        } else if (ext.channel_mode == INSPECTOR_CHANNEL_RED) {
+            out_linear = hdr_encode_output_linear(vec3(tm.r), srgb_output, ext.gamma);
+            out_a = 1.0;
+        } else if (ext.channel_mode == INSPECTOR_CHANNEL_GREEN) {
+            out_linear = hdr_encode_output_linear(vec3(tm.g), srgb_output, ext.gamma);
+            out_a = 1.0;
+        } else if (ext.channel_mode == INSPECTOR_CHANNEL_BLUE) {
+            out_linear = hdr_encode_output_linear(vec3(tm.b), srgb_output, ext.gamma);
+            out_a = 1.0;
+        } else {
+            float luma = dot(tm, vec3(0.2126, 0.7152, 0.0722));
+            out_linear = hdr_encode_output_linear(vec3(luma), srgb_output, ext.gamma);
+            out_a = 1.0;
+        }
+    }
+
+    // 9. HDR 过曝（> threshold）屏幕空间斜纹斑马纹叠加。
+    if (diag_enabled && (ext.flags & INSPECTOR_FLAG_DIAG_OVEREXPOSED) != 0u && is_overexposed) {
+        ivec2 fp = ivec2(floor(frag_xy));
+        int sum_xy = fp.x + fp.y;
+        int band = (sum_xy >= 0) ? (sum_xy / 4) : ((sum_xy - 3) / 4);
+        bool stripe = (band & 1) == 0;
+        if (stripe) {
+            out_linear = hdr_safe_srgb_to_linear(vec3(1.0, 72.0 / 255.0, 24.0 / 255.0));
+        } else {
+            vec3 disp_srgb = linear_to_srgb(out_linear);
+            out_linear = hdr_safe_srgb_to_linear(disp_srgb * 0.55);
+        }
+        out_a = 1.0;
+    }
+
+    return vec4(out_linear, out_a);
+}
+
 void main() {
     uint type_flags = v_tokens.z;
     uint prim_type = type_flags & 0xFFu;
@@ -414,6 +757,10 @@ void main() {
         vec2 tile = v_local / size;
         bool is_bitmap_image = prim_type == PRIM_IMAGE && (flags & FLAG_MSDF) == 0u;
         bool inspector_params = is_bitmap_image && (pl.flags & IMAGE_FLAG_INSPECTOR_PARAMS) != 0u;
+        bool extended_inspector = is_bitmap_image
+            && (pl.flags & IMAGE_FLAG_EXTENDED_INSPECTOR) != 0u
+            && pc.scratch_bda5 != 0ul;
+        // 仅对旧 bit 12 互斥，与新 bit 15 扩展检视参数通道完全正交共存。
         bool subrect_tile = is_bitmap_image && !inspector_params && (pl.flags & IMAGE_FLAG_SUBRECT_TILE) != 0u;
         uint address_mode = (pl.flags >> IMAGE_ADDRESS_MODE_SHIFT) & IMAGE_ADDRESS_MODE_MASK;
         vec2 resolved_tile = tile;
@@ -451,11 +798,19 @@ void main() {
             texel = fill.rgb;
         } else {
             vec4 t;
+            vec4 raw_texel = vec4(0.0);
+            InspectorParams ext_params;
             bool linear_input = (pl.flags & IMAGE_FLAG_LINEAR_INPUT) != 0u;
             if (is_bitmap_image) {
                 uint filter_mode = (pl.flags >> IMAGE_FILTER_SHIFT) & IMAGE_FILTER_MASK;
                 bool halo_uv = (pl.flags & IMAGE_FLAG_HALO_UV) != 0u;
+                bool explicit_mip = inspector_params;
                 float mip_level = inspector_params ? uintBitsToFloat(pl.pad0) : 0.0;
+                if (extended_inspector) {
+                    ext_params = InspectorParamsBuf(pc.scratch_bda5).items[pl.pad1];
+                    explicit_mip = ext_params.mip_level >= 0.0;
+                    mip_level = max(ext_params.mip_level, 0.0);
+                }
                 vec2 uv_lo = min(pl.p0, pl.p1);
                 vec2 uv_hi = max(pl.p0, pl.p1);
                 t = sample_image_filtered(
@@ -469,12 +824,29 @@ void main() {
                     subrect_tile,
                     tile_grid_dx,
                     tile_grid_dy,
-                    inspector_params,
+                    explicit_mip,
                     mip_level,
-                    linear_input
+                    linear_input || extended_inspector
                 );
+                if (extended_inspector && (ext_params.flags & INSPECTOR_FLAG_DIAG_ENABLED) != 0u) {
+                    raw_texel = sample_image_raw_texel(
+                        layer,
+                        uv,
+                        uv_lo,
+                        uv_hi,
+                        address_mode,
+                        subrect_tile,
+                        tile_grid_dx,
+                        tile_grid_dy,
+                        explicit_mip,
+                        mip_level
+                    );
+                } else {
+                    raw_texel = t;
+                }
             } else {
                 t = texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
+                raw_texel = t;
             }
             if ((flags & FLAG_MSDF) != 0u) {
                 // 三通道距离取中值：在任意缩放下均保持锐利。
@@ -499,7 +871,11 @@ void main() {
                 bool disable_alpha = (pl.flags & IMAGE_FLAG_DISABLE_ALPHA) != 0u;
                 bool linear_source = (pl.flags & IMAGE_FLAG_LINEAR_SOURCE) != 0u;
                 vec3 lin = (linear_input || linear_source) ? t.rgb : srgb_to_linear(t.rgb);
-                if (inspector_params) {
+                if (extended_inspector) {
+                    vec4 ext_out = evaluate_extended_inspector(t, raw_texel, ext_params, gl_FragCoord.xy);
+                    texel = ext_out.rgb * tint;
+                    tex_a = ext_out.a;
+                } else if (inspector_params) {
                     float range_min = pl.p2.x;
                     float span = max(pl.p2.y - range_min, 1e-6);
                     vec3 mapped = (lin - vec3(range_min)) / span;

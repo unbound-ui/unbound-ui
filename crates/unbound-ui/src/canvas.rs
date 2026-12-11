@@ -3,6 +3,7 @@
 //! 为外部应用提供直观的圆角矩形、边框、图像、文本与 `unbound-widgets` 组件绘制入口，
 //! 自动维护裁剪栈、深度递增与文本图元转换，无需手写 `GpuPrimitiveInstance`。
 
+use unbound_gpu::GpuInspectorParams;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform,
     ImageChannelMask, PrimFlags, PrimType, SubElement,
@@ -23,6 +24,7 @@ pub struct UiCanvas<'a> {
     pub(crate) transforms: Vec<GpuTransform>,
     pub(crate) clips: Vec<GpuClipNode>,
     pub(crate) payloads: Vec<GpuPayload>,
+    pub(crate) inspector_params: Vec<GpuInspectorParams>,
     pub(crate) backdrops: Vec<BackdropRequest>,
     pub(crate) semantic_regions: Vec<unbound_app::SemanticRegion>,
     clip_stack: Vec<u32>,
@@ -51,6 +53,7 @@ impl<'a> UiCanvas<'a> {
             transforms: vec![GpuTransform::IDENTITY],
             clips: Vec::new(),
             payloads: Vec::new(),
+            inspector_params: Vec::new(),
             backdrops: Vec::new(),
             semantic_regions: Vec::new(),
             clip_stack: Vec::new(),
@@ -334,6 +337,26 @@ impl<'a> UiCanvas<'a> {
                 .with_symbol_shaper(&mut shaper);
             icon_ctx.resolve_widget_output(&mut output);
         }
+        if !output.inspector_params.is_empty() {
+            let inspector_offset = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
+            if inspector_offset != 0 {
+                for payload in &mut output.payloads {
+                    if let Some(idx) = payload.image_extended_inspector_idx() {
+                        *payload = payload
+                            .with_extended_inspector_idx(idx.saturating_add(inspector_offset));
+                    }
+                }
+                for overlay in &mut output.overlays {
+                    for payload in &mut overlay.payloads {
+                        if let Some(idx) = payload.image_extended_inspector_idx() {
+                            *payload = payload
+                                .with_extended_inspector_idx(idx.saturating_add(inspector_offset));
+                        }
+                    }
+                }
+            }
+            self.inspector_params.extend(output.inspector_params);
+        }
         let payload_offset = self.payloads.len() as u32;
         self.payloads.extend(output.payloads);
 
@@ -461,6 +484,7 @@ impl<'a> UiCanvas<'a> {
             primitives: self.primitives,
             payloads: self.payloads,
             clips: self.clips,
+            inspector_params: self.inspector_params,
             ..Default::default()
         };
         (out, self.backdrops)
@@ -489,7 +513,10 @@ impl<'a> UiCanvas<'a> {
         if let Some(first_backdrop) = self.backdrops.into_iter().next() {
             overlay = overlay.with_backdrop(first_backdrop);
         }
-        let mut out = WidgetOutput::default();
+        let mut out = WidgetOutput {
+            inspector_params: self.inspector_params,
+            ..Default::default()
+        };
         out.overlays.push(overlay);
         out
     }

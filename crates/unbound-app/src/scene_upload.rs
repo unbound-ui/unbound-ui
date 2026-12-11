@@ -6,7 +6,7 @@
 
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::frame::BackdropRequest;
-use unbound_gpu::{Camera, SceneUpload};
+use unbound_gpu::{Camera, Renderer, SceneUpload};
 use unbound_theme::{AcrylicPreset, AcrylicRecipe, Palette, ThemeKind, Token};
 use unbound_widgets::BackdropRequest as WidgetBackdrop;
 
@@ -93,6 +93,20 @@ pub fn collect_backdrops(
         &unbound_theme::win11::dark(),
         true,
     )
+}
+
+/// 将场景收集器中的本帧 64B 扩展 HDR 检视参数同步至 GPU 渲染器。
+///
+/// 无扩展检视参数时显式清空渲染器槽位，确保前一帧的检视参数不会跨帧残留。
+pub fn sync_scene_inspector_params(
+    renderer: &mut Renderer,
+    scene: &unbound_widgets::SceneCollector,
+) {
+    if scene.inspector_params.is_empty() {
+        renderer.clear_inspector_params();
+    } else {
+        renderer.write_inspector_params(&scene.inspector_params);
+    }
 }
 
 /// 由场景收集器构造 GPU 上传描述。

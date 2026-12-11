@@ -125,10 +125,12 @@ pub use unbound_widgets::{
 };
 
 pub use unbound_app::{
-    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, MeshShadingMode, MeshSurfaceTexture,
-    MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode, ViewPreset,
-    Viewport3DDragMode, Viewport3DEvent, Viewport3DNavigationConfig, Viewport3DNavigationPreset,
-    Viewport3DState, ViewportCamera3D, ViewportId, ViewportUpAxis,
+    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, ExternalTextureAddressMode, ExternalTextureFilter,
+    ExternalTextureFormat, HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams,
+    HdrNormalMode, HdrToneMapOp, ManagedExternalTextureDesc, MeshShadingMode, MeshSurfaceTexture,
+    MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode, TextureAddressMode,
+    ViewPreset, Viewport3DDragMode, Viewport3DEvent, Viewport3DNavigationConfig,
+    Viewport3DNavigationPreset, Viewport3DState, ViewportCamera3D, ViewportId, ViewportUpAxis,
 };
 pub use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
@@ -192,10 +194,28 @@ pub use unbound_app::flyout::{
 
 #[cfg(test)]
 mod reexport_tests {
-    use super::RectAnchor;
+    use super::{
+        ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, HdrAlphaMode,
+        HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
+        ManagedExternalTextureDesc, RectAnchor, TextureAddressMode,
+    };
 
     #[test]
     fn facade_and_widgets_reexport_rect_anchor() {
         assert_eq!(RectAnchor::default(), unbound_widgets::RectAnchor::Center);
+    }
+
+    #[test]
+    fn facade_reexports_hdr_inspector_and_managed_external_texture_types() {
+        let params = HdrInspectorParams::default();
+        assert_eq!(params.tone_map, HdrToneMapOp::AcesFilmic);
+        assert_eq!(params.alpha_mode, HdrAlphaMode::Straight);
+        assert_eq!(params.normal_mode, HdrNormalMode::None);
+        assert_eq!(params.channel_mode, HdrChannelMode::Rgba);
+        let _diag = HdrDiagnosticsConfig::default();
+        let _fmt = ExternalTextureFormat::Rgba16Float;
+        let _filter = ExternalTextureFilter::Linear;
+        let _addr: ExternalTextureAddressMode = TextureAddressMode::ClampToEdge;
+        let _desc = ManagedExternalTextureDesc::new(1, 1, false);
     }
 }
