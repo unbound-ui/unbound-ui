@@ -94,6 +94,10 @@ pub enum Target {
     ContentNavRoadmap(u8),
     /// 侧边栏独立视图切换器中的轻量 Planned 显隐开关（`0` = 仅看已实现，`1` = 含规划中）。
     ControlPlannedToggle(u8),
+    /// 主壳层全局真实自更新提示横幅根标识。
+    ShellUpdateBanner,
+    /// 主壳层侧边栏/顶栏真实自更新状态徽标。
+    ShellUpdateBadge,
 }
 
 const TAG_NAV_TOGGLE: u64 = 1;
@@ -138,6 +142,8 @@ const TAG_PARITY_LIST_SCROLLBAR: u64 = 40;
 const TAG_CONTROL_PLANNED_TOGGLE: u64 = 41;
 const TAG_HUD_OVERLAY: u64 = 42;
 const TAG_DEVTOOLS: u64 = 43;
+const TAG_SHELL_UPDATE_BANNER: u64 = 44;
+const TAG_SHELL_UPDATE_BADGE: u64 = 45;
 
 /// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
@@ -212,6 +218,8 @@ pub const fn id(target: Target) -> u64 {
         Target::NavRoadmap(idx) => tag(TAG_NAV_ROADMAP) | idx as u64,
         Target::ContentNavRoadmap(idx) => tag(TAG_CONTENT_NAV_ROADMAP) | idx as u64,
         Target::ControlPlannedToggle(mode) => tag(TAG_CONTROL_PLANNED_TOGGLE) | mode as u64,
+        Target::ShellUpdateBanner => tag(TAG_SHELL_UPDATE_BANNER),
+        Target::ShellUpdateBadge => tag(TAG_SHELL_UPDATE_BADGE),
     }
 }
 
@@ -276,6 +284,8 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_NAV_ROADMAP => Target::NavRoadmap((low & 0xff) as u8),
         TAG_CONTENT_NAV_ROADMAP => Target::ContentNavRoadmap((low & 0xff) as u8),
         TAG_CONTROL_PLANNED_TOGGLE => Target::ControlPlannedToggle((low & 0xff) as u8),
+        TAG_SHELL_UPDATE_BANNER => Target::ShellUpdateBanner,
+        TAG_SHELL_UPDATE_BADGE => Target::ShellUpdateBadge,
         _ => return None,
     })
 }
@@ -325,6 +335,8 @@ mod tests {
             Target::NavTreeModeToggle(1),
             Target::RoadmapFilterToggle(1),
             Target::ControlPlannedToggle(1),
+            Target::ShellUpdateBanner,
+            Target::ShellUpdateBadge,
         ];
         for target in targets {
             assert_eq!(decode(id(target)), Some(target), "{target:?}");

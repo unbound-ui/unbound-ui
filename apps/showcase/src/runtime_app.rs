@@ -545,6 +545,7 @@ impl Application for GalleryApp {
         ctx.theme = crate::theme::kind(self.state.theme == ThemeMode::Dark);
         ctx.set_locale_enum(self.state.locale);
         self.mount_default_tray(ctx);
+        let _ = self.updater.on_startup(&mut self.state.settings_state);
         // 若启动时即停留在 `Viewport3D` 组件页（例如 `--shot` 或 L3 离屏测试），
         // 在初始化阶段同步入队 `Register + UploadMesh`，确保首帧即完成离屏 3D 渲染。
         self.sync_viewport_3d_ops(ctx);
@@ -601,10 +602,27 @@ impl Application for GalleryApp {
                     if let Some(target) = target::decode(node) {
                         self.triple_click_editor(target);
                     }
-                } else if self.state.active_page == PageId::Settings
-                    && crate::pages::settings::handle_settings_click(node, &mut self.state, ctx)
-                {
-                    self.sync_backdrop_plan();
+                } else if self.handle_shell_updater_click(node, ctx) {
+                } else if self.state.active_page == PageId::Settings {
+                    match crate::pages::settings::handle_settings_click(
+                        node,
+                        &mut self.state,
+                        ctx,
+                        &mut self.updater,
+                    ) {
+                        crate::pages::settings::SettingsClickOutcome::Handled => {
+                            self.sync_backdrop_plan();
+                        }
+                        crate::pages::settings::SettingsClickOutcome::HostAction(action) => {
+                            self.sync_backdrop_plan();
+                            self.handle_updater_host_action(action, ctx);
+                        }
+                        crate::pages::settings::SettingsClickOutcome::NotHandled => {
+                            if !self.handle_viewport_3d_inspector_click(node, pos, ctx) {
+                                self.click(node, pos);
+                            }
+                        }
+                    }
                 } else if self.handle_viewport_3d_inspector_click(node, pos, ctx) {
                 } else {
                     self.click(node, pos);
@@ -708,7 +726,21 @@ impl Application for GalleryApp {
                 if vp_moved {
                     self.state.bump();
                 }
-                tick_moved = moved || vp_moved;
+                let updater_changed = self
+                    .updater
+                    .sync_to_settings(&mut self.state.settings_state);
+                let badge_animating = matches!(
+                    self.updater.active_badge_state(self.updater_badge_phase),
+                    unbound_widgets::UpdateStatusBadgeState::Downloading { .. }
+                );
+                if badge_animating {
+                    self.updater_badge_phase =
+                        (self.updater_badge_phase + dt * 0.85).rem_euclid(1.0);
+                }
+                if updater_changed {
+                    self.state.bump();
+                }
+                tick_moved = moved || vp_moved || updater_changed || badge_animating;
                 tick_needs_layout = needs_layout;
             }
             AppEvent::UiScaleChanged { scale } => {
@@ -1482,6 +1514,79 @@ impl GalleryApp {
     }
 
     /// 执行外壳排队的剪贴板动作。
+    fn handle_shell_updater_click(&mut self, node: u64, ctx: &mut AppContext) -> bool {
+        if node == target::id(Target::ShellUpdateBadge) {
+            self.open_updates_settings();
+            return true;
+        }
+        let banner_root = target::id(Target::ShellUpdateBanner);
+        if let Some(action) = unbound_widgets::update_banner_action_for_hit(banner_root, node) {
+            match self
+                .updater
+                .handle_banner_action(action, &mut self.state.settings_state)
+            {
+                crate::updater::BannerActionOutcome::None => {}
+                crate::updater::BannerActionOutcome::Dismissed
+                | crate::updater::BannerActionOutcome::RuntimeActionDispatched => {
+                    self.state.bump();
+                }
+                crate::updater::BannerActionOutcome::OpenUpdatesSettings => {
+                    self.open_updates_settings();
+                }
+                crate::updater::BannerActionOutcome::RequestAppExit(_) => {
+                    ctx.push_window_command(RuntimeWindowCommand::Close);
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_updater_host_action(
+        &mut self,
+        action: unbound_updater::BridgeHostAction,
+        ctx: &mut AppContext,
+    ) {
+        match action {
+            unbound_updater::BridgeHostAction::CopyToClipboard(text) => {
+                ctx.clipboard_set(&text);
+            }
+            unbound_updater::BridgeHostAction::OpenExternalUrl(url) => {
+                crate::updater::open_external_url(&url);
+            }
+            unbound_updater::BridgeHostAction::ExportNetworkProfileFile { suggested_toml } => {
+                ctx.clipboard_set(&suggested_toml);
+                self.state.settings_state.network.connectivity_status = Some(String::from(
+                    "Exported redacted network profile TOML to clipboard",
+                ));
+                self.state.bump();
+            }
+            unbound_updater::BridgeHostAction::BrowseLocalPackageFile => {
+                self.state.settings_state.updates.manual_download_expanded = Some(true);
+                self.state.bump();
+            }
+            unbound_updater::BridgeHostAction::ImportNetworkProfileFile => {
+                if let Some(raw) = ctx.clipboard_get() {
+                    match self.updater.runtime().import_network_profile_str(&raw) {
+                        Ok(view) => {
+                            self.state.settings_state.network = view;
+                            self.state.settings_state.network.connectivity_status =
+                                Some(String::from("Imported network profile from clipboard"));
+                        }
+                        Err(err) => {
+                            self.state.settings_state.network.connectivity_status =
+                                Some(format!("Failed to import profile from clipboard: {err}"));
+                        }
+                    }
+                    self.state.bump();
+                }
+            }
+            unbound_updater::BridgeHostAction::RequestAppExitAfterHandoff(_) => {
+                ctx.push_window_command(RuntimeWindowCommand::Close);
+            }
+        }
+    }
+
     fn drain_clipboard(&mut self, ctx: &mut AppContext) {
         while let Some(request) = self.take_clipboard_request() {
             match request {

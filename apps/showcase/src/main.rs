@@ -149,6 +149,7 @@ impl Showcase {
                 // 运行时负责对帧做 diff，因此外壳不得为同一结果再次扫描图元列表。
                 //
                 app.set_external_diff(true);
+                app.set_updater_startup_auto_check(true);
                 let mut rt = AppRuntime::new(app, Vec2::new(1440.0, 900.0));
                 // 物理隔离运行时字形缓存到高位图集层（8..），彻底避免与展厅自持的 `labels.cache`（0..8）槽位互相覆盖。
                 rt.set_glyph_base_layer(8);
@@ -1235,6 +1236,7 @@ impl PlatformApp for Showcase {
             flow = Flow::Exit;
         }
         if flow == Flow::Exit {
+            let _ = self.shell().on_app_exit();
             self.destroy_vulkan();
             return Flow::Exit;
         }
@@ -1274,6 +1276,7 @@ impl PlatformApp for Showcase {
 
 impl Drop for Showcase {
     fn drop(&mut self) {
+        let _ = self.shell().on_app_exit();
         self.destroy_vulkan();
     }
 }
@@ -1285,6 +1288,7 @@ impl Showcase {
         }
         // 在 0 FPS 渲染休眠短路之前始终排空托管托盘事件、上报主线程心跳并执行防僵尸检查。
         if self.drain_tray_and_runtime_commands(state, window) == Flow::Exit {
+            let _ = self.shell().on_app_exit();
             self.destroy_vulkan();
             return Flow::Exit;
         }

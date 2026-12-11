@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Unbound UI Showcase
+Comment=GPU-native component gallery and live self-updater showcase for Unbound UI
+Exec=showcase
+Icon=unbound-ui
+Terminal=false
+Categories=Development;GUIDesigner;
+StartupWMClass=unbound-ui-showcase

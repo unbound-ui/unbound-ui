@@ -358,6 +358,10 @@ pub struct GalleryApp {
     node_spans: rustc_hash::FxHashMap<u64, (u32, u32)>,
     /// 本帧实际运行的真实控件发射器，用于覆盖率门禁。
     emitted_widgets: rustc_hash::FxHashSet<unbound_widgets::WidgetCatalogId>,
+    /// 主壳层真实自更新闭环控制器（严格独立于 `Components` 页更新沙箱）。
+    pub updater: crate::updater::ShowcaseUpdater,
+    /// 主壳层更新状态徽标下载环动画相位（`0.0..1.0`）。
+    pub(crate) updater_badge_phase: f32,
     /// 由点击、导航或无障碍动作引发的焦点请求。
     ///
     /// 运行时拥有焦点管理器，因此外壳仅记录请求并在归约后交出。
@@ -474,6 +478,8 @@ impl GalleryApp {
         let labels = Labels::new();
         let mut state = GalleryState::default();
         state.text_render.report = labels.cache.report();
+        let mut updater = crate::updater::ShowcaseUpdater::new_default();
+        let _ = updater.sync_to_settings(&mut state.settings_state);
         let init_viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
         let init_nav_desc = build_navigation_view_desc(&state, init_viewport, None, true);
         let nav_view = NavigationViewState::from_desc(&init_nav_desc);
@@ -539,6 +545,8 @@ impl GalleryApp {
             frame_layout_stats: LayoutStats::default(),
             node_spans: rustc_hash::FxHashMap::default(),
             emitted_widgets: rustc_hash::FxHashSet::default(),
+            updater,
+            updater_badge_phase: 0.0,
             pending_focus: None,
             pending_blur: false,
             menu: unbound_widgets::context_menu::ContextMenuState::default(),
@@ -1146,6 +1154,36 @@ impl GalleryApp {
     /// [`crate::runtime_app::GalleryRuntime`] 安装此设置，使场景仅由运行时精确 diff 一次，
     /// 而非此处一次、彼处一次。
     ///
+    /// 替换主壳层的真实自更新控制器（供确定性离线测试或自定义发布端点使用）。
+    pub fn set_updater(&mut self, mut updater: crate::updater::ShowcaseUpdater) {
+        let _ = updater.sync_to_settings(&mut self.state.settings_state);
+        self.updater = updater;
+        self.state.bump();
+    }
+
+    /// 配置应用启动阶段是否按 `auto_check` 偏好自动触发后台更新检查。
+    pub fn set_updater_startup_auto_check(&mut self, enabled: bool) {
+        let updated = self.updater.clone().with_startup_auto_check(enabled);
+        self.updater = updated;
+    }
+
+    /// 导航至设置页的内置 `Updates` 模块。
+    pub fn open_updates_settings(&mut self) {
+        self.state.active_page = PageId::Settings;
+        self.state.settings_view_state.active_module = unbound_settings::SettingsModuleId::Builtin(
+            unbound_settings::BuiltinSettingsModule::Updates,
+        );
+        self.state.content_scroll = 0.0;
+        self.state.bump();
+    }
+
+    /// 应用正常退出临界区钩子：交接已暂存待应用的更新事务。
+    pub fn on_app_exit(
+        &self,
+    ) -> unbound_updater::UpdaterResult<Option<unbound_updater::ExternalUpdaterLaunchPlan>> {
+        self.updater.on_exit()
+    }
+
     pub fn set_external_diff(&mut self, external: bool) {
         self.external_diff = external;
     }
@@ -1791,6 +1829,8 @@ impl GalleryApp {
             tooltip,
             search_scroll_area,
             search_overlay_bounds,
+            updater,
+            updater_badge_phase,
             ..
         } = self;
         labels.set_raster_scale(scale);
@@ -1844,7 +1884,15 @@ impl GalleryApp {
         // 其余窗格行、Overlay 浮层与子菜单 Flyout 在页面内容之上发射，确保紧凑/极简浮层覆盖页面。
         draw_navigation_view_shell_backdrop(&mut canvas, &nav_output.output, &layout);
         draw_page(&mut canvas, state, &layout, &page_layout);
+        draw_shell_update_banner(&mut canvas, state, &layout, updater);
         draw_navigation_view_pane(&mut canvas, &nav_output.output, &resolved_nav_layout);
+        draw_shell_update_badge(
+            &mut canvas,
+            &layout,
+            &resolved_nav_layout,
+            updater,
+            *updater_badge_phase,
+        );
         draw_sidebar_grouping_switcher(&mut canvas, state, &layout, &resolved_nav_layout, nav_view);
         draw_hud(&mut canvas, state, &layout, page_layout.cards.len());
         *search_overlay_bounds = emit_showcase_search_overlay(
@@ -4188,6 +4236,9 @@ impl GalleryApp {
             }
             Target::ContentScrollbar | Target::ParityListScrollbar => {
                 // 滚动条在按压时生效，而非释放时。
+            }
+            Target::ShellUpdateBanner | Target::ShellUpdateBadge => {
+                // 主壳层全局更新横幅与徽标点击由 `runtime_app::handle_shell_updater_click` 消费。
             }
         }
     }
@@ -6948,6 +6999,115 @@ fn draw_navigation_view_pane(
             }
         }
     }
+}
+
+/// 绘制主壳层顶部全局真实自更新横幅（数据源为 `GalleryApp::updater`，与组件沙箱完全隔离）。
+fn draw_shell_update_banner(
+    canvas: &mut Canvas<'_>,
+    state: &GalleryState,
+    layout: &ShellLayout,
+    updater: &crate::updater::ShowcaseUpdater,
+) {
+    let Some(banner_state) = updater.active_banner_state() else {
+        return;
+    };
+    let width = (layout.content.size.x - 32.0).max(260.0);
+    if width <= 0.0 || layout.content.size.y < unbound_widgets::UPDATE_BANNER_DEFAULT_HEIGHT + 16.0
+    {
+        return;
+    }
+    let rect = Rect::new(
+        layout.content.origin.x + 16.0,
+        layout.content.origin.y + 10.0,
+        width,
+        unbound_widgets::UPDATE_BANNER_DEFAULT_HEIGHT,
+    );
+    let managed_readonly = matches!(
+        updater.bridge().banner_snapshot(),
+        unbound_updater::UpdateBannerSnapshot::Available {
+            managed_readonly: true,
+            ..
+        }
+    );
+    let node = target::id(Target::ShellUpdateBanner);
+    let desc = unbound_widgets::UpdateBannerDesc::new(rect, banner_state)
+        .with_labels(crate::updater::localized_banner_labels(
+            state.locale,
+            managed_readonly,
+        ))
+        .with_z(620);
+    let parts = unbound_widgets::UpdateBannerPartStates {
+        container: canvas.control_state(node, false, false),
+        primary: canvas.control_state(
+            unbound_widgets::update_banner_primary_node(node),
+            false,
+            false,
+        ),
+        secondary: canvas.control_state(
+            unbound_widgets::update_banner_secondary_node(node),
+            false,
+            false,
+        ),
+        dismiss: canvas.control_state(
+            unbound_widgets::update_banner_dismiss_node(node),
+            false,
+            false,
+        ),
+    };
+    let banner_layout = desc.layout();
+    let out =
+        unbound_widgets::emit_update_banner_with_shaper(node, &desc, parts, |text, r, size| {
+            let align = if r == banner_layout.text_rect {
+                AlignX::Start
+            } else {
+                AlignX::Center
+            };
+            canvas.layout_text(text, r, size, align, AlignY::Center).0
+        });
+    canvas.control_output(node, &out);
+}
+
+/// 在侧边栏 Settings 页脚（或折叠态顶栏品牌徽章旁）绘制主壳层全局真实更新状态徽标。
+fn draw_shell_update_badge(
+    canvas: &mut Canvas<'_>,
+    layout: &ShellLayout,
+    nav_layout: &NavigationViewLayout,
+    updater: &crate::updater::ShowcaseUpdater,
+    anim_phase: f32,
+) {
+    let badge_state = updater.active_badge_state(anim_phase);
+    if matches!(badge_state, unbound_widgets::UpdateStatusBadgeState::Hidden) {
+        return;
+    }
+    let settings_footer_id = target::id(Target::Footer(1));
+    let badge_rect = nav_layout
+        .rows
+        .iter()
+        .find(|row| row.item_id() == Some(settings_footer_id))
+        .map(|row| {
+            let size = 14.0;
+            Rect::new(
+                (row.rect.max().x - size - 10.0).max(row.rect.origin.x + 4.0),
+                row.rect.center().y - size * 0.5,
+                size,
+                size,
+            )
+        })
+        .unwrap_or_else(|| {
+            Rect::new(
+                layout.top_bar.origin.x + 72.0,
+                layout.top_bar.origin.y + 10.0,
+                14.0,
+                14.0,
+            )
+        });
+    let node = target::id(Target::ShellUpdateBadge);
+    let desc = unbound_widgets::UpdateStatusBadgeDesc::new(badge_rect, badge_state)
+        .with_compact_dot(true)
+        .with_z(625);
+    let control = canvas.control_state(node, false, false);
+    let out = unbound_widgets::emit_update_status_badge(node, &desc, control, &[]);
+    canvas.control_output(node, &out);
 }
 
 fn draw_page(

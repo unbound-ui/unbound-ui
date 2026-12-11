@@ -58,7 +58,7 @@ pub const TOOLTIP_PRESETS: [&str; 3] = [
 pub fn build_showcase_icon_source(mode: TrayIconMode, status: TrayStatus) -> TrayIconSource {
     match mode {
         TrayIconMode::CustomRgba => TrayIconSource::rgba(build_showcase_tray_icon_frames(status)),
-        TrayIconMode::ThemeName => TrayIconSource::theme_name("applications-graphics"),
+        TrayIconMode::ThemeName => TrayIconSource::theme_name("unbound-ui"),
         TrayIconMode::AppDefault => TrayIconSource::app_default(),
     }
 }

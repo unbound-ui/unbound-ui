@@ -15,11 +15,17 @@ path = "src/lib.rs"
 name = "showcase"
 path = "src/main.rs"
 
+[[bin]]
+name = "showcase-updater"
+path = "src/bin/showcase-updater.rs"
+
 [dependencies]
 unbound-math.workspace = true
 unbound-gpu.workspace = true
 unbound-app.workspace = true
 unbound-settings.workspace = true
+unbound-updater.workspace = true
+pengj-updater.workspace = true
 unbound-workspace.workspace = true
 unbound-theme.workspace = true
 unbound-widgets.workspace = true

@@ -2,10 +2,10 @@
 //! lang-allow: bilingual settings module metadata; Chinese is the zh-CN half
 //!
 //! 展示下游桌面应用如何零样板接入框架级模块化设置系统：
-//! - 默认装配全部 5 大内置模块（Appearance、Background、Display、Language、Motion）；
+//! - 默认装配全部 7 大内置模块（Appearance、Background、Display、Language、Motion、Network、Updates）；
 //! - 额外注册自定义业务模块 `"showcase_custom"`（`"Showcase Demo"`）；
 //! - 向内置 `Appearance` 模块注入 Showcase 专属扩展行插槽（Pixel Snap 与 Live FPS HUD）；
-//! - 将设置事件流实时联动至 Showcase 的主题、缩放、语言、动效与窗口后景状态。
+//! - 将设置事件流实时联动至 Showcase 的主题、缩放、语言、动效、窗口后景与真实自更新运行时状态。
 
 use unbound_abi::{Align, Dim, Edges, Position, RawNodeDesc};
 use unbound_anim::MotionPolicy;
@@ -20,10 +20,12 @@ use unbound_settings::{
     backdrop_preference_to_window_backdrop,
 };
 use unbound_theme::{ReducedMotionMode, ThemeKind, ThemePreference, Token, typography};
+use unbound_updater::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::SwitchDesc;
 
 use crate::pages::{ExampleDef, PageInfo};
 use crate::state::{GalleryState, ThemeMode, ZOOM_STEPS};
+use crate::updater::ShowcaseUpdater;
 
 /// 自定义示例模块的稳定标识符。
 pub const SHOWCASE_CUSTOM_MODULE_ID: &str = "showcase_custom";
@@ -39,8 +41,6 @@ pub const ACTION_EXTRA_PIXEL_SNAP: u64 = 0x5348_5345_5454_1001;
 pub const ACTION_EXTRA_HUD_OVERLAY: u64 = 0x5348_5345_5454_1002;
 /// 自定义模块 `"showcase_custom"`：遥测数据上报开关动作键。
 pub const ACTION_CUSTOM_TELEMETRY_OPT_IN: u64 = 0x5348_5345_5454_2001;
-/// 自定义模块 `"showcase_custom"`：自动检查更新开关动作键。
-pub const ACTION_CUSTOM_AUTO_UPDATES: u64 = 0x5348_5345_5454_2002;
 /// 自定义模块 `"showcase_custom"`：紧凑卡片密度开关动作键。
 pub const ACTION_CUSTOM_COMPACT_CARDS: u64 = 0x5348_5345_5454_2003;
 
@@ -57,7 +57,7 @@ pub const SETTINGS_INFO: PageInfo = PageInfo {
 pub const SETTINGS_EXAMPLES: &[ExampleDef] = &[];
 
 /// 构建 Showcase 专属的 [`SettingsRegistry`]：
-/// 保留全部 5 大内置模块，追加 1 个自定义示例模块 `"showcase_custom"`，
+/// 保留全部 7 大内置模块（含 Network 与 Updates），追加 1 个自定义示例模块 `"showcase_custom"`，
 /// 并向内置 `Appearance` 模块注入可搜索的扩展行元数据。
 #[must_use]
 pub fn build_showcase_settings_registry() -> SettingsRegistry {
@@ -132,22 +132,6 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 ],
             },
             SettingsItemMeta {
-                item_id: "showcase_custom.auto_updates".to_owned(),
-                module_id: custom_module_id.clone(),
-                subpage_id: None,
-                title_en: "Automatic update check".to_owned(),
-                title_zh: "自动检查更新".to_owned(),
-                description_en: "Periodically check for new Showcase demo builds on startup."
-                    .to_owned(),
-                description_zh: "启动时定期检查最新展厅演示构建版本。".to_owned(),
-                keywords: vec![
-                    "update".to_owned(),
-                    "check".to_owned(),
-                    "startup".to_owned(),
-                    "更新".to_owned(),
-                ],
-            },
-            SettingsItemMeta {
                 item_id: "showcase_custom.compact_cards".to_owned(),
                 module_id: custom_module_id,
                 subpage_id: None,
@@ -174,7 +158,6 @@ struct ShowcaseSettingsHooks {
     pixel_snap: bool,
     show_hud: bool,
     telemetry_opt_in: bool,
-    auto_updates: bool,
     compact_cards: bool,
     theme_summary: String,
     scale_summary: String,
@@ -321,17 +304,6 @@ impl SettingsRenderHooks for ShowcaseSettingsHooks {
         );
         Self::render_toggle_row(
             view,
-            mix_key(ACTION_CUSTOM_AUTO_UPDATES, 0x20),
-            ACTION_CUSTOM_AUTO_UPDATES,
-            self.locale.pick("Automatic update check", "自动检查更新"),
-            self.locale.pick(
-                "Check for updated Showcase builds automatically on launch.",
-                "启动时自动检查最新展厅演示构建版本。",
-            ),
-            self.auto_updates,
-        );
-        Self::render_toggle_row(
-            view,
             mix_key(ACTION_CUSTOM_COMPACT_CARDS, 0x20),
             ACTION_CUSTOM_COMPACT_CARDS,
             self.locale
@@ -374,7 +346,6 @@ pub fn render_settings_page(
         pixel_snap: state.pixel_snap,
         show_hud: state.show_hud,
         telemetry_opt_in: state.custom_telemetry_opt_in,
-        auto_updates: state.custom_auto_updates,
         compact_cards: state.custom_compact_cards,
         theme_summary,
         scale_summary,
@@ -599,48 +570,78 @@ pub fn apply_settings_event_to_showcase(
     state.bump();
 }
 
-/// 同步设置视图内的文本输入框（搜索框与 Hex 颜色输入框）最新缓冲值。
+/// 同步设置视图内的文本输入框（搜索框、Hex 颜色、网络代理与离线安装包路径/SHA-256）最新缓冲值。
 pub fn sync_settings_text_inputs(ctx: &AppContext, state: &mut GalleryState) -> bool {
     let prev_query = state.settings_view_state.search_query.clone();
     let prev_hex = state.settings_view_state.hex_input.clone();
+    let prev_proxy_host = state.settings_view_state.proxy_host_input.clone();
+    let prev_proxy_port = state.settings_view_state.proxy_port_input.clone();
+    let prev_proxy_bypass = state.settings_view_state.proxy_bypass_input.clone();
+    let prev_local_path = state.settings_view_state.local_package_path_input.clone();
+    let prev_local_sha = state.settings_view_state.local_package_sha256_input.clone();
+
     SettingsActionDecoder::sync_text_inputs(ctx, &mut state.settings_view_state);
+
+    if state.settings_view_state.local_package_path_input != prev_local_path {
+        state.settings_state.updates.local_package_path =
+            state.settings_view_state.local_package_path_input.clone();
+    }
+    if state.settings_view_state.local_package_sha256_input != prev_local_sha {
+        state.settings_state.updates.local_package_sha256 =
+            state.settings_view_state.local_package_sha256_input.clone();
+    }
+
     let changed = state.settings_view_state.search_query != prev_query
-        || state.settings_view_state.hex_input != prev_hex;
+        || state.settings_view_state.hex_input != prev_hex
+        || state.settings_view_state.proxy_host_input != prev_proxy_host
+        || state.settings_view_state.proxy_port_input != prev_proxy_port
+        || state.settings_view_state.proxy_bypass_input != prev_proxy_bypass
+        || state.settings_view_state.local_package_path_input != prev_local_path
+        || state.settings_view_state.local_package_sha256_input != prev_local_sha;
     if changed {
         state.bump();
     }
     changed
 }
 
-/// 处理设置页面内控件的点击动作（含扩展行插槽、自定义模块与内置设置事件解码）。
-///
-/// 若 `node` 属于设置页面动作并已被消费，返回 `true`。
-pub fn handle_settings_click(node: u64, state: &mut GalleryState, ctx: &mut AppContext) -> bool {
+/// 设置页点击分发结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsClickOutcome {
+    /// 目标节点不属于设置页控件。
+    NotHandled,
+    /// 设置页已消费并完成状态归约。
+    Handled,
+    /// 设置页已消费并需要桌面宿主执行平台边界动作（剪贴板、外部链接、文件框或退出交接）。
+    HostAction(BridgeHostAction),
+}
+
+/// 处理设置页面内控件的点击动作（含扩展行插槽、自定义模块、内置设置事件与真实更新桥接）。
+pub fn handle_settings_click(
+    node: u64,
+    state: &mut GalleryState,
+    ctx: &mut AppContext,
+    updater: &mut ShowcaseUpdater,
+) -> SettingsClickOutcome {
     match node {
         ACTION_EXTRA_PIXEL_SNAP => {
             state.pixel_snap = !state.pixel_snap;
             state.bump();
-            return true;
+            return SettingsClickOutcome::Handled;
         }
         ACTION_EXTRA_HUD_OVERLAY => {
             state.show_hud = !state.show_hud;
             state.bump();
-            return true;
+            return SettingsClickOutcome::Handled;
         }
         ACTION_CUSTOM_TELEMETRY_OPT_IN => {
             state.custom_telemetry_opt_in = !state.custom_telemetry_opt_in;
             state.bump();
-            return true;
-        }
-        ACTION_CUSTOM_AUTO_UPDATES => {
-            state.custom_auto_updates = !state.custom_auto_updates;
-            state.bump();
-            return true;
+            return SettingsClickOutcome::Handled;
         }
         ACTION_CUSTOM_COMPACT_CARDS => {
             state.custom_compact_cards = !state.custom_compact_cards;
             state.bump();
-            return true;
+            return SettingsClickOutcome::Handled;
         }
         _ => {}
     }
@@ -663,11 +664,23 @@ pub fn handle_settings_click(node: u64, state: &mut GalleryState, ctx: &mut AppC
     };
 
     if let Some(event) = decoded {
-        apply_event(&mut state.settings_state, &event);
-        apply_settings_event_to_showcase(state, &event, ctx);
-        return true;
+        match updater.handle_settings_event(&event, &mut state.settings_state) {
+            BridgeEventOutcome::Handled => {
+                state.bump();
+                return SettingsClickOutcome::Handled;
+            }
+            BridgeEventOutcome::HostAction(action) => {
+                state.bump();
+                return SettingsClickOutcome::HostAction(action);
+            }
+            BridgeEventOutcome::Ignored => {
+                apply_event(&mut state.settings_state, &event);
+                apply_settings_event_to_showcase(state, &event, ctx);
+                return SettingsClickOutcome::Handled;
+            }
+        }
     }
-    false
+    SettingsClickOutcome::NotHandled
 }
 
 #[cfg(test)]
@@ -681,8 +694,8 @@ mod tests {
         let registry = build_showcase_settings_registry();
         let modules = registry.modules();
         assert!(
-            modules.len() >= 6,
-            "expected 5 builtin modules + 1 showcase custom module"
+            modules.len() >= 8,
+            "expected 7 builtin modules + 1 showcase custom module"
         );
         for module in modules {
             assert!(
