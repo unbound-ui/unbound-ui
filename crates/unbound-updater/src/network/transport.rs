@@ -1,40 +1,119 @@
 //! 统一出站 HTTP 传输客户端工厂（[`MirrorHttpClient`]）、302 链防环重写、
-//! 认证头剥离与手动只读镜像探针测速。
+//! 单流 HTTP `Range` 磁盘断点续传、指数退避重试、认证头剥离与手动只读镜像探针测速。
 //!
 //! 本模块既服务于 `UpdateCoordinator` 增量下载，也可直接暴露给宿主应用的其他资产/扩展下载器，
 //! 使全应用共享同一套 [`SharedNetworkProfile`] 代理与镜像策略：
 //! - 严格禁用 `reqwest` 自动重定向，由本引擎显式驱动 302 重定向链以支持跳后镜像续配与防环；
 //! - 只要发生镜像重写或跨域重定向，强制剥离 `Authorization`、`Cookie` 与 `Proxy-Authorization` 请求头；
 //! - 仅对显式声明 `allow_mirror = true` 的公开只读请求启用镜像重写；
+//! - 结合 [`MirrorHealthTracker`] 对会话内连续失败镜像自动降权与临时熔断回退；
+//! - 通过 [`MirrorHttpClient::download_to_file_resumable`] 支持 `<dest>.part` 与 `<dest>.part.meta.json`
+//!   单流磁盘断点续传、跨镜像总长度校验、单候选指数退避重试及终态 SHA-256 强制校验；
 //! - 镜像测速仅由调用方手动触发，采用 `HEAD` 回退 `Range: bytes=0-0` `GET`，严禁后台静默轮询。
 
 use std::collections::HashSet;
-use std::io::Read;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use pengj_updater::{UpdateError, sha256_hex};
 use reqwest::Method;
 use reqwest::blocking::Client;
 use reqwest::header::{
-    AUTHORIZATION, COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, PROXY_AUTHORIZATION,
-    RANGE, USER_AGENT,
+    AUTHORIZATION, CONTENT_RANGE, COOKIE, ETAG, HeaderMap, HeaderName, HeaderValue, IF_RANGE,
+    LAST_MODIFIED, LOCATION, PROXY_AUTHORIZATION, RANGE, RETRY_AFTER, USER_AGENT,
 };
 use reqwest::redirect::Policy;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::error::{UpdaterError, UpdaterResult};
 use crate::network::mirror::{
-    MirrorLatencyBand, MirrorProbeResult, UrlMirrorRule, build_rewrite_candidates, is_same_origin,
+    MirrorHealthTracker, MirrorLatencyBand, MirrorProbeResult, UrlMirrorRule,
+    build_rewrite_candidates_with_health, is_same_origin,
 };
-use crate::network::profile::SharedNetworkProfile;
+use crate::network::profile::{SharedNetworkProfile, write_file_atomic_private};
 use crate::network::proxy::{NetworkProxyConfig, ProxyMode};
 
 /// 默认最大 HTTP 重定向跳数。
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
 
+/// 单候选失败后默认最大重试次数（默认 `2`，即单候选最多尝试 3 次）。
+pub const DEFAULT_CANDIDATE_MAX_RETRIES: u32 = 2;
+
+/// 指数退避默认基础间隔（毫秒）。
+pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 500;
+
+/// 指数退避默认最大间隔上限（毫秒）。
+pub const DEFAULT_RETRY_MAX_DELAY_MS: u64 = 10_000;
+
+/// 默认退避轮询步长（毫秒），用于实时响应暂停与取消令牌。
+const DEFAULT_RETRY_POLL_STEP_MS: u64 = 50;
+
+/// 遵守 `Retry-After` 响应头时的安全最大等待上限（秒）。
+const MAX_RETRY_AFTER_SECS: u64 = 60;
+
 /// 单次流式下载块进度回调：`(已下载字节, 可选总字节, 当前命中镜像名称)`。
 pub type DownloadChunkCallback<'a> = &'a mut dyn FnMut(u64, Option<u64>, Option<&str>);
+
+/// 可注入的退避等待钩子（参数：等待时长、取消令牌、暂停令牌）。
+///
+/// 返回 `Ok(())` 表示等待完成；返回 `Err(UpdaterError::Cancelled | UpdaterError::Paused)` 表示提前中断。
+pub type BackoffSleeper = Arc<
+    dyn Fn(Duration, Option<&AtomicBool>, Option<&AtomicBool>) -> UpdaterResult<()> + Send + Sync,
+>;
+
+/// 单候选指数退避重试策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// 单候选失败后最多重试次数（`0` 表示不重试，默认 `2`）。
+    pub max_retries: u32,
+    /// 指数退避基础间隔（毫秒，默认 `500`）。
+    pub base_delay_ms: u64,
+    /// 指数退避最大间隔上限（毫秒，默认 `10_000`）。
+    pub max_delay_ms: u64,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: DEFAULT_CANDIDATE_MAX_RETRIES,
+            base_delay_ms: DEFAULT_RETRY_BASE_DELAY_MS,
+            max_delay_ms: DEFAULT_RETRY_MAX_DELAY_MS,
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// 计算第 `retry_index`（从 0 开始）次重试的退避等待时长。
+    ///
+    /// 若服务端返回有效 `Retry-After` 则优先遵守（受上限保护）；
+    /// 否则执行 `base_delay_ms * 2^retry_index` 并叠加确定性有界抖动。
+    #[must_use]
+    pub fn compute_delay(
+        &self,
+        retry_index: u32,
+        retry_after: Option<Duration>,
+        jitter_seed: u64,
+    ) -> Duration {
+        if let Some(ra) = retry_after {
+            let cap = Duration::from_secs(MAX_RETRY_AFTER_SECS)
+                .max(Duration::from_millis(self.max_delay_ms));
+            return ra.min(cap);
+        }
+        let shift = retry_index.min(10);
+        let exp = self
+            .base_delay_ms
+            .saturating_mul(1u64.checked_shl(shift).unwrap_or(u64::MAX));
+        let capped = exp.min(self.max_delay_ms.max(self.base_delay_ms));
+        let jitter_span = (self.base_delay_ms / 4).max(1);
+        let jitter = jitter_seed % jitter_span;
+        Duration::from_millis(capped.saturating_add(jitter))
+    }
+}
 
 /// 单次出站请求控制选项。
 #[derive(Debug, Clone)]
@@ -47,6 +126,10 @@ pub struct MirrorRequestOptions {
     pub max_redirects: usize,
     /// 可选取消令牌。
     pub cancel_flag: Option<Arc<AtomicBool>>,
+    /// 可选暂停令牌（触发时立即中断下载并保留 `.part` 断点文件）。
+    pub pause_flag: Option<Arc<AtomicBool>>,
+    /// 可选重试计数器（供上层协调器在 `Failed` 态汇报累计重试次数）。
+    pub retry_counter: Option<Arc<AtomicU32>>,
 }
 
 impl Default for MirrorRequestOptions {
@@ -56,6 +139,8 @@ impl Default for MirrorRequestOptions {
             headers: HeaderMap::new(),
             max_redirects: DEFAULT_MAX_REDIRECTS,
             cancel_flag: None,
+            pause_flag: None,
+            retry_counter: None,
         }
     }
 }
@@ -84,13 +169,178 @@ pub struct HttpDownloadResponse {
     pub active_mirror_name: Option<String>,
 }
 
-/// 基于 [`SharedNetworkProfile`] 构造统一出站 `reqwest::blocking::Client` 的工厂与镜像传输执行器。
+/// `<dest>.part.meta.json` 磁盘断点续传 sidecar 元信息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumablePartMeta {
+    /// 原始制品 URL。
+    pub origin_url: String,
+    /// 最近一次响应的 `ETag`（若有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    /// 最近一次响应的 `Last-Modified`（若有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    /// 远端制品总字节数（若已知）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    /// 预期整文件小写十六进制 SHA-256（若调用方提供）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    /// 目标版本号（用于按版本缓存关联）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 最近一次写入该 `.part` 的镜像规则 ID（直连原站时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_mirror_id: Option<String>,
+    /// 最近一次写入该 `.part` 的实际来源 URL（用于判定是否同源以决定是否附带 `If-Range`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_source_url: Option<String>,
+}
+
+/// 磁盘流式断点续传下载请求参数。
 #[derive(Debug, Clone)]
+pub struct ResumableDownloadRequest {
+    /// 最终目标落盘路径（下载中写入 `<dest>.part`，校验通过后原子重命名为 `dest_path`）。
+    pub dest_path: PathBuf,
+    /// 预期整文件小写十六进制 SHA-256（若提供则在下载终态强制校验；续传失败时自动删 `.part` 干净重下 1 次）。
+    pub expected_sha256: Option<String>,
+    /// 可选预期总字节数。
+    pub expected_total_bytes: Option<u64>,
+    /// 可选目标版本号（写入 sidecar 元信息）。
+    pub version: Option<String>,
+    /// 出站请求控制选项。
+    pub options: MirrorRequestOptions,
+    /// 单候选指数退避重试策略。
+    pub retry_policy: RetryPolicy,
+}
+
+impl ResumableDownloadRequest {
+    /// 构造公开只读制品的默认断点续传请求。
+    #[must_use]
+    pub fn public_read_only(dest_path: PathBuf) -> Self {
+        Self {
+            dest_path,
+            expected_sha256: None,
+            expected_total_bytes: None,
+            version: None,
+            options: MirrorRequestOptions::public_read_only(),
+            retry_policy: RetryPolicy::default(),
+        }
+    }
+}
+
+/// 磁盘断点续传下载完成结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDownloadResponse {
+    /// 最终落盘文件路径。
+    pub dest_path: PathBuf,
+    /// 最终文件总字节数。
+    pub total_bytes: u64,
+    /// 整文件实际 SHA-256（小写十六进制）。
+    pub sha256: String,
+    /// 最终命中的 HTTP 状态码（复用已校验本地缓存时为 `200`）。
+    pub status_code: u16,
+    /// 最终实际请求的 URL。
+    pub final_url: String,
+    /// 最终命中的镜像规则名称（直连原站时为 `None`）。
+    pub active_mirror_name: Option<String>,
+    /// 本次下载是否从已有 `.part` 断点续传恢复。
+    pub resumed_from_part: bool,
+    /// 本次下载发生的重试次数。
+    pub retry_count: u32,
+}
+
+/// 解析后的 HTTP `Content-Range` 响应头。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParsedContentRange {
+    /// 字节区间：`bytes <start>-<end>/<total>`（`total` 为 `*` 时为 `None`）。
+    Range {
+        /// 起始偏移（含）。
+        start: u64,
+        /// 结束偏移（含）。
+        end: u64,
+        /// 资源总长度（若服务端提供）。
+        total: Option<u64>,
+    },
+    /// 仅返回总长度（常用于 `416 Range Not Satisfiable`：`bytes */<total>`）。
+    Unsatisfied {
+        /// 资源总长度。
+        total: u64,
+    },
+}
+
+/// 构造 `<dest>.part` 临时断点文件路径。
+#[must_use]
+pub fn part_file_path(dest: &Path) -> PathBuf {
+    let mut os = dest.as_os_str().to_os_string();
+    os.push(".part");
+    PathBuf::from(os)
+}
+
+/// 构造 `<dest>.part.meta.json` sidecar 元信息路径。
+#[must_use]
+pub fn part_meta_path(dest: &Path) -> PathBuf {
+    let mut os = dest.as_os_str().to_os_string();
+    os.push(".part.meta.json");
+    PathBuf::from(os)
+}
+
+/// 解析 HTTP `Content-Range` 响应头（支持 `bytes start-end/total` 与 `bytes */total`）。
+#[must_use]
+pub fn parse_content_range(raw: &str) -> Option<ParsedContentRange> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("bytes ")
+        .or_else(|| trimmed.strip_prefix("BYTES "))?;
+    let (range_part, total_part) = rest.split_once('/')?;
+    let range_part = range_part.trim();
+    let total_part = total_part.trim();
+
+    if range_part == "*" {
+        let total = total_part.parse::<u64>().ok()?;
+        return Some(ParsedContentRange::Unsatisfied { total });
+    }
+
+    let (start_str, end_str) = range_part.split_once('-')?;
+    let start = start_str.trim().parse::<u64>().ok()?;
+    let end = end_str.trim().parse::<u64>().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = if total_part == "*" {
+        None
+    } else {
+        Some(total_part.parse::<u64>().ok()?)
+    };
+    Some(ParsedContentRange::Range { start, end, total })
+}
+
+/// 解析 `Retry-After` 响应头中的整数秒数（不合法时返回 `None`）。
+#[must_use]
+pub fn parse_retry_after_header(val: &HeaderValue) -> Option<Duration> {
+    let secs = val.to_str().ok()?.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs))
+}
+
+/// 基于 [`SharedNetworkProfile`] 构造统一出站 `reqwest::blocking::Client` 的工厂与镜像传输执行器。
+#[derive(Clone)]
 pub struct MirrorHttpClient {
     profile: SharedNetworkProfile,
     user_agent: String,
     proxied_client: Client,
     direct_client: Client,
+    health_tracker: Arc<Mutex<MirrorHealthTracker>>,
+    backoff_sleeper: Option<BackoffSleeper>,
+}
+
+impl std::fmt::Debug for MirrorHttpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MirrorHttpClient")
+            .field("profile", &self.profile)
+            .field("user_agent", &self.user_agent)
+            .field("has_custom_sleeper", &self.backoff_sleeper.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MirrorHttpClient {
@@ -108,7 +358,29 @@ impl MirrorHttpClient {
             user_agent: ua,
             proxied_client,
             direct_client,
+            health_tracker: Arc::new(Mutex::new(MirrorHealthTracker::default())),
+            backoff_sleeper: None,
         })
+    }
+
+    /// 注入自定义退避等待钩子（便于离线确定性单测避免真实 `sleep`）。
+    #[must_use]
+    pub fn with_backoff_sleeper(mut self, sleeper: BackoffSleeper) -> Self {
+        self.backoff_sleeper = Some(sleeper);
+        self
+    }
+
+    /// 注入自定义会话镜像健康度追踪器（便于跨客户端共享或测试自定义熔断阈值）。
+    #[must_use]
+    pub fn with_health_tracker(mut self, tracker: Arc<Mutex<MirrorHealthTracker>>) -> Self {
+        self.health_tracker = tracker;
+        self
+    }
+
+    /// 获取会话内镜像健康度追踪器句柄。
+    #[must_use]
+    pub fn health_tracker(&self) -> Arc<Mutex<MirrorHealthTracker>> {
+        Arc::clone(&self.health_tracker)
     }
 
     /// 导出底层遵循代理配置的 `reqwest::blocking::Client`（供宿主资产下载器复用）。
@@ -135,7 +407,38 @@ impl MirrorHttpClient {
         &self.user_agent
     }
 
-    /// 下载完整字节内容（支持镜像重写、302 链防环、认证头剥离、自动回退原站与流式进度回调）。
+    fn sleep_backoff(
+        &self,
+        delay: Duration,
+        cancel_flag: Option<&AtomicBool>,
+        pause_flag: Option<&AtomicBool>,
+    ) -> UpdaterResult<()> {
+        if let Some(ref sleeper) = self.backoff_sleeper {
+            sleeper(delay, cancel_flag, pause_flag)
+        } else {
+            default_interruptible_sleep(delay, cancel_flag, pause_flag)
+        }
+    }
+
+    fn record_mirror_success(&self, rule_id: Option<&str>) {
+        if let Some(rid) = rule_id {
+            self.health_tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record_success(rid);
+        }
+    }
+
+    fn record_mirror_failure(&self, rule_id: Option<&str>) {
+        if let Some(rid) = rule_id {
+            self.health_tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record_failure(rid);
+        }
+    }
+
+    /// 下载完整字节内容（支持镜像重写、会话健康度降权、302 链防环、认证头剥离、自动回退原站与流式进度回调）。
     pub fn get_bytes(
         &self,
         origin_url: &str,
@@ -146,6 +449,536 @@ impl MirrorHttpClient {
             UpdaterError::InvalidUrl(format!("failed to parse `{origin_url}`: {err}"))
         })?;
         self.execute_get(&parsed_origin, options, &mut on_chunk)
+    }
+
+    /// 单流 HTTP `Range` 磁盘断点续传下载（写入 `<dest>.part` 与 `<dest>.part.meta.json`）。
+    ///
+    /// - 若 `dest_path` 已存在且与 `expected_sha256` 一致，直接复用缓存零网络请求；
+    /// - 存在 `.part` 时发送 `Range: bytes=<offset>-`，仅同源时附带 `If-Range`，跨镜像切换通过
+    ///   `Content-Range` 总长度一致性兜底；
+    /// - 完整处理 `206 Partial Content`、`200 OK` 与 `416 Range Not Satisfiable`；
+    /// - 单候选遇瞬断 I/O、5xx、429 时执行指数退避重试（含 `Retry-After` 与实时响应暂停/取消），
+    ///   耗尽后记录会话失败降权并无缝切换下一镜像或原站续传同一 `.part`；
+    /// - 下载完成后强制校验 SHA-256；若来自续传的 `.part` 校验失败，自动删除 `.part` 并干净重下 1 次。
+    pub fn download_to_file_resumable(
+        &self,
+        origin_url: &str,
+        req: &ResumableDownloadRequest,
+        mut on_chunk: Option<DownloadChunkCallback<'_>>,
+    ) -> UpdaterResult<FileDownloadResponse> {
+        let parsed_origin = Url::parse(origin_url).map_err(|err| {
+            UpdaterError::InvalidUrl(format!("failed to parse `{origin_url}`: {err}"))
+        })?;
+
+        let cancel_flag = req.options.cancel_flag.as_deref();
+        let pause_flag = req.options.pause_flag.as_deref();
+        check_control_flags(cancel_flag, pause_flag)?;
+
+        if let Some(parent) = req.dest_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let part_path = part_file_path(&req.dest_path);
+        let meta_path = part_meta_path(&req.dest_path);
+
+        // 若目标文件已落盘且哈希与预期完全一致，直接复用已校验缓存
+        if req.dest_path.is_file()
+            && let Some(ref expected) = req.expected_sha256
+            && let Ok((actual_sha, size)) = compute_file_sha256_and_len(&req.dest_path)
+            && actual_sha.eq_ignore_ascii_case(expected.trim())
+        {
+            let _ = fs::remove_file(&part_path);
+            let _ = fs::remove_file(&meta_path);
+            if let Some(cb) = on_chunk.as_mut() {
+                cb(size, Some(size), None);
+            }
+            return Ok(FileDownloadResponse {
+                dest_path: req.dest_path.clone(),
+                total_bytes: size,
+                sha256: actual_sha,
+                status_code: 200,
+                final_url: origin_url.to_string(),
+                active_mirror_name: None,
+                resumed_from_part: false,
+                retry_count: 0,
+            });
+        }
+
+        let mut total_retries: u32 = 0;
+
+        for clean_round in 0..=1u8 {
+            check_control_flags(cancel_flag, pause_flag)?;
+
+            let mut meta = load_compatible_part_meta(&meta_path, &part_path, origin_url, req);
+            let initial_part_len = part_file_len(&part_path);
+            let mut resumed_from_part = initial_part_len > 0 && clean_round == 0;
+            if clean_round > 0 {
+                let _ = fs::remove_file(&part_path);
+                let _ = fs::remove_file(&meta_path);
+                meta = fresh_part_meta(origin_url, req);
+            }
+
+            let transfer = self.execute_resumable_round(
+                &parsed_origin,
+                req,
+                &part_path,
+                &meta_path,
+                &mut meta,
+                &mut resumed_from_part,
+                &mut total_retries,
+                &mut on_chunk,
+            )?;
+
+            let (actual_sha, final_len) = compute_file_sha256_and_len(&part_path)?;
+            if let Some(ref expected) = req.expected_sha256 {
+                let expected_norm = expected.trim().to_ascii_lowercase();
+                if actual_sha != expected_norm {
+                    let _ = fs::remove_file(&part_path);
+                    let _ = fs::remove_file(&meta_path);
+                    // 来自续传的 `.part` 哈希不匹配时，自动清理并干净重下 1 次
+                    if resumed_from_part && clean_round == 0 {
+                        continue;
+                    }
+                    return Err(UpdaterError::CoreUpdate(UpdateError::ChecksumMismatch {
+                        asset: req.dest_path.display().to_string(),
+                        expected: expected_norm,
+                        actual: actual_sha,
+                    }));
+                }
+            }
+
+            atomic_replace_file(&part_path, &req.dest_path)?;
+            let _ = fs::remove_file(&meta_path);
+            self.record_mirror_success(transfer.rule_id.as_deref());
+
+            return Ok(FileDownloadResponse {
+                dest_path: req.dest_path.clone(),
+                total_bytes: final_len,
+                sha256: actual_sha,
+                status_code: transfer.status_code,
+                final_url: transfer.final_url,
+                active_mirror_name: transfer.active_mirror_name,
+                resumed_from_part,
+                retry_count: total_retries,
+            });
+        }
+
+        Err(UpdaterError::network(
+            "resumable download failed after clean redownload",
+            None,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_resumable_round(
+        &self,
+        origin_url: &Url,
+        req: &ResumableDownloadRequest,
+        part_path: &Path,
+        meta_path: &Path,
+        meta: &mut ResumablePartMeta,
+        resumed_from_part: &mut bool,
+        total_retries: &mut u32,
+        on_chunk: &mut Option<DownloadChunkCallback<'_>>,
+    ) -> UpdaterResult<CompletedPartTransfer> {
+        let cancel_flag = req.options.cancel_flag.as_deref();
+        let pause_flag = req.options.pause_flag.as_deref();
+
+        let candidates = self.build_ordered_candidates(origin_url, req.options.allow_mirror);
+        let mut last_err: Option<UpdaterError> = None;
+
+        for candidate in candidates {
+            check_control_flags(cancel_flag, pause_flag)?;
+
+            let mut attempt: u32 = 0;
+            let mut reset_416_used = false;
+            loop {
+                check_control_flags(cancel_flag, pause_flag)?;
+
+                let outcome = self.try_candidate_once(
+                    origin_url,
+                    &candidate,
+                    req,
+                    part_path,
+                    meta_path,
+                    meta,
+                    resumed_from_part,
+                    on_chunk,
+                );
+
+                match outcome {
+                    Ok(completed) => return Ok(completed),
+                    Err(CandidateAttemptError::Control(ctrl_err)) => return Err(ctrl_err),
+                    Err(CandidateAttemptError::Reset416AndRetry) if !reset_416_used => {
+                        reset_416_used = true;
+                        let _ = fs::remove_file(part_path);
+                        let _ = fs::remove_file(meta_path);
+                        *meta = fresh_part_meta(origin_url.as_str(), req);
+                        *resumed_from_part = false;
+                    }
+                    Err(CandidateAttemptError::Retryable { err, retry_after }) => {
+                        if attempt < req.retry_policy.max_retries {
+                            let delay = req.retry_policy.compute_delay(
+                                attempt,
+                                retry_after,
+                                u64::from(*total_retries).wrapping_add(u64::from(attempt)),
+                            );
+                            attempt = attempt.saturating_add(1);
+                            *total_retries = total_retries.saturating_add(1);
+                            if let Some(ref counter) = req.options.retry_counter {
+                                counter.fetch_add(1, Ordering::Relaxed);
+                            }
+                            self.sleep_backoff(delay, cancel_flag, pause_flag)?;
+                            continue;
+                        }
+                        self.record_mirror_failure(candidate.rule_id.as_deref());
+                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                            last_err = Some(err);
+                            break;
+                        }
+                        return Err(err);
+                    }
+                    Err(CandidateAttemptError::Fatal(err)) => {
+                        self.record_mirror_failure(candidate.rule_id.as_deref());
+                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                            last_err = Some(err);
+                            break;
+                        }
+                        return Err(err);
+                    }
+                    Err(CandidateAttemptError::Reset416AndRetry) => {
+                        let err = err_or_416(candidate.target_url.as_str());
+                        self.record_mirror_failure(candidate.rule_id.as_deref());
+                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                            last_err = Some(err);
+                            break;
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            UpdaterError::network("all mirror candidates and origin download failed", None)
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_candidate_once(
+        &self,
+        origin_url: &Url,
+        candidate: &TransportCandidate,
+        req: &ResumableDownloadRequest,
+        part_path: &Path,
+        meta_path: &Path,
+        meta: &mut ResumablePartMeta,
+        resumed_from_part: &mut bool,
+        on_chunk: &mut Option<DownloadChunkCallback<'_>>,
+    ) -> Result<CompletedPartTransfer, CandidateAttemptError> {
+        let cancel_flag = req.options.cancel_flag.as_deref();
+        let pause_flag = req.options.pause_flag.as_deref();
+
+        let mut current_url = candidate.target_url.clone();
+        let mut current_headers = req.options.headers.clone();
+        if candidate.rule_id.is_some() || !is_same_origin(origin_url, &current_url) {
+            strip_sensitive_auth_headers(&mut current_headers);
+        }
+
+        let mut visited_urls: HashSet<String> = HashSet::new();
+        visited_urls.insert(current_url.as_str().to_string());
+
+        let max_hops = req.options.max_redirects.max(1);
+        for _hop in 0..=max_hops {
+            check_control_flags(cancel_flag, pause_flag).map_err(CandidateAttemptError::Control)?;
+
+            let current_offset = part_file_len(part_path);
+            let mut req_headers = current_headers.clone();
+            if current_offset > 0 {
+                if let Ok(range_val) = HeaderValue::from_str(&format!("bytes={current_offset}-")) {
+                    req_headers.insert(RANGE, range_val);
+                }
+                // 仅同源且同一候选来源时附带 If-Range，跨镜像切换时不强绑 ETag
+                let same_source = meta.last_mirror_id == candidate.rule_id
+                    && meta
+                        .last_source_url
+                        .as_deref()
+                        .and_then(|u| Url::parse(u).ok())
+                        .is_some_and(|prev| is_same_origin(&prev, &current_url));
+                if same_source
+                    && let Some(validator) = meta.etag.as_deref().or(meta.last_modified.as_deref())
+                    && let Ok(if_range_val) = HeaderValue::from_str(validator)
+                {
+                    req_headers.insert(IF_RANGE, if_range_val);
+                }
+            }
+
+            let client = self.select_client(&current_url, candidate.bypass_proxy);
+            let send_result = client
+                .request(Method::GET, current_url.clone())
+                .headers(req_headers)
+                .send();
+
+            let mut resp = match send_result {
+                Ok(resp) => resp,
+                Err(req_err) => {
+                    let status_code = req_err.status().map(|s| s.as_u16());
+                    let err = UpdaterError::network(
+                        format!("HTTP request failed: {}", sanitize_reqwest_error(&req_err)),
+                        status_code,
+                    );
+                    return Err(CandidateAttemptError::Retryable {
+                        err,
+                        retry_after: None,
+                    });
+                }
+            };
+
+            let status = resp.status();
+            let status_u16 = status.as_u16();
+
+            if status.is_redirection() {
+                let Some(location_val) = resp.headers().get(LOCATION) else {
+                    return Err(CandidateAttemptError::Fatal(UpdaterError::network(
+                        "redirect response missing Location header",
+                        Some(status_u16),
+                    )));
+                };
+                let location_str = location_val.to_str().map_err(|_| {
+                    CandidateAttemptError::Fatal(UpdaterError::InvalidUrl(String::from(
+                        "redirect Location header is not valid UTF-8",
+                    )))
+                })?;
+                let resolved = current_url.join(location_str).map_err(|err| {
+                    CandidateAttemptError::Fatal(UpdaterError::InvalidUrl(format!(
+                        "failed to resolve redirect `{location_str}`: {err}"
+                    )))
+                })?;
+                if !visited_urls.insert(resolved.as_str().to_string()) {
+                    return Err(CandidateAttemptError::Control(UpdaterError::RedirectLoop(
+                        format!("redirect loop detected at `{resolved}`"),
+                    )));
+                }
+                if !is_same_origin(&current_url, &resolved) {
+                    strip_sensitive_auth_headers(&mut current_headers);
+                }
+                current_url = resolved;
+                continue;
+            }
+
+            if status_u16 == 416 {
+                let remote_total = resp
+                    .headers()
+                    .get(CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range)
+                    .and_then(|cr| match cr {
+                        ParsedContentRange::Unsatisfied { total } => Some(total),
+                        ParsedContentRange::Range { total, .. } => total,
+                    });
+
+                // 若已有 `.part` 实际已完整（哈希匹配，或无哈希时与服务端总长一致），直接完成
+                if current_offset > 0 {
+                    if let Some(ref expected) = req.expected_sha256 {
+                        if let Ok((actual_sha, _)) = compute_file_sha256_and_len(part_path)
+                            && actual_sha.eq_ignore_ascii_case(expected.trim())
+                        {
+                            return Ok(CompletedPartTransfer {
+                                status_code: 206,
+                                final_url: current_url.to_string(),
+                                rule_id: candidate.rule_id.clone(),
+                                active_mirror_name: candidate.mirror_name.clone(),
+                            });
+                        }
+                    } else if remote_total.is_some_and(|total| total == current_offset) {
+                        return Ok(CompletedPartTransfer {
+                            status_code: 206,
+                            final_url: current_url.to_string(),
+                            rule_id: candidate.rule_id.clone(),
+                            active_mirror_name: candidate.mirror_name.clone(),
+                        });
+                    }
+                }
+                return Err(CandidateAttemptError::Reset416AndRetry);
+            }
+
+            if is_retryable_status(status_u16) {
+                let retry_after = resp
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(parse_retry_after_header);
+                return Err(CandidateAttemptError::Retryable {
+                    err: UpdaterError::network(
+                        format!("retryable HTTP status {status} from `{current_url}`"),
+                        Some(status_u16),
+                    ),
+                    retry_after,
+                });
+            }
+
+            if status_u16 == 206 {
+                let content_range = resp
+                    .headers()
+                    .get(CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range);
+
+                let Some(ParsedContentRange::Range {
+                    start,
+                    end: _,
+                    total,
+                }) = content_range
+                else {
+                    return Err(CandidateAttemptError::Fatal(UpdaterError::network(
+                        format!("HTTP 206 missing valid Content-Range from `{current_url}`"),
+                        Some(206),
+                    )));
+                };
+
+                if start != current_offset {
+                    return Err(CandidateAttemptError::Fatal(UpdaterError::network(
+                        format!(
+                            "HTTP 206 Content-Range start {start} does not match local offset {current_offset}"
+                        ),
+                        Some(206),
+                    )));
+                }
+
+                // 跨镜像续传核心兜底：校验 Content-Range 总长度与既有元信息/预期长度一致
+                let known_total = meta.total_bytes.or(req.expected_total_bytes);
+                if let (Some(expected_total), Some(remote_total)) = (known_total, total)
+                    && expected_total != remote_total
+                {
+                    return Err(CandidateAttemptError::Fatal(UpdaterError::network(
+                        format!(
+                            "Content-Range total length mismatch: expected {expected_total}, got {remote_total}"
+                        ),
+                        Some(206),
+                    )));
+                }
+
+                let effective_total = total.or(known_total);
+                update_part_meta_from_response(
+                    meta,
+                    resp.headers(),
+                    effective_total,
+                    candidate.rule_id.as_deref(),
+                    current_url.as_str(),
+                );
+                let _ = persist_part_meta(meta_path, meta);
+
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(part_path)
+                    .map_err(|e| CandidateAttemptError::Control(UpdaterError::Io(e)))?;
+
+                if current_offset > 0 {
+                    *resumed_from_part = true;
+                }
+                stream_response_to_file(
+                    &mut resp,
+                    &mut file,
+                    current_offset,
+                    effective_total,
+                    candidate.mirror_name.as_deref(),
+                    cancel_flag,
+                    pause_flag,
+                    on_chunk,
+                )?;
+
+                return Ok(CompletedPartTransfer {
+                    status_code: 206,
+                    final_url: current_url.to_string(),
+                    rule_id: candidate.rule_id.clone(),
+                    active_mirror_name: candidate.mirror_name.clone(),
+                });
+            }
+
+            if status_u16 == 200 {
+                let effective_total = resp.content_length().or(req.expected_total_bytes);
+                *resumed_from_part = false;
+                update_part_meta_from_response(
+                    meta,
+                    resp.headers(),
+                    effective_total,
+                    candidate.rule_id.as_deref(),
+                    current_url.as_str(),
+                );
+                let _ = persist_part_meta(meta_path, meta);
+
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(part_path)
+                    .map_err(|e| CandidateAttemptError::Control(UpdaterError::Io(e)))?;
+
+                stream_response_to_file(
+                    &mut resp,
+                    &mut file,
+                    0,
+                    effective_total,
+                    candidate.mirror_name.as_deref(),
+                    cancel_flag,
+                    pause_flag,
+                    on_chunk,
+                )?;
+
+                return Ok(CompletedPartTransfer {
+                    status_code: 200,
+                    final_url: current_url.to_string(),
+                    rule_id: candidate.rule_id.clone(),
+                    active_mirror_name: candidate.mirror_name.clone(),
+                });
+            }
+
+            return Err(CandidateAttemptError::Fatal(UpdaterError::network(
+                format!("unexpected HTTP status {status} from `{current_url}`"),
+                Some(status_u16),
+            )));
+        }
+
+        Err(CandidateAttemptError::Control(UpdaterError::RedirectLoop(
+            format!("exceeded maximum redirect limit ({max_hops})"),
+        )))
+    }
+
+    fn build_ordered_candidates(
+        &self,
+        origin_url: &Url,
+        allow_mirror: bool,
+    ) -> Vec<TransportCandidate> {
+        let mut candidates = Vec::new();
+        if allow_mirror {
+            let attempted = HashSet::new();
+            let tracker = self
+                .health_tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for cand in build_rewrite_candidates_with_health(
+                &self.profile.mirror_rules,
+                origin_url,
+                &attempted,
+                Some(&tracker),
+            ) {
+                candidates.push(TransportCandidate {
+                    target_url: cand.rewritten_url,
+                    rule_id: Some(cand.rule_id),
+                    mirror_name: Some(cand.rule_name),
+                    bypass_proxy: cand.bypass_proxy,
+                    allow_fallback: cand.fallback_to_origin,
+                });
+            }
+        }
+        candidates.push(TransportCandidate {
+            target_url: origin_url.clone(),
+            rule_id: None,
+            mirror_name: None,
+            bypass_proxy: false,
+            allow_fallback: false,
+        });
+        candidates
     }
 
     fn select_client(&self, target_url: &Url, bypass_proxy: bool) -> &Client {
@@ -170,23 +1003,23 @@ impl MirrorHttpClient {
 
         let max_hops = options.max_redirects.max(1);
         for _hop in 0..=max_hops {
-            check_cancelled(options.cancel_flag.as_deref())?;
-
-            struct TransportCandidate {
-                target_url: Url,
-                rule_id: Option<String>,
-                mirror_name: Option<String>,
-                bypass_proxy: bool,
-                allow_fallback: bool,
-            }
+            check_control_flags(
+                options.cancel_flag.as_deref(),
+                options.pause_flag.as_deref(),
+            )?;
 
             // 为当前跳构建有序候选队列：[匹配镜像1, 匹配镜像2, ..., 原站]
             let mut candidates: Vec<TransportCandidate> = Vec::new();
             if options.allow_mirror {
-                for cand in build_rewrite_candidates(
+                let tracker = self
+                    .health_tracker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for cand in build_rewrite_candidates_with_health(
                     &self.profile.mirror_rules,
                     &current_origin,
                     &attempted_rule_ids,
+                    Some(&tracker),
                 ) {
                     candidates.push(TransportCandidate {
                         target_url: cand.rewritten_url,
@@ -217,7 +1050,10 @@ impl MirrorHttpClient {
                 allow_fallback,
             } in candidates
             {
-                check_cancelled(options.cancel_flag.as_deref())?;
+                check_control_flags(
+                    options.cancel_flag.as_deref(),
+                    options.pause_flag.as_deref(),
+                )?;
 
                 let is_mirrored = rule_id.is_some();
                 if let Some(ref rid) = rule_id {
@@ -244,6 +1080,7 @@ impl MirrorHttpClient {
                                     "redirect response missing Location header",
                                     Some(status.as_u16()),
                                 );
+                                self.record_mirror_failure(rule_id.as_deref());
                                 if is_mirrored && allow_fallback {
                                     last_err = Some(err);
                                     continue;
@@ -274,6 +1111,7 @@ impl MirrorHttpClient {
                                 format!("unexpected HTTP status {status} from `{target_url}`"),
                                 Some(status.as_u16()),
                             );
+                            self.record_mirror_failure(rule_id.as_deref());
                             if is_mirrored && allow_fallback {
                                 last_err = Some(err);
                                 continue;
@@ -288,7 +1126,10 @@ impl MirrorHttpClient {
                         let mut downloaded: u64 = 0;
 
                         let read_res = loop {
-                            check_cancelled(options.cancel_flag.as_deref())?;
+                            check_control_flags(
+                                options.cancel_flag.as_deref(),
+                                options.pause_flag.as_deref(),
+                            )?;
                             match resp.read(&mut buf) {
                                 Ok(0) => break Ok(()),
                                 Ok(n) => {
@@ -309,6 +1150,7 @@ impl MirrorHttpClient {
 
                         match read_res {
                             Ok(()) => {
+                                self.record_mirror_success(rule_id.as_deref());
                                 return Ok(HttpDownloadResponse {
                                     bytes: body,
                                     status_code: status.as_u16(),
@@ -317,6 +1159,7 @@ impl MirrorHttpClient {
                                 });
                             }
                             Err(err) => {
+                                self.record_mirror_failure(rule_id.as_deref());
                                 if is_mirrored && allow_fallback {
                                     last_err = Some(err);
                                     continue;
@@ -330,6 +1173,7 @@ impl MirrorHttpClient {
                             format!("HTTP request failed: {}", sanitize_reqwest_error(&req_err)),
                             req_err.status().map(|s| s.as_u16()),
                         );
+                        self.record_mirror_failure(rule_id.as_deref());
                         if is_mirrored && allow_fallback {
                             last_err = Some(err);
                             continue;
@@ -484,6 +1328,202 @@ impl MirrorHttpClient {
     }
 }
 
+struct TransportCandidate {
+    target_url: Url,
+    rule_id: Option<String>,
+    mirror_name: Option<String>,
+    bypass_proxy: bool,
+    allow_fallback: bool,
+}
+
+struct CompletedPartTransfer {
+    status_code: u16,
+    final_url: String,
+    rule_id: Option<String>,
+    active_mirror_name: Option<String>,
+}
+
+enum CandidateAttemptError {
+    /// 可重试错误（瞬断 I/O、超时、5xx、429、408）。
+    Retryable {
+        err: UpdaterError,
+        retry_after: Option<Duration>,
+    },
+    /// 416 区间不可满足，需删除 `.part` 并从 0 重下。
+    Reset416AndRetry,
+    /// 当前候选不可重试错误（如 404 或跨镜像总长不匹配），允许回退下一候选。
+    Fatal(UpdaterError),
+    /// 控制或硬错误（取消、暂停、重定向环、本地磁盘 I/O），立即终止整个下载。
+    Control(UpdaterError),
+}
+
+fn err_or_416(url: &str) -> UpdaterError {
+    UpdaterError::network(
+        format!("HTTP 416 Range Not Satisfiable persisted for `{url}`"),
+        Some(416),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_response_to_file(
+    resp: &mut reqwest::blocking::Response,
+    file: &mut fs::File,
+    initial_offset: u64,
+    total_bytes: Option<u64>,
+    mirror_name: Option<&str>,
+    cancel_flag: Option<&AtomicBool>,
+    pause_flag: Option<&AtomicBool>,
+    on_chunk: &mut Option<DownloadChunkCallback<'_>>,
+) -> Result<(), CandidateAttemptError> {
+    let mut buf = [0u8; 32 * 1024];
+    let mut downloaded = initial_offset;
+    loop {
+        check_control_flags(cancel_flag, pause_flag).map_err(CandidateAttemptError::Control)?;
+        match resp.read(&mut buf) {
+            Ok(0) => {
+                file.flush()
+                    .map_err(|e| CandidateAttemptError::Control(UpdaterError::Io(e)))?;
+                return Ok(());
+            }
+            Ok(n) => {
+                file.write_all(&buf[..n])
+                    .map_err(|e| CandidateAttemptError::Control(UpdaterError::Io(e)))?;
+                downloaded = downloaded.saturating_add(n as u64);
+                if let Some(cb) = on_chunk.as_mut() {
+                    cb(downloaded, total_bytes, mirror_name);
+                }
+            }
+            Err(io_err) => {
+                let _ = file.flush();
+                return Err(CandidateAttemptError::Retryable {
+                    err: UpdaterError::network(format!("stream read interrupted: {io_err}"), None),
+                    retry_after: None,
+                });
+            }
+        }
+    }
+}
+
+fn fresh_part_meta(origin_url: &str, req: &ResumableDownloadRequest) -> ResumablePartMeta {
+    ResumablePartMeta {
+        origin_url: origin_url.to_string(),
+        etag: None,
+        last_modified: None,
+        total_bytes: req.expected_total_bytes,
+        expected_sha256: req.expected_sha256.clone(),
+        version: req.version.clone(),
+        last_mirror_id: None,
+        last_source_url: None,
+    }
+}
+
+fn load_compatible_part_meta(
+    meta_path: &Path,
+    part_path: &Path,
+    origin_url: &str,
+    req: &ResumableDownloadRequest,
+) -> ResumablePartMeta {
+    if !part_path.is_file() {
+        let _ = fs::remove_file(meta_path);
+        return fresh_part_meta(origin_url, req);
+    }
+
+    if let Ok(raw) = fs::read_to_string(meta_path)
+        && let Ok(parsed) = serde_json::from_str::<ResumablePartMeta>(&raw)
+    {
+        let compatible = parsed.origin_url == origin_url
+            && parsed.expected_sha256 == req.expected_sha256
+            && parsed.version == req.version;
+        if compatible {
+            return parsed;
+        }
+        // 元信息指向不同制品或版本，安全清理旧 `.part`
+        let _ = fs::remove_file(part_path);
+        let _ = fs::remove_file(meta_path);
+    }
+    fresh_part_meta(origin_url, req)
+}
+
+fn update_part_meta_from_response(
+    meta: &mut ResumablePartMeta,
+    headers: &HeaderMap,
+    total_bytes: Option<u64>,
+    rule_id: Option<&str>,
+    source_url: &str,
+) {
+    if let Some(etag) = headers.get(ETAG).and_then(|v| v.to_str().ok()) {
+        meta.etag = Some(etag.to_string());
+    }
+    if let Some(lm) = headers.get(LAST_MODIFIED).and_then(|v| v.to_str().ok()) {
+        meta.last_modified = Some(lm.to_string());
+    }
+    if total_bytes.is_some() {
+        meta.total_bytes = total_bytes;
+    }
+    meta.last_mirror_id = rule_id.map(ToOwned::to_owned);
+    meta.last_source_url = Some(source_url.to_string());
+}
+
+fn persist_part_meta(meta_path: &Path, meta: &ResumablePartMeta) -> UpdaterResult<()> {
+    let json = serde_json::to_string_pretty(meta).map_err(|err| {
+        UpdaterError::InvalidConfig(format!(
+            "failed to serialize resumable part metadata: {err}"
+        ))
+    })?;
+    write_file_atomic_private(meta_path, json.as_bytes())
+}
+
+fn part_file_len(part_path: &Path) -> u64 {
+    fs::metadata(part_path).map_or(0, |m| m.len())
+}
+
+fn compute_file_sha256_and_len(path: &Path) -> UpdaterResult<(String, u64)> {
+    let bytes = fs::read(path)?;
+    let len = bytes.len() as u64;
+    Ok((sha256_hex(&bytes), len))
+}
+
+fn atomic_replace_file(src: &Path, dest: &Path) -> UpdaterResult<()> {
+    #[cfg(windows)]
+    {
+        if let Err(rename_err) = fs::rename(src, dest) {
+            if dest.exists() {
+                let _ = fs::remove_file(dest);
+                fs::rename(src, dest).map_err(UpdaterError::Io)?;
+            } else {
+                return Err(UpdaterError::Io(rename_err));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dest).map_err(UpdaterError::Io)?;
+    }
+    Ok(())
+}
+
+const fn is_retryable_status(status: u16) -> bool {
+    status == 429 || status == 408 || (status >= 500 && status <= 599)
+}
+
+fn default_interruptible_sleep(
+    delay: Duration,
+    cancel_flag: Option<&AtomicBool>,
+    pause_flag: Option<&AtomicBool>,
+) -> UpdaterResult<()> {
+    let started = Instant::now();
+    let step = Duration::from_millis(DEFAULT_RETRY_POLL_STEP_MS);
+    loop {
+        check_control_flags(cancel_flag, pause_flag)?;
+        let elapsed = started.elapsed();
+        if elapsed >= delay {
+            return Ok(());
+        }
+        let remaining = delay.saturating_sub(elapsed);
+        std::thread::sleep(remaining.min(step));
+    }
+}
+
 /// 强制剥离跨镜像/跨域场景下的敏感认证请求头。
 pub fn strip_sensitive_auth_headers(headers: &mut HeaderMap) {
     headers.remove(AUTHORIZATION);
@@ -533,12 +1573,17 @@ pub fn build_reqwest_client(
     })
 }
 
-fn check_cancelled(cancel_flag: Option<&AtomicBool>) -> UpdaterResult<()> {
+fn check_control_flags(
+    cancel_flag: Option<&AtomicBool>,
+    pause_flag: Option<&AtomicBool>,
+) -> UpdaterResult<()> {
     if cancel_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        Err(UpdaterError::Cancelled)
-    } else {
-        Ok(())
+        return Err(UpdaterError::Cancelled);
     }
+    if pause_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(UpdaterError::Paused);
+    }
+    Ok(())
 }
 
 fn sanitize_reqwest_error(err: &reqwest::Error) -> String {
@@ -559,10 +1604,31 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
-    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
     use std::thread;
 
     use crate::network::mirror::MirrorRuleMode;
+
+    static TEST_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "unbound-updater-transport-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn zero_sleep_recorder(log: Arc<Mutex<Vec<Duration>>>) -> BackoffSleeper {
+        Arc::new(move |delay, cancel, pause| {
+            check_control_flags(cancel, pause)?;
+            log.lock().unwrap().push(delay);
+            Ok(())
+        })
+    }
 
     /// 启动本地一次性/有限次数回环 HTTP 测试桩，记录收到的请求头。
     fn spawn_loopback_server<F>(max_requests: usize, handler: F) -> (String, thread::JoinHandle<()>)
@@ -597,6 +1663,438 @@ mod tests {
             }
         });
         (base_url, handle)
+    }
+
+    #[test]
+    fn resumable_download_supports_206_append_200_reset_and_416_complete_or_reset() {
+        let dir = unique_temp_dir("range-codes");
+        let full_payload = b"0123456789abcdefghij".to_vec();
+        let full_sha = sha256_hex(&full_payload);
+
+        // 1) 206 Partial Content 追加续传（同源应携带 Range 与 If-Range）
+        let seen_headers_206 = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen_206_clone = Arc::clone(&seen_headers_206);
+        let payload_206 = full_payload.clone();
+        let (base_206, handle_206) = spawn_loopback_server(1, move |_, headers| {
+            *seen_206_clone.lock().unwrap() = headers.to_vec();
+            let tail = std::str::from_utf8(&payload_206[10..]).unwrap();
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 10-19/20\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                tail.len(),
+                tail
+            )
+        });
+
+        let dest_206 = dir.join("file206.bin");
+        let origin_206 = format!("{base_206}/file206.bin");
+        fs::write(part_file_path(&dest_206), &full_payload[..10]).unwrap();
+        let init_meta = ResumablePartMeta {
+            origin_url: origin_206.clone(),
+            etag: Some(String::from("\"v1\"")),
+            last_modified: None,
+            total_bytes: Some(20),
+            expected_sha256: Some(full_sha.clone()),
+            version: Some(String::from("2.0.0")),
+            last_mirror_id: None,
+            last_source_url: Some(origin_206.clone()),
+        };
+        persist_part_meta(&part_meta_path(&dest_206), &init_meta).unwrap();
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        let client = MirrorHttpClient::new(profile.clone(), "unbound-updater-test/0.1").unwrap();
+        let mut req_206 = ResumableDownloadRequest::public_read_only(dest_206.clone());
+        req_206.expected_sha256 = Some(full_sha.clone());
+        req_206.version = Some(String::from("2.0.0"));
+
+        let res_206 = client
+            .download_to_file_resumable(&origin_206, &req_206, None)
+            .unwrap();
+        handle_206.join().unwrap();
+        assert!(res_206.resumed_from_part);
+        assert_eq!(res_206.status_code, 206);
+        assert_eq!(fs::read(&dest_206).unwrap(), full_payload);
+        assert!(!part_file_path(&dest_206).exists());
+        assert!(!part_meta_path(&dest_206).exists());
+        let h206 = seen_headers_206.lock().unwrap();
+        assert!(h206.iter().any(|(k, v)| k == "range" && v == "bytes=10-"));
+        assert!(h206.iter().any(|(k, v)| k == "if-range" && v == "\"v1\""));
+
+        // 2) 200 OK 全量重置截断（服务端不支持 Range 时从 0 重下）
+        let payload_200 = full_payload.clone();
+        let (base_200, handle_200) = spawn_loopback_server(1, move |_, _| {
+            let body = std::str::from_utf8(&payload_200).unwrap();
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+        });
+        let dest_200 = dir.join("file200.bin");
+        fs::write(part_file_path(&dest_200), b"stale-prefix").unwrap();
+        let mut req_200 = ResumableDownloadRequest::public_read_only(dest_200.clone());
+        req_200.expected_sha256 = Some(full_sha.clone());
+        let res_200 = client
+            .download_to_file_resumable(&format!("{base_200}/file200.bin"), &req_200, None)
+            .unwrap();
+        handle_200.join().unwrap();
+        assert!(!res_200.resumed_from_part);
+        assert_eq!(res_200.status_code, 200);
+        assert_eq!(fs::read(&dest_200).unwrap(), full_payload);
+
+        // 3) 416 已完整直接通过校验完成
+        let (base_416_ok, handle_416_ok) = spawn_loopback_server(1, |_, _| {
+            String::from(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */20\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+        });
+        let dest_416_ok = dir.join("file416ok.bin");
+        fs::write(part_file_path(&dest_416_ok), &full_payload).unwrap();
+        let mut req_416_ok = ResumableDownloadRequest::public_read_only(dest_416_ok.clone());
+        req_416_ok.expected_sha256 = Some(full_sha.clone());
+        let res_416_ok = client
+            .download_to_file_resumable(&format!("{base_416_ok}/file416ok.bin"), &req_416_ok, None)
+            .unwrap();
+        handle_416_ok.join().unwrap();
+        assert_eq!(fs::read(&dest_416_ok).unwrap(), full_payload);
+        assert_eq!(res_416_ok.sha256, full_sha);
+
+        // 4) 416 越界损坏 `.part` 自动重置并重下
+        let req_idx = Arc::new(AtomicUsize::new(0));
+        let req_idx_clone = Arc::clone(&req_idx);
+        let payload_416 = full_payload.clone();
+        let (base_416_reset, handle_416_reset) = spawn_loopback_server(2, move |_, _| {
+            let idx = req_idx_clone.fetch_add(1, Ordering::SeqCst);
+            if idx == 0 {
+                String::from(
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */20\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+            } else {
+                let body = std::str::from_utf8(&payload_416).unwrap();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            }
+        });
+        let dest_416_reset = dir.join("file416reset.bin");
+        fs::write(
+            part_file_path(&dest_416_reset),
+            b"corrupt-and-oversized-part-content-beyond-20-bytes",
+        )
+        .unwrap();
+        let mut req_416_reset = ResumableDownloadRequest::public_read_only(dest_416_reset.clone());
+        req_416_reset.expected_sha256 = Some(full_sha);
+        let _ = client
+            .download_to_file_resumable(
+                &format!("{base_416_reset}/file416reset.bin"),
+                &req_416_reset,
+                None,
+            )
+            .unwrap();
+        handle_416_reset.join().unwrap();
+        assert_eq!(fs::read(&dest_416_reset).unwrap(), full_payload);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_mirror_resume_omits_if_range_and_validates_content_range_total_length() {
+        let dir = unique_temp_dir("cross-mirror");
+        let full_payload = b"AAAAABBBBBCCCCCDDDDD".to_vec();
+        let full_sha = sha256_hex(&full_payload);
+
+        // 镜像 1 返回错误的总长度（Content-Range 宣称总长 999 而非 20），应被拒绝并切至镜像 2
+        let (bad_mirror, bad_handle) = spawn_loopback_server(1, |_, _| {
+            String::from(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-19/999\r\nContent-Length: 10\r\nConnection: close\r\n\r\nXXXXXXXXXX",
+            )
+        });
+
+        // 镜像 2 校验未携带旧镜像的 If-Range，并返回正确总长 20 的后半段
+        let seen_m2_headers = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen_m2_clone = Arc::clone(&seen_m2_headers);
+        let tail = std::str::from_utf8(&full_payload[10..])
+            .unwrap()
+            .to_string();
+        let (good_mirror, good_handle) = spawn_loopback_server(1, move |_, headers| {
+            *seen_m2_clone.lock().unwrap() = headers.to_vec();
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-19/20\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                tail.len(),
+                tail
+            )
+        });
+
+        let dest = dir.join("cross.bin");
+        let origin_url = "http://origin.invalid/pkg/cross.bin";
+        fs::write(part_file_path(&dest), &full_payload[..10]).unwrap();
+        persist_part_meta(
+            &part_meta_path(&dest),
+            &ResumablePartMeta {
+                origin_url: String::from(origin_url),
+                etag: Some(String::from("\"old-mirror-etag\"")),
+                last_modified: None,
+                total_bytes: Some(20),
+                expected_sha256: Some(full_sha.clone()),
+                version: None,
+                last_mirror_id: Some(String::from("previous-mirror")),
+                last_source_url: Some(String::from("http://prev-mirror.invalid/pkg/cross.bin")),
+            },
+        )
+        .unwrap();
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        profile.mirror_rules = vec![
+            UrlMirrorRule {
+                id: String::from("m-bad-len"),
+                name: String::from("Bad Length Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![String::from("origin.invalid")],
+                target: bad_mirror,
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+            UrlMirrorRule {
+                id: String::from("m-good"),
+                name: String::from("Good Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![String::from("origin.invalid")],
+                target: good_mirror,
+                priority: 20,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+        ];
+
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1")
+            .unwrap()
+            .with_backoff_sleeper(zero_sleep_recorder(sleeps));
+        let mut req = ResumableDownloadRequest::public_read_only(dest.clone());
+        req.expected_sha256 = Some(full_sha);
+
+        let res = client
+            .download_to_file_resumable(origin_url, &req, None)
+            .unwrap();
+        bad_handle.join().unwrap();
+        good_handle.join().unwrap();
+
+        assert_eq!(res.active_mirror_name.as_deref(), Some("Good Mirror"));
+        assert_eq!(fs::read(&dest).unwrap(), full_payload);
+        // 跨镜像切换不得携带旧镜像 ETag 的 If-Range
+        let m2_headers = seen_m2_headers.lock().unwrap();
+        assert!(
+            m2_headers
+                .iter()
+                .any(|(k, v)| k == "range" && v == "bytes=10-")
+        );
+        assert!(!m2_headers.iter().any(|(k, _)| k == "if-range"));
+        // 故障镜像应被记录会话失败降权
+        assert_eq!(
+            client
+                .health_tracker()
+                .lock()
+                .unwrap()
+                .record("m-bad-len")
+                .map(|r| r.consecutive_failures),
+            Some(1)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_backoff_honors_retry_after_switches_candidate_and_interrupts_on_pause() {
+        let dir = unique_temp_dir("retry-backoff");
+        let full_payload = b"retry-switch-success".to_vec();
+        let full_sha = sha256_hex(&full_payload);
+
+        // 候选 1 连续返回 429 (Retry-After: 3) 与 2 次 503，耗尽 2 次重试后应切至候选 2
+        let m1_calls = Arc::new(AtomicUsize::new(0));
+        let m1_calls_clone = Arc::clone(&m1_calls);
+        let (m1_base, m1_handle) = spawn_loopback_server(3, move |_, _| {
+            let n = m1_calls_clone.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                String::from(
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+            } else {
+                String::from(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+            }
+        });
+
+        let payload_m2 = full_payload.clone();
+        let (m2_base, m2_handle) = spawn_loopback_server(1, move |_, _| {
+            let body = std::str::from_utf8(&payload_m2).unwrap();
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+        });
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        profile.mirror_rules = vec![
+            UrlMirrorRule {
+                id: String::from("m1-flaky"),
+                name: String::from("Flaky Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![String::from("origin.invalid")],
+                target: m1_base,
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+            UrlMirrorRule {
+                id: String::from("m2-ok"),
+                name: String::from("Healthy Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![String::from("origin.invalid")],
+                target: m2_base,
+                priority: 20,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+        ];
+
+        let sleeps = Arc::new(Mutex::new(Vec::<Duration>::new()));
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1")
+            .unwrap()
+            .with_backoff_sleeper(zero_sleep_recorder(Arc::clone(&sleeps)));
+
+        let dest = dir.join("retry.bin");
+        let mut req = ResumableDownloadRequest::public_read_only(dest.clone());
+        req.expected_sha256 = Some(full_sha);
+        req.retry_policy = RetryPolicy {
+            max_retries: 2,
+            base_delay_ms: 500,
+            max_delay_ms: 5_000,
+        };
+
+        let res = client
+            .download_to_file_resumable("http://origin.invalid/retry.bin", &req, None)
+            .unwrap();
+        m1_handle.join().unwrap();
+        m2_handle.join().unwrap();
+
+        assert_eq!(m1_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(res.retry_count, 2);
+        assert_eq!(res.active_mirror_name.as_deref(), Some("Healthy Mirror"));
+        assert_eq!(fs::read(&dest).unwrap(), full_payload);
+        let recorded_sleeps = sleeps.lock().unwrap().clone();
+        assert_eq!(recorded_sleeps.len(), 2);
+        // 首次 429 应严格遵守 Retry-After: 3s
+        assert_eq!(recorded_sleeps[0], Duration::from_secs(3));
+        // 第二次 503 应走指数退避（>= 1000ms）
+        assert!(recorded_sleeps[1] >= Duration::from_millis(1000));
+
+        // 退避期间触发暂停令牌应立即中断，绝不继续发起后续重试
+        let (pause_base, pause_handle) = spawn_loopback_server(1, |_, _| {
+            String::from(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+        });
+        let pause_flag = Arc::new(AtomicBool::new(false));
+        let pause_flag_in_sleeper = Arc::clone(&pause_flag);
+        let pause_sleeper: BackoffSleeper = Arc::new(move |_delay, cancel, pause| {
+            // 模拟退避等待期间收到外部暂停信号
+            pause_flag_in_sleeper.store(true, Ordering::SeqCst);
+            check_control_flags(cancel, pause)
+        });
+        let mut p2 = SharedNetworkProfile::default();
+        p2.proxy.mode = ProxyMode::Direct;
+        let pause_client = MirrorHttpClient::new(p2, "unbound-updater-test/0.1")
+            .unwrap()
+            .with_backoff_sleeper(pause_sleeper);
+        let mut pause_req = ResumableDownloadRequest::public_read_only(dir.join("paused.bin"));
+        pause_req.options.pause_flag = Some(pause_flag);
+        let err = pause_client
+            .download_to_file_resumable(&format!("{pause_base}/paused.bin"), &pause_req, None)
+            .unwrap_err();
+        pause_handle.join().unwrap();
+        assert!(matches!(err, UpdaterError::Paused));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resumed_part_checksum_mismatch_triggers_single_clean_redownload() {
+        let dir = unique_temp_dir("redownload-on-bad-hash");
+        let good_payload = b"0123456789GOOD_TAIL!".to_vec();
+        let good_sha = sha256_hex(&good_payload);
+
+        let call_count = Arc::new(AtomicUsize::new(0));
+        let call_clone = Arc::clone(&call_count);
+        let payload_clone = good_payload.clone();
+        let (base, handle) = spawn_loopback_server(2, move |_, headers| {
+            let n = call_clone.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                // 第一次是续传：拼接损坏的本地前缀 + 正常后半段 -> 终态 SHA-256 必失败
+                assert!(
+                    headers
+                        .iter()
+                        .any(|(k, v)| k == "range" && v == "bytes=10-")
+                );
+                let tail = std::str::from_utf8(&payload_clone[10..]).unwrap();
+                format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-19/20\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    tail.len(),
+                    tail
+                )
+            } else {
+                // 第二次必须是删除 `.part` 后的干净全量重下（不带 Range）
+                assert!(!headers.iter().any(|(k, _)| k == "range"));
+                let body = std::str::from_utf8(&payload_clone).unwrap();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            }
+        });
+
+        let dest = dir.join("verify.bin");
+        // 预先写入内容被破坏的 10 字节 `.part`
+        fs::write(part_file_path(&dest), b"CORRUPTED!").unwrap();
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+        let mut req = ResumableDownloadRequest::public_read_only(dest.clone());
+        req.expected_sha256 = Some(good_sha.clone());
+
+        let res = client
+            .download_to_file_resumable(&format!("{base}/verify.bin"), &req, None)
+            .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(call_count.load(Ordering::SeqCst), 2);
+        assert_eq!(res.sha256, good_sha);
+        assert!(!res.resumed_from_part);
+        assert_eq!(fs::read(&dest).unwrap(), good_payload);
+        assert!(!part_file_path(&dest).exists());
+        assert!(!part_meta_path(&dest).exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

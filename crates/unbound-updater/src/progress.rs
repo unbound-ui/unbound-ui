@@ -2,7 +2,7 @@
 //!
 //! 将底层字节流进度以真实 `0.0..=1.0` 比例（严禁区间压缩映射）上报给宿主 UI / `TaskHud`，
 //! 并按时间间隔（默认 `>= 16ms`）或进度变化幅度（默认 `>= 0.5%`）节流触发唤醒回调；
-//! 阶段跃迁与终态（`ReadyToRestart`、`UpToDate`、`Failed`、`Cancelled`）零节流立即透传。
+//! 阶段跃迁、暂停态与终态（`ReadyToRestart`、`UpToDate`、`Paused`、`Failed`、`Cancelled`）零节流立即透传。
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,6 +20,8 @@ pub enum UpdateProgressPhase {
     Checking,
     /// 正在下载增量补丁、单文件归档或兜底整包。
     Downloading,
+    /// 已被用户主动暂停（保留 `.part` 与下载缓存以支持继续下载）。
+    Paused,
     /// 正在校验 SHA-256 与可选 Ed25519 签名。
     Verifying,
     /// 正在还原差分并写入隔离暂存目录。
@@ -35,12 +37,12 @@ pub enum UpdateProgressPhase {
 }
 
 impl UpdateProgressPhase {
-    /// 是否属于终态（终态始终绕过节流立即推送）。
+    /// 是否属于终态或挂起态（终态与暂停态始终绕过节流立即推送）。
     #[must_use]
     pub const fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::ReadyToRestart | Self::UpToDate | Self::Failed | Self::Cancelled
+            Self::ReadyToRestart | Self::UpToDate | Self::Paused | Self::Failed | Self::Cancelled
         )
     }
 }
@@ -117,7 +119,7 @@ struct ThrottleState {
 /// 满足以下契约：
 /// 1. 仅当距上次触发 `>= min_interval`（默认 `16ms`）或进度变化 `>= min_delta`（默认 `0.5%`）
 ///    时触发回调，避免高频字节流导致主事件循环唤醒风暴；
-/// 2. 阶段变化或终态始终零节流立即触发。
+/// 2. 阶段变化、暂停态或终态始终零节流立即触发。
 #[derive(Clone)]
 pub struct ThrottledProgressReporter {
     sink: ProgressSink,

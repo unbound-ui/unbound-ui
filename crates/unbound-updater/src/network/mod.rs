@@ -24,6 +24,10 @@ pub use proxy::{
     detect_system_proxy, is_loopback_host, redact_proxy_url,
 };
 pub use transport::{
-    DEFAULT_MAX_REDIRECTS, DownloadChunkCallback, HttpDownloadResponse, MirrorHttpClient,
-    MirrorRequestOptions, build_reqwest_client, strip_sensitive_auth_headers,
+    BackoffSleeper, DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_MAX_REDIRECTS,
+    DEFAULT_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_MAX_DELAY_MS, DownloadChunkCallback,
+    FileDownloadResponse, HttpDownloadResponse, MirrorHttpClient, MirrorRequestOptions,
+    ParsedContentRange, ResumableDownloadRequest, ResumablePartMeta, RetryPolicy,
+    build_reqwest_client, parse_content_range, parse_retry_after_header, part_file_path,
+    part_meta_path, strip_sensitive_auth_headers,
 };
