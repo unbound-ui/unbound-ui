@@ -326,8 +326,8 @@ pub use unbound_widgets::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
     AvoidanceOverflowPolicy, AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole,
     AvoidanceShrinkAxes, AvoidanceSolution, AvoidanceSolvedItem, DEFAULT_AVOIDANCE_ANIMATION_SPEED,
-    DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, ExclusionZone, LayeredAvoidanceSolver,
-    MAX_DEGRADED_VARIANTS, axis_separated_detour_move, axis_separated_slide_move,
+    DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, DragBarrierPolicy, DragConstraintResult,
+    ExclusionZone, LayeredAvoidanceSolver, MAX_DEGRADED_VARIANTS, solve_drag_constraint,
 };
 pub use unbound_widgets::{PersistKey, ScrollPersistence};
 

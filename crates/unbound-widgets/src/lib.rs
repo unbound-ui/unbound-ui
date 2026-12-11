@@ -122,9 +122,9 @@ pub use avoidance::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
     AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole, AvoidanceShrinkAxes,
     AvoidanceSolution, AvoidanceSolvedItem, DEFAULT_AVOIDANCE_ANIMATION_SPEED,
-    DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, ExclusionZone, LayeredAvoidanceSolver,
-    MAX_DEGRADED_VARIANTS, OverflowPolicy as AvoidanceOverflowPolicy, axis_separated_detour_move,
-    axis_separated_slide_move,
+    DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, DragBarrierPolicy, DragConstraintResult,
+    ExclusionZone, LayeredAvoidanceSolver, MAX_DEGRADED_VARIANTS,
+    OverflowPolicy as AvoidanceOverflowPolicy, solve_drag_constraint,
 };
 pub use avoidance::{
     DEFAULT_EDGE_SNAP_THRESHOLD, DRAGGING_AVOIDANCE_PRIORITY, DrawerExpandSide, EdgeAnchor,

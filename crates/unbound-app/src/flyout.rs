@@ -416,6 +416,7 @@ impl FlyoutAvoidanceConfig {
             AvoidanceRole::Fixed => {
                 AvoidanceItem::fixed(id, self.layer, self.priority, desired_rect)
             }
+            AvoidanceRole::Dragging => AvoidanceItem::dragging(id, self.layer, desired_rect),
             AvoidanceRole::Movable => {
                 AvoidanceItem::movable(id, self.layer, self.priority, desired_rect)
             }
