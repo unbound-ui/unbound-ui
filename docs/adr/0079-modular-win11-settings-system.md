@@ -71,3 +71,15 @@
 2. **正文卡片严守 L3 / L2 / L4 红线（禁止 L1 全彩污染）**：
    - 设置正文区域（`SettingsCard`、`SettingsExpander` 及其子行）严格遵守 **L3 单色线性（`FluentIcon`）**、**L2 双色语义状态徽章（`SettingsIconSlot::StatusBadge` / `DuotonePreset`）** 与 **L4 显式无图标（`ExplicitlyIconless`）** 三态边界；
    - **严禁**在设置正文卡片、折叠子行或行内开关中使用 L1 全彩渐变图标（`FluentColorIcon`），防止正文视觉噪点喧宾夺主。
+
+## Phase 3 外观 4 卡片主题预览选择器与设置侧栏 20px / 40px 对齐（2026-12-12 补充，关联 #1196 / #1199 / #1200 / #1201）
+
+为进一步对齐 Windows 11 设置「个性化 > 主题」交互直观性与侧栏光学密度，补充以下契约：
+
+1. **外观模块 4 卡片单选主题预览选择器（`unbound-widgets` + `unbound-settings`）**：
+   - `SettingsPreviewCardDesc` 新增 `PreviewThemeMode::Single(ThemeKind) | TriSplit`；在 `TriSplit` 模式下仅绘制 1 遍共享底层背景（壁纸 / 纯色 / 幻灯片 / 视频与预模糊底板），通过 `WidgetOutput::clips` 输出 3 个水平三等分 `GpuClipNode` 分别裁剪绘制 **左黑（`Dark`）/ 中白（`Light`）/ 右高对比（`HighContrast`）** 微型窗口与任务栏，并叠加两条 `1px` 柔和垂直分割线，零新增着色器与离屏纹理。
+   - `Appearance` 模块移除顶部单张预览卡与「应用主题」下拉行，改为 **4 张横向单选主题预览卡片**（严格顺序：`Dark` / `Light` / `HighContrast` / `System`，窄屏自动折行），每张卡复用当前真实背景/薄纱/视频参数并在底部配标准单选圆点与标签；点击直接发射 `SettingsEvent::ThemeChanged`。
+   - `Background` 模块与吸顶预览区保留单张实时预览卡；搜索词条 `"appearance.theme"` 的高亮作用于 4 卡片选择器整组容器，同时保留 `SETTINGS_SELECT_THEME_KEY` 解码分支以保障历史单测与下游兼容。
+2. **设置侧栏 `20px` L1 图标与 `40px` 节距隔离规格（`unbound-theme` + `unbound-app` + `unbound-settings` + `unbound-ui`）**：
+   - 保持通用 `NAV_ICON_SIZE = 16.0` 不变（严守 WinUI 3 `NavigationView` 16px 单色图标 Parity 基准）；新增设置专属 `SETTINGS_NAV_ICON_SIZE = 20.0` 仅应用于 `win11_nav_sidebar_item` 与 `SettingsCanvasView` 设置侧栏。
+   - 设置侧栏导航列表区保持 `4px` 左右内边距、`36px` 项高 + `4px` 项间距（总节距 **`40px`**）；顶部标题与搜索框相对 `4px` 侧栏边距额外左右内缩 `12px`（距窗左 `16px`，与导航项图标左缘严格垂直对齐）。

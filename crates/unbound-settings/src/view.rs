@@ -10,8 +10,8 @@
 //!   [`SettingsEvent`]，并直接交由 [`super::event::apply_event`] 更新状态。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
-use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
+use unbound_a11y::{A11yNode, SemanticIntent};
+use unbound_abi::{Align, Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_asset::AssetId;
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
@@ -28,9 +28,9 @@ use unbound_widgets::primitive::{focus_ring, instance, outlined};
 use unbound_widgets::{
     AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat,
     ColorPickerDesc, ColorPickerState, ControlState, PathPickerDesc, PointerPhase,
-    PreviewBackdropVisual, ProgressDesc, SelectDesc, SettingsPreviewCardDesc, Severity,
-    ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon,
-    WidgetOutput,
+    PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc,
+    Severity, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget,
+    WidgetIcon, WidgetOutput,
 };
 
 use unbound_app::i18n::Locale;
@@ -147,8 +147,16 @@ pub const SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY: u64 = encode_action_key(KIND_I
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
 const KIND_EXPANDER_TOGGLE: u16 = 0x0072;
 
-/// 应用主题下拉选择框确定性键。
+/// 应用主题下拉选择框确定性键（保留历史兼容解码）。
 pub const SETTINGS_SELECT_THEME_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 1 << 16);
+/// 外观模块 4 卡片主题选择器：深色主题预览卡确定性键。
+pub const SETTINGS_THEME_CARD_DARK_KEY: u64 = encode_action_key(KIND_THEME_PREF, 2);
+/// 外观模块 4 卡片主题选择器：浅色主题预览卡确定性键。
+pub const SETTINGS_THEME_CARD_LIGHT_KEY: u64 = encode_action_key(KIND_THEME_PREF, 1);
+/// 外观模块 4 卡片主题选择器：高对比主题预览卡确定性键。
+pub const SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY: u64 = encode_action_key(KIND_THEME_PREF, 3);
+/// 外观模块 4 卡片主题选择器：跟随系统（三拼）主题预览卡确定性键。
+pub const SETTINGS_THEME_CARD_SYSTEM_KEY: u64 = encode_action_key(KIND_THEME_PREF, 0);
 /// 窗口后景材质下拉选择框确定性键。
 pub const SETTINGS_SELECT_BACKDROP_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 2 << 16);
 /// 强调色模式（跟随系统/手动）下拉选择框确定性键。
@@ -1533,73 +1541,83 @@ fn render_sidebar(
     sidebar_desc.min_height = Dim::px(0.0);
 
     root.container(sidebar_key, sidebar_desc, |sb| {
-        let title = config.title_override.unwrap_or(strings.settings_title);
-        sb.text_primary(
-            mix_key(sidebar_key, 0x1),
-            title,
-            typography::font_size::TITLE_LARGE,
-            typography::weight::SEMIBOLD,
-        );
+        // 标题与搜索框相对 4px 侧栏外边距额外左右内缩 12px（距窗左 16px，与导航项图标左缘严格对齐）。
+        let mut header_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(Edges::ltrb(12.0, 0.0, 12.0, 0.0))
+            .gap(10.0);
+        header_desc.flex_shrink = 0.0;
+        sb.container(mix_key(sidebar_key, 0x10), header_desc, |header| {
+            let title = config.title_override.unwrap_or(strings.settings_title);
+            header.text_primary(
+                mix_key(sidebar_key, 0x1),
+                title,
+                typography::font_size::TITLE_LARGE,
+                typography::weight::SEMIBOLD,
+            );
 
-        if registry.search_enabled() {
-            sb.unscoped(|ui| {
-                ui.text_input(
-                    SETTINGS_SEARCH_INPUT_KEY,
-                    TextInputDesc::new(Rect::ZERO)
-                        .placeholder(strings.search_placeholder)
-                        .clearable(true),
-                );
-            });
-
-            if view_state.search_dropdown_open && !view_state.search_query.trim().is_empty() {
-                let hits = SettingsSearchIndex::search(
-                    registry,
-                    &view_state.search_query,
-                    config.locale,
-                    config.max_search_results,
-                );
-                let mut res_desc = RawNodeDesc::container()
-                    .column()
-                    .width(Dim::percent(100.0))
-                    .padding(Edges::all(6.0))
-                    .gap(4.0)
-                    .radius(typography::geometry::CARD_RADIUS)
-                    .fill_token(u32::from(Token::CARD_BG.raw()))
-                    .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
-                res_desc.flex_shrink = 0.0;
-
-                sb.container(mix_key(sidebar_key, 0x2), res_desc, |list| {
-                    if hits.is_empty() {
-                        list.text_muted(
-                            mix_key(sidebar_key, 0x3),
-                            strings.search_no_results,
-                            typography::font_size::CAPTION,
-                        );
-                    } else {
-                        for (idx, hit) in hits.iter().enumerate() {
-                            let label = format!("{} — {}", hit.title, hit.module_title);
-                            let hit_key = encode_action_key(KIND_SEARCH_HIT, idx as u32);
-                            let nav_ev = SettingsEvent::ModuleNavigated {
-                                module_id: hit.module_id.clone(),
-                                subpage_id: hit.subpage_id.clone(),
-                            };
-                            list.unscoped(|ui| {
-                                ui.button_action(
-                                    hit_key,
-                                    ButtonDesc::list_item(label, false),
-                                    nav_ev,
-                                );
-                            });
-                        }
-                    }
+            if registry.search_enabled() {
+                header.unscoped(|ui| {
+                    ui.text_input(
+                        SETTINGS_SEARCH_INPUT_KEY,
+                        TextInputDesc::new(Rect::ZERO)
+                            .placeholder(strings.search_placeholder)
+                            .clearable(true),
+                    );
                 });
-            }
-        }
 
+                if view_state.search_dropdown_open && !view_state.search_query.trim().is_empty() {
+                    let hits = SettingsSearchIndex::search(
+                        registry,
+                        &view_state.search_query,
+                        config.locale,
+                        config.max_search_results,
+                    );
+                    let mut res_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .padding(Edges::all(6.0))
+                        .gap(4.0)
+                        .radius(typography::geometry::CARD_RADIUS)
+                        .fill_token(u32::from(Token::CARD_BG.raw()))
+                        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+                    res_desc.flex_shrink = 0.0;
+
+                    header.container(mix_key(sidebar_key, 0x2), res_desc, |list| {
+                        if hits.is_empty() {
+                            list.text_muted(
+                                mix_key(sidebar_key, 0x3),
+                                strings.search_no_results,
+                                typography::font_size::CAPTION,
+                            );
+                        } else {
+                            for (idx, hit) in hits.iter().enumerate() {
+                                let label = format!("{} — {}", hit.title, hit.module_title);
+                                let hit_key = encode_action_key(KIND_SEARCH_HIT, idx as u32);
+                                let nav_ev = SettingsEvent::ModuleNavigated {
+                                    module_id: hit.module_id.clone(),
+                                    subpage_id: hit.subpage_id.clone(),
+                                };
+                                list.unscoped(|ui| {
+                                    ui.button_action(
+                                        hit_key,
+                                        ButtonDesc::list_item(label, false),
+                                        nav_ev,
+                                    );
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+        });
+
+        // 导航项高 36px + 项间距 4px = Win11 40px 标准节距。
         let mut nav_scroll_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .gap(2.0);
+            .gap(4.0);
         nav_scroll_desc.flex_grow = 1.0;
         nav_scroll_desc.min_height = Dim::px(0.0);
 
@@ -1609,23 +1627,31 @@ fn render_sidebar(
             true,
             view_state.nav_scroll.persistence.clone(),
             |nav| {
-                for (idx, module) in registry.modules().iter().enumerate() {
-                    let selected = view_state.active_module == module.id;
-                    let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
-                    let nav_ev = SettingsEvent::ModuleNavigated {
-                        module_id: module.id.clone(),
-                        subpage_id: None,
-                    };
-                    nav.unscoped(|ui| {
-                        ui.bind_action(item_key, nav_ev);
-                        ui.win11_nav_sidebar_item(
-                            item_key,
-                            module.icon.clone(),
-                            module.title_for(config.locale),
-                            selected,
-                        );
-                    });
-                }
+                // scroll_view 内部内容容器默认 12px 间距，这里显式套一层 4px 间距列以严格锁定 36px+4px=40px 节距。
+                let mut nav_list_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .gap(4.0);
+                nav_list_desc.flex_shrink = 0.0;
+                nav.container(mix_key(sidebar_key, 0x20), nav_list_desc, |list| {
+                    for (idx, module) in registry.modules().iter().enumerate() {
+                        let selected = view_state.active_module == module.id;
+                        let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
+                        let nav_ev = SettingsEvent::ModuleNavigated {
+                            module_id: module.id.clone(),
+                            subpage_id: None,
+                        };
+                        list.unscoped(|ui| {
+                            ui.bind_action(item_key, nav_ev);
+                            ui.win11_nav_sidebar_item(
+                                item_key,
+                                module.icon.clone(),
+                                module.title_for(config.locale),
+                                selected,
+                            );
+                        });
+                    }
+                });
             },
         );
     });
@@ -1886,10 +1912,11 @@ fn render_module_header(
     });
 }
 
-/// 构造实时同步当前设置状态的 Win11 桌面与窗口预览卡描述符。
-fn build_preview_card(
+/// 按指定主题预览模式构造实时同步当前背景/薄纱/视频参数的 Win11 预览卡描述符。
+fn build_preview_card_with_mode(
     config: &SettingsViewConfig<'_>,
     state: &SettingsState,
+    theme_mode: PreviewThemeMode,
 ) -> SettingsPreviewCardDesc {
     let resolved_theme = state.effective_theme_kind(config.system_dark);
     let accent_color = state.resolve_accent_color(config.system_accent);
@@ -1901,6 +1928,7 @@ fn build_preview_card(
         state.background.mode
     };
     SettingsPreviewCardDesc::new(resolved_theme, accent_color)
+        .with_theme_mode(theme_mode)
         .with_background_mode(effective_bg_mode)
         .with_solid_color(Color::from_hex(state.background.solid_color))
         .with_transparency(config.system_transparency_enabled)
@@ -1912,6 +1940,15 @@ fn build_preview_card(
         .with_backdrop_visual(config.preview_backdrop_visual)
         .with_blurred_backdrop_asset(config.preview_blurred_backdrop_asset)
         .with_scrim_strength(state.background.clamped_scrim_strength())
+}
+
+/// 构造实时同步当前设置状态的 Win11 桌面与窗口预览卡描述符。
+fn build_preview_card(
+    config: &SettingsViewConfig<'_>,
+    state: &SettingsState,
+) -> SettingsPreviewCardDesc {
+    let resolved_theme = state.effective_theme_kind(config.system_dark);
+    build_preview_card_with_mode(config, state, PreviewThemeMode::Single(resolved_theme))
 }
 
 /// 声明式渲染外观/背景顶部实时预览卡（供固定顶部吸顶区与宿主自定义设置壳复用）。
@@ -1998,7 +2035,188 @@ pub fn render_builtin_module_cards_with_hooks(
     }
 }
 
-/// 渲染「外观与颜色（Appearance）」内置模块（Win11 下拉菜单与可动画折叠色板）。
+/// 渲染外观模块 4 卡片横向单选主题预览选择器（严格顺序：深色 / 浅色 / 高对比 / 跟随系统，窄屏自动折行）。
+fn render_theme_preview_card_selector(
+    col: &mut ViewBuilder<'_>,
+    mod_key: u64,
+    config: &SettingsViewConfig<'_>,
+    state: &SettingsState,
+    strings: &SettingsStrings,
+    highlighted: bool,
+) {
+    let selector_key = mix_key(mod_key, 0x100);
+    let (border_token, border_width) = if highlighted {
+        (Token::PRIMARY, 2.0)
+    } else {
+        (Token::CARD_BORDER, 1.0)
+    };
+    let mut container_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .padding(Edges::ltrb(16.0, 14.0, 16.0, 16.0))
+        .gap(12.0)
+        .radius(typography::geometry::CARD_RADIUS)
+        .fill_token(u32::from(Token::CARD_BG.raw()))
+        .border(u32::from(border_token.raw()), border_width);
+    container_desc.flex_shrink = 0.0;
+
+    col.container(selector_key, container_desc, |section| {
+        section.container(
+            mix_key(selector_key, 0x1),
+            RawNodeDesc::container().column().gap(2.0),
+            |head| {
+                head.text_primary(
+                    mix_key(selector_key, 0x2),
+                    strings.theme_label,
+                    typography::font_size::BODY,
+                    typography::weight::SEMIBOLD,
+                );
+                head.text_muted(
+                    mix_key(selector_key, 0x3),
+                    strings.theme_description,
+                    typography::font_size::CAPTION,
+                );
+            },
+        );
+
+        let theme_cards = [
+            (
+                ThemePreference::Dark,
+                PreviewThemeMode::Single(ThemeKind::Dark),
+                strings.theme_dark,
+                SETTINGS_THEME_CARD_DARK_KEY,
+            ),
+            (
+                ThemePreference::Light,
+                PreviewThemeMode::Single(ThemeKind::Light),
+                strings.theme_light,
+                SETTINGS_THEME_CARD_LIGHT_KEY,
+            ),
+            (
+                ThemePreference::HighContrast,
+                PreviewThemeMode::Single(ThemeKind::HighContrast),
+                strings.theme_high_contrast,
+                SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
+            ),
+            (
+                ThemePreference::System,
+                PreviewThemeMode::TriSplit,
+                strings.theme_system,
+                SETTINGS_THEME_CARD_SYSTEM_KEY,
+            ),
+        ];
+
+        section.row_wrap(mix_key(selector_key, 0x10), 12.0, |wrap| {
+            for (pref, preview_mode, label, card_key) in theme_cards {
+                let selected = state.appearance.theme == pref;
+                wrap.unscoped(|ui| {
+                    let is_hovered = ui.ctx.hovered == Some(card_key);
+                    let is_pressed = ui.ctx.pressed == Some(card_key);
+                    ui.bind_action(card_key, SettingsEvent::ThemeChanged(pref));
+                    ui.declare_semantics(
+                        card_key,
+                        SemanticIntent::new(Role::RadioButton, label.to_owned())
+                            .with_selected(selected),
+                    );
+
+                    let fill_token = if selected {
+                        Token::PRIMARY_SOFT
+                    } else if is_pressed {
+                        Token::PRESSED
+                    } else if is_hovered {
+                        Token::HOVER
+                    } else {
+                        Token::CARD_BG
+                    };
+                    let (card_border, card_border_w, card_pad) = if selected {
+                        (Token::PRIMARY, 2.0, 7.0)
+                    } else {
+                        (Token::CARD_BORDER, 1.0, 8.0)
+                    };
+                    let mut card_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::px(184.0))
+                        .padding(Edges::all(card_pad))
+                        .gap(8.0)
+                        .radius(8.0)
+                        .fill_token(u32::from(fill_token.raw()))
+                        .border(u32::from(card_border.raw()), card_border_w)
+                        .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+                    card_desc.max_width = Dim::percent(100.0);
+                    card_desc.flex_shrink = 0.0;
+
+                    ui.container(card_key, card_desc, |card| {
+                        let mut preview_layout = RawNodeDesc::container().pointer_through();
+                        preview_layout.width = Dim::px(168.0);
+                        preview_layout.height = Dim::px(96.0);
+                        preview_layout.max_width = Dim::percent(100.0);
+                        preview_layout.flex_shrink = 0.0;
+                        let preview_desc =
+                            build_preview_card_with_mode(config, state, preview_mode)
+                                .with_size(168.0, 96.0)
+                                .with_backdrop_label(label);
+                        card.settings_preview_card_with_layout(
+                            mix_key(card_key, 0x1),
+                            preview_layout,
+                            preview_desc,
+                        );
+
+                        let mut footer_desc = RawNodeDesc::container()
+                            .row()
+                            .width(Dim::percent(100.0))
+                            .align(Align::Center)
+                            .gap(8.0)
+                            .pointer_through();
+                        footer_desc.flex_shrink = 0.0;
+                        card.container(mix_key(card_key, 0x2), footer_desc, |footer| {
+                            // 标准 Win11 单选圆点（16px 外环 + 选中态 6px 内圆点）。
+                            let mut radio_outer = RawNodeDesc::container()
+                                .row()
+                                .width(Dim::px(16.0))
+                                .height(Dim::px(16.0))
+                                .align(Align::Center)
+                                .justify(unbound_abi::Justify::Center)
+                                .radius(8.0)
+                                .pointer_through();
+                            radio_outer.flex_shrink = 0.0;
+                            if selected {
+                                radio_outer =
+                                    radio_outer.fill_token(u32::from(Token::PRIMARY.raw()));
+                            } else {
+                                radio_outer =
+                                    radio_outer.border(u32::from(Token::OUTLINE_STRONG.raw()), 1.0);
+                            }
+                            footer.container(mix_key(card_key, 0x3), radio_outer, |dot| {
+                                if selected {
+                                    let mut inner = RawNodeDesc::container()
+                                        .width(Dim::px(6.0))
+                                        .height(Dim::px(6.0))
+                                        .radius(3.0)
+                                        .fill_token(u32::from(Token::ON_PRIMARY.raw()))
+                                        .pointer_through();
+                                    inner.flex_shrink = 0.0;
+                                    dot.container(mix_key(card_key, 0x4), inner, |_| {});
+                                }
+                            });
+                            footer.text_primary(
+                                mix_key(card_key, 0x5),
+                                label,
+                                typography::font_size::BODY,
+                                if selected {
+                                    typography::weight::SEMIBOLD
+                                } else {
+                                    typography::weight::REGULAR
+                                },
+                            );
+                        });
+                    });
+                });
+            }
+        });
+    });
+}
+
+/// 渲染「外观与颜色（Appearance）」内置模块（4 卡片主题预览选择器、Win11 下拉菜单与可动画折叠色板）。
 fn render_appearance_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -2009,47 +2227,17 @@ fn render_appearance_module(
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    if config.show_preview_card {
-        render_settings_preview_card(col, mod_key, config, state);
-    }
+    render_theme_preview_card_selector(
+        col,
+        mod_key,
+        config,
+        state,
+        strings,
+        hl("appearance.theme"),
+    );
 
-    // 主题模式、表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
+    // 表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
     col.settings_card_group(mix_key(mod_key, 0x10), |group| {
-        group.card_highlighted(
-            mix_key(mod_key, 0x101),
-            SettingsIconSlot::fluent(FluentIcon::Palette),
-            strings.theme_label,
-            strings.theme_description,
-            hl("appearance.theme"),
-            |right, _| {
-                let options = vec![
-                    strings.theme_system.to_owned(),
-                    strings.theme_light.to_owned(),
-                    strings.theme_dark.to_owned(),
-                    strings.theme_high_contrast.to_owned(),
-                ];
-                let selected = match state.appearance.theme {
-                    ThemePreference::System => 0,
-                    ThemePreference::Light => 1,
-                    ThemePreference::Dark => 2,
-                    ThemePreference::HighContrast => 3,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_THEME_KEY, desc, |idx| {
-                        let pref = match idx {
-                            1 => ThemePreference::Light,
-                            2 => ThemePreference::Dark,
-                            3 => ThemePreference::HighContrast,
-                            _ => ThemePreference::System,
-                        };
-                        SettingsEvent::ThemeChanged(pref)
-                    });
-                });
-            },
-        );
-
         group.card_highlighted(
             mix_key(mod_key, 0x102),
             SettingsIconSlot::fluent(FluentIcon::Layers),

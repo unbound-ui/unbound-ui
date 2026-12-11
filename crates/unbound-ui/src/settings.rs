@@ -432,13 +432,16 @@ impl SettingsCanvasView {
             Token::DIVIDER,
         );
 
-        let pad = 12.0;
-        let inner_w = (rect.size.x - pad * 2.0).max(0.0);
+        // 对齐 Win11 设置侧栏：导航区左右内边距 4px，标题与搜索框额外左右内缩 12px（距左 16px，与图标左缘对齐）。
+        let nav_pad = 4.0;
+        let nav_w = (rect.size.x - nav_pad * 2.0).max(0.0);
+        let header_pad = nav_pad + 12.0;
+        let header_w = (rect.size.x - header_pad * 2.0).max(0.0);
         let mut y = rect.origin.y + 16.0;
 
         // 顶部标题。
         canvas.text_elided(
-            Rect::new(rect.origin.x + pad, y, inner_w, 28.0),
+            Rect::new(rect.origin.x + header_pad, y, header_w, 28.0),
             strings.settings_title,
             typography::font_size::TITLE_LARGE,
             Token::TEXT_PRIMARY,
@@ -447,7 +450,7 @@ impl SettingsCanvasView {
 
         // 实时搜索框。
         if self.registry.search_enabled() {
-            let search_rect = Rect::new(rect.origin.x + pad, y, inner_w, 32.0);
+            let search_rect = Rect::new(rect.origin.x + header_pad, y, header_w, 32.0);
             let search_focused = self.active_input == Some(CanvasInputTarget::Search);
             let border = if search_focused {
                 Token::PRIMARY
@@ -474,7 +477,7 @@ impl SettingsCanvasView {
                 Rect::new(
                     search_rect.origin.x + 30.0,
                     search_rect.origin.y,
-                    (inner_w - 38.0).max(0.0),
+                    (header_w - 38.0).max(0.0),
                     32.0,
                 ),
                 display_text,
@@ -498,7 +501,7 @@ impl SettingsCanvasView {
                 );
                 if hits.is_empty() {
                     canvas.text_elided(
-                        Rect::new(rect.origin.x + pad + 4.0, y, inner_w - 8.0, 22.0),
+                        Rect::new(rect.origin.x + header_pad + 4.0, y, header_w - 8.0, 22.0),
                         strings.search_no_results,
                         typography::font_size::CAPTION,
                         Token::TEXT_SECONDARY,
@@ -506,7 +509,7 @@ impl SettingsCanvasView {
                     y += 28.0;
                 } else {
                     for hit in hits {
-                        let hit_rect = Rect::new(rect.origin.x + pad, y, inner_w, 30.0);
+                        let hit_rect = Rect::new(rect.origin.x + header_pad, y, header_w, 30.0);
                         let ctrl = self.router.control_state(hit_rect, false, false);
                         let fill = if ctrl.phase == PointerPhase::Hovered {
                             Token::NAV_HOVER
@@ -519,7 +522,7 @@ impl SettingsCanvasView {
                             Rect::new(
                                 hit_rect.origin.x + 8.0,
                                 hit_rect.origin.y,
-                                (inner_w - 16.0).max(0.0),
+                                (header_w - 16.0).max(0.0),
                                 30.0,
                             ),
                             &label,
@@ -541,10 +544,13 @@ impl SettingsCanvasView {
             }
         }
 
-        // 模块导航项列表。
+        // 模块导航项列表（36px 项高 + 4px 间距 = 40px 节距，20px 分类图标）。
+        let icon_size = typography::geometry::SETTINGS_NAV_ICON_SIZE;
+        let icon_x_offset = 12.0;
+        let label_x_offset = icon_x_offset + icon_size + typography::geometry::NAV_ICON_GAP;
         let modules = self.registry.modules().to_vec();
         for module in modules {
-            let item_rect = Rect::new(rect.origin.x + pad, y, inner_w, 36.0);
+            let item_rect = Rect::new(rect.origin.x + nav_pad, y, nav_w, 36.0);
             if item_rect.origin.y > rect.max().y {
                 break;
             }
@@ -566,12 +572,13 @@ impl SettingsCanvasView {
                 canvas.rect(item_rect, 4.0, Token::NAV_HOVER);
             }
             if let unbound_widgets::WidgetIcon::Source(source) = &module.icon {
+                let icon_y = item_rect.origin.y + (item_rect.size.y - icon_size) * 0.5;
                 canvas.icon(
                     Rect::new(
-                        item_rect.origin.x + 12.0,
-                        item_rect.origin.y + 10.0,
-                        16.0,
-                        16.0,
+                        item_rect.origin.x + icon_x_offset,
+                        icon_y,
+                        icon_size,
+                        icon_size,
                     ),
                     source,
                     Token::TEXT_PRIMARY,
@@ -579,9 +586,9 @@ impl SettingsCanvasView {
             }
             canvas.text_elided(
                 Rect::new(
-                    item_rect.origin.x + 36.0,
+                    item_rect.origin.x + label_x_offset,
                     item_rect.origin.y,
-                    (inner_w - 44.0).max(0.0),
+                    (nav_w - label_x_offset - 12.0).max(0.0),
                     36.0,
                 ),
                 module.title_for(locale),
