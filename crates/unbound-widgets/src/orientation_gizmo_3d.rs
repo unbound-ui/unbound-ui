@@ -7,7 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_gpu::{ViewPreset, ViewportCamera3D};
+use unbound_gpu::{ViewPreset, ViewportCamera3D, ViewportUpAxis};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -68,16 +68,37 @@ impl GizmoAxis {
         Self::NegZ,
     ];
 
-    /// 返回点击该轴端时切换的目标预设视角。
+    /// Returns the target [`ViewPreset`] when clicking this axis tip in the default Y-up space.
     #[must_use]
     pub const fn view_preset(self) -> ViewPreset {
-        match self {
-            Self::PosX => ViewPreset::Right,
-            Self::NegX => ViewPreset::Left,
-            Self::PosY => ViewPreset::Top,
-            Self::NegY => ViewPreset::Bottom,
-            Self::PosZ => ViewPreset::Front,
-            Self::NegZ => ViewPreset::Back,
+        self.view_preset_for_axis(ViewportUpAxis::YUp)
+    }
+
+    /// Returns the target [`ViewPreset`] when clicking this axis tip under the given [`ViewportUpAxis`].
+    ///
+    /// Aligns each axis tip with the camera look-from direction produced by
+    /// [`ViewPreset::yaw_pitch_for_axis`] and [`ViewportCamera3D::basis_vectors`]:
+    /// - `YUp`: `+Z` = Front, `-Z` = Back, `+Y` = Top, `-Y` = Bottom, `+X` = Right, `-X` = Left.
+    /// - `ZUp`: `-Y` = Front, `+Y` = Back, `+Z` = Top, `-Z` = Bottom, `+X` = Right, `-X` = Left.
+    #[must_use]
+    pub const fn view_preset_for_axis(self, up_axis: ViewportUpAxis) -> ViewPreset {
+        match up_axis {
+            ViewportUpAxis::YUp => match self {
+                Self::PosX => ViewPreset::Right,
+                Self::NegX => ViewPreset::Left,
+                Self::PosY => ViewPreset::Top,
+                Self::NegY => ViewPreset::Bottom,
+                Self::PosZ => ViewPreset::Front,
+                Self::NegZ => ViewPreset::Back,
+            },
+            ViewportUpAxis::ZUp => match self {
+                Self::PosX => ViewPreset::Right,
+                Self::NegX => ViewPreset::Left,
+                Self::PosY => ViewPreset::Back,
+                Self::NegY => ViewPreset::Front,
+                Self::PosZ => ViewPreset::Top,
+                Self::NegZ => ViewPreset::Bottom,
+            },
         }
     }
 
@@ -382,15 +403,15 @@ pub fn emit_orientation_gizmo_3d(
     let mut payloads = Vec::with_capacity(6);
     let mut sub_hits = Vec::with_capacity(6);
 
-    // 1. 半透明圆形底座，悬停/按下态高亮边框与透明度以提供清晰交互反馈。
+    // 1. Translucent circular backdrop with hover/pressed border and opacity feedback.
     let (bg_border, bg_alpha) = if state.disabled || !desc.interactive {
         (Token::OUTLINE, 0.72)
+    } else if state.phase == PointerPhase::Pressed {
+        (Token::ACCENT, 0.94)
+    } else if state.phase == PointerPhase::Hovered || desc.hovered_axis.is_some() {
+        (Token::OUTLINE_STRONG, 0.88)
     } else {
-        match state.phase {
-            PointerPhase::Idle => (Token::OUTLINE, 0.72),
-            PointerPhase::Hovered => (Token::OUTLINE_STRONG, 0.88),
-            PointerPhase::Pressed => (Token::ACCENT, 0.94),
-        }
+        (Token::OUTLINE, 0.72)
     };
     let mut bg = instance(
         gizmo_rect,
@@ -427,12 +448,13 @@ pub fn emit_orientation_gizmo_3d(
         );
     }
 
-    // 3. 按深度从后到前绘制 6 个轴端圆点并注册独立点击热区。
+    // 3. Draw all 6 axis tips back-to-front and register per-axis click hit regions.
     let base_dot_z = desc.z.saturating_add(2);
+    let mut hovered_ring: Option<(Vec2, f32, Token)> = None;
     for (order_idx, item) in projected.iter().enumerate() {
         let is_hovered = desc.hovered_axis == Some(item.axis);
         let r = if is_hovered {
-            item.radius + 1.5
+            item.radius + 2.0
         } else {
             item.radius
         };
@@ -466,7 +488,7 @@ pub fn emit_orientation_gizmo_3d(
             [r; 4],
             fill_tok,
             border_tok,
-            if is_hovered { 1.5 } else { 1.0 },
+            if is_hovered { 2.0 } else { 1.0 },
             0.0,
             PrimType::RoundedRect,
             SubElement::Content,
@@ -474,6 +496,10 @@ pub fn emit_orientation_gizmo_3d(
         );
         dot.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(dot_z, dot_alpha);
         primitives.push(dot);
+
+        if is_hovered {
+            hovered_ring = Some((item.screen_pos, r + 2.5, item.axis.color_token()));
+        }
 
         if desc.interactive && !state.disabled {
             let hit_r = item.radius + 3.0;
@@ -495,6 +521,32 @@ pub fn emit_orientation_gizmo_3d(
             );
         }
     }
+
+    // 4. Constant-shape outer hover halo ring (opacity 0 when idle) for crisp axis highlight feedback.
+    let halo_z = base_dot_z.saturating_add(6);
+    let (halo_center, halo_r, halo_tok, halo_alpha) = match hovered_ring {
+        Some((pos, r, tok)) => (pos, r, tok, 0.65 * opacity),
+        None => (center, 1.0, Token::NONE, 0.0),
+    };
+    let halo_rect = Rect::new(
+        halo_center.x - halo_r,
+        halo_center.y - halo_r,
+        halo_r * 2.0,
+        halo_r * 2.0,
+    );
+    let mut halo = instance(
+        halo_rect,
+        [halo_r; 4],
+        Token::NONE,
+        halo_tok,
+        1.5,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Border,
+        halo_z,
+    );
+    halo.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(halo_z, halo_alpha);
+    primitives.push(halo);
 
     let a11y = A11yNode::new(Role::Group, desc.alt.to_owned(), gizmo_rect).disabled(state.disabled);
 

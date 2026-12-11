@@ -620,6 +620,8 @@ impl<A: Application> AppRuntime<A> {
             interactive,
             alt,
             z,
+            gizmo,
+            hud,
         } = &entry.spec
         else {
             return;
@@ -660,6 +662,19 @@ impl<A: Application> AppRuntime<A> {
                             .map(|(slot, _, _)| slot)
                     })
                 });
+            let resolved_gizmo = gizmo.as_ref().map(|g| {
+                let auto_hovered = self.viewport_3d_gizmo_hovered.get(&entry.key).copied();
+                unbound_widgets::OrientationGizmo3DDesc {
+                    camera: g.camera,
+                    corner: g.corner,
+                    size: g.size,
+                    margin: g.margin,
+                    hovered_axis: g.hovered_axis.or(auto_hovered),
+                    interactive: g.interactive,
+                    alt: g.alt.as_str(),
+                    z: entry.z_base.saturating_add(g.z),
+                }
+            });
             let resolved_desc = unbound_widgets::Viewport3DDesc {
                 viewport_id: *viewport_id,
                 size: *size,
@@ -675,6 +690,8 @@ impl<A: Application> AppRuntime<A> {
                 interactive: *interactive,
                 alt: alt.as_str(),
                 z: entry.z_base.saturating_add(*z),
+                gizmo: resolved_gizmo,
+                hud: *hud,
             };
             let mut out = unbound_widgets::emit_viewport_3d(entry.key, rect, &resolved_desc, state);
             if i32::from(entry.z_base) >= PORTAL_Z_BASE {
@@ -696,6 +713,16 @@ impl<A: Application> AppRuntime<A> {
             );
             self.viewport_3d_nodes
                 .insert(entry.key, (*viewport_id, *interactive));
+            if let Some(g) = gizmo.as_ref() {
+                if g.interactive && !state.disabled {
+                    for axis in unbound_widgets::GizmoAxis::ALL {
+                        self.viewport_3d_gizmo_nodes.insert(
+                            axis.hit_node(entry.key),
+                            (entry.key, *viewport_id, axis, g.camera.up_axis),
+                        );
+                    }
+                }
+            }
             self.viewport_3d_last_entries.push(Viewport3DFrameEntry {
                 viewport_id: *viewport_id,
                 logical_rect: rect,

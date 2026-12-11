@@ -910,3 +910,375 @@ fn viewport_3d_state_dynamic_render_scale_inertia_and_reduced_motion() {
         "MeshSurfaceTexture::Albedo must resolve to Bindless slot 58: {ops:?}"
     );
 }
+
+#[test]
+fn unified_viewport_3d_with_overlay_blocks_orbit_on_gizmo_and_custom_overlay() {
+    use unbound_theme::Token;
+    use unbound_widgets::{
+        GizmoAxis, GizmoCorner, OrientationGizmo3DDesc, Viewport3DDragMode, Viewport3DEvent,
+        Viewport3DHudAnchor, Viewport3DHudConfig, ViewportCamera3D, project_gizmo_axes,
+    };
+
+    const OVERLAY_BTN_KEY: u64 = 7101;
+    const OVERLAY_PANEL_KEY: u64 = 7102;
+
+    struct UnifiedOverlayApp {
+        vp_id: ViewportId,
+    }
+
+    struct UnifiedOverlayState {
+        camera: ViewportCamera3D,
+        fallback_external: Option<ExternalTextureHandle>,
+        overlay_btn_clicks: u32,
+    }
+
+    impl Application for UnifiedOverlayApp {
+        type State = UnifiedOverlayState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let camera = ViewportCamera3D {
+                orbit_yaw: 0.65,
+                orbit_pitch: 0.35,
+                ..ViewportCamera3D::default()
+            };
+            UnifiedOverlayState {
+                camera,
+                fallback_external: None,
+                overlay_btn_clicks: 0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                if node == OVERLAY_BTN_KEY {
+                    state.overlay_btn_clicks += 1;
+                    return EventOutcome::new(DirtyFlags::PAINT);
+                }
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+            let gizmo = OrientationGizmo3DDesc::new(state.camera)
+                .with_corner(GizmoCorner::TopRight)
+                .with_size(84.0)
+                .with_margin(12.0);
+            let hud = Viewport3DHudConfig::default()
+                .with_toolbar(true, Viewport3DHudAnchor::TopLeft)
+                .with_stats(true, Viewport3DHudAnchor::BottomLeft);
+            let mut desc = Viewport3DDesc::new(self.vp_id)
+                .with_size(Vec2::new(640.0, 480.0))
+                .with_gizmo_desc(gizmo)
+                .with_hud(hud)
+                .with_alt("Unified 3D Viewport");
+            if let Some(handle) = state.fallback_external {
+                desc = desc.with_fallback_external_texture(Some(handle.0));
+            }
+            view.viewport_3d_with_overlay(
+                VP_KEY_1,
+                RawNodeDesc::container().size(640.0, 480.0),
+                desc,
+                |overlay| {
+                    overlay.button(
+                        OVERLAY_BTN_KEY,
+                        ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 36.0), "Overlay Action"),
+                    );
+                    overlay.container(
+                        OVERLAY_PANEL_KEY,
+                        RawNodeDesc::container()
+                            .size(160.0, 60.0)
+                            .fill(Token::SURFACE_RAISED.raw()),
+                        |_panel| {},
+                    );
+                },
+            );
+        }
+    }
+
+    let vp_id = ViewportId::new(81);
+    let mut rt = AppRuntime::new(UnifiedOverlayApp { vp_id }, Vec2::new(800.0, 600.0));
+
+    // Verify no-GPU fallback external texture slot preservation inside unified container.
+    let fallback_h = rt
+        .asset_hub_mut()
+        .upload_external_rgba8(2, 2, true, vec![255u8; 16]);
+    rt.asset_hub_mut()
+        .commit_external_texture_slot(fallback_h, Ok(53));
+    rt.state_mut().fallback_external = Some(fallback_h);
+    rt.invalidate();
+
+    let r1 = rt.frame(0.0);
+    assert_eq!(r1.active_viewports_3d, 1);
+    assert_eq!(
+        r1.viewports_3d[0].fallback_external_texture,
+        Some(fallback_h)
+    );
+    let img_prim = rt
+        .scene()
+        .primitives
+        .iter()
+        .find(|p| prim_type_of(p) == PrimType::Image)
+        .expect("fallback external texture primitive");
+    assert_eq!(img_prim.border_token_or_tex, 53);
+
+    // 1. Clicking and dragging on the custom overlay button triggers Click with zero 3D orbit leak.
+    let btn_rect = rt
+        .widget_rect(OVERLAY_BTN_KEY)
+        .expect("overlay button rect");
+    let btn_center = btn_rect.center();
+    let _ = rt.pointer_down(btn_center, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(btn_center.x + 2.0, btn_center.y + 1.0));
+    let _ = rt.pointer_up(
+        Vec2::new(btn_center.x + 2.0, btn_center.y + 1.0),
+        PointerButton::Left,
+    );
+    let r_btn = rt.frame(0.0);
+    assert_eq!(rt.state().overlay_btn_clicks, 1);
+    assert!(
+        r_btn.viewport_gesture_events.is_empty() && r_btn.viewport_3d_events.is_empty(),
+        "custom overlay button must block 3D viewport gestures: {:?}",
+        r_btn.viewport_3d_events
+    );
+
+    // 2. Dragging on the custom filled overlay panel container blocks 3D orbit/pan gestures.
+    let panel_rect = rt
+        .widget_rect(OVERLAY_PANEL_KEY)
+        .expect("overlay panel rect");
+    let panel_center = panel_rect.center();
+    let _ = rt.pointer_down(panel_center, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(panel_center.x + 15.0, panel_center.y + 10.0));
+    let _ = rt.pointer_up(
+        Vec2::new(panel_center.x + 15.0, panel_center.y + 10.0),
+        PointerButton::Left,
+    );
+    let r_panel = rt.frame(0.0);
+    assert!(
+        r_panel.viewport_gesture_events.is_empty() && r_panel.viewport_3d_events.is_empty(),
+        "custom overlay panel must block 3D viewport gestures: {:?}",
+        r_panel.viewport_3d_events
+    );
+
+    // 3. Hovering and dragging on a built-in gizmo axis tracks hover and blocks 3D orbit drag.
+    let vp_rect = r1.viewports_3d[0].logical_rect;
+    let cam = rt.state().camera;
+    let gizmo_rect = OrientationGizmo3DDesc::new(cam)
+        .with_corner(GizmoCorner::TopRight)
+        .with_size(84.0)
+        .with_margin(12.0)
+        .gizmo_rect(vp_rect);
+    let projected = project_gizmo_axes(gizmo_rect, &cam);
+    let pos_x = projected
+        .iter()
+        .find(|p| p.axis == GizmoAxis::PosX)
+        .expect("PosX projected");
+
+    let _ = rt.pointer_move(pos_x.screen_pos);
+    assert_eq!(
+        rt.viewport_3d_gizmo_hovered_axis(VP_KEY_1),
+        Some(GizmoAxis::PosX)
+    );
+    let _ = rt.frame(0.0);
+
+    let _ = rt.pointer_down(pos_x.screen_pos, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(
+        pos_x.screen_pos.x + 25.0,
+        pos_x.screen_pos.y + 15.0,
+    ));
+    let _ = rt.pointer_up(
+        Vec2::new(pos_x.screen_pos.x + 25.0, pos_x.screen_pos.y + 15.0),
+        PointerButton::Left,
+    );
+    let r_gizmo_drag = rt.frame(0.0);
+    assert!(
+        r_gizmo_drag.viewport_gesture_events.is_empty(),
+        "dragging from a gizmo axis must not leak orbit/pan gestures"
+    );
+
+    // 4. Dragging on empty 3D viewport area still emits OrbitDelta as expected.
+    let empty_pos = Vec2::new(320.0, 300.0);
+    let _ = rt.pointer_down(empty_pos, PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(empty_pos.x + 24.0, empty_pos.y + 12.0));
+    let _ = rt.pointer_up(
+        Vec2::new(empty_pos.x + 24.0, empty_pos.y + 12.0),
+        PointerButton::Left,
+    );
+    let r_orbit = rt.frame(0.0);
+    assert_eq!(
+        r_orbit.viewport_3d_events,
+        vec![
+            (
+                vp_id,
+                Viewport3DEvent::DragStart {
+                    mode: Viewport3DDragMode::Orbit,
+                },
+            ),
+            (
+                vp_id,
+                Viewport3DEvent::Gesture(Viewport3DGesture::OrbitDelta { dx: 24.0, dy: 12.0 }),
+            ),
+            (vp_id, Viewport3DEvent::DragEnd),
+        ]
+    );
+}
+
+#[test]
+fn unified_viewport_3d_gizmo_six_axis_clicks_drive_state_under_y_up_and_z_up() {
+    use unbound_app::{MultiWindowCoordinator, Viewport3DState};
+    use unbound_gpu::ViewportUpAxis;
+    use unbound_platform::{WindowConfig, WindowId};
+    use unbound_widgets::{
+        GizmoAxis, GizmoCorner, OrientationGizmo3DDesc, ViewPreset, Viewport3DEvent,
+        project_gizmo_axes,
+    };
+
+    struct GizmoLoopApp {
+        vp_id: ViewportId,
+    }
+
+    struct GizmoLoopState {
+        viewport: Viewport3DState,
+        snapped_presets: Vec<ViewPreset>,
+    }
+
+    impl Application for GizmoLoopApp {
+        type State = GizmoLoopState;
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            ctx.set_reduced_motion(true);
+            let mut viewport = Viewport3DState::new(self.vp_id);
+            viewport.camera.orbit_yaw = 0.62;
+            viewport.camera.orbit_pitch = 0.38;
+            GizmoLoopState {
+                viewport,
+                snapped_presets: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Viewport3D {
+                id,
+                event: Viewport3DEvent::SnapPreset(preset),
+            } = &event
+            {
+                if *id == self.vp_id {
+                    state.snapped_presets.push(*preset);
+                }
+            }
+            if state.viewport.managed_update(&event, ctx) {
+                EventOutcome::new(DirtyFlags::PAINT)
+            } else {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+            let gizmo = OrientationGizmo3DDesc::new(state.viewport.camera)
+                .with_corner(GizmoCorner::TopRight)
+                .with_size(96.0)
+                .with_margin(12.0);
+            view.viewport_3d_with_overlay(
+                VP_KEY_1,
+                RawNodeDesc::container().size(640.0, 480.0),
+                Viewport3DDesc::new(self.vp_id)
+                    .with_size(Vec2::new(640.0, 480.0))
+                    .with_gizmo_desc(gizmo),
+                |_overlay| {},
+            );
+        }
+    }
+
+    let vp_id = ViewportId::new(82);
+    let cfg = WindowConfig::default().with_title("GizmoSixAxisLoop");
+    let mut coord =
+        MultiWindowCoordinator::new(cfg.clone(), move |_: WindowId, _: &WindowConfig| {
+            GizmoLoopApp { vp_id }
+        });
+    coord.register_headless_window(WindowId(1), cfg);
+
+    for up_axis in [ViewportUpAxis::YUp, ViewportUpAxis::ZUp] {
+        for axis in GizmoAxis::ALL {
+            // Position camera at an oblique angle so all 6 gizmo axes are non-overlapping on screen.
+            {
+                let win = coord.registry_mut().get_mut(WindowId(1)).expect("window 1");
+                win.runtime.state_mut().viewport.camera.set_up_axis(up_axis);
+                win.runtime.state_mut().viewport.camera.orbit_yaw = 0.62;
+                win.runtime.state_mut().viewport.camera.orbit_pitch = 0.38;
+                win.runtime.state_mut().snapped_presets.clear();
+                win.runtime.invalidate();
+            }
+            let (_, r_setup) = coord
+                .step_headless_frame(WindowId(1), 1.0 / 60.0)
+                .expect("setup frame");
+            let vp_rect = r_setup.viewports_3d[0].logical_rect;
+            let cam = coord
+                .registry()
+                .get(WindowId(1))
+                .expect("window 1")
+                .runtime
+                .state()
+                .viewport
+                .camera;
+            let gizmo_rect = OrientationGizmo3DDesc::new(cam)
+                .with_corner(GizmoCorner::TopRight)
+                .with_size(96.0)
+                .with_margin(12.0)
+                .gizmo_rect(vp_rect);
+            let projected = project_gizmo_axes(gizmo_rect, &cam);
+            let target_axis = projected
+                .iter()
+                .find(|p| p.axis == axis)
+                .expect("axis projected");
+
+            // Click the gizmo axis tip.
+            {
+                let rt = &mut coord
+                    .registry_mut()
+                    .get_mut(WindowId(1))
+                    .expect("window 1")
+                    .runtime;
+                let _ = rt.pointer_down(target_axis.screen_pos, PointerButton::Left);
+                let _ = rt.pointer_up(target_axis.screen_pos, PointerButton::Left);
+            }
+            let (_, r_click) = coord
+                .step_headless_frame(WindowId(1), 1.0 / 60.0)
+                .expect("click frame");
+            let expected_preset = axis.view_preset_for_axis(up_axis);
+            assert!(
+                r_click.viewport_gesture_events.is_empty(),
+                "clicking gizmo axis {axis:?} under {up_axis:?} must not emit orbit gestures"
+            );
+            assert_eq!(
+                r_click.viewport_3d_events,
+                vec![(vp_id, Viewport3DEvent::SnapPreset(expected_preset))],
+                "clicking gizmo axis {axis:?} under {up_axis:?} must emit SnapPreset({expected_preset:?})"
+            );
+
+            let state = coord
+                .registry()
+                .get(WindowId(1))
+                .expect("window 1")
+                .runtime
+                .state();
+            assert_eq!(state.snapped_presets, vec![expected_preset]);
+            let (expected_yaw, expected_pitch) = expected_preset.yaw_pitch_for_axis(up_axis);
+            assert!(
+                (state.viewport.camera.orbit_yaw - expected_yaw).abs() < 1e-3,
+                "yaw mismatch for {axis:?} under {up_axis:?}"
+            );
+            assert!(
+                (state.viewport.camera.orbit_pitch - expected_pitch).abs() < 1e-3,
+                "pitch mismatch for {axis:?} under {up_axis:?}"
+            );
+        }
+    }
+}

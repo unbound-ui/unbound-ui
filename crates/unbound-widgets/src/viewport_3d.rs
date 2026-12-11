@@ -19,6 +19,7 @@ use unbound_input::{CursorKind, HitRegion, PointerButton, Shape};
 use unbound_math::{f16, Rect, Vec2};
 use unbound_theme::Token;
 
+use crate::orientation_gizmo_3d::{OrientationGizmo3DDesc, emit_orientation_gizmo_3d};
 use crate::primitive::{focus_ring, instance};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -471,37 +472,132 @@ impl Viewport3DPointerTracker {
     }
 }
 
-/// 3D 视口控件描述符。
+/// Anchor edge or corner for built-in HUD decorations hosted inside a [`Viewport3DDesc`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Viewport3DHudAnchor {
+    /// Top-left corner of the viewport.
+    #[default]
+    TopLeft,
+    /// Top-center edge of the viewport.
+    TopCenter,
+    /// Top-right corner of the viewport.
+    TopRight,
+    /// Bottom-left corner of the viewport.
+    BottomLeft,
+    /// Bottom-center edge of the viewport.
+    BottomCenter,
+    /// Bottom-right corner of the viewport.
+    BottomRight,
+}
+
+/// Declarative slot configuration for built-in HUD decorations hosted on a single `Viewport3D`.
+///
+/// Reserves corner and edge anchors for companion HUD widgets (`Viewport3DToolbar`,
+/// `Viewport3DStatsOverlay`, `Viewport3DScaleBar`) alongside the built-in orientation gizmo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport3DHudConfig {
+    /// Whether the built-in toolbar slot is enabled.
+    pub show_toolbar: bool,
+    /// Anchor position for the toolbar slot (default `TopLeft`).
+    pub toolbar_anchor: Viewport3DHudAnchor,
+    /// Whether the built-in statistics overlay slot is enabled.
+    pub show_stats: bool,
+    /// Anchor position for the statistics overlay slot (default `BottomLeft`).
+    pub stats_anchor: Viewport3DHudAnchor,
+    /// Whether the built-in world-space scale bar slot is enabled.
+    pub show_scale_bar: bool,
+    /// Anchor position for the scale bar slot (default `BottomRight`).
+    pub scale_bar_anchor: Viewport3DHudAnchor,
+    /// Uniform inset margin in logical pixels from the viewport edges (default `12.0`).
+    pub margin: f32,
+}
+
+impl Default for Viewport3DHudConfig {
+    fn default() -> Self {
+        Self {
+            show_toolbar: false,
+            toolbar_anchor: Viewport3DHudAnchor::TopLeft,
+            show_stats: false,
+            stats_anchor: Viewport3DHudAnchor::BottomLeft,
+            show_scale_bar: false,
+            scale_bar_anchor: Viewport3DHudAnchor::BottomRight,
+            margin: 12.0,
+        }
+    }
+}
+
+impl Viewport3DHudConfig {
+    /// Enables or disables the built-in toolbar slot at the specified anchor.
+    #[must_use]
+    pub const fn with_toolbar(mut self, enabled: bool, anchor: Viewport3DHudAnchor) -> Self {
+        self.show_toolbar = enabled;
+        self.toolbar_anchor = anchor;
+        self
+    }
+
+    /// Enables or disables the built-in statistics overlay slot at the specified anchor.
+    #[must_use]
+    pub const fn with_stats(mut self, enabled: bool, anchor: Viewport3DHudAnchor) -> Self {
+        self.show_stats = enabled;
+        self.stats_anchor = anchor;
+        self
+    }
+
+    /// Enables or disables the built-in scale bar slot at the specified anchor.
+    #[must_use]
+    pub const fn with_scale_bar(mut self, enabled: bool, anchor: Viewport3DHudAnchor) -> Self {
+        self.show_scale_bar = enabled;
+        self.scale_bar_anchor = anchor;
+        self
+    }
+
+    /// Sets the uniform HUD inset margin in logical pixels (non-negative finite values).
+    #[must_use]
+    pub fn with_margin(mut self, margin: f32) -> Self {
+        self.margin = if margin.is_finite() && margin >= 0.0 {
+            margin
+        } else {
+            12.0
+        };
+        self
+    }
+}
+
+/// 3D viewport widget descriptor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Viewport3DDesc<'a> {
-    /// 视口唯一标识，用于关联外部渲染目标与相机手势。
+    /// Unique viewport identifier linking offscreen render targets and camera gestures.
     pub viewport_id: ViewportId,
-    /// 期望布局尺寸（逻辑像素）。
+    /// Preferred layout size in logical pixels.
     pub size: Vec2,
-    /// 四角独立圆角半径：左上、右上、右下、左下。
+    /// Per-corner border radii: top-left, top-right, bottom-right, bottom-left.
     pub radius: [f32; 4],
-    /// 外框描边宽度（像素）。
+    /// Outer border stroke width in logical pixels.
     pub border_width: f32,
-    /// 空闲态边框颜色令牌。
+    /// Idle border color token.
     pub border_color: Token,
-    /// 绑定纹理时的着色令牌；[`Token::NONE`] 表示保持原色。
+    /// Texture tint token; [`Token::NONE`] preserves original texel colors.
     pub tint: Token,
-    /// 整体不透明度（`0.0..=1.0`）。
+    /// Overall opacity in `0.0..=1.0`.
     pub opacity: f32,
-    /// 离屏渲染缩放倍率。
+    /// Offscreen render resolution scale factor.
     pub render_scale: f32,
-    /// 未绑定纹理槽位时的占位背景令牌。
+    /// Placeholder surface fill token when no texture slot is bound.
     pub placeholder_color: Token,
-    /// 可选外部纹理句柄回退标识。
+    /// Optional external texture handle used as a no-GPU fallback frame.
     pub fallback_external_texture: Option<u64>,
-    /// 已注册到无绑定纹理表的槽位索引；`None` 时渲染占位表面。
+    /// Bound Bindless texture slot index; renders placeholder when `None`.
     pub texture_slot: Option<u32>,
-    /// 是否接受指针交互与悬停高亮。
+    /// Whether pointer gestures and hover feedback are enabled.
     pub interactive: bool,
-    /// 无障碍替代描述文本。
+    /// Accessible alternative description text.
     pub alt: &'a str,
-    /// 基础绘制顺序键。
+    /// Base draw order key.
     pub z: u16,
+    /// Optional built-in 6-axis orientation gizmo rendered on the same container above the 3D surface.
+    pub gizmo: Option<OrientationGizmo3DDesc<'a>>,
+    /// Declarative built-in HUD slot anchors and visibility flags.
+    pub hud: Viewport3DHudConfig,
 }
 
 impl Default for Viewport3DDesc<'_> {
@@ -529,6 +625,8 @@ impl<'a> Viewport3DDesc<'a> {
             interactive: true,
             alt: "",
             z: VIEWPORT_3D_DEFAULT_Z,
+            gizmo: None,
+            hud: Viewport3DHudConfig::default(),
         }
     }
 
@@ -614,10 +712,38 @@ impl<'a> Viewport3DDesc<'a> {
         self
     }
 
-    /// 设置基础绘制顺序键。
+    /// Sets the base draw order key.
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
+        self
+    }
+
+    /// Attaches a built-in [`OrientationGizmo3DDesc`] synchronized with `camera`.
+    #[must_use]
+    pub fn with_gizmo(mut self, camera: ViewportCamera3D) -> Self {
+        self.gizmo = Some(OrientationGizmo3DDesc::new(camera));
+        self
+    }
+
+    /// Attaches a custom-configured built-in [`OrientationGizmo3DDesc`].
+    #[must_use]
+    pub fn with_gizmo_desc(mut self, gizmo: OrientationGizmo3DDesc<'a>) -> Self {
+        self.gizmo = Some(gizmo);
+        self
+    }
+
+    /// Detaches any built-in orientation gizmo from this viewport descriptor.
+    #[must_use]
+    pub fn without_gizmo(mut self) -> Self {
+        self.gizmo = None;
+        self
+    }
+
+    /// Configures built-in HUD slot placement and visibility flags.
+    #[must_use]
+    pub const fn with_hud(mut self, hud: Viewport3DHudConfig) -> Self {
+        self.hud = hud;
         self
     }
 }
@@ -753,6 +879,28 @@ pub fn emit_viewport_3d(
             .with_cursor(CursorKind::Grab)
     });
 
+    let mut sub_hits = Vec::new();
+    if let Some(gizmo) = &desc.gizmo {
+        let mut gizmo_desc = gizmo.clone();
+        let min_gizmo_z = desc.z.saturating_add(10);
+        if gizmo_desc.z < min_gizmo_z {
+            gizmo_desc.z = min_gizmo_z;
+        }
+        let gizmo_out = emit_orientation_gizmo_3d(node, rect, &gizmo_desc, state);
+        let payload_offset = payloads.len() as u32;
+        for mut prim in gizmo_out.primitives {
+            if matches!(
+                prim.prim_type(),
+                PrimType::Curve | PrimType::Image | PrimType::Glyph
+            ) {
+                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_offset);
+            }
+            primitives.push(prim);
+        }
+        payloads.extend(gizmo_out.payloads);
+        sub_hits.extend(gizmo_out.sub_hits);
+    }
+
     let mut a11y = A11yNode::new(Role::Image, desc.alt.to_owned(), rect).disabled(state.disabled);
     if desc.interactive {
         a11y = a11y.clickable();
@@ -762,6 +910,7 @@ pub fn emit_viewport_3d(
         primitives,
         payloads,
         hit,
+        sub_hits: sub_hits.into(),
         a11y: Some(a11y),
         focusable: desc.interactive && !state.disabled,
         ..Default::default()

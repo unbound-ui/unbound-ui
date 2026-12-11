@@ -335,7 +335,8 @@ pub use unbound_widgets::{
     PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
 pub use unbound_widgets::{
-    Viewport3DDragMode, Viewport3DEvent, Viewport3DNavigationConfig, Viewport3DNavigationPreset,
+    Viewport3DDragMode, Viewport3DEvent, Viewport3DHudAnchor, Viewport3DHudConfig,
+    Viewport3DNavigationConfig, Viewport3DNavigationPreset,
 };
 pub use unbound_workspace::{
     ActiveDragKind, DragConflict, DragGatePhase, DragImageData, DragModifiers, DragMoveOutcome,
@@ -5065,6 +5066,49 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
+/// Owned configuration for a built-in [`unbound_widgets::OrientationGizmo3DDesc`] inside `WidgetSpec::Viewport3D`.
+#[derive(Debug, Clone)]
+pub struct Viewport3DGizmoSpec {
+    pub camera: unbound_gpu::ViewportCamera3D,
+    pub corner: unbound_widgets::GizmoCorner,
+    pub size: f32,
+    pub margin: f32,
+    pub hovered_axis: Option<unbound_widgets::GizmoAxis>,
+    pub interactive: bool,
+    pub alt: String,
+    pub z: u16,
+}
+
+fn build_viewport_3d_spec(desc: &unbound_widgets::Viewport3DDesc<'_>) -> WidgetSpec {
+    WidgetSpec::Viewport3D {
+        viewport_id: desc.viewport_id,
+        size: desc.size,
+        radius: desc.radius,
+        border_width: desc.border_width,
+        border_color: desc.border_color,
+        tint: desc.tint,
+        opacity: desc.opacity,
+        render_scale: desc.render_scale,
+        placeholder_color: desc.placeholder_color,
+        fallback_external_texture: desc.fallback_external_texture.map(ExternalTextureHandle),
+        texture_slot: desc.texture_slot,
+        interactive: desc.interactive,
+        alt: desc.alt.to_owned(),
+        z: desc.z,
+        gizmo: desc.gizmo.as_ref().map(|g| Viewport3DGizmoSpec {
+            camera: g.camera,
+            corner: g.corner,
+            size: g.size,
+            margin: g.margin,
+            hovered_axis: g.hovered_axis,
+            interactive: g.interactive,
+            alt: g.alt.to_owned(),
+            z: g.z,
+        }),
+        hud: desc.hud,
+    }
+}
+
 #[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum WidgetSpec {
@@ -5222,36 +5266,40 @@ pub enum WidgetSpec {
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
-    /// 3D 视口控件（绑定离屏 Vulkan 渲染目标或软件降级外部纹理）。
+    /// 3D viewport widget binding an offscreen Vulkan target or software fallback texture.
     Viewport3D {
-        /// 3D 视口逻辑标识。
+        /// Logical 3D viewport identifier.
         viewport_id: unbound_gpu::ViewportId,
-        /// 期望布局占位尺寸（逻辑像素）。
+        /// Preferred layout placeholder size in logical pixels.
         size: Vec2,
-        /// 四角圆角半径。
+        /// Per-corner border radii.
         radius: [f32; 4],
-        /// 边框线宽（逻辑像素）。
+        /// Border stroke width in logical pixels.
         border_width: f32,
-        /// 边框颜色令牌。
+        /// Border color token.
         border_color: unbound_theme::Token,
-        /// 采样色偏令牌。
+        /// Texture tint token.
         tint: unbound_theme::Token,
-        /// 整体不透明度。
+        /// Overall opacity.
         opacity: f32,
-        /// 渲染分辨率倍率。
+        /// Offscreen render resolution scale.
         render_scale: f32,
-        /// 占位背景颜色令牌。
+        /// Placeholder background token.
         placeholder_color: unbound_theme::Token,
-        /// 软件降级外部纹理句柄。
+        /// Optional external texture handle for no-GPU software fallback.
         fallback_external_texture: Option<ExternalTextureHandle>,
-        /// 显式指定的 Bindless 纹理槽位。
+        /// Explicit Bindless texture slot override.
         texture_slot: Option<u32>,
-        /// 是否接受指针与滚轮交互。
+        /// Whether pointer and wheel gestures are enabled.
         interactive: bool,
-        /// 无障碍替代描述文本。
+        /// Accessible alternative description text.
         alt: String,
-        /// 局部绘制 Z 偏移。
+        /// Local draw order offset.
         z: u16,
+        /// Optional built-in 6-axis orientation gizmo configuration.
+        gizmo: Option<Viewport3DGizmoSpec>,
+        /// Declarative built-in HUD slot anchors and visibility configuration.
+        hud: unbound_widgets::Viewport3DHudConfig,
     },
     /// 虚拟树形视图。
     TreeView {
@@ -8116,7 +8164,7 @@ impl<'a> ViewBuilder<'a> {
         self.viewport_3d_with_layout(key, node_desc, desc)
     }
 
-    /// 声明式 3D 视口控件（允许传入自定义布局容器约束）。
+    /// Declarative 3D viewport widget with custom container layout constraints.
     #[track_caller]
     pub fn viewport_3d_with_layout(
         &mut self,
@@ -8125,28 +8173,146 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::Viewport3DDesc<'_>,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        self.widget(
-            raw_key,
-            node_desc,
-            WidgetSpec::Viewport3D {
-                viewport_id: desc.viewport_id,
-                size: desc.size,
-                radius: desc.radius,
-                border_width: desc.border_width,
-                border_color: desc.border_color,
-                tint: desc.tint,
-                opacity: desc.opacity,
-                render_scale: desc.render_scale,
-                placeholder_color: desc.placeholder_color,
-                fallback_external_texture: desc
-                    .fallback_external_texture
-                    .map(ExternalTextureHandle),
-                texture_slot: desc.texture_slot,
-                interactive: desc.interactive,
-                alt: desc.alt.to_owned(),
-                z: desc.z,
-            },
-        )
+        let spec = build_viewport_3d_spec(&desc);
+        self.widget(raw_key, node_desc, spec)
+    }
+
+    /// Unified single-container 3D viewport hosting built-in HUD slots and arbitrary custom overlay children.
+    ///
+    /// Renders the 3D offscreen surface (or software fallback texture) plus any built-in
+    /// orientation gizmo on the container node itself, while laying out `overlay` children
+    /// inside the same container with elevated z-order so upper HUD controls intercept
+    /// pointer hits before underlying 3D orbit/pan gestures.
+    #[track_caller]
+    pub fn viewport_3d_with_overlay(
+        &mut self,
+        key: impl KeyDiscriminator,
+        mut node_desc: RawNodeDesc,
+        desc: unbound_widgets::Viewport3DDesc<'_>,
+        overlay: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let vp_abs_z = self.z_base.saturating_add(desc.z);
+        node_desc.key = raw_key;
+        if node_desc.width == Dim::AUTO && desc.size.x.is_finite() && desc.size.x > 0.0 {
+            node_desc.width = Dim::px(desc.size.x);
+        }
+        if node_desc.height == Dim::AUTO && desc.size.y.is_finite() && desc.size.y > 0.0 {
+            node_desc.height = Dim::px(desc.size.y);
+        }
+        let spec = build_viewport_3d_spec(&desc);
+        let (effective_key, node) =
+            self.reconcile_node(raw_key, node_desc, core::panic::Location::caller());
+        if desc.size.x.is_finite()
+            && desc.size.y.is_finite()
+            && desc.size.x > 0.0
+            && desc.size.y > 0.0
+        {
+            if let Some(data) = self.world.get_mut(node) {
+                data.measure = Some(desc.size);
+            }
+        }
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec,
+            z_base: self.z_base,
+        });
+        let overlay_pending_start = self.pending.len();
+        let prev_parent = core::mem::replace(&mut self.parent, node);
+        let prev_depth = self.depth;
+        self.depth = self.depth.saturating_add(1);
+        overlay(self);
+        self.depth = prev_depth;
+        self.parent = prev_parent;
+        self.lift_viewport_3d_overlay_z(overlay_pending_start, vp_abs_z);
+        node
+    }
+
+    /// Convenience alias for [`Self::viewport_3d_with_overlay`].
+    #[track_caller]
+    pub fn viewport_3d_container(
+        &mut self,
+        key: impl KeyDiscriminator,
+        node_desc: RawNodeDesc,
+        desc: unbound_widgets::Viewport3DDesc<'_>,
+        overlay: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.viewport_3d_with_overlay(key, node_desc, desc, overlay)
+    }
+
+    /// Lifts custom overlay child widgets above `vp_abs_z` while staying within the flow z-band.
+    fn lift_viewport_3d_overlay_z(&mut self, start_idx: usize, vp_abs_z: u16) {
+        let max_flow_z = (PORTAL_Z_BASE as u16).saturating_sub(1);
+        let surface_floor = vp_abs_z.saturating_add(3).min(max_flow_z);
+        let control_floor = vp_abs_z.saturating_add(10).min(max_flow_z);
+        for entry in &mut self.pending[start_idx..] {
+            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+                continue;
+            }
+            let z_base = entry.z_base;
+            match &mut entry.spec {
+                WidgetSpec::BoxSurface { z, .. }
+                | WidgetSpec::InteractiveHit { z, .. }
+                | WidgetSpec::BoxOutline { z, .. } => {
+                    if *z < surface_floor {
+                        let rel = (z.saturating_sub(z_base).saturating_sub(80) / 6).min(6);
+                        *z = surface_floor.saturating_add(rel).min(max_flow_z);
+                    }
+                }
+                WidgetSpec::Button(b) => {
+                    if z_base.saturating_add(b.z) < control_floor {
+                        b.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::Checkbox(c) => {
+                    if z_base.saturating_add(c.z) < control_floor {
+                        c.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::Switch(s) => {
+                    if z_base.saturating_add(s.z) < control_floor {
+                        s.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::Slider(s) => {
+                    if z_base.saturating_add(s.z) < control_floor {
+                        s.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::Badge(b) => {
+                    if z_base.saturating_add(b.z) < control_floor {
+                        b.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::Alert(a) => {
+                    if z_base.saturating_add(a.z) < control_floor {
+                        a.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::Divider(d) => {
+                    if z_base.saturating_add(d.z) < control_floor {
+                        d.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::Image(img) => {
+                    if z_base.saturating_add(img.z) < control_floor {
+                        img.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::ExternalImage(ext) => {
+                    if z_base.saturating_add(ext.z) < control_floor {
+                        ext.z = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::Progress { desc, .. }
+                    if z_base.saturating_add(desc.z) < control_floor =>
+                {
+                    desc.z = control_floor.saturating_sub(z_base);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// 声明式虚拟树形视图控件。
@@ -12870,8 +13036,20 @@ pub struct AppRuntime<A: Application> {
     viewport_3d_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
     /// 上一次观测到的 3D 视口物理像素尺寸表（用于统计 resize 次数）。
     viewport_3d_last_physical: FxHashMap<unbound_gpu::ViewportId, (u32, u32)>,
-    /// 本帧已挂载的 3D 视口节点映射：`node_key -> (viewport_id, interactive)`。
+    /// Mounted 3D viewport node mapping: `node_key -> (viewport_id, interactive)`.
     viewport_3d_nodes: FxHashMap<u64, (unbound_gpu::ViewportId, bool)>,
+    /// Active built-in orientation gizmo sub-hit mapping: `sub_hit_node -> (viewport_node_key, viewport_id, axis, up_axis)`.
+    viewport_3d_gizmo_nodes: FxHashMap<
+        u64,
+        (
+            u64,
+            unbound_gpu::ViewportId,
+            unbound_widgets::GizmoAxis,
+            unbound_gpu::ViewportUpAxis,
+        ),
+    >,
+    /// Auto-tracked hovered gizmo axis per mounted 3D viewport container node key.
+    viewport_3d_gizmo_hovered: FxHashMap<u64, unbound_widgets::GizmoAxis>,
     /// 3D 视口多按键拖拽与滚轮手势跟踪器。
     viewport_3d_tracker: unbound_widgets::Viewport3DPointerTracker,
     /// 本帧待输出的 3D 视口手势事件队列。
@@ -13075,6 +13253,8 @@ impl<A: Application> AppRuntime<A> {
             viewport_3d_slots: FxHashMap::default(),
             viewport_3d_last_physical: FxHashMap::default(),
             viewport_3d_nodes: FxHashMap::default(),
+            viewport_3d_gizmo_nodes: FxHashMap::default(),
+            viewport_3d_gizmo_hovered: FxHashMap::default(),
             viewport_3d_tracker: unbound_widgets::Viewport3DPointerTracker::new(),
             viewport_3d_pending_gestures: Vec::new(),
             viewport_3d_pending_events: Vec::new(),
@@ -15866,6 +16046,17 @@ impl<A: Application> AppRuntime<A> {
         core::mem::take(&mut self.viewport_3d_pending_events)
     }
 
+    /// Returns the currently auto-tracked hovered gizmo axis for the given viewport node key, if any.
+    #[must_use]
+    pub fn viewport_3d_gizmo_hovered_axis(
+        &self,
+        viewport_node_key: u64,
+    ) -> Option<unbound_widgets::GizmoAxis> {
+        self.viewport_3d_gizmo_hovered
+            .get(&viewport_node_key)
+            .copied()
+    }
+
     /// 取出并清空全部挂起的内置 3D 网格视口命令。
     pub fn drain_mesh_viewport_ops(&mut self) -> Vec<MeshViewportOp> {
         self.collect_mesh_viewport_requests();
@@ -15949,8 +16140,34 @@ impl<A: Application> AppRuntime<A> {
         if self.router.pointer().capture().is_none() {
             self.app_cursor_override = None;
         }
-        // 先同步路由悬停态到 `ctx`，确保 `reduce_pointer` 与后续渲染立即可见当前帧悬停目标。
+        // Sync router hover state to `ctx` so `reduce_pointer` and rendering see the latest hover target.
         self.sync_router_context();
+        let next_gizmo_hover = self
+            .router
+            .hover()
+            .and_then(|hovered| self.viewport_3d_gizmo_nodes.get(&hovered).copied());
+        let mut gizmo_hover_changed = false;
+        match next_gizmo_hover {
+            Some((vp_node, _, axis, _)) => {
+                if self.viewport_3d_gizmo_hovered.len() != 1
+                    || self.viewport_3d_gizmo_hovered.get(&vp_node).copied() != Some(axis)
+                {
+                    self.viewport_3d_gizmo_hovered.clear();
+                    self.viewport_3d_gizmo_hovered.insert(vp_node, axis);
+                    gizmo_hover_changed = true;
+                }
+            }
+            None => {
+                if !self.viewport_3d_gizmo_hovered.is_empty() {
+                    self.viewport_3d_gizmo_hovered.clear();
+                    gizmo_hover_changed = true;
+                }
+            }
+        }
+        if gizmo_hover_changed {
+            self.force_rebuild = true;
+            flags = flags.merge(DirtyFlags::PAINT);
+        }
         let synced_cursor = self.ctx.cursor;
         if let Some(event) = event {
             flags = flags.merge(self.reduce_pointer(event));
@@ -16493,6 +16710,10 @@ impl<A: Application> AppRuntime<A> {
             self.viewport_3d_tracker.on_capture_lost();
             self.viewport_3d_pending_events
                 .push((viewport_id, unbound_widgets::Viewport3DEvent::DragEnd));
+        }
+        if !self.viewport_3d_gizmo_hovered.is_empty() {
+            self.viewport_3d_gizmo_hovered.clear();
+            self.force_rebuild = true;
         }
         let cancelled = self.router.cancel();
         self.sync_router_context();
@@ -18316,6 +18537,7 @@ impl<A: Application> AppRuntime<A> {
                 format!("nodes={}", self.world.len()),
             );
             let layout_started = Instant::now();
+            self.viewport_3d_gizmo_nodes.clear();
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
             layout_elapsed_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
             if convergence_pass == 0 {
@@ -21269,6 +21491,16 @@ impl<A: Application> AppRuntime<A> {
                             count,
                         }
                     }));
+                }
+                if let Some(&(_, viewport_id, axis, up_axis)) =
+                    self.viewport_3d_gizmo_nodes.get(&target)
+                {
+                    self.viewport_3d_pending_events.push((
+                        viewport_id,
+                        unbound_widgets::Viewport3DEvent::SnapPreset(
+                            axis.view_preset_for_axis(up_axis),
+                        ),
+                    ));
                 }
                 let (dirty, stopped_at) =
                     self.dispatch_bubbling_inner("Click", target, |ancestor| AppEvent::Click {
