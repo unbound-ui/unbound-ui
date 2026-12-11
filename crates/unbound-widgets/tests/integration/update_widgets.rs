@@ -127,7 +127,7 @@ fn update_banner_dispatches_sub_hit_actions_and_respects_disabled_or_non_dismiss
     assert_eq!(
         out.sub_hits.len(),
         3,
-        "Available 态默认应注册主动作、次动作与关闭三个子命中区"
+        "Available state should register primary, secondary, and dismiss sub-hits by default"
     );
 
     let actions: Vec<UpdateBannerAction> = out
@@ -224,7 +224,7 @@ fn update_status_badge_switches_between_hidden_dot_and_analytic_progress_arc() {
         .count();
     assert_eq!(
         arc_count, 2,
-        "Downloading 进度环应由底轨与进度弧两个解析 Arc 图元构成"
+        "Downloading progress ring should emit both track and progress analytic Arc primitives"
     );
     assert!(dl.a11y_label().contains("60%"));
 
@@ -248,7 +248,7 @@ fn unbound_widgets_preserves_zero_io_and_no_updater_dependency_boundary() {
     for forbidden in ["unbound-updater", "pengj-updater", "reqwest", "tokio"] {
         assert!(
             !content.contains(forbidden),
-            "unbound-widgets 严禁引入 `{forbidden}` 依赖，必须保持纯视图零 I/O 边界"
+            "unbound-widgets must not depend on `{forbidden}` to preserve the pure-view zero-I/O boundary"
         );
     }
 }
