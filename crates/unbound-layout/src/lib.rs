@@ -417,11 +417,12 @@ fn hash_text(text: Option<&str>) -> u64 {
     hasher.finish()
 }
 
-/// 节点最近一次同步到 Taffy 的样式、固有测量尺寸、文本指纹与子列表缓存。
+/// 节点最近一次同步到 Taffy 的样式、固有测量尺寸、文本指纹、通用测量指纹与子列表缓存。
 struct NodeSyncCache {
     style: Style,
     measure: Option<Vec2>,
     text_hash: u64,
+    measure_fingerprint: u64,
     children: Vec<taffy::NodeId>,
 }
 
@@ -502,6 +503,7 @@ impl LayoutEngine {
             let style = style_for(world, *id);
             let measure = world.get(*id).and_then(|n| n.measure);
             let text_hash = hash_text(world.text(*id));
+            let measure_fingerprint = world.measure_fingerprint(*id);
             if let Ok(t) = self.taffy.new_leaf_with_context(style.clone(), *id) {
                 self.map.insert(*id, t);
                 self.cache.insert(
@@ -510,6 +512,7 @@ impl LayoutEngine {
                         style,
                         measure,
                         text_hash,
+                        measure_fingerprint,
                         children: Vec::new(),
                     },
                 );
@@ -560,6 +563,7 @@ impl LayoutEngine {
             let style = style_for(world, *id);
             let measure = world.get(*id).and_then(|n| n.measure);
             let text_hash = hash_text(world.text(*id));
+            let measure_fingerprint = world.measure_fingerprint(*id);
             match self.map.get(id).copied() {
                 Some(t) => {
                     if let Some(cached) = self.cache.get_mut(id) {
@@ -568,10 +572,15 @@ impl LayoutEngine {
                             cached.style = style;
                             cached.measure = measure;
                             cached.text_hash = text_hash;
-                        } else if cached.measure != measure || cached.text_hash != text_hash {
+                            cached.measure_fingerprint = measure_fingerprint;
+                        } else if cached.measure != measure
+                            || cached.text_hash != text_hash
+                            || cached.measure_fingerprint != measure_fingerprint
+                        {
                             let _ = self.taffy.mark_dirty(t);
                             cached.measure = measure;
                             cached.text_hash = text_hash;
+                            cached.measure_fingerprint = measure_fingerprint;
                         }
                     } else {
                         let _ = self.taffy.set_style(t, style.clone());
@@ -581,6 +590,7 @@ impl LayoutEngine {
                                 style,
                                 measure,
                                 text_hash,
+                                measure_fingerprint,
                                 children: Vec::new(),
                             },
                         );
@@ -595,6 +605,7 @@ impl LayoutEngine {
                                 style,
                                 measure,
                                 text_hash,
+                                measure_fingerprint,
                                 children: Vec::new(),
                             },
                         );
