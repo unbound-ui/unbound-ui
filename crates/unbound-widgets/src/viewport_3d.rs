@@ -11,8 +11,8 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 pub use unbound_gpu::{
-    CameraPresetTransition, ProjectionMode, ViewPreset, ViewportCamera3D,
-    ViewportCameraConstraints, ViewportId, ViewportUpAxis, clamp_render_scale,
+    CameraPresetTransition, MeshShadingMode, MeshSurfaceTextureSlot, ProjectionMode, ViewPreset,
+    ViewportCamera3D, ViewportCameraConstraints, ViewportId, ViewportUpAxis, clamp_render_scale,
     compute_viewport_physical_extent,
 };
 use unbound_input::{CursorKind, HitRegion, PointerButton, Shape};
@@ -49,16 +49,230 @@ pub struct Viewport3DGestureEvent {
     pub gesture: Viewport3DGesture,
 }
 
-/// 3D 视口当前激活的指针拖拽模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Viewport3DDragMode {
-    /// 轨道旋转模式（左键拖拽）。
-    Orbit,
-    /// 平移模式（右键拖拽或 Shift+左键拖拽）。
-    Pan,
+/// Industry-standard 3D viewport pointer navigation presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Viewport3DNavigationPreset {
+    /// Default desktop preset: Left = Orbit, Right/Middle/Shift+Left = Pan, Wheel = Zoom.
+    #[default]
+    Standard,
+    /// Blender preset: Middle = Orbit, Shift+Middle = Pan, Ctrl+Middle = Zoom/Dolly, Wheel = Zoom.
+    Blender,
+    /// Maya preset: Alt+Left = Orbit, Alt+Middle = Pan, Alt+Right = Zoom/Dolly, Wheel = Zoom.
+    Maya,
 }
 
-/// 正在进行中的指针拖拽捕获状态。
+/// Navigation, sensitivity, dynamic render scale, and inertia configuration for a 3D viewport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport3DNavigationConfig {
+    /// Pointer button and modifier mapping preset.
+    pub preset: Viewport3DNavigationPreset,
+    /// Orbit drag sensitivity multiplier (default `1.0`).
+    pub orbit_sensitivity: f32,
+    /// Pan drag sensitivity multiplier (default `1.0`).
+    pub pan_sensitivity: f32,
+    /// Zoom and dolly sensitivity multiplier (default `1.0`).
+    pub zoom_sensitivity: f32,
+    /// Invert vertical orbit axis when `true` (default `false`).
+    pub invert_y: bool,
+    /// Render resolution scale applied during active pointer drags (default `0.5`).
+    pub dynamic_render_scale: f32,
+    /// Enable post-drag orbit inertia damping when reduced motion is disabled (default `true`).
+    pub inertia_enabled: bool,
+    /// Exponential damping rate (1/s) for orbit inertia decay (default `8.0`).
+    pub inertia_damping: f32,
+}
+
+impl Default for Viewport3DNavigationConfig {
+    fn default() -> Self {
+        Self {
+            preset: Viewport3DNavigationPreset::Standard,
+            orbit_sensitivity: 1.0,
+            pan_sensitivity: 1.0,
+            zoom_sensitivity: 1.0,
+            invert_y: false,
+            dynamic_render_scale: 0.5,
+            inertia_enabled: true,
+            inertia_damping: 8.0,
+        }
+    }
+}
+
+#[inline]
+fn sanitize_positive(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        fallback
+    }
+}
+
+impl Viewport3DNavigationConfig {
+    /// Sets the pointer navigation preset.
+    #[must_use]
+    pub const fn with_preset(mut self, preset: Viewport3DNavigationPreset) -> Self {
+        self.preset = preset;
+        self
+    }
+
+    /// Sets the orbit sensitivity multiplier (non-positive or non-finite values fall back to `1.0`).
+    #[must_use]
+    pub fn with_orbit_sensitivity(mut self, sensitivity: f32) -> Self {
+        self.orbit_sensitivity = sanitize_positive(sensitivity, 1.0);
+        self
+    }
+
+    /// Sets the pan sensitivity multiplier (non-positive or non-finite values fall back to `1.0`).
+    #[must_use]
+    pub fn with_pan_sensitivity(mut self, sensitivity: f32) -> Self {
+        self.pan_sensitivity = sanitize_positive(sensitivity, 1.0);
+        self
+    }
+
+    /// Sets the zoom sensitivity multiplier (non-positive or non-finite values fall back to `1.0`).
+    #[must_use]
+    pub fn with_zoom_sensitivity(mut self, sensitivity: f32) -> Self {
+        self.zoom_sensitivity = sanitize_positive(sensitivity, 1.0);
+        self
+    }
+
+    /// Enables or disables vertical orbit axis inversion.
+    #[must_use]
+    pub const fn with_invert_y(mut self, invert_y: bool) -> Self {
+        self.invert_y = invert_y;
+        self
+    }
+
+    /// Sets the dynamic render scale used while dragging (clamped to `[0.25, 1.0]`).
+    #[must_use]
+    pub fn with_dynamic_render_scale(mut self, scale: f32) -> Self {
+        self.dynamic_render_scale = clamp_render_scale(scale);
+        self
+    }
+
+    /// Enables or disables post-drag orbit inertia damping.
+    #[must_use]
+    pub const fn with_inertia_enabled(mut self, enabled: bool) -> Self {
+        self.inertia_enabled = enabled;
+        self
+    }
+
+    /// Sets the exponential inertia damping rate in 1/s (non-positive or non-finite falls back to `8.0`).
+    #[must_use]
+    pub fn with_inertia_damping(mut self, damping: f32) -> Self {
+        self.inertia_damping = sanitize_positive(damping, 8.0);
+        self
+    }
+
+    /// Resolves the active drag mode for the given pointer button and modifier state.
+    #[must_use]
+    pub const fn resolve_drag_mode(
+        self,
+        button: PointerButton,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+    ) -> Option<Viewport3DDragMode> {
+        match self.preset {
+            Viewport3DNavigationPreset::Standard => match button {
+                PointerButton::Left if shift => Some(Viewport3DDragMode::Pan),
+                PointerButton::Left => Some(Viewport3DDragMode::Orbit),
+                PointerButton::Right | PointerButton::Middle => Some(Viewport3DDragMode::Pan),
+                PointerButton::Back | PointerButton::Forward => None,
+            },
+            Viewport3DNavigationPreset::Blender => match button {
+                PointerButton::Middle if ctrl => Some(Viewport3DDragMode::Zoom),
+                PointerButton::Middle if shift => Some(Viewport3DDragMode::Pan),
+                PointerButton::Middle => Some(Viewport3DDragMode::Orbit),
+                PointerButton::Left
+                | PointerButton::Right
+                | PointerButton::Back
+                | PointerButton::Forward => None,
+            },
+            Viewport3DNavigationPreset::Maya => match button {
+                PointerButton::Left if alt => Some(Viewport3DDragMode::Orbit),
+                PointerButton::Middle if alt => Some(Viewport3DDragMode::Pan),
+                PointerButton::Right if alt => Some(Viewport3DDragMode::Zoom),
+                PointerButton::Left
+                | PointerButton::Middle
+                | PointerButton::Right
+                | PointerButton::Back
+                | PointerButton::Forward => None,
+            },
+        }
+    }
+}
+
+/// Active pointer drag mode for a 3D viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Viewport3DDragMode {
+    /// Orbit camera rotation drag.
+    Orbit,
+    /// Camera target pan drag.
+    Pan,
+    /// Camera dolly / zoom drag.
+    Zoom,
+}
+
+/// Unified 3D viewport interaction and control event dispatched via `AppEvent::Viewport3D`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Viewport3DEvent {
+    /// Pointer or wheel navigation gesture delta.
+    Gesture(Viewport3DGesture),
+    /// Pointer drag started on the viewport surface.
+    DragStart { mode: Viewport3DDragMode },
+    /// Pointer drag ended or capture was lost.
+    DragEnd,
+    /// Focus the camera on the active scene bounding box.
+    FocusBounds,
+    /// Reset the camera to its default pose.
+    ResetCamera,
+    /// Toggle between perspective and orthographic projection.
+    ToggleProjection,
+    /// Explicitly set the camera projection mode.
+    SetProjection(ProjectionMode),
+    /// Snap or smoothly transition to one of the 6 axis-aligned view presets.
+    SnapPreset(ViewPreset),
+    /// Set the mesh shading mode.
+    SetShadingMode(MeshShadingMode),
+    /// Toggle ground reference grid visibility.
+    ToggleGrid,
+    /// Explicitly set ground reference grid visibility.
+    SetShowGrid(bool),
+    /// Toggle AABB wireframe visibility.
+    ToggleAabb,
+    /// Explicitly set AABB wireframe visibility.
+    SetShowAabb(bool),
+    /// Toggle automatic turntable rotation.
+    ToggleTurntable,
+    /// Explicitly set automatic turntable rotation.
+    SetTurntable(bool),
+    /// Set the world up-axis convention (`YUp` or `ZUp`).
+    SetUpAxis(ViewportUpAxis),
+    /// Directly set camera spherical pose, target, and vertical FOV.
+    SetCameraPose {
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+        target: [f32; 3],
+        fov_y_rad: f32,
+    },
+    /// Set the world-space key light direction.
+    SetKeyLightDir([f32; 3]),
+    /// Set GGX surface roughness in `[0.04, 1.0]`.
+    SetRoughness(f32),
+    /// Set GGX surface metallic factor in `[0.0, 1.0]`.
+    SetMetallic(f32),
+    /// Set wireframe RGBA color.
+    SetWireframeColor([f32; 4]),
+    /// Set wireframe opacity multiplier in `[0.0, 1.0]`.
+    SetWireframeOpacity(f32),
+    /// Set the single-slot Bindless surface texture binding.
+    SetSurfaceTextureSlot(MeshSurfaceTextureSlot),
+    /// Replace the viewport navigation configuration.
+    SetNavigationConfig(Viewport3DNavigationConfig),
+}
+
+/// Active pointer drag capture state.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ActiveDrag {
     viewport_id: ViewportId,
@@ -67,7 +281,7 @@ struct ActiveDrag {
     last_pos: Vec2,
 }
 
-/// 将 `dpi_scale` 规范化为安全正有限值，非法输入回退到 `1.0`。
+/// Normalizes `dpi_scale` to a safe positive finite value, falling back to `1.0`.
 #[inline]
 fn normalize_dpi_scale(dpi_scale: f32) -> f32 {
     if dpi_scale.is_finite() && dpi_scale > 0.0 {
@@ -77,24 +291,63 @@ fn normalize_dpi_scale(dpi_scale: f32) -> f32 {
     }
 }
 
-/// 3D 视口指针捕获与手势增量追踪器。
+/// 3D viewport pointer capture and gesture delta tracker.
 #[derive(Debug, Clone, Default)]
 pub struct Viewport3DPointerTracker {
     active: Option<ActiveDrag>,
+    config: Viewport3DNavigationConfig,
 }
 
 impl Viewport3DPointerTracker {
-    /// 创建空闲状态的手势追踪器。
+    /// Creates an idle pointer tracker using the default [`Viewport3DNavigationConfig`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 处理指针按下事件并尝试捕获目标视口。
+    /// Creates an idle pointer tracker configured with the given navigation config.
+    #[must_use]
+    pub fn with_config(config: Viewport3DNavigationConfig) -> Self {
+        Self {
+            active: None,
+            config,
+        }
+    }
+
+    /// Returns the active navigation configuration.
+    #[must_use]
+    pub const fn config(&self) -> Viewport3DNavigationConfig {
+        self.config
+    }
+
+    /// Updates the active navigation configuration.
+    pub fn set_config(&mut self, config: Viewport3DNavigationConfig) {
+        self.config = config;
+    }
+
+    /// Handles a pointer-down event using full modifier state and the configured navigation preset.
     ///
-    /// - 左键且未按住 Shift：进入 [`Viewport3DDragMode::Orbit`]；
-    /// - 右键，或左键且按住 Shift：进入 [`Viewport3DDragMode::Pan`]；
-    /// - 其他按键不触发捕获并返回 `false`。
+    /// Returns the started [`Viewport3DDragMode`] if the button/modifier combination maps to an action.
+    pub fn on_pointer_down_with_modifiers(
+        &mut self,
+        viewport_id: ViewportId,
+        button: PointerButton,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        pos: Vec2,
+    ) -> Option<Viewport3DDragMode> {
+        let mode = self.config.resolve_drag_mode(button, shift, ctrl, alt)?;
+        self.active = Some(ActiveDrag {
+            viewport_id,
+            button,
+            mode,
+            last_pos: pos,
+        });
+        Some(mode)
+    }
+
+    /// Handles a pointer-down event (backwards-compatible shorthand forwarding `shift_held`).
     pub fn on_pointer_down(
         &mut self,
         viewport_id: ViewportId,
@@ -102,23 +355,13 @@ impl Viewport3DPointerTracker {
         shift_held: bool,
         pos: Vec2,
     ) -> bool {
-        let mode = match button {
-            PointerButton::Left if !shift_held => Viewport3DDragMode::Orbit,
-            PointerButton::Left | PointerButton::Right => Viewport3DDragMode::Pan,
-            _ => return false,
-        };
-        self.active = Some(ActiveDrag {
-            viewport_id,
-            button,
-            mode,
-            last_pos: pos,
-        });
-        true
+        self.on_pointer_down_with_modifiers(viewport_id, button, shift_held, false, false, pos)
+            .is_some()
     }
 
-    /// 处理指针移动事件，将位移按 `dpi_scale` 归一化后输出手势增量事件。
+    /// Handles a pointer-move event, normalizing deltas by `dpi_scale` and applying sensitivity / `invert_y`.
     ///
-    /// 未处于捕获态、位移为零或包含非有限值时返回 `None`。
+    /// Returns `None` when not capturing, when the delta is zero, or when coordinates are non-finite.
     pub fn on_pointer_move(&mut self, pos: Vec2, dpi_scale: f32) -> Option<Viewport3DGestureEvent> {
         let active = self.active.as_mut()?;
         let scale = normalize_dpi_scale(dpi_scale);
@@ -129,8 +372,29 @@ impl Viewport3DPointerTracker {
             return None;
         }
         let gesture = match active.mode {
-            Viewport3DDragMode::Orbit => Viewport3DGesture::OrbitDelta { dx, dy },
-            Viewport3DDragMode::Pan => Viewport3DGesture::PanDelta { dx, dy },
+            Viewport3DDragMode::Orbit => {
+                let sens = sanitize_positive(self.config.orbit_sensitivity, 1.0);
+                let vertical = if self.config.invert_y { -dy } else { dy };
+                Viewport3DGesture::OrbitDelta {
+                    dx: dx * sens,
+                    dy: vertical * sens,
+                }
+            }
+            Viewport3DDragMode::Pan => {
+                let sens = sanitize_positive(self.config.pan_sensitivity, 1.0);
+                Viewport3DGesture::PanDelta {
+                    dx: dx * sens,
+                    dy: dy * sens,
+                }
+            }
+            Viewport3DDragMode::Zoom => {
+                let sens = sanitize_positive(self.config.zoom_sensitivity, 1.0);
+                let delta = dy * sens;
+                if !delta.is_finite() || delta == 0.0 {
+                    return None;
+                }
+                Viewport3DGesture::ZoomDelta { delta }
+            }
         };
         Some(Viewport3DGestureEvent {
             viewport_id: active.viewport_id,
@@ -138,7 +402,7 @@ impl Viewport3DPointerTracker {
         })
     }
 
-    /// 处理指针抬起事件；仅当按键与当前捕获按键一致时释放捕获并返回 `true`。
+    /// Handles a pointer-up event, releasing capture only if `button` matches the captured button.
     pub fn on_pointer_up(&mut self, button: PointerButton) -> bool {
         if self.active.is_some_and(|drag| drag.button == button) {
             self.active = None;
@@ -148,22 +412,37 @@ impl Viewport3DPointerTracker {
         }
     }
 
-    /// 指针捕获被系统或窗口失焦打断时清空当前拖拽状态。
+    /// Clears active drag state when pointer capture is interrupted.
     pub fn on_capture_lost(&mut self) {
         self.active = None;
     }
 
-    /// 将滚轮垂直增量归一化为 [`Viewport3DGesture::ZoomDelta`] 事件。
-    ///
-    /// 增量为零或非有限值时返回 `None`。
+    /// Normalizes a vertical wheel delta into [`Viewport3DGesture::ZoomDelta`] using default sensitivity.
     #[must_use]
     pub fn on_wheel(
         viewport_id: ViewportId,
         delta_y: f32,
         dpi_scale: f32,
     ) -> Option<Viewport3DGestureEvent> {
+        Self::on_wheel_with_config(
+            viewport_id,
+            delta_y,
+            dpi_scale,
+            Viewport3DNavigationConfig::default(),
+        )
+    }
+
+    /// Normalizes a vertical wheel delta into [`Viewport3DGesture::ZoomDelta`] applying `config.zoom_sensitivity`.
+    #[must_use]
+    pub fn on_wheel_with_config(
+        viewport_id: ViewportId,
+        delta_y: f32,
+        dpi_scale: f32,
+        config: Viewport3DNavigationConfig,
+    ) -> Option<Viewport3DGestureEvent> {
         let scale = normalize_dpi_scale(dpi_scale);
-        let delta = delta_y / scale;
+        let sens = sanitize_positive(config.zoom_sensitivity, 1.0);
+        let delta = (delta_y / scale) * sens;
         if !delta.is_finite() || delta == 0.0 {
             return None;
         }
@@ -173,16 +452,22 @@ impl Viewport3DPointerTracker {
         })
     }
 
-    /// 返回当前被指针捕获的视口标识（如有）。
+    /// Returns the currently captured viewport identifier, if any.
     #[must_use]
     pub fn active_viewport(&self) -> Option<ViewportId> {
         self.active.map(|drag| drag.viewport_id)
     }
 
-    /// 返回当前激活的拖拽模式（如有）。
+    /// Returns the currently active drag mode, if any.
     #[must_use]
     pub fn active_mode(&self) -> Option<Viewport3DDragMode> {
         self.active.map(|drag| drag.mode)
+    }
+
+    /// Returns the currently active drag mode, if any (alias of [`Self::active_mode`]).
+    #[must_use]
+    pub fn active_drag_mode(&self) -> Option<Viewport3DDragMode> {
+        self.active_mode()
     }
 }
 
@@ -549,8 +834,12 @@ mod tests {
         let vp = ViewportId::new(3);
         let mut tracker = Viewport3DPointerTracker::new();
 
-        // 中键不触发捕获。
-        assert!(!tracker.on_pointer_down(vp, PointerButton::Middle, false, Vec2::ZERO));
+        // Unmapped side button does not start capture; Middle button starts Pan in Standard preset.
+        assert!(!tracker.on_pointer_down(vp, PointerButton::Back, false, Vec2::ZERO));
+        assert_eq!(tracker.active_viewport(), None);
+        assert!(tracker.on_pointer_down(vp, PointerButton::Middle, false, Vec2::ZERO));
+        assert_eq!(tracker.active_drag_mode(), Some(Viewport3DDragMode::Pan));
+        assert!(tracker.on_pointer_up(PointerButton::Middle));
         assert_eq!(tracker.active_viewport(), None);
 
         assert!(tracker.on_pointer_down(vp, PointerButton::Left, false, Vec2::new(5.0, 5.0)));

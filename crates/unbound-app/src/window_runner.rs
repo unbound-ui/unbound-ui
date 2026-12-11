@@ -2976,6 +2976,18 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
         let _ = self.runtime.tick_with_clock(dt, raw_dt);
         let report = self.runtime.frame(0.0);
+        if !report.viewport_3d_events.is_empty() {
+            let mut vp_dirty = crate::DirtyFlags::NONE;
+            for (vp_id, event) in &report.viewport_3d_events {
+                vp_dirty = vp_dirty.merge(self.runtime.dispatch(crate::AppEvent::Viewport3D {
+                    id: *vp_id,
+                    event: event.clone(),
+                }));
+            }
+            if vp_dirty != crate::DirtyFlags::NONE {
+                window.request_redraw();
+            }
+        }
         if self.drain_runtime_commands(state, window) == Flow::Exit {
             return Flow::Exit;
         }

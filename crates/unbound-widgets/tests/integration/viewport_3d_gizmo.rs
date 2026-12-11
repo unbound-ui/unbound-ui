@@ -75,3 +75,263 @@ fn orientation_gizmo_3d_projects_hits_and_preserves_fallback_hook() {
         assert_eq!(GizmoAxis::from_hit_node(200, sub_node), Some(item.axis));
     }
 }
+
+#[test]
+fn navigation_presets_standard_blender_and_maya_map_buttons_and_modifiers() {
+    use unbound_input::PointerButton;
+    use unbound_math::Vec2;
+    use unbound_widgets::{
+        Viewport3DDragMode, Viewport3DGesture, Viewport3DGestureEvent, Viewport3DNavigationConfig,
+        Viewport3DNavigationPreset, Viewport3DPointerTracker,
+    };
+
+    let vp = ViewportId::new(101);
+
+    // Standard preset: Left = Orbit, Right/Middle/Shift+Left = Pan, Back = None.
+    let mut standard = Viewport3DPointerTracker::with_config(
+        Viewport3DNavigationConfig::default().with_preset(Viewport3DNavigationPreset::Standard),
+    );
+    assert_eq!(
+        standard.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Left,
+            false,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Orbit)
+    );
+    assert_eq!(standard.active_drag_mode(), Some(Viewport3DDragMode::Orbit));
+    assert!(standard.on_pointer_up(PointerButton::Left));
+
+    assert_eq!(
+        standard.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Right,
+            false,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Pan)
+    );
+    assert!(standard.on_pointer_up(PointerButton::Right));
+
+    assert_eq!(
+        standard.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Middle,
+            false,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Pan)
+    );
+    assert!(standard.on_pointer_up(PointerButton::Middle));
+
+    assert_eq!(
+        standard.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Left,
+            true,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Pan)
+    );
+    assert!(standard.on_pointer_up(PointerButton::Left));
+
+    assert_eq!(
+        standard.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Back,
+            false,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        None
+    );
+
+    // Blender preset: Middle = Orbit, Shift+Middle = Pan, Ctrl+Middle = Zoom, Left/Right = None.
+    let mut blender = Viewport3DPointerTracker::with_config(
+        Viewport3DNavigationConfig::default().with_preset(Viewport3DNavigationPreset::Blender),
+    );
+    assert_eq!(
+        blender.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Left,
+            false,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        None
+    );
+    assert_eq!(
+        blender.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Middle,
+            false,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Orbit)
+    );
+    assert!(blender.on_pointer_up(PointerButton::Middle));
+
+    assert_eq!(
+        blender.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Middle,
+            true,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Pan)
+    );
+    assert!(blender.on_pointer_up(PointerButton::Middle));
+
+    assert_eq!(
+        blender.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Middle,
+            false,
+            true,
+            false,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Zoom)
+    );
+    let zoom_ev = blender
+        .on_pointer_move(Vec2::new(4.0, -10.0), 2.0)
+        .expect("ctrl+middle drag must emit zoom delta");
+    assert_eq!(
+        zoom_ev,
+        Viewport3DGestureEvent {
+            viewport_id: vp,
+            gesture: Viewport3DGesture::ZoomDelta { delta: -5.0 },
+        }
+    );
+    assert!(blender.on_pointer_up(PointerButton::Middle));
+
+    // Maya preset: Alt+Left = Orbit, Alt+Middle = Pan, Alt+Right = Zoom; bare clicks ignored.
+    let mut maya = Viewport3DPointerTracker::with_config(
+        Viewport3DNavigationConfig::default().with_preset(Viewport3DNavigationPreset::Maya),
+    );
+    assert_eq!(
+        maya.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Left,
+            false,
+            false,
+            false,
+            Vec2::ZERO
+        ),
+        None
+    );
+    assert_eq!(
+        maya.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Left,
+            false,
+            false,
+            true,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Orbit)
+    );
+    assert!(maya.on_pointer_up(PointerButton::Left));
+
+    assert_eq!(
+        maya.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Middle,
+            false,
+            false,
+            true,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Pan)
+    );
+    assert!(maya.on_pointer_up(PointerButton::Middle));
+
+    assert_eq!(
+        maya.on_pointer_down_with_modifiers(
+            vp,
+            PointerButton::Right,
+            false,
+            false,
+            true,
+            Vec2::ZERO
+        ),
+        Some(Viewport3DDragMode::Zoom)
+    );
+    assert!(maya.on_pointer_up(PointerButton::Right));
+}
+
+#[test]
+fn navigation_config_applies_sensitivity_and_invert_y() {
+    use unbound_input::PointerButton;
+    use unbound_math::Vec2;
+    use unbound_widgets::{
+        Viewport3DGesture, Viewport3DGestureEvent, Viewport3DNavigationConfig,
+        Viewport3DPointerTracker,
+    };
+
+    let vp = ViewportId::new(102);
+    let cfg = Viewport3DNavigationConfig::default()
+        .with_orbit_sensitivity(2.0)
+        .with_pan_sensitivity(0.5)
+        .with_zoom_sensitivity(1.5)
+        .with_invert_y(true);
+    let mut tracker = Viewport3DPointerTracker::with_config(cfg);
+    assert_eq!(tracker.config(), cfg);
+
+    // Orbit applies orbit_sensitivity and negates dy when invert_y == true.
+    assert!(tracker.on_pointer_down(vp, PointerButton::Left, false, Vec2::new(10.0, 20.0)));
+    let orbit = tracker
+        .on_pointer_move(Vec2::new(16.0, 30.0), 1.0)
+        .expect("orbit delta");
+    assert_eq!(
+        orbit,
+        Viewport3DGestureEvent {
+            viewport_id: vp,
+            gesture: Viewport3DGesture::OrbitDelta {
+                dx: 12.0,
+                dy: -20.0,
+            },
+        }
+    );
+    assert!(tracker.on_pointer_up(PointerButton::Left));
+
+    // Pan applies pan_sensitivity and does not invert Y.
+    assert!(tracker.on_pointer_down(vp, PointerButton::Right, false, Vec2::new(0.0, 0.0)));
+    let pan = tracker
+        .on_pointer_move(Vec2::new(10.0, -8.0), 1.0)
+        .expect("pan delta");
+    assert_eq!(
+        pan,
+        Viewport3DGestureEvent {
+            viewport_id: vp,
+            gesture: Viewport3DGesture::PanDelta { dx: 5.0, dy: -4.0 },
+        }
+    );
+    assert!(tracker.on_pointer_up(PointerButton::Right));
+
+    // Wheel applies zoom_sensitivity.
+    let wheel = Viewport3DPointerTracker::on_wheel_with_config(vp, 20.0, 2.0, cfg)
+        .expect("wheel zoom delta");
+    assert_eq!(
+        wheel,
+        Viewport3DGestureEvent {
+            viewport_id: vp,
+            gesture: Viewport3DGesture::ZoomDelta { delta: 15.0 },
+        }
+    );
+}

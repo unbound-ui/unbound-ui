@@ -1604,10 +1604,12 @@ pub use viewport_2d::{
     emit_viewport_2d, emit_viewport_2d_with_shaper,
 };
 pub use viewport_3d::{
-    CameraPresetTransition, ProjectionMode, VIEWPORT_3D_DEFAULT_Z, VIEWPORT_3D_RADIUS, ViewPreset,
-    Viewport3DDesc, Viewport3DDragMode, Viewport3DGesture, Viewport3DGestureEvent,
-    Viewport3DPointerTracker, ViewportCamera3D, ViewportCameraConstraints, ViewportId,
-    ViewportUpAxis, clamp_render_scale, compute_viewport_physical_extent, emit_viewport_3d,
+    CameraPresetTransition, MeshShadingMode, MeshSurfaceTextureSlot, ProjectionMode,
+    VIEWPORT_3D_DEFAULT_Z, VIEWPORT_3D_RADIUS, ViewPreset, Viewport3DDesc, Viewport3DDragMode,
+    Viewport3DEvent, Viewport3DGesture, Viewport3DGestureEvent, Viewport3DNavigationConfig,
+    Viewport3DNavigationPreset, Viewport3DPointerTracker, ViewportCamera3D,
+    ViewportCameraConstraints, ViewportId, ViewportUpAxis, clamp_render_scale,
+    compute_viewport_physical_extent, emit_viewport_3d,
 };
 
 // ---------------------------------------------------------------------------

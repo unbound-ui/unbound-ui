@@ -115,6 +115,12 @@ pub use unbound_widgets::{
     toggle_split_main_node,
 };
 
+pub use unbound_app::{
+    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, MeshShadingMode, MeshSurfaceTexture,
+    MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode, ViewPreset,
+    Viewport3DDragMode, Viewport3DEvent, Viewport3DNavigationConfig, Viewport3DNavigationPreset,
+    Viewport3DState, ViewportCamera3D, ViewportId, ViewportUpAxis,
+};
 pub use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
     DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsLocale, DevToolsPanel,

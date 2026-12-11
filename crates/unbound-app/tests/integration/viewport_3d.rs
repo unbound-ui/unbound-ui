@@ -573,3 +573,340 @@ fn animated_split_pane_resize_and_gpu_slot_invalidation_recovery() {
         .expect("recovered gpu slot primitive");
     assert_eq!(img_recovered.border_token_or_tex, 62);
 }
+
+#[test]
+fn runtime_emits_viewport_3d_events_for_gestures_double_click_and_shortcuts() {
+    use unbound_app::{
+        ViewPreset, Viewport3DDragMode, Viewport3DEvent, Viewport3DNavigationConfig,
+        Viewport3DNavigationPreset,
+    };
+
+    let vp_id = ViewportId::new(41);
+    let app = SingleViewportApp {
+        viewport_id: vp_id,
+        size: Vec2::new(400.0, 300.0),
+        render_scale: 1.0,
+        fallback_external: None,
+        interactive: true,
+        view_calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let mut rt = AppRuntime::new(app, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 1. Standard left-drag emits DragStart(Orbit), Gesture(OrbitDelta), DragEnd.
+    let _ = rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(120.0, 110.0));
+    let _ = rt.pointer_up(Vec2::new(120.0, 110.0), PointerButton::Left);
+    let r_drag = rt.frame(0.0);
+    assert_eq!(
+        r_drag.viewport_3d_events,
+        vec![
+            (
+                vp_id,
+                Viewport3DEvent::DragStart {
+                    mode: Viewport3DDragMode::Orbit,
+                },
+            ),
+            (
+                vp_id,
+                Viewport3DEvent::Gesture(Viewport3DGesture::OrbitDelta { dx: 20.0, dy: 10.0 }),
+            ),
+            (vp_id, Viewport3DEvent::DragEnd),
+        ]
+    );
+
+    // 2. Double-click on interactive Viewport3D emits FocusBounds.
+    let _ = rt.pointer_down(Vec2::new(120.0, 110.0), PointerButton::Left);
+    let _ = rt.pointer_up(Vec2::new(120.0, 110.0), PointerButton::Left);
+    let _ = rt.pointer_down(Vec2::new(120.0, 110.0), PointerButton::Left);
+    let _ = rt.pointer_up(Vec2::new(120.0, 110.0), PointerButton::Left);
+    let r_dbl = rt.frame(0.0);
+    assert!(
+        r_dbl
+            .viewport_3d_events
+            .iter()
+            .any(|(id, ev)| *id == vp_id && *ev == Viewport3DEvent::FocusBounds),
+        "double click on interactive viewport must emit FocusBounds: {:?}",
+        r_dbl.viewport_3d_events
+    );
+
+    // 3. Focused Viewport3D handles standard 3D shortcuts: F, R, 5, 1/3/7 + optional Ctrl.
+    let no_mod = Modifiers::default();
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    for (key, mods) in [
+        (AppKey::Character('f'), no_mod),
+        (AppKey::Character('r'), no_mod),
+        (AppKey::Character('5'), no_mod),
+        (AppKey::Character('1'), no_mod),
+        (AppKey::Character('1'), ctrl),
+        (AppKey::Character('3'), no_mod),
+        (AppKey::Character('3'), ctrl),
+        (AppKey::Character('7'), no_mod),
+        (AppKey::Character('7'), ctrl),
+    ] {
+        let (_, consumed) = rt.key_with_repeat_consumed(key, true, mods, false);
+        assert!(consumed, "3D shortcut {key:?} ({mods:?}) must be consumed");
+    }
+    let r_keys = rt.frame(0.0);
+    assert_eq!(
+        r_keys.viewport_3d_events,
+        vec![
+            (vp_id, Viewport3DEvent::FocusBounds),
+            (vp_id, Viewport3DEvent::ResetCamera),
+            (vp_id, Viewport3DEvent::ToggleProjection),
+            (vp_id, Viewport3DEvent::SnapPreset(ViewPreset::Front)),
+            (vp_id, Viewport3DEvent::SnapPreset(ViewPreset::Back)),
+            (vp_id, Viewport3DEvent::SnapPreset(ViewPreset::Right)),
+            (vp_id, Viewport3DEvent::SnapPreset(ViewPreset::Left)),
+            (vp_id, Viewport3DEvent::SnapPreset(ViewPreset::Top)),
+            (vp_id, Viewport3DEvent::SnapPreset(ViewPreset::Bottom)),
+        ]
+    );
+
+    // 4. Per-viewport navigation config switches preset to Blender (Middle = Orbit, Ctrl+Middle = Zoom).
+    rt.set_viewport_3d_navigation_config(
+        vp_id,
+        Viewport3DNavigationConfig::default().with_preset(Viewport3DNavigationPreset::Blender),
+    );
+    let _ = rt.pointer_down(Vec2::new(80.0, 80.0), PointerButton::Left);
+    let _ = rt.pointer_move(Vec2::new(100.0, 90.0));
+    let _ = rt.pointer_up(Vec2::new(100.0, 90.0), PointerButton::Left);
+    let r_blender_left = rt.frame(0.0);
+    assert!(
+        r_blender_left.viewport_3d_events.is_empty(),
+        "left drag must not orbit under Blender preset"
+    );
+
+    let _ = rt.key(AppKey::Character(' '), false, ctrl);
+    let _ = rt.pointer_down(Vec2::new(80.0, 80.0), PointerButton::Middle);
+    let _ = rt.pointer_move(Vec2::new(80.0, 70.0));
+    let _ = rt.pointer_up(Vec2::new(80.0, 70.0), PointerButton::Middle);
+    let r_blender_zoom = rt.frame(0.0);
+    assert_eq!(
+        r_blender_zoom.viewport_3d_events,
+        vec![
+            (
+                vp_id,
+                Viewport3DEvent::DragStart {
+                    mode: Viewport3DDragMode::Zoom,
+                },
+            ),
+            (
+                vp_id,
+                Viewport3DEvent::Gesture(Viewport3DGesture::ZoomDelta { delta: -10.0 }),
+            ),
+            (vp_id, Viewport3DEvent::DragEnd),
+        ]
+    );
+}
+
+#[test]
+fn multi_window_coordinator_closes_viewport_3d_event_loop_into_reduce() {
+    use unbound_app::{MeshViewportOp, MultiWindowCoordinator, ProjectionMode, Viewport3DState};
+    use unbound_platform::{WindowConfig, WindowId};
+
+    struct ManagedViewportApp {
+        vp_id: ViewportId,
+    }
+
+    struct ManagedViewportAppState {
+        viewport: Viewport3DState,
+        received_count: usize,
+    }
+
+    impl Application for ManagedViewportApp {
+        type State = ManagedViewportAppState;
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            let viewport =
+                Viewport3DState::new(self.vp_id).with_bounds([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]);
+            viewport.sync_to_context(ctx);
+            ManagedViewportAppState {
+                viewport,
+                received_count: 0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if matches!(event, AppEvent::Viewport3D { id, .. } if id == self.vp_id) {
+                state.received_count += 1;
+            }
+            if state.viewport.managed_update(&event, ctx) {
+                EventOutcome::new(DirtyFlags::PAINT)
+            } else {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.viewport_3d(
+                VP_KEY_1,
+                Viewport3DDesc::new(self.vp_id)
+                    .with_size(Vec2::new(400.0, 300.0))
+                    .with_interactive(true),
+            );
+        }
+    }
+
+    let vp_id = ViewportId::new(55);
+    let cfg = WindowConfig::default().with_title("Viewport3DLoop");
+    let mut coord =
+        MultiWindowCoordinator::new(cfg.clone(), move |_: WindowId, _: &WindowConfig| {
+            ManagedViewportApp { vp_id }
+        });
+    coord.register_headless_window(WindowId(1), cfg);
+    let _ = coord.step_headless_frame(WindowId(1), 0.0);
+
+    let initial_yaw = coord
+        .registry()
+        .get(WindowId(1))
+        .expect("window 1")
+        .runtime
+        .state()
+        .viewport
+        .camera
+        .orbit_yaw;
+
+    // Drive a drag and '5' shortcut on the runtime, then step coordinator frame.
+    {
+        let rt = &mut coord
+            .registry_mut()
+            .get_mut(WindowId(1))
+            .expect("window 1")
+            .runtime;
+        let _ = rt.pointer_down(Vec2::new(100.0, 100.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(140.0, 100.0));
+        let _ = rt.pointer_up(Vec2::new(140.0, 100.0), PointerButton::Left);
+        let _ = rt.key(AppKey::Character('5'), true, Modifiers::default());
+    }
+
+    let (_, report) = coord
+        .step_headless_frame(WindowId(1), 1.0 / 60.0)
+        .expect("step frame");
+    assert_eq!(report.viewport_3d_events.len(), 4);
+
+    let win = coord.registry_mut().get_mut(WindowId(1)).expect("window 1");
+    assert_eq!(win.runtime.state().received_count, 4);
+    assert_ne!(win.runtime.state().viewport.camera.orbit_yaw, initial_yaw);
+    assert_eq!(
+        win.runtime.state().viewport.camera.projection,
+        ProjectionMode::Orthographic
+    );
+
+    // Managed update must have enqueued camera updates to GPU ops.
+    let ops = win.runtime.drain_mesh_viewport_ops();
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, MeshViewportOp::UpdateCamera { id, .. } if *id == vp_id)),
+        "managed_update must enqueue UpdateCamera ops"
+    );
+}
+
+#[test]
+fn viewport_3d_state_dynamic_render_scale_inertia_and_reduced_motion() {
+    use unbound_app::{
+        MeshShadingMode, MeshSurfaceTexture, MeshSurfaceTextureSlot, MeshViewportOp, ViewPreset,
+        Viewport3DDragMode, Viewport3DEvent, Viewport3DState, ViewportUpAxis,
+    };
+
+    let vp_id = ViewportId::new(77);
+    let mut state = Viewport3DState::new(vp_id).with_bounds([-2.0, 0.0, -2.0], [2.0, 4.0, 2.0]);
+
+    // 1. Dynamic render scale drops to 0.5 during drag, cancels turntable, and restores 1.0 on DragEnd.
+    assert!(state.apply_event(&Viewport3DEvent::SetTurntable(true)));
+    assert!(state.turntable_enabled);
+    assert!((state.active_render_scale - 1.0).abs() < 1e-6);
+
+    assert!(state.apply_event(&Viewport3DEvent::DragStart {
+        mode: Viewport3DDragMode::Orbit,
+    }));
+    assert!(state.is_interacting);
+    assert!(!state.turntable_enabled);
+    assert!((state.active_render_scale - 0.5).abs() < 1e-6);
+
+    let yaw_before_drag = state.camera.orbit_yaw;
+    assert!(
+        state.apply_event(&Viewport3DEvent::Gesture(Viewport3DGesture::OrbitDelta {
+            dx: 25.0,
+            dy: 0.0,
+        }))
+    );
+    assert_ne!(state.camera.orbit_yaw, yaw_before_drag);
+
+    assert!(state.apply_event(&Viewport3DEvent::DragEnd));
+    assert!(!state.is_interacting);
+    assert!((state.active_render_scale - 1.0).abs() < 1e-6);
+
+    // 2. Orbit inertia continues decaying when reduced_motion == false.
+    let yaw_after_release = state.camera.orbit_yaw;
+    assert!(state.tick(1.0 / 60.0, false));
+    assert_ne!(state.camera.orbit_yaw, yaw_after_release);
+
+    // 3. Controlled mode: up-axis and shading mode sync cleanly.
+    assert!(state.apply_event(&Viewport3DEvent::SetUpAxis(ViewportUpAxis::ZUp)));
+    assert_eq!(state.camera.up_axis, ViewportUpAxis::ZUp);
+    assert_eq!(state.params.up_axis, ViewportUpAxis::ZUp);
+    assert!(state.apply_event(&Viewport3DEvent::SetShadingMode(
+        MeshShadingMode::SolidWithWireframe
+    )));
+    assert_eq!(
+        state.params.shading_mode,
+        MeshShadingMode::SolidWithWireframe
+    );
+
+    // 4. Reduced motion disables inertia and snaps preset transitions instantaneously.
+    state.set_reduced_motion(true);
+    assert!(
+        state.apply_event(&Viewport3DEvent::Gesture(Viewport3DGesture::OrbitDelta {
+            dx: 20.0,
+            dy: 0.0,
+        }))
+    );
+    let yaw_rm = state.camera.orbit_yaw;
+    assert!(!state.tick(1.0 / 60.0, true));
+    assert!((state.camera.orbit_yaw - yaw_rm).abs() < 1e-6);
+
+    assert!(state.apply_event(&Viewport3DEvent::SnapPreset(ViewPreset::Top)));
+    assert!(state.transition.is_none());
+    let (expected_yaw, expected_pitch) = ViewPreset::Top.yaw_pitch_for_axis(state.camera.up_axis);
+    assert!((state.camera.orbit_yaw - expected_yaw).abs() < 1e-4);
+    assert!((state.camera.orbit_pitch - expected_pitch).abs() < 1e-4);
+
+    // 5. MeshSurfaceTexture resolves ExternalTextureHandle -> MeshSurfaceTextureSlot on runtime sync.
+    let app = SingleViewportApp {
+        viewport_id: vp_id,
+        size: Vec2::new(320.0, 200.0),
+        render_scale: 1.0,
+        fallback_external: None,
+        interactive: true,
+        view_calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let mut rt = AppRuntime::new(app, Vec2::new(800.0, 600.0));
+    let tex_handle = rt
+        .asset_hub_mut()
+        .upload_external_rgba8(2, 2, true, vec![255u8; 16]);
+    rt.asset_hub_mut()
+        .commit_external_texture_slot(tex_handle, Ok(58));
+    state.set_surface_texture(MeshSurfaceTexture::Albedo(tex_handle));
+    state.sync_to_context(rt.context_mut());
+    let ops = rt.drain_mesh_viewport_ops();
+    let has_albedo_slot = ops.iter().any(|op| {
+        matches!(
+            op,
+            MeshViewportOp::UpdateParams { id, params }
+                if *id == vp_id && params.surface_texture == MeshSurfaceTextureSlot::Albedo(58)
+        )
+    });
+    assert!(
+        has_albedo_slot,
+        "MeshSurfaceTexture::Albedo must resolve to Bindless slot 58: {ops:?}"
+    );
+}
