@@ -5,7 +5,9 @@
 //! 2. 切换着色模式旋钮（`SolidLit` -> `Normals`）与触发预设视角平滑过渡后，视口区域像素产生显著差分。
 
 use rustc_hash::FxHashSet;
-use showcase::pages::components::canvas_graph_and_devtools::VP3D_KNOB_SHADING;
+use showcase::pages::components::canvas_graph_and_devtools::{
+    VP3D_KNOB_SHADING, VP3D_KNOB_SURFACE_TEX,
+};
 use showcase::shell::GalleryApp;
 use showcase::state::SHOWCASE_VIEWPORT_3D_ID;
 use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
@@ -180,5 +182,55 @@ fn showcase_viewport_3d_shading_and_gizmo_change_pixels() {
     assert!(
         view_diff > 0.02 && view_max_delta > 20,
         "snapping camera to Top preset should significantly change 3D viewport pixels (ratio={view_diff:.4}, max_delta={view_max_delta})"
+    );
+}
+
+#[test]
+fn showcase_viewport_3d_albedo_and_matcap_change_pixels() {
+    let Some(mut harness) = init_viewport_3d_harness() else {
+        return;
+    };
+
+    let (base_frame, vp_rect) = render_until_viewport_ready(&mut harness);
+    let sample_rect = interior_mesh_rect(vp_rect);
+
+    // Switch Surface Tex knob to Albedo (1) and render until external texture slot resolves.
+    harness
+        .runtime_mut()
+        .application_mut()
+        .set_viewport_3d_knob(VP3D_KNOB_SURFACE_TEX, 1.0);
+    for _ in 0..4 {
+        harness.runtime_mut().invalidate();
+        let _ = harness
+            .render_frame(1.0 / 60.0)
+            .expect("sync Albedo surface texture");
+    }
+    let albedo_frame = harness
+        .render_frame(1.0 / 60.0)
+        .expect("render Albedo textured frame");
+    let albedo_diff = base_frame.diff_region_ratio(&albedo_frame, sample_rect, 6);
+    assert!(
+        albedo_diff > 0.02,
+        "switching Surface Tex to Albedo should change 3D viewport pixels (ratio={albedo_diff:.4})"
+    );
+
+    // Switch Surface Tex knob to MatCap (2).
+    harness
+        .runtime_mut()
+        .application_mut()
+        .set_viewport_3d_knob(VP3D_KNOB_SURFACE_TEX, 2.0);
+    for _ in 0..4 {
+        harness.runtime_mut().invalidate();
+        let _ = harness
+            .render_frame(1.0 / 60.0)
+            .expect("sync MatCap surface texture");
+    }
+    let matcap_frame = harness
+        .render_frame(1.0 / 60.0)
+        .expect("render MatCap textured frame");
+    let matcap_diff = albedo_frame.diff_region_ratio(&matcap_frame, sample_rect, 6);
+    assert!(
+        matcap_diff > 0.02,
+        "switching Surface Tex to MatCap should change 3D viewport pixels (ratio={matcap_diff:.4})"
     );
 }

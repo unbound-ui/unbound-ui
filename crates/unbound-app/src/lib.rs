@@ -11549,6 +11549,37 @@ impl<'a> ViewBuilder<'a> {
         self.assets.request_png(bytes)
     }
 
+    /// Uploads an external RGBA8 texture to the runtime asset hub, returning its handle.
+    pub fn upload_external_rgba8(
+        &mut self,
+        width: u32,
+        height: u32,
+        srgb: bool,
+        rgba: Vec<u8>,
+    ) -> ExternalTextureHandle {
+        self.assets.upload_external_rgba8(width, height, srgb, rgba)
+    }
+
+    /// Uploads an external RGBA8 texture with custom sampling filter and address mode.
+    pub fn upload_external_rgba8_with_sampler(
+        &mut self,
+        width: u32,
+        height: u32,
+        srgb: bool,
+        filter: ExternalTextureFilter,
+        address_mode: TextureAddressMode,
+        rgba: Vec<u8>,
+    ) -> ExternalTextureHandle {
+        self.assets.upload_external_rgba8_with_sampler(
+            width,
+            height,
+            srgb,
+            filter,
+            address_mode,
+            rgba,
+        )
+    }
+
     /// 在整窗最底层绘制一张位图（云母/壁纸背板）。
     ///
     /// 图元在本次视图构建的最开头压入收集器，因此位于所有容器与卡片之下；

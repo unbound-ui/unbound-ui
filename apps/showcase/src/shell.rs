@@ -2047,38 +2047,6 @@ impl GalleryApp {
                 .is_some_and(|rect| rect.contains_point(position))
     }
 
-    /// 处理作用在 `Viewport3D` 区域内的滚轮缩放手势；若被消费返回 `true` 以阻断外层滚动。
-    pub fn wheel_viewport_3d(&mut self, position: Vec2, delta_y: f32) -> bool {
-        if !self.is_viewport_3d_active() {
-            return false;
-        }
-        let knobs = self.state.viewport_3d_knobs();
-        if !knobs.interactive || knobs.disabled {
-            return false;
-        }
-        let Some(vp_rect) = self.state.viewport_3d.last_viewport_rect.get() else {
-            return false;
-        };
-        if !vp_rect.contains_point(position) {
-            return false;
-        }
-        if let Some(unbound_widgets::viewport_3d::Viewport3DGestureEvent {
-            gesture: unbound_widgets::viewport_3d::Viewport3DGesture::ZoomDelta { delta },
-            ..
-        }) = unbound_widgets::viewport_3d::Viewport3DPointerTracker::on_wheel(
-            self.state.viewport_3d.viewport_id,
-            delta_y,
-            1.0,
-        ) {
-            let zoom_factor = 0.9_f32.powf(delta.clamp(-6.0, 6.0));
-            self.state.viewport_3d.camera.dolly(zoom_factor);
-            self.state.viewport_3d.camera_transition = None;
-            self.state.viewport_3d.camera_dirty = true;
-            self.state.bump();
-        }
-        true
-    }
-
     /// 根据最新悬停节点同步壳层 Tooltip 延迟状态机与 `TimerQueue` 单次唤醒定时器（ADR-0035）。
     pub fn sync_tooltip_hover(&mut self, hovered: Option<u64>, ctx: &mut unbound_app::AppContext) {
         let tooltip_hover = if !self.state.search.focused
@@ -2216,61 +2184,6 @@ impl GalleryApp {
                         {
                             self.state.bump();
                         }
-                    }
-                }
-                Some(WidgetCatalogId::Viewport3D) => {
-                    let knobs = self.state.viewport_3d_knobs();
-                    if knobs.interactive && !knobs.disabled {
-                        if let Some(ev) = self
-                            .state
-                            .viewport_3d
-                            .pointer_tracker
-                            .on_pointer_move(position, 1.0)
-                        {
-                            match ev.gesture {
-                                unbound_widgets::viewport_3d::Viewport3DGesture::OrbitDelta {
-                                    dx,
-                                    dy,
-                                } => {
-                                    self.state
-                                        .viewport_3d
-                                        .camera
-                                        .orbit(Vec2::new(-dx, dy), 0.008);
-                                }
-                                unbound_widgets::viewport_3d::Viewport3DGesture::PanDelta {
-                                    dx,
-                                    dy,
-                                } => {
-                                    self.state.viewport_3d.camera.pan(-dx * 0.0018, dy * 0.0018);
-                                }
-                                unbound_widgets::viewport_3d::Viewport3DGesture::ZoomDelta {
-                                    delta,
-                                } => {
-                                    let factor = 0.9_f32.powf(delta.clamp(-6.0, 6.0));
-                                    self.state.viewport_3d.camera.dolly(factor);
-                                }
-                            }
-                            self.state.viewport_3d.camera_transition = None;
-                            self.state.viewport_3d.camera_dirty = true;
-                            self.state.bump();
-                        } else {
-                            let next_axis = self.state.viewport_3d.last_gizmo_rect.get().and_then(
-                                |gizmo_rect| {
-                                    unbound_widgets::orientation_gizmo_3d::hit_test_gizmo_axis(
-                                        gizmo_rect,
-                                        &self.state.viewport_3d.camera,
-                                        position,
-                                    )
-                                },
-                            );
-                            if next_axis != self.state.viewport_3d.gizmo_hovered_axis {
-                                self.state.viewport_3d.gizmo_hovered_axis = next_axis;
-                                self.state.bump();
-                            }
-                        }
-                    } else if self.state.viewport_3d.gizmo_hovered_axis.is_some() {
-                        self.state.viewport_3d.gizmo_hovered_axis = None;
-                        self.state.bump();
                     }
                 }
                 Some(WidgetCatalogId::OrientationGizmo3D) => {
@@ -2567,62 +2480,7 @@ impl GalleryApp {
             self.state.blur_editors();
             self.state.bump();
         }
-        // 3D 视口与独立方向轴指示器交互拦截：优先检测叠加 Gizmo 轴端吸附，再放通左键 Orbit / Shift+左键或右键 Pan。
-        if self.is_viewport_3d_active() {
-            let knobs = self.state.viewport_3d_knobs();
-            let is_reset_button = matches!(
-                target.and_then(target::decode),
-                Some(Target::Demo(_, _, part))
-                    if part == pages::components::canvas_graph_and_devtools::VP3D_RESET_VIEW_PART
-            );
-            if !is_reset_button && knobs.interactive && !knobs.disabled {
-                if button == PointerButton::Left {
-                    let hit_axis = self
-                        .state
-                        .viewport_3d
-                        .last_gizmo_rect
-                        .get()
-                        .filter(|rect| rect.contains_point(position))
-                        .and_then(|rect| {
-                            unbound_widgets::orientation_gizmo_3d::hit_test_gizmo_axis(
-                                rect,
-                                &self.state.viewport_3d.camera,
-                                position,
-                            )
-                        });
-                    if let Some(axis) = hit_axis {
-                        self.state
-                            .viewport_3d
-                            .start_preset_transition(axis.view_preset());
-                        self.state.bump();
-                        return;
-                    }
-                }
-                if matches!(button, PointerButton::Left | PointerButton::Right)
-                    && self
-                        .state
-                        .viewport_3d
-                        .last_viewport_rect
-                        .get()
-                        .is_some_and(|vp_rect| vp_rect.contains_point(position))
-                {
-                    let vp_id = self.state.viewport_3d.viewport_id;
-                    if self.state.viewport_3d.pointer_tracker.on_pointer_down(
-                        vp_id,
-                        button,
-                        self.shift_held,
-                        position,
-                    ) {
-                        self.state.viewport_3d.camera_transition = None;
-                        if let Some(node) = target {
-                            self.pending_focus = Some(node);
-                        }
-                        self.state.bump();
-                        return;
-                    }
-                }
-            }
-        } else if self.is_orientation_gizmo_3d_active() && button == PointerButton::Left {
+        if self.is_orientation_gizmo_3d_active() && button == PointerButton::Left {
             let card = pages::components::component_card_index(WidgetCatalogId::OrientationGizmo3D);
             let example = &PageId::Components.examples()[card];
             let interactive = example
@@ -2708,7 +2566,8 @@ impl GalleryApp {
         self.sandbox_scroll_drag = None;
         self.dragging_range = None;
         self.panning = None;
-        self.state.viewport_3d.pointer_tracker.on_capture_lost();
+        self.state.viewport_3d.camera_inspector_active = None;
+        self.state.viewport_3d.light_pad_active = None;
         self.state.viewport_3d.gizmo_demo_dragging = false;
         self.state.viewport_3d.gizmo_demo_last_pos = None;
         if self.state.demo.curve_editor.active().is_some() {
@@ -2734,7 +2593,8 @@ impl GalleryApp {
         self.dragging_range = None;
         self.panning = None;
         self.shift_held = false;
-        self.state.viewport_3d.pointer_tracker.on_capture_lost();
+        self.state.viewport_3d.camera_inspector_active = None;
+        self.state.viewport_3d.light_pad_active = None;
         self.state.viewport_3d.gizmo_demo_dragging = false;
         self.state.viewport_3d.gizmo_demo_last_pos = None;
         // 编辑器拖拽也必须释放：否则失焦后仍会跟随指针拖动选区。
@@ -2836,11 +2696,6 @@ impl GalleryApp {
                         if rect.contains_point(point) && self.wheel_sandbox_scrollbar(id, delta_y) {
                             return;
                         }
-                    }
-                }
-                Some(WidgetCatalogId::Viewport3D) => {
-                    if self.wheel_viewport_3d(point, delta_y) {
-                        return;
                     }
                 }
                 _ => {}
@@ -4747,13 +4602,6 @@ impl GalleryApp {
             PageId::Components => {
                 if let Some(example) = PageId::Components.examples().get(card as usize) {
                     if let pages::DemoKind::Component { id } = example.demo {
-                        if id == WidgetCatalogId::Viewport3D
-                            && part
-                                == pages::components::canvas_graph_and_devtools::VP3D_RESET_VIEW_PART
-                        {
-                            self.state.reset_viewport_3d_camera();
-                            return;
-                        }
                         let stage_rect = self.state.sandbox.stage_rect(id);
                         if crate::state::reduce_showcase_component(
                             id,

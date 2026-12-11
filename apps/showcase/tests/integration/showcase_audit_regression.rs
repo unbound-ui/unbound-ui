@@ -672,12 +672,14 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::Gizmo), 1);
 
-    // 4. Viewport3D: 验证新版实时 3D 视口的旋钮切换（Mesh/Shading/Grid）与预设视角平滑过渡。
+    // 4. Viewport3D: verify live 3D viewport knobs (Mesh/Shading/Grid/NavPreset/UpAxis/GGX/Texture) and single Viewport3DState transition.
     {
         use showcase::mesh_presets::ShowcaseMeshPreset;
         use showcase::pages::components::canvas_graph_and_devtools::{
-            VP3D_KNOB_GRID, VP3D_KNOB_MESH, VP3D_KNOB_SHADING,
+            VP3D_KNOB_GRID, VP3D_KNOB_MESH, VP3D_KNOB_METALLIC, VP3D_KNOB_NAV_PRESET,
+            VP3D_KNOB_ROUGHNESS, VP3D_KNOB_SHADING, VP3D_KNOB_SURFACE_TEX, VP3D_KNOB_UP_AXIS,
         };
+        use showcase::state::ShowcaseSurfaceTextureMode;
 
         let mut vp_app = GalleryApp::new();
         vp_app.open_viewport_3d_page();
@@ -688,19 +690,32 @@ fn targeted_21_high_value_controls_have_real_interaction() {
         vp_app.set_viewport_3d_knob(VP3D_KNOB_MESH, 1.0);
         vp_app.set_viewport_3d_knob(VP3D_KNOB_SHADING, 2.0);
         vp_app.set_viewport_3d_knob(VP3D_KNOB_GRID, 0.0);
+        vp_app.set_viewport_3d_knob(VP3D_KNOB_NAV_PRESET, 1.0);
+        vp_app.set_viewport_3d_knob(VP3D_KNOB_UP_AXIS, 1.0);
+        vp_app.set_viewport_3d_knob(VP3D_KNOB_SURFACE_TEX, 2.0);
+        vp_app.set_viewport_3d_knob(VP3D_KNOB_ROUGHNESS, 0.2);
+        vp_app.set_viewport_3d_knob(VP3D_KNOB_METALLIC, 0.8);
         let knobs = vp_app.state.viewport_3d_knobs();
         assert_eq!(knobs.mesh_preset, ShowcaseMeshPreset::UvSphere);
         assert_eq!(knobs.shading_mode, unbound_gpu::MeshShadingMode::Normals);
         assert!(!knobs.show_grid);
+        assert_eq!(
+            knobs.nav_preset,
+            unbound_widgets::Viewport3DNavigationPreset::Blender
+        );
+        assert_eq!(knobs.up_axis, unbound_gpu::ViewportUpAxis::ZUp);
+        assert_eq!(knobs.surface_texture, ShowcaseSurfaceTextureMode::MatCap);
+        assert!((knobs.roughness - 0.2).abs() < 1e-4);
+        assert!((knobs.metallic - 0.8).abs() < 1e-4);
 
-        let initial_pitch = vp_app.state.viewport_3d.camera.orbit_pitch;
+        let initial_pitch = vp_app.state.viewport_3d.state.camera.orbit_pitch;
         vp_app
             .state
             .viewport_3d
             .start_preset_transition(unbound_gpu::ViewPreset::Top);
         assert!(vp_app.state.tick_viewport_3d(0.1));
         assert!(
-            (vp_app.state.viewport_3d.camera.orbit_pitch - initial_pitch).abs() > 1e-3,
+            (vp_app.state.viewport_3d.state.camera.orbit_pitch - initial_pitch).abs() > 1e-3,
             "preset transition should move camera pitch toward Top view"
         );
     }
