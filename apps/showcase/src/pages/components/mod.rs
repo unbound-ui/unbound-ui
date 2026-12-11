@@ -27,6 +27,7 @@ pub mod menus_and_toolbars;
 pub mod navigation;
 pub mod status_media_and_scrolling;
 pub mod text_and_form;
+pub mod update_sandbox;
 
 pub const COMPONENTS_INFO: PageInfo = PageInfo {
     title: "Component gallery",

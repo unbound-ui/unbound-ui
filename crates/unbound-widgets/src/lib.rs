@@ -44,6 +44,8 @@ pub mod tab_actions_flyout;
 pub mod tiling;
 pub mod title_bar;
 pub mod tree_search_filter;
+pub mod update_banner;
+pub mod update_status_badge;
 pub mod vertical_tab_strip;
 pub mod viewport_3d_camera_inspector;
 pub mod viewport_3d_scale_bar;
@@ -200,6 +202,16 @@ pub use title_bar::{
 pub use unbound_icons::{
     DuotonePreset, DuotonePresetCategory, FluentColorCategory, FluentColorIcon, FluentIcon,
     IconFilterMode, IconRenderOptions, IconSource, IconVariant,
+};
+pub use update_banner::{
+    UPDATE_BANNER_DEFAULT_HEIGHT, UpdateBannerAction, UpdateBannerDesc, UpdateBannerLabels,
+    UpdateBannerLayout, UpdateBannerPartStates, UpdateBannerState, emit_update_banner,
+    emit_update_banner_with_shaper, update_banner_action_for_hit, update_banner_dismiss_node,
+    update_banner_primary_node, update_banner_secondary_node,
+};
+pub use update_status_badge::{
+    UPDATE_STATUS_BADGE_DEFAULT_SIZE, UpdateStatusBadgeDesc, UpdateStatusBadgeState,
+    emit_update_status_badge,
 };
 pub use vertical_tab_strip::{
     VERTICAL_COLOR_GROUP_ACTION_SIZE, VERTICAL_COLOR_GROUP_BAR_WIDTH,
