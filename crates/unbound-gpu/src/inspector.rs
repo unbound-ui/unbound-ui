@@ -71,13 +71,47 @@ pub struct ExternalImageDesc {
 }
 
 impl ExternalImageDesc {
-    /// 校验导入描述符的几何与句柄合法性。
+    /// 使用受支持的 [`crate::external_texture::ExternalTextureFormat`]（含 `Bgra8Unorm`）
+    /// 构造单 Mip、单图层的外部共享纹理导入描述符。
+    #[must_use]
+    pub const fn from_format(
+        width: u32,
+        height: u32,
+        format: crate::external_texture::ExternalTextureFormat,
+        handle_kind: ExternalMemoryHandleKind,
+        raw_handle: isize,
+        allocation_size: u64,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            mip_levels: 1,
+            array_layers: 1,
+            vk_format_raw: format.vk_format().as_raw(),
+            handle_kind,
+            raw_handle,
+            allocation_size,
+        }
+    }
+
+    /// 若 `vk_format_raw` 对应托管外部纹理格式则返回强类型枚举。
+    #[must_use]
+    pub const fn external_format(&self) -> Option<crate::external_texture::ExternalTextureFormat> {
+        crate::external_texture::ExternalTextureFormat::from_vk_format(ash::vk::Format::from_raw(
+            self.vk_format_raw,
+        ))
+    }
+
+    /// 校验导入描述符的几何、格式与句柄合法性。
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.width == 0 || self.height == 0 {
             return Err("external image dimensions must be non-zero");
         }
         if self.mip_levels == 0 || self.array_layers == 0 {
             return Err("external image mip_levels and array_layers must be >= 1");
+        }
+        if self.vk_format_raw == ash::vk::Format::UNDEFINED.as_raw() {
+            return Err("external image vk_format_raw cannot be VK_FORMAT_UNDEFINED");
         }
         if self.raw_handle == 0 || self.raw_handle == -1 {
             return Err("external memory handle cannot be null or INVALID_HANDLE_VALUE");
@@ -86,6 +120,118 @@ impl ExternalImageDesc {
             return Err("external memory allocation_size must be > 0");
         }
         Ok(())
+    }
+}
+
+/// Windows 跨 API 外部信号量句柄类型（`VK_KHR_external_semaphore_win32`）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ExternalSemaphoreHandleKind {
+    /// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT`
+    OpaqueWin32,
+    /// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT`
+    OpaqueWin32Kmt,
+    /// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT`
+    D3D12Fence,
+}
+
+impl ExternalSemaphoreHandleKind {
+    /// 映射为 Vulkan `VkExternalSemaphoreHandleTypeFlags`。
+    #[must_use]
+    pub const fn vk_handle_type(self) -> ash::vk::ExternalSemaphoreHandleTypeFlags {
+        match self {
+            Self::OpaqueWin32 => ash::vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_WIN32,
+            Self::OpaqueWin32Kmt => ash::vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_WIN32_KMT,
+            Self::D3D12Fence => ash::vk::ExternalSemaphoreHandleTypeFlags::D3D12_FENCE,
+        }
+    }
+
+    /// 该信号量句柄类型所需的 Vulkan 设备扩展名。
+    #[must_use]
+    pub const fn required_extension_name(self) -> &'static str {
+        "VK_KHR_external_semaphore_win32"
+    }
+}
+
+/// 外部 Win32 信号量导入描述符。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ExternalSemaphoreDesc {
+    /// 外部信号量句柄类型。
+    pub handle_kind: ExternalSemaphoreHandleKind,
+    /// 操作系统原始句柄值（Windows `HANDLE` 强转为 `isize`）。
+    pub raw_handle: isize,
+    /// 是否以 `VK_SEMAPHORE_IMPORT_TEMPORARY_BIT` 临时导入。
+    pub temporary: bool,
+}
+
+impl ExternalSemaphoreDesc {
+    /// 校验外部信号量描述符的句柄合法性。
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.raw_handle == 0 || self.raw_handle == -1 {
+            return Err("external semaphore handle cannot be null or INVALID_HANDLE_VALUE");
+        }
+        Ok(())
+    }
+}
+
+/// 已导入的外部 Win32 信号量句柄包。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ImportedExternalSemaphore {
+    /// 导入的 Vulkan 信号量句柄。
+    pub semaphore: ash::vk::Semaphore,
+    /// 对应的外部信号量句柄类型。
+    pub handle_kind: ExternalSemaphoreHandleKind,
+}
+
+/// D3D11 KeyedMutex 跨 API 显存互斥同步参数（`VK_KHR_win32_keyed_mutex`）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Win32KeyedMutexSync {
+    /// Vulkan 队列提交前获取互斥锁的键值。
+    pub acquire_key: u64,
+    /// Vulkan 队列执行完毕后释放互斥锁的键值。
+    pub release_key: u64,
+    /// 获取互斥锁超时时间（毫秒）。
+    pub timeout_ms: u32,
+}
+
+/// Win32 外部共享纹理导入的跨 API 同步绑定策略。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Win32ExternalSyncBinding {
+    /// 使用 `VK_KHR_win32_keyed_mutex` 在队列提交阶段获取并释放 D3D11 KeyedMutex。
+    KeyedMutex(Win32KeyedMutexSync),
+    /// 使用 `VK_KHR_external_semaphore_win32` 导入外部信号量并在采样前等待。
+    ExternalSemaphore(ExternalSemaphoreDesc),
+}
+
+impl Win32ExternalSyncBinding {
+    /// 返回该同步模式所需的 Vulkan 同步设备扩展名。
+    #[must_use]
+    pub const fn required_extension_name(&self) -> &'static str {
+        match self {
+            Self::KeyedMutex(_) => "VK_KHR_win32_keyed_mutex",
+            Self::ExternalSemaphore(desc) => desc.handle_kind.required_extension_name(),
+        }
+    }
+
+    /// 校验同步绑定参数本身是否合法。
+    pub fn validate(&self) -> Result<(), &'static str> {
+        match self {
+            Self::KeyedMutex(_) => Ok(()),
+            Self::ExternalSemaphore(desc) => desc.validate(),
+        }
+    }
+
+    /// 结合设备协商结果校验所需外部显存与同步扩展是否均已启用。
+    ///
+    /// # Errors
+    /// 缺失扩展时返回结构化 [`crate::device::GpuError::UnsupportedFeatures`]。
+    pub fn check_supported(
+        &self,
+        caps: crate::device::Win32ExternalSyncCapabilities,
+    ) -> Result<(), crate::device::GpuError> {
+        match self {
+            Self::KeyedMutex(_) => caps.validate_requirements(true, true, false),
+            Self::ExternalSemaphore(_) => caps.validate_requirements(true, false, true),
+        }
     }
 }
 
@@ -375,6 +521,20 @@ impl ExternalMemoryImporter {
         }
     }
 
+    /// 判断指定 `VkFormat` 是否受外部单色 2D Bindless 纹理采样导入路径支持（含 `B8G8R8A8_UNORM`）。
+    #[must_use]
+    pub const fn is_supported_sampled_format(format: ash::vk::Format) -> bool {
+        matches!(
+            format,
+            ash::vk::Format::R8G8B8A8_UNORM
+                | ash::vk::Format::B8G8R8A8_UNORM
+                | ash::vk::Format::R8G8B8A8_SRGB
+                | ash::vk::Format::B8G8R8A8_SRGB
+                | ash::vk::Format::R16G16B16A16_SFLOAT
+                | ash::vk::Format::R32_SFLOAT
+        )
+    }
+
     /// 校验外部图像描述符并返回对应的 Vulkan 格式与句柄标志。
     pub fn prepare_import(
         desc: &ExternalImageDesc,
@@ -383,6 +543,84 @@ impl ExternalMemoryImporter {
         let format = ash::vk::Format::from_raw(desc.vk_format_raw);
         let handle_type = Self::vk_handle_type(desc.handle_kind);
         Ok((format, handle_type))
+    }
+
+    /// 校验用于 Bindless 2D 采样的外部图像描述符（显式接受 `Bgra8Unorm` 等受支持格式）。
+    pub fn prepare_sampled_import(
+        desc: &ExternalImageDesc,
+    ) -> Result<(ash::vk::Format, ash::vk::ExternalMemoryHandleTypeFlags), &'static str> {
+        let (format, handle_type) = Self::prepare_import(desc)?;
+        if !Self::is_supported_sampled_format(format) {
+            return Err(
+                "unsupported external sampled image format; expected R8G8B8A8/B8G8R8A8/R16G16B16A16_SFLOAT/R32_SFLOAT",
+            );
+        }
+        Ok((format, handle_type))
+    }
+
+    /// 通过 `VK_KHR_external_semaphore_win32` 导入外部 Win32 信号量句柄。
+    ///
+    /// # Errors
+    /// 非 Windows 平台或设备未启用 `VK_KHR_external_semaphore_win32` 时返回
+    /// [`crate::device::GpuError::UnsupportedFeatures`]；句柄非法或导入失败时返回对应 [`crate::device::GpuError`]。
+    #[cfg(windows)]
+    pub fn import_win32_semaphore(
+        gpu: &crate::device::Gpu,
+        desc: &ExternalSemaphoreDesc,
+    ) -> Result<ImportedExternalSemaphore, crate::device::GpuError> {
+        use crate::device::GpuError;
+        use ash::vk;
+
+        if !gpu.features.external_semaphore_win32 {
+            return Err(GpuError::UnsupportedFeatures(vec![
+                "VK_KHR_external_semaphore_win32",
+            ]));
+        }
+        desc.validate()
+            .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+
+        // SAFETY: 已校验 `VK_KHR_external_semaphore_win32` 扩展已启用且句柄非空，
+        // 若导入失败立即销毁刚创建的信号量避免泄漏。
+        unsafe {
+            let semaphore = gpu
+                .device
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                .map_err(GpuError::from)?;
+            let ext_sem =
+                ash::khr::external_semaphore_win32::Device::new(&gpu.instance, &gpu.device);
+            let flags = if desc.temporary {
+                vk::SemaphoreImportFlags::TEMPORARY
+            } else {
+                vk::SemaphoreImportFlags::empty()
+            };
+            let import_info = vk::ImportSemaphoreWin32HandleInfoKHR::default()
+                .semaphore(semaphore)
+                .flags(flags)
+                .handle_type(desc.handle_kind.vk_handle_type())
+                .handle(desc.raw_handle as vk::HANDLE);
+            if let Err(err) = ext_sem.import_semaphore_win32_handle(&import_info) {
+                gpu.device.destroy_semaphore(semaphore, None);
+                return Err(GpuError::from(err));
+            }
+            Ok(ImportedExternalSemaphore {
+                semaphore,
+                handle_kind: desc.handle_kind,
+            })
+        }
+    }
+
+    /// 非 Windows 平台不支持 Win32 外部信号量导入，返回结构化不支持错误。
+    ///
+    /// # Errors
+    /// 恒返回 [`crate::device::GpuError::UnsupportedFeatures`]。
+    #[cfg(not(windows))]
+    pub fn import_win32_semaphore(
+        _gpu: &crate::device::Gpu,
+        _desc: &ExternalSemaphoreDesc,
+    ) -> Result<ImportedExternalSemaphore, crate::device::GpuError> {
+        Err(crate::device::GpuError::UnsupportedFeatures(vec![
+            "VK_KHR_external_semaphore_win32",
+        ]))
     }
 
     /// 通用 Win32 `VK_KHR_external_memory_win32` 图像与显存零拷贝导入辅助（供视频多平面与 2D 外部纹理共用）。
@@ -556,8 +794,29 @@ impl ExternalMemoryImporter {
         desc: &ExternalImageDesc,
     ) -> Result<(ash::vk::Image, ash::vk::DeviceMemory, ash::vk::ImageView), crate::device::GpuError>
     {
+        Self::import_win32_sampled_image_synced(gpu, desc, None)
+    }
+
+    /// 导入单色采样外部纹理，并在布局过渡提交阶段绑定可选的 Win32 跨 API 同步扩展
+    /// （`VK_KHR_win32_keyed_mutex` 或 `VK_KHR_external_semaphore_win32`）。
+    #[cfg(windows)]
+    pub(crate) fn import_win32_sampled_image_synced(
+        gpu: &crate::device::Gpu,
+        desc: &ExternalImageDesc,
+        sync: Option<Win32ExternalSyncBinding>,
+    ) -> Result<(ash::vk::Image, ash::vk::DeviceMemory, ash::vk::ImageView), crate::device::GpuError>
+    {
         use crate::device::GpuError;
         use ash::vk;
+
+        if let Some(binding) = sync {
+            binding.check_supported(gpu.win32_external_sync_capabilities())?;
+            binding
+                .validate()
+                .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+        }
+        Self::prepare_sampled_import(desc)
+            .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
 
         let raw = Self::import_win32_image_and_memory(
             gpu,
@@ -589,6 +848,21 @@ impl ExternalMemoryImporter {
                 }
             };
 
+            let imported_semaphore = match sync {
+                Some(Win32ExternalSyncBinding::ExternalSemaphore(sem_desc)) => {
+                    match Self::import_win32_semaphore(gpu, &sem_desc) {
+                        Ok(sem) => Some(sem),
+                        Err(err) => {
+                            gpu.device.destroy_image_view(view, None);
+                            gpu.device.destroy_image(raw.image, None);
+                            gpu.device.free_memory(raw.memory, None);
+                            return Err(err);
+                        }
+                    }
+                }
+                _ => None,
+            };
+
             let barrier = [vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
                 .src_access_mask(vk::AccessFlags2::NONE)
@@ -608,6 +882,9 @@ impl ExternalMemoryImporter {
             let cmd = match gpu.begin_single_time() {
                 Ok(cmd) => cmd,
                 Err(err) => {
+                    if let Some(sem) = imported_semaphore {
+                        gpu.device.destroy_semaphore(sem.semaphore, None);
+                    }
                     gpu.device.destroy_image_view(view, None);
                     gpu.device.destroy_image(raw.image, None);
                     gpu.device.free_memory(raw.memory, None);
@@ -618,7 +895,24 @@ impl ExternalMemoryImporter {
                 *cmd,
                 &vk::DependencyInfo::default().image_memory_barriers(&barrier),
             );
-            if let Err(err) = gpu.end_single_time(cmd) {
+            let submit_result = match (sync, imported_semaphore) {
+                (Some(Win32ExternalSyncBinding::KeyedMutex(km)), _) => cmd.finish_with_keyed_mutex(
+                    raw.memory,
+                    km.acquire_key,
+                    km.release_key,
+                    km.timeout_ms,
+                ),
+                (Some(Win32ExternalSyncBinding::ExternalSemaphore(_)), Some(sem)) => cmd
+                    .finish_with_wait_semaphore(
+                        sem.semaphore,
+                        vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    ),
+                _ => gpu.end_single_time(cmd),
+            };
+            if let Some(sem) = imported_semaphore {
+                gpu.device.destroy_semaphore(sem.semaphore, None);
+            }
+            if let Err(err) = submit_result {
                 gpu.device.destroy_image_view(view, None);
                 gpu.device.destroy_image(raw.image, None);
                 gpu.device.free_memory(raw.memory, None);
@@ -739,5 +1033,86 @@ mod tests {
         assert_eq!(payload.image_inspector_exposure(), 1.5);
         assert_eq!(payload.image_inspector_gamma(), 2.2);
         assert_eq!(payload.image_inspector_mip_level(), 2.0);
+    }
+
+    #[test]
+    fn external_image_desc_accepts_bgra8_and_rejects_undefined_format() {
+        let bgra = ExternalImageDesc::from_format(
+            1280,
+            720,
+            crate::external_texture::ExternalTextureFormat::Bgra8Unorm,
+            ExternalMemoryHandleKind::D3D11Texture,
+            0x2000,
+            1280 * 720 * 4,
+        );
+        assert_eq!(bgra.vk_format_raw, ash::vk::Format::B8G8R8A8_UNORM.as_raw());
+        assert_eq!(
+            bgra.external_format(),
+            Some(crate::external_texture::ExternalTextureFormat::Bgra8Unorm)
+        );
+        let (fmt, handle_ty) =
+            ExternalMemoryImporter::prepare_sampled_import(&bgra).expect("Bgra8Unorm must pass");
+        assert_eq!(fmt, ash::vk::Format::B8G8R8A8_UNORM);
+        assert_eq!(
+            handle_ty,
+            ash::vk::ExternalMemoryHandleTypeFlags::D3D11_TEXTURE
+        );
+
+        let undefined = ExternalImageDesc {
+            vk_format_raw: ash::vk::Format::UNDEFINED.as_raw(),
+            ..bgra
+        };
+        assert!(undefined.validate().is_err());
+
+        let unsupported_sampled = ExternalImageDesc {
+            vk_format_raw: ash::vk::Format::D32_SFLOAT.as_raw(),
+            ..bgra
+        };
+        assert!(ExternalMemoryImporter::prepare_sampled_import(&unsupported_sampled).is_err());
+    }
+
+    #[test]
+    fn win32_sync_binding_validates_handles_and_checks_capabilities() {
+        let km = Win32ExternalSyncBinding::KeyedMutex(Win32KeyedMutexSync {
+            acquire_key: 0,
+            release_key: 1,
+            timeout_ms: 1000,
+        });
+        assert!(km.validate().is_ok());
+        assert_eq!(km.required_extension_name(), "VK_KHR_win32_keyed_mutex");
+
+        let bad_sem = Win32ExternalSyncBinding::ExternalSemaphore(ExternalSemaphoreDesc {
+            handle_kind: ExternalSemaphoreHandleKind::OpaqueWin32,
+            raw_handle: 0,
+            temporary: true,
+        });
+        assert!(bad_sem.validate().is_err());
+
+        let valid_sem = Win32ExternalSyncBinding::ExternalSemaphore(ExternalSemaphoreDesc {
+            handle_kind: ExternalSemaphoreHandleKind::D3D12Fence,
+            raw_handle: 0x4444,
+            temporary: false,
+        });
+        assert!(valid_sem.validate().is_ok());
+        assert_eq!(
+            valid_sem.required_extension_name(),
+            "VK_KHR_external_semaphore_win32"
+        );
+
+        let mem_only = crate::device::Win32ExternalSyncCapabilities {
+            external_memory_win32: true,
+            external_semaphore_win32: false,
+            win32_keyed_mutex: false,
+        };
+        assert!(matches!(
+            km.check_supported(mem_only),
+            Err(crate::device::GpuError::UnsupportedFeatures(ref list))
+                if list.as_slice() == ["VK_KHR_win32_keyed_mutex"]
+        ));
+        assert!(matches!(
+            valid_sem.check_supported(mem_only),
+            Err(crate::device::GpuError::UnsupportedFeatures(ref list))
+                if list.as_slice() == ["VK_KHR_external_semaphore_win32"]
+        ));
     }
 }

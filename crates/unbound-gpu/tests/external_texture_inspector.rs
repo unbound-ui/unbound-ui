@@ -334,3 +334,144 @@ fn hdr_rgba16f_inspector_ev_gamma_channel_mask_and_mip_pixel_diff() {
     renderer.destroy_external_texture(r32_slot).unwrap();
     renderer.destroy();
 }
+
+#[test]
+fn bgra8_external_texture_mounts_to_bindless_slot_and_swizzles_channels() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    // BGRA8 像素字节序为 [B, G, R, A]：此处 [0, 0, 255, 255] 代表纯红色。
+    let bgra_red: Vec<u8> = [0u8, 0, 255, 255].repeat(16);
+    let desc = ManagedExternalTextureDesc::new_bgra8(4, 4, false)
+        .with_filter(ExternalTextureFilter::Nearest);
+    let slot = renderer
+        .upload_external_bgra8(desc, &bgra_red)
+        .expect("upload Bgra8Unorm texture to bindless slot failed");
+
+    let params = TextureInspectorParams::default();
+    let red_px = render_and_sample_center(
+        &mut renderer,
+        slot,
+        params.to_gpu_payload(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            ExternalTextureFilter::Nearest,
+            TextureAddressMode::ClampToEdge,
+            true,
+        ),
+        1,
+    );
+    assert!(
+        red_px[0] > 200 && red_px[1] < 20 && red_px[2] < 20,
+        "Bgra8Unorm [B=0,G=0,R=255,A=255] must sample as pure red in RGBA, got {red_px:?}"
+    );
+
+    // 原地更新为 BGRA8 纯蓝 [255, 0, 0, 255]，验证通道映射随原地更新生效。
+    let bgra_blue: Vec<u8> = [255u8, 0, 0, 255].repeat(16);
+    renderer
+        .update_external_bgra8(slot, &bgra_blue)
+        .expect("in-place update of Bgra8Unorm texture failed");
+    let blue_px = render_and_sample_center(
+        &mut renderer,
+        slot,
+        params.to_gpu_payload(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            ExternalTextureFilter::Nearest,
+            TextureAddressMode::ClampToEdge,
+            true,
+        ),
+        2,
+    );
+    assert!(
+        blue_px[2] > 200 && blue_px[0] < 20 && blue_px[1] < 20,
+        "Bgra8Unorm [B=255,G=0,R=0,A=255] must sample as pure blue in RGBA, got {blue_px:?}"
+    );
+
+    renderer.destroy_external_texture(slot).unwrap();
+    renderer.destroy();
+}
+
+#[test]
+fn device_luid_and_win32_sync_capabilities_probe_and_fallback_errors() {
+    use unbound_gpu::device::GpuError;
+    use unbound_gpu::inspector::{
+        ExternalImageDesc, ExternalMemoryHandleKind, ExternalSemaphoreDesc,
+        ExternalSemaphoreHandleKind, Win32ExternalSyncBinding, Win32KeyedMutexSync,
+    };
+
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    // 查询 deviceLUID 与 Win32 同步扩展能力在任意平台均不得 panic。
+    let luid = renderer.device_luid();
+    let sync_caps = renderer.win32_external_sync_capabilities();
+
+    #[cfg(not(windows))]
+    {
+        assert_eq!(
+            luid, None,
+            "non-Windows platforms must report None deviceLUID"
+        );
+        assert!(!sync_caps.external_memory_win32);
+        assert!(!sync_caps.external_semaphore_win32);
+        assert!(!sync_caps.win32_keyed_mutex);
+        assert!(!sync_caps.supports_any_sync());
+        assert!(!sync_caps.supports_synced_zero_copy());
+    }
+    #[cfg(windows)]
+    {
+        // Windows 软光栅可能返回 None，物理 WDDM GPU 返回 Some(non-zero)。
+        if let Some(id) = luid {
+            assert_ne!(id.as_u64(), 0);
+        }
+    }
+
+    let bgra_desc = ExternalImageDesc::from_format(
+        16,
+        16,
+        ExternalTextureFormat::Bgra8Unorm,
+        ExternalMemoryHandleKind::D3D11Texture,
+        0x1234,
+        16 * 16 * 4,
+    );
+    let km_sync = Win32ExternalSyncBinding::KeyedMutex(Win32KeyedMutexSync {
+        acquire_key: 0,
+        release_key: 1,
+        timeout_ms: 1000,
+    });
+    if !sync_caps.external_memory_win32 || !sync_caps.win32_keyed_mutex {
+        let err = renderer.import_external_image_win32_synced(bgra_desc, km_sync);
+        assert!(
+            matches!(err, Err(GpuError::UnsupportedFeatures(ref list)) if list.contains(&"VK_KHR_win32_keyed_mutex")),
+            "missing keyed mutex extension must return structured UnsupportedFeatures, got {err:?}"
+        );
+    }
+
+    let sem_desc = ExternalSemaphoreDesc {
+        handle_kind: ExternalSemaphoreHandleKind::OpaqueWin32,
+        raw_handle: 0x5678,
+        temporary: true,
+    };
+    if !sync_caps.external_semaphore_win32 {
+        let sem_err = renderer.import_external_semaphore_win32(sem_desc);
+        assert!(
+            matches!(sem_err, Err(GpuError::UnsupportedFeatures(ref list)) if list.as_slice() == ["VK_KHR_external_semaphore_win32"]),
+            "missing external semaphore extension must return structured UnsupportedFeatures, got {sem_err:?}"
+        );
+        let img_sem_err = renderer.import_external_image_win32_synced(
+            bgra_desc,
+            Win32ExternalSyncBinding::ExternalSemaphore(sem_desc),
+        );
+        assert!(
+            matches!(img_sem_err, Err(GpuError::UnsupportedFeatures(ref list)) if list.contains(&"VK_KHR_external_semaphore_win32")),
+            "missing external semaphore extension during image import must return structured UnsupportedFeatures, got {img_sem_err:?}"
+        );
+    }
+
+    renderer.destroy();
+}
