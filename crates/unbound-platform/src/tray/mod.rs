@@ -29,6 +29,7 @@ pub use model::{
     TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState, TrayMenuClaimTracker,
     TrayMenuDispatchKind, TrayMenuId, TrayMenuPresentationPolicy, TrayMenuRequestId, TrayRgbaFrame,
     TrayStatus, TrayThemeMode, TrayWaker, decide_menu_dispatch, resolve_activation_event,
+    resolve_effective_stalled,
     resolve_menu_presentation_policy, rgba_to_argb32_be, select_best_frame,
 };
 #[cfg(windows)]
@@ -1109,5 +1110,49 @@ mod tests {
             .snapshot(native_handle.id())
             .expect("native snapshot");
         assert_eq!(native_snap.native_normal_fallback_count, 1);
+    }
+
+    #[test]
+    fn resolve_effective_stalled_distinguishes_idle_sleep_from_real_hang() {
+        use super::resolve_effective_stalled;
+        use crate::heartbeat::{MainLoopHeartbeatSnapshot, MainLoopPhase};
+
+        let mut hb = TrayHeartbeatState::new(3_000);
+        hb.record_heartbeat(1_000);
+
+        let idle_snap = MainLoopHeartbeatSnapshot {
+            phase: MainLoopPhase::IdleSleep,
+            entered_at_ms: 1_000,
+            seq: 5,
+        };
+        assert!(!resolve_effective_stalled(&hb, 3_600_000, idle_snap, 3_600_000));
+
+        let modal_snap = MainLoopHeartbeatSnapshot {
+            phase: MainLoopPhase::ModalLoop,
+            entered_at_ms: 1_000,
+            seq: 6,
+        };
+        assert!(!resolve_effective_stalled(&hb, 60_000, modal_snap, 60_000));
+
+        let render_snap = MainLoopHeartbeatSnapshot {
+            phase: MainLoopPhase::Rendering,
+            entered_at_ms: 10_000,
+            seq: 7,
+        };
+        assert!(!resolve_effective_stalled(&hb, 12_999, render_snap, 12_999));
+        assert!(resolve_effective_stalled(&hb, 13_000, render_snap, 13_000));
+
+        let uninit_snap = MainLoopHeartbeatSnapshot {
+            phase: MainLoopPhase::IdleSleep,
+            entered_at_ms: 0,
+            seq: 0,
+        };
+        assert!(!resolve_effective_stalled(&hb, 3_999, uninit_snap, 3_999));
+        assert!(resolve_effective_stalled(&hb, 4_000, uninit_snap, 4_000));
+
+        hb.set_forced_stalled(Some(true));
+        assert!(resolve_effective_stalled(&hb, 1_500, idle_snap, 1_500));
+        hb.set_forced_stalled(Some(false));
+        assert!(!resolve_effective_stalled(&hb, 99_999, render_snap, 99_999));
     }
 }

@@ -24,7 +24,8 @@ use super::menu::{TrayMenuDiff, TrayMenuIcon, TrayMenuModel, TrayMenuNode, TrayM
 use super::model::{
     RescueCallback, TrayActivationPolicy, TrayConfig, TrayEvent, TrayHeartbeatState,
     TrayIconSource, TrayId, TrayMenuId, TrayMenuPresentationPolicy, TrayRgbaFrame, TrayStatus,
-    TrayThemeMode, TrayWaker, resolve_activation_event, rgba_to_argb32_be,
+    TrayThemeMode, TrayWaker, resolve_activation_event, resolve_effective_stalled,
+    rgba_to_argb32_be,
 };
 use super::{TrayBackend, TrayNotificationSeverity, notification_urgency};
 
@@ -649,7 +650,12 @@ impl LinuxTrayInstance {
     ///
     /// 若发生切换，递增 `dbus_menu_revision`、重建节点 ID 映射表并返回新修订号以触发 `LayoutUpdated`。
     fn sync_active_menu_state(&mut self, now_ms: u64) -> Option<u32> {
-        let stalled = self.heartbeat.is_stalled(now_ms);
+        let stalled = resolve_effective_stalled(
+            &self.heartbeat,
+            now_ms,
+            crate::heartbeat::MainLoopHeartbeat::global().snapshot(),
+            crate::heartbeat::monotonic_now_ms(),
+        );
         let want_rescue = stalled && !self.rescue_menu_tracker.current().is_empty();
         if want_rescue != self.showing_rescue_menu {
             self.showing_rescue_menu = want_rescue;
@@ -1822,7 +1828,12 @@ impl TrayBackend for LinuxTrayBackend {
         let Some(inst) = state.instances.get(&id) else {
             return false;
         };
-        inst.heartbeat.is_stalled(state.now_ms())
+        resolve_effective_stalled(
+            &inst.heartbeat,
+            state.now_ms(),
+            crate::heartbeat::MainLoopHeartbeat::global().snapshot(),
+            crate::heartbeat::monotonic_now_ms(),
+        )
     }
 
     fn show_notification(

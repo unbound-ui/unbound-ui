@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::menu::TrayMenuModel;
 use crate::ScreenRect;
+use crate::heartbeat::{MainLoopHeartbeatSnapshot, MainLoopPhase};
 
 /// 默认主线程心跳停滞判定阈值（毫秒）。
 pub const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 3_000;
@@ -853,4 +854,37 @@ impl TrayHeartbeatState {
         self.last_heartbeat_ms
             .is_some_and(|last| now_ms.saturating_sub(last) >= self.timeout_ms)
     }
+}
+
+/// 结合每实例心跳覆盖与进程主循环无锁阶段快照，计算托盘后端当前有效停滞状态。
+///
+/// 判定优先级：
+/// 1. 显式 `forced_stalled` 覆写优先（用于确定性测试与手动强制切换）；
+/// 2. 当平台主事件循环已活跃上报阶段（`main_loop_snap.seq > 0`）时，以主循环阶段为准：
+///    - [`MainLoopPhase::IdleSleep`] 与 [`MainLoopPhase::ModalLoop`] 永不误判为卡死，
+///      确保空闲休眠或最小化到托盘超过 3 秒后右键仍优先请求自绘菜单；
+///    - [`MainLoopPhase::EventDispatch`] 与 [`MainLoopPhase::Rendering`] 持续超过
+///      `heartbeat.timeout_ms()` 即判定为主线程卡死并直弹系统急救菜单；
+/// 3. 尚未运行平台事件循环（`main_loop_snap.seq == 0`，如独立后端单测）时回退至
+///    [`TrayHeartbeatState::is_stalled`]。
+#[must_use]
+pub fn resolve_effective_stalled(
+    heartbeat: &TrayHeartbeatState,
+    now_ms: u64,
+    main_loop_snap: MainLoopHeartbeatSnapshot,
+    main_loop_now_ms: u64,
+) -> bool {
+    if let Some(forced) = heartbeat.forced_stalled() {
+        return forced;
+    }
+    if main_loop_snap.seq > 0 {
+        return match main_loop_snap.phase {
+            MainLoopPhase::IdleSleep | MainLoopPhase::ModalLoop => false,
+            MainLoopPhase::EventDispatch | MainLoopPhase::Rendering => {
+                main_loop_now_ms.saturating_sub(main_loop_snap.entered_at_ms)
+                    >= heartbeat.timeout_ms()
+            }
+        };
+    }
+    heartbeat.is_stalled(now_ms)
 }
