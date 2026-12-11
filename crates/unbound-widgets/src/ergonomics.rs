@@ -2288,8 +2288,36 @@ fn push_code_editor_token_quads(
     }
 }
 
+/// 将按字符列区间描述的 [`CodeHighlightSpan`] 列表规范化（排序、钳制、去重叠）并转换为 UTF-8 字节区间。
+fn normalize_code_highlight_spans(
+    line: &str,
+    raw_spans: &[crate::code_editor::CodeHighlightSpan],
+) -> Vec<(core::ops::Range<usize>, unbound_theme::Token)> {
+    if line.is_empty() || raw_spans.is_empty() {
+        return Vec::new();
+    }
+    let mut spans = raw_spans.to_vec();
+    spans.sort_by_key(|s| (s.start_col, s.end_col));
+    let mut char_bytes: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
+    let char_count = char_bytes.len();
+    char_bytes.push(line.len());
+
+    let mut cursor_col = 0usize;
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans {
+        let s_col = span.start_col.clamp(cursor_col, char_count);
+        let e_col = span.end_col.clamp(s_col, char_count);
+        if e_col > s_col {
+            out.push((char_bytes[s_col]..char_bytes[e_col], span.token));
+            cursor_col = e_col;
+        }
+    }
+    out
+}
+
 /// 收集单行代码的词法高亮字节区间与语义颜色令牌。
 fn collect_code_line_token_ranges(
+    prehighlighted_spans: Option<&[crate::code_editor::CodeHighlightSpan]>,
     highlighter: Option<&crate::code_editor::CodeHighlightProvider>,
     language: unbound_text::syntax::SyntaxLanguage,
     line_state: unbound_text::syntax::LineHighlightState,
@@ -2299,24 +2327,12 @@ fn collect_code_line_token_ranges(
     if line.is_empty() {
         return Vec::new();
     }
+    if let Some(spans) = prehighlighted_spans {
+        return normalize_code_highlight_spans(line, spans);
+    }
     if let Some(provider) = highlighter {
-        let mut spans = provider.highlight_line(line_idx, line);
-        spans.sort_by_key(|s| (s.start_col, s.end_col));
-        let mut char_bytes: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
-        let char_count = char_bytes.len();
-        char_bytes.push(line.len());
-
-        let mut cursor_col = 0usize;
-        let mut out = Vec::with_capacity(spans.len());
-        for span in spans {
-            let s_col = span.start_col.clamp(cursor_col, char_count);
-            let e_col = span.end_col.clamp(s_col, char_count);
-            if e_col > s_col {
-                out.push((char_bytes[s_col]..char_bytes[e_col], span.token));
-                cursor_col = e_col;
-            }
-        }
-        return out;
+        let spans = provider.highlight_line(line_idx, line);
+        return normalize_code_highlight_spans(line, &spans);
     }
 
     let (spans, _) = unbound_text::syntax::highlight_line_stateful(language, line, line_state);
@@ -2437,6 +2453,7 @@ struct ImeInlinePreedit<'a> {
 fn shape_highlighted_code_line(
     text_ctx: &mut TextCtx<'_>,
     buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
+    prehighlighted_spans: Option<&[crate::code_editor::CodeHighlightSpan]>,
     highlighter: Option<&crate::code_editor::CodeHighlightProvider>,
     language: unbound_text::syntax::SyntaxLanguage,
     line_state: unbound_text::syntax::LineHighlightState,
@@ -2461,8 +2478,14 @@ fn shape_highlighted_code_line(
         }) = ime_preedit
         {
             let split = split_byte.min(line.len());
-            let base_ranges =
-                collect_code_line_token_ranges(highlighter, language, line_state, line_idx, line);
+            let base_ranges = collect_code_line_token_ranges(
+                prehighlighted_spans,
+                highlighter,
+                language,
+                line_state,
+                line_idx,
+                line,
+            );
             let preedit_len = preedit.len();
             let mut remapped = Vec::with_capacity(base_ranges.len() + 1);
             for (r, tok) in base_ranges {
@@ -2492,8 +2515,14 @@ fn shape_highlighted_code_line(
                     ime_x: None,
                 };
             }
-            let ranges =
-                collect_code_line_token_ranges(highlighter, language, line_state, line_idx, line);
+            let ranges = collect_code_line_token_ranges(
+                prehighlighted_spans,
+                highlighter,
+                language,
+                line_state,
+                line_idx,
+                line,
+            );
             (line.to_owned(), ranges)
         };
 
@@ -2616,17 +2645,30 @@ impl UiWidget for CodeEditorDesc {
     type State = CodeEditorState;
 
     fn initial_state(&self) -> Self::State {
-        let mut state = if !self.lines.is_empty() {
+        let use_prehighlighted = self.uses_read_only_prehighlighted_slice();
+        let mut state = if !use_prehighlighted && !self.lines.is_empty() {
             CodeEditorState::new(self.lines.join("\n"))
         } else {
             CodeEditorState::default()
         };
-        state.highlight_cache.set_language(self.language);
-        let max_line = state.line_count().saturating_sub(1);
+        if !use_prehighlighted {
+            state.highlight_cache.set_language(self.language);
+        }
+        let max_line = if use_prehighlighted {
+            self.lines.len().saturating_sub(1)
+        } else {
+            state.line_count().saturating_sub(1)
+        };
         state.cursor_line = self.cursor_line.min(max_line);
-        let max_col = state
-            .line_str(state.cursor_line)
-            .map_or(0, |l| l.chars().count());
+        let max_col = if use_prehighlighted {
+            self.lines
+                .get(state.cursor_line)
+                .map_or(0, |l| l.chars().count())
+        } else {
+            state
+                .line_str(state.cursor_line)
+                .map_or(0, |l| l.chars().count())
+        };
         state.cursor_col = self.cursor_col.min(max_col);
         state.selection = self.selection_range.or_else(|| {
             self.selection
@@ -2657,7 +2699,7 @@ impl UiWidget for CodeEditorDesc {
     }
 
     fn sync_state(&self, state: &mut Self::State) {
-        state.highlight_cache.set_language(self.language);
+        let use_prehighlighted = self.uses_read_only_prehighlighted_slice();
         state.read_only = self.read_only;
         if self.font_size.is_finite() && self.font_size > 0.0 {
             state.font_size = self.font_size;
@@ -2665,6 +2707,41 @@ impl UiWidget for CodeEditorDesc {
         if self.line_height.is_finite() && self.line_height > 0.0 {
             state.line_height = self.line_height;
         }
+        if use_prehighlighted {
+            // 只读外部预高亮可见切片快速路径：免除整窗 `lines.join("\n")` 重拼与词法高亮缓存全量失效。
+            if !state.source.is_empty() {
+                state.source.clear();
+            }
+            let max_line = self.lines.len().saturating_sub(1);
+            state.cursor_line = self.cursor_line.min(max_line);
+            let max_col = self
+                .lines
+                .get(state.cursor_line)
+                .map_or(0, |l| l.chars().count());
+            state.cursor_col = self.cursor_col.min(max_col);
+            state.selection = self.selection_range.or_else(|| {
+                self.selection
+                    .map(|(s, e)| ((state.cursor_line, s), (state.cursor_line, e)))
+            });
+            state.scroll_x = if self.scroll.x.is_finite() {
+                self.scroll.x.max(0.0)
+            } else {
+                0.0
+            };
+            state.scroll_y = if self.scroll.y.is_finite() {
+                self.scroll.y.max(0.0)
+            } else {
+                0.0
+            };
+            state.drag_selecting = false;
+            state.drag_anchor = None;
+            state.ime_preedit = None;
+            state.ime_cursor = None;
+            state.search_matches = self.search_matches.clone();
+            state.active_match = self.active_match;
+            return;
+        }
+        state.highlight_cache.set_language(self.language);
         if self.read_only && !self.lines.is_empty() {
             let unchanged = state
                 .source
@@ -2947,8 +3024,12 @@ impl UiWidget for CodeEditorDesc {
         desc.font_size = state.font_size;
         desc.line_height = state.line_height;
 
-        let use_state_source = !state.source.is_empty() || self.lines.is_empty();
-        let total_lines = if !state.source.is_empty() {
+        let use_prehighlighted = desc.uses_read_only_prehighlighted_slice();
+        let use_state_source =
+            !use_prehighlighted && (!state.source.is_empty() || self.lines.is_empty());
+        let total_lines = if use_prehighlighted {
+            self.lines.len()
+        } else if !state.source.is_empty() {
             state.line_count()
         } else if !self.lines.is_empty() {
             self.lines.len()
@@ -3028,7 +3109,21 @@ impl UiWidget for CodeEditorDesc {
                 );
             }
 
-            let line_state = state.highlight_cache.line_state(line_idx);
+            let prehighlighted_line = if use_prehighlighted {
+                Some(
+                    desc.prehighlighted_spans
+                        .as_deref()
+                        .and_then(|rows| rows.get(line_idx))
+                        .map_or(&[][..], Vec::as_slice),
+                )
+            } else {
+                None
+            };
+            let line_state = if use_prehighlighted {
+                unbound_text::syntax::LineHighlightState::default()
+            } else {
+                state.highlight_cache.line_state(line_idx)
+            };
             // 光标行若存在活动 IME 预编辑文本，则在光标列处内联拼接后整行连续等宽塑形。
             let ime_inline = if line_idx == desc.cursor_line {
                 desc.ime_preedit
@@ -3051,6 +3146,7 @@ impl UiWidget for CodeEditorDesc {
             let layout = shape_highlighted_code_line(
                 text_ctx,
                 &mut buckets,
+                prehighlighted_line,
                 desc.highlighter.as_ref(),
                 desc.language,
                 line_state,
@@ -7839,6 +7935,7 @@ mod tests {
         shape_highlighted_code_line(
             &mut text_ctx,
             &mut buckets,
+            None,
             None,
             unbound_text::syntax::SyntaxLanguage::Rust,
             unbound_text::syntax::LineHighlightState::default(),
