@@ -1228,3 +1228,21 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 **常驻跨窗拖拽幽灵宿主（Persistent Drag Proxy Host）**：
 由 `FloatingHost` 常驻池化持有（空闲时隐藏保活）、在 Win32 下使用剔除 `CS_OWNDC`/`CS_CLASSDC` 的独立分层窗口类以避免 `WS_EX_LAYERED` 冲突的跨窗透明 `GhostPurpose::DragProxy` 宿主。它统一按虚拟桌面坐标跨屏定位，在指针跨越本进程窗口间隙时保持进程内直通、仅在确认进入第三方窗口时延迟触发 OLE `DoDragDrop`（同时禁用 `IDragSourceHelper` 防双影，并经 `QueryContinueDrag`/`GiveFeedback`/`16ms` 定时器与 `MainLoopModalGuard` 实时驱动），在 Linux X11/Wayland 上通过 `linux_dnd` 对等隔离代理窗并同步拖拽图标表面。
 *避免使用*：每次拖拽临时建拆幽灵窗、起拖即进入 OLE 并开启 `IDragSourceHelper`
+
+## 通用更新系统与共享网络镜像
+
+**共享网络档案 v2（`SharedNetworkProfile` v2）**：
+由 `unbound-updater` 在用户共享配置目录中持久化维护的跨应用网络代理与镜像重写档案（`schema_version = 2`），首次创建或由 v1 自动迁移时以 `builtin_mirrors_seeded` 标志一次性播种受控内置公开 HTTPS GitHub 镜像预设；播种完成后永久尊重用户对内置规则的编辑、排序、禁用或删除，不再强行复活，并配合会话内失败降权路由与显式「恢复内置镜像」入口保持可控。
+*避免使用*：硬编码镜像域名列表、每次启动覆盖用户规则的默认配置
+
+**手动下载链接集合（`UpdateDownloadLinks`）**：
+由更新预检按当前 `SharedNetworkProfile` 与会话镜像健康状态推导出的三联手动下载入口，包含当前生效镜像直链（`mirror_url`，无启用匹配镜像时严格为 `None`）、官方原站直链（`direct_url`）与对应的 Release 详情页（`release_page_url`），供设置页在自动下载受限时为用户提供浏览器下载兜底。
+*避免使用*：硬编码单一镜像链接、无镜像时伪造代理直链
+
+**下载暂停态（`Paused` 态）**：
+更新协调器状态机（`CoordinatorPhase::Paused`）与进度上报体系中独立于 `Cancelled` 与 `Failed` 的可续传中间态；进入暂停态时立即释放单槽互斥锁，并完整保留 `updates/downloads/<version>/` 下的 `.part` 临时文件、`.part.meta.json` 元数据与已校验增量制品，便于后续通过 HTTP `Range` 从断点无损恢复。
+*避免使用*：把暂停等同于取消并清空下载缓存、无法区分失败重试与主动暂停
+
+**本地离线安装包分级校验（`LocalPackageVerificationLevel` / `LocalUnverified`）**：
+`UpdateCoordinator::stage_local_package` 对离线导入的 `.zip` / `.tar.gz` / `.tgz` 安装包执行路径穿越拦截、单层顶层目录剥离、`.portable` 排除与主程序存在校验后判定的三级安全等级：含 `manifest.json` 且提供签名校验器时为 `SignedManifest`（强制验签与逐文件 SHA-256）；提供参考 SHA-256 且一致时为 `HashVerified`；纯离线无参考哈希时放行暂存并显式标记为 `LocalUnverified`，由界面清晰提示用户未校验远端哈希。
+*避免使用*：无提示静默跳过哈希校验、离线导入绕过路径安全检查

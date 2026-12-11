@@ -13,7 +13,7 @@
 //!   `updates/staging/<version>/`，仅原子落盘 `updates/pending-update.json` 并转入
 //!   [`CoordinatorPhase::ReadyToRestart`]，绝不提前拉起外部更新器。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -33,6 +33,14 @@ use crate::handoff::{
     ProcessLauncher, STAGED_MANIFEST_FILE_NAME, StagedReplacementEntry, StagedTransactionManifest,
     commit_and_launch_updater, current_unix_secs, detect_install_capability, run_exit_handoff,
 };
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::local_package::{
+    LocalPackageStageReport, LocalPackageStageRequest, inspect_and_verify_local_package,
+};
+use crate::network::mirror::{MirrorHealthTracker, build_rewrite_candidates_with_health};
+use crate::network::profile::SharedNetworkProfile;
 use crate::network::transport::{
     DownloadChunkCallback, FileDownloadResponse, HttpDownloadResponse, MirrorHttpClient,
     MirrorRequestOptions, ResumableDownloadRequest, RetryPolicy,
@@ -130,6 +138,18 @@ pub trait ArtifactFetcher: Send + Sync {
             retry_count: 0,
         })
     }
+
+    /// 返回当前生效的共享网络档案与会话镜像健康跟踪器（供推导手动下载镜像直链）。
+    ///
+    /// 默认返回 `None`；[`MirrorArtifactFetcher`] 会返回底层 [`MirrorHttpClient`] 持有的上下文。
+    fn mirror_routing_context(
+        &self,
+    ) -> Option<(
+        &SharedNetworkProfile,
+        Option<Arc<Mutex<MirrorHealthTracker>>>,
+    )> {
+        None
+    }
 }
 
 /// 基于 [`MirrorHttpClient`] 的生产级制品下载适配器（默认开启公开只读镜像重写与磁盘断点续传）。
@@ -171,6 +191,15 @@ impl ArtifactFetcher for MirrorArtifactFetcher {
         on_chunk: Option<DownloadChunkCallback<'_>>,
     ) -> UpdaterResult<FileDownloadResponse> {
         self.client.download_to_file_resumable(url, req, on_chunk)
+    }
+
+    fn mirror_routing_context(
+        &self,
+    ) -> Option<(
+        &SharedNetworkProfile,
+        Option<Arc<Mutex<MirrorHealthTracker>>>,
+    )> {
+        Some((self.client.profile(), Some(self.client.health_tracker())))
     }
 }
 
@@ -398,7 +427,104 @@ impl CoordinatorPhase {
     }
 }
 
-/// 增量更新预检报告（不写入磁盘，供 UI 展示增量体积与节省流量）。
+/// 手动下载链接集合（供设置页提供镜像直链、官方原站直链与 Release 页面入口）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateDownloadLinks {
+    /// 当前生效的镜像直链（仅在共享网络档案存在匹配且启用的镜像规则时填充）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_url: Option<String>,
+    /// 官方原站整包直链（例如 GitHub Release 资产 URL）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_url: Option<String>,
+    /// 对应的 Release 详情页面 URL。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_page_url: Option<String>,
+}
+
+impl UpdateDownloadLinks {
+    /// 是否至少包含一条可展示或打开的手动下载链接。
+    #[must_use]
+    pub fn has_any(&self) -> bool {
+        self.mirror_url.is_some() || self.direct_url.is_some() || self.release_page_url.is_some()
+    }
+
+    /// 根据官方直链、共享网络档案与会话镜像健康状态推导三联手动下载链接。
+    ///
+    /// 若档案中无启用且匹配的镜像规则，`mirror_url` 严格保持为 `None`（绝不伪造镜像链接）。
+    #[must_use]
+    pub fn from_direct_url(
+        direct_url: Option<&str>,
+        profile: Option<&SharedNetworkProfile>,
+        health: Option<&MirrorHealthTracker>,
+        release_page_url: Option<&str>,
+    ) -> Self {
+        let normalized_direct = direct_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        let mirror_url = normalized_direct.as_deref().and_then(|direct| {
+            let prof = profile?;
+            let parsed = Url::parse(direct).ok()?;
+            let attempted = HashSet::new();
+            let candidates = build_rewrite_candidates_with_health(
+                &prof.mirror_rules,
+                &parsed,
+                &attempted,
+                health,
+            );
+            candidates
+                .into_iter()
+                .next()
+                .map(|cand| cand.rewritten_url.to_string())
+        });
+
+        let resolved_release_page = release_page_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                normalized_direct
+                    .as_deref()
+                    .and_then(derive_github_release_page_url)
+            });
+
+        Self {
+            mirror_url,
+            direct_url: normalized_direct,
+            release_page_url: resolved_release_page,
+        }
+    }
+}
+
+/// 从 GitHub Release 资产直链自动推导对应的 Release 详情页 URL。
+///
+/// 例如将 `https://github.com/org/repo/releases/download/v2.0.0/app.zip`
+/// 推导为 `https://github.com/org/repo/releases/tag/v2.0.0`；非 GitHub Release 链接返回 `None`。
+#[must_use]
+pub fn derive_github_release_page_url(asset_url: &str) -> Option<String> {
+    let parsed = Url::parse(asset_url.trim()).ok()?;
+    let host = parsed.host_str()?;
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+    if segments.len() >= 5 && segments[2] == "releases" && segments[3] == "download" {
+        return Some(format!(
+            "https://github.com/{}/{}/releases/tag/{}",
+            segments[0], segments[1], segments[4]
+        ));
+    }
+    if segments.len() >= 5 && segments[2] == "releases" && segments[3] == "tag" {
+        return Some(format!(
+            "https://github.com/{}/{}/releases/tag/{}",
+            segments[0], segments[1], segments[4]
+        ));
+    }
+    None
+}
+
+/// 增量更新预检报告（不写入磁盘，供 UI 展示增量体积、节省流量与手动下载链接）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateCheckSummary {
     /// 目标版本号。
@@ -411,6 +537,8 @@ pub struct UpdateCheckSummary {
     pub delta: UpdateDeltaMetrics,
     /// 当前安装目录权限形态。
     pub install_capability: InstallCapability,
+    /// 手动下载链接集合（镜像直链 / 原站直链 / Release 页面）。
+    pub download_links: UpdateDownloadLinks,
 }
 
 /// 隔离暂存与延迟重启就绪报告。
@@ -803,12 +931,36 @@ impl UpdateCoordinator {
                 || plan.summary.download_full_count > 0
                 || plan.summary.remove_count > 0;
 
+            let direct_pkg_url = manifest
+                .full_package
+                .as_ref()
+                .map(|pkg| pkg.url.as_str())
+                .or_else(|| req.full_package_fallback.as_ref().map(|f| f.url.as_str()));
+            let download_links = match fetcher.mirror_routing_context() {
+                Some((profile, Some(health_arc))) => {
+                    let health_guard = health_arc
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    UpdateDownloadLinks::from_direct_url(
+                        direct_pkg_url,
+                        Some(profile),
+                        Some(&health_guard),
+                        None,
+                    )
+                }
+                Some((profile, None)) => {
+                    UpdateDownloadLinks::from_direct_url(direct_pkg_url, Some(profile), None, None)
+                }
+                None => UpdateDownloadLinks::from_direct_url(direct_pkg_url, None, None, None),
+            };
+
             Ok(UpdateCheckSummary {
                 target_version: manifest.version,
                 published_at: manifest.published_at,
                 update_available,
                 delta,
                 install_capability,
+                download_links,
             })
         })();
 
@@ -1400,6 +1552,173 @@ impl UpdateCoordinator {
             staging_dir,
             handoff,
         })
+    }
+
+    /// 校验并暂存本地离线安装包（`.zip` / `.tar.gz` / `.tgz`），原子落盘 `pending-update.json`
+    /// 进入 `ReadyToRestart`。
+    ///
+    /// **安全契约**：
+    /// - 严格占用单槽互斥锁，校验路径防穿越、剥离单层顶层目录、排除 `.portable` 并检查预期主程序存在；
+    /// - 按三级安全策略（`SignedManifest` / `HashVerified` / `LocalUnverified`）完成校验；
+    /// - 绝不提前拉起外部更新器进程，也绝不清空 `updates/downloads/` 持久化下载缓存目录。
+    pub fn stage_local_package(
+        &self,
+        req: &LocalPackageStageRequest,
+        on_finalize: Option<FinalizeCallback>,
+    ) -> UpdaterResult<LocalPackageStageReport> {
+        let capability = detect_install_capability(&req.app_dir);
+        if !capability.allows_in_place_update() {
+            return Err(UpdaterError::ManagedReadOnlyInstall {
+                target_dir: req.app_dir.to_string_lossy().into_owned(),
+            });
+        }
+
+        let initial_version = req
+            .target_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("local")
+            .to_string();
+
+        let handle = self.try_acquire_slot(
+            |job_id| CoordinatorPhase::Verifying {
+                job_id,
+                target_version: initial_version.clone(),
+            },
+            on_finalize,
+        )?;
+        let job_id = handle.job_id;
+        self.update_job_context(
+            job_id,
+            Some(&initial_version),
+            None,
+            None,
+            None,
+            Some(false),
+        );
+        self.reporter.report(UpdateProgressSnapshot::new(
+            job_id,
+            UpdateProgressPhase::Verifying,
+            0,
+            None,
+            0,
+            "inspecting and verifying local update package",
+            None,
+        ));
+
+        let result = (|| -> UpdaterResult<LocalPackageStageReport> {
+            ensure_not_paused_or_cancelled(&handle)?;
+            let verified = inspect_and_verify_local_package(req)?;
+            ensure_not_paused_or_cancelled(&handle)?;
+
+            self.update_job_context(
+                job_id,
+                Some(&verified.target_version),
+                None,
+                None,
+                None,
+                Some(false),
+            );
+            self.set_phase_if_active(
+                job_id,
+                CoordinatorPhase::Staging {
+                    job_id,
+                    target_version: verified.target_version.clone(),
+                },
+            );
+            self.reporter.report(UpdateProgressSnapshot::new(
+                job_id,
+                UpdateProgressPhase::Staging,
+                0,
+                Some(verified.files.len() as u64),
+                0,
+                "staging verified local update package",
+                None,
+            ));
+
+            let staging_dir = version_staging_dir(&req.updates_dir, &verified.target_version);
+            if staging_dir.exists() {
+                fs::remove_dir_all(&staging_dir)?;
+            }
+            fs::create_dir_all(&staging_dir)?;
+
+            let mut staged_entries = Vec::with_capacity(verified.files.len());
+            let mut staged_paths = Vec::with_capacity(verified.files.len());
+            for file in &verified.files {
+                ensure_not_paused_or_cancelled(&handle)?;
+                let entry = write_staged_file(
+                    &staging_dir,
+                    &file.relative_path,
+                    &file.bytes,
+                    &file.sha256,
+                    file.executable,
+                )?;
+                staged_paths.push(file.relative_path.clone());
+                staged_entries.push(entry);
+            }
+
+            let staged_manifest_path = staging_dir.join(STAGED_MANIFEST_FILE_NAME);
+            let staged_manifest = StagedTransactionManifest {
+                schema_version: HANDOFF_SCHEMA_VERSION,
+                target_version: verified.target_version.clone(),
+                entries: staged_entries,
+                removed_files: Vec::new(),
+            };
+            staged_manifest.write_to_path(&staged_manifest_path)?;
+
+            let now = current_unix_secs();
+            let handoff = PendingUpdateHandoff {
+                schema_version: HANDOFF_SCHEMA_VERSION,
+                target_version: verified.target_version.clone(),
+                staging_dir: staging_dir.clone(),
+                staged_manifest_path,
+                target_dir: req.app_dir.clone(),
+                relaunch_exe: req.relaunch_exe.clone(),
+                updater_binary: req.updater_binary.clone(),
+                log_file: req.updates_dir.join(DEFAULT_UPDATER_LOG_FILE_NAME),
+                created_at_unix_secs: now,
+                expires_at_unix_secs: now.saturating_add(DEFAULT_HANDOFF_TTL_SECS),
+                requires_elevation: capability.requires_elevation(),
+            };
+            let _ = handoff.persist_atomic(&req.updates_dir)?;
+
+            Ok(LocalPackageStageReport {
+                target_version: verified.target_version,
+                archive_format: verified.archive_format,
+                archive_sha256: verified.archive_sha256,
+                verification_level: verified.verification_level,
+                stripped_top_level_dir: verified.stripped_top_level_dir,
+                staged_paths,
+                staging_dir,
+                handoff,
+            })
+        })();
+
+        match result {
+            Ok(report) => {
+                let next_phase = CoordinatorPhase::ReadyToRestart {
+                    target_version: report.target_version.clone(),
+                    requires_elevation: report.handoff.requires_elevation,
+                    handoff: Box::new(report.handoff.clone()),
+                };
+                self.reporter.report(UpdateProgressSnapshot::new(
+                    job_id,
+                    UpdateProgressPhase::ReadyToRestart,
+                    report.staged_paths.len() as u64,
+                    Some(report.staged_paths.len() as u64),
+                    0,
+                    "local package staged and ready to restart",
+                    None,
+                ));
+                self.release_slot(job_id, next_phase, JobTerminalState::Completed);
+                Ok(report)
+            }
+            Err(err) => {
+                self.finish_with_error(&handle, &err);
+                Err(err)
+            }
+        }
     }
 
     /// 显式提交并拉起外部更新器进程（仅当处于 `ReadyToRestart` 时允许调用）。
@@ -2251,6 +2570,446 @@ mod tests {
                 .join(PORTABLE_MARKER_FILE_NAME)
                 .exists()
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn build_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let name_bytes = name.as_bytes();
+            let offset = out.len() as u32;
+            let crc = crc32_test(data);
+            // Local file header
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // store
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            // Central directory header
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        // EOCD
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn crc32_test(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn build_test_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+
+        let mut tar = Vec::new();
+        for (name, data) in entries {
+            let mut header = [0u8; 512];
+            let nb = name.as_bytes();
+            header[..nb.len()].copy_from_slice(nb);
+            header[100..108].copy_from_slice(b"0000755\0");
+            header[108..116].copy_from_slice(b"0000000\0");
+            header[116..124].copy_from_slice(b"0000000\0");
+            let size_octal = format!("{:011o}\0", data.len());
+            header[124..136].copy_from_slice(size_octal.as_bytes());
+            header[136..148].copy_from_slice(b"00000000000\0");
+            header[148..156].fill(b' ');
+            header[156] = b'0';
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            let cksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+            let cksum_str = format!("{cksum:06o}\0 ");
+            header[148..156].copy_from_slice(cksum_str.as_bytes());
+            tar.extend_from_slice(&header);
+            tar.extend_from_slice(data);
+            let rem = data.len() % 512;
+            if rem != 0 {
+                tar.resize(tar.len() + (512 - rem), 0);
+            }
+        }
+        tar.resize(tar.len() + 1024, 0);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&tar).unwrap();
+        gz.finish().unwrap()
+    }
+
+    struct StaticSignatureVerifier {
+        expected_sig: String,
+    }
+
+    impl ManifestSignatureVerifier for StaticSignatureVerifier {
+        fn verify(&self, _payload: &[u8], signature_hex: &str) -> Result<(), UpdateError> {
+            if signature_hex == self.expected_sig {
+                Ok(())
+            } else {
+                Err(UpdateError::Signature(String::from("signature mismatch")))
+            }
+        }
+    }
+
+    #[test]
+    fn download_links_derive_mirror_direct_and_release_page_with_health_demotion() {
+        let direct =
+            "https://github.com/example-org/sample-app/releases/download/v2.1.0/sample-app.zip";
+        let mut profile = SharedNetworkProfile::default();
+        assert!(!profile.mirror_rules.is_empty());
+
+        // 启用内置镜像时应推导出首个健康镜像直链、原站直链与 Release 页面
+        let links = UpdateDownloadLinks::from_direct_url(Some(direct), Some(&profile), None, None);
+        assert!(links.has_any());
+        assert_eq!(links.direct_url.as_deref(), Some(direct));
+        assert_eq!(
+            links.release_page_url.as_deref(),
+            Some("https://github.com/example-org/sample-app/releases/tag/v2.1.0")
+        );
+        let first_mirror = links.mirror_url.clone().expect("mirror_url should exist");
+        assert!(first_mirror.ends_with(direct));
+
+        // 若首个内置镜像在会话内连续失败被降权，应自动切换至下一条健康镜像
+        let mut tracker = MirrorHealthTracker::default();
+        let first_id = profile.mirror_rules[0].id.clone();
+        tracker.record_failure(&first_id);
+        tracker.record_failure(&first_id);
+        let demoted_links = UpdateDownloadLinks::from_direct_url(
+            Some(direct),
+            Some(&profile),
+            Some(&tracker),
+            None,
+        );
+        assert_ne!(demoted_links.mirror_url, links.mirror_url);
+        assert!(demoted_links.mirror_url.is_some());
+
+        // 关闭全部镜像规则后 mirror_url 必须为 None，仅保留直链与 Release 页
+        for rule in &mut profile.mirror_rules {
+            rule.enabled = false;
+        }
+        let disabled_links =
+            UpdateDownloadLinks::from_direct_url(Some(direct), Some(&profile), None, None);
+        assert!(disabled_links.mirror_url.is_none());
+        assert_eq!(disabled_links.direct_url.as_deref(), Some(direct));
+        assert_eq!(
+            disabled_links.release_page_url.as_deref(),
+            Some("https://github.com/example-org/sample-app/releases/tag/v2.1.0")
+        );
+    }
+
+    #[test]
+    fn stage_local_package_zip_and_tar_gz_strip_wrapper_exclude_portable_and_stage_unverified() {
+        use crate::local_package::{LocalPackageArchiveFormat, LocalPackageVerificationLevel};
+
+        let root = unique_dir("local-pkg-unverified");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        // 1. `.zip` 带单层顶层包装目录与 `.portable` 标记
+        let zip_path = root.join("release-v2.2.0.zip");
+        let zip_bytes = build_test_zip(&[
+            ("sample-v2.2.0/app.bin", b"new-zip-binary"),
+            ("sample-v2.2.0/assets/theme.json", br#"{"dark":true}"#),
+            ("sample-v2.2.0/.portable", b"portable-flag"),
+        ]);
+        fs::write(&zip_path, &zip_bytes).unwrap();
+
+        let coordinator = UpdateCoordinator::default();
+        let req = LocalPackageStageRequest {
+            archive_path: zip_path,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.2.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: None,
+        };
+        let report = coordinator.stage_local_package(&req, None).unwrap();
+        assert_eq!(report.archive_format, LocalPackageArchiveFormat::Zip);
+        assert_eq!(
+            report.verification_level,
+            LocalPackageVerificationLevel::LocalUnverified
+        );
+        assert_eq!(
+            report.stripped_top_level_dir.as_deref(),
+            Some("sample-v2.2.0")
+        );
+        assert!(report.staged_paths.contains(&String::from("app.bin")));
+        assert!(
+            report
+                .staged_paths
+                .contains(&String::from("assets/theme.json"))
+        );
+        assert!(
+            !report
+                .staged_paths
+                .iter()
+                .any(|p| p.ends_with(PORTABLE_MARKER_FILE_NAME))
+        );
+        assert!(matches!(
+            coordinator.phase(),
+            CoordinatorPhase::ReadyToRestart { .. }
+        ));
+        assert!(PendingUpdateHandoff::file_path(&updates_dir).is_file());
+
+        // 2. `.tar.gz` 离线导入 + 参考 SHA-256 命中 HashVerified
+        let tgz_path = root.join("release-v2.3.0.tar.gz");
+        let tgz_bytes = build_test_tar_gz(&[
+            ("pkg-v2.3.0/app.bin", b"new-tgz-binary"),
+            ("pkg-v2.3.0/.portable", b"ignored"),
+        ]);
+        let tgz_sha = sha256_hex(&tgz_bytes);
+        fs::write(&tgz_path, &tgz_bytes).unwrap();
+
+        let req_tgz = LocalPackageStageRequest {
+            archive_path: tgz_path,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.3.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: Some(tgz_sha),
+            signature_verifier: None,
+        };
+        let report_tgz = coordinator.stage_local_package(&req_tgz, None).unwrap();
+        assert_eq!(report_tgz.archive_format, LocalPackageArchiveFormat::TarGz);
+        assert_eq!(
+            report_tgz.verification_level,
+            LocalPackageVerificationLevel::HashVerified
+        );
+        assert_eq!(report_tgz.staged_paths, vec!["app.bin"]);
+        assert_eq!(
+            fs::read(report_tgz.staging_dir.join("files/app.bin")).unwrap(),
+            b"new-tgz-binary"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_local_package_rejects_zip_slip_hash_mismatch_and_missing_executable() {
+        let root = unique_dir("local-pkg-guards");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let coordinator = UpdateCoordinator::default();
+
+        // 1. 路径穿越 zip-slip 必须被拦截且不落盘任何文件
+        let evil_zip = root.join("evil.zip");
+        fs::write(
+            &evil_zip,
+            build_test_zip(&[("../escape.txt", b"boom"), ("app.bin", b"ok")]),
+        )
+        .unwrap();
+        let req_evil = LocalPackageStageRequest {
+            archive_path: evil_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.4.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: None,
+        };
+        let err = coordinator
+            .stage_local_package(&req_evil, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdaterError::CoreUpdate(UpdateError::UnsafePath(_))
+        ));
+        assert!(!PendingUpdateHandoff::file_path(&updates_dir).exists());
+
+        // 2. 缺少预期主程序必须拒绝
+        let missing_exe_zip = root.join("missing-exe.zip");
+        fs::write(
+            &missing_exe_zip,
+            build_test_zip(&[("readme.txt", b"hello")]),
+        )
+        .unwrap();
+        let req_missing = LocalPackageStageRequest {
+            archive_path: missing_exe_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.4.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: None,
+        };
+        assert!(matches!(
+            coordinator.stage_local_package(&req_missing, None),
+            Err(UpdaterError::InvalidConfig(_))
+        ));
+
+        // 3. 提供了 expected_sha256 但不匹配必须拒绝
+        let ok_zip = root.join("ok.zip");
+        fs::write(&ok_zip, build_test_zip(&[("app.bin", b"good")])).unwrap();
+        let req_bad_hash = LocalPackageStageRequest {
+            archive_path: ok_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.4.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: Some("0".repeat(64)),
+            signature_verifier: None,
+        };
+        assert!(matches!(
+            coordinator.stage_local_package(&req_bad_hash, None),
+            Err(UpdaterError::CoreUpdate(
+                UpdateError::ChecksumMismatch { .. }
+            ))
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_local_package_enforces_signed_manifest_tier_when_present() {
+        use crate::local_package::LocalPackageVerificationLevel;
+
+        let root = unique_dir("local-pkg-signed");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let bin_bytes = b"signed-app-binary-v3".to_vec();
+        let manifest = UpdateManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            version: String::from("3.0.0"),
+            channel: String::from("stable"),
+            platform: String::from("linux-x64"),
+            published_at: String::from("2026-12-10T00:00:00Z"),
+            full_package: None,
+            components: vec![ComponentSpec {
+                id: String::from("app"),
+                immutable: false,
+            }],
+            files: vec![ManifestFile {
+                path: String::from("app.bin"),
+                sha256: sha256_hex(&bin_bytes),
+                size: bin_bytes.len() as u64,
+                executable: true,
+                component: String::from("app"),
+                archive_url: String::from("https://releases.example.org/v3.0.0/app.bin"),
+                archive_sha256: sha256_hex(&bin_bytes),
+                archive_size: bin_bytes.len() as u64,
+                compression: String::from("none"),
+            }],
+            deltas: Vec::new(),
+            removed_files: Vec::new(),
+            signature_ed25519_hex: Some("a".repeat(128)),
+        };
+        let manifest_bytes = manifest.to_json_pretty().into_bytes();
+
+        let signed_zip = root.join("signed-v3.zip");
+        fs::write(
+            &signed_zip,
+            build_test_zip(&[("manifest.json", &manifest_bytes), ("app.bin", &bin_bytes)]),
+        )
+        .unwrap();
+
+        let coordinator = UpdateCoordinator::default();
+        let good_verifier = Arc::new(StaticSignatureVerifier {
+            expected_sig: "a".repeat(128),
+        });
+        let req = LocalPackageStageRequest {
+            archive_path: signed_zip.clone(),
+            expected_executable_name: String::from("app.bin"),
+            target_version: None,
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: Some(good_verifier),
+        };
+        let report = coordinator.stage_local_package(&req, None).unwrap();
+        assert_eq!(report.target_version, "3.0.0");
+        assert_eq!(
+            report.verification_level,
+            LocalPackageVerificationLevel::SignedManifest
+        );
+
+        // 验签失败必须直接拒绝
+        let bad_verifier = Arc::new(StaticSignatureVerifier {
+            expected_sig: "b".repeat(128),
+        });
+        let req_bad_sig = LocalPackageStageRequest {
+            archive_path: signed_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: None,
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: Some(bad_verifier),
+        };
+        assert!(matches!(
+            coordinator.stage_local_package(&req_bad_sig, None),
+            Err(UpdaterError::CoreUpdate(UpdateError::Signature(_)))
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }
