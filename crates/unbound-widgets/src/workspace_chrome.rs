@@ -10,7 +10,9 @@ use unbound_gpu::data::{
     BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, TextInputMode};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, TextInputMode,
+};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_text::SpanColor;
 use unbound_theme::Token;

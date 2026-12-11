@@ -439,7 +439,7 @@ impl FocusTree {
             }
             let mut child = scope.first_child;
             while let Some(child_idx) = child {
-                let Some(link) = self.children.get(child_idx as usize) else {
+                let Some(link) = self.child_links.get(child_idx as usize) else {
                     break;
                 };
                 if let ChildTarget::Node(node_idx) = link.target

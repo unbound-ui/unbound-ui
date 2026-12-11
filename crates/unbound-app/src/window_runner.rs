@@ -3807,7 +3807,9 @@ mod tests {
         runner
             .runtime
             .collector
-            .push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(204)));
+            .push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
+                204,
+            )));
         runner.runtime.focus_node(Some(204));
         assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
 
