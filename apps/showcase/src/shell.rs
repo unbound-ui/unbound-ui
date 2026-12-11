@@ -8238,6 +8238,7 @@ fn emit_showcase_search_overlay(
         pass_layer: Default::default(),
         icons: overlay.icons,
         surfaces: overlay.surface_chrome.into_iter().collect(),
+        inspector_params: Vec::new(),
     };
     if overlay.clip_to_bounds {
         canvas.begin_clip(final_bounds);

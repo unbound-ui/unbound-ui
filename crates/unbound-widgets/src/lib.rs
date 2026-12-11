@@ -4609,7 +4609,15 @@ mod tests {
         let mut overlay = OverlaySurface::popover(22, Rect::new(0.0, 0.0, 64.0, 64.0));
         overlay
             .payloads
-            .push(GpuPayload::image([0.0, 0.0], [1.0, 1.0]).with_extended_inspector_idx(0));
+            .push(
+                GpuPayload::image_with_channel(
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                    unbound_gpu::data::ImageChannelMask::Rgba,
+                    true,
+                )
+                .with_extended_inspector_idx(0),
+            );
         ext.overlays.push(overlay);
 
         base.extend(ext);

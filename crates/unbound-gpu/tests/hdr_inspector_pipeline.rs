@@ -301,12 +301,12 @@ fn hdr_tone_mapping_and_exposure_ev_match_cpu_reference() {
             );
             generation += 1;
 
-            for col in 0..8usize {
+            for (col, &texel) in quantized.iter().enumerate() {
                 let sx = (col as u32) * 8 + 4;
                 let sy = 32u32;
                 let actual = sample_rgba(&pixels, sx, sy);
                 let expected = expected_rgba8_over_black(
-                    params.evaluate_texel(quantized[col], [sx as f32 + 0.5, sy as f32 + 0.5]),
+                    params.evaluate_texel(texel, [sx as f32 + 0.5, sy as f32 + 0.5]),
                 );
                 assert_pixel_near(
                     actual,
@@ -403,12 +403,12 @@ fn hdr_srgb_output_toggle_and_custom_gamma_match_cpu_reference() {
             );
             generation += 1;
 
-            for col in 0..4usize {
+            for (col, &texel) in quantized.iter().enumerate() {
                 let sx = (col as u32) * 16 + 8;
                 let sy = 32u32;
                 let actual = sample_rgba(&pixels, sx, sy);
                 let expected = expected_rgba8_over_black(
-                    params.evaluate_texel(quantized[col], [sx as f32 + 0.5, sy as f32 + 0.5]),
+                    params.evaluate_texel(texel, [sx as f32 + 0.5, sy as f32 + 0.5]),
                 );
                 assert_pixel_near(
                     actual,
@@ -810,12 +810,12 @@ fn hdr_normal_z_reconstruction_and_green_flip_match_cpu_reference() {
                 );
                 generation += 1;
 
-                for col in 0..4usize {
+                for (col, &texel) in quantized.iter().enumerate() {
                     let sx = (col as u32) * 16 + 8;
                     let sy = 32u32;
                     let actual = sample_rgba(&pixels, sx, sy);
                     let expected = expected_rgba8_over_black(
-                        params.evaluate_texel(quantized[col], [sx as f32 + 0.5, sy as f32 + 0.5]),
+                        params.evaluate_texel(texel, [sx as f32 + 0.5, sy as f32 + 0.5]),
                     );
                     assert_pixel_near(
                         actual,
