@@ -357,21 +357,21 @@ pub const OUTLINE_Z_MAX: u16 = 699;
 /// 将整帧 `u16` 绘制深度硬划分为互不重叠的五个区间，从根源上防止普通常规流控件
 /// 遮挡浮层、弹窗或顶层提示：
 /// - [`ZBand::Flow`]（`0..=999`）：常规流控件（按钮、图片、地址栏本体、滚动条、标题栏等）；
-/// - [`ZBand::WindowOverlay`]（`1000..=1999`）：窗口级内容覆盖层；
-/// - [`ZBand::Popup`]（`2000..=49999`）：锚定下拉菜单、溢出菜单、右键菜单、日期弹板、`Popover` 等；
-/// - [`ZBand::Modal`]（`50000..=59999`）：模态遮罩、对话框与抽屉；
-/// - [`ZBand::TopMost`]（`60000..=64999`）：`Tooltip`、`Toast` 与拖拽幽灵代理等顶层非阻塞反馈。
+/// - [`ZBand::WindowOverlay`]（`1_000..=9_999`）：窗口级内容覆盖层（可容纳多层复合界面子层，同时严禁越过弹出浮层边界）；
+/// - [`ZBand::Popup`]（`10_000..=49_999`）：锚定下拉菜单、溢出菜单、右键菜单、日期弹板、`Popover` 等；
+/// - [`ZBand::Modal`]（`50_000..=59_999`）：模态遮罩、对话框与抽屉；
+/// - [`ZBand::TopMost`]（`60_000..=64_999`）：`Tooltip`、`Toast` 与拖拽幽灵代理等顶层非阻塞反馈。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ZBand {
     /// 常规流层（`0..=999`）。
     Flow,
-    /// 窗口内容覆盖层（`1000..=1999`）。
+    /// 窗口内容覆盖层（`1_000..=9_999`）。
     WindowOverlay,
-    /// 锚定浮层 / 菜单 / 弹板层（`2000..=49999`）。
+    /// 锚定浮层 / 菜单 / 弹板层（`10_000..=49_999`）。
     Popup,
-    /// 模态对话框与抽屉层（`50000..=59999`）。
+    /// 模态对话框与抽屉层（`50_000..=59_999`）。
     Modal,
-    /// 全局顶层提示与拖拽反馈层（`60000..=64999`）。
+    /// 全局顶层提示与拖拽反馈层（`60_000..=64_999`）。
     TopMost,
 }
 
@@ -379,11 +379,11 @@ impl ZBand {
     /// 常规流层允许的最高绘制深度（严格低于 [`PORTAL_Z_BASE`]）。
     pub const FLOW_MAX: u16 = 999;
     /// 窗口内容覆盖层起始深度（与 [`PORTAL_Z_BASE`] 对齐）。
-    pub const WINDOW_OVERLAY_BASE: u16 = 1000;
+    pub const WINDOW_OVERLAY_BASE: u16 = 1_000;
     /// 窗口内容覆盖层最高深度。
-    pub const WINDOW_OVERLAY_MAX: u16 = 1999;
+    pub const WINDOW_OVERLAY_MAX: u16 = 9_999;
     /// 锚定浮层 / 菜单层起始深度。
-    pub const POPUP_BASE: u16 = 2000;
+    pub const POPUP_BASE: u16 = 10_000;
     /// 同层嵌套锚定浮层的默认步进。
     pub const POPUP_STRIDE: u16 = 200;
     /// 锚定浮层 / 菜单层最高深度。

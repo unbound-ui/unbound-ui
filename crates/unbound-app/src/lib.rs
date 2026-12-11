@@ -376,8 +376,10 @@ pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometry
 /// 1. 保证亚克力背板始终提交正的 `split_z`，由 GPU 在 `z < split_z` 底层场景之后、
 ///    `z >= split_z` 浮岛子控件之前执行 Dual-Kawase 模糊与亚克力合成；
 /// 2. 避免误升至 `PORTAL_LAYER` 导致常规流兄弟滚动区/画布滚轮被拦截；
-/// 3. 子控件叠加后的最高深度仍严格低于 `ZBand::POPUP_BASE`（`2000`），不遮挡右键菜单与弹层。
+/// 3. 子控件叠加后的最高深度仍严格低于 `ZBand::POPUP_BASE`（`10_000`），不遮挡右键菜单与弹层。
 pub const FLOATING_ACRYLIC_Z_BASE: u16 = 960;
+
+pub use unbound_widgets::ZBandOverflowRecord;
 
 /// 将节点描述符声明的 [`NodeCursorIcon`] 映射为输入层 [`CursorKind`]。
 ///
@@ -6037,7 +6039,9 @@ impl<'a> ViewBuilder<'a> {
         }
         self.resolve_output_icons(&mut output);
         if self.pending.is_empty() {
+            self.collector.set_active_z_base(Some(self.z_base));
             self.collector.push(key, output);
+            self.collector.set_active_z_base(None);
         } else {
             self.pending.push(PendingWidget {
                 key,
@@ -11865,7 +11869,9 @@ impl<'a> ViewBuilder<'a> {
                 .max(i32::from(self.z_base));
             let popup_z = highest_overlay_z
                 .saturating_add(900)
-                .max(2900)
+                .max(i32::from(
+                    unbound_abi::ZBand::POPUP_BASE.saturating_add(900),
+                ))
                 .min(i32::from(
                     unbound_abi::ZBand::TOP_MOST_BASE.saturating_sub(200),
                 ));
@@ -16579,6 +16585,12 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub const fn last_frame_split_z_tiers(&self) -> usize {
         self.last_frame_split_z_tiers
+    }
+
+    /// 返回最近一帧被 `ZBand` 上界防穿透守卫捕获并钳制的越界诊断记录切片（ADR-0060）。
+    #[must_use]
+    pub fn last_frame_z_band_overflows(&self) -> &[ZBandOverflowRecord] {
+        self.collector.z_band_overflows()
     }
 
     /// 可变借用运行时覆盖层与焦点陷阱管理器。
@@ -27220,7 +27232,7 @@ mod tests {
                     },
                 );
 
-                // 第 1 层 Portal 含默认 ExternalTexture（z 偏移 690 -> 2000 + 690 = 2690）。
+                // 第 1 层 Modal Portal 含默认 ExternalTexture（z 偏移 690 -> MODAL_BASE + 690）。
                 ui.overlay_layer(
                     100,
                     unbound_widgets::overlay::OverlayEntry::modal(
@@ -27240,7 +27252,7 @@ mod tests {
                     },
                 );
 
-                // 第 2 层 Portal 含 BoxSurface + Badge + Text（z_base = 3000，BoxSurface >= 3080 > 2690）。
+                // 第 2 层 Modal Portal 含 BoxSurface + Badge + Text（z_base = MODAL_BASE + 1000，严格压过第 1 层）。
                 ui.overlay_layer(
                     200,
                     unbound_widgets::overlay::OverlayEntry::modal(

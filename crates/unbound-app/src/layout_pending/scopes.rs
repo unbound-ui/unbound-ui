@@ -225,9 +225,11 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.pressed,
                     self.ctx.pointer,
                 );
+                self.collector.set_active_z_base(Some(area.z));
                 for bar in bars {
                     bar.push_into(&mut self.collector, area.id);
                 }
+                self.collector.set_active_z_base(None);
             }
         }
         if clamped_any {

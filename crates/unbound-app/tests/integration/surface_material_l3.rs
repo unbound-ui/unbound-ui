@@ -98,7 +98,20 @@ impl Application for DeepNestedBackdropsApp {
             } else {
                 SurfaceChrome::overlay(rect, z).with_node(key)
             };
-            ui.push(key, WidgetOutput::default().with_surface(chrome));
+            if z >= unbound_abi::ZBand::WINDOW_OVERLAY_BASE {
+                ui.container(
+                    key ^ 0x55AA_0000,
+                    unbound_abi::RawNodeDesc::container()
+                        .absolute()
+                        .z_index(i32::from(unbound_abi::ZBand::WINDOW_OVERLAY_BASE))
+                        .portal_root(),
+                    |ov| {
+                        ov.push(key, WidgetOutput::default().with_surface(chrome));
+                    },
+                );
+            } else {
+                ui.push(key, WidgetOutput::default().with_surface(chrome));
+            }
         }
     }
 }
