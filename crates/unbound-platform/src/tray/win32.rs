@@ -50,9 +50,9 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     MIIM_SUBMENU, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SM_CXSMICON, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage,
-    UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    UnregisterClassW, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use ::windows::core::{BOOL, GUID, PCSTR, PCWSTR, PWSTR, w};
 
@@ -64,7 +64,7 @@ use super::model::{
     TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuAnchor, TrayMenuClaimState,
     TrayMenuClaimTracker, TrayMenuDispatchKind, TrayMenuId, TrayMenuPresentationPolicy,
     TrayMenuRequestId, TrayRgbaFrame, TrayStatus, TrayThemeMode, TrayWaker, decide_menu_dispatch,
-    resolve_activation_event, select_best_frame,
+    resolve_activation_event, resolve_effective_stalled, select_best_frame,
 };
 use super::{TaskbarProgressState, TrayBackend, TrayNotificationSeverity};
 use crate::ScreenRect;
@@ -984,7 +984,12 @@ impl TrayBackend for Win32TrayBackend {
         let Some(inst) = state.instances.get(&id) else {
             return false;
         };
-        inst.heartbeat.is_stalled(state.now_ms())
+        resolve_effective_stalled(
+            &inst.heartbeat,
+            state.now_ms(),
+            crate::heartbeat::MainLoopHeartbeat::global().snapshot(),
+            crate::heartbeat::monotonic_now_ms(),
+        )
     }
 
     fn show_notification(
@@ -1166,6 +1171,7 @@ struct WorkerContext {
     uxtheme: Cell<Option<UxThemeApi>>,
     uxtheme_probed: Cell<bool>,
     window_destroyed: Cell<bool>,
+    native_menu_active: Cell<bool>,
 }
 
 impl WorkerContext {
@@ -1176,6 +1182,7 @@ impl WorkerContext {
             uxtheme: Cell::new(None),
             uxtheme_probed: Cell::new(false),
             window_destroyed: Cell::new(false),
+            native_menu_active: Cell::new(false),
         }
     }
 
@@ -1233,14 +1240,15 @@ fn run_tray_worker_thread(
     let ctx = WorkerContext::new(Arc::clone(&inner));
     let ctx_ptr = (&ctx as *const WorkerContext) as isize;
 
-    // 使用隐藏顶层工具窗口（不传入 `HWND_MESSAGE`）以接收 `HWND_BROADCAST` 的
-    // `TaskbarCreated` 广播，同时设置 `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 且永不显示。
+    // 使用隐藏顶层工具弹出窗口（不传入 `HWND_MESSAGE`）以接收 `HWND_BROADCAST` 的
+    // `TaskbarCreated` 广播；严禁设置 `WS_EX_NOACTIVATE`，否则按 KB Q135788 调用
+    // `SetForegroundWindow(hwnd)` + `TrackPopupMenuEx` 弹出原生急救菜单时会激活失败。
     let hwnd = match unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0),
+            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),
             PCWSTR(class_name_wide.as_ptr()),
             PCWSTR::null(),
-            WINDOW_STYLE(0),
+            WS_POPUP,
             0,
             0,
             0,
@@ -1582,7 +1590,9 @@ fn handle_custom_menu_timer(hwnd: HWND, ctx: &WorkerContext, timer_id: usize) {
             id,
             cursor_override,
         } => {
-            show_native_context_menu(hwnd, ctx, id, false, cursor_override);
+            // 主线程未在 `custom_menu_timeout_ms` 内认领自定义菜单，说明主循环已卡顿或无响应：
+            // 优先弹出原生急救菜单（若未配置急救菜单则由 `select_active_menu` 自动回退常规菜单）。
+            show_native_context_menu(hwnd, ctx, id, true, cursor_override);
         }
         TimerAction::Rearm(remaining_ms) => {
             // SAFETY: 按剩余截止时间重新武装单次超时定时器。
@@ -1652,7 +1662,12 @@ fn show_context_menu(
         let mut state = ctx.inner.lock_state();
         let now_ms = state.now_ms();
         state.instances.get_mut(&id).map(|inst| {
-            let stalled = inst.heartbeat.is_stalled(now_ms);
+            let stalled = resolve_effective_stalled(
+                &inst.heartbeat,
+                now_ms,
+                crate::heartbeat::MainLoopHeartbeat::global().snapshot(),
+                crate::heartbeat::monotonic_now_ms(),
+            );
             let normal_empty = inst.menu_tracker.current().is_empty();
             let rescue_empty = inst.rescue_menu_tracker.current().is_empty();
             let kind = decide_menu_dispatch(
@@ -1757,6 +1772,17 @@ fn show_native_context_menu(
     force_rescue: bool,
     cursor_override: Option<(i32, i32)>,
 ) {
+    if ctx.native_menu_active.replace(true) {
+        return;
+    }
+    struct ActiveMenuReset<'a>(&'a Cell<bool>);
+    impl Drop for ActiveMenuReset<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+    let _active_guard = ActiveMenuReset(&ctx.native_menu_active);
+
     // 仅短暂持有主状态锁以读取菜单快照与主题模式，随后立即释放锁。
     let snapshot = {
         let state = ctx.inner.lock_state();
@@ -2594,5 +2620,438 @@ mod tests {
             TimerExpireOutcome::Ignore
         );
         assert_eq!(tracker.state(), TrayMenuClaimState::ClaimedByCustom(req2));
+    }
+
+    static LIVE_WIN32_TRAY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn win32_tray_live_healthy_custom_vs_unresponsive_native_rescue() {
+        let _guard = LIVE_WIN32_TRAY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        use super::*;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            EndMenu, FindWindowW, GWL_EXSTYLE, GetMenuItemCount, GetMenuStringW,
+            GetWindowLongW, MF_BYPOSITION, SendMessageW, WM_KEYDOWN, WM_KEYUP,
+            WS_EX_NOACTIVATE,
+        };
+
+        const MN_GETHMENU: u32 = 0x01E1;
+        const VK_DOWN: usize = 0x28;
+        const VK_RETURN: usize = 0x0D;
+
+        let backend = Win32TrayBackend::new();
+        let normal_menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(TrayMenuId::new(1), "Normal Open"),
+            TrayMenuNode::action(TrayMenuId::new(2), "Normal Quit"),
+        ]);
+        let rescue_menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(TrayMenuId::new(901), "Rescue Export Dump"),
+            TrayMenuNode::action(TrayMenuId::new(902), "Rescue Force Quit"),
+        ]);
+        let config = TrayConfig::new("Win32 Live Tray Test")
+            .with_menu(normal_menu)
+            .with_rescue_menu(rescue_menu)
+            .with_menu_presentation_policy(TrayMenuPresentationPolicy::CustomWithNativeFallback)
+            .with_custom_menu_timeout_ms(120)
+            .with_heartbeat_timeout_ms(3_000);
+
+        let id = backend.create(config).expect("Win32TrayBackend::create should succeed");
+        let rescue_fired = Arc::new(AtomicBool::new(false));
+        let rescue_flag = Arc::clone(&rescue_fired);
+        assert!(backend.register_rescue_callback(
+            id,
+            TrayMenuId::new(901),
+            Arc::new(move || {
+                rescue_flag.store(true, Ordering::SeqCst);
+            }),
+        ));
+
+        let (hwnd_raw, uid) = {
+            let state = backend.inner.lock_state();
+            let uid = state.uids.uid_for(id).expect("uid should be allocated");
+            let worker = backend
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let hwnd_raw = worker.as_ref().expect("worker should be running").hwnd;
+            (hwnd_raw, uid)
+        };
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+
+        // 1. 验证隐藏托盘消息窗绝未设置 WS_EX_NOACTIVATE
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        assert_eq!(
+            ex_style & WS_EX_NOACTIVATE.0,
+            0,
+            "tray message window must not have WS_EX_NOACTIVATE, got ex_style=0x{ex_style:08x}"
+        );
+
+        // 2. 健康空闲态（MainLoopHeartbeat 处于 IdleSleep）即使心跳阈值设极小，仍应走自定义菜单请求
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::IdleSleep);
+        assert!(backend.set_heartbeat_timeout_ms(id, 50));
+        assert!(backend.report_heartbeat(id));
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !backend.is_heartbeat_stalled(id),
+            "IdleSleep must never be misclassified as stalled"
+        );
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_TRAY_CALLBACK,
+                WPARAM(uid as usize),
+                LPARAM(WM_RBUTTONUP as isize),
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let req = loop {
+            let reqs = backend.drain_custom_menu_requests();
+            if let Some(r) = reqs.into_iter().next() {
+                break r;
+            }
+            assert!(Instant::now() < deadline, "healthy idle tray right-click should emit custom menu request");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            backend.claim_custom_menu(id, req.request_id),
+            "healthy main thread should claim custom menu request before timeout"
+        );
+
+        let wait_native_popup = |timeout: Duration| -> Option<(HWND, i32, String)> {
+            let end = Instant::now() + timeout;
+            while Instant::now() < end {
+                let menu_hwnd = unsafe { FindWindowW(w!("#32768"), PCWSTR::null()) }.ok();
+                if let Some(mh) = menu_hwnd {
+                    let hmenu_raw = unsafe { SendMessageW(mh, MN_GETHMENU, Some(WPARAM(0)), Some(LPARAM(0))) }.0;
+                    if hmenu_raw != 0 {
+                        let hmenu = HMENU(hmenu_raw as *mut c_void);
+                        let count = unsafe { GetMenuItemCount(Some(hmenu)) };
+                        let mut buf = [0u16; 128];
+                        let len = unsafe {
+                            GetMenuStringW(hmenu, 0, Some(&mut buf), MF_BYPOSITION)
+                        } as usize;
+                        let first_label = String::from_utf16_lossy(&buf[..len]);
+                        return Some((mh, count, first_label));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        };
+
+        // 3. 主线程未响应场景 A（超时回退：< 3s 卡顿，未认领自定义菜单票据 -> 120ms 后自动弹出原生急救菜单）
+        assert!(backend.set_heartbeat_timeout_ms(id, 3_000));
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_TRAY_CALLBACK,
+                WPARAM(uid as usize),
+                LPARAM(WM_RBUTTONUP as isize),
+            );
+        }
+        let (menu_hwnd, count, first_label) = wait_native_popup(Duration::from_secs(2))
+            .expect("unclaimed custom menu timeout must open real Win32 native popup (#32768)");
+        assert_eq!(count, 2, "timeout fallback must show rescue menu with 2 items");
+        assert!(
+            first_label.contains("Rescue Export Dump"),
+            "timeout fallback must display RESCUE menu, got first item: {first_label:?}"
+        );
+        unsafe {
+            let _ = PostMessageW(Some(menu_hwnd), WM_KEYDOWN, WPARAM(VK_DOWN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd), WM_KEYUP, WPARAM(VK_DOWN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd), WM_KEYDOWN, WPARAM(VK_RETURN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd), WM_KEYUP, WPARAM(VK_RETURN), LPARAM(0));
+        }
+        let cb_deadline = Instant::now() + Duration::from_secs(2);
+        while !rescue_fired.load(Ordering::SeqCst) && Instant::now() < cb_deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !rescue_fired.load(Ordering::SeqCst) {
+            unsafe {
+                let _ = EndMenu();
+            }
+        }
+        assert!(
+            rescue_fired.load(Ordering::SeqCst),
+            "selecting item in timeout-fallback native rescue menu must invoke zero-lock rescue callback"
+        );
+        let _ = backend.drain_custom_menu_requests();
+
+        // 4. 主线程未响应场景 B（心跳已停滞 >= 3s：右键必须 0ms 直弹原生急救菜单且不签发自定义请求）
+        rescue_fired.store(false, Ordering::SeqCst);
+        assert!(backend.set_heartbeat_stalled_override(id, Some(true)));
+        assert!(backend.is_heartbeat_stalled(id));
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_TRAY_CALLBACK,
+                WPARAM(uid as usize),
+                LPARAM(WM_RBUTTONUP as isize),
+            );
+        }
+        let (menu_hwnd2, count2, first_label2) = wait_native_popup(Duration::from_secs(2))
+            .expect("stalled tray right-click must immediately open real Win32 native rescue menu");
+        assert_eq!(count2, 2);
+        assert!(
+            first_label2.contains("Rescue Export Dump"),
+            "stalled immediate fallback must display RESCUE menu, got: {first_label2:?}"
+        );
+        assert!(
+            backend.drain_custom_menu_requests().is_empty(),
+            "stalled immediate fallback must NOT enqueue custom menu requests"
+        );
+        unsafe {
+            let _ = PostMessageW(Some(menu_hwnd2), WM_KEYDOWN, WPARAM(VK_DOWN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd2), WM_KEYUP, WPARAM(VK_DOWN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd2), WM_KEYDOWN, WPARAM(VK_RETURN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd2), WM_KEYUP, WPARAM(VK_RETURN), LPARAM(0));
+        }
+        let cb_deadline2 = Instant::now() + Duration::from_secs(2);
+        while !rescue_fired.load(Ordering::SeqCst) && Instant::now() < cb_deadline2 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !rescue_fired.load(Ordering::SeqCst) {
+            unsafe {
+                let _ = EndMenu();
+            }
+        }
+        assert!(
+            rescue_fired.load(Ordering::SeqCst),
+            "selecting item in stalled immediate native rescue menu must invoke zero-lock rescue callback"
+        );
+
+        assert!(backend.destroy(id));
+    }
+
+    #[test]
+    fn win32_tray_live_with_frozen_foreground_window_and_heartbeat_recovery() {
+        let _guard = LIVE_WIN32_TRAY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        use super::*;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EndMenu,
+            FindWindowW, GetMenuItemCount, GetMenuStringW, MF_BYPOSITION, PM_REMOVE,
+            PeekMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
+            ShowWindow, TranslateMessage, WM_KEYDOWN, WM_KEYUP, WNDCLASSW,
+            WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+
+        const MN_GETHMENU: u32 = 0x01E1;
+        const VK_DOWN: usize = 0x28;
+        const VK_RETURN: usize = 0x0D;
+
+        unsafe extern "system" fn dummy_ui_wndproc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        // 1. 在独立线程上创建一个真实的可见前景窗口，模拟主 UI 线程在未响应时彻底停止泵消息
+        let (ready_tx, ready_rx) = mpsc::channel::<isize>();
+        let (unfreeze_tx, unfreeze_rx) = mpsc::channel::<()>();
+        let ui_thread = std::thread::spawn(move || {
+            let class_name = w!("UnboundTrayFrozenMainWindowTest");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(dummy_ui_wndproc),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = RegisterClassW(&wc);
+            }
+            let ui_hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_APPWINDOW,
+                    class_name,
+                    w!("Simulated Frozen Main Window"),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    80,
+                    80,
+                    320,
+                    200,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("simulated main window creation should succeed");
+            unsafe {
+                let _ = ShowWindow(ui_hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(ui_hwnd);
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let _ = ready_tx.send(ui_hwnd.0 as isize);
+            // 真实卡死：阻塞等待解除信号，期间完全不泵任何 Win32 消息！
+            let _ = unfreeze_rx.recv();
+            unsafe {
+                let _ = DestroyWindow(ui_hwnd);
+            }
+        });
+
+        let _ui_hwnd_raw = ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("simulated foreground main window should become ready");
+
+        let backend = Win32TrayBackend::new();
+        let normal_menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(TrayMenuId::new(10), "Healthy Open"),
+        ]);
+        let rescue_menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(TrayMenuId::new(910), "Rescue Frozen App"),
+            TrayMenuNode::action(TrayMenuId::new(911), "Force Kill App"),
+        ]);
+        let config = TrayConfig::new("Frozen Foreground Tray Test")
+            .with_menu(normal_menu)
+            .with_rescue_menu(rescue_menu)
+            .with_menu_presentation_policy(TrayMenuPresentationPolicy::CustomWithNativeFallback)
+            .with_custom_menu_timeout_ms(120)
+            .with_heartbeat_timeout_ms(100);
+
+        let id = backend.create(config).expect("Win32TrayBackend::create should succeed");
+        let rescue_fired = Arc::new(AtomicBool::new(false));
+        let rescue_flag = Arc::clone(&rescue_fired);
+        assert!(backend.register_rescue_callback(
+            id,
+            TrayMenuId::new(910),
+            Arc::new(move || {
+                rescue_flag.store(true, Ordering::SeqCst);
+            }),
+        ));
+
+        let (hwnd_raw, uid) = {
+            let state = backend.inner.lock_state();
+            let uid = state.uids.uid_for(id).expect("uid should be allocated");
+            let worker = backend
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let hwnd_raw = worker.as_ref().expect("worker should be running").hwnd;
+            (hwnd_raw, uid)
+        };
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+
+        let wait_native_popup = |timeout: Duration| -> Option<(HWND, i32, String)> {
+            let end = Instant::now() + timeout;
+            while Instant::now() < end {
+                let menu_hwnd = unsafe { FindWindowW(w!("#32768"), PCWSTR::null()) }.ok();
+                if let Some(mh) = menu_hwnd {
+                    let hmenu_raw =
+                        unsafe { SendMessageW(mh, MN_GETHMENU, Some(WPARAM(0)), Some(LPARAM(0))) }
+                            .0;
+                    if hmenu_raw != 0 {
+                        let hmenu = HMENU(hmenu_raw as *mut c_void);
+                        let count = unsafe { GetMenuItemCount(Some(hmenu)) };
+                        let mut buf = [0u16; 128];
+                        let len = unsafe {
+                            GetMenuStringW(hmenu, 0, Some(&mut buf), MF_BYPOSITION)
+                        } as usize;
+                        let first_label = String::from_utf16_lossy(&buf[..len]);
+                        return Some((mh, count, first_label));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        };
+
+        // 2. 通过真实的 MainLoopHeartbeat::global() 进入 EventDispatch 并超过 100ms 阈值（不使用 override）
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::EventDispatch);
+        std::thread::sleep(Duration::from_millis(140));
+        assert!(
+            backend.is_heartbeat_stalled(id),
+            "EventDispatch exceeding heartbeat_timeout_ms must be detected as stalled"
+        );
+
+        // 3. 在同进程前景窗口真实卡死的情况下右键托盘：必须立即弹出原生急救菜单且零死锁执行急救回调
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_TRAY_CALLBACK,
+                WPARAM(uid as usize),
+                LPARAM(WM_RBUTTONUP as isize),
+            );
+        }
+        let (menu_hwnd, count, first_label) = wait_native_popup(Duration::from_secs(2))
+            .expect("native rescue popup must appear even while foreground UI window is frozen");
+        assert_eq!(count, 2);
+        assert!(
+            first_label.contains("Rescue Frozen App"),
+            "expected rescue menu under real EventDispatch hang, got: {first_label:?}"
+        );
+        assert!(
+            backend.drain_custom_menu_requests().is_empty(),
+            "stalled EventDispatch must bypass custom menu request completely"
+        );
+        unsafe {
+            let _ = PostMessageW(Some(menu_hwnd), WM_KEYDOWN, WPARAM(VK_DOWN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd), WM_KEYUP, WPARAM(VK_DOWN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd), WM_KEYDOWN, WPARAM(VK_RETURN), LPARAM(0));
+            let _ = PostMessageW(Some(menu_hwnd), WM_KEYUP, WPARAM(VK_RETURN), LPARAM(0));
+        }
+        let cb_deadline = Instant::now() + Duration::from_secs(2);
+        while !rescue_fired.load(Ordering::SeqCst) && Instant::now() < cb_deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !rescue_fired.load(Ordering::SeqCst) {
+            unsafe {
+                let _ = EndMenu();
+            }
+        }
+        assert!(
+            rescue_fired.load(Ordering::SeqCst),
+            "rescue callback must execute while foreground UI window is still frozen"
+        );
+
+        // 4. 恢复健康：主循环切回 IdleSleep，再次右键必须恢复走自定义 Fluent UI 菜单
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::IdleSleep);
+        assert!(
+            !backend.is_heartbeat_stalled(id),
+            "returning to IdleSleep must immediately clear stalled state"
+        );
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_TRAY_CALLBACK,
+                WPARAM(uid as usize),
+                LPARAM(WM_RBUTTONUP as isize),
+            );
+        }
+        let req_deadline = Instant::now() + Duration::from_secs(2);
+        let req = loop {
+            if let Some(r) = backend.drain_custom_menu_requests().into_iter().next() {
+                break r;
+            }
+            assert!(
+                Instant::now() < req_deadline,
+                "after recovery to IdleSleep, tray right-click must resume emitting custom menu requests"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            backend.claim_custom_menu(id, req.request_id),
+            "recovered main thread must be able to claim custom menu request"
+        );
+
+        let _ = unfreeze_tx.send(());
+        let _ = ui_thread.join();
+        assert!(backend.destroy(id));
     }
 }

@@ -64,7 +64,7 @@ static GLOBAL_HEARTBEAT: MainLoopHeartbeat = MainLoopHeartbeat::new();
 
 /// 返回自进程首次采样以来的单调递增毫秒数。
 #[must_use]
-fn monotonic_now_ms() -> u64 {
+pub(crate) fn monotonic_now_ms() -> u64 {
     let epoch = PROCESS_EPOCH.get_or_init(Instant::now);
     let elapsed = Instant::now().saturating_duration_since(*epoch).as_millis();
     u64::try_from(elapsed).unwrap_or(u64::MAX)
