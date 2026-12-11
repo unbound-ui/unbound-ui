@@ -6,9 +6,10 @@ use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -64,7 +65,7 @@ pub const fn popconfirm_confirm_node(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x102
 }
 
-/// 输出结构稳定的确认气泡（1 张卡片 + 1 个悬停层 + 取消按钮 + 确认按钮 + 1 个焦点环 = 5 个图元）。
+/// 输出结构稳定的确认气泡（`SurfaceChrome::overlay` 底板 + 1 个悬停层 + 取消按钮 + 确认按钮 + 1 个焦点环）。
 #[must_use]
 pub fn emit_popconfirm(
     node: u64,
@@ -72,20 +73,19 @@ pub fn emit_popconfirm(
     state: ControlState,
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(5 + label_glyphs.len());
+    let mut primitives = Vec::with_capacity(4 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
     let hovered = state.phase == PointerPhase::Hovered;
-    // 卡片：`FlyoutPresenter` 的 8px 圆角、1px 浮层描边与屏幕级阴影。
-    primitives.push(outlined(
-        desc.rect,
-        POPCONFIRM_RADIUS,
-        Token::SURFACE_RAISED,
-        Token::CONTROL_STROKE,
-        1.0,
-        POPCONFIRM_SHADOW,
-        desc.z,
-    ));
+    // 卡片底板统一经 `SurfaceChrome::overlay` 解析，响应全局 `SurfaceStyle`。
+    let mut chrome = SurfaceChrome::overlay(desc.rect, desc.z)
+        .with_node(node)
+        .with_radius(POPCONFIRM_RADIUS)
+        .with_shadow(POPCONFIRM_SHADOW)
+        .with_border_width(1.0);
+    if state.disabled {
+        chrome = chrome.with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+    }
 
     // 悬停层：`SubtleFillColorSecondary`；未悬停时靠不透明度隐藏，保持图元数量恒定。
     let mut hover_layer = surface(desc.rect, POPCONFIRM_RADIUS, Token::HOVER, desc.z);
@@ -158,7 +158,8 @@ pub fn emit_popconfirm(
         a11y: Some(a11y),
         focusable: !state.disabled,
         ..Default::default()
-    };
+    }
+    .with_surface(chrome);
 
     if !state.disabled {
         let cancel_key = popconfirm_cancel_node(node);

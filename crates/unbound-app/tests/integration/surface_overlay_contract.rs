@@ -9,7 +9,7 @@
 //!    覆盖全部 11 个核心浮层原语（`Menu`、`ContextMenu`、`Popover`、`Combobox`、`InputDropdown`、
 //!    `HoverCard`、`AddressBar` 下拉、`ScaleOsd`、`AlertDialog`、`Modal`、`AnchoredFlyoutFrame`）。
 
-use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome};
+use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome, FlyoutDesc, FlyoutSizing};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::{
     AcrylicPreset, SurfaceOverride, SurfaceRecipe, SurfaceStyle, ThemeKind, Token,
@@ -58,19 +58,19 @@ impl Application for OverlaySurfaceApp {
     fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
         let anchor_rect = Rect::new(32.0, 32.0, 96.0, 32.0);
         view.button(ANCHOR_KEY, ButtonDesc::new(anchor_rect, "Anchor"));
-        view.popover(
+        view.flyout_simple(
             POPOVER_KEY,
-            ANCHOR_KEY,
-            PopoverDesc::new(anchor_rect, view.viewport_rect(), Vec2::new(200.0, 110.0)),
+            FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
+                .with_sizing(FlyoutSizing::fixed(200.0, 110.0)),
             |pop| {
                 pop.spacer(POPOVER_BODY_KEY);
             },
         );
         if self.show_locked_popover {
-            view.popover(
+            view.flyout_simple(
                 LOCKED_POPOVER_KEY,
-                ANCHOR_KEY,
-                PopoverDesc::new(anchor_rect, view.viewport_rect(), Vec2::new(180.0, 90.0))
+                FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
+                    .with_sizing(FlyoutSizing::fixed(180.0, 90.0))
                     .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
                 |pop| {
                     pop.spacer(LOCKED_POPOVER_BODY_KEY);

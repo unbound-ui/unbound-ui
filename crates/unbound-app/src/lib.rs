@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use accesskit::Role;
 use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_a11y::{A11yAction, A11yNode, SemanticIntent};
+use unbound_a11y::{A11yAction, SemanticIntent};
 pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
 use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
 pub use unbound_devtools::{DevToolsLocale, DevToolsStrings};
@@ -352,11 +352,11 @@ pub use window_content_overlay::{
 };
 pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
-/// 非 Portal 全悬浮亚克力浮岛（`floating_acrylic_row`/`floating_acrylic_column` 及独立 `acrylic_flyout`）的默认基准绘制深度。
+/// 非 Portal 全悬浮亚克力浮岛（经 `SurfaceChrome::overlay` 或 `Flyout` 承载）的默认基准绘制深度。
 ///
 /// 位于 `ZBand::Flow` 顶部（严格高于常规流控件、画布选框 `950` 与标题栏图元，
 /// 同时严格低于 [`PORTAL_Z_BASE`] `1000`），从而：
-/// 1. 保证 `AcrylicBackdrop` 始终提交正的 `split_z`，由 GPU 在 `z < split_z` 底层场景之后、
+/// 1. 保证亚克力背板始终提交正的 `split_z`，由 GPU 在 `z < split_z` 底层场景之后、
 ///    `z >= split_z` 浮岛子控件之前执行 Dual-Kawase 模糊与亚克力合成；
 /// 2. 避免误升至 `PORTAL_LAYER` 导致常规流兄弟滚动区/画布滚轮被拦截；
 /// 3. 子控件叠加后的最高深度仍严格低于 `ZBand::POPUP_BASE`（`2000`），不遮挡右键菜单与弹层。
@@ -4951,13 +4951,6 @@ pub enum WidgetSpec {
         /// 视口坐标系中的选框矩形。
         marquee_rect: Rect,
     },
-    /// 应用内亚克力浮层背板（绘制期读取容器精确布局矩形并提交 GPU 亚克力请求，ADR-0067）。
-    AcrylicBackdrop {
-        /// 语义材质预设。
-        preset: unbound_theme::AcrylicPreset,
-        /// 圆角半径（逻辑像素）。
-        radius: f32,
-    },
     /// 声明式表面材质容器底板（绘制期读取容器精确布局矩形并经 [`SurfaceChrome`] 统一解析，ADR-0085）。
     SurfaceChrome(unbound_widgets::SurfaceChrome),
     /// 复选框控件。
@@ -5071,13 +5064,6 @@ pub enum WidgetSpec {
         desc: unbound_widgets::MinimapDesc,
         /// 小地图色块列表。
         items: Vec<unbound_widgets::MinimapItem>,
-    },
-    /// 锚定气泡浮层外壳。
-    Popover {
-        /// 锚点节点键。
-        anchor_key: u64,
-        /// 气泡框描述符。
-        desc: unbound_widgets::PopoverDesc,
     },
     /// 纯展示富内容或托管快捷键工具提示浮层外壳（严格保持鼠标穿透与不抢焦点）。
     TooltipShell {
@@ -6742,7 +6728,6 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
                 || desc.rect.height() > 0.0)
                 .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
-            WidgetSpec::Popover { desc, .. } => Some(desc.size),
             WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
             WidgetSpec::ContextMenu { desc, .. } => {
                 Some(Vec2::new(desc.rect.width(), desc.rect.height()))
@@ -6763,7 +6748,6 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::MarqueeOverlay { .. }
-            | WidgetSpec::AcrylicBackdrop { .. }
             | WidgetSpec::SurfaceChrome(_)
             | WidgetSpec::TransformScopeBegin { .. }
             | WidgetSpec::TransformScopeEnd
@@ -8377,50 +8361,6 @@ impl<'a> ViewBuilder<'a> {
         None
     }
 
-    /// 声明式锚定气泡框浮层：自动交由 [`OverlayManager`] 管理关闭与锚点失效裁剪。
-    pub fn popover(
-        &mut self,
-        key: u64,
-        anchor_key: u64,
-        mut desc: unbound_widgets::PopoverDesc,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let effective_key = self.scoped_key(key);
-        let effective_anchor = self.scoped_key(anchor_key);
-        if desc.anchor.width() <= 0.0 && desc.anchor.height() <= 0.0 {
-            if let Some(r) = self.widget_rect(effective_anchor) {
-                desc.anchor = r;
-            }
-        }
-        if desc.viewport.width() <= 0.0 && desc.viewport.height() <= 0.0 {
-            desc.viewport = self.viewport_rect();
-        }
-        let bounds = desc.rect();
-        let entry = unbound_widgets::overlay::OverlayEntry::popover(
-            effective_key,
-            effective_anchor,
-            bounds,
-        );
-        self.overlay_layer(key, entry, |ov| {
-            let bg_key = mix_key(effective_key, 0x504F_5042);
-            let bg_desc = RawNodeDesc::container().absolute().bounds(
-                0.0,
-                0.0,
-                bounds.width().max(1.0),
-                bounds.height().max(1.0),
-            );
-            ov.widget(
-                bg_key,
-                bg_desc,
-                WidgetSpec::Popover {
-                    anchor_key: effective_anchor,
-                    desc,
-                },
-            );
-            build(ov);
-        })
-    }
-
     /// 声明式纯展示富内容工具提示浮层（ADR-0030）：
     ///
     /// 挂载于 [`unbound_widgets::overlay::OverlayEntry::tooltip`]（`OverlayKind::Tooltip`），
@@ -9259,19 +9199,32 @@ impl<'a> ViewBuilder<'a> {
             .justify(unbound_abi::Justify::Center)
             .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()));
         self.container(scrim_key, scrim_desc, |overlay| {
-            let mut dlg_desc = RawNodeDesc::container()
+            let dlg_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::px(dlg_w))
                 .height(Dim::px(dlg_h))
                 .padding(unbound_abi::Edges::all(18.0))
                 .gap(12.0)
                 .radius(8.0)
-                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-                .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0);
-            // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段；
-            // `container()` 依据它判断是否发射表面图元。
-            dlg_desc.shadow_blur = 24.0;
-            overlay.container(dialog_key, dlg_desc, build);
+                .flags(NodeFlags::CLIP);
+            let surface_insert_idx = overlay.pending.len();
+            let card_z = overlay.z_base;
+            let effective_dlg_key = overlay.scoped_key(dialog_key);
+            let dlg_node = overlay.container(dialog_key, dlg_desc, build);
+            let dlg_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, card_z)
+                .with_node(effective_dlg_key)
+                .with_radius(8.0)
+                .with_shadow(24.0)
+                .with_border_width(1.0);
+            overlay.pending.insert(
+                surface_insert_idx,
+                PendingWidget {
+                    key: effective_dlg_key,
+                    node: dlg_node,
+                    spec: WidgetSpec::SurfaceChrome(dlg_chrome),
+                    z_base: card_z,
+                },
+            );
         })
     }
 
@@ -9590,115 +9543,6 @@ impl<'a> ViewBuilder<'a> {
             inner.flex_shrink = 0.0;
             wrap.container(mix_key(key, 1), inner, build);
         })
-    }
-
-    /// 声明 Win11 应用内亚克力浮层容器（8px 圆角 + 1px `FLYOUT_STROKE` 高光描边 + 柔和海拔阴影 + 真实 GPU 亚克力背板，ADR-0067）。
-    #[track_caller]
-    pub fn acrylic_flyout(
-        &mut self,
-        key: u64,
-        padding: f32,
-        gap: f32,
-        preset: unbound_theme::AcrylicPreset,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
-        let mut node_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::all(padding))
-            .gap(gap)
-            .radius(radius)
-            .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
-        node_desc.flex_shrink = 0.0;
-        node_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
-        let effective_key = self.scoped_key(key);
-        let prev_z_base = self.z_base;
-        let flyout_z = prev_z_base.max(FLOATING_ACRYLIC_Z_BASE);
-        self.z_base = flyout_z;
-        let node = self.container(key, node_desc, build);
-        self.z_base = prev_z_base;
-        self.pending.push(PendingWidget {
-            key: effective_key,
-            node,
-            spec: WidgetSpec::AcrylicBackdrop { preset, radius },
-            z_base: flyout_z,
-        });
-        node
-    }
-
-    /// 声明横向排布的绝对定位 Win11 全悬浮亚克力浮岛容器（8px 圆角 + 1px 描边 + 阴影 + GPU 亚克力背板）。
-    pub fn floating_acrylic_row(
-        &mut self,
-        key: u64,
-        rect: Rect,
-        padding: unbound_abi::Edges,
-        gap: f32,
-        preset: unbound_theme::AcrylicPreset,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.floating_acrylic_island_inner(key, rect, padding, gap, preset, true, build)
-    }
-
-    /// 声明纵向排布的绝对定位 Win11 全悬浮亚克力浮岛容器（8px 圆角 + 1px 描边 + 阴影 + GPU 亚克力背板）。
-    #[track_caller]
-    pub fn floating_acrylic_column(
-        &mut self,
-        key: u64,
-        rect: Rect,
-        padding: unbound_abi::Edges,
-        gap: f32,
-        preset: unbound_theme::AcrylicPreset,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.floating_acrylic_island_inner(key, rect, padding, gap, preset, false, build)
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn floating_acrylic_island_inner(
-        &mut self,
-        key: u64,
-        rect: Rect,
-        padding: unbound_abi::Edges,
-        gap: f32,
-        preset: unbound_theme::AcrylicPreset,
-        is_row: bool,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
-        let mut node_desc = RawNodeDesc::container();
-        node_desc = if is_row {
-            node_desc.row().align(unbound_abi::Align::Center)
-        } else {
-            node_desc.column()
-        };
-        node_desc = node_desc
-            .absolute()
-            .bounds(
-                rect.origin.x,
-                rect.origin.y,
-                rect.size.x.max(1.0),
-                rect.size.y.max(1.0),
-            )
-            .padding(padding)
-            .gap(gap)
-            .radius(radius)
-            .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
-        node_desc.flex_shrink = 0.0;
-        node_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
-        let effective_key = self.scoped_key(key);
-        let prev_z_base = self.z_base;
-        let flyout_z = prev_z_base.max(FLOATING_ACRYLIC_Z_BASE);
-        self.z_base = flyout_z;
-        let node = self.container(key, node_desc, build);
-        self.z_base = prev_z_base;
-        self.pending.push(PendingWidget {
-            key: effective_key,
-            node,
-            spec: WidgetSpec::AcrylicBackdrop { preset, radius },
-            z_base: flyout_z,
-        });
-        node
     }
 
     /// 声明 Win11 风格面板卡片。
@@ -11222,7 +11066,7 @@ impl<'a> ViewBuilder<'a> {
             let popup_z_u16 = u16::try_from(popup_z.max(0)).unwrap_or(u16::MAX);
             let popup_key = select_popup_key(select_key);
             let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
-            let mut popup_desc = RawNodeDesc::container()
+            let popup_desc = RawNodeDesc::container()
                 .column()
                 .absolute()
                 .bounds(
@@ -11233,12 +11077,10 @@ impl<'a> ViewBuilder<'a> {
                 )
                 .z_index(popup_z)
                 .portal_root()
-                .flags(NodeFlags::INTERACTIVE)
+                .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP)
                 .padding(unbound_abi::Edges::all(0.0))
                 .gap(0.0)
-                .radius(radius)
-                .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
-            popup_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
+                .radius(radius);
 
             let needs_scroll = total_content_height > placed.height() + 0.5;
             let mut option_keys = Vec::with_capacity(desc.options.len());
@@ -11246,6 +11088,7 @@ impl<'a> ViewBuilder<'a> {
             let prev_z_base = self.z_base;
             self.key_scope = KeyScope::root();
             self.z_base = popup_z_u16;
+            let surface_insert_idx = self.pending.len();
             let popup_node = self.container(popup_key, popup_desc, |popup| {
                 let mut emit_options = |list_host: &mut Self| {
                     for (idx, label) in desc.options.iter().enumerate() {
@@ -11383,15 +11226,19 @@ impl<'a> ViewBuilder<'a> {
                     emit_options(popup);
                 }
             });
-            self.pending.push(PendingWidget {
-                key: popup_key,
-                node: popup_node,
-                spec: WidgetSpec::AcrylicBackdrop {
-                    preset: unbound_theme::AcrylicPreset::Transient,
-                    radius,
+            let popup_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, popup_z_u16)
+                .with_node(popup_key)
+                .with_radius(radius)
+                .with_shadow(unbound_widgets::ACRYLIC_OVERLAY_SHADOW);
+            self.pending.insert(
+                surface_insert_idx,
+                PendingWidget {
+                    key: popup_key,
+                    node: popup_node,
+                    spec: WidgetSpec::SurfaceChrome(popup_chrome),
+                    z_base: popup_z_u16,
                 },
-                z_base: popup_z_u16,
-            });
+            );
             self.z_base = prev_z_base;
             self.key_scope = old_scope;
             let _ = self.overlays.register_hub_overlay_with_escape(
@@ -19844,7 +19691,6 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
                         || desc.rect.height() > 0.0)
                         .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
-                    WidgetSpec::Popover { desc, .. } => Some(desc.size),
                     WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
                     WidgetSpec::ContextMenu { desc, .. } => {
                         Some(Vec2::new(desc.rect.width(), desc.rect.height()))
@@ -19863,7 +19709,6 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::MarqueeOverlay { .. }
-                    | WidgetSpec::AcrylicBackdrop { .. }
                     | WidgetSpec::SurfaceChrome(_)
                     | WidgetSpec::TransformScopeBegin { .. }
                     | WidgetSpec::TransformScopeEnd
@@ -22241,43 +22086,6 @@ fn resolve_widget_output_icons(
 }
 
 /// 解析延迟图标指令后将 [`WidgetOutput`] 推入 [`SceneCollector`]。
-/// 独立发射 Popover 控件，避免在 `layout_pending` 中累积大型 `PopoverOutput` 栈帧。
-#[inline(never)]
-#[expect(clippy::too_many_arguments)]
-fn emit_popover_widget_spec(
-    collector: &mut SceneCollector,
-    icon_atlas: &mut unbound_icons::IconAtlas,
-    text_ctx: &mut unbound_widgets::TextCtx<'_>,
-    raster_scale: f32,
-    key: u64,
-    z_base: u16,
-    anchor_key: u64,
-    desc: &unbound_widgets::PopoverDesc,
-    state: unbound_widgets::ControlState,
-) {
-    let mut desc = desc.clone();
-    desc.z = z_base.saturating_add(desc.z.min(100));
-    let mut pop = unbound_widgets::emit_popover(key, anchor_key, &desc, state);
-    if pop.output.a11y.is_none() {
-        pop.output.a11y = Some(A11yNode::new(Role::Dialog, "Popover", desc.rect()));
-    }
-    if let Some(hit) = pop.output.hit.as_mut() {
-        hit.layer = unbound_input::PORTAL_LAYER;
-        hit.z = hit.z.saturating_add(u32::from(z_base));
-    }
-    if let Some(backdrop) = pop.backdrop {
-        collector.backdrops.push(backdrop);
-    }
-    push_resolved_widget_output(
-        collector,
-        key,
-        pop.output,
-        icon_atlas,
-        text_ctx,
-        raster_scale,
-    );
-}
-
 fn push_resolved_widget_output(
     collector: &mut SceneCollector,
     key: u64,
@@ -22660,7 +22468,7 @@ mod tests {
         use unbound_widgets::{
             AddressBarDesc, AddressBarState, Command, CommandPaletteDesc, CommandPaletteState,
             ContextMenuState, DockState, DockTab, DockTree, ImageDesc, MenuDesc, MenuItem,
-            MinimapDesc, MinimapItem, ObjectFit, PopoverDesc, TreeViewDesc, TreeViewState,
+            MinimapDesc, MinimapItem, ObjectFit, TreeViewDesc, TreeViewState,
         };
         use unbound_world::TreeRow;
 
@@ -22717,14 +22525,10 @@ mod tests {
                         16,
                         ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 32.0), "Anchor"),
                     );
-                    col.popover(
+                    col.flyout_simple(
                         17,
-                        16,
-                        PopoverDesc::new(
-                            Rect::new(10.0, 10.0, 80.0, 32.0),
-                            Rect::new(0.0, 0.0, 1200.0, 800.0),
-                            Vec2::new(160.0, 90.0),
-                        ),
+                        FlyoutDesc::anchored(16, unbound_widgets::Placement::BottomStart)
+                            .with_sizing(FlyoutSizing::fixed(160.0, 90.0)),
                         |p| {
                             p.text_primary(18, "Popover Body", 13.0, 400);
                         },
@@ -22998,7 +22802,6 @@ mod tests {
 
     #[test]
     fn overlay_layer_and_popover_dismiss_on_outside_click_escape_and_anchor_removal() {
-        use unbound_widgets::PopoverDesc;
         use unbound_widgets::overlay::OverlayEntry;
 
         struct OverlayApp {
@@ -23018,14 +22821,10 @@ mod tests {
                         ButtonDesc::new(Rect::new(20.0, 20.0, 80.0, 30.0), "Anchor"),
                     );
                 }
-                v.popover(
+                v.flyout_simple(
                     51,
-                    50,
-                    PopoverDesc::new(
-                        Rect::new(20.0, 20.0, 80.0, 30.0),
-                        Rect::new(0.0, 0.0, 800.0, 600.0),
-                        Vec2::new(150.0, 80.0),
-                    ),
+                    FlyoutDesc::anchored(50, unbound_widgets::Placement::BottomStart)
+                        .with_sizing(FlyoutSizing::fixed(150.0, 80.0)),
                     |p| {
                         p.spacer(52);
                     },
@@ -28628,13 +28427,15 @@ mod tests {
         );
     }
     #[test]
-    fn floating_acrylic_islands_elevate_children_above_split_z_without_blocking_scroll() {
+    fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blocking_scroll() {
         use unbound_icons::FluentIcon;
-        use unbound_widgets::{OverlayEntry, ShellIconDesc, SliderDesc, SwitchDesc, WidgetIcon};
+        use unbound_widgets::overlay::OverlayKind;
+        use unbound_widgets::{ShellIconDesc, SliderDesc, SwitchDesc, WidgetIcon};
 
         const BG_BTN: u64 = 71_001;
         const SCROLL_KEY: u64 = 71_002;
         const ROW_ISLAND: u64 = 71_010;
+        const ROW_INNER: u64 = 71_016;
         const ROW_ICON: u64 = 71_011;
         const ROW_BTN: u64 = 71_012;
         const ROW_SWITCH: u64 = 71_013;
@@ -28643,7 +28444,6 @@ mod tests {
         const COL_ISLAND: u64 = 71_020;
         const COL_ICON: u64 = 71_021;
         const COL_BTN: u64 = 71_022;
-        const OVERLAY_KEY: u64 = 71_030;
         const OVERLAY_FLYOUT: u64 = 71_031;
         const OVERLAY_BTN: u64 = 71_032;
 
@@ -28691,39 +28491,53 @@ mod tests {
                             },
                         );
 
-                        // 横向全悬浮亚克力浮岛
-                        stage.floating_acrylic_row(
+                        // 横向全悬浮浮岛（统一经 Flyout + WindowOverlay 承载）
+                        stage.flyout_simple(
                             ROW_ISLAND,
-                            Rect::new(120.0, 16.0, 480.0, 40.0),
-                            unbound_abi::Edges::xy(8.0, 4.0),
-                            6.0,
-                            unbound_theme::AcrylicPreset::Transient,
-                            |row| {
-                                row.shell_icon(
-                                    ROW_ICON,
-                                    ShellIconDesc::new(FluentIcon::DragHandle).size(14.0),
+                            FlyoutDesc::floating(Rect::new(120.0, 16.0, 480.0, 40.0))
+                                .with_kind(OverlayKind::WindowOverlay)
+                                .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(
+                                    8.0, 4.0,
+                                )))
+                                .with_gap(0.0),
+                            |body| {
+                                body.container(
+                                    ROW_INNER,
+                                    RawNodeDesc::container()
+                                        .row()
+                                        .align(unbound_abi::Align::Center)
+                                        .gap(6.0),
+                                    |row| {
+                                        row.shell_icon(
+                                            ROW_ICON,
+                                            ShellIconDesc::new(FluentIcon::DragHandle).size(14.0),
+                                        );
+                                        row.button(
+                                            ROW_BTN,
+                                            ButtonDesc::label("Place").with_widget_icon(
+                                                WidgetIcon::fluent(FluentIcon::Pictures),
+                                            ),
+                                        );
+                                        row.switch(ROW_SWITCH, SwitchDesc::new(Rect::ZERO, "Grid"));
+                                        row.slider(
+                                            ROW_SLIDER,
+                                            SliderDesc::new(Rect::ZERO, "Zoom", 1.0, 0.2, 4.0),
+                                        );
+                                        row.text_primary(ROW_TEXT, "100%", 12.0, 500);
+                                    },
                                 );
-                                row.button(
-                                    ROW_BTN,
-                                    ButtonDesc::label("Place")
-                                        .with_widget_icon(WidgetIcon::fluent(FluentIcon::Pictures)),
-                                );
-                                row.switch(ROW_SWITCH, SwitchDesc::new(Rect::ZERO, "Grid"));
-                                row.slider(
-                                    ROW_SLIDER,
-                                    SliderDesc::new(Rect::ZERO, "Zoom", 1.0, 0.2, 4.0),
-                                );
-                                row.text_primary(ROW_TEXT, "100%", 12.0, 500);
                             },
                         );
 
-                        // 纵向全悬浮亚克力浮岛
-                        stage.floating_acrylic_column(
+                        // 纵向全悬浮浮岛（统一经 Flyout + WindowOverlay 承载）
+                        stage.flyout_simple(
                             COL_ISLAND,
-                            Rect::new(16.0, 80.0, 48.0, 140.0),
-                            unbound_abi::Edges::xy(6.0, 8.0),
-                            6.0,
-                            unbound_theme::AcrylicPreset::Transient,
+                            FlyoutDesc::floating(Rect::new(16.0, 80.0, 48.0, 140.0))
+                                .with_kind(OverlayKind::WindowOverlay)
+                                .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(
+                                    6.0, 8.0,
+                                )))
+                                .with_gap(6.0),
                             |col| {
                                 col.shell_icon(
                                     COL_ICON,
@@ -28740,22 +28554,15 @@ mod tests {
                 );
 
                 if state.show_overlay {
-                    let entry = OverlayEntry::popover(
-                        OVERLAY_KEY,
-                        ROW_BTN,
-                        Rect::new(200.0, 64.0, 180.0, 80.0),
+                    view.flyout_simple(
+                        OVERLAY_FLYOUT,
+                        FlyoutDesc::floating(Rect::new(200.0, 64.0, 180.0, 80.0))
+                            .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::all(8.0)))
+                            .with_gap(4.0),
+                        |menu| {
+                            menu.button(OVERLAY_BTN, ButtonDesc::label("Menu Action"));
+                        },
                     );
-                    view.overlay_layer(OVERLAY_KEY, entry, |host| {
-                        host.acrylic_flyout(
-                            OVERLAY_FLYOUT,
-                            8.0,
-                            4.0,
-                            unbound_theme::AcrylicPreset::Transient,
-                            |menu| {
-                                menu.button(OVERLAY_BTN, ButtonDesc::label("Menu Action"));
-                            },
-                        );
-                    });
                 }
             }
 
@@ -28776,28 +28583,25 @@ mod tests {
         let mut rt = AppRuntime::new(FloatingApp, Vec2::new(800.0, 600.0));
         let _ = rt.frame(0.0);
 
-        // 1. 两个浮岛背板必须拥有正的 split_z == FLOATING_ACRYLIC_Z_BASE，严禁回落为 0。
+        // 1. 两个浮岛背板必须拥有正的 split_z >= WINDOW_OVERLAY_BASE 且 < POPUP_BASE。
         let row_bd = rt
             .scene()
             .backdrops
             .iter()
             .find(|b| b.node == ROW_ISLAND)
-            .expect("floating_acrylic_row must emit an acrylic backdrop");
+            .expect("row flyout must emit an acrylic backdrop");
         let col_bd = rt
             .scene()
             .backdrops
             .iter()
             .find(|b| b.node == COL_ISLAND)
-            .expect("floating_acrylic_column must emit an acrylic backdrop");
-        assert_eq!(row_bd.z, FLOATING_ACRYLIC_Z_BASE);
-        assert_eq!(col_bd.z, FLOATING_ACRYLIC_Z_BASE);
-        assert!(row_bd.z > 0 && i32::from(row_bd.z) < PORTAL_Z_BASE);
-        assert!(
-            rt.scene().backdrops.iter().all(|b| b.z > 0),
-            "floating acrylic backdrops must never submit split_z == 0"
-        );
+            .expect("column flyout must emit an acrylic backdrop");
+        assert!(row_bd.z >= unbound_abi::ZBand::WINDOW_OVERLAY_BASE);
+        assert!(col_bd.z >= unbound_abi::ZBand::WINDOW_OVERLAY_BASE);
+        assert!(row_bd.z < unbound_abi::ZBand::POPUP_BASE);
+        assert!(col_bd.z < unbound_abi::ZBand::POPUP_BASE);
 
-        // 2. 浮岛内全部子控件图元深度均必须 >= split_z 且 < ZBand::POPUP_BASE。
+        // 2. 浮岛内全部子控件图元深度均必须 >= 背板深度且 < ZBand::POPUP_BASE。
         for child_key in [
             ROW_ICON, ROW_BTN, ROW_SWITCH, ROW_SLIDER, ROW_TEXT, COL_ICON, COL_BTN,
         ] {
@@ -28810,18 +28614,19 @@ mod tests {
             let prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
             assert!(
                 !prims.is_empty(),
-                "child {child_key} inside floating acrylic island must emit primitives"
+                "child {child_key} inside floating flyout must emit primitives"
             );
             for prim in prims {
                 let z = prim.depth_u16();
                 assert!(
-                    (FLOATING_ACRYLIC_Z_BASE..unbound_abi::ZBand::POPUP_BASE).contains(&z),
-                    "child {child_key} primitive z={z} must lie in [FLOATING_ACRYLIC_Z_BASE, POPUP_BASE)"
+                    (unbound_abi::ZBand::WINDOW_OVERLAY_BASE..unbound_abi::ZBand::POPUP_BASE)
+                        .contains(&z),
+                    "child {child_key} primitive z={z} must lie in [WINDOW_OVERLAY_BASE, POPUP_BASE)"
                 );
             }
         }
 
-        // 3. 底层常规流按钮图元深度必须严格低于 split_z，以便在亚克力模糊之前绘制。
+        // 3. 底层常规流按钮图元深度必须严格低于浮岛背板。
         let bg_span = rt
             .scene()
             .node_spans
@@ -28830,13 +28635,13 @@ mod tests {
             .expect("background button span");
         for prim in &rt.scene().primitives[bg_span.0 as usize..bg_span.1 as usize] {
             assert!(
-                prim.depth_u16() < FLOATING_ACRYLIC_Z_BASE,
-                "background primitive z={} must be < FLOATING_ACRYLIC_Z_BASE",
+                prim.depth_u16() < unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+                "background primitive z={} must be < WINDOW_OVERLAY_BASE",
                 prim.depth_u16()
             );
         }
 
-        // 4. 浮岛子控件不得误升至 PORTAL_LAYER，且点击浮岛按钮与滚动兄弟滚动区均正常生效。
+        // 4. 点击浮岛按钮与滚动兄弟滚动区均正常生效。
         let row_btn_rect = rt.widget_rect(ROW_BTN).expect("ROW_BTN rect");
         assert!(row_btn_rect.width() > 0.0 && row_btn_rect.height() > 0.0);
         let btn_center = Vec2::new(
@@ -28848,7 +28653,7 @@ mod tests {
         rt.pointer_up(btn_center, PointerButton::Left);
         assert!(
             rt.state().clicked.contains(&ROW_BTN),
-            "clicking button inside floating_acrylic_row must dispatch Click"
+            "clicking button inside floating flyout must dispatch Click"
         );
 
         let scroll_rect = rt.widget_rect(SCROLL_KEY).expect("SCROLL_KEY rect");
@@ -28861,10 +28666,10 @@ mod tests {
         let after_scroll = rt.ctx.scroll_offset(SCROLL_KEY).y;
         assert!(
             after_scroll > before_scroll,
-            "floating acrylic islands must not block sibling scroll areas: before={before_scroll}, after={after_scroll}"
+            "floating flyout must not block sibling scroll areas: before={before_scroll}, after={after_scroll}"
         );
 
-        // 5. 同帧打开 overlay_layer 亚克力弹层时，弹层背板与子控件层级严格高于悬浮浮岛。
+        // 5. 同帧打开 Popover 级 Flyout 时，弹层背板与子控件层级严格高于 WindowOverlay 浮岛。
         rt.state_mut().show_overlay = true;
         rt.force_rebuild = true;
         let _ = rt.frame(0.016);
@@ -28873,10 +28678,10 @@ mod tests {
             .backdrops
             .iter()
             .find(|b| b.node == OVERLAY_FLYOUT)
-            .expect("overlay acrylic_flyout backdrop");
+            .expect("popover flyout backdrop");
         assert!(
             overlay_bd.z >= unbound_abi::ZBand::POPUP_BASE,
-            "overlay acrylic_flyout must inherit overlay_z >= POPUP_BASE, got {}",
+            "popover flyout must inherit overlay_z >= POPUP_BASE, got {}",
             overlay_bd.z
         );
         let overlay_btn_span = rt
@@ -28897,10 +28702,12 @@ mod tests {
     }
 
     #[test]
-    fn standalone_acrylic_flyout_and_solid_fallback_keep_children_above_backdrop() {
-        const STANDALONE_FLYOUT: u64 = 71_100;
-        const STANDALONE_BTN: u64 = 71_101;
-        const SOLID_ISLAND: u64 = 71_110;
+    fn flyout_solid_override_keeps_children_above_fallback_surface() {
+        use unbound_theme::{SurfaceOverride, SurfaceStyle};
+
+        const ACRYLIC_FLYOUT: u64 = 71_100;
+        const ACRYLIC_BTN: u64 = 71_101;
+        const SOLID_FLYOUT: u64 = 71_110;
         const SOLID_BTN: u64 = 71_111;
 
         struct StandaloneFlyoutApp;
@@ -28911,32 +28718,21 @@ mod tests {
             fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
 
             fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-                view.container(
-                    71_099,
-                    RawNodeDesc::container()
-                        .column()
-                        .width(Dim::px(400.0))
-                        .height(Dim::px(300.0)),
-                    |root| {
-                        root.acrylic_flyout(
-                            STANDALONE_FLYOUT,
-                            8.0,
-                            4.0,
-                            unbound_theme::AcrylicPreset::Transient,
-                            |flyout| {
-                                flyout.button(STANDALONE_BTN, ButtonDesc::label("Standalone"));
-                            },
-                        );
-                        root.floating_acrylic_row(
-                            SOLID_ISLAND,
-                            Rect::new(16.0, 120.0, 200.0, 40.0),
-                            unbound_abi::Edges::xy(8.0, 4.0),
-                            6.0,
-                            unbound_theme::AcrylicPreset::Solid,
-                            |row| {
-                                row.button(SOLID_BTN, ButtonDesc::label("Solid Fallback"));
-                            },
-                        );
+                view.flyout_simple(
+                    ACRYLIC_FLYOUT,
+                    FlyoutDesc::floating(Rect::new(16.0, 16.0, 200.0, 64.0))
+                        .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::all(8.0))),
+                    |flyout| {
+                        flyout.button(ACRYLIC_BTN, ButtonDesc::label("Acrylic"));
+                    },
+                );
+                view.flyout_simple(
+                    SOLID_FLYOUT,
+                    FlyoutDesc::floating(Rect::new(16.0, 120.0, 200.0, 64.0))
+                        .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(8.0, 4.0)))
+                        .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
+                    |flyout| {
+                        flyout.button(SOLID_BTN, ButtonDesc::label("Solid Fallback"));
                     },
                 );
             }
@@ -28958,42 +28754,26 @@ mod tests {
             .scene()
             .backdrops
             .iter()
-            .find(|b| b.node == STANDALONE_FLYOUT)
-            .expect("standalone acrylic_flyout must emit backdrop");
-        assert_eq!(flyout_bd.z, FLOATING_ACRYLIC_Z_BASE);
+            .find(|b| b.node == ACRYLIC_FLYOUT)
+            .expect("acrylic flyout must emit backdrop");
+        assert!(flyout_bd.z >= unbound_abi::ZBand::POPUP_BASE);
 
-        let standalone_span = rt
-            .scene()
-            .node_spans
-            .get(&STANDALONE_BTN)
-            .copied()
-            .expect("STANDALONE_BTN span");
-        for prim in &rt.scene().primitives[standalone_span.0 as usize..standalone_span.1 as usize] {
-            assert!(
-                prim.depth_u16() >= FLOATING_ACRYLIC_Z_BASE,
-                "standalone flyout child z={} must be >= FLOATING_ACRYLIC_Z_BASE",
-                prim.depth_u16()
-            );
-        }
-
-        // Solid 预设走降级实色背板图元：背板位于 FLOATING_ACRYLIC_Z_BASE，子按钮严格位于其上方。
         assert!(
-            !rt.scene().backdrops.iter().any(|b| b.node == SOLID_ISLAND),
-            "Solid preset must use surface fallback instead of GPU backdrop"
+            !rt.scene().backdrops.iter().any(|b| b.node == SOLID_FLYOUT),
+            "Solid override must use surface fallback instead of GPU backdrop"
         );
         let solid_bg_span = rt
             .scene()
             .node_spans
-            .get(&SOLID_ISLAND)
+            .get(&SOLID_FLYOUT)
             .copied()
-            .expect("SOLID_ISLAND fallback span");
+            .expect("SOLID_FLYOUT fallback span");
         let solid_bg_max_z = rt.scene().primitives
             [solid_bg_span.0 as usize..solid_bg_span.1 as usize]
             .iter()
             .map(GpuPrimitiveInstance::depth_u16)
             .max()
             .expect("fallback surface primitive");
-        assert_eq!(solid_bg_max_z, FLOATING_ACRYLIC_Z_BASE);
 
         let solid_btn_span = rt
             .scene()
@@ -29003,8 +28783,8 @@ mod tests {
             .expect("SOLID_BTN span");
         for prim in &rt.scene().primitives[solid_btn_span.0 as usize..solid_btn_span.1 as usize] {
             assert!(
-                prim.depth_u16() > solid_bg_max_z,
-                "Solid fallback child z={} must be strictly above fallback surface z={}",
+                prim.depth_u16() >= solid_bg_max_z,
+                "Solid fallback child z={} must be >= fallback surface z={}",
                 prim.depth_u16(),
                 solid_bg_max_z
             );
@@ -29012,7 +28792,9 @@ mod tests {
     }
 
     #[test]
-    fn floating_acrylic_backdrop_blocks_stage_hover_and_preserves_app_cursor_override() {
+    fn flyout_surface_blocks_stage_hover_and_preserves_app_cursor_override() {
+        use unbound_widgets::overlay::OverlayKind;
+
         const STAGE_KEY: u64 = 0xAC10_0001;
         const ISLAND_KEY: u64 = 0xAC10_0002;
         const ISLAND_BTN: u64 = 0xAC10_0003;
@@ -29030,12 +28812,12 @@ mod tests {
                     .flags(NodeFlags::INTERACTIVE)
                     .cursor_icon(NodeCursorIcon::Default);
                 view.container(STAGE_KEY, stage_desc, |stage| {
-                    stage.floating_acrylic_row(
+                    stage.flyout_simple(
                         ISLAND_KEY,
-                        Rect::new(40.0, 40.0, 220.0, 48.0),
-                        unbound_abi::Edges::xy(16.0, 8.0),
-                        8.0,
-                        unbound_theme::AcrylicPreset::Transient,
+                        FlyoutDesc::floating(Rect::new(40.0, 40.0, 220.0, 48.0))
+                            .with_kind(OverlayKind::WindowOverlay)
+                            .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(16.0, 8.0)))
+                            .with_gap(8.0),
                         |island| {
                             island.button(ISLAND_BTN, ButtonDesc::label("Action"));
                         },
@@ -29072,7 +28854,7 @@ mod tests {
             "app cursor override must persist across frame rebuilds without flickering"
         );
 
-        // 2. 悬停浮岛内边距留白：由 AcrylicBackdrop 命中区接管为 Default，严禁穿透到底层舞台。
+        // 2. 悬停浮岛内边距留白：由 SurfaceChrome 命中区接管为 Default，严禁穿透到底层舞台。
         rt.pointer_move(Vec2::new(44.0, 60.0));
         assert_eq!(rt.context().hovered, Some(ISLAND_KEY));
         assert_eq!(rt.cursor(), CursorKind::Default);

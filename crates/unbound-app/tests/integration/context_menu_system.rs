@@ -704,14 +704,10 @@ impl Application for AnchoredPopoverApp {
             );
         }
         if self.popover_open {
-            view.popover(
+            view.flyout_simple(
                 POPOVER_OVERLAY_KEY,
-                POPOVER_ANCHOR_KEY,
-                unbound_widgets::PopoverDesc::new(
-                    Rect::new(20.0, 20.0, 96.0, 32.0),
-                    view.viewport_rect(),
-                    Vec2::new(160.0, 90.0),
-                ),
+                FlyoutDesc::anchored(POPOVER_ANCHOR_KEY, unbound_widgets::Placement::BottomStart)
+                    .with_sizing(FlyoutSizing::fixed(160.0, 90.0)),
                 |pop| {
                     pop.spacer(POPOVER_BODY_KEY);
                 },
