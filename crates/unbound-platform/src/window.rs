@@ -899,6 +899,14 @@ pub enum PlatformEvent {
     TransparencyChanged { enabled: bool },
     /// 操作系统桌面壁纸发生变化（如 Windows `SPI_SETDESKWALLPAPER`）。
     WallpaperChanged,
+    /// 显示器拓扑、分辨率或旋转方向发生变化（如 Windows `WM_DISPLAYCHANGE`）。
+    DisplayTopologyChanged,
+    /// 窗口所在显示器发生变化（携带新显示器的平台句柄标识，如 Win32 `HMONITOR`）。
+    MonitorChanged { monitor_id: isize },
+    /// 操作系统虚拟桌面切换或当前虚拟桌面独立壁纸变更。
+    VirtualDesktopChanged,
+    /// 操作系统高对比度模式开关发生变化（如 Windows `WM_THEMECHANGED` / `SPI_GETHIGHCONTRAST`）。
+    HighContrastChanged { enabled: bool },
     /// 有文件正在窗口上方拖拽悬停或移动（携带原子批量路径、逻辑坐标与修饰键）。
     FileHover(PlatformFileDropEvent),
     /// 有文件被拖放到窗口中（携带原子批量路径、逻辑坐标与修饰键）。
@@ -1243,6 +1251,20 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         }
         PlatformEvent::WallpaperChanged => {
             out.push(PlatformEvent::WallpaperChanged);
+        }
+        PlatformEvent::DisplayTopologyChanged => {
+            out.push(PlatformEvent::DisplayTopologyChanged);
+        }
+        PlatformEvent::MonitorChanged { monitor_id } => {
+            out.push(PlatformEvent::MonitorChanged {
+                monitor_id: *monitor_id,
+            });
+        }
+        PlatformEvent::VirtualDesktopChanged => {
+            out.push(PlatformEvent::VirtualDesktopChanged);
+        }
+        PlatformEvent::HighContrastChanged { enabled } => {
+            out.push(PlatformEvent::HighContrastChanged { enabled: *enabled });
         }
         PlatformEvent::FileHover(ev) => out.push(PlatformEvent::FileHover(ev.clone())),
         PlatformEvent::FileDrop(ev) => out.push(PlatformEvent::FileDrop(ev.clone())),

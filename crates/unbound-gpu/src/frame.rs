@@ -724,6 +724,14 @@ pub struct Renderer {
     external_color: Option<(vk::Image, vk::ImageView, u32, u32)>,
     /// 按需扩容退役的旧瞬态上传环缓冲延迟销毁队列（保护在飞帧 BDA 读取）。
     deferred_ring_destroys: DeferredDestroyQueue<Buffer>,
+    /// Deferred destruction queue for retired offscreen `SharedSnapshotTexture` resources.
+    retired_snapshots: DeferredDestroyQueue<crate::snapshot::SharedSnapshotGpuResources>,
+    /// Whether `external_color` should be transitioned to `SHADER_READ_ONLY_OPTIMAL` at frame end.
+    external_shader_read_only: bool,
+    /// Whether `external_color` should be cleared on the first render pass (`false` for LOAD feather pass).
+    external_clear_color_attachment: bool,
+    /// Whether `record_graphics` uses `uber_alpha_erase` (and skips `opaque_core`) for edge feathering.
+    external_alpha_erase: bool,
     /// 借用颜色附件的像素格式（默认 [`COLOR_FORMAT`]，窗口交换链可回退为 `R8G8B8A8_SRGB`）。
     external_color_format: vk::Format,
     /// 借用图像是否为交换链图像（渲染后须转换至 `PRESENT_SRC_KHR` 交给呈现引擎）。
@@ -1151,6 +1159,10 @@ impl Renderer {
             tile_atlas,
             external_color: None,
             deferred_ring_destroys: DeferredDestroyQueue::new(),
+            retired_snapshots: DeferredDestroyQueue::new(),
+            external_shader_read_only: false,
+            external_clear_color_attachment: true,
+            external_alpha_erase: false,
             external_color_format: COLOR_FORMAT,
             external_present: false,
             external_ready: vk::Semaphore::null(),
@@ -1513,6 +1525,8 @@ impl Renderer {
         self.video.reclaim_deferred(&self.gpu, completed_generation);
         self.viewport_3d
             .reclaim_deferred(&self.gpu, completed_generation);
+        self.retired_snapshots
+            .drain_ready_with(completed_generation, |res| res.destroy_now());
         self.viewport_3d.promote_pending_attachments(
             &self.gpu,
             &self.pipelines,
@@ -1968,7 +1982,8 @@ impl Renderer {
         let canvas_count = scene.canvas_primitive_count.min(total_prims);
         let ui_start = canvas_count;
         let ui_count = total_prims.saturating_sub(canvas_count);
-        let mut color_cleared = false;
+        let mut color_cleared =
+            self.external_color.is_some() && !self.external_clear_color_attachment;
 
         if canvas_count > 0 {
             let canvas_camera = scene.canvas_camera.unwrap_or(scene.camera);
@@ -2142,6 +2157,27 @@ impl Renderer {
                 self.gpu.device.cmd_pipeline_barrier2(
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&to_present),
+                );
+            }
+        } else if let (true, Some((image, _, _, _))) =
+            (self.external_shader_read_only, self.external_color)
+        {
+            // Transition offscreen snapshot target to `SHADER_READ_ONLY_OPTIMAL` for zero-copy sampling.
+            let to_shader_read = [image_barrier(
+                image,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+                false,
+            )];
+            // SAFETY: Command buffer is owned by `self` and image was just rendered.
+            unsafe {
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_shader_read),
                 );
             }
         }
@@ -4633,6 +4669,190 @@ impl Renderer {
         )
     }
 
+    /// Rasterizes `scene` offscreen into a new device-local [`crate::snapshot::SharedSnapshotTexture`]
+    /// with transparent `RGBA(0, 0, 0, 0)` clear and optional right/bottom alpha feathering.
+    ///
+    /// Runs on the shared GPU queue without `wait_idle()` or CPU readback. The returned texture is
+    /// left in `SHADER_READ_ONLY_OPTIMAL` layout and can be registered in any `Renderer` sharing
+    /// the same `Arc<Gpu>` via [`Self::register_external_texture`].
+    ///
+    /// # Errors
+    /// Returns [`GpuError`] if image allocation or command submission fails.
+    pub fn rasterize_primitives_offscreen(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        logical_size: [f32; 2],
+        dpi_scale: f32,
+        feather: crate::snapshot::SnapshotFeather,
+    ) -> Result<crate::snapshot::SharedSnapshotTexture, GpuError> {
+        let (phys_w, phys_h) =
+            crate::snapshot::compute_snapshot_physical_size(logical_size, dpi_scale);
+        let tex = crate::snapshot::SharedSnapshotTexture::allocate(
+            Arc::clone(&self.gpu),
+            phys_w,
+            phys_h,
+            logical_size,
+            dpi_scale,
+        )?;
+
+        let prev_clear = self.clear_color;
+        self.clear_color = [0.0, 0.0, 0.0, 0.0];
+
+        let safe_w = logical_size[0].max(1.0);
+        let safe_h = logical_size[1].max(1.0);
+        let effective_dpi = if dpi_scale.is_finite() {
+            dpi_scale.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        let mut offscreen_scene = SceneUpload {
+            primitives: scene.primitives,
+            transforms: scene.transforms,
+            clips: scene.clips,
+            payloads: scene.payloads,
+            generation: self.frame_index.wrapping_add(0x1000_0000),
+            camera: Camera::ui((safe_w, safe_h), effective_dpi),
+            key_prefix: scene.key_prefix,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+
+        let needs_feather = !feather.is_empty();
+        self.external_clear_color_attachment = true;
+        self.external_alpha_erase = false;
+        self.external_shader_read_only = !needs_feather;
+
+        let pass1_res = self.render_external(
+            &offscreen_scene,
+            tex.image(),
+            tex.view(),
+            COLOR_FORMAT,
+            phys_w,
+            phys_h,
+            vk::Semaphore::null(),
+            vk::Semaphore::null(),
+            false,
+        );
+
+        let final_res = if pass1_res.is_ok() && needs_feather {
+            let mut feather_prims = Vec::with_capacity(2);
+            let mut feather_payloads = Vec::with_capacity(2);
+            let flags = crate::data::PrimFlags::with_sub(
+                crate::data::SubElement::Content,
+                crate::data::PrimFlags::GRADIENT_LINEAR,
+            )
+            .bits();
+            let prim_type_and_flags = crate::data::GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::RoundedRect,
+                crate::data::BlendMode::Normal,
+                flags,
+            );
+            let z_and_opacity = (0xFFFFu32 << 16) | 0xFFFFu32;
+
+            if feather.right_dp > 0.0 {
+                let fw = feather.right_dp.min(safe_w);
+                let payload_idx = feather_payloads.len() as u32;
+                feather_payloads.push(crate::data::GpuPayload::gradient_linear_rgba(
+                    [0.0, 0.0],
+                    [1.0, 0.0],
+                    [0, 0, 0, 0],
+                    [255, 255, 255, 255],
+                    1.0,
+                ));
+                feather_prims.push(crate::data::GpuPrimitiveInstance {
+                    chunk_id: [0, 0],
+                    local_pos: [safe_w - fw, 0.0],
+                    size: [fw, safe_h],
+                    corner_radii: [0; 4],
+                    border_width: 0,
+                    shadow_blur: 0,
+                    transform_idx: 0,
+                    clip_idx: crate::data::CLIP_NONE,
+                    fill_token_or_uv: 0,
+                    border_token_or_tex: 0,
+                    prim_type_and_flags,
+                    z_and_opacity,
+                    extra_payload_idx: payload_idx,
+                });
+            }
+            if feather.bottom_dp > 0.0 {
+                let fh = feather.bottom_dp.min(safe_h);
+                let payload_idx = feather_payloads.len() as u32;
+                feather_payloads.push(crate::data::GpuPayload::gradient_linear_rgba(
+                    [0.0, 0.0],
+                    [0.0, 1.0],
+                    [0, 0, 0, 0],
+                    [255, 255, 255, 255],
+                    1.0,
+                ));
+                feather_prims.push(crate::data::GpuPrimitiveInstance {
+                    chunk_id: [0, 0],
+                    local_pos: [0.0, safe_h - fh],
+                    size: [safe_w, fh],
+                    corner_radii: [0; 4],
+                    border_width: 0,
+                    shadow_blur: 0,
+                    transform_idx: 0,
+                    clip_idx: crate::data::CLIP_NONE,
+                    fill_token_or_uv: 0,
+                    border_token_or_tex: 0,
+                    prim_type_and_flags,
+                    z_and_opacity,
+                    extra_payload_idx: payload_idx,
+                });
+            }
+
+            offscreen_scene.primitives = &feather_prims;
+            offscreen_scene.transforms = &[];
+            offscreen_scene.clips = &[];
+            offscreen_scene.payloads = &feather_payloads;
+            offscreen_scene.generation = self.frame_index.wrapping_add(0x2000_0000);
+
+            self.external_clear_color_attachment = false;
+            self.external_alpha_erase = true;
+            self.external_shader_read_only = true;
+
+            self.render_external(
+                &offscreen_scene,
+                tex.image(),
+                tex.view(),
+                COLOR_FORMAT,
+                phys_w,
+                phys_h,
+                vk::Semaphore::null(),
+                vk::Semaphore::null(),
+                false,
+            )
+        } else {
+            pass1_res
+        };
+
+        self.external_clear_color_attachment = true;
+        self.external_alpha_erase = false;
+        self.external_shader_read_only = false;
+        self.clear_color = prev_clear;
+        self.generation.invalidate();
+
+        final_res?;
+        Ok(tex)
+    }
+
+    /// Defers destruction of a [`crate::snapshot::SharedSnapshotTexture`] until `frames_in_flight`
+    /// frames have retired on the GPU queue.
+    pub fn retire_shared_snapshot_texture(
+        &mut self,
+        mut tex: crate::snapshot::SharedSnapshotTexture,
+    ) {
+        if let Some(res) = tex.take_resources() {
+            let frames_in_flight = u32::try_from(self.frames.len()).unwrap_or(2);
+            self.retired_snapshots
+                .defer(self.frame_index, frames_in_flight, res);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_external(
         &mut self,
@@ -5212,14 +5432,20 @@ impl Renderer {
                 );
             };
 
-            // Pass A：不透明核心预 Pass，纯深度写入；配合 `GREATER_OR_EQUAL` 让最近核心占领深度缓冲以触发 Early-Z 剔除。
-            draw(graphics.opaque_core);
+            if self.external_alpha_erase {
+                draw(graphics.uber_alpha_erase);
+                self.stats.draw_calls += 1;
+                self.stats.recorded_draw_calls += 1;
+            } else {
+                // Pass A：不透明核心预 Pass，纯深度写入；配合 `GREATER_OR_EQUAL` 让最近核心占领深度缓冲以触发 Early-Z 剔除。
+                draw(graphics.opaque_core);
 
-            // Pass B：单次带混合的 uber 绘制。
-            draw(graphics.uber_normal);
+                // Pass B：单次带混合的 uber 绘制。
+                draw(graphics.uber_normal);
 
-            self.stats.draw_calls += 2;
-            self.stats.recorded_draw_calls += 2;
+                self.stats.draw_calls += 2;
+                self.stats.recorded_draw_calls += 2;
+            }
         }
     }
 
@@ -5561,6 +5787,9 @@ impl Renderer {
                 slot_depth.destroy(&this.gpu);
             }
             this.backdrop_blur.destroy_scratch(&this.gpu);
+            this.retired_snapshots.drain_all_with(|res| {
+                res.destroy_now();
+            });
             this.deferred_ring_destroys.drain_all_with(|buffer| {
                 this.gpu.destroy_buffer(&buffer);
             });
@@ -7969,5 +8198,138 @@ mod tests {
         }
 
         atlases.free();
+    }
+    #[test]
+    fn offscreen_snapshot_rasterizes_transparent_feathered_and_samples_across_shared_renderers() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let shared = Arc::new(gpu);
+        let mut source =
+            Renderer::new_shared(Arc::clone(&shared), 128, 128).expect("source renderer");
+        let mut theme_colors = vec![[0u16; 4]; 512];
+        theme_colors[usize::from(unbound_theme::Token::ACCENT.raw())] =
+            unbound_math::Color::from_srgb8(0, 120, 212, 255).to_rgba16f();
+        source.write_theme(&theme_colors).expect("source theme");
+        let mut target =
+            Renderer::new_shared(Arc::clone(&shared), 128, 128).expect("target renderer");
+        target.write_theme(&theme_colors).expect("target theme");
+        target.set_clear_alpha(0.0);
+
+        let rect_prim = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [64.0, 64.0],
+            corner_radii: [unbound_math::f32_to_f16(12.0); 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: u32::from(unbound_theme::Token::ACCENT.raw()),
+            border_token_or_tex: 0,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::RoundedRect,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Background, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        };
+        let prims = [rect_prim];
+        let scene = scene_at(&prims, &[], 1, (64.0, 64.0));
+        let tex = source
+            .rasterize_primitives_offscreen(
+                &scene,
+                [64.0, 64.0],
+                1.0,
+                crate::snapshot::SnapshotFeather {
+                    right_dp: 24.0,
+                    bottom_dp: 20.0,
+                },
+            )
+            .expect("offscreen snapshot");
+
+        assert_eq!(tex.physical_size(), (64, 64));
+        let slot = target
+            .register_external_texture(tex.view(), tex.sampler())
+            .expect("register external snapshot");
+
+        let mut payload = GpuPayload {
+            p0: [0.0, 0.0],
+            p1: [1.0, 1.0],
+            ..GpuPayload::default()
+        };
+        payload.flags |= crate::data::IMAGE_FLAG_LINEAR_SOURCE;
+        let payloads = [payload];
+        let image_prim = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: [64.0, 64.0],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: u32::from(unbound_theme::Token::NONE.raw()),
+            border_token_or_tex: slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::Image,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        };
+        let target_prims = [image_prim];
+        let target_scene = SceneUpload {
+            payloads: &payloads,
+            ..scene_at(&target_prims, &[], 1, (128.0, 128.0))
+        };
+        target
+            .render(&target_scene)
+            .expect("render sampled snapshot");
+        let px = target.read_pixels().expect("read sampled snapshot");
+
+        let alpha_at = |x: usize, y: usize| -> u8 { px[(y * 128 + x) * 4 + 3] };
+
+        // Top-left corner (0, 0) outside 12dp rounded rect must be transparent.
+        assert_eq!(alpha_at(0, 0), 0);
+        // Interior pixel (20, 20) outside feathering bands must be fully opaque.
+        assert!(
+            alpha_at(20, 20) >= 250,
+            "interior alpha={}",
+            alpha_at(20, 20)
+        );
+        // Right feathering band [40..64): alpha decays monotonically toward right edge.
+        assert!(
+            alpha_at(44, 20) > alpha_at(58, 20),
+            "right feather {} vs {}",
+            alpha_at(44, 20),
+            alpha_at(58, 20)
+        );
+        assert!(
+            alpha_at(63, 20) <= 32,
+            "right edge alpha={}",
+            alpha_at(63, 20)
+        );
+        // Bottom feathering band [44..64): alpha decays monotonically toward bottom edge.
+        assert!(
+            alpha_at(20, 48) > alpha_at(20, 60),
+            "bottom feather {} vs {}",
+            alpha_at(20, 48),
+            alpha_at(20, 60)
+        );
+        assert!(
+            alpha_at(20, 63) <= 32,
+            "bottom edge alpha={}",
+            alpha_at(20, 63)
+        );
+
+        target
+            .release_external_texture(slot)
+            .expect("release external slot");
+        source.retire_shared_snapshot_texture(tex);
+        target.destroy();
+        source.destroy();
     }
 }

@@ -100,18 +100,14 @@ fn card_desc_follows_all_four_surface_styles_with_zero_blur_pass() {
         Vec2::new(800.0, 600.0),
     );
 
-    // 1. Acrylic: Card 使用半透明透底薄纱 + 1px 顶部微高光，且 0 常驻模糊 Pass
+    // 1. Acrylic: Card 使用半透明透底薄纱（无 FLYOUT_STROKE 顶高光），且 0 常驻模糊 Pass
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
     let acrylic_prims = node_primitives(&rt, CARD_KEY);
-    assert_eq!(acrylic_prims.len(), 2);
+    assert_eq!(acrylic_prims.len(), 1);
     assert!(acrylic_prims[0].opacity() < 1.0);
     assert_ne!(acrylic_prims[0].shadow_blur, 0);
-    assert_eq!(
-        acrylic_prims[1].fill_token_or_uv,
-        u32::from(Token::FLYOUT_STROKE.raw())
-    );
 
     // 2. Solid: 全不透明实色 + 海拔阴影 + 0 模糊
     rt.context_mut().set_surface_style(SurfaceStyle::Solid);

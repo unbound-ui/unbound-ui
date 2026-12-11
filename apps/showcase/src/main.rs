@@ -1153,9 +1153,12 @@ impl PlatformApp for Showcase {
                 } else {
                     unbound_backdrop::MaterialKind::None
                 };
-                self.app
-                    .context_mut()
-                    .set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
+                self.app.context_mut().set_backdrop(Some(
+                    unbound_settings::backdrop_preference_to_window_backdrop(
+                        backdrop,
+                        allow_backdrop,
+                    ),
+                ));
                 self.app.invalidate();
             }
             PlatformEvent::FileHover(ev) => {

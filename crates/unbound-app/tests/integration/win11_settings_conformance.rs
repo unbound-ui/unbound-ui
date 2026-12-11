@@ -299,6 +299,15 @@ fn semantic_settings_containers_produce_exact_phase1_coordinates_and_dividers() 
         divider_rect.size.y,
         geo::SETTINGS_EXPANDER_DIVIDER_THICKNESS
     );
+    let divider_node = rt
+        .world()
+        .get(rt.world().find_key(divider_key).unwrap())
+        .unwrap();
+    assert_eq!(
+        divider_node.desc.fill,
+        u32::from(unbound_theme::Token::CARD_BORDER.raw()),
+        "expander child row divider must use dark CARD_BORDER rather than white DIVIDER"
+    );
     assert!(
         (row2_rect.origin.y - row1_rect.max().y - geo::SETTINGS_EXPANDER_DIVIDER_THICKNESS).abs()
             < 0.5,

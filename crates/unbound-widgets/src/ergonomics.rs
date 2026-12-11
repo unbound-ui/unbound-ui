@@ -23,8 +23,8 @@ use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
 use crate::code_editor::{
     CODE_EDITOR_PADDING_Y, CODE_EDITOR_TAB_WIDTH, CODE_EDITOR_TEXT_GAP_X, CodeEditorDesc,
-    CodeEditorState, char_display_cols, effective_gutter_width, effective_line_height,
-    monospace_col_advance, render_code_editor_with_line_lookup, visible_line_range,
+    CodeEditorState, ShapedLineLayout, char_display_cols, effective_line_height,
+    monospace_col_advance, render_code_editor_with_shaped_lines, visible_line_range,
 };
 use crate::containers::{CardDesc, CardTokens, emit_card};
 use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
@@ -217,6 +217,27 @@ impl TextCtx<'_> {
         self.shape_line_styled(text, rect, size, weight, None, align_x, align_y)
     }
 
+    /// 在 `rect` 内按等宽字体对齐排版并光栅化单行文本（供行号槽、十六进制列等对齐场景使用）。
+    pub fn shape_line_monospace(
+        &mut self,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+    ) -> Vec<GlyphQuad> {
+        self.shape_line_styled(
+            text,
+            rect,
+            size,
+            weight,
+            Some("monospace"),
+            align_x,
+            align_y,
+        )
+    }
+
     /// 与 [`Self::shape_line`] 相同，但允许显式指定字体族（例如 WinUI 的
     /// 「Segoe UI Variable Text」光学尺寸）。
     #[allow(clippy::too_many_arguments)]
@@ -299,6 +320,17 @@ impl TextCtx<'_> {
         base: &unbound_text::TextStyle,
         spans: &[unbound_text::TextSpan],
     ) -> Vec2 {
+        self.measure_rich_line_wrapped(text, base, spans, None)
+    }
+
+    /// 测量支持可选 `max_width`（逻辑像素）自动换行的富文本尺寸（返回逻辑像素宽高）。
+    pub fn measure_rich_line_wrapped(
+        &mut self,
+        text: &str,
+        base: &unbound_text::TextStyle,
+        spans: &[unbound_text::TextSpan],
+        max_width: Option<f32>,
+    ) -> Vec2 {
         let min_h = base.font_size.max(1.0) * 1.35;
         if text.is_empty() {
             return Vec2::new(0.0, min_h);
@@ -320,12 +352,20 @@ impl TextCtx<'_> {
                 span
             })
             .collect();
-        let shaped = shape_rich_cached(self.engine, text, &scaled_base, &scaled_spans);
+        let scaled_max_width = max_width
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .map(|w| w * scale);
+        let shaped = shape_rich_cached(
+            self.engine,
+            text,
+            &scaled_base,
+            &scaled_spans,
+            scaled_max_width,
+        );
         Vec2::new(shaped.width / scale, (shaped.height / scale).max(min_h))
     }
 
-    /// Shape and rasterize a [`crate::rich_text_line::RichTextLineDesc`] into per-span colored glyph quads
-    /// and optional span decorations (background highlights and underlines), with zero monochrome fallback.
+    /// 将 [`crate::rich_text_line::RichTextLineDesc`] 塑形并光栅化为按片段着色的字形与装饰矩形。
     pub fn shape_rich_line(
         &mut self,
         desc: &crate::rich_text_line::RichTextLineDesc,
@@ -333,8 +373,21 @@ impl TextCtx<'_> {
         Vec<crate::rich_text_line::ColoredGlyphQuad>,
         Vec<crate::rich_text_line::SpanDecoration>,
     ) {
+        let (quads, decs, _) = self.shape_rich_line_with_shaped(desc);
+        (quads, decs)
+    }
+
+    /// 与 [`Self::shape_rich_line`] 相同，额外返回底层 [`unbound_text::ShapedText`] 供编辑器覆盖层精确查表。
+    pub(crate) fn shape_rich_line_with_shaped(
+        &mut self,
+        desc: &crate::rich_text_line::RichTextLineDesc,
+    ) -> (
+        Vec<crate::rich_text_line::ColoredGlyphQuad>,
+        Vec<crate::rich_text_line::SpanDecoration>,
+        Option<std::sync::Arc<unbound_text::ShapedText>>,
+    ) {
         if desc.text.is_empty() || desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), None);
         }
         let scale = self.effective_raster_scale();
         let effective_base = desc.effective_base_style();
@@ -357,7 +410,14 @@ impl TextCtx<'_> {
             })
             .collect();
 
-        let shaped = shape_rich_cached(self.engine, &desc.text, &scaled_base, &scaled_spans);
+        let scaled_max_width = desc.effective_max_width().map(|w| w * scale);
+        let shaped = shape_rich_cached(
+            self.engine,
+            &desc.text,
+            &scaled_base,
+            &scaled_spans,
+            scaled_max_width,
+        );
         let logical_w = (shaped.width / scale).ceil();
         let logical_h = (shaped.height / scale).max(effective_base.font_size);
         let x = match desc.align_x {
@@ -396,44 +456,101 @@ impl TextCtx<'_> {
 
         let colored_quads = desc.resolve_colored_quads(&clustered);
         let mut decorations = Vec::new();
+        let line_h_phys = shaped.line_height.max(scaled_base.font_size).max(1.0);
+        let line_h_logical = (line_h_phys / scale).max(effective_base.font_size);
+        let is_multiline = shaped.line_count > 1;
         for span in &desc.spans {
             if span.background.is_none() && !span.underline && !span.strikethrough {
                 continue;
             }
-            let mut min_x = f32::INFINITY;
-            let mut max_x = f32::NEG_INFINITY;
-            for g in &shaped.glyphs {
-                if span.range.contains(&(g.cluster as usize)) {
+            if !is_multiline {
+                let mut min_x = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                for g in &shaped.glyphs {
+                    if span.range.contains(&(g.cluster as usize)) {
+                        let gx = x + g.x / scale;
+                        let gw = (g.w / scale).max(0.0);
+                        min_x = min_x.min(gx);
+                        max_x = max_x.max(gx + gw);
+                    }
+                }
+                if !min_x.is_finite() || max_x <= min_x {
+                    continue;
+                }
+                if let Some(bg) = span.background {
+                    decorations.push(crate::rich_text_line::SpanDecoration {
+                        rect: Rect::new(min_x, y, max_x - min_x, logical_h),
+                        color: bg,
+                    });
+                }
+                if span.underline {
+                    decorations.push(crate::rich_text_line::SpanDecoration {
+                        rect: Rect::new(min_x, y + logical_h - 1.0, max_x - min_x, 1.0),
+                        color: span.color,
+                    });
+                }
+                if span.strikethrough {
+                    decorations.push(crate::rich_text_line::SpanDecoration {
+                        rect: Rect::new(min_x, y + logical_h * 0.52, max_x - min_x, 1.0),
+                        color: span.color,
+                    });
+                }
+            } else {
+                // 多行折行态：按物理行索引拆分为逐行装饰条带，避免跨行 span 拉出整段大矩形。
+                let mut line_bounds: Vec<(usize, f32, f32)> = Vec::new();
+                for g in &shaped.glyphs {
+                    if !span.range.contains(&(g.cluster as usize)) {
+                        continue;
+                    }
+                    let line_idx = ((g.y / line_h_phys).floor().max(0.0)) as usize;
                     let gx = x + g.x / scale;
                     let gw = (g.w / scale).max(0.0);
-                    min_x = min_x.min(gx);
-                    max_x = max_x.max(gx + gw);
+                    if let Some(slot) = line_bounds.iter_mut().find(|(idx, _, _)| *idx == line_idx)
+                    {
+                        slot.1 = slot.1.min(gx);
+                        slot.2 = slot.2.max(gx + gw);
+                    } else {
+                        line_bounds.push((line_idx, gx, gx + gw));
+                    }
                 }
-            }
-            if !min_x.is_finite() || max_x <= min_x {
-                continue;
-            }
-            if let Some(bg) = span.background {
-                decorations.push(crate::rich_text_line::SpanDecoration {
-                    rect: Rect::new(min_x, y, max_x - min_x, logical_h),
-                    color: bg,
-                });
-            }
-            if span.underline {
-                decorations.push(crate::rich_text_line::SpanDecoration {
-                    rect: Rect::new(min_x, y + logical_h - 1.0, max_x - min_x, 1.0),
-                    color: span.color,
-                });
-            }
-            if span.strikethrough {
-                decorations.push(crate::rich_text_line::SpanDecoration {
-                    rect: Rect::new(min_x, y + logical_h * 0.52, max_x - min_x, 1.0),
-                    color: span.color,
-                });
+                for (line_idx, min_x, max_x) in line_bounds {
+                    if !min_x.is_finite() || max_x <= min_x {
+                        continue;
+                    }
+                    let line_y = y + line_idx as f32 * line_h_logical;
+                    if let Some(bg) = span.background {
+                        decorations.push(crate::rich_text_line::SpanDecoration {
+                            rect: Rect::new(min_x, line_y, max_x - min_x, line_h_logical),
+                            color: bg,
+                        });
+                    }
+                    if span.underline {
+                        decorations.push(crate::rich_text_line::SpanDecoration {
+                            rect: Rect::new(
+                                min_x,
+                                line_y + line_h_logical - 1.0,
+                                max_x - min_x,
+                                1.0,
+                            ),
+                            color: span.color,
+                        });
+                    }
+                    if span.strikethrough {
+                        decorations.push(crate::rich_text_line::SpanDecoration {
+                            rect: Rect::new(
+                                min_x,
+                                line_y + line_h_logical * 0.52,
+                                max_x - min_x,
+                                1.0,
+                            ),
+                            color: span.color,
+                        });
+                    }
+                }
             }
         }
 
-        (colored_quads, decorations)
+        (colored_quads, decorations, Some(shaped))
     }
 
     /// 返回当前平台与策略下解析出的可用符号字体族名称；不可用或被禁用时返回 `None`。
@@ -2171,79 +2288,16 @@ fn push_code_editor_token_quads(
     }
 }
 
-fn advance_visual_cols(mut col: usize, segment: &str) -> usize {
-    for ch in segment.chars() {
-        if ch == '\t' {
-            col += CODE_EDITOR_TAB_WIDTH - (col % CODE_EDITOR_TAB_WIDTH);
-        } else {
-            col += char_display_cols(ch);
-        }
-    }
-    col
-}
-
-#[expect(clippy::too_many_arguments)]
-fn shape_code_editor_segment(
-    text_ctx: &mut TextCtx<'_>,
-    buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
-    token: unbound_theme::Token,
-    segment: &str,
-    start_visual_col: usize,
-    text_origin_x: f32,
-    scroll_x: f32,
-    col_w: f32,
-    y: f32,
-    line_h: f32,
-    font_size: f32,
-    clip_left: f32,
-    clip_right: f32,
-) -> usize {
-    let end_visual_col = advance_visual_cols(start_visual_col, segment);
-    if segment.is_empty() || segment.chars().all(|c| c == ' ' || c == '\t') {
-        return end_visual_col;
-    }
-    let seg_x = text_origin_x + start_visual_col as f32 * col_w - scroll_x;
-    let seg_w = ((end_visual_col.saturating_sub(start_visual_col)) as f32 * col_w).max(col_w);
-    if seg_x + seg_w < clip_left || seg_x > clip_right {
-        return end_visual_col;
-    }
-    let seg_rect = Rect::new(seg_x, y, (clip_right - seg_x).max(seg_w), line_h);
-    let shaped = text_ctx.shape_line(
-        segment,
-        seg_rect,
-        font_size,
-        400,
-        AlignX::Left,
-        AlignY::Middle,
-    );
-    let clipped = shaped
-        .into_iter()
-        .filter(|q| q.rect.max().x > clip_left && q.rect.origin.x < clip_right);
-    push_code_editor_token_quads(buckets, token, clipped);
-    end_visual_col
-}
-
-#[expect(clippy::too_many_arguments)]
-fn shape_highlighted_code_line(
-    text_ctx: &mut TextCtx<'_>,
-    buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
+/// 收集单行代码的词法高亮字节区间与语义颜色令牌。
+fn collect_code_line_token_ranges(
     highlighter: Option<&crate::code_editor::CodeHighlightProvider>,
     language: unbound_text::syntax::SyntaxLanguage,
     line_state: unbound_text::syntax::LineHighlightState,
     line_idx: usize,
     line: &str,
-    start_visual_col: usize,
-    text_origin_x: f32,
-    scroll_x: f32,
-    col_w: f32,
-    y: f32,
-    line_h: f32,
-    font_size: f32,
-    clip_left: f32,
-    clip_right: f32,
-) -> usize {
+) -> Vec<(core::ops::Range<usize>, unbound_theme::Token)> {
     if line.is_empty() {
-        return start_visual_col;
+        return Vec::new();
     }
     if let Some(provider) = highlighter {
         let mut spans = provider.highlight_line(line_idx, line);
@@ -2253,129 +2307,309 @@ fn shape_highlighted_code_line(
         char_bytes.push(line.len());
 
         let mut cursor_col = 0usize;
-        let mut visual_col = start_visual_col;
+        let mut out = Vec::with_capacity(spans.len());
         for span in spans {
             let s_col = span.start_col.clamp(cursor_col, char_count);
             let e_col = span.end_col.clamp(s_col, char_count);
-            if s_col > cursor_col {
-                let gap = &line[char_bytes[cursor_col]..char_bytes[s_col]];
-                visual_col = shape_code_editor_segment(
-                    text_ctx,
-                    buckets,
-                    unbound_theme::Token::CODE_TEXT,
-                    gap,
-                    visual_col,
-                    text_origin_x,
-                    scroll_x,
-                    col_w,
-                    y,
-                    line_h,
-                    font_size,
-                    clip_left,
-                    clip_right,
-                );
-            }
             if e_col > s_col {
-                let seg = &line[char_bytes[s_col]..char_bytes[e_col]];
-                visual_col = shape_code_editor_segment(
-                    text_ctx,
-                    buckets,
-                    span.token,
-                    seg,
-                    visual_col,
-                    text_origin_x,
-                    scroll_x,
-                    col_w,
-                    y,
-                    line_h,
-                    font_size,
-                    clip_left,
-                    clip_right,
-                );
+                out.push((char_bytes[s_col]..char_bytes[e_col], span.token));
                 cursor_col = e_col;
             }
         }
-        if cursor_col < char_count {
-            let tail = &line[char_bytes[cursor_col]..];
-            visual_col = shape_code_editor_segment(
-                text_ctx,
-                buckets,
-                unbound_theme::Token::CODE_TEXT,
-                tail,
-                visual_col,
-                text_origin_x,
-                scroll_x,
-                col_w,
-                y,
-                line_h,
-                font_size,
-                clip_left,
-                clip_right,
-            );
-        }
-        return visual_col;
+        return out;
     }
 
     let (spans, _) = unbound_text::syntax::highlight_line_stateful(language, line, line_state);
     let mut cursor_byte = 0usize;
-    let mut visual_col = start_visual_col;
+    let mut out = Vec::with_capacity(spans.len());
     for span in spans {
         let s_byte = span.range.start.clamp(cursor_byte, line.len());
         let e_byte = span.range.end.clamp(s_byte, line.len());
-        if s_byte > cursor_byte {
-            visual_col = shape_code_editor_segment(
-                text_ctx,
-                buckets,
-                unbound_theme::Token::CODE_TEXT,
-                &line[cursor_byte..s_byte],
-                visual_col,
-                text_origin_x,
-                scroll_x,
-                col_w,
-                y,
-                line_h,
-                font_size,
-                clip_left,
-                clip_right,
-            );
-        }
         if e_byte > s_byte {
-            visual_col = shape_code_editor_segment(
-                text_ctx,
-                buckets,
-                span.token.to_theme_token(),
-                &line[s_byte..e_byte],
-                visual_col,
-                text_origin_x,
-                scroll_x,
-                col_w,
-                y,
-                line_h,
-                font_size,
-                clip_left,
-                clip_right,
-            );
+            out.push((s_byte..e_byte, span.token.to_theme_token()));
             cursor_byte = e_byte;
         }
     }
-    if cursor_byte < line.len() {
-        visual_col = shape_code_editor_segment(
-            text_ctx,
-            buckets,
-            unbound_theme::Token::CODE_TEXT,
-            &line[cursor_byte..],
-            visual_col,
-            text_origin_x,
-            scroll_x,
-            col_w,
-            y,
-            line_h,
-            font_size,
-            clip_left,
-            clip_right,
-        );
+    out
+}
+
+/// 将代码行中的制表符按固定列宽（[`CODE_EDITOR_TAB_WIDTH`]）展开为空格，
+/// 并同步映射高亮字节区间与原字节到展开字节的映射表，使整行连续等宽塑形与光标列坐标系保持一致。
+fn expand_code_line_tabs_for_rich(
+    line: &str,
+    token_ranges: &[(core::ops::Range<usize>, unbound_theme::Token)],
+    mono_style: &unbound_text::TextStyle,
+) -> (String, Vec<unbound_text::TextSpan>, Vec<usize>) {
+    if !line.contains('\t') {
+        let byte_map: Vec<usize> = (0..=line.len()).collect();
+        let spans = token_ranges
+            .iter()
+            .filter(|(r, _)| r.start < r.end && r.end <= line.len())
+            .map(|(r, tok)| unbound_text::TextSpan::new(r.clone(), mono_style.clone(), *tok))
+            .collect();
+        return (line.to_owned(), spans, byte_map);
     }
-    visual_col
+
+    let mut byte_map = vec![0usize; line.len() + 1];
+    let mut expanded = String::with_capacity(line.len() + 16);
+    let mut col = 0usize;
+    for (byte_idx, ch) in line.char_indices() {
+        byte_map[byte_idx] = expanded.len();
+        if ch == '\t' {
+            let spaces = CODE_EDITOR_TAB_WIDTH - (col % CODE_EDITOR_TAB_WIDTH);
+            for _ in 0..spaces {
+                expanded.push(' ');
+            }
+            col += spaces;
+        } else {
+            expanded.push(ch);
+            col += char_display_cols(ch);
+        }
+        let next_idx = byte_idx + ch.len_utf8();
+        for slot in byte_map.iter_mut().take(next_idx).skip(byte_idx + 1) {
+            *slot = expanded.len();
+        }
+    }
+    byte_map[line.len()] = expanded.len();
+
+    let spans = token_ranges
+        .iter()
+        .filter_map(|(r, tok)| {
+            let s = *byte_map.get(r.start)?;
+            let e = *byte_map.get(r.end)?;
+            (s < e).then(|| unbound_text::TextSpan::new(s..e, mono_style.clone(), *tok))
+        })
+        .collect();
+    (expanded, spans, byte_map)
+}
+
+/// 在已塑形单行的字形簇序列中查表计算指定字节偏移处的逻辑 X 偏移（相对行起点）。
+fn shaped_x_at_byte(shaped: &unbound_text::ShapedText, byte_offset: usize, scale: f32) -> f32 {
+    if byte_offset == 0 {
+        return 0.0;
+    }
+    let total_w = (shaped.width / scale).max(0.0);
+    if shaped.glyphs.is_empty() {
+        return total_w;
+    }
+    let mut prev_cluster: Option<(usize, f32, f32)> = None;
+    for g in &shaped.glyphs {
+        let c = g.cluster as usize;
+        let gx = g.x / scale;
+        let gw = (g.w / scale).max(0.0);
+        if c == byte_offset {
+            return gx;
+        }
+        if c > byte_offset {
+            if let Some((pc, px, pw)) = prev_cluster {
+                let span = (c - pc).max(1) as f32;
+                let frac = (byte_offset - pc) as f32 / span;
+                let next_x = gx.max(px + pw);
+                return px + (next_x - px) * frac;
+            }
+            return gx;
+        }
+        match prev_cluster {
+            Some((pc, px, pw)) if pc == c => {
+                let left = px.min(gx);
+                let right = (px + pw).max(gx + gw);
+                prev_cluster = Some((pc, left, right - left));
+            }
+            _ => {
+                prev_cluster = Some((c, gx, gw));
+            }
+        }
+    }
+    let last_right = prev_cluster.map_or(0.0, |(_, px, pw)| px + pw);
+    total_w.max(last_right)
+}
+
+/// 光标行活动 IME 预编辑内联拼接参数。
+#[derive(Copy, Clone)]
+struct ImeInlinePreedit<'a> {
+    split_byte: usize,
+    text: &'a str,
+    cursor: Option<(usize, usize)>,
+}
+
+/// 对整行高亮代码采用等宽字体单次连续 `shape_rich` 塑形，并返回该行实测列 X 查找表供覆盖层对齐。
+#[expect(clippy::too_many_arguments)]
+fn shape_highlighted_code_line(
+    text_ctx: &mut TextCtx<'_>,
+    buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
+    highlighter: Option<&crate::code_editor::CodeHighlightProvider>,
+    language: unbound_text::syntax::SyntaxLanguage,
+    line_state: unbound_text::syntax::LineHighlightState,
+    line_idx: usize,
+    line: &str,
+    ime_preedit: Option<ImeInlinePreedit<'_>>,
+    text_origin_x: f32,
+    scroll_x: f32,
+    y: f32,
+    line_h: f32,
+    font_size: f32,
+    clip_left: f32,
+    clip_right: f32,
+) -> ShapedLineLayout {
+    let mono_style = unbound_text::TextStyle::monospace(font_size);
+    let fallback_col_w = monospace_col_advance(font_size);
+    let (full_line, raw_ranges): (String, Vec<(core::ops::Range<usize>, unbound_theme::Token)>) =
+        if let Some(ImeInlinePreedit {
+            split_byte,
+            text: preedit,
+            ..
+        }) = ime_preedit
+        {
+            let split = split_byte.min(line.len());
+            let base_ranges =
+                collect_code_line_token_ranges(highlighter, language, line_state, line_idx, line);
+            let preedit_len = preedit.len();
+            let mut remapped = Vec::with_capacity(base_ranges.len() + 1);
+            for (r, tok) in base_ranges {
+                if r.end <= split {
+                    remapped.push((r, tok));
+                } else if r.start >= split {
+                    remapped.push(((r.start + preedit_len)..(r.end + preedit_len), tok));
+                } else {
+                    if r.start < split {
+                        remapped.push((r.start..split, tok));
+                    }
+                    if split < r.end {
+                        remapped.push(((split + preedit_len)..(r.end + preedit_len), tok));
+                    }
+                }
+            }
+            let mut combined = String::with_capacity(line.len() + preedit_len);
+            combined.push_str(&line[..split]);
+            combined.push_str(preedit);
+            combined.push_str(&line[split..]);
+            (combined, remapped)
+        } else {
+            if line.is_empty() {
+                return ShapedLineLayout {
+                    char_x: vec![0.0],
+                    col_advance: fallback_col_w,
+                    ime_x: None,
+                };
+            }
+            let ranges =
+                collect_code_line_token_ranges(highlighter, language, line_state, line_idx, line);
+            (line.to_owned(), ranges)
+        };
+
+    if full_line.is_empty() {
+        return ShapedLineLayout {
+            char_x: vec![0.0],
+            col_advance: fallback_col_w,
+            ime_x: None,
+        };
+    }
+
+    let (expanded_line, spans, byte_map) =
+        expand_code_line_tabs_for_rich(&full_line, &raw_ranges, &mono_style);
+    let line_x = text_origin_x - scroll_x;
+    let line_w = (clip_right - line_x).max(1.0);
+    let rich_desc = crate::rich_text_line::RichTextLineDesc::new(
+        Rect::new(line_x, y, line_w, line_h),
+        expanded_line.clone(),
+        spans,
+    )
+    .with_base_style(mono_style)
+    .with_default_color(unbound_theme::Token::CODE_TEXT)
+    .with_monospace(true)
+    .with_align(AlignX::Left, AlignY::Middle);
+
+    let scale = text_ctx.effective_raster_scale();
+    let (colored_quads, _, shaped_opt) = text_ctx.shape_rich_line_with_shaped(&rich_desc);
+    if clip_right > clip_left {
+        for colored in colored_quads {
+            if colored.quad.rect.max().x <= clip_left || colored.quad.rect.origin.x >= clip_right {
+                continue;
+            }
+            let token = match colored.color {
+                unbound_text::SpanColor::Token(tok) => tok,
+                unbound_text::SpanColor::Rgba(_) => unbound_theme::Token::CODE_TEXT,
+            };
+            push_code_editor_token_quads(buckets, token, core::iter::once(colored.quad));
+        }
+    }
+
+    let Some(shaped) = shaped_opt else {
+        return ShapedLineLayout {
+            char_x: vec![0.0],
+            col_advance: fallback_col_w,
+            ime_x: None,
+        };
+    };
+
+    // 优先提取单字节 ASCII 字形的实测步进作为单列基准，保证行尾选区与括号框宽一致。
+    let col_advance = shaped
+        .glyphs
+        .iter()
+        .find_map(|g| {
+            let b = g.cluster as usize;
+            let ch = expanded_line.get(b..)?.chars().next()?;
+            (ch.is_ascii() && g.w > 0.0).then_some(g.w / scale)
+        })
+        .unwrap_or(fallback_col_w);
+
+    let mut raw_char_bytes: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
+    raw_char_bytes.push(line.len());
+
+    let (ime_split, ime_len, ime_x) = if let Some(ImeInlinePreedit {
+        split_byte,
+        text: preedit,
+        cursor: ime_cursor,
+    }) = ime_preedit
+    {
+        let split = split_byte.min(line.len());
+        let preedit_len = preedit.len();
+        let caret_in_preedit = if let Some((byte_pos, _)) = ime_cursor {
+            let mut clamped = byte_pos.min(preedit_len);
+            while clamped > 0 && !preedit.is_char_boundary(clamped) {
+                clamped -= 1;
+            }
+            clamped
+        } else {
+            preedit_len
+        };
+        let exp_start = byte_map.get(split).copied().unwrap_or(expanded_line.len());
+        let exp_caret = byte_map
+            .get(split + caret_in_preedit)
+            .copied()
+            .unwrap_or(expanded_line.len());
+        let exp_end = byte_map
+            .get(split + preedit_len)
+            .copied()
+            .unwrap_or(expanded_line.len());
+        let sx = shaped_x_at_byte(&shaped, exp_start, scale);
+        let cx = shaped_x_at_byte(&shaped, exp_caret, scale);
+        let ex = shaped_x_at_byte(&shaped, exp_end, scale);
+        (Some(split), preedit_len, Some((sx, cx, ex)))
+    } else {
+        (None, 0, None)
+    };
+
+    let char_x: Vec<f32> = raw_char_bytes
+        .into_iter()
+        .map(|raw_b| {
+            let combined_b = match ime_split {
+                Some(split) if raw_b > split => raw_b + ime_len,
+                _ => raw_b,
+            };
+            let exp_b = byte_map
+                .get(combined_b)
+                .copied()
+                .unwrap_or(expanded_line.len());
+            shaped_x_at_byte(&shaped, exp_b, scale)
+        })
+        .collect();
+
+    ShapedLineLayout {
+        char_x,
+        col_advance,
+        ime_x,
+    }
 }
 
 impl UiWidget for CodeEditorDesc {
@@ -2438,8 +2672,12 @@ impl UiWidget for CodeEditorDesc {
                 .eq(self.lines.iter().map(String::as_str));
             if !unchanged {
                 state.source = self.lines.join("\n");
-                state.cursor_line = 0;
-                state.cursor_col = 0;
+                let max_line = state.line_count().saturating_sub(1);
+                state.cursor_line = self.cursor_line.min(max_line);
+                let max_col = state
+                    .line_str(state.cursor_line)
+                    .map_or(0, |l| l.chars().count());
+                state.cursor_col = self.cursor_col.min(max_col);
                 state.selection = None;
                 state.scroll_x = 0.0;
                 state.scroll_y = 0.0;
@@ -2449,6 +2687,7 @@ impl UiWidget for CodeEditorDesc {
                 state.ime_cursor = None;
                 state.search_matches.clear();
                 state.active_match = None;
+                state.highlight_cache.invalidate_from_line(0);
             }
         } else if state.source.is_empty() && !self.lines.is_empty() {
             state.source = self.lines.join("\n");
@@ -2461,6 +2700,10 @@ impl UiWidget for CodeEditorDesc {
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
         let read_only = self.read_only || state.read_only;
+        let ensure_visible = |state: &mut CodeEditorState| {
+            let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+            state.ensure_cursor_visible_with_gutter(rect, gutter_w);
+        };
         match event {
             WidgetInputEvent::PointerDown {
                 pos,
@@ -2468,7 +2711,8 @@ impl UiWidget for CodeEditorDesc {
                 shift,
             } => {
                 let _ = state.cancel_ime();
-                let (line, col) = state.hit_test_line_col(rect, *pos);
+                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                let (line, col) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
                 if *click_count >= 3 {
                     state.select_line(line);
                     state.drag_selecting = false;
@@ -2486,14 +2730,15 @@ impl UiWidget for CodeEditorDesc {
                         Some((line, col))
                     };
                 }
-                state.ensure_cursor_visible(rect);
+                ensure_visible(state);
                 true
             }
             WidgetInputEvent::PointerDrag { pos } => {
                 if !state.drag_selecting {
                     return false;
                 }
-                let (line, col) = state.hit_test_line_col(rect, *pos);
+                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                let (line, col) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
                 let anchor = state
                     .drag_anchor
                     .unwrap_or((state.cursor_line, state.cursor_col));
@@ -2504,7 +2749,7 @@ impl UiWidget for CodeEditorDesc {
                 } else {
                     Some((anchor, (line, col)))
                 };
-                state.ensure_cursor_visible(rect);
+                ensure_visible(state);
                 true
             }
             WidgetInputEvent::PointerUp { .. } => {
@@ -2540,7 +2785,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.insert_text(&normalized);
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2550,7 +2795,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.set_ime_preedit(text.clone(), cursor.map(|c| (c, c)));
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2560,7 +2805,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.commit_ime(text);
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2568,42 +2813,42 @@ impl UiWidget for CodeEditorDesc {
             WidgetInputEvent::KeyDown(chord) => match chord.key {
                 KeyName::Named("ArrowLeft") => {
                     state.move_left(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowRight") => {
                     state.move_right(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowUp") => {
                     state.move_up(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowDown") => {
                     state.move_down(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("Home") => {
                     state.move_line_start(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("End") => {
                     state.move_line_end(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("PageUp") => {
                     state.page_up(rect.height(), chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("PageDown") => {
                     state.page_down(rect.height(), chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
@@ -2612,7 +2857,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Enter") => {
                     if !read_only && state.insert_text("\n") {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2620,7 +2865,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Tab") => {
                     if !read_only && state.insert_text("    ") {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2628,7 +2873,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Backspace") => {
                     if !read_only && state.backspace() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2636,7 +2881,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Delete") => {
                     if !read_only && state.delete_forward() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2646,7 +2891,7 @@ impl UiWidget for CodeEditorDesc {
                     if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
                 {
                     if !read_only && state.undo() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2656,7 +2901,7 @@ impl UiWidget for CodeEditorDesc {
                     if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
                 {
                     if !read_only && state.redo() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2665,7 +2910,7 @@ impl UiWidget for CodeEditorDesc {
                 KeyName::Char('y' | 'Y')
                     if !read_only && chord.ctrl && !chord.alt && !chord.meta && state.redo() =>
                 {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 _ => false,
@@ -2713,8 +2958,7 @@ impl UiWidget for CodeEditorDesc {
         desc.line_count = total_lines;
 
         let line_h = effective_line_height(desc.line_height, rect.height());
-        let gutter_w = effective_gutter_width(rect.width(), total_lines, desc.font_size);
-        let col_w = monospace_col_advance(desc.font_size);
+        let gutter_w = desc.effective_gutter_width(rect.width(), total_lines);
         let scroll_y = if desc.scroll.y.is_finite() {
             desc.scroll.y.max(0.0)
         } else {
@@ -2758,6 +3002,7 @@ impl UiWidget for CodeEditorDesc {
         let clip_right = (rect.max().x - 4.0).max(clip_left);
         let line_num_font_size = (desc.font_size - 1.0).max(10.0);
         let mut buckets: Vec<(unbound_theme::Token, Vec<GlyphQuad>)> = Vec::with_capacity(8);
+        let mut shaped_layouts: Vec<Option<ShapedLineLayout>> = vec![None; visible_lines.len()];
 
         for (offset, &raw_line) in visible_lines.iter().enumerate() {
             let line_idx = first_line + offset;
@@ -2765,105 +3010,65 @@ impl UiWidget for CodeEditorDesc {
             if y + line_h < rect.origin.y || y > rect.max().y {
                 continue;
             }
-            // 行号槽数字（使用 `Token::TEXT_SECONDARY`）。
-            let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
-            let num_quads = text_ctx.shape_line(
-                &format!("{}", line_idx + 1),
-                num_r,
-                line_num_font_size,
-                400,
-                AlignX::Right,
-                AlignY::Middle,
-            );
-            push_code_editor_token_quads(
-                &mut buckets,
-                unbound_theme::Token::TEXT_SECONDARY,
-                num_quads,
-            );
-
-            let line_state = state.highlight_cache.line_state(line_idx);
-            // 光标行若存在活动 IME 预编辑文本，则在光标列处内联排版组合串。
-            if line_idx == desc.cursor_line
-                && let Some(preedit) = desc.ime_preedit.as_deref()
-                && !preedit.is_empty()
-            {
-                let split_byte = raw_line
-                    .char_indices()
-                    .nth(desc.cursor_col)
-                    .map_or(raw_line.len(), |(b, _)| b);
-                let prefix = &raw_line[..split_byte];
-                let suffix = &raw_line[split_byte..];
-                let after_prefix = shape_highlighted_code_line(
-                    text_ctx,
-                    &mut buckets,
-                    desc.highlighter.as_ref(),
-                    desc.language,
-                    line_state,
-                    line_idx,
-                    prefix,
-                    0,
-                    text_origin_x,
-                    scroll_x,
-                    col_w,
-                    y,
-                    line_h,
-                    desc.font_size,
-                    clip_left,
-                    clip_right,
+            // 行号槽数字（支持 `start_line` 与 `line_numbers` 续行留空，统一走等宽塑形）。
+            if let Some(display_num) = desc.display_line_number(line_idx) {
+                let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
+                let num_quads = text_ctx.shape_line_monospace(
+                    &format!("{display_num}"),
+                    num_r,
+                    line_num_font_size,
+                    400,
+                    AlignX::Right,
+                    AlignY::Middle,
                 );
-                let after_preedit = shape_code_editor_segment(
-                    text_ctx,
+                push_code_editor_token_quads(
                     &mut buckets,
-                    unbound_theme::Token::CODE_TEXT,
-                    preedit,
-                    after_prefix,
-                    text_origin_x,
-                    scroll_x,
-                    col_w,
-                    y,
-                    line_h,
-                    desc.font_size,
-                    clip_left,
-                    clip_right,
-                );
-                let _ = shape_code_editor_segment(
-                    text_ctx,
-                    &mut buckets,
-                    unbound_theme::Token::CODE_TEXT,
-                    suffix,
-                    after_preedit,
-                    text_origin_x,
-                    scroll_x,
-                    col_w,
-                    y,
-                    line_h,
-                    desc.font_size,
-                    clip_left,
-                    clip_right,
-                );
-            } else {
-                let _ = shape_highlighted_code_line(
-                    text_ctx,
-                    &mut buckets,
-                    desc.highlighter.as_ref(),
-                    desc.language,
-                    line_state,
-                    line_idx,
-                    raw_line,
-                    0,
-                    text_origin_x,
-                    scroll_x,
-                    col_w,
-                    y,
-                    line_h,
-                    desc.font_size,
-                    clip_left,
-                    clip_right,
+                    unbound_theme::Token::TEXT_SECONDARY,
+                    num_quads,
                 );
             }
+
+            let line_state = state.highlight_cache.line_state(line_idx);
+            // 光标行若存在活动 IME 预编辑文本，则在光标列处内联拼接后整行连续等宽塑形。
+            let ime_inline = if line_idx == desc.cursor_line {
+                desc.ime_preedit
+                    .as_deref()
+                    .filter(|preedit| !preedit.is_empty())
+                    .map(|preedit| {
+                        let split_byte = raw_line
+                            .char_indices()
+                            .nth(desc.cursor_col)
+                            .map_or(raw_line.len(), |(b, _)| b);
+                        ImeInlinePreedit {
+                            split_byte,
+                            text: preedit,
+                            cursor: desc.ime_cursor,
+                        }
+                    })
+            } else {
+                None
+            };
+            let layout = shape_highlighted_code_line(
+                text_ctx,
+                &mut buckets,
+                desc.highlighter.as_ref(),
+                desc.language,
+                line_state,
+                line_idx,
+                raw_line,
+                ime_inline,
+                text_origin_x,
+                scroll_x,
+                y,
+                line_h,
+                desc.font_size,
+                clip_left,
+                clip_right,
+            );
+            shaped_layouts[offset] = Some(layout);
         }
 
-        render_code_editor_with_line_lookup(
+        render_code_editor_with_shaped_lines(
             node,
             &desc,
             control,
@@ -2872,6 +3077,11 @@ impl UiWidget for CodeEditorDesc {
             |idx| {
                 idx.checked_sub(first_line)
                     .and_then(|off| visible_lines.get(off).copied())
+            },
+            |idx| {
+                idx.checked_sub(first_line)
+                    .and_then(|off| shaped_layouts.get(off))
+                    .and_then(Option::as_ref)
             },
         )
     }
@@ -3880,7 +4090,7 @@ impl UiWidget for TerminalViewDesc {
 
             if desc.show_line_numbers {
                 let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
-                let num_quads = text_ctx.shape_line(
+                let num_quads = text_ctx.shape_line_monospace(
                     &format!("{}", source_row + 1),
                     num_r,
                     (desc.font_size - 0.5).max(10.0),
@@ -5463,7 +5673,7 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
                     (gutter_w - 10.0).max(8.0),
                     line_r.height(),
                 );
-                for quad in text_ctx.shape_line(
+                for quad in text_ctx.shape_line_monospace(
                     &format!("{}", desc.start_line + idx),
                     num_r,
                     11.5,
@@ -6888,12 +7098,22 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
 /// `shape_rich_line` 与 `measure_rich_line` 共享的帧间塑形缓存容量（仅缓存与图集页无关的 `ShapedText`）。
 const RICH_LINE_SHAPE_CACHE_CAPACITY: usize = 256;
 
+/// 将可选折行最大宽度量化为 1/4 像素整数键（与 `unbound-text` 一致），
+/// 防止宽屏与窄侧边栏在同一文本下互串折行缓存。
+#[inline]
+fn quantize_max_width(max_width: Option<f32>) -> Option<u32> {
+    max_width
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .map(|w| (w.max(1.0) * 4.0).round() as u32)
+}
+
 #[derive(Clone)]
 struct RichLineShapeCacheEntry {
     fingerprint: u64,
     text: String,
     base: unbound_text::TextStyle,
     spans: Vec<unbound_text::TextSpan>,
+    max_width_q: Option<u32>,
     shaped: std::sync::Arc<unbound_text::ShapedText>,
 }
 
@@ -6919,6 +7139,7 @@ fn rich_line_fingerprint(
     text: &str,
     base: &unbound_text::TextStyle,
     spans: &[unbound_text::TextSpan],
+    max_width_q: Option<u32>,
 ) -> u64 {
     const PRIME: u64 = 0x1000_0000_01B3;
     let mut h: u64 = 0xCBF2_9CE4_8422_2325;
@@ -6927,6 +7148,16 @@ fn rich_line_fingerprint(
         h = h.wrapping_mul(PRIME);
     }
     hash_text_style(&mut h, base);
+    match max_width_q {
+        Some(w) => {
+            h ^= 0x517C_C1B7_2722_0A95 ^ u64::from(w);
+            h = h.wrapping_mul(PRIME);
+        }
+        None => {
+            h ^= 0x9E37_79B9_7F4A_7C15;
+            h = h.wrapping_mul(PRIME);
+        }
+    }
     h ^= spans.len() as u64;
     h = h.wrapping_mul(PRIME);
     for span in spans {
@@ -6944,6 +7175,7 @@ fn shape_rich_cached(
     text: &str,
     scaled_base: &unbound_text::TextStyle,
     scaled_spans: &[unbound_text::TextSpan],
+    max_width: Option<f32>,
 ) -> std::sync::Arc<unbound_text::ShapedText> {
     use std::cell::RefCell;
     use std::collections::VecDeque;
@@ -6951,11 +7183,14 @@ fn shape_rich_cached(
         static CACHE: RefCell<VecDeque<RichLineShapeCacheEntry>> =
             RefCell::new(VecDeque::with_capacity(RICH_LINE_SHAPE_CACHE_CAPACITY));
     }
-    let fp = rich_line_fingerprint(text, scaled_base, scaled_spans);
+    let clean_max_width = max_width.filter(|w| w.is_finite() && *w > 0.0);
+    let max_width_q = quantize_max_width(clean_max_width);
+    let fp = rich_line_fingerprint(text, scaled_base, scaled_spans, max_width_q);
     if let Some(hit) = CACHE.with(|cell| {
         let mut queue = cell.borrow_mut();
         let pos = queue.iter().position(|entry| {
             entry.fingerprint == fp
+                && entry.max_width_q == max_width_q
                 && entry.text == text
                 && entry.base == *scaled_base
                 && entry.spans.len() == scaled_spans.len()
@@ -6975,7 +7210,7 @@ fn shape_rich_cached(
         return hit;
     }
 
-    let shaped = engine.shape_rich(text, scaled_base, scaled_spans, None);
+    let shaped = engine.shape_rich(text, scaled_base, scaled_spans, clean_max_width);
     CACHE.with(|cell| {
         let mut queue = cell.borrow_mut();
         if queue.len() >= RICH_LINE_SHAPE_CACHE_CAPACITY {
@@ -6986,6 +7221,7 @@ fn shape_rich_cached(
             text: text.to_owned(),
             base: scaled_base.clone(),
             spans: scaled_spans.to_vec(),
+            max_width_q,
             shaped: std::sync::Arc::clone(&shaped),
         });
     });
@@ -7520,5 +7756,121 @@ mod tests {
             (bare_size.x - expected_w).abs() < 1e-3,
             "SwitchDesc::on must size to safe track width without stray label text, got {bare_size:?}"
         );
+    }
+
+    #[test]
+    fn rich_line_shape_cache_isolates_different_max_widths_and_wraps_narrow_lines() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let long_text = "The quick brown fox jumps over the lazy dog while verifying rich text word wrapping across narrow and wide viewports.";
+        let base = unbound_text::TextStyle::sized(14.0);
+        let spans = vec![
+            unbound_text::TextSpan::new(4..19, base.clone(), unbound_theme::Token::PRIMARY),
+            unbound_text::TextSpan::new(40..55, base.clone(), unbound_theme::Token::SUCCESS)
+                .with_background(unbound_theme::Token::CODE_BG),
+        ];
+
+        let single_line = text_ctx.measure_rich_line(long_text, &base, &spans);
+        let wide_wrap = text_ctx.measure_rich_line_wrapped(long_text, &base, &spans, Some(640.0));
+        let narrow_wrap = text_ctx.measure_rich_line_wrapped(long_text, &base, &spans, Some(160.0));
+        let single_line_again = text_ctx.measure_rich_line(long_text, &base, &spans);
+
+        // 窄容器必须折行且高度显著大于单行，宽容器与单行不得被窄容器缓存污染。
+        assert!(
+            narrow_wrap.y > single_line.y * 1.5,
+            "narrow wrapped rich text must be taller than single line: narrow={narrow_wrap:?}, single={single_line:?}"
+        );
+        assert!(
+            narrow_wrap.y > wide_wrap.y,
+            "narrow wrap height must exceed wide wrap height: narrow={narrow_wrap:?}, wide={wide_wrap:?}"
+        );
+        assert!(
+            (single_line.x - single_line_again.x).abs() < 1e-3
+                && (single_line.y - single_line_again.y).abs() < 1e-3,
+            "single-line measurement must not be polluted by wrapped cache entries"
+        );
+        assert_ne!(
+            rich_line_fingerprint(long_text, &base, &spans, None),
+            rich_line_fingerprint(long_text, &base, &spans, quantize_max_width(Some(160.0))),
+            "fingerprint must distinguish unwrapped vs wrapped max_width"
+        );
+        assert_ne!(
+            rich_line_fingerprint(long_text, &base, &spans, quantize_max_width(Some(640.0))),
+            rich_line_fingerprint(long_text, &base, &spans, quantize_max_width(Some(160.0))),
+            "fingerprint must distinguish different max_width values"
+        );
+
+        let wrapped_desc = crate::rich_text_line::RichTextLineDesc::new(
+            Rect::new(0.0, 0.0, 160.0, narrow_wrap.y + 8.0),
+            long_text,
+            spans,
+        )
+        .with_base_style(base)
+        .with_word_wrap(true);
+        assert_eq!(wrapped_desc.align_y, AlignY::Top);
+        let (quads, decos) = text_ctx.shape_rich_line(&wrapped_desc);
+        assert!(!quads.is_empty(), "wrapped rich text must emit glyph quads");
+        assert!(
+            !decos.is_empty(),
+            "wrapped rich text must emit span decorations"
+        );
+    }
+
+    #[test]
+    fn code_editor_highlighted_line_uses_continuous_monospace_shaping() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let line = r#"let value = "hello_world"; // comment"#;
+        let mut buckets: Vec<(unbound_theme::Token, Vec<GlyphQuad>)> = Vec::new();
+        shape_highlighted_code_line(
+            &mut text_ctx,
+            &mut buckets,
+            None,
+            unbound_text::syntax::SyntaxLanguage::Rust,
+            unbound_text::syntax::LineHighlightState::default(),
+            0,
+            line,
+            None,
+            48.0,
+            0.0,
+            8.0,
+            20.0,
+            13.0,
+            44.0,
+            640.0,
+        );
+        assert!(
+            buckets.len() >= 2,
+            "highlighted Rust line must emit multiple token color buckets, got {}",
+            buckets.len()
+        );
+        // 收集所有字形并按 X 排序，验证连续等宽塑形下不存在剧烈重叠或异常大断层。
+        let mut xs: Vec<(f32, f32)> = buckets
+            .iter()
+            .flat_map(|(_, quads)| quads.iter().map(|q| (q.rect.origin.x, q.rect.size.x)))
+            .collect();
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(xs.len() >= 10, "expected glyph quads for code line");
+        for pair in xs.windows(2) {
+            let gap = pair[1].0 - pair[0].0;
+            assert!(
+                gap >= -1.0,
+                "consecutive monospace glyphs must not heavily overlap: {pair:?}"
+            );
+        }
     }
 }

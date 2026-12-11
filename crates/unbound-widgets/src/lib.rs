@@ -36,6 +36,7 @@ pub mod search_box;
 pub mod shell;
 #[cfg(feature = "parity-fixtures")]
 pub mod slot_fixture;
+pub mod snapshot;
 pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
@@ -45,6 +46,12 @@ pub mod tree_search_filter;
 pub mod vertical_tab_strip;
 pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
+
+pub use snapshot::{
+    DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
+    DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
+    ElementPrimitiveSnapshot, compose_drag_snapshot,
+};
 
 #[cfg(feature = "parity-fixtures")]
 pub use slot_fixture::{
@@ -126,11 +133,16 @@ pub use column_header_bar::{
     emit_column_header_bar_chrome, emit_column_header_bar_text_layer,
 };
 pub use drag_hud::{
+    DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
+    DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
+    DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY, DRAG_COUNT_BADGE_MIN_WIDTH_DP,
     DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET, DRAG_HUD_MAX_WIDTH,
     DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT, DRAG_HUD_THREE_LINE_HEIGHT,
-    DRAG_HUD_TWO_LINE_HEIGHT, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens,
-    DragHudTone, ExternalDropHint, build_drag_hud_layout, emit_drag_feedback_hud,
-    emit_drag_feedback_hud_with_text, position_drag_hud_rect,
+    DRAG_HUD_TWO_LINE_HEIGHT, DragCompositeLayout, DragCompositeLayoutConfig,
+    DragCompositeQuadrant, DragCountBadgeLayout, DragFeedbackHudLayout, DragFeedbackHudSpec,
+    DragHudPlacement, DragHudTokens, DragHudTone, DragPreviewSource, ExternalDropHint,
+    build_drag_hud_layout, emit_drag_composite, emit_drag_feedback_hud,
+    emit_drag_feedback_hud_with_text, format_drag_count_badge, position_drag_hud_rect,
 };
 pub use draw_list::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, Draw2dColor, Draw2dCommand,
@@ -181,22 +193,26 @@ pub use title_bar::{
 };
 pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use vertical_tab_strip::{
-    VERTICAL_COLOR_GROUP_BAR_WIDTH, VERTICAL_COLOR_GROUP_HEADER_HEIGHT,
-    VERTICAL_PINNED_TILE_COMPACT_SIZE, VERTICAL_PINNED_TILE_GAP, VERTICAL_PINNED_TILE_SIZE,
-    VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_FLYOUT_BLUR,
-    VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
+    VERTICAL_COLOR_GROUP_ACTION_SIZE, VERTICAL_COLOR_GROUP_BAR_WIDTH,
+    VERTICAL_COLOR_GROUP_HEADER_HEIGHT, VERTICAL_PINNED_TILE_COMPACT_SIZE,
+    VERTICAL_PINNED_TILE_GAP, VERTICAL_PINNED_TILE_SIZE, VERTICAL_STRIP_COLLAPSED_WIDTH,
+    VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_DIVIDER_HEIGHT, VERTICAL_STRIP_FLYOUT_BLUR,
+    VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_HOVER_CLOSE_DELAY_MS,
+    VERTICAL_STRIP_HOVER_OPEN_DELAY_MS, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
     VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
-    VerticalTabStripLayout, VerticalTabStripWidget, vertical_tab_flyout_overlay_node,
-    vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node, vertical_tab_scroll_area_node,
-    vertical_tab_workspace_menu_node,
+    VerticalColorGroupHeaderControls, VerticalTabStripHoverState, VerticalTabStripLayout,
+    VerticalTabStripWidget, vertical_tab_flyout_overlay_node, vertical_tab_pin_toggle_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, vertical_tab_workspace_menu_node,
 };
 pub use workspace_chrome::{
-    ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState,
-    ColorGroupHeaderLayout, DEFAULT_CHROME_COLLAPSE_DWELL_MS, DEFAULT_CHROME_COLLAPSE_FADE_MS,
-    DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS, FusedTitleBarLayout,
-    NestedFrameMetrics, WORKSPACE_ADD_BUTTON_WIDTH, WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
-    WORKSPACE_COLOR_GROUP_HEADER_GAP, WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH,
-    WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH, WORKSPACE_OVERFLOW_BUTTON_HEIGHT,
+    COLOR_GROUP_EDITOR_POPOVER_HEIGHT, COLOR_GROUP_EDITOR_POPOVER_WIDTH, ChromeCollapseConfig,
+    ChromeCollapseInput, ChromeCollapsePhase, ChromeCollapseState, ColorGroupEditorPopoverGeometry,
+    ColorGroupEditorPopoverWidget, ColorGroupHeaderLayout, DEFAULT_CHROME_COLLAPSE_DWELL_MS,
+    DEFAULT_CHROME_COLLAPSE_FADE_MS, DEFAULT_CHROME_EDGE_TRIGGER_DP, DEFAULT_CHROME_SLIDE_IN_MS,
+    FusedTitleBarLayout, NestedFrameMetrics, WORKSPACE_ADD_BUTTON_WIDTH,
+    WORKSPACE_COLOR_GROUP_BAR_HEIGHT, WORKSPACE_COLOR_GROUP_HEADER_GAP,
+    WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH, WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH,
+    WORKSPACE_COLOR_GROUP_PALETTE_LEN, WORKSPACE_OVERFLOW_BUTTON_HEIGHT,
     WORKSPACE_OVERFLOW_BUTTON_WIDTH, WORKSPACE_PINNED_DIVIDER_GAP, WORKSPACE_PINNED_TAB_WIDTH,
     WORKSPACE_STRIP_BUTTON_GAP, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH,
     WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY, WORKSPACE_Z_FUSED_TAB_STRIP,
@@ -204,7 +220,12 @@ pub use workspace_chrome::{
     WORKSPACE_Z_WINDOW_CONTENT_OVERLAY, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
     WorkspaceTabColorGroupTag, WorkspaceTabStripHit, WorkspaceTabStripLayout,
     WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    compute_fused_title_bar_layout, format_unnamed_nested_title, workspace_color_group_header_node,
+    compute_fused_title_bar_layout, format_unnamed_nested_title, workspace_color_group_add_node,
+    workspace_color_group_contrast_fg, workspace_color_group_edit_node,
+    workspace_color_group_editor_close_group_node, workspace_color_group_editor_input_node,
+    workspace_color_group_editor_overlay_node, workspace_color_group_editor_swatch_node,
+    workspace_color_group_editor_ungroup_node, workspace_color_group_header_node,
+    workspace_color_group_preset_name, workspace_color_group_preset_rgba,
     workspace_overflow_item_node, workspace_tab_actions_node, workspace_tab_add_node,
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
 };
@@ -1076,8 +1097,9 @@ pub use code_editor::{
     CODE_EDITOR_DEFAULT_FONT_SIZE, CODE_EDITOR_MAX_UNDO_SNAPSHOTS,
     CODE_EDITOR_MAX_UNDO_TOTAL_BYTES, CodeEditorDesc, CodeEditorState, CodeHighlightProvider,
     CodeHighlightSpan, CodeHighlighter, LanguageHighlighter, char_display_cols, emit_code_editor,
-    emit_code_editor_colored, gutter_width_for_lines, line_visual_cols_up_to,
-    monospace_col_advance, render_code_editor_with_blink, render_code_editor_with_colored_glyphs,
+    emit_code_editor_colored, gutter_width_for_digits, gutter_width_for_lines,
+    line_visual_cols_up_to, monospace_col_advance, render_code_editor_with_blink,
+    render_code_editor_with_colored_glyphs,
 };
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
@@ -1686,8 +1708,10 @@ pub use settings_expander::{
     SettingsExpanderState, shape_and_emit_settings_expander,
 };
 pub use settings_preview_card::{
-    SETTINGS_PREVIEW_CARD_HEIGHT, SETTINGS_PREVIEW_CARD_RADIUS, SETTINGS_PREVIEW_CARD_WIDTH,
-    SETTINGS_PREVIEW_WINDOW_RADIUS, SettingsPreviewCardDesc, emit_settings_preview_card,
+    PreviewBackdropVisual, SETTINGS_PREVIEW_CARD_HEIGHT, SETTINGS_PREVIEW_CARD_RADIUS,
+    SETTINGS_PREVIEW_CARD_WIDTH, SETTINGS_PREVIEW_WINDOW_RADIUS, SettingsPreviewCardDesc,
+    background_fit_to_object_fit, emit_settings_preview_card,
+    render_settings_preview_card_with_assets,
 };
 pub use theme_mode_toggle::{
     THEME_MODE_TOGGLE_DEFAULT_SIZE, THEME_MODE_TOGGLE_ICON_GAP, THEME_MODE_TOGGLE_LABEL_FONT_SIZE,

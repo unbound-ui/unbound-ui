@@ -95,82 +95,22 @@ pub enum AccentMode {
     Custom(u32),
 }
 
-/// 窗口后景材质偏好。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum BackdropPreferenceKind {
-    /// Windows 11 标准 Mica 云母材质（默认）。
-    #[default]
-    Mica,
-    /// Windows 11 Tabbed（Mica Alt）高对比度云母材质。
-    Tabbed,
-    /// 透明模糊 Acrylic 亚克力材质。
-    Acrylic,
-    /// 禁用系统后景材质，使用纯色表面。
-    None,
-}
+pub use unbound_theme::BackdropPreferenceKind;
 
-impl BackdropPreferenceKind {
-    /// 结合只读系统透明策略解析对应的平台窗口后景材质。
-    #[must_use]
-    pub const fn to_window_backdrop(
-        self,
-        system_transparency_enabled: bool,
-    ) -> unbound_platform::WindowBackdropMaterial {
-        if !system_transparency_enabled {
-            return unbound_platform::WindowBackdropMaterial::None;
-        }
-        match self {
-            Self::Mica => unbound_platform::WindowBackdropMaterial::Mica,
-            Self::Tabbed => unbound_platform::WindowBackdropMaterial::Tabbed,
-            Self::Acrylic => unbound_platform::WindowBackdropMaterial::Acrylic,
-            Self::None => unbound_platform::WindowBackdropMaterial::None,
-        }
+/// 结合只读系统透明策略将 [`BackdropPreferenceKind`] 解析为平台窗口后景材质。
+#[must_use]
+pub const fn backdrop_preference_to_window_backdrop(
+    kind: BackdropPreferenceKind,
+    system_transparency_enabled: bool,
+) -> unbound_platform::WindowBackdropMaterial {
+    if !system_transparency_enabled {
+        return unbound_platform::WindowBackdropMaterial::None;
     }
-}
-
-/// 顶层界面风格快捷预设（一键联动窗口后景材质与内部表面材质，ADR-0085）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum AppearanceStylePreset {
-    /// 毛玻璃：`Mica` 窗口后景 + `Acrylic` 表面材质（默认）。
-    #[default]
-    Acrylic,
-    /// 经典纯色：`None` 窗口后景 + `Solid` 表面材质。
-    Solid,
-    /// 通透薄纱：`Mica` 窗口后景 + `Translucent` 表面材质。
-    Translucent,
-    /// 极简扁平：`None` 窗口后景 + `Flat` 表面材质。
-    Flat,
-    /// 自定义：用户单独微调窗口后景或表面材质后自动回落。
-    Custom,
-}
-
-impl AppearanceStylePreset {
-    /// 四档可一键切换的内置风格预设（不含 `Custom`）。
-    pub const BUILTIN_PRESETS: [Self; 4] =
-        [Self::Acrylic, Self::Solid, Self::Translucent, Self::Flat];
-
-    /// 根据当前窗口后景偏好与表面材质风格判定所属预设；不匹配任一内置组合时返回 [`Self::Custom`]。
-    #[must_use]
-    pub const fn detect(backdrop: BackdropPreferenceKind, surface_style: SurfaceStyle) -> Self {
-        match (backdrop, surface_style) {
-            (BackdropPreferenceKind::Mica, SurfaceStyle::Acrylic) => Self::Acrylic,
-            (BackdropPreferenceKind::None, SurfaceStyle::Solid) => Self::Solid,
-            (BackdropPreferenceKind::Mica, SurfaceStyle::Translucent) => Self::Translucent,
-            (BackdropPreferenceKind::None, SurfaceStyle::Flat) => Self::Flat,
-            _ => Self::Custom,
-        }
-    }
-
-    /// 返回内置快捷预设对应的 `(BackdropPreferenceKind, SurfaceStyle)` 组合；[`Self::Custom`] 返回 `None`。
-    #[must_use]
-    pub const fn pair(self) -> Option<(BackdropPreferenceKind, SurfaceStyle)> {
-        match self {
-            Self::Acrylic => Some((BackdropPreferenceKind::Mica, SurfaceStyle::Acrylic)),
-            Self::Solid => Some((BackdropPreferenceKind::None, SurfaceStyle::Solid)),
-            Self::Translucent => Some((BackdropPreferenceKind::Mica, SurfaceStyle::Translucent)),
-            Self::Flat => Some((BackdropPreferenceKind::None, SurfaceStyle::Flat)),
-            Self::Custom => None,
-        }
+    match kind {
+        BackdropPreferenceKind::Mica => unbound_platform::WindowBackdropMaterial::Mica,
+        BackdropPreferenceKind::Tabbed => unbound_platform::WindowBackdropMaterial::Tabbed,
+        BackdropPreferenceKind::Acrylic => unbound_platform::WindowBackdropMaterial::Acrylic,
+        BackdropPreferenceKind::None => unbound_platform::WindowBackdropMaterial::None,
     }
 }
 
@@ -207,21 +147,6 @@ impl Default for AppearanceSettings {
 }
 
 impl AppearanceSettings {
-    /// 根据当前 `backdrop` 与 `surface_style` 组合判定当前激活的界面风格快捷预设。
-    #[must_use]
-    pub const fn active_style_preset(&self) -> AppearanceStylePreset {
-        AppearanceStylePreset::detect(self.backdrop, self.surface_style)
-    }
-
-    /// 一键应用界面风格快捷预设，同步更新 `backdrop` 与 `surface_style`；
-    /// 传入 [`AppearanceStylePreset::Custom`] 时保持当前配置不变。
-    pub fn apply_style_preset(&mut self, preset: AppearanceStylePreset) {
-        if let Some((backdrop, surface_style)) = preset.pair() {
-            self.backdrop = backdrop;
-            self.surface_style = surface_style;
-        }
-    }
-
     /// 将自定义 RGB 色值前置加入最近使用列表，自动规范化为 24 位 RGB、去重并裁剪至最多 6 个。
     pub fn push_recent_accent(&mut self, rgb: u32) {
         let normalized = rgb & RGB24_MASK;

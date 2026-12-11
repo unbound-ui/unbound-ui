@@ -71,20 +71,6 @@ pub struct SettingsStrings {
     pub theme_dark: &'static str,
     /// 主题：高对比度。
     pub theme_high_contrast: &'static str,
-    /// 界面风格快捷预设行标题。
-    pub style_preset_label: &'static str,
-    /// 界面风格快捷预设行说明副标题。
-    pub style_preset_description: &'static str,
-    /// 界面风格快捷预设：毛玻璃（Mica + Acrylic）。
-    pub style_preset_acrylic: &'static str,
-    /// 界面风格快捷预设：经典纯色（None + Solid）。
-    pub style_preset_solid: &'static str,
-    /// 界面风格快捷预设：通透薄纱（Mica + Translucent）。
-    pub style_preset_translucent: &'static str,
-    /// 界面风格快捷预设：极简扁平（None + Flat）。
-    pub style_preset_flat: &'static str,
-    /// 界面风格快捷预设：自定义组合。
-    pub style_preset_custom: &'static str,
     /// 表面材质行标题。
     pub surface_style_label: &'static str,
     /// 表面材质行说明副标题。
@@ -135,6 +121,8 @@ pub struct SettingsStrings {
     pub background_no_picture_selected: &'static str,
     /// 未选择幻灯片相册目录时的占位提示。
     pub background_no_album_folder_selected: &'static str,
+    /// 未选择动态背景视频时的占位提示。
+    pub background_no_video_selected: &'static str,
     /// 通用「应用」按钮标签。
     pub action_apply: &'static str,
     /// 背景模式：图片。
@@ -143,10 +131,14 @@ pub struct SettingsStrings {
     pub background_solid_color: &'static str,
     /// 背景模式：幻灯片放映。
     pub background_slideshow: &'static str,
+    /// 背景模式：动态视频。
+    pub background_video: &'static str,
     /// 浏览背景图片按钮标签。
     pub background_browse_picture: &'static str,
     /// 浏览幻灯片目录按钮标签。
     pub background_browse_folder: &'static str,
+    /// 浏览背景视频按钮标签。
+    pub background_browse_video: &'static str,
     /// 背景契合方式标题。
     pub background_fit_label: &'static str,
     /// 契合方式：填充。
@@ -355,9 +347,9 @@ impl SettingsStrings {
         toggle_off: "Off",
 
         appearance_title: "Appearance",
-        appearance_description: "Theme mode, style presets, surface material, accent colors, and backdrop material",
+        appearance_description: "Theme mode, surface material, accent colors, and backdrop material",
         background_title: "Background",
-        background_description: "Wallpaper image, solid color, slideshow, and readability scrim",
+        background_description: "Wallpaper image, solid color, slideshow, video, and readability scrim",
         display_title: "Display & Fonts",
         display_description: "Interface zoom scale, UI typeface, monospace font, and text scale",
         language_title: "Language",
@@ -375,13 +367,6 @@ impl SettingsStrings {
         theme_light: "Light",
         theme_dark: "Dark",
         theme_high_contrast: "High contrast",
-        style_preset_label: "Interface style preset",
-        style_preset_description: "Switch window backdrop and surface material together",
-        style_preset_acrylic: "Acrylic (Mica + Frosted)",
-        style_preset_solid: "Classic Solid",
-        style_preset_translucent: "Translucent Veil",
-        style_preset_flat: "Minimal Flat",
-        style_preset_custom: "Custom",
         surface_style_label: "Surface material",
         surface_style_description: "Choose how cards, panels, and overlays are rendered",
         surface_style_acrylic: "Acrylic (Frosted)",
@@ -407,12 +392,15 @@ impl SettingsStrings {
         background_follow_desktop_description: "Syncs with desktop wallpaper and Mica / Acrylic backdrop materials",
         background_no_picture_selected: "No picture selected",
         background_no_album_folder_selected: "No album folder selected",
+        background_no_video_selected: "No video selected",
         action_apply: "Apply",
         background_picture: "Picture",
         background_solid_color: "Solid color",
         background_slideshow: "Slideshow",
+        background_video: "Video",
         background_browse_picture: "Browse photos",
         background_browse_folder: "Browse folder",
+        background_browse_video: "Browse video",
         background_fit_label: "Choose a fit",
         background_fit_fill: "Fill",
         background_fit_fit: "Fit",
@@ -524,9 +512,9 @@ impl SettingsStrings {
         toggle_off: "关",
 
         appearance_title: "外观",
-        appearance_description: "主题模式、界面风格预设、表面材质、强调色与窗口后景材质",
+        appearance_description: "主题模式、表面材质、强调色与窗口后景材质",
         background_title: "背景",
-        background_description: "背景图片、纯色、幻灯片放映与前景可读性薄纱",
+        background_description: "背景图片、纯色、幻灯片放映、动态视频与前景可读性薄纱",
         display_title: "显示与字体",
         display_description: "界面缩放比例、界面字体、等宽字体与文字大小缩放",
         language_title: "语言",
@@ -544,13 +532,6 @@ impl SettingsStrings {
         theme_light: "浅色",
         theme_dark: "深色",
         theme_high_contrast: "高对比度",
-        style_preset_label: "界面风格预设",
-        style_preset_description: "一键联动切换窗口后景与内部表面材质风格",
-        style_preset_acrylic: "毛玻璃 (Mica + 亚克力)",
-        style_preset_solid: "经典纯色",
-        style_preset_translucent: "通透薄纱",
-        style_preset_flat: "极简扁平",
-        style_preset_custom: "自定义",
         surface_style_label: "表面材质",
         surface_style_description: "选择卡片、侧栏面板与浮层的内部表面材质风格",
         surface_style_acrylic: "毛玻璃 (Acrylic)",
@@ -576,12 +557,15 @@ impl SettingsStrings {
         background_follow_desktop_description: "与桌面壁纸及云母 / 亚克力后景材质同步",
         background_no_picture_selected: "尚未选择图片",
         background_no_album_folder_selected: "尚未选择相册文件夹",
+        background_no_video_selected: "尚未选择视频",
         action_apply: "应用",
         background_picture: "图片",
         background_solid_color: "纯色",
         background_slideshow: "幻灯片放映",
+        background_video: "视频",
         background_browse_picture: "浏览照片",
         background_browse_folder: "浏览文件夹",
+        background_browse_video: "浏览视频",
         background_fit_label: "选择契合方式",
         background_fit_fill: "填充",
         background_fit_fit: "适应",

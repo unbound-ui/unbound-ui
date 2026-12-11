@@ -8,13 +8,13 @@
 
 1. **三层语义表面角色（`SurfaceRole`）**：按视觉层级与 GPU 成本将应用内容器底板划分为 `Card`（内容卡片与分组框）、`Panel`（侧栏、抽屉、工具面板等大面积结构面）与 `Overlay`（菜单、Popover、下拉框、对话框、OSD 等浮层）。
 2. **四档内置表面材质风格（`SurfaceStyle`）与开放物理配方（`SurfaceRecipe`）**：
-   - `Acrylic`（毛玻璃）：`Overlay` 与 `Panel` 启用 ADR-0069 应用内实时亚克力模糊、明度混合、微噪点与高光描边；`Card` 默认采用半透明透底薄纱与 1px 顶部微高光描边（静止页面 0 常驻模糊 Pass，透出底层 Mica 或自定义壁纸；悬浮于动态画布之上的卡片可升级为 `Panel` 或显式 `SurfaceOverride` 启用真实模糊）。
+   - `Acrylic`（毛玻璃）：`Overlay` 与 `Panel` 启用 ADR-0069 应用内实时亚克力模糊、明度混合、微噪点与高光描边（并在透明 DWM Mica/Tabbed 穿透区通过预乘感知连续 Alpha 保留底层后景透出）；`Card` 默认采用半透明透底薄纱且取消顶部 1px 高光白线（静止页面 0 常驻模糊 Pass，透出底层 Mica 或自定义壁纸；悬浮于动态画布之上的卡片可升级为 `Panel` 或显式 `SurfaceOverride` 启用真实模糊）。
    - `Solid`（不透明纯色）：全站零模糊不透明实色表面 + 1px 描边 + 海拔阴影。
    - `Translucent`（无模糊半透明薄纱）：保留通透透色感但不触发 GPU 模糊 Pass，无噪点、低功耗。
    - `Flat`（扁平纯色）：不透明实色 + 弱化/取消阴影，纯靠明度阶梯与细描边分层。
    - 底层在 `unbound-theme` 开放 `SurfaceRecipe` 结构供主题或局部控件定制；外观设置页首期仅暴露 4 档预设以保障文字 WCAG 对比度安全。
 3. **声明式表面原语（`SurfaceChrome`）与统一解析边界**：控件层仅声明 `SurfaceRole`、几何矩形、圆角、海拔、Z 值及可选局部 `SurfaceOverride` 逃生舱，禁止各控件各自硬编码模糊判断或釉面透明度；由底层统一解析器结合当前 `SurfaceStyle`、`ThemeKind` 与系统透明策略一次性生成填充、描边、阴影及按需 `BackdropRequest`。
-4. **移除外观页手动「透明效果」开关，收敛为只读系统透明策略闸门**：外观设置页提供顶层「界面风格快捷预设」（一键联动 `backdrop` 与 `surface_style`）及下方独立的「表面材质」与「窗口后景」微调项，同步驱动 `SettingsPreviewCard` 实时预览与双语全局搜索；彻底移除与云母/毛玻璃语义重叠的手动「透明效果」开关，底层保留只读的 OS `EnableTransparency` 与 `ThemeKind::HighContrast` 运行时降级闸门——触发时无损回退至 `Solid` 纯色且不篡改用户保存的 `backdrop` / `surface_style` 偏好（旧配置 JSON 保持向后兼容反序列化）。
+4. **移除外观页手动「透明效果」开关与顶层「界面风格预设」，收敛为正交双轴配置与只读系统透明策略闸门**：外观设置页仅保留正交独立的「表面材质（`surface_style`）」与「窗口后景（`backdrop`）」两项配置（彻底移除顶层联动预设 `AppearanceStylePreset`，避免与两轴独立配置产生概念重叠），同步驱动 `SettingsPreviewCard` 实时预览与双语全局搜索；彻底移除与云母/毛玻璃语义重叠的手动「透明效果」开关，底层保留只读的 OS `EnableTransparency` 与 `ThemeKind::HighContrast` 运行时降级闸门——触发时无损回退至 `Solid` 纯色且不篡改用户保存的 `backdrop` / `surface_style` 偏好（旧配置 JSON 保持向后兼容反序列化）。
 
 ## Considered Options
 
@@ -25,4 +25,4 @@
 ## Consequences
 
 - **统一底层架构与零视觉死角**：全部 `Overlay`、`Panel`、`Card` 核心原语一次性迁移至 `SurfaceChrome`，并消除此前关闭透明时浮层前景釉面与后端模糊不同步的隐患。
-- **与 ADR-0079 的演进关系**：本 ADR 更新了 ADR-0079 中外观设置页的控件布局，移除前端手动透明开关并引入 `surface_style: SurfaceStyle` 与顶层风格预设；`unbound-platform::system_prefers_transparency()` 与 `PlatformEvent::TransparencyChanged` 继续作为只读系统策略信号保留。
+- **与 ADR-0079 的演进关系**：本 ADR 更新了 ADR-0079 中外观设置页的控件布局，移除前端手动透明开关与顶层风格预设，仅保留正交的 `surface_style: SurfaceStyle` 与 `backdrop`；`unbound-platform::system_prefers_transparency()` 与 `PlatformEvent::TransparencyChanged` 继续作为只读系统策略信号保留。

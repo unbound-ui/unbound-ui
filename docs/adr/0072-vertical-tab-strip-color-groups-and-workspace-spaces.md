@@ -59,3 +59,27 @@
 
 - `unbound-workspace`、`unbound-widgets`、`unbound-app` 与 `unbound-ui` 将按三期渐进演进：一期落地内核模型（色彩组 + 垂直栏布局策略 + 标准右键菜单与 `ShortcutHint` 接入），二期落地垂直标签栏视觉控件、悬停亚克力展开、主轴镜像实时拆窗/Dock 与左上角标签操作搜索浮层，三期落地命名工作空间管理器、单活切换/新窗打开、版本化快照协议与 Showcase 交互示例。
 - 所有新增滚动区域与可恢复布局偏好必须遵循 ADR-0062 显式声明持久化策略，所有交互验收必须经由 `VirtualDesktopHarness` 与真实指针命中链路完成（遵守反作弊端到端 UX 质检红线）。
+
+## Revision Addendum（Spec #1143：领域正名、Edge 垂直栏精修、慢拖成组与三态休眠规范）
+
+为彻底消除底层单窗布局树与面向用户命名工作区的术语歧义，并将垂直标签栏交互、慢拖自动成组、顶层双入口作用域与后台休眠沉淀为可验证不变量，对本 ADR 作出如下正式修订：
+
+1. **领域正名（`WindowLayout` vs `Workspace`）**：
+   - 原底层单窗口分屏/标签布局引擎正式正名为 **`WindowLayout`**（`unbound_workspace::WindowLayout`），在过渡期内保留 `pub type Workspace = WindowLayout;` 类型别名以确保现有下游调用零破坏编译。
+   - 面向用户的 Edge 式命名布局集合正式扶正为 **`Workspace`**（`unbound_workspace::spaces::Workspace`，根重导出为 `NamedWorkspace` / `WorkspaceSpace`），进程级管理器正名为 **`WorkspaceManager`**（`WorkspaceSpaceManager`），标识与图标分别提供 `WorkspaceId` / `WorkspaceIcon` 正名。
+
+2. **全局单活与三态休眠状态机（`Active` / `WarmSuspended` / `ColdSnapshot`）**：
+   - 严格维持**每窗单工作区**与**全进程单活**：请求已在另一窗口打开的工作区统一返回 `FocusExistingWindow(WindowId)`，杜绝跨窗双写。
+   - 命名工作区实行三态生命周期（`WorkspaceHibernationState`）：
+     - **`Active(WindowId)`**：当前挂载在目标窗口运行并参与布局与渲染；
+     - **`WarmSuspended`**：从窗口切走或副窗挂起时立即进入内存热缓存（默认上限 `DEFAULT_WARM_SUSPENDED_LRU_CAPACITY = 3`），保留轻量 `WindowLayout`、`ClosedTabHistory` 与 `content_snapshots` 以支持毫秒级 `WarmResumed`，同时立即派发 `WorkspaceLifecycleTransition::Suspended` 钩子供宿主释放重型纹理或暂停后台任务；
+     - **`ColdSnapshot`**：从未打开或超出 `LRU = 3` 被淘汰（派发 `EvictedToColdSnapshot`）的工作区仅保留纯数据版本化快照（`WorkspaceSpacesSnapshot`），零运行时布局实例、零后台帧布局与渲染、严守 ADR-0062 零磁盘 I/O，再次切入时触发 `ColdHydrated` 懒激活。
+
+3. **Edge 风格垂直标签栏视觉精修与窗口顶层双入口唯一性**：
+   - **窗口顶层 Chrome 双入口不变量**：左上角 `v` 标签操作菜单（`TabActionsFlyout`）与命名工作区切换药丸（`WorkspaceSpacesFlyout`，`workspace_switcher_pill_key`）严格归属**窗口顶层 Chrome**、每窗唯一；水平/垂直多窗格分屏子窗格与嵌套工作台严禁重复绘制顶层双入口。标签搜索（`Ctrl+Shift+A`）聚合当前工作区全部窗格并支持跨窗格激活聚焦。
+   - **视觉与防抖不变量**：右上角提供固定/折叠切换按钮（`<|` / `Pin`）；顶部固定标签网格下方绘制 `1px` 水平分割线；`+ New Tab`（右侧附 `Ctrl+T` 提示）配备双态 `1px` 分割线（未溢出紧跟末标签、溢出吸底固定）；未固定 `48dp` 窄图标条由 `VerticalTabStripHoverState` 驱动 **`120ms` 悬停展开应用内亚克力浮层 / `200ms` 移出收起**，且在右键菜单、`ColorGroupEditorPopover`、`TabActionsFlyout`、`WorkspaceSpacesFlyout` 或拖拽会话打开时强制 `locked_by_overlay = true` 绝不塌陷；垂直标签栏滚轮与 `ScrollChanged` 经 `VerticalTabStripLayout::apply_wheel_scroll` 联动滚动。
+
+4. **标签色彩组（`TabColorGroup`）9 色对齐、慢拖 `400ms` 自动成组与整组停靠**：
+   - 内置 **9 色 Fluent 2 语义色盘**（`TabGroupColor::rgba(dark_mode)`），标签栏组色、慢拖预览环与 `ColorGroupEditorPopoverWidget` 色板 1:1 精确对齐；水平栏使用 `2px` 组色线，垂直栏使用左侧 `3px` 组色条、紧凑组头药丸及右侧 `+`（组内新建）/`✎`（内联编辑）快捷按钮。
+   - **慢拖自动成组状态机（`SlowDragGroupStateMachine`）**：将非固定普通标签沿主轴（水平 X / 垂直 Y 镜像）划分为 **`25%` 前置重排 / `50%` 中心成组热区 / `25%` 后置重排**；停留 `< 400ms` 仅触发重排不误成组，满 `400ms` 显示 `2px` 组色轮廓预览环（`group_merge_preview`），松手自动新建色彩组并**立即弹出 `ColorGroupEditorPopoverWidget`**（支持命名、9 色切换、`Ungroup`、`Close Group`、`Enter` 确认与 `Esc` 保留默认）；右键新建色彩组同样自动弹出该气泡；固定标签双向免疫成组。
+   - **整组实时拖拽与四边停靠**：拖动色彩组标题头药丸支持同栏整组重排、垂直栏横向偏离超 `36dp` 实时拆窗、拖入他窗标签栏整组合入及拖向四边内容区形成独立分屏窗格。

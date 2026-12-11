@@ -25,11 +25,12 @@ pub use presets::{
     AccentBrand, CANONICAL_SCALE_STEPS, ProductPreset, snap_ui_scale, step_ui_scale,
 };
 pub use settings_model::{
-    BackgroundFit, BackgroundMode, BackgroundSettings, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
-    DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
-    MAX_ANIMATION_SPEED, MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE, MotionSettings,
-    ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
-    compute_readability_scrim, compute_readability_scrim_for_surface,
+    BackdropPreferenceKind, BackgroundFit, BackgroundMode, BackgroundSettings,
+    CustomBackdropFusionParams, DEFAULT_BACKGROUND_SCRIM_STRENGTH, DEFAULT_SLIDESHOW_INTERVAL_SECS,
+    DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings, MAX_ANIMATION_SPEED, MAX_FONT_SCALE,
+    MAX_RECENT_PICTURES, MIN_FONT_SCALE, MotionSettings, ReducedMotionMode, ThemePreference,
+    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, compute_readability_scrim,
+    compute_readability_scrim_for_surface, resolve_custom_backdrop_fusion,
 };
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
 pub use surface::{SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle};
@@ -860,6 +861,19 @@ impl Palette {
     #[must_use]
     pub fn entries(&self) -> &[Color] {
         &self.entries
+    }
+
+    /// 按当前窗口是否处于透明 DWM（Mica/Tabbed）后景态返回校准后的调色板。
+    ///
+    /// 仅在 `ThemeKind::Dark` 且 `transparent_backdrop == true` 时启用 `mica_veil` 校准，
+    /// 消除 `B8G8R8A8_SRGB` 透明交换链在 DWM 预乘合成中的二次提亮偏差。
+    #[must_use]
+    pub fn with_transparent_mica_calibration(&self, transparent_backdrop: bool) -> Self {
+        let mut calibrated = self.clone();
+        if transparent_backdrop && calibrated.kind == ThemeKind::Dark {
+            crate::win11::apply_transparent_mica_dark_calibration(&mut calibrated.entries);
+        }
+        calibrated
     }
 
     /// 从 8 位 sRGB 分量构建调色板。
@@ -1711,6 +1725,19 @@ impl ThemeSet {
     }
 
     /// 指定主题对应的调色板。
+    /// 返回按透明 DWM（Mica/Tabbed）后景态校准深色调色板后的主题集副本。
+    #[must_use]
+    pub fn with_transparent_mica_calibration(&self, transparent_backdrop: bool) -> Self {
+        if !transparent_backdrop {
+            return self.clone();
+        }
+        Self {
+            light: self.light.clone(),
+            dark: self.dark.with_transparent_mica_calibration(true),
+            high_contrast: self.high_contrast.clone(),
+        }
+    }
+
     #[must_use]
     pub fn palette(&self, kind: ThemeKind) -> &Palette {
         match kind {

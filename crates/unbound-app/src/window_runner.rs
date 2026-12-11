@@ -1036,7 +1036,10 @@ impl<A: Application> WindowedRunner<A> {
             applied_icon_dark: &mut self.applied_icon_dark,
         }
         .sync_appearance(&self.runtime, &self.theme_driver, window);
-        self.runtime.context_mut().backdrop_active = self.appearance.applied_clear_alpha() < 0.999;
+        let transparent_backdrop = self.appearance.applied_clear_alpha() < 0.999;
+        self.runtime.context_mut().backdrop_active = transparent_backdrop;
+        self.theme_driver
+            .set_transparent_backdrop(transparent_backdrop);
     }
 
     /// 判断给定平台窗口是否为原生弹出窗并返回其业务浮层 ID。
@@ -2607,6 +2610,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 window.request_redraw();
             }
             PlatformEvent::ThemeChanged { dark } => {
+                // 更新 OS 深色模式内存快照，供热路径纯内存读取。
+                self.runtime.context_mut().update_os_dark_mode(dark);
                 // 非客户区永远跟随系统（标题栏/边框由 DWM 绘制），
                 // 内容主题只在应用声明「跟随系统」时才切换。
                 if self.runtime.follows_system_theme() {
@@ -2617,6 +2622,39 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     });
                 }
                 self.sync_appearance(window);
+            }
+            PlatformEvent::SystemAccentChanged { color } => {
+                let accent =
+                    unbound_math::Color::from_srgb8(color[0], color[1], color[2], color[3]);
+                let _ = self.runtime.notify_system_accent_changed(accent);
+                self.sync_appearance(window);
+                window.request_redraw();
+            }
+            PlatformEvent::TransparencyChanged { enabled } => {
+                let _ = self.runtime.notify_system_transparency_changed(enabled);
+                self.sync_appearance(window);
+                window.request_redraw();
+            }
+            PlatformEvent::WallpaperChanged => {
+                let _ = self.runtime.notify_system_wallpaper_changed();
+                window.request_redraw();
+            }
+            PlatformEvent::DisplayTopologyChanged => {
+                let _ = self.runtime.notify_display_topology_changed();
+                window.request_redraw();
+            }
+            PlatformEvent::MonitorChanged { monitor_id } => {
+                let _ = self.runtime.notify_monitor_changed(monitor_id);
+                window.request_redraw();
+            }
+            PlatformEvent::VirtualDesktopChanged => {
+                let _ = self.runtime.notify_virtual_desktop_changed();
+                window.request_redraw();
+            }
+            PlatformEvent::HighContrastChanged { enabled } => {
+                let _ = self.runtime.notify_high_contrast_changed(enabled);
+                self.sync_appearance(window);
+                window.request_redraw();
             }
             PlatformEvent::FileHover(ev) => {
                 let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));

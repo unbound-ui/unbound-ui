@@ -2879,10 +2879,28 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
-            PlatformEvent::WallpaperChanged => {
+            PlatformEvent::WallpaperChanged
+            | PlatformEvent::DisplayTopologyChanged
+            | PlatformEvent::MonitorChanged { .. }
+            | PlatformEvent::VirtualDesktopChanged => {
                 self.ctx.dirty = true;
                 state.pacer.request_immediate(Instant::now());
                 window.request_redraw();
+                Flow::Continue
+            }
+            PlatformEvent::HighContrastChanged { enabled } => {
+                if self.theme_preference == ThemePreference::System {
+                    let target = if enabled {
+                        ThemeKind::HighContrast
+                    } else if unbound_platform::system_prefers_dark_mode().unwrap_or(true) {
+                        ThemeKind::Dark
+                    } else {
+                        ThemeKind::Light
+                    };
+                    self.ctx.set_theme(target);
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
                 Flow::Continue
             }
             PlatformEvent::ModifiersChanged(mods) => {

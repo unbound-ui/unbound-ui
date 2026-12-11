@@ -736,15 +736,15 @@ pub fn shape_and_emit_settings_expander(
     let mut items_chrome = None;
     if is_open {
         let items_r = desc.items_container_rect();
-        // 展开区顶边与头部底边重叠 1px，顶圆角归零 `[0, 0, r, r]`，共享单条 `1px Token::DIVIDER` 接缝。
+        // 取消 -1px 重叠，保留 1px 独立间隙并由头/体各自的深色 `Token::CARD_BORDER` 形成原生暗缝。
         let joined_items_r = Rect::new(
             items_r.origin.x,
-            header_r.max().y - 1.0,
+            header_r.max().y + 1.0,
             items_r.width(),
-            items_r.height() + 1.0,
+            items_r.height(),
         );
         let content_bg = EXPANDER_CONTENT_BG_TOKEN;
-        let content_border = Token::CONTROL_STROKE_SUBTLE;
+        let content_border = Token::CARD_BORDER;
         items_chrome = Some(
             SurfaceChrome::card(joined_items_r, z)
                 .with_node(node)
@@ -754,18 +754,6 @@ pub fn shape_and_emit_settings_expander(
                 .with_border_width(1.0)
                 .with_override_opt(desc.surface_override),
         );
-        // 头部与展开区共享的单条 1px 分隔接缝（消除双边框与内角发圆）。
-        primitives.push(surface(
-            Rect::new(
-                header_r.origin.x + 1.0,
-                header_r.max().y - 1.0,
-                (header_r.width() - 2.0).max(0.0),
-                1.0,
-            ),
-            0.0,
-            Token::DIVIDER,
-            z + 1,
-        ));
 
         let items_clip_idx = if progress < 0.999 && items_r.width() > 0.0 && items_r.height() > 0.0 {
             clips.push(GpuClipNode::from_aabb(items_r.to_min_max_array()));
@@ -786,7 +774,7 @@ pub fn shape_and_emit_settings_expander(
                         1.0,
                     ),
                     0.0,
-                    Token::DIVIDER,
+                    Token::CARD_BORDER,
                     z + 1,
                 ));
             }

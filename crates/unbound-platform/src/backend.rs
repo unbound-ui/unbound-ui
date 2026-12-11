@@ -468,6 +468,30 @@ pub(crate) mod style_bits {
     pub const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
     pub const WS_OVERLAPPEDWINDOW: u32 =
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    pub const CS_VREDRAW: u32 = 0x0001;
+    pub const CS_HREDRAW: u32 = 0x0002;
+    pub const CS_OWNDC: u32 = 0x0020;
+    pub const CS_CLASSDC: u32 = 0x0040;
+
+    /// Returns `true` when the window should use the dedicated Win32 ghost class without `CS_OWNDC`
+    /// so `WS_EX_LAYERED` never conflicts with `CS_OWNDC` or `CS_CLASSDC`.
+    #[must_use]
+    pub const fn should_use_layered_ghost_class(
+        role: crate::floating::WindowRole,
+        policy: crate::floating::FloatingWindowPolicy,
+    ) -> bool {
+        matches!(role, crate::floating::WindowRole::Ghost) || policy.click_through
+    }
+
+    /// Computes Win32 `WNDCLASSEXW::style` bits for either the standard or layered ghost window class.
+    #[must_use]
+    pub const fn window_class_style_bits(use_ghost_class: bool) -> u32 {
+        if use_ghost_class {
+            CS_HREDRAW | CS_VREDRAW
+        } else {
+            CS_HREDRAW | CS_VREDRAW | CS_OWNDC
+        }
+    }
 }
 
 /// 向窗口事件队列推入新事件，并对同类的窗口几何变化（`Resized`、`Moved`）与鼠标移动（`CursorMoved`）
@@ -708,7 +732,9 @@ mod win32 {
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-    use ::windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use ::windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    };
     use ::windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use ::windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
@@ -738,16 +764,17 @@ mod win32 {
         SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
         WINDOW_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_DPICHANGED, WM_DROPFILES, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-        WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
-        WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
-        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-        WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
-        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
-        WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
+        WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
+        WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT,
+        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT,
+        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
+        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP,
+        WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -765,6 +792,8 @@ mod win32 {
     const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
     /// 未公开的 Aero/Classic 非客户区边框绘制消息。
     const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
+    /// DWM 强调色/着色变化广播消息（`WM_DWMCOLORIZATIONCOLORCHANGED`）。
+    const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 
     /// `CreateWaitableTimerExW` 高分辨率定时器标志（Windows 10 1803+）。
     const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
@@ -1004,6 +1033,57 @@ mod win32 {
             )
         };
         status.is_ok() && data == 0
+    }
+
+    /// 查询系统当前是否开启高对比度模式（读 `HKCU\Control Panel\Accessibility\HighContrast\Flags` 十进制 `REG_SZ` 的 `HCF_HIGHCONTRASTON` 位 `0x1`）。
+    fn is_system_high_contrast() -> bool {
+        let mut buf = [0u16; 32];
+        let mut size = core::mem::size_of_val(&buf) as u32;
+        // SAFETY: `buf` 已初始化为 32 个 `u16`（64 字节），`size` 与缓冲区字节长度严格一致。
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Control Panel\\Accessibility\\HighContrast"),
+                w!("Flags"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast::<c_void>()),
+                Some(&raw mut size),
+            )
+        };
+        if status.is_err() || size < 2 {
+            return false;
+        }
+        let units = (size as usize / 2).min(buf.len());
+        let trimmed = &buf[..units];
+        let len = trimmed
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(trimmed.len());
+        String::from_utf16(&trimmed[..len])
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .is_some_and(|flags| (flags & 0x1) != 0)
+    }
+
+    /// 零 I/O 检测窗口所在显示器句柄是否变化，变化时推入 `PlatformEvent::MonitorChanged`。
+    fn check_and_emit_monitor_change(hwnd: HWND, data: &WindowUserData) {
+        use ::windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+        // SAFETY: `hwnd` 为当前消息所属有效窗口句柄，`MonitorFromWindow` 仅做纯句柄查询，无 I/O。
+        let monitor_id = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+        if monitor_id == 0 {
+            return;
+        }
+        let prev = data.last_monitor.get();
+        if prev == 0 {
+            data.last_monitor.set(monitor_id);
+        } else if prev != monitor_id {
+            data.last_monitor.set(monitor_id);
+            data.events
+                .borrow_mut()
+                .push(PlatformEvent::MonitorChanged { monitor_id });
+            data.redraw_requested.store(true, Ordering::Release);
+        }
     }
 
     /// 安全解码 `WM_SETTINGCHANGE` 的 `lparam` 宽字符串参数（限制最大长度防止越界扫描）。
@@ -1264,8 +1344,12 @@ mod win32 {
         last_system_dark: std::cell::Cell<Option<bool>>,
         /// 缓存的系统透明效果开关，用于 `WM_SETTINGCHANGE` 去重防抖。
         last_system_transparency: std::cell::Cell<Option<bool>>,
-        /// 缓存的系统强调色（sRGB8 RGBA），用于 `WM_SETTINGCHANGE` 去重防抖。
+        /// 缓存的系统强调色（sRGB8 RGBA），用于 `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED` 去重防抖。
         last_system_accent: std::cell::Cell<Option<[u8; 4]>>,
+        /// 缓存的系统高对比度模式状态，用于 `WM_THEMECHANGED` 去重防抖。
+        last_high_contrast: std::cell::Cell<Option<bool>>,
+        /// 缓存的窗口所在显示器句柄（`HMONITOR`），用于 `WM_MOVE` / `WM_WINDOWPOSCHANGED` 跨屏检测。
+        last_monitor: std::cell::Cell<isize>,
         is_ghost: bool,
         mouse_down_inside: std::cell::Cell<bool>,
         nc_mouse_down_or_sizemove: std::cell::Cell<bool>,
@@ -1602,12 +1686,20 @@ mod win32 {
             }
             WM_ENTERSIZEMOVE => {
                 data.nc_mouse_down_or_sizemove.set(true);
-                MainLoopHeartbeat::global().set_phase(MainLoopPhase::ModalLoop);
+                MainLoopHeartbeat::global().push_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_EXITSIZEMOVE => {
                 data.nc_mouse_down_or_sizemove.set(false);
-                MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);
+                MainLoopHeartbeat::global().pop_modal_loop();
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_ENTERMENULOOP => {
+                MainLoopHeartbeat::global().push_modal_loop();
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_EXITMENULOOP => {
+                MainLoopHeartbeat::global().pop_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_SIZE => {
@@ -1655,7 +1747,57 @@ mod win32 {
                 let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 push_coalesced_event(&mut data.events.borrow_mut(), PlatformEvent::Moved { x, y });
+                check_and_emit_monitor_change(hwnd, data);
                 LRESULT(0)
+            }
+            WM_WINDOWPOSCHANGED => {
+                check_and_emit_monitor_change(hwnd, data);
+                // 必须继续交由 `DefWindowProcW` 派生 `WM_SIZE` 与 `WM_MOVE`。
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_DISPLAYCHANGE => {
+                data.events
+                    .borrow_mut()
+                    .push(PlatformEvent::DisplayTopologyChanged);
+                data.redraw_requested.store(true, Ordering::Release);
+                check_and_emit_monitor_change(hwnd, data);
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_DWMCOLORIZATIONCOLORCHANGED => {
+                if let Some(color) = crate::system_accent::read_system_accent_srgb8()
+                    && data.last_system_accent.get() != Some(color)
+                {
+                    data.last_system_accent.set(Some(color));
+                    data.events
+                        .borrow_mut()
+                        .push(PlatformEvent::SystemAccentChanged { color });
+                    data.redraw_requested.store(true, Ordering::Release);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_THEMECHANGED => {
+                let mut events = data.events.borrow_mut();
+                let dark = is_system_dark_mode();
+                if data.last_system_dark.get() != Some(dark) {
+                    data.last_system_dark.set(Some(dark));
+                    events.push(PlatformEvent::ThemeChanged { dark });
+                }
+                let high_contrast = is_system_high_contrast();
+                if data.last_high_contrast.get() != Some(high_contrast) {
+                    data.last_high_contrast.set(Some(high_contrast));
+                    events.push(PlatformEvent::HighContrastChanged {
+                        enabled: high_contrast,
+                    });
+                }
+                if let Some(color) = crate::system_accent::read_system_accent_srgb8()
+                    && data.last_system_accent.get() != Some(color)
+                {
+                    data.last_system_accent.set(Some(color));
+                    events.push(PlatformEvent::SystemAccentChanged { color });
+                }
+                drop(events);
+                data.redraw_requested.store(true, Ordering::Release);
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_DPICHANGED => {
                 let new_dpi = (wparam.0 & 0xFFFF) as u32;
@@ -2381,6 +2523,8 @@ mod win32 {
             last_system_accent: std::cell::Cell::new(
                 crate::system_accent::read_system_accent_srgb8(),
             ),
+            last_high_contrast: std::cell::Cell::new(Some(is_system_high_contrast())),
+            last_monitor: std::cell::Cell::new(0),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
             mouse_down_inside: std::cell::Cell::new(false),
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
@@ -2741,6 +2885,8 @@ mod win32 {
             last_system_accent: std::cell::Cell::new(
                 crate::system_accent::read_system_accent_srgb8(),
             ),
+            last_high_contrast: std::cell::Cell::new(Some(is_system_high_contrast())),
+            last_monitor: std::cell::Cell::new(0),
             is_ghost: true,
             mouse_down_inside: std::cell::Cell::new(false),
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
@@ -2912,6 +3058,7 @@ mod win32 {
             .map_err(|err| PlatformError::EventLoop(format!("GetModuleHandleW failed: {err}")))?;
         let hinstance = HINSTANCE(hmodule.0);
         let class_name = w!("UnboundUiWindowClass");
+        let ghost_class_name = w!("UnboundUiGhostClass");
         let default_cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
 
         let wc = WNDCLASSEXW {
@@ -2930,7 +3077,33 @@ mod win32 {
         };
         unsafe { RegisterClassExW(&wc) };
 
-        let primary_entry = create_native_window(class_name, hinstance, &config)?;
+        // Register an independent ghost/layered window class without `CS_OWNDC`
+        // because Win32 forbids combining `WS_EX_LAYERED` with `CS_OWNDC`/`CS_CLASSDC`.
+        let ghost_wc = WNDCLASSEXW {
+            cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: Default::default(),
+            hCursor: default_cursor,
+            hbrBackground: Default::default(),
+            lpszMenuName: PCWSTR::null(),
+            lpszClassName: ghost_class_name,
+            hIconSm: Default::default(),
+        };
+        unsafe { RegisterClassExW(&ghost_wc) };
+
+        let primary_class = if super::style_bits::should_use_layered_ghost_class(
+            config.role,
+            config.floating_policy,
+        ) {
+            ghost_class_name
+        } else {
+            class_name
+        };
+        let primary_entry = create_native_window(primary_class, hinstance, &config)?;
         let mut primary_id = primary_entry.window.id();
         let primary_hwnd_atomic = Arc::new(AtomicIsize::new(primary_entry.window.raw_win32_hwnd()));
         let wake_pending = Arc::new(AtomicBool::new(false));
@@ -2971,6 +3144,8 @@ mod win32 {
         let mut elevated_hover_poller = crate::drag_bridge::ElevatedDropHoverPoller::new();
 
         'main_loop: while !windows.is_empty() {
+            // 每轮主循环顶部刷新 EventDispatch 心跳，确保连续重绘/动画走 continue 分支时仍按帧推进时间戳。
+            MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);
             let mut modal_exit = false;
             while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
                 if msg.message == WM_QUIT {
@@ -3207,6 +3382,7 @@ mod win32 {
                 }
             }
 
+            MainLoopHeartbeat::global().set_phase(MainLoopPhase::Rendering);
             for entry in &mut windows {
                 if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                     break 'main_loop;
@@ -3285,7 +3461,15 @@ mod win32 {
             popup_windows.retain(|(_, entry)| !entry.window.is_destroyed());
 
             while let Some(extra_config) = app.take_window_request() {
-                let Ok(mut entry) = create_native_window(class_name, hinstance, &extra_config)
+                let target_class = if super::style_bits::should_use_layered_ghost_class(
+                    extra_config.role,
+                    extra_config.floating_policy,
+                ) {
+                    ghost_class_name
+                } else {
+                    class_name
+                };
+                let Ok(mut entry) = create_native_window(target_class, hinstance, &extra_config)
                 else {
                     break;
                 };
@@ -3533,6 +3717,36 @@ mod style_tests {
         let style = compute_window_style(&cfg);
         assert_eq!(style, WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
         assert_eq!(style & WS_CAPTION, 0);
+    }
+
+    #[test]
+    fn ghost_and_click_through_windows_use_layered_class_without_cs_owndc() {
+        let ghost_policy = crate::floating::FloatingWindowPolicy::drag_proxy_default();
+        assert!(should_use_layered_ghost_class(
+            crate::floating::WindowRole::Ghost,
+            ghost_policy,
+        ));
+        let ghost_bits = window_class_style_bits(true);
+        assert_eq!(ghost_bits & (CS_OWNDC | CS_CLASSDC), 0);
+        assert_ne!(ghost_bits & (CS_HREDRAW | CS_VREDRAW), 0);
+
+        let std_policy = crate::floating::FloatingWindowPolicy::default();
+        assert!(!should_use_layered_ghost_class(
+            crate::floating::WindowRole::Standard,
+            std_policy,
+        ));
+        let std_bits = window_class_style_bits(false);
+        assert_ne!(std_bits & CS_OWNDC, 0);
+
+        // Even a non-ghost floating window with click_through=true (which sets WS_EX_LAYERED)
+        // must select the non-CS_OWNDC class.
+        let mut click_through_policy =
+            crate::floating::FloatingWindowPolicy::floating_island_default();
+        click_through_policy.click_through = true;
+        assert!(should_use_layered_ghost_class(
+            crate::floating::WindowRole::FloatingIsland,
+            click_through_policy,
+        ));
     }
 
     #[test]

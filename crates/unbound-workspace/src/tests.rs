@@ -8,12 +8,14 @@
 use std::collections::HashSet;
 
 use crate::{
-    AllowAllCloseHook, BatchCloseScope, BeforeCloseContext, CloneOutcome, CloneProvider,
-    CloseActivationOrder, CloseDecision, CloseReason, CloseTabOutcome, ColorGroupId, ContentId,
-    DragPolicy, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, NodeId, SlotId,
-    SplitDirection, SplitNode, SplitOrientation, TabColorGroup, TabGroupColor, TabGroupNode,
-    TabSlot, TabSlotKind, WEIGHT_SUM_EPSILON, WindowId, Workspace, WorkspaceCommand,
-    WorkspaceError, WorkspaceLifecycleEvent, WorkspacePolicy, normalize_tree, validate_tree,
+    AllowAllCloseHook, BaselineHitSnapshot, BatchCloseScope, BeforeCloseContext, CloneOutcome,
+    CloneProvider, CloseActivationOrder, CloseDecision, CloseReason, CloseTabOutcome, ColorGroupId,
+    ContentId, DockCandidate, DockDragModifiers, DockEdge, DockSession, DragPolicy, DragSource,
+    EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, NodeId,
+    OsTopmostWindowHint, Point2D, SlotId, SnapshotLayoutMetrics, SplitDirection, SplitNode,
+    SplitOrientation, TabColorGroup, TabGroupColor, TabGroupNode, TabSlot, TabSlotKind,
+    WEIGHT_SUM_EPSILON, WindowId, Workspace, WorkspaceCommand, WorkspaceError,
+    WorkspaceLifecycleEvent, WorkspacePolicy, normalize_tree, validate_tree,
 };
 
 /// 测试用克隆提供者：记录单例集合并单调分配新的 `ContentId`。
@@ -1099,7 +1101,8 @@ fn tab_slot_is_all_singletons_and_from_detached_slot_unwraps_nested_and_unpins_p
 
     // from_detached_slot(Page): 自动清除 pinned 并构建单组单页副窗。
     let ws_page =
-        Workspace::from_detached_slot(WindowId(10), singleton_page, WorkspacePolicy::default());
+        Workspace::from_detached_slot(WindowId(10), singleton_page, WorkspacePolicy::default())
+            .expect("detached page workspace");
     assert!(!ws_page.is_main_window());
     let g_page = ws_page
         .root()
@@ -1110,7 +1113,8 @@ fn tab_slot_is_all_singletons_and_from_detached_slot_unwraps_nested_and_unpins_p
 
     // from_detached_slot(Nested): 自动拆去外层嵌套壳，直接以 body 作为新副窗根。
     let ws_nested =
-        Workspace::from_detached_slot(WindowId(11), nested_mixed, WorkspacePolicy::default());
+        Workspace::from_detached_slot(WindowId(11), nested_mixed, WorkspacePolicy::default())
+            .expect("detached nested workspace");
     assert!(!ws_nested.is_main_window());
     assert_eq!(ws_nested.root().max_nesting_depth(), 0);
     assert_eq!(ws_nested.total_leaf_tab_count(), 2);
@@ -1348,4 +1352,165 @@ fn vertical_tab_policy_defaults_clamping_and_command_roundtrip() {
     let encoded = serde_json::to_string(&cmd).expect("serialize ToggleVerticalTabs");
     let decoded: WorkspaceCommand = serde_json::from_str(&encoded).expect("deserialize");
     assert_eq!(decoded, WorkspaceCommand::ToggleVerticalTabs);
+}
+
+#[test]
+fn from_detached_slot_returns_error_on_empty_nested_subtree() {
+    let empty_nested = TabSlot::nested(
+        SlotId::new(10),
+        LayoutNode::TabGroup(TabGroupNode {
+            id: NodeId::new(1),
+            slots: Vec::new(),
+            active_slot: None,
+            color_groups: Vec::new(),
+        }),
+        Some("EmptyDesk".to_string()),
+    );
+    let err =
+        Workspace::from_detached_slot(WindowId::new(2), empty_nested, WorkspacePolicy::default())
+            .expect_err("empty nested subtree must fail instead of returning empty window");
+    assert_eq!(err, WorkspaceError::EmptyRoot);
+}
+
+#[test]
+fn remap_subtree_ids_and_cross_window_attach_avoid_node_id_1_collision() {
+    // 目标窗口内部已有 NodeId(1) 与 SlotId(1)。
+    let mut target_ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(100),
+        WorkspacePolicy::default(),
+    );
+    let target_gid = target_ws.focused_group_id();
+
+    // 构造同样包含 NodeId(1)、NodeId(2)、SlotId(1)、SlotId(2) 的分屏嵌套槽位。
+    let nested_split = LayoutNode::Split(SplitNode::new_equal(
+        NodeId::new(1),
+        SplitOrientation::Horizontal,
+        vec![
+            LayoutNode::TabGroup(TabGroupNode::new(
+                NodeId::new(2),
+                vec![TabSlot::page(SlotId::new(1), ContentId::new(201))],
+            )),
+            LayoutNode::TabGroup(TabGroupNode::new(
+                NodeId::new(3),
+                vec![TabSlot::page(SlotId::new(2), ContentId::new(202))],
+            )),
+        ],
+    ));
+    let incoming_slot =
+        TabSlot::nested(SlotId::new(1), nested_split, Some("WorkBench".to_string()));
+    assert_eq!(
+        incoming_slot.leaf_content_ids(),
+        vec![ContentId::new(201), ContentId::new(202)]
+    );
+
+    // 1. attach_tab_from_transfer 自动重映射冲突外层 SlotId 与全部内层 NodeId/SlotId，保留 ContentId。
+    let mut ws_attach = target_ws.clone();
+    let _events = ws_attach
+        .attach_tab_from_transfer(incoming_slot.clone(), target_gid, None)
+        .expect("cross-window attach must remap colliding nested ids");
+    validate_tree(ws_attach.root(), ws_attach.policy()).expect("valid tree after attach");
+    let attached_sid = ws_attach
+        .root()
+        .find_group(target_gid)
+        .and_then(|g| g.active_slot)
+        .expect("active attached slot");
+    assert_eq!(
+        ws_attach.collect_slot_content_ids(attached_sid),
+        Some(vec![ContentId::new(201), ContentId::new(202)])
+    );
+    assert_eq!(ws_attach.total_leaf_tab_count(), 3);
+
+    // 2. attach_slot_as_split 同样零冲突通过并保留业务 ContentId。
+    let mut ws_split = target_ws.clone();
+    let (new_gid, split_sid, _) = ws_split
+        .attach_slot_as_split(incoming_slot.clone(), target_gid, SplitDirection::Right)
+        .expect("cross-window split attach must remap colliding nested ids");
+    validate_tree(ws_split.root(), ws_split.policy()).expect("valid tree after split attach");
+    assert!(ws_split.root().find_group(new_gid).is_some());
+    assert_eq!(
+        ws_split.collect_slot_content_ids(split_sid),
+        Some(vec![ContentId::new(201), ContentId::new(202)])
+    );
+
+    // 3. attach_slot_as_nested 零硬编码 NodeId(1) 碰撞。
+    let anchor_sid = target_ws
+        .root()
+        .find_group(target_gid)
+        .expect("target group")
+        .slots[0]
+        .id;
+    let (nested_sid, _) = target_ws
+        .attach_slot_as_nested(
+            TabSlot::page(SlotId::new(1), ContentId::new(301)),
+            target_gid,
+            anchor_sid,
+        )
+        .expect("cross-window nest must not collide with NodeId(1)");
+    validate_tree(target_ws.root(), target_ws.policy()).expect("valid tree after nest attach");
+    assert_eq!(
+        target_ws.collect_slot_content_ids(nested_sid),
+        Some(vec![ContentId::new(100), ContentId::new(301)])
+    );
+}
+
+#[test]
+fn dock_session_os_topmost_hint_short_circuits_external_and_locks_app_window() {
+    let mut ws_a = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(10),
+        WorkspacePolicy::default(),
+    );
+    let ga = ws_a.focused_group_id();
+    let tab_a2 = ws_a.add_tab(ga, ContentId::new(11), false).expect("tab_a2");
+
+    let ws_b = Workspace::new(
+        WindowId::new(2),
+        false,
+        ContentId::new(20),
+        WorkspacePolicy::default(),
+    );
+    let bounds = LayoutRect::new(0.0, 0.0, 800.0, 600.0);
+    let metrics = SnapshotLayoutMetrics::default();
+
+    let snap_a = BaselineHitSnapshot::from_workspace(&ws_a, bounds, metrics)
+        .windows
+        .into_iter()
+        .next()
+        .expect("snap_a")
+        .with_native_handle(Some(0x1001));
+    let snap_b = BaselineHitSnapshot::from_workspace(&ws_b, bounds, metrics)
+        .windows
+        .into_iter()
+        .next()
+        .expect("snap_b")
+        .with_native_handle(Some(0x2002));
+    assert_eq!(snap_a.native_handle, Some(0x1001));
+    assert_eq!(snap_b.native_handle, Some(0x2002));
+
+    let combined = BaselineHitSnapshot::from_windows(vec![snap_a, snap_b]);
+    let source = DragSource::from_workspace(&ws_a, tab_a2).expect("source");
+    let mut session = DockSession::new(&ws_a, combined, source);
+
+    // 重叠坐标 (760, 300) 位于右边缘：虽然 snap_a 在列表前面，但 OS Z 序锁定 Window 2。
+    let hit_b = session.update_pointer_with_os_topmost(
+        Point2D::new(760.0, 300.0),
+        DockDragModifiers::default(),
+        OsTopmostWindowHint::AppWindow(WindowId::new(2)),
+    );
+    assert!(matches!(
+        hit_b.hit.candidate,
+        DockCandidate::EdgeSplit { window_id, edge: DockEdge::Right, .. }
+            if window_id == WindowId::new(2)
+    ));
+
+    // 注入第三方窗口遮挡：立即短路为 TearOut 自由空间，绝不被滞回粘滞在 Window 2 上。
+    let occluded = session.update_pointer_with_os_topmost(
+        Point2D::new(760.0, 300.0),
+        DockDragModifiers::default(),
+        OsTopmostWindowHint::OccludedOrExternal,
+    );
+    assert_eq!(occluded.hit.candidate, DockCandidate::TearOut);
 }

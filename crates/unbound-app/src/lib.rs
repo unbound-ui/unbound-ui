@@ -248,10 +248,10 @@ pub use mcp_settings::{
     mask_token_preview,
 };
 pub use multi_window::{
-    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, GhostPurpose,
-    MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory, WindowAcquireStrategy,
-    WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken, run_multi_window,
-    run_multi_window_with_config,
+    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, DragProxyCompositePayload,
+    GhostPurpose, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
+    WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken,
+    run_multi_window, run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use performance::{
@@ -320,13 +320,18 @@ pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
 pub use unbound_widgets::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
-    Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc,
-    TiledImageDesc, TilingBasis, TilingMode, TilingRange, build_drag_hud_layout,
-    emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_feedback_hud,
-    emit_drag_feedback_hud_with_text, emit_draw_list, emit_draw_list_in_layer,
-    emit_draw_list_in_layer_with_text, emit_draw_list_with_text, emit_gradient_surface,
-    emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
+    DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
+    DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
+    DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY, DRAG_COUNT_BADGE_MIN_WIDTH_DP,
+    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositeQuadrant, DragCountBadgeLayout,
+    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudPlacement, DragHudTokens, DragHudTone,
+    DragPreviewSource, Draw2dColor, Draw2dCommand, Draw2dListDesc, ExternalDropHint,
+    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_composite,
+    emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
+    emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
+    emit_gradient_surface, emit_tiled_image, format_drag_count_badge, position_drag_hud_rect,
+    triangulate_polygon,
 };
 pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
@@ -547,7 +552,11 @@ fn apply_font_families_to_engine(
     } else {
         #[cfg(windows)]
         {
-            db.set_monospace_family("Cascadia Mono");
+            let mono = unbound_text::shaping::select_windows_mono_family(|candidate| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+            });
+            db.set_monospace_family(mono);
         }
         #[cfg(not(windows))]
         {
@@ -1036,10 +1045,28 @@ pub enum AppEvent {
     CloseRequested,
     /// 窗口遮挡状态变更（`true` 表示窗口完全不可见/被遮挡，可跳过高耗渲染与后台动画）。
     Occluded(bool),
+    /// 窗口遮挡状态变更（与 [`Self::Occluded`] 同义，供新生命周期监听统一匹配）。
+    WindowOccluded(bool),
+    /// 窗口最小化状态变更（`true` 表示已最小化，后台动画/视频背景应自动暂停）。
+    WindowMinimized(bool),
+    /// 窗口可见性变更（`false` 表示隐藏或缩入托盘）。
+    WindowVisibilityChanged(bool),
     /// 原生窗口激活聚焦状态变更（`false` 表示窗口失去 OS 焦点，如 `Alt+Tab` 切窗）。
     WindowFocused(bool),
     /// 主题变更。
     Theme { kind: ThemeKind },
+    /// 操作系统主题强调色变更（由 OS 事件推送，无需轮询注册表）。
+    SystemAccentChanged { color: unbound_math::Color },
+    /// 操作系统透明效果开关变更（如 Windows `EnableTransparency`）。
+    SystemTransparencyChanged { enabled: bool },
+    /// 操作系统桌面壁纸变更（如 `SPI_SETDESKWALLPAPER` 或注册表事件）。
+    SystemWallpaperChanged,
+    /// 显示器拓扑、分辨率或旋转方向变更（如 Win32 `WM_DISPLAYCHANGE`）。
+    DisplayTopologyChanged,
+    /// 窗口所在显示器变更（携带平台显示器句柄标识，如 Win32 `HMONITOR`）。
+    MonitorChanged { monitor_id: isize },
+    /// 操作系统虚拟桌面切换或当前虚拟桌面壁纸变更。
+    VirtualDesktopChanged,
     /// 辅助技术请求执行动作。
     A11y {
         target: u64,
@@ -1417,8 +1444,16 @@ pub struct AppContext {
     pub preset: unbound_theme::ProductPreset,
     /// 当前 OKLCH 品牌强调色预设（共 10 套）。
     pub accent: unbound_theme::AccentBrand,
-    /// 可选操作系统主题强调色覆盖（`None` 时在默认 Win11 蓝色预设下自动读取平台系统强调色）。
+    /// 可选操作系统主题强调色覆盖（显式覆盖色，优先于系统跟随色）。
     pub system_accent: Option<unbound_math::Color>,
+    /// 操作系统最新强调色内存快照（由 OS 事件实时刷新，热路径零注册表/IPC 轮询）。
+    pub os_system_accent: Option<unbound_math::Color>,
+    /// 操作系统最新深色模式内存快照（由 OS `ThemeChanged` 事件实时刷新）。
+    pub os_dark_mode: bool,
+    /// 操作系统最新透明效果开关内存快照（由 OS `TransparencyChanged` 事件实时刷新）。
+    pub os_transparency_enabled: bool,
+    /// 是否跟随操作系统强调色（与显式覆盖 `system_accent` 解耦，默认开启）。
+    pub follow_system_accent: bool,
     /// 全局动效治理策略（默认同步平台 `prefers_reduced_motion()`，支持宿主与无头测试覆写）。
     pub motion_policy: unbound_anim::MotionPolicy,
     /// 是否启用框架级平滑滚动（默认 `true`；关闭时程序化平滑滚动自动退化为瞬时跳转）。
@@ -1431,6 +1466,10 @@ pub struct AppContext {
     pub window_maximized: bool,
     /// 当前原生窗口是否处于激活聚焦状态（由窗口运行器自动同步）。
     pub window_focused: bool,
+    /// 当前原生窗口是否处于最小化状态（由窗口运行器自动同步）。
+    pub window_minimized: bool,
+    /// 当前原生窗口是否处于可见状态（由窗口运行器自动同步）。
+    pub window_visible: bool,
     /// Whether the current native window is pinned above other windows (synced by the runner).
     pub window_always_on_top: bool,
     /// 当前窗口生效或最近请求的后景材质意图（供应用在 `init`/`reduce` 中查询）。
@@ -1645,6 +1684,11 @@ impl AppContext {
             preset: unbound_theme::ProductPreset::Win11,
             accent: unbound_theme::AccentBrand::Blue,
             system_accent: None,
+            os_system_accent: unbound_platform::read_system_accent_color(),
+            os_dark_mode: unbound_platform::system_prefers_dark_mode().unwrap_or(true),
+            os_transparency_enabled: unbound_platform::system_prefers_transparency()
+                .unwrap_or(true),
+            follow_system_accent: true,
             motion_policy: unbound_anim::MotionPolicy::new(
                 unbound_platform::prefers_reduced_motion(),
                 1.0,
@@ -1654,6 +1698,8 @@ impl AppContext {
             theme_transition_remaining_secs: 0.0,
             window_maximized: false,
             window_focused: true,
+            window_minimized: false,
+            window_visible: true,
             window_always_on_top: false,
             window_backdrop: None,
             pending_backdrop: None,
@@ -1812,6 +1858,17 @@ impl AppContext {
             .borrow()
             .get::<unbound_widgets::ScrollState>(area_id)
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    /// 只读查询运行时托管的 `ScrollableArea` 最大可滚距离（未注册过时返回 `Vec2::ZERO`）。
+    #[must_use]
+    pub fn scroll_max_offset(&self, area_id: u64) -> Vec2 {
+        self.scroll_areas
+            .borrow()
+            .iter()
+            .rev()
+            .find(|area| area.id == area_id)
+            .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
     }
 
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
@@ -1986,6 +2043,50 @@ impl AppContext {
         self.system_accent = accent;
     }
 
+    /// 设置是否跟随操作系统强调色（与显式覆盖 `system_accent` 解耦）。
+    pub fn set_follow_system_accent(&mut self, follow: bool) {
+        self.follow_system_accent = follow;
+    }
+
+    /// 只读查询当前是否跟随操作系统强调色（纯内存快照）。
+    #[must_use]
+    pub const fn follow_system_accent(&self) -> bool {
+        self.follow_system_accent
+    }
+
+    /// 只读查询操作系统强调色内存快照（零注册表/IPC 同步 I/O）。
+    #[must_use]
+    pub const fn os_system_accent(&self) -> Option<unbound_math::Color> {
+        self.os_system_accent
+    }
+
+    /// 只读查询操作系统深色模式内存快照（零注册表/IPC 同步 I/O）。
+    #[must_use]
+    pub const fn os_dark_mode(&self) -> bool {
+        self.os_dark_mode
+    }
+
+    /// 只读查询操作系统透明效果开关内存快照（零注册表/IPC 同步 I/O）。
+    #[must_use]
+    pub const fn os_transparency_enabled(&self) -> bool {
+        self.os_transparency_enabled
+    }
+
+    /// 由 OS 事件更新操作系统强调色内存快照。
+    pub fn update_os_system_accent(&mut self, color: Option<unbound_math::Color>) {
+        self.os_system_accent = color;
+    }
+
+    /// 由 OS 事件更新操作系统深色模式内存快照。
+    pub fn update_os_dark_mode(&mut self, dark: bool) {
+        self.os_dark_mode = dark;
+    }
+
+    /// 由 OS 事件更新操作系统透明效果开关内存快照。
+    pub fn update_os_transparency_enabled(&mut self, enabled: bool) {
+        self.os_transparency_enabled = enabled;
+    }
+
     /// 配置框架级主题过渡（时长与开关；时长设为 `0` 表示强制瞬切）。
     pub fn set_theme_transition(&mut self, config: unbound_theme::ThemeTransitionConfig) {
         self.theme_transition = config;
@@ -1996,16 +2097,18 @@ impl AppContext {
         self.theme_transition = unbound_theme::ThemeTransitionConfig::from_millis(ms);
     }
 
-    /// 解析当前生效的系统强调色：优先取显式覆盖，其次在默认 Win11 预设下读取平台系统强调色。
+    /// 解析当前生效的系统强调色（纯内存读取，零热路径同步 I/O）：
+    /// 优先取显式覆盖 `system_accent`，其次在开启跟随且为默认 Win11 蓝色预设时取 `os_system_accent` 快照。
     #[must_use]
     pub fn resolved_system_accent(&self) -> Option<unbound_math::Color> {
         if let Some(color) = self.system_accent {
             return Some(color);
         }
-        if self.preset == unbound_theme::ProductPreset::Win11
+        if self.follow_system_accent
+            && self.preset == unbound_theme::ProductPreset::Win11
             && self.accent == unbound_theme::AccentBrand::Blue
         {
-            unbound_platform::read_system_accent_color()
+            self.os_system_accent
         } else {
             None
         }
@@ -4927,7 +5030,9 @@ pub enum WidgetSpec {
         chunk_id: [i32; 2],
     },
     /// 开启容器裁剪作用域（由 `NodeFlags::CLIP` 触发）。
-    ClipScopeBegin { radii: [f32; 4] },
+    ClipScopeBegin {
+        radii: [f32; 4],
+    },
     /// 关闭容器裁剪作用域。
     ClipScopeEnd,
     /// 开启滚动裁剪与平移作用域。
@@ -4985,15 +5090,20 @@ pub enum WidgetSpec {
         guides: Vec<unbound_canvas::SnapGuide>,
     },
     /// Begin a 2D affine transform scope for a container and its descendants.
-    TransformScopeBegin { transform: [f32; 6] },
+    TransformScopeBegin {
+        transform: [f32; 6],
+    },
     /// End the innermost 2D affine transform scope.
     TransformScopeEnd,
     /// 开启嵌套不透明度作用域（累乘至子树全部图元）。
-    OpacityScopeBegin { opacity: f32 },
+    OpacityScopeBegin {
+        opacity: f32,
+    },
     /// 结束最内层不透明度作用域。
     OpacityScopeEnd,
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
+    SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
     /// 3D 视口控件（绑定离屏 Vulkan 渲染目标或软件降级外部纹理）。
     Viewport3D {
         /// 3D 视口逻辑标识。
@@ -5280,6 +5390,7 @@ pub struct ViewBuilder<'a> {
     widget_state: Rc<RefCell<WidgetStateStore>>,
     scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
+    has_active_icon_animations: Rc<std::cell::Cell<bool>>,
     pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
@@ -5512,6 +5623,22 @@ impl<'a> ViewBuilder<'a> {
             .borrow()
             .get::<unbound_widgets::ScrollState>(effective_key)
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    /// 只读查询运行时托管的 `ScrollableArea` 最大可滚距离（未注册过时返回 `Vec2::ZERO`）。
+    #[must_use]
+    pub fn scroll_max_offset(&self, area_id: u64) -> Vec2 {
+        let effective_key = if !self.key_scope.is_root() && area_id != 0 {
+            self.key_scope.key(area_id)
+        } else {
+            area_id
+        };
+        self.scroll_areas
+            .borrow()
+            .iter()
+            .rev()
+            .find(|area| area.id == effective_key)
+            .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
     }
 
     /// 查询指定滚动区域当前是否正处于滚动条滑块拖拽态。
@@ -6700,6 +6827,7 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::VideoSurface(desc) => {
                 Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
             }
+            WidgetSpec::SettingsPreviewCard(desc) => Some(desc.effective_size()),
             WidgetSpec::Viewport3D { size, .. } => (size.x > 0.0 && size.y > 0.0).then_some(*size),
             WidgetSpec::CanvasDrawList { bounds_hint, .. } => {
                 bounds_hint.filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0)
@@ -7690,6 +7818,17 @@ impl<'a> ViewBuilder<'a> {
     pub fn video_surface(&mut self, key: u64, desc: VideoSurfaceDesc) -> NodeId {
         let node_desc = RawNodeDesc::container().size(desc.size.x.max(0.0), desc.size.y.max(0.0));
         self.widget(key, node_desc, WidgetSpec::VideoSurface(desc))
+    }
+
+    /// 声明式 Win11 设置实时预览卡（自动通过 `AssetHub` 解析真实壁纸图片与共享视频表面句柄）。
+    #[track_caller]
+    pub fn settings_preview_card_with_layout(
+        &mut self,
+        key: u64,
+        layout_desc: RawNodeDesc,
+        desc: unbound_widgets::SettingsPreviewCardDesc,
+    ) -> NodeId {
+        self.widget(key, layout_desc, WidgetSpec::SettingsPreviewCard(desc))
     }
 
     /// 声明式轻量级 2D 批量绘制列表（单 Taffy 节点承载高频 2D 矢量图元，默认启用容器 AABB 裁剪）。
@@ -9942,7 +10081,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .height(Dim::px(36.0))
             .align(unbound_abi::Align::Center)
-            .padding(unbound_abi::Edges::ltrb(3.0, 0.0, 12.0, 0.0))
+            .padding(unbound_abi::Edges::ltrb(0.0, 0.0, 12.0, 0.0))
             .gap(9.0)
             .radius(unbound_theme::typography::geometry::NAV_RADIUS)
             .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
@@ -10790,11 +10929,20 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline(key, text, style, unbound_theme::Token::PRIMARY)
     }
 
-    /// Place a single-line rich text widget rendering colored [`unbound_text::TextSpan`] runs.
+    /// Place a rich text widget rendering colored [`unbound_text::TextSpan`] runs.
+    ///
+    /// 当 `desc.word_wrap == true` 时自动设置 `width: 100%`、`min_width: 0px`、`flex_shrink: 1.0`
+    /// 与 [`NodeFlags::WRAP`]，使布局器在求解期按父容器可用宽度动态折行测量真实高度。
     #[track_caller]
     pub fn rich_text_line(&mut self, key: u64, desc: unbound_widgets::RichTextLineDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container().key(key);
-        node_desc.flex_shrink = 0.0;
+        if desc.word_wrap {
+            node_desc = node_desc.width(Dim::percent(100.0)).flags(NodeFlags::WRAP);
+            node_desc.min_width = Dim::px(0.0);
+            node_desc.flex_shrink = 1.0;
+        } else {
+            node_desc.flex_shrink = 0.0;
+        }
         if desc.rect.width() > 0.0 {
             node_desc = node_desc.width(Dim::px(desc.rect.width()));
         }
@@ -10824,6 +10972,22 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let desc = unbound_widgets::RichTextLineDesc::new(Rect::ZERO, text, spans)
             .with_base_style(base_style);
+        self.rich_text_line(key, desc)
+    }
+
+    /// 放置支持自动换行的彩色富文本控件，随父容器可用宽度动态折行并以顶部对齐绘制多行内容。
+    #[track_caller]
+    pub fn rich_text_spans_wrapped(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        spans: Vec<unbound_text::TextSpan>,
+        base_style: TextStyle,
+    ) -> NodeId {
+        let desc = unbound_widgets::RichTextLineDesc::new(Rect::ZERO, text, spans)
+            .with_base_style(base_style)
+            .with_word_wrap(true)
+            .with_align(unbound_widgets::AlignX::Left, unbound_widgets::AlignY::Top);
         self.rich_text_line(key, desc)
     }
 
@@ -11088,7 +11252,7 @@ impl<'a> ViewBuilder<'a> {
             let prev_z_base = self.z_base;
             self.key_scope = KeyScope::root();
             self.z_base = popup_z_u16;
-            let surface_insert_idx = self.pending.len();
+            let chrome_insert_idx = self.pending.len();
             let popup_node = self.container(popup_key, popup_desc, |popup| {
                 let mut emit_options = |list_host: &mut Self| {
                     for (idx, label) in desc.options.iter().enumerate() {
@@ -11231,7 +11395,7 @@ impl<'a> ViewBuilder<'a> {
                 .with_radius(radius)
                 .with_shadow(unbound_widgets::ACRYLIC_OVERLAY_SHADOW);
             self.pending.insert(
-                surface_insert_idx,
+                chrome_insert_idx,
                 PendingWidget {
                     key: popup_key,
                     node: popup_node,
@@ -12332,6 +12496,7 @@ pub struct AppRuntime<A: Application> {
     scroll_areas: Vec<unbound_widgets::ScrollableArea>,
     managed_scroll_area_persistence: FxHashMap<u64, unbound_widgets::ScrollPersistence>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
+    has_active_icon_animations: Rc<std::cell::Cell<bool>>,
     scroll_persistence: ScrollPersistenceManager,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
@@ -12579,6 +12744,7 @@ impl<A: Application> AppRuntime<A> {
             scroll_areas: Vec::new(),
             managed_scroll_area_persistence: FxHashMap::default(),
             active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
+            has_active_icon_animations: Rc::new(std::cell::Cell::new(false)),
             scroll_persistence: ScrollPersistenceManager::new(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
@@ -14474,6 +14640,105 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
+    /// Captures a self-contained primitive snapshot of `key` and its entire subtree
+    /// normalized to `(0, 0)`, stripping ancestor scroll-container clipping while
+    /// preserving internal subtree rounded clips. Zero synchronous I/O.
+    #[must_use]
+    pub fn capture_element_snapshot(
+        &self,
+        key: u64,
+    ) -> Option<unbound_widgets::ElementPrimitiveSnapshot> {
+        if key == 0 {
+            return None;
+        }
+        let mut subtree_keys = Vec::new();
+        fn push_with_derived(out: &mut Vec<u64>, k: u64) {
+            if k == 0 {
+                return;
+            }
+            let surface_k = k.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+            let outline_k = k.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(2);
+            out.push(k);
+            out.push(surface_k);
+            out.push(outline_k);
+        }
+        if let Some(root_id) = self.world.find_key(key) {
+            let mut stack = vec![root_id];
+            while let Some(node_id) = stack.pop() {
+                if let Some(node) = self.world.get(node_id) {
+                    push_with_derived(&mut subtree_keys, node.desc.key);
+                    for child in self.world.children(node_id) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        if !subtree_keys.contains(&key) {
+            push_with_derived(&mut subtree_keys, key);
+        }
+        self.collector.extract_subtree_snapshot(key, &subtree_keys)
+    }
+
+    /// Captures a `K = 3` multi-selection drag snapshot composite (`primary_key` +
+    /// up to 2 visible `secondary_keys`, synthesizing congruent rounded theme
+    /// backplates for off-viewport selections) within the configured safe envelope.
+    #[must_use]
+    pub fn capture_drag_snapshot_composite(
+        &self,
+        primary_key: u64,
+        secondary_keys: &[u64],
+        total_selected: usize,
+        config: &unbound_widgets::DragSnapshotCompositeConfig,
+    ) -> Option<unbound_widgets::DragSnapshotComposite> {
+        let primary = self.capture_element_snapshot(primary_key)?;
+        let max_secondaries = config.max_samples.clamp(1, 3).saturating_sub(1);
+        let mut secondaries = Vec::with_capacity(max_secondaries);
+        for &sec_key in secondary_keys {
+            if sec_key == primary_key || sec_key == 0 {
+                continue;
+            }
+            if secondaries.len() >= max_secondaries {
+                break;
+            }
+            if let Some(snap) = self.capture_element_snapshot(sec_key) {
+                secondaries.push(snap);
+            }
+        }
+        Some(unbound_widgets::compose_drag_snapshot(
+            &primary,
+            &secondaries,
+            total_selected,
+            config,
+        ))
+    }
+
+    /// Captures and rasterizes a `K = 3` multi-selection drag snapshot composite
+    /// onto an offscreen [`unbound_gpu::SharedSnapshotTexture`] using the source
+    /// `Renderer` with transparent `RGBA(0, 0, 0, 0)` clear and optional right/bottom
+    /// alpha feathering.
+    ///
+    /// # Errors
+    /// Returns [`unbound_gpu::GpuError`] if GPU allocation or offscreen rendering fails.
+    pub fn rasterize_drag_snapshot_offscreen(
+        &self,
+        renderer: &mut unbound_gpu::Renderer,
+        primary_key: u64,
+        secondary_keys: &[u64],
+        total_selected: usize,
+        config: &unbound_widgets::DragSnapshotCompositeConfig,
+        dpi_scale: f32,
+    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
+        let Some(composite) = self.capture_drag_snapshot_composite(
+            primary_key,
+            secondary_keys,
+            total_selected,
+            config,
+        ) else {
+            return Ok(None);
+        };
+        rasterize_drag_snapshot_composite(renderer, &composite, dpi_scale).map(Some)
+    }
+
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
     #[must_use]
     pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
@@ -15377,11 +15642,12 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut select_popup_hit = false;
         if button == PointerButton::Left && !self.active_select_popups.is_empty() {
+            let host_pos = self.to_host_pointer(pos);
             let in_any = self.active_select_popups.iter().any(|p| {
-                p.bounds.contains_point(pos)
+                p.bounds.contains_point(host_pos)
                     || self
                         .widget_rect(p.select_key)
-                        .is_some_and(|r| r.contains_point(pos))
+                        .is_some_and(|r| r.contains_point(host_pos))
             });
             if in_any {
                 select_popup_hit = true;
@@ -16742,7 +17008,7 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.resolved_system_accent(),
         )
         .palette(self.ctx.theme)
-        .clone()
+        .with_transparent_mica_calibration(self.ctx.backdrop_active)
     }
 
     pub fn set_theme(&mut self, kind: ThemeKind) -> DirtyFlags {
@@ -16970,6 +17236,13 @@ impl<A: Application> AppRuntime<A> {
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
+        }
+        if step > 0.0
+            && self.has_active_icon_animations.get()
+            && !self.ctx.motion_policy.reduced_motion
+        {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
         }
     }
 
@@ -17357,6 +17630,7 @@ impl<A: Application> AppRuntime<A> {
             self.glyph_cache.begin_frame(self.frame_count);
             let _ = self.flush_scroll_commands();
             self.active_settings_expanders.borrow_mut().clear();
+            self.has_active_icon_animations.set(false);
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
                 ctx: view_ctx,
@@ -17367,6 +17641,7 @@ impl<A: Application> AppRuntime<A> {
                 widget_state: Rc::clone(&self.widget_state),
                 scroll_areas: Rc::clone(&self.ctx.scroll_areas),
                 active_settings_expanders: Rc::clone(&self.active_settings_expanders),
+                has_active_icon_animations: Rc::clone(&self.has_active_icon_animations),
                 pointer: self.ctx.pointer,
                 i18n: Rc::clone(&self.ctx.i18n),
                 node_keys: &mut self.node_keys,
@@ -18933,13 +19208,109 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 同步窗口遮挡状态并在状态变化时向应用派发 [`AppEvent::Occluded`]。
+    /// 同步窗口遮挡状态并在状态变化时向应用派发 [`AppEvent::Occluded`] 与 [`AppEvent::WindowOccluded`]。
     pub fn set_window_occluded(&mut self, occluded: bool) -> DirtyFlags {
         if self.ctx.window_occluded == occluded {
             return DirtyFlags::NONE;
         }
         self.ctx.window_occluded = occluded;
-        self.dispatch(AppEvent::Occluded(occluded))
+        let legacy = self.dispatch(AppEvent::Occluded(occluded));
+        let modern = self.dispatch(AppEvent::WindowOccluded(occluded));
+        legacy.merge(modern)
+    }
+
+    /// 同步窗口最小化状态并在状态变化时向应用派发 [`AppEvent::WindowMinimized`]。
+    pub fn set_window_minimized(&mut self, minimized: bool) -> DirtyFlags {
+        if self.ctx.window_minimized == minimized {
+            return DirtyFlags::NONE;
+        }
+        self.ctx.window_minimized = minimized;
+        self.dispatch(AppEvent::WindowMinimized(minimized))
+    }
+
+    /// 同步窗口可见性并在状态变化时向应用派发 [`AppEvent::WindowVisibilityChanged`]。
+    pub fn set_window_visible(&mut self, visible: bool) -> DirtyFlags {
+        if self.ctx.window_visible == visible {
+            return DirtyFlags::NONE;
+        }
+        self.ctx.window_visible = visible;
+        self.dispatch(AppEvent::WindowVisibilityChanged(visible))
+    }
+
+    /// 响应 OS 强调色变更事件：更新内存快照，若处于跟随状态则刷新主题并派发 [`AppEvent::SystemAccentChanged`]。
+    pub fn notify_system_accent_changed(&mut self, color: unbound_math::Color) -> DirtyFlags {
+        self.ctx.os_system_accent = Some(color);
+        let flags = self
+            .dispatch(AppEvent::SystemAccentChanged { color })
+            .merge(DirtyFlags::PAINT);
+        self.force_rebuild = true;
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应 OS 透明效果开关变更事件：更新内存快照与生效透明闸门，并派发 [`AppEvent::SystemTransparencyChanged`]。
+    pub fn notify_system_transparency_changed(&mut self, enabled: bool) -> DirtyFlags {
+        self.ctx.os_transparency_enabled = enabled;
+        self.ctx.transparency_enabled = enabled;
+        let flags = self
+            .dispatch(AppEvent::SystemTransparencyChanged { enabled })
+            .merge(DirtyFlags::PAINT);
+        self.force_rebuild = true;
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应 OS 桌面壁纸变更事件：派发 [`AppEvent::SystemWallpaperChanged`]。
+    pub fn notify_system_wallpaper_changed(&mut self) -> DirtyFlags {
+        let flags = self
+            .dispatch(AppEvent::SystemWallpaperChanged)
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应显示器拓扑/分辨率/旋转变更事件：派发 [`AppEvent::DisplayTopologyChanged`]。
+    pub fn notify_display_topology_changed(&mut self) -> DirtyFlags {
+        let flags = self
+            .dispatch(AppEvent::DisplayTopologyChanged)
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应窗口跨屏移动事件：派发 [`AppEvent::MonitorChanged`]。
+    pub fn notify_monitor_changed(&mut self, monitor_id: isize) -> DirtyFlags {
+        let flags = self
+            .dispatch(AppEvent::MonitorChanged { monitor_id })
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应虚拟桌面切换或独立壁纸变更事件：派发 [`AppEvent::VirtualDesktopChanged`]。
+    pub fn notify_virtual_desktop_changed(&mut self) -> DirtyFlags {
+        let flags = self
+            .dispatch(AppEvent::VirtualDesktopChanged)
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应 OS 高对比度模式变更事件：在跟随系统主题时同步切换至/退出 `ThemeKind::HighContrast`。
+    pub fn notify_high_contrast_changed(&mut self, enabled: bool) -> DirtyFlags {
+        if self.ctx.follow_system_theme {
+            let next = if enabled {
+                ThemeKind::HighContrast
+            } else if self.ctx.os_dark_mode {
+                ThemeKind::Dark
+            } else {
+                ThemeKind::Light
+            };
+            self.set_theme(next);
+            DirtyFlags::ALL
+        } else {
+            DirtyFlags::NONE
+        }
     }
 
     #[must_use]
@@ -19630,17 +20001,28 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                     WidgetSpec::RichTextLine(desc) => {
-                        let font_scale = self.ctx.font_scale();
-                        let base = scale_text_style(&desc.effective_base_style(), font_scale);
-                        let spans = desc.effective_spans();
-                        if desc.text.is_empty() {
-                            Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
+                        if desc.word_wrap {
+                            // 自动换行富文本交由布局求解期的动态宽度测量回调按父容器可用宽度实时计算高度。
+                            None
                         } else {
-                            let measured = text_ctx.measure_rich_line(&desc.text, &base, &spans);
-                            Some(Vec2::new(
-                                measured.x.ceil() + 2.0,
-                                measured.y.max(base.font_size * 1.35).ceil(),
-                            ))
+                            let font_scale = self.ctx.font_scale();
+                            let base = scale_text_style(&desc.effective_base_style(), font_scale);
+                            let mut spans = desc.effective_spans();
+                            if (font_scale - 1.0).abs() > 1e-4 {
+                                for span in &mut spans {
+                                    span.style = scale_text_style(&span.style, font_scale);
+                                }
+                            }
+                            if desc.text.is_empty() {
+                                Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
+                            } else {
+                                let measured =
+                                    text_ctx.measure_rich_line(&desc.text, &base, &spans);
+                                Some(Vec2::new(
+                                    measured.x.ceil() + 2.0,
+                                    measured.y.max(base.font_size * 1.35).ceil(),
+                                ))
+                            }
                         }
                     }
                     WidgetSpec::Image(img) => (img.rect.width() > 0.0 || img.rect.height() > 0.0)
@@ -19661,6 +20043,7 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::VideoSurface(desc) => {
                         Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
                     }
+                    WidgetSpec::SettingsPreviewCard(desc) => Some(desc.effective_size()),
                     WidgetSpec::Viewport3D { size, .. } => {
                         (size.x > 0.0 && size.y > 0.0).then_some(*size)
                     }
@@ -22292,6 +22675,26 @@ fn scrollbar_thumb_rect_for(
     visible_scrollbar_desc_for(scroll_areas, widget_state, key, axis).map(|bar| bar.thumb_rect())
 }
 
+/// Rasterizes a composed [`unbound_widgets::DragSnapshotComposite`] into a device-local
+/// [`unbound_gpu::SharedSnapshotTexture`] with transparent `RGBA(0, 0, 0, 0)` clear
+/// and right/bottom alpha feathering when the content exceeds the safe envelope.
+///
+/// # Errors
+/// Returns [`unbound_gpu::GpuError`] if GPU allocation or offscreen rendering fails.
+pub fn rasterize_drag_snapshot_composite(
+    renderer: &mut unbound_gpu::Renderer,
+    composite: &unbound_widgets::DragSnapshotComposite,
+    dpi_scale: f32,
+) -> Result<unbound_gpu::SharedSnapshotTexture, unbound_gpu::GpuError> {
+    let scene = composite.to_scene_upload(1, dpi_scale);
+    renderer.rasterize_primitives_offscreen(
+        &scene,
+        [composite.envelope_size.x, composite.envelope_size.y],
+        dpi_scale,
+        composite.feather,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -24576,6 +24979,80 @@ mod tests {
     }
 
     #[test]
+    fn os_appearance_and_lifecycle_events_update_snapshots_and_dispatch() {
+        struct EventRecorder {
+            seen: Vec<String>,
+        }
+        impl Application for EventRecorder {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                match event {
+                    AppEvent::SystemAccentChanged { .. } => self.seen.push("accent".to_owned()),
+                    AppEvent::SystemTransparencyChanged { enabled } => {
+                        self.seen.push(format!("transparency:{enabled}"));
+                    }
+                    AppEvent::SystemWallpaperChanged => self.seen.push("wallpaper".to_owned()),
+                    AppEvent::DisplayTopologyChanged => self.seen.push("display".to_owned()),
+                    AppEvent::MonitorChanged { monitor_id } => {
+                        self.seen.push(format!("monitor:{monitor_id}"));
+                    }
+                    AppEvent::VirtualDesktopChanged => self.seen.push("vdesktop".to_owned()),
+                    AppEvent::WindowMinimized(m) => self.seen.push(format!("min:{m}")),
+                    AppEvent::WindowVisibilityChanged(v) => self.seen.push(format!("vis:{v}")),
+                    AppEvent::WindowOccluded(o) => self.seen.push(format!("occ:{o}")),
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(EventRecorder { seen: Vec::new() }, Vec2::new(640.0, 360.0));
+        let accent = unbound_math::Color::from_srgb8(0x12, 0x34, 0x56, 0xFF);
+        let _ = rt.notify_system_accent_changed(accent);
+        assert_eq!(rt.context().os_system_accent(), Some(accent));
+        assert_eq!(rt.context().resolved_system_accent(), Some(accent));
+
+        // 关闭跟随系统强调色后，不改变内存快照但解析结果为 None。
+        rt.context_mut().set_follow_system_accent(false);
+        assert_eq!(rt.context().os_system_accent(), Some(accent));
+        assert_eq!(rt.context().resolved_system_accent(), None);
+
+        // 显式覆盖色始终优先。
+        let custom = unbound_math::Color::from_srgb8(0xAA, 0xBB, 0xCC, 0xFF);
+        rt.context_mut().set_system_accent(Some(custom));
+        assert_eq!(rt.context().resolved_system_accent(), Some(custom));
+
+        let _ = rt.notify_system_transparency_changed(false);
+        assert!(!rt.context().os_transparency_enabled());
+        assert!(!rt.context().transparency_enabled());
+
+        let _ = rt.notify_system_wallpaper_changed();
+        let _ = rt.notify_display_topology_changed();
+        let _ = rt.notify_monitor_changed(77);
+        let _ = rt.notify_virtual_desktop_changed();
+        let _ = rt.set_window_minimized(true);
+        let _ = rt.set_window_visible(false);
+        let _ = rt.set_window_occluded(true);
+
+        assert_eq!(
+            rt.app().seen,
+            vec![
+                "accent",
+                "transparency:false",
+                "wallpaper",
+                "display",
+                "monitor:77",
+                "vdesktop",
+                "min:true",
+                "vis:false",
+                "occ:true",
+            ]
+        );
+    }
+
+    #[test]
     fn app_context_always_on_top_query_and_command_roundtrip() {
         struct PinApp {
             observed_in_view: bool,
@@ -25617,8 +26094,7 @@ mod tests {
     }
 
     #[test]
-    fn tiled_external_image_offsets_local_viewport_by_container_origin_and_switches_repeat_sampler()
-    {
+    fn tiled_external_image_offsets_local_viewport_without_mutating_external_sampler() {
         struct TiledOffsetState {
             handle: Option<ExternalTextureHandle>,
         }
@@ -25681,26 +26157,26 @@ mod tests {
         );
         let _ = rt.frame(0.0);
 
-        // 提交槽位后渲染平铺节点：应自动入队一次 Repeat 采样器切换操作，且裁剪视口按容器原点 (40, 72) 偏移。
+        // 提交槽位后渲染平铺节点：走着色器子区平铺，不改写共享外部纹理硬件采样器，且裁剪视口按容器原点 (40, 72) 偏移。
         rt.asset_hub_mut()
             .commit_external_texture_slot(handle, Ok(52));
         rt.state_mut().handle = Some(handle);
         rt.invalidate();
         let report = rt.frame(0.0);
 
-        assert!(report.external_texture_ops.iter().any(|op| matches!(
-            op,
-            ExternalTextureOp::SetSampler {
-                handle: h,
-                filter: unbound_gpu::ExternalTextureFilter::Linear,
-                address_mode: unbound_gpu::TextureAddressMode::Repeat,
-            } if *h == handle
-        )));
+        assert!(
+            !report
+                .external_texture_ops
+                .iter()
+                .any(|op| matches!(op, ExternalTextureOp::SetSampler { .. })),
+            "tiled external image must not emit SetSampler ops: {:?}",
+            report.external_texture_ops
+        );
         assert_eq!(
             rt.asset_hub().external_texture_sampler(handle),
             Some((
                 unbound_gpu::ExternalTextureFilter::Linear,
-                unbound_gpu::TextureAddressMode::Repeat,
+                unbound_gpu::TextureAddressMode::ClampToEdge,
             ))
         );
 
@@ -25710,13 +26186,21 @@ mod tests {
             .iter()
             .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 52)
             .expect("tiled image primitive must be emitted");
+        let tiled_pl = scene.payloads[tiled_prim.extra_payload_idx as usize];
+        assert_eq!(tiled_pl.p0, [0.0, 0.0]);
+        assert_eq!(tiled_pl.p1, [1.0, 1.0]);
+        assert_eq!(
+            tiled_pl.image_address_mode(),
+            unbound_gpu::TextureAddressMode::Repeat
+        );
+        assert!(tiled_pl.image_subrect_tiling().is_some());
         let clip = scene.clips[tiled_prim.clip_idx as usize];
         assert!((clip.aabb_clip[0] - 40.0).abs() < 1e-3);
         assert!((clip.aabb_clip[1] - 72.0).abs() < 1e-3);
         assert!((clip.aabb_clip[2] - 360.0).abs() < 1e-3);
         assert!((clip.aabb_clip[3] - 312.0).abs() < 1e-3);
 
-        // 下一帧采样器已为 Repeat，不应重复入队 SetSampler 造成无效重绘循环。
+        // 下一帧同样不应入队任何 SetSampler 操作。
         rt.invalidate();
         let report_next = rt.frame(0.0);
         assert!(report_next.external_texture_ops.is_empty());
@@ -27619,6 +28103,90 @@ mod tests {
         let _ = rt.frame(0.112);
         assert!(rt.active_select_popups.is_empty());
         assert_eq!(rt.app().received, vec![2]);
+    }
+
+    #[test]
+    fn select_popup_follows_all_four_global_surface_styles() {
+        const SELECT_KEY: u64 = 0x5701_9999;
+
+        struct SelectSurfaceApp;
+        impl Application for SelectSurfaceApp {
+            type State = usize;
+            fn init(&mut self, _ctx: &mut AppContext) -> usize {
+                0
+            }
+            fn reduce(
+                &mut self,
+                _state: &mut usize,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &usize, ui: &mut ViewBuilder<'_>) {
+                let mut desc = unbound_widgets::SelectDesc::new(
+                    Rect::new(0.0, 0.0, 200.0, 32.0),
+                    vec![
+                        "Acrylic".into(),
+                        "Solid".into(),
+                        "Translucent".into(),
+                        "Flat".into(),
+                    ],
+                );
+                desc.initial_selection = Some(*state);
+                let _ = ui.select(SELECT_KEY, desc);
+            }
+        }
+
+        let mut rt = AppRuntime::new(SelectSurfaceApp, Vec2::new(480.0, 360.0));
+        let _ = rt.frame(0.0);
+        let trigger_rect = rt.widget_rect(SELECT_KEY).expect("select trigger rect");
+        let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.016);
+        let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.032);
+        assert_eq!(rt.active_select_popups.len(), 1);
+
+        // 1. Acrylic：浮层应发出 Transient 亚克力模糊请求。
+        rt.context_mut()
+            .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+        let report_acrylic = rt.frame(0.048);
+        assert_eq!(report_acrylic.backdrops.len(), 1);
+        assert_eq!(
+            report_acrylic.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Transient
+        );
+
+        // 2. Solid：零模糊请求。
+        rt.context_mut()
+            .set_surface_style(unbound_theme::SurfaceStyle::Solid);
+        let report_solid = rt.frame(0.064);
+        assert!(report_solid.backdrops.is_empty());
+
+        // 3. Translucent：零模糊请求。
+        rt.context_mut()
+            .set_surface_style(unbound_theme::SurfaceStyle::Translucent);
+        let report_translucent = rt.frame(0.080);
+        assert!(report_translucent.backdrops.is_empty());
+
+        // 4. Flat：零模糊请求且浮层底板阴影归零。
+        rt.context_mut()
+            .set_surface_style(unbound_theme::SurfaceStyle::Flat);
+        let report_flat = rt.frame(0.096);
+        assert!(report_flat.backdrops.is_empty());
+        let popup_key = select_popup_key(SELECT_KEY);
+        let (start, end) = rt
+            .collector
+            .node_spans
+            .get(&popup_key)
+            .copied()
+            .expect("select popup surface chrome span");
+        assert!(
+            rt.collector.primitives[start as usize..end as usize]
+                .iter()
+                .all(|p| p.shadow_blur == 0),
+            "Flat surface style should zero select popup elevation shadow"
+        );
     }
 
     #[test]
@@ -30845,5 +31413,271 @@ mod tests {
                 (102, "after-rebind".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn view_builder_scroll_max_offset_returns_scroll_bounds() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        const SCROLL_KEY: u64 = 99_101;
+        const UNKNOWN_KEY: u64 = 99_102;
+
+        struct ScrollMaxApp {
+            observed_max: Rc<Cell<Vec2>>,
+            observed_unknown: Rc<Cell<Vec2>>,
+        }
+
+        impl Application for ScrollMaxApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                self.observed_max.set(ui.scroll_max_offset(SCROLL_KEY));
+                self.observed_unknown.set(ui.scroll_max_offset(UNKNOWN_KEY));
+                let root = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(240.0))
+                    .height(Dim::px(120.0));
+                ui.container(99_100, root, |ui| {
+                    ui.scroll_view(SCROLL_KEY, true, |ui| {
+                        let tall = RawNodeDesc::container()
+                            .width(Dim::px(220.0))
+                            .height(Dim::px(420.0));
+                        ui.container(99_103, tall, |_| {});
+                    });
+                });
+            }
+        }
+
+        let observed_max = Rc::new(Cell::new(Vec2::ZERO));
+        let observed_unknown = Rc::new(Cell::new(Vec2::ZERO));
+        let mut rt = AppRuntime::new(
+            ScrollMaxApp {
+                observed_max: Rc::clone(&observed_max),
+                observed_unknown: Rc::clone(&observed_unknown),
+            },
+            Vec2::new(240.0, 120.0),
+        );
+        // 首帧完成布局与滚动容器注册，第二帧视图构建可读回上一帧写入的最大可滚距离。
+        let _ = rt.frame(0.016);
+        let ctx_max = rt.context().scroll_max_offset(SCROLL_KEY);
+        assert!(
+            ctx_max.y >= 290.0,
+            "expected vertical scroll_max_offset >= 290.0, got {ctx_max:?}"
+        );
+        assert_eq!(rt.context().scroll_max_offset(UNKNOWN_KEY), Vec2::ZERO);
+
+        rt.force_rebuild = true;
+        let _ = rt.frame(0.016);
+        assert!(
+            (observed_max.get().y - ctx_max.y).abs() < 1e-2,
+            "ViewBuilder::scroll_max_offset must match ScrollState::max_offset: vb={:?}, ctx={ctx_max:?}",
+            observed_max.get()
+        );
+        assert_eq!(observed_unknown.get(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn view_builder_rich_text_spans_wrapped_measures_height_by_container_width() {
+        const SINGLE_KEY: u64 = 99_201;
+        const WRAPPED_KEY: u64 = 99_202;
+
+        struct WrapRichApp {
+            container_width: f32,
+        }
+
+        impl Application for WrapRichApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let text = "Markdown rich text paragraph with styled inline spans that must wrap cleanly inside narrow sidebars.";
+                let base = TextStyle::sized(14.0);
+                let spans = vec![
+                    unbound_text::TextSpan::new(0..8, base.clone(), unbound_theme::Token::PRIMARY),
+                    unbound_text::TextSpan::new(
+                        34..47,
+                        base.clone(),
+                        unbound_theme::Token::SUCCESS,
+                    ),
+                ];
+                let box_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(self.container_width))
+                    .gap(4.0);
+                ui.container(99_200, box_desc, |ui| {
+                    ui.rich_text_spans(SINGLE_KEY, text, spans.clone(), base.clone());
+                    ui.rich_text_spans_wrapped(WRAPPED_KEY, text, spans, base);
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            WrapRichApp {
+                container_width: 180.0,
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.016);
+
+        let single_node = rt
+            .world
+            .find_key(SINGLE_KEY)
+            .expect("single node must exist");
+        let wrapped_node = rt
+            .world
+            .find_key(WRAPPED_KEY)
+            .expect("wrapped node must exist");
+        let single_rect = rt.world.get(single_node).expect("single data").world_rect;
+        let wrapped_rect = rt.world.get(wrapped_node).expect("wrapped data").world_rect;
+
+        assert!(
+            wrapped_rect.width() <= 181.0,
+            "wrapped rich text width must respect container width, got {wrapped_rect:?}"
+        );
+        assert!(
+            wrapped_rect.height() > single_rect.height() * 1.5,
+            "wrapped rich text height must exceed single-line height: wrapped={wrapped_rect:?}, single={single_rect:?}"
+        );
+    }
+
+    #[test]
+    fn capture_element_snapshot_strips_scroll_clip_and_normalizes_subtree() {
+        struct ScrolledCardApp;
+        impl Application for ScrolledCardApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                let scroll_desc = RawNodeDesc::container()
+                    .width(Dim::px(220.0))
+                    .height(Dim::px(100.0))
+                    .column()
+                    .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+                view.scroll_view_with(9100, scroll_desc, true, |v| {
+                    let card_desc = RawNodeDesc::container()
+                        .width(Dim::px(180.0))
+                        .height(Dim::px(140.0))
+                        .column()
+                        .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                        .radius(12.0)
+                        .padding(unbound_abi::Edges::all(12.0));
+                    v.container(9101, card_desc, |cv| {
+                        cv.text(
+                            9102,
+                            "Snapshot Card Title",
+                            unbound_text::TextStyle::default(),
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(ScrolledCardApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let snap = rt
+            .capture_element_snapshot(9101)
+            .expect("subtree snapshot for card 9101 should be captured");
+        assert!(!snap.is_empty());
+        assert_eq!(snap.root_key, 9101);
+        assert!(
+            (snap.size.x - 180.0).abs() < 1.0 && (snap.size.y - 140.0).abs() < 1.0,
+            "expected unclipped 180x140 card size even inside 100px-tall scroll view, got {:?}",
+            snap.size
+        );
+        // Verify normalized origin starts at (0, 0) and ancestor 100px scroll clip was relaxed.
+        let mut max_bottom = 0.0f32;
+        for prim in &snap.primitives {
+            assert!(
+                prim.local_pos[0] >= -1.0 && prim.local_pos[1] >= -1.0,
+                "primitive should be normalized near (0,0), got {:?}",
+                prim.local_pos
+            );
+            max_bottom = max_bottom.max(prim.local_pos[1] + prim.size[1]);
+        }
+        assert!(
+            max_bottom > 110.0,
+            "captured primitives should retain full 140dp height beyond 100dp scroll viewport: {max_bottom}"
+        );
+        for clip in &snap.clips {
+            assert!(
+                clip.aabb_clip[3] >= 139.0,
+                "ancestor scroll clip bottom should be relaxed to >= 139dp, got {:?}",
+                clip.aabb_clip
+            );
+        }
+    }
+
+    #[test]
+    fn capture_drag_snapshot_composite_stacks_visible_and_synthesizes_off_viewport() {
+        struct MultiItemApp;
+        impl Application for MultiItemApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.column(9200, |col| {
+                    for idx in 0..2u64 {
+                        let card_desc = RawNodeDesc::container()
+                            .width(Dim::px(160.0))
+                            .height(Dim::px(60.0))
+                            .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                            .radius(8.0);
+                        col.container(9201 + idx, card_desc, |cv| {
+                            cv.text(9210 + idx, "Row", unbound_text::TextStyle::default());
+                        });
+                    }
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(MultiItemApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let config = unbound_widgets::DragSnapshotCompositeConfig::default();
+        // 9201 (visible primary), 9202 (visible secondary), 9999 (off-viewport missing key).
+        let composite = rt
+            .capture_drag_snapshot_composite(9201, &[9201, 9202, 9999], 5, &config)
+            .expect("multi-select composite should succeed");
+        assert_eq!(composite.sampled_count, 2);
+        assert_eq!(composite.synthesized_backplate_count, 1);
+        assert!(composite.feather.is_empty());
+        assert!(composite.envelope_size.x <= 420.0 && composite.envelope_size.y <= 320.0);
     }
 }

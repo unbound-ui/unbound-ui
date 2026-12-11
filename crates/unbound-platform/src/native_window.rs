@@ -79,6 +79,28 @@ impl NativeWindow {
         }
     }
 
+    /// 返回可用于跨进程 OS Z 序探测与排除集过滤的原生顶层窗口句柄。
+    ///
+    /// - Windows 返回底层 `HWND`（非零）；
+    /// - Linux X11 返回顶层 `Window` XID（非零）；
+    /// - Wayland 返回 `None`（协议不暴露跨进程全局窗口句柄）。
+    #[must_use]
+    pub fn native_hwnd(&self) -> Option<isize> {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => {
+                let raw = w.hwnd();
+                (raw != 0).then_some(raw)
+            }
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => {
+                let raw = w.xid() as isize;
+                (raw != 0).then_some(raw)
+            }
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) => None,
+        }
+    }
+
     /// 供 `unbound-platform` 内部使用的 Win32 句柄访问。
     #[cfg(windows)]
     #[must_use]

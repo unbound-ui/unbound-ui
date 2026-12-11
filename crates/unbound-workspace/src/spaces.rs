@@ -8,7 +8,7 @@
 //! - 输出与恢复纯数据版本化快照 [`WorkspaceSpacesSnapshot`]（`WORKSPACE_SPACES_SCHEMA_VERSION = 1`），
 //!   严守 ADR-0062 零磁盘 I/O 红线，并支持单页损坏容错恢复。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -23,13 +23,28 @@ use crate::policy::{
 use crate::tree::{
     LayoutNode, TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, normalize_tree, validate_tree,
 };
-use crate::workspace::Workspace;
+use crate::workspace::WindowLayout;
 
 /// 当前支持的命名工作空间集合快照协议版本号。
 pub const WORKSPACE_SPACES_SCHEMA_VERSION: u32 = 1;
 
 /// 默认工作空间的固定展示名称。
 pub const DEFAULT_WORKSPACE_SPACE_NAME: &str = "Default Window";
+
+/// 默认热挂起（`WarmSuspended`）LRU 缓存上限（超出后按 LRU 自动淘汰为纯数据 `ColdSnapshot`）。
+pub const DEFAULT_WARM_SUSPENDED_LRU_CAPACITY: usize = 3;
+
+/// 面向用户的命名工作区领域正名（等同 [`WorkspaceSpace`]，对应 Edge 式命名布局集合）。
+pub type Workspace = WorkspaceSpace;
+
+/// 面向用户的命名工作区唯一标识领域正名（等同 [`WorkspaceSpaceId`]）。
+pub type WorkspaceId = WorkspaceSpaceId;
+
+/// 面向用户的命名工作区图标枚举领域正名（等同 [`WorkspaceSpaceIcon`]）。
+pub type WorkspaceIcon = WorkspaceSpaceIcon;
+
+/// 面向用户的命名工作区管理器领域正名（等同 [`WorkspaceSpaceManager`]）。
+pub type WorkspaceManager = WorkspaceSpaceManager;
 
 /// 命名工作空间唯一标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -137,7 +152,7 @@ pub struct WorkspaceSpace {
 }
 
 impl WorkspaceSpace {
-    /// 从存活中的 [`Workspace`] 构造或更新工作空间快照。
+    /// 从存活中的 [`WindowLayout`] 构造或更新工作空间快照。
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn from_workspace(
@@ -146,7 +161,7 @@ impl WorkspaceSpace {
         icon: WorkspaceSpaceIcon,
         accent_color: TabGroupColor,
         is_default: bool,
-        workspace: &Workspace,
+        workspace: &WindowLayout,
         closed_history: &ClosedTabHistory,
         content_snapshots: BTreeMap<SlotId, String>,
     ) -> Self {
@@ -174,10 +189,10 @@ impl WorkspaceSpace {
         count_layout_tabs(&self.layout_tree)
     }
 
-    /// 用存活的 [`Workspace`] 覆盖刷新本空间的拓扑、垂直栏偏好、关闭历史与业务页快照。
+    /// 用存活的 [`WindowLayout`] 覆盖刷新本空间的拓扑、垂直栏偏好、关闭历史与业务页快照。
     pub fn capture_from_workspace(
         &mut self,
-        workspace: &Workspace,
+        workspace: &WindowLayout,
         closed_history: &ClosedTabHistory,
         content_snapshots: BTreeMap<SlotId, String>,
     ) {
@@ -192,19 +207,20 @@ impl WorkspaceSpace {
         self.content_snapshots = content_snapshots;
     }
 
-    /// 基于本空间快照重建运行时 [`Workspace`] 与隔离的 [`ClosedTabHistory`]。
+    /// 基于本空间快照重建运行时 [`WindowLayout`] 与隔离的 [`ClosedTabHistory`]。
     pub fn restore_runtime(
         &self,
         window_id: WindowId,
         is_main_window: bool,
         base_policy: &WorkspacePolicy,
-    ) -> Result<(Workspace, ClosedTabHistory, BTreeMap<SlotId, String>), WorkspaceSpaceError> {
+    ) -> Result<(WindowLayout, ClosedTabHistory, BTreeMap<SlotId, String>), WorkspaceSpaceError>
+    {
         let mut policy = base_policy.clone();
         policy.vertical_tabs = self.vertical_tabs;
         policy.vertical_strip_pinned = self.vertical_strip_pinned;
         policy.vertical_strip_width_dp = clamp_vertical_width(self.vertical_strip_width_dp);
 
-        let mut workspace = Workspace::from_tree(
+        let mut workspace = WindowLayout::from_tree(
             window_id,
             is_main_window,
             self.layout_tree.clone(),
@@ -309,7 +325,7 @@ pub enum SwitchSpaceInPlaceOutcome {
         /// 切换后的当前工作空间标识。
         space_id: WorkspaceSpaceId,
         /// 恢复后的运行时工作区状态机。
-        workspace: Workspace,
+        workspace: WindowLayout,
         /// 该工作空间隔离的关闭历史栈。
         closed_history: ClosedTabHistory,
         /// 该工作空间保存的业务页轻快照。
@@ -328,7 +344,7 @@ pub enum OpenSpaceInNewWindowOutcome {
         /// 打开的工作空间标识。
         space_id: WorkspaceSpaceId,
         /// 新窗口的工作区状态机。
-        workspace: Workspace,
+        workspace: WindowLayout,
         /// 该工作空间隔离的关闭历史栈。
         closed_history: ClosedTabHistory,
         /// 该工作空间保存的业务页轻快照。
@@ -377,18 +393,103 @@ pub struct RestoredWorkspaceSpaces {
     pub dropped_spaces: Vec<WorkspaceSpaceId>,
 }
 
-/// 进程级命名工作空间管理器（单活追踪 + 快照导出/恢复）。
+/// 命名工作区的三态休眠生命周期状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkspaceHibernationState {
+    /// 当前正挂载在指定窗口中运行（每窗单工作区、全进程单活）。
+    Active(WindowId),
+    /// 切走后台后的热挂起态：在内存中保留轻量布局与关闭历史（受 LRU 容量上限约束），
+    /// 可毫秒级原样唤醒；宿主应释放重型纹理或暂停后台任务。
+    WarmSuspended,
+    /// 冷快照态（从未打开或超出热挂起 LRU 上限被淘汰）：仅持有纯数据版本化快照，
+    /// 零运行时布局实例、零业务内容句柄且零磁盘 I/O，切换时懒激活重建。
+    ColdSnapshot,
+}
+
+impl WorkspaceHibernationState {
+    /// 当前是否处于窗口激活态。
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active(_))
+    }
+
+    /// 当前是否处于热挂起缓存态。
+    #[must_use]
+    pub const fn is_warm_suspended(self) -> bool {
+        matches!(self, Self::WarmSuspended)
+    }
+
+    /// 当前是否处于冷快照态。
+    #[must_use]
+    pub const fn is_cold_snapshot(self) -> bool {
+        matches!(self, Self::ColdSnapshot)
+    }
+
+    /// 若当前处于激活态则返回其绑定的窗口标识。
+    #[must_use]
+    pub const fn active_window(self) -> Option<WindowId> {
+        match self {
+            Self::Active(window_id) => Some(window_id),
+            Self::WarmSuspended | Self::ColdSnapshot => None,
+        }
+    }
+}
+
+/// 三态休眠机派发给宿主的生命周期迁移事件（供宿主释放重资源或记录懒激活）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkspaceLifecycleTransition {
+    /// 工作区从指定窗口切走进入 `WarmSuspended` 挂起态（宿主应释放重型纹理/暂停后台任务）。
+    Suspended {
+        /// 进入挂起态的工作区标识。
+        space_id: WorkspaceSpaceId,
+        /// 此前挂载该工作区的窗口标识。
+        previous_window_id: WindowId,
+    },
+    /// 热挂起 LRU 缓存达到上限，最久未使用的工作区被淘汰为纯数据 `ColdSnapshot`。
+    EvictedToColdSnapshot {
+        /// 被淘汰为冷快照的工作区标识。
+        space_id: WorkspaceSpaceId,
+    },
+    /// 工作区从内存 `WarmSuspended` 热缓存毫秒级唤醒并挂载到目标窗口。
+    WarmResumed {
+        /// 被热唤醒的工作区标识。
+        space_id: WorkspaceSpaceId,
+        /// 目标挂载窗口标识。
+        window_id: WindowId,
+    },
+    /// 工作区从纯数据 `ColdSnapshot` 懒激活重建运行时实例并挂载到目标窗口。
+    ColdHydrated {
+        /// 被懒激活的工作区标识。
+        space_id: WorkspaceSpaceId,
+        /// 目标挂载窗口标识。
+        window_id: WindowId,
+    },
+}
+
+/// 保留在热挂起 LRU 缓存中的轻量运行时状态。
+#[derive(Debug, Clone, PartialEq)]
+struct WarmSuspendedRuntime {
+    layout: WindowLayout,
+    closed_history: ClosedTabHistory,
+    content_snapshots: BTreeMap<SlotId, String>,
+}
+
+/// 进程级命名工作空间管理器（单活追踪 + 三态休眠 LRU 机 + 零磁盘 I/O 快照导出/恢复）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkspaceSpaceManager {
     spaces: Vec<WorkspaceSpace>,
     active_window_by_space: BTreeMap<WorkspaceSpaceId, WindowId>,
+    warm_suspended: BTreeMap<WorkspaceSpaceId, WarmSuspendedRuntime>,
+    warm_lru_order: VecDeque<WorkspaceSpaceId>,
+    warm_lru_capacity: usize,
+    pending_transitions: Vec<WorkspaceLifecycleTransition>,
     next_space_id: u64,
 }
 
 impl WorkspaceSpaceManager {
-    /// 基于初始主窗口与初始 [`Workspace`] 创建工作空间管理器，并自动初始化不可删除的默认空间。
+    /// 基于初始主窗口与初始 [`WindowLayout`] 创建工作空间管理器，并自动初始化不可删除的默认空间。
     #[must_use]
-    pub fn new(initial_window_id: WindowId, initial_workspace: &Workspace) -> Self {
+    pub fn new(initial_window_id: WindowId, initial_workspace: &WindowLayout) -> Self {
         let default_id = WorkspaceSpaceId::new(1);
         let default_space = WorkspaceSpace::from_workspace(
             default_id,
@@ -405,6 +506,10 @@ impl WorkspaceSpaceManager {
         Self {
             spaces: vec![default_space],
             active_window_by_space,
+            warm_suspended: BTreeMap::new(),
+            warm_lru_order: VecDeque::new(),
+            warm_lru_capacity: DEFAULT_WARM_SUSPENDED_LRU_CAPACITY,
+            pending_transitions: Vec::new(),
             next_space_id: 2,
         }
     }
@@ -453,6 +558,125 @@ impl WorkspaceSpaceManager {
         self.active_window_by_space
             .iter()
             .find_map(|(&space_id, &win_id)| (win_id == window_id).then_some(space_id))
+    }
+
+    /// 查询指定命名工作区当前所处的三态休眠生命周期状态。
+    #[must_use]
+    pub fn hibernation_state(&self, id: WorkspaceSpaceId) -> Option<WorkspaceHibernationState> {
+        self.space(id)?;
+        if let Some(&window_id) = self.active_window_by_space.get(&id) {
+            return Some(WorkspaceHibernationState::Active(window_id));
+        }
+        if self.warm_suspended.contains_key(&id) {
+            return Some(WorkspaceHibernationState::WarmSuspended);
+        }
+        Some(WorkspaceHibernationState::ColdSnapshot)
+    }
+
+    /// 返回当前热挂起（`WarmSuspended`）LRU 缓存容量上限（默认 `3`）。
+    #[must_use]
+    pub const fn warm_lru_capacity(&self) -> usize {
+        self.warm_lru_capacity
+    }
+
+    /// 调整热挂起 LRU 缓存容量上限，并立即按最久未使用顺序将超出部分淘汰为 `ColdSnapshot`。
+    pub fn set_warm_lru_capacity(&mut self, capacity: usize) {
+        self.warm_lru_capacity = capacity;
+        self.evict_warm_overflow();
+    }
+
+    /// 返回当前处于 `WarmSuspended` 热缓存中的工作区数量。
+    #[must_use]
+    pub fn warm_suspended_count(&self) -> usize {
+        self.warm_suspended.len()
+    }
+
+    /// 按从最久未使用到最近使用的顺序返回当前 `WarmSuspended` 工作区标识列表。
+    #[must_use]
+    pub fn warm_suspended_lru_order(&self) -> Vec<WorkspaceSpaceId> {
+        self.warm_lru_order.iter().copied().collect()
+    }
+
+    /// 查看尚未消费的生命周期迁移事件切片。
+    #[must_use]
+    pub fn lifecycle_transitions(&self) -> &[WorkspaceLifecycleTransition] {
+        &self.pending_transitions
+    }
+
+    /// 取出并清空所有待宿主处理的生命周期迁移事件。
+    pub fn drain_lifecycle_transitions(&mut self) -> Vec<WorkspaceLifecycleTransition> {
+        std::mem::take(&mut self.pending_transitions)
+    }
+
+    fn remove_warm_entry(&mut self, space_id: WorkspaceSpaceId) -> Option<WarmSuspendedRuntime> {
+        self.warm_lru_order.retain(|&id| id != space_id);
+        self.warm_suspended.remove(&space_id)
+    }
+
+    fn evict_warm_overflow(&mut self) {
+        while self.warm_lru_order.len() > self.warm_lru_capacity {
+            if let Some(evicted_id) = self.warm_lru_order.pop_front() {
+                self.warm_suspended.remove(&evicted_id);
+                self.pending_transitions.push(
+                    WorkspaceLifecycleTransition::EvictedToColdSnapshot {
+                        space_id: evicted_id,
+                    },
+                );
+            }
+        }
+    }
+
+    fn park_warm_suspended(
+        &mut self,
+        space_id: WorkspaceSpaceId,
+        previous_window_id: WindowId,
+        runtime: WarmSuspendedRuntime,
+    ) {
+        self.pending_transitions
+            .push(WorkspaceLifecycleTransition::Suspended {
+                space_id,
+                previous_window_id,
+            });
+        self.warm_lru_order.retain(|&id| id != space_id);
+        if self.warm_lru_capacity == 0 {
+            self.warm_suspended.remove(&space_id);
+            self.pending_transitions
+                .push(WorkspaceLifecycleTransition::EvictedToColdSnapshot { space_id });
+            return;
+        }
+        self.warm_suspended.insert(space_id, runtime);
+        self.warm_lru_order.push_back(space_id);
+        self.evict_warm_overflow();
+    }
+
+    fn activate_runtime_for_window(
+        &mut self,
+        target_space_id: WorkspaceSpaceId,
+        window_id: WindowId,
+        is_main_window: bool,
+        base_policy: &WorkspacePolicy,
+    ) -> Result<(WindowLayout, ClosedTabHistory, BTreeMap<SlotId, String>), WorkspaceSpaceError>
+    {
+        if let Some(mut warm) = self.remove_warm_entry(target_space_id) {
+            warm.layout.rebind_window(window_id, is_main_window);
+            self.pending_transitions
+                .push(WorkspaceLifecycleTransition::WarmResumed {
+                    space_id: target_space_id,
+                    window_id,
+                });
+            return Ok((warm.layout, warm.closed_history, warm.content_snapshots));
+        }
+
+        let target_space = self
+            .space(target_space_id)
+            .ok_or(WorkspaceSpaceError::SpaceNotFound(target_space_id))?;
+        let restored = target_space.restore_runtime(window_id, is_main_window, base_policy)?;
+        self.pending_transitions
+            .push(WorkspaceLifecycleTransition::ColdHydrated {
+                space_id: target_space_id,
+                window_id,
+            });
+        Ok(restored)
     }
 
     /// 新建一个非默认命名工作空间（校验名称非空并归一化布局树）。
@@ -590,6 +814,7 @@ impl WorkspaceSpaceManager {
                 window_id,
             });
         }
+        let _ = self.remove_warm_entry(id);
         Ok(self.spaces.remove(pos))
     }
 
@@ -602,17 +827,18 @@ impl WorkspaceSpaceManager {
         if self.space(space_id).is_none() {
             return Err(WorkspaceSpaceError::SpaceNotFound(space_id));
         }
-        if let Some(&existing) = self.active_window_by_space.get(&space_id) {
-            if existing != window_id {
-                return Err(WorkspaceSpaceError::SpaceAlreadyOpenInWindow {
-                    space_id,
-                    window_id: existing,
-                });
-            }
+        if let Some(&existing) = self.active_window_by_space.get(&space_id)
+            && existing != window_id
+        {
+            return Err(WorkspaceSpaceError::SpaceAlreadyOpenInWindow {
+                space_id,
+                window_id: existing,
+            });
         }
         if let Some(prev_space) = self.space_for_window(window_id) {
             self.active_window_by_space.remove(&prev_space);
         }
+        let _ = self.remove_warm_entry(space_id);
         self.active_window_by_space.insert(space_id, window_id);
         Ok(())
     }
@@ -624,10 +850,39 @@ impl WorkspaceSpaceManager {
         Some(space_id)
     }
 
-    /// 将当前窗口的存活 [`Workspace`]、关闭历史与业务页快照回写到其当前绑定的工作空间。
+    /// 挂起指定窗口当前承载的工作区（例如副窗口关闭时）：
+    /// 先回写纯数据快照、释放窗口单活绑定，再将运行时状态转入 `WarmSuspended` 并派发挂起事件。
+    pub fn suspend_window_space(
+        &mut self,
+        workspace: &WindowLayout,
+        closed_history: &ClosedTabHistory,
+        content_snapshots: BTreeMap<SlotId, String>,
+    ) -> Result<WorkspaceSpaceId, WorkspaceSpaceError> {
+        let window_id = workspace.window_id();
+        let space_id = self
+            .space_for_window(window_id)
+            .unwrap_or_else(|| self.default_space_id());
+        let space = self
+            .space_mut(space_id)
+            .ok_or(WorkspaceSpaceError::SpaceNotFound(space_id))?;
+        space.capture_from_workspace(workspace, closed_history, content_snapshots.clone());
+        self.active_window_by_space.remove(&space_id);
+        self.park_warm_suspended(
+            space_id,
+            window_id,
+            WarmSuspendedRuntime {
+                layout: workspace.clone(),
+                closed_history: closed_history.clone(),
+                content_snapshots,
+            },
+        );
+        Ok(space_id)
+    }
+
+    /// 将当前窗口的存活 [`WindowLayout`]、关闭历史与业务页快照回写到其当前绑定的工作空间。
     pub fn save_active_space_snapshot(
         &mut self,
-        workspace: &Workspace,
+        workspace: &WindowLayout,
         closed_history: &ClosedTabHistory,
         content_snapshots: BTreeMap<SlotId, String>,
     ) -> Result<WorkspaceSpaceId, WorkspaceSpaceError> {
@@ -641,13 +896,13 @@ impl WorkspaceSpaceManager {
         Ok(space_id)
     }
 
-    /// 单窗原地热切换工作空间：
+    /// 单窗原地热切换工作空间（整合三态休眠状态机与全局单活约束）：
     /// 1. 若目标空间已在其他窗口打开，立即返回 [`SwitchSpaceInPlaceOutcome::FocusExistingWindow`]，杜绝双写；
-    /// 2. 否则自动快照保存旧空间（含拓扑、垂直栏偏好、隔离的 `ClosedTabHistory` 与业务页快照），
-    ///    更新单活映射并恢复目标工作空间。
+    /// 2. 否则自动快照保存旧空间，并将旧空间转入 `WarmSuspended`（受 `LRU = 3` 淘汰约束并记录 `Suspended` 事件）；
+    /// 3. 目标空间若命中 `WarmSuspended` 则毫秒级原样唤醒（`WarmResumed`），否则自 `ColdSnapshot` 懒激活（`ColdHydrated`）。
     pub fn switch_space_in_place(
         &mut self,
-        current_workspace: &Workspace,
+        current_workspace: &WindowLayout,
         current_closed_history: &ClosedTabHistory,
         current_content_snapshots: BTreeMap<SlotId, String>,
         target_space_id: WorkspaceSpaceId,
@@ -657,26 +912,41 @@ impl WorkspaceSpaceManager {
         }
 
         let current_window_id = current_workspace.window_id();
-        if let Some(&existing_window) = self.active_window_by_space.get(&target_space_id) {
-            if existing_window != current_window_id {
-                return Ok(SwitchSpaceInPlaceOutcome::FocusExistingWindow(
-                    existing_window,
-                ));
-            }
+        if let Some(&existing_window) = self.active_window_by_space.get(&target_space_id)
+            && existing_window != current_window_id
+        {
+            return Ok(SwitchSpaceInPlaceOutcome::FocusExistingWindow(
+                existing_window,
+            ));
         }
 
-        // 先保存当前窗口对应的旧空间快照。
-        if let Some(current_space_id) = self.space_for_window(current_window_id) {
-            if let Some(current_space) = self.space_mut(current_space_id) {
+        let current_space_id = self.space_for_window(current_window_id);
+        if let Some(prev_space_id) = current_space_id {
+            if let Some(current_space) = self.space_mut(prev_space_id) {
                 current_space.capture_from_workspace(
                     current_workspace,
                     current_closed_history,
-                    current_content_snapshots,
+                    current_content_snapshots.clone(),
                 );
             }
-            if current_space_id != target_space_id {
-                self.active_window_by_space.remove(&current_space_id);
+            if prev_space_id == target_space_id {
+                return Ok(SwitchSpaceInPlaceOutcome::Switched {
+                    space_id: target_space_id,
+                    workspace: current_workspace.clone(),
+                    closed_history: current_closed_history.clone(),
+                    content_snapshots: current_content_snapshots,
+                });
             }
+            self.active_window_by_space.remove(&prev_space_id);
+            self.park_warm_suspended(
+                prev_space_id,
+                current_window_id,
+                WarmSuspendedRuntime {
+                    layout: current_workspace.clone(),
+                    closed_history: current_closed_history.clone(),
+                    content_snapshots: current_content_snapshots,
+                },
+            );
         }
 
         self.active_window_by_space
@@ -684,11 +954,12 @@ impl WorkspaceSpaceManager {
 
         let is_main = current_workspace.is_main_window();
         let base_policy = current_workspace.policy().clone();
-        let target_space = self
-            .space(target_space_id)
-            .ok_or(WorkspaceSpaceError::SpaceNotFound(target_space_id))?;
-        let (workspace, closed_history, content_snapshots) =
-            target_space.restore_runtime(current_window_id, is_main, &base_policy)?;
+        let (workspace, closed_history, content_snapshots) = self.activate_runtime_for_window(
+            target_space_id,
+            current_window_id,
+            is_main,
+            &base_policy,
+        )?;
 
         Ok(SwitchSpaceInPlaceOutcome::Switched {
             space_id: target_space_id,
@@ -698,9 +969,34 @@ impl WorkspaceSpaceManager {
         })
     }
 
+    /// 执行单窗原地热切换，并将本次切换产生的所有生命周期迁移事件即时派发给宿主钩子 `on_transition`。
+    pub fn switch_space_in_place_with_hook<F>(
+        &mut self,
+        current_workspace: &WindowLayout,
+        current_closed_history: &ClosedTabHistory,
+        current_content_snapshots: BTreeMap<SlotId, String>,
+        target_space_id: WorkspaceSpaceId,
+        mut on_transition: F,
+    ) -> Result<SwitchSpaceInPlaceOutcome, WorkspaceSpaceError>
+    where
+        F: FnMut(WorkspaceLifecycleTransition),
+    {
+        let start_idx = self.pending_transitions.len();
+        let outcome = self.switch_space_in_place(
+            current_workspace,
+            current_closed_history,
+            current_content_snapshots,
+            target_space_id,
+        )?;
+        for transition in self.pending_transitions.drain(start_idx..) {
+            on_transition(transition);
+        }
+        Ok(outcome)
+    }
+
     /// 在独立新窗口打开目标命名工作空间：
     /// 若目标空间已在任一窗口打开，直接返回 [`OpenSpaceInNewWindowOutcome::FocusExistingWindow`]，
-    /// 彻底杜绝同一工作空间在多窗口双写冲突。
+    /// 彻底杜绝同一工作空间在多窗口双写冲突；否则支持从 `WarmSuspended` 热唤醒或 `ColdSnapshot` 懒激活。
     pub fn open_space_in_new_window(
         &mut self,
         target_space_id: WorkspaceSpaceId,
@@ -718,11 +1014,8 @@ impl WorkspaceSpaceManager {
 
         self.active_window_by_space
             .insert(target_space_id, new_window_id);
-        let target_space = self
-            .space(target_space_id)
-            .ok_or(WorkspaceSpaceError::SpaceNotFound(target_space_id))?;
         let (workspace, closed_history, content_snapshots) =
-            target_space.restore_runtime(new_window_id, false, base_policy)?;
+            self.activate_runtime_for_window(target_space_id, new_window_id, false, base_policy)?;
 
         Ok(OpenSpaceInNewWindowOutcome::Opened {
             space_id: target_space_id,
@@ -730,6 +1023,25 @@ impl WorkspaceSpaceManager {
             closed_history,
             content_snapshots,
         })
+    }
+
+    /// 在独立新窗口打开目标工作区，并将本次产生的生命周期迁移事件即时派发给宿主钩子 `on_transition`。
+    pub fn open_space_in_new_window_with_hook<F>(
+        &mut self,
+        target_space_id: WorkspaceSpaceId,
+        new_window_id: WindowId,
+        base_policy: &WorkspacePolicy,
+        mut on_transition: F,
+    ) -> Result<OpenSpaceInNewWindowOutcome, WorkspaceSpaceError>
+    where
+        F: FnMut(WorkspaceLifecycleTransition),
+    {
+        let start_idx = self.pending_transitions.len();
+        let outcome = self.open_space_in_new_window(target_space_id, new_window_id, base_policy)?;
+        for transition in self.pending_transitions.drain(start_idx..) {
+            on_transition(transition);
+        }
+        Ok(outcome)
     }
 
     /// 导出纯数据版本化工作空间集合快照（零磁盘 I/O，由宿主负责落盘）。
@@ -851,6 +1163,10 @@ impl WorkspaceSpaceManager {
             manager: Self {
                 spaces: restored_spaces,
                 active_window_by_space,
+                warm_suspended: BTreeMap::new(),
+                warm_lru_order: VecDeque::new(),
+                warm_lru_capacity: DEFAULT_WARM_SUSPENDED_LRU_CAPACITY,
+                pending_transitions: Vec::new(),
                 next_space_id,
             },
             active_space_id,
@@ -976,8 +1292,8 @@ mod tests {
     use crate::events::AllowAllCloseHook;
     use crate::history::{ClosedEntry, ClosedTabCapturePolicy, ClosedTabPayload};
 
-    fn make_workspace(win_id: u64, content_start: u64, count: usize) -> Workspace {
-        let mut ws = Workspace::new(
+    fn make_workspace(win_id: u64, content_start: u64, count: usize) -> WindowLayout {
+        let mut ws = WindowLayout::new(
             WindowId::new(win_id),
             win_id == 1,
             ContentId::new(content_start),
@@ -1224,6 +1540,319 @@ mod tests {
                 .expect("project")
                 .tab_count(),
             1
+        );
+    }
+
+    #[test]
+    fn domain_rename_aliases_preserve_window_layout_and_workspace_semantics() {
+        // 过渡期别名 crate::Workspace 与新正名 crate::WindowLayout 指向同一类型。
+        let legacy_layout: crate::Workspace = make_workspace(1, 10, 2);
+        let canonical_layout: WindowLayout = legacy_layout.clone();
+        assert_eq!(canonical_layout.total_leaf_tab_count(), 2);
+
+        // 面向用户的命名工作区正名 WorkspaceManager / spaces::Workspace 可无缝使用。
+        let mgr: WorkspaceManager = WorkspaceManager::new(WindowId::new(1), &canonical_layout);
+        let active_id: WorkspaceId = mgr.default_space_id();
+        let active_ws: &Workspace = mgr.space(active_id).expect("default workspace");
+        assert_eq!(active_ws.name, DEFAULT_WORKSPACE_SPACE_NAME);
+        assert_eq!(
+            mgr.hibernation_state(active_id),
+            Some(WorkspaceHibernationState::Active(WindowId::new(1)))
+        );
+    }
+
+    #[test]
+    fn three_state_hibernation_enforces_lru_3_eviction_suspend_hook_and_lazy_hydration() {
+        let ws = make_workspace(1, 100, 1);
+        let mut mgr = WorkspaceManager::new(WindowId::new(1), &ws);
+        let policy = WorkspacePolicy::default();
+        assert_eq!(mgr.warm_lru_capacity(), DEFAULT_WARM_SUSPENDED_LRU_CAPACITY);
+        assert_eq!(mgr.warm_lru_capacity(), 3);
+
+        let s0 = mgr.default_space_id();
+        let s1 = mgr
+            .create_space_with_default_tab(
+                "Alpha",
+                WorkspaceIcon::Code,
+                TabGroupColor::Blue,
+                ContentId::new(201),
+                &policy,
+            )
+            .expect("create s1");
+        let s2 = mgr
+            .create_space_with_default_tab(
+                "Beta",
+                WorkspaceIcon::Folder,
+                TabGroupColor::Teal,
+                ContentId::new(202),
+                &policy,
+            )
+            .expect("create s2");
+        let s3 = mgr
+            .create_space_with_default_tab(
+                "Gamma",
+                WorkspaceIcon::Globe,
+                TabGroupColor::Green,
+                ContentId::new(203),
+                &policy,
+            )
+            .expect("create s3");
+        let s4 = mgr
+            .create_space_with_default_tab(
+                "Delta",
+                WorkspaceIcon::Sparkles,
+                TabGroupColor::Purple,
+                ContentId::new(204),
+                &policy,
+            )
+            .expect("create s4");
+
+        // 新建未打开的工作区默认处于 ColdSnapshot（零运行时实例、零磁盘 I/O）。
+        assert_eq!(
+            mgr.hibernation_state(s0),
+            Some(WorkspaceHibernationState::Active(WindowId::new(1)))
+        );
+        for &cold_id in &[s1, s2, s3, s4] {
+            assert_eq!(
+                mgr.hibernation_state(cold_id),
+                Some(WorkspaceHibernationState::ColdSnapshot)
+            );
+        }
+
+        // 依次切换 s0 -> s1 -> s2 -> s3，此时 s0/s1/s2 填满 WarmSuspended (LRU=3)。
+        let mut cur_ws = ws;
+        let mut cur_hist = ClosedTabHistory::new(16);
+        let mut cur_snaps = BTreeMap::new();
+        let mut hook_events = Vec::new();
+
+        for target in [s1, s2, s3] {
+            let out = mgr
+                .switch_space_in_place_with_hook(&cur_ws, &cur_hist, cur_snaps, target, |ev| {
+                    hook_events.push(ev);
+                })
+                .expect("switch");
+            match out {
+                SwitchSpaceInPlaceOutcome::Switched {
+                    workspace,
+                    closed_history,
+                    content_snapshots,
+                    ..
+                } => {
+                    cur_ws = workspace;
+                    cur_hist = closed_history;
+                    cur_snaps = content_snapshots;
+                }
+                SwitchSpaceInPlaceOutcome::FocusExistingWindow(w) => panic!("unexpected {w}"),
+            }
+        }
+
+        assert_eq!(mgr.warm_suspended_count(), 3);
+        assert_eq!(mgr.warm_suspended_lru_order(), vec![s0, s1, s2]);
+        assert_eq!(
+            mgr.hibernation_state(s3),
+            Some(WorkspaceHibernationState::Active(WindowId::new(1)))
+        );
+        assert_eq!(
+            mgr.hibernation_state(s0),
+            Some(WorkspaceHibernationState::WarmSuspended)
+        );
+        assert_eq!(
+            hook_events,
+            vec![
+                WorkspaceLifecycleTransition::Suspended {
+                    space_id: s0,
+                    previous_window_id: WindowId::new(1),
+                },
+                WorkspaceLifecycleTransition::ColdHydrated {
+                    space_id: s1,
+                    window_id: WindowId::new(1),
+                },
+                WorkspaceLifecycleTransition::Suspended {
+                    space_id: s1,
+                    previous_window_id: WindowId::new(1),
+                },
+                WorkspaceLifecycleTransition::ColdHydrated {
+                    space_id: s2,
+                    window_id: WindowId::new(1),
+                },
+                WorkspaceLifecycleTransition::Suspended {
+                    space_id: s2,
+                    previous_window_id: WindowId::new(1),
+                },
+                WorkspaceLifecycleTransition::ColdHydrated {
+                    space_id: s3,
+                    window_id: WindowId::new(1),
+                },
+            ]
+        );
+
+        // 切至第 5 个工作区 s4：s3 进入 WarmSuspended，最老的 s0 超出 LRU=3 被淘汰至 ColdSnapshot。
+        hook_events.clear();
+        let out_s4 = mgr
+            .switch_space_in_place_with_hook(&cur_ws, &cur_hist, cur_snaps, s4, |ev| {
+                hook_events.push(ev);
+            })
+            .expect("switch to s4");
+        match out_s4 {
+            SwitchSpaceInPlaceOutcome::Switched {
+                workspace,
+                closed_history,
+                content_snapshots,
+                ..
+            } => {
+                cur_ws = workspace;
+                cur_hist = closed_history;
+                cur_snaps = content_snapshots;
+            }
+            SwitchSpaceInPlaceOutcome::FocusExistingWindow(w) => panic!("unexpected {w}"),
+        }
+        assert_eq!(mgr.warm_suspended_count(), 3);
+        assert_eq!(mgr.warm_suspended_lru_order(), vec![s1, s2, s3]);
+        assert_eq!(
+            mgr.hibernation_state(s0),
+            Some(WorkspaceHibernationState::ColdSnapshot)
+        );
+        assert_eq!(
+            hook_events,
+            vec![
+                WorkspaceLifecycleTransition::Suspended {
+                    space_id: s3,
+                    previous_window_id: WindowId::new(1),
+                },
+                WorkspaceLifecycleTransition::EvictedToColdSnapshot { space_id: s0 },
+                WorkspaceLifecycleTransition::ColdHydrated {
+                    space_id: s4,
+                    window_id: WindowId::new(1),
+                },
+            ]
+        );
+
+        // 切回热挂起中的 s2 -> 必须走 WarmResumed 毫秒级唤醒（同时淘汰最老的 s1）。
+        hook_events.clear();
+        let out_s2 = mgr
+            .switch_space_in_place_with_hook(&cur_ws, &cur_hist, cur_snaps, s2, |ev| {
+                hook_events.push(ev);
+            })
+            .expect("warm resume s2");
+        match out_s2 {
+            SwitchSpaceInPlaceOutcome::Switched {
+                workspace,
+                closed_history,
+                content_snapshots,
+                ..
+            } => {
+                cur_ws = workspace;
+                cur_hist = closed_history;
+                cur_snaps = content_snapshots;
+            }
+            SwitchSpaceInPlaceOutcome::FocusExistingWindow(w) => panic!("unexpected {w}"),
+        }
+        assert_eq!(
+            hook_events,
+            vec![
+                WorkspaceLifecycleTransition::Suspended {
+                    space_id: s4,
+                    previous_window_id: WindowId::new(1),
+                },
+                WorkspaceLifecycleTransition::EvictedToColdSnapshot { space_id: s1 },
+                WorkspaceLifecycleTransition::WarmResumed {
+                    space_id: s2,
+                    window_id: WindowId::new(1),
+                },
+            ]
+        );
+        assert_eq!(mgr.warm_suspended_lru_order(), vec![s3, s4]);
+
+        // 切回已冷淘汰的 s0 -> 走 ColdHydrated 懒激活重建。
+        hook_events.clear();
+        let _ = mgr
+            .switch_space_in_place_with_hook(&cur_ws, &cur_hist, cur_snaps, s0, |ev| {
+                hook_events.push(ev);
+            })
+            .expect("cold hydrate s0");
+        assert_eq!(
+            hook_events,
+            vec![
+                WorkspaceLifecycleTransition::Suspended {
+                    space_id: s2,
+                    previous_window_id: WindowId::new(1),
+                },
+                WorkspaceLifecycleTransition::ColdHydrated {
+                    space_id: s0,
+                    window_id: WindowId::new(1),
+                },
+            ]
+        );
+        assert_eq!(
+            mgr.hibernation_state(s0),
+            Some(WorkspaceHibernationState::Active(WindowId::new(1)))
+        );
+    }
+
+    #[test]
+    fn suspend_window_space_parks_secondary_window_and_restored_snapshot_starts_cold() {
+        let ws = make_workspace(1, 100, 1);
+        let mut mgr = WorkspaceManager::new(WindowId::new(1), &ws);
+        let policy = WorkspacePolicy::default();
+        let s1 = mgr
+            .create_space_with_default_tab(
+                "Docs",
+                WorkspaceIcon::Bookmark,
+                TabGroupColor::Orange,
+                ContentId::new(301),
+                &policy,
+            )
+            .expect("create docs");
+
+        let opened = mgr
+            .open_space_in_new_window(s1, WindowId::new(2), &policy)
+            .expect("open in window 2");
+        let (ws2, hist2, snaps2) = match opened {
+            OpenSpaceInNewWindowOutcome::Opened {
+                workspace,
+                closed_history,
+                content_snapshots,
+                ..
+            } => (workspace, closed_history, content_snapshots),
+            OpenSpaceInNewWindowOutcome::FocusExistingWindow(w) => panic!("unexpected {w}"),
+        };
+        assert_eq!(
+            mgr.hibernation_state(s1),
+            Some(WorkspaceHibernationState::Active(WindowId::new(2)))
+        );
+
+        // 副窗口关闭时挂起其工作区：释放单活占用并进入 WarmSuspended。
+        let _ = mgr.drain_lifecycle_transitions();
+        let suspended_id = mgr
+            .suspend_window_space(&ws2, &hist2, snaps2)
+            .expect("suspend window 2");
+        assert_eq!(suspended_id, s1);
+        assert_eq!(mgr.active_window_for_space(s1), None);
+        assert_eq!(
+            mgr.hibernation_state(s1),
+            Some(WorkspaceHibernationState::WarmSuspended)
+        );
+        assert_eq!(
+            mgr.drain_lifecycle_transitions(),
+            vec![WorkspaceLifecycleTransition::Suspended {
+                space_id: s1,
+                previous_window_id: WindowId::new(2),
+            }]
+        );
+
+        // 纯数据快照恢复后，除活动空间外其余全部处于 ColdSnapshot（零运行时实例）。
+        let snapshot = mgr.to_snapshot(Some(mgr.default_space_id()));
+        let restored = WorkspaceManager::from_snapshot_tolerant(
+            &snapshot,
+            WindowId::new(1),
+            &policy,
+            |_, _, _, _| Ok(()),
+        )
+        .expect("restore");
+        assert_eq!(restored.manager.warm_suspended_count(), 0);
+        assert_eq!(
+            restored.manager.hibernation_state(s1),
+            Some(WorkspaceHibernationState::ColdSnapshot)
         );
     }
 }

@@ -30,18 +30,20 @@ pub use docking::{
     DockEdge, DockError, DockForbidReason, DockSession, DockSessionUpdate,
     DragModifiers as DockDragModifiers, DragSource, EvaluatedDockCandidate, GroupHitSnapshot,
     LayoutRect, LevelBreadcrumb, LevelStep, MAX_HYSTERESIS_MARGIN_DP, MIN_HYSTERESIS_MARGIN_DP,
-    NestingAncestor, Point2D, ROOT_EDGE_THRESHOLD_DP, SnapshotLayoutMetrics, TabCardHitSnapshot,
-    WindowHitSnapshot, is_group_visible_in_active_chain, is_nested_inner_page,
+    NestingAncestor, OsTopmostWindowHint, Point2D, ROOT_EDGE_THRESHOLD_DP, SnapshotLayoutMetrics,
+    TabCardHitSnapshot, WindowHitSnapshot, is_group_visible_in_active_chain, is_nested_inner_page,
     is_target_inside_nested_body, simulate_drop, wrap_tree_as_nested,
 };
 pub use drag::{
     ActiveDragKind, DEFAULT_DOUBLE_CLICK_GUARD_MS, DEFAULT_DRAG_START_THRESHOLD_DP,
     DEFAULT_HOLD_GATE_CHAIN_MS, DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS, DEFAULT_HOLD_GATE_INITIAL_MS,
+    DEFAULT_SLOW_DRAG_EDGE_REORDER_RATIO, DEFAULT_SLOW_DRAG_GROUP_DWELL_MS,
     DEFAULT_TAB_HOVER_ACTIVATE_MS, DragConflict, DragGatePhase, DragImageData, DragModifiers,
     DragMoveOutcome, DragPayload, DragReleaseOutcome, DragSessionArbitrator, DragSourceGate,
     DragStartSurface, DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, HoldGate,
-    StandardPayload, TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
-    negotiate_drop_target, resolve_file_drop_effect,
+    SlowDragDropOutcome, SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget,
+    SlowDragTabZone, StandardPayload, TabHoverActivateTimer, TabHoverActivated, TabHoverTarget,
+    TabStripMainAxis, VirtualFileDesc, negotiate_drop_target, resolve_file_drop_effect,
 };
 pub use error::WorkspaceError;
 pub use events::{
@@ -56,6 +58,7 @@ pub use history::{
 };
 pub use id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 pub use live_tab_drag::{
+    DEFAULT_LIVE_DOCK_DWELL_MS, DEFAULT_LIVE_DOCK_EXIT_HYSTERESIS_DP,
     DEFAULT_TAB_REATTACH_MARGIN_DP, DEFAULT_TEAR_OUT_MIN_SIZE, DEFAULT_TEAR_OUT_SIZE_RATIO,
     LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
     LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, TearOutWindowSizeSpec,
@@ -77,21 +80,24 @@ pub use policy::{
 };
 pub use singleton::{SingletonLocation, SingletonMigrationDecision, resolve_singleton_migration};
 pub use spaces::{
-    DEFAULT_WORKSPACE_SPACE_NAME, OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces,
-    SkippedCorruptedSpacePage, SwitchSpaceInPlaceOutcome, WORKSPACE_SPACES_SCHEMA_VERSION,
-    WorkspaceSpace, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
+    DEFAULT_WARM_SUSPENDED_LRU_CAPACITY, DEFAULT_WORKSPACE_SPACE_NAME, OpenSpaceInNewWindowOutcome,
+    RestoredWorkspaceSpaces, SkippedCorruptedSpacePage, SwitchSpaceInPlaceOutcome,
+    WORKSPACE_SPACES_SCHEMA_VERSION, WorkspaceHibernationState, WorkspaceIcon, WorkspaceId,
+    WorkspaceLifecycleTransition, WorkspaceManager, WorkspaceSpace,
+    WorkspaceSpace as NamedWorkspace, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
     WorkspaceSpaceManager, WorkspaceSpacesSnapshot,
 };
 pub use transaction::{TransactionCommit, WorkspaceTransaction};
 pub use tree::{
     LayoutNode, NormalizedRect, SplitDirection, SplitNode, SplitOrientation, TabColorGroup,
     TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WEIGHT_SUM_EPSILON,
-    find_nearest_surviving_group, normalize_tree, validate_tree,
+    find_nearest_surviving_group, normalize_tree, remap_slot_ids, remap_slot_subtree_ids,
+    remap_subtree_ids, validate_tree,
 };
 pub use undo::{
     DEFAULT_TOPOLOGY_UNDO_LIMIT, TopologyChangeKind, TopologySnapshot, TopologyUndoStack,
 };
-pub use workspace::Workspace;
+pub use workspace::{WindowLayout, Workspace};
 
 #[cfg(test)]
 mod tests;

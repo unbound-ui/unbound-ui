@@ -332,7 +332,16 @@ impl Application for GalleryApp {
             | AppEvent::Moved { .. }
             | AppEvent::CloseRequested
             | AppEvent::Occluded(_)
+            | AppEvent::WindowOccluded(_)
+            | AppEvent::WindowMinimized(_)
+            | AppEvent::WindowVisibilityChanged(_)
             | AppEvent::WindowFocused(_)
+            | AppEvent::SystemAccentChanged { .. }
+            | AppEvent::SystemTransparencyChanged { .. }
+            | AppEvent::SystemWallpaperChanged
+            | AppEvent::DisplayTopologyChanged
+            | AppEvent::MonitorChanged { .. }
+            | AppEvent::VirtualDesktopChanged
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. } => {}
             AppEvent::Tray(tray_event) => {

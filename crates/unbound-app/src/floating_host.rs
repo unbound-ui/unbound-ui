@@ -108,6 +108,8 @@ pub struct FloatingHost {
     entries: FxHashMap<WindowId, FloatingHostState>,
     capabilities: FloatingWindowCapabilities,
     drag_proxy: Option<DragProxyGhostState>,
+    /// Persistent pooled `GhostPurpose::DragProxy` window kept hidden (`SW_HIDE`) when idle.
+    pooled_drag_proxy_id: Option<WindowId>,
 }
 
 impl Default for FloatingHost {
@@ -124,6 +126,7 @@ impl FloatingHost {
             entries: FxHashMap::default(),
             capabilities,
             drag_proxy: None,
+            pooled_drag_proxy_id: None,
         }
     }
 
@@ -183,6 +186,9 @@ impl FloatingHost {
             .is_some_and(|proxy| proxy.window_id == Some(id))
         {
             self.drag_proxy = None;
+        }
+        if self.pooled_drag_proxy_id == Some(id) {
+            self.pooled_drag_proxy_id = None;
         }
         self.entries.remove(&id)
     }
@@ -330,7 +336,16 @@ impl FloatingHost {
         purpose: GhostPurpose,
         launch_token: Option<WindowLaunchToken>,
     ) -> &DragProxyGhostState {
-        let existing_window = self.drag_proxy.as_ref().and_then(|p| p.window_id);
+        let existing_window = self
+            .drag_proxy
+            .as_ref()
+            .and_then(|p| p.window_id)
+            .or_else(|| {
+                (purpose == GhostPurpose::DragProxy)
+                    .then_some(self.pooled_drag_proxy_id)
+                    .flatten()
+                    .filter(|id| self.entries.contains_key(id))
+            });
         let existing_token = self.drag_proxy.as_ref().and_then(|p| p.launch_token);
         let spawn_pending = existing_window.is_none();
         self.drag_proxy = Some(DragProxyGhostState {
@@ -428,6 +443,7 @@ impl FloatingHost {
         }
         proxy.window_id = Some(id);
         proxy.spawn_pending = false;
+        let is_drag_proxy = proxy.purpose == GhostPurpose::DragProxy;
         let rect = proxy.outer_rect;
         let visible = proxy.visible;
         if let Some(entry) = self.entries.get_mut(&id) {
@@ -435,6 +451,9 @@ impl FloatingHost {
                 entry.requested_policy.ghost_purpose = Some(proxy_purpose);
                 entry.effective_policy.ghost_purpose = Some(proxy_purpose);
             }
+        }
+        if is_drag_proxy {
+            self.pooled_drag_proxy_id = Some(id);
         }
         let _ = self.set_outer_rect(id, rect);
         let _ = self.set_visible(id, visible);
@@ -492,6 +511,30 @@ impl FloatingHost {
             let _ = self.set_visible(id, visible);
         }
         Some((applied_rect, visible, win_id))
+    }
+
+    /// Returns the process-wide persistent pooled `GhostPurpose::DragProxy` window id, if bound.
+    #[must_use]
+    pub const fn pooled_drag_proxy_window_id(&self) -> Option<WindowId> {
+        self.pooled_drag_proxy_id
+    }
+
+    /// Hides a bound `GhostPurpose::DragProxy` window into the persistent pool (`SW_HIDE`)
+    /// instead of destroying it, returning the pooled `WindowId` when hidden.
+    ///
+    /// Returns `None` for non-`DragProxy` purposes (e.g. `TearOutPreview`) or unbound proxies.
+    pub fn hide_pooled_drag_proxy(&mut self) -> Option<WindowId> {
+        let should_pool = self
+            .drag_proxy
+            .as_ref()
+            .is_some_and(|p| p.purpose == GhostPurpose::DragProxy && p.window_id.is_some());
+        if !should_pool {
+            return None;
+        }
+        let win_id = self.drag_proxy.take()?.window_id?;
+        self.pooled_drag_proxy_id = Some(win_id);
+        let _ = self.set_visible(win_id, false);
+        Some(win_id)
     }
 
     /// Ends the cross-screen drag proxy lifecycle and returns the bound ghost window id to close.
@@ -874,5 +917,58 @@ mod tests {
         assert!(!host.set_ghost_visible_for_purpose(GhostPurpose::Custom(99), custom_id, false));
         assert_eq!(host.get(custom_id).unwrap().outer_rect, custom_rect);
         assert!(host.get(custom_id).unwrap().visible);
+    }
+
+    #[test]
+    fn persistent_pooled_drag_proxy_hides_and_reuses_without_recreation() {
+        let mut host = FloatingHost::new(FloatingWindowCapabilities::win32_full());
+        let source = WindowId(1);
+        let ghost = WindowId(77);
+        let rect1 = ScreenRect::new(100, 120, 200, 56);
+
+        let token = WindowLaunchToken::next();
+        let state = host.begin_drag_proxy_with_purpose(
+            source,
+            "File A",
+            rect1,
+            true,
+            GhostPurpose::DragProxy,
+            Some(token),
+        );
+        assert!(state.spawn_pending);
+
+        host.register(
+            ghost,
+            WindowRole::Ghost,
+            FloatingWindowPolicy::ghost_with_purpose(GhostPurpose::DragProxy),
+            rect1,
+            true,
+        );
+        assert!(host.bind_drag_proxy_window(ghost));
+        assert_eq!(host.pooled_drag_proxy_window_id(), Some(ghost));
+
+        // Hiding returns the pooled window id, clears active drag_proxy, and sets visible = false
+        // without removing the entry or bumping generation.
+        assert_eq!(host.hide_pooled_drag_proxy(), Some(ghost));
+        assert!(host.drag_proxy().is_none());
+        assert_eq!(host.pooled_drag_proxy_window_id(), Some(ghost));
+        assert!(!host.get(ghost).unwrap().visible);
+        assert_eq!(host.get(ghost).unwrap().generation, 1);
+
+        // Starting a second DragProxy drag reuses the pooled window with spawn_pending = false.
+        let rect2 = ScreenRect::new(420, 260, 240, 64);
+        let reused = host.begin_drag_proxy_with_purpose(
+            source,
+            "File B",
+            rect2,
+            true,
+            GhostPurpose::DragProxy,
+            None,
+        );
+        assert!(!reused.spawn_pending);
+        assert_eq!(reused.window_id, Some(ghost));
+        assert!(host.get(ghost).unwrap().visible);
+        assert_eq!(host.get(ghost).unwrap().outer_rect, rect2);
+        assert_eq!(host.get(ghost).unwrap().generation, 1);
     }
 }

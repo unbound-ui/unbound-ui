@@ -241,15 +241,39 @@ pub struct GroupHitSnapshot {
     pub is_vertical_strip: bool,
 }
 
+/// 调用方每帧注入的外部 OS 顶层窗口 Z 序命中约束。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum OsTopmostWindowHint {
+    /// 未注入外部 Z 序探测（回退按会话内窗口矩形列表顺序命中）。
+    #[default]
+    Unconstrained,
+    /// 指针当前位于第三方进程窗口或桌面空白处，直接短路为窗外自由空间，绝不穿透自有窗口。
+    OccludedOrExternal,
+    /// OS 顶层命中锁定为指定的本应用自有窗口（仅允许在该窗口内执行热区命中）。
+    AppWindow(WindowId),
+}
+
 /// 冻结的单窗口命中测试快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowHitSnapshot {
     /// 窗口唯一标识。
     pub window_id: WindowId,
+    /// 可选原生平台窗口句柄（如 Win32 `HWND`），用于与外部 OS Z 序探测表关联。
+    #[serde(default)]
+    pub native_handle: Option<isize>,
     /// 窗口外框矩形（dp）。
     pub bounds: LayoutRect,
     /// 该窗口内所有沿激活链可见的 `TabGroup` 快照。
     pub groups: Vec<GroupHitSnapshot>,
+}
+
+impl WindowHitSnapshot {
+    /// 为窗口命中快照绑定原生窗口句柄。
+    #[must_use]
+    pub const fn with_native_handle(mut self, native_handle: Option<isize>) -> Self {
+        self.native_handle = native_handle;
+        self
+    }
 }
 
 /// 起拖瞬间冻结的全局基准命中快照。
@@ -328,6 +352,7 @@ impl BaselineHitSnapshot {
         Self {
             windows: vec![WindowHitSnapshot {
                 window_id: workspace.window_id(),
+                native_handle: None,
                 bounds: window_bounds,
                 groups,
             }],
@@ -1217,6 +1242,7 @@ pub struct DockSession {
     last_hit: Option<EvaluatedDockCandidate>,
     predicted_layout: Option<LayoutNode>,
     simulation_count: u64,
+    os_topmost_hint: OsTopmostWindowHint,
 }
 
 impl DockSession {
@@ -1239,6 +1265,7 @@ impl DockSession {
             last_hit: None,
             predicted_layout: None,
             simulation_count: 0,
+            os_topmost_hint: OsTopmostWindowHint::Unconstrained,
         }
     }
 
@@ -1327,6 +1354,28 @@ impl DockSession {
         }
     }
 
+    /// 设置外部 OS 顶层窗口 Z 序命中约束。
+    pub fn set_os_topmost_hint(&mut self, hint: OsTopmostWindowHint) {
+        self.os_topmost_hint = hint;
+    }
+
+    /// 返回当前生效的外部 OS 顶层窗口 Z 序命中约束。
+    #[must_use]
+    pub const fn os_topmost_hint(&self) -> OsTopmostWindowHint {
+        self.os_topmost_hint
+    }
+
+    /// 更新光标位置与修饰键状态，并注入当前帧外部 OS 顶层窗口命中约束。
+    pub fn update_pointer_with_os_topmost(
+        &mut self,
+        cursor: Point2D,
+        modifiers: DragModifiers,
+        os_topmost: OsTopmostWindowHint,
+    ) -> DockSessionUpdate {
+        self.os_topmost_hint = os_topmost;
+        self.update_pointer(cursor, modifiers)
+    }
+
     /// 更新光标位置与修饰键状态，执行 5 区命中判定、滞回防振荡与按需 `simulate_drop` 预测。
     pub fn update_pointer(
         &mut self,
@@ -1354,6 +1403,7 @@ impl DockSession {
             &self.source,
             cursor,
             modifiers,
+            self.os_topmost_hint,
         );
         self.last_stack = stack;
 
@@ -1368,8 +1418,10 @@ impl DockSession {
             .cloned()
             .unwrap_or_else(|| free_space_candidate(&self.baseline_workspace, &self.source));
 
-        // 当修饰键未变化且前次候选仍处于膨胀滞回包络内时，抑制边界抖动。
-        let stabilized_hit = if modifiers == self.last_modifiers {
+        // 当修饰键未变化、未被外部 OS 窗口遮挡短路且前次候选仍处于膨胀滞回包络内时，抑制边界抖动。
+        let stabilized_hit = if modifiers == self.last_modifiers
+            && self.os_topmost_hint != OsTopmostWindowHint::OccludedOrExternal
+        {
             if let Some(prev) = &self.last_hit {
                 if prev.candidate != raw_hit.candidate
                     && should_retain_with_hysteresis(
@@ -1659,8 +1711,21 @@ fn build_candidate_stack(
     source: &DragSource,
     cursor: Point2D,
     modifiers: DragModifiers,
+    os_topmost: OsTopmostWindowHint,
 ) -> Vec<EvaluatedDockCandidate> {
-    let Some(win) = snapshot.windows.iter().find(|w| w.bounds.contains(cursor)) else {
+    let win = match os_topmost {
+        OsTopmostWindowHint::OccludedOrExternal => {
+            return vec![free_space_candidate(baseline, source)];
+        }
+        OsTopmostWindowHint::AppWindow(target_wid) => snapshot
+            .windows
+            .iter()
+            .find(|w| w.window_id == target_wid && w.bounds.contains(cursor)),
+        OsTopmostWindowHint::Unconstrained => {
+            snapshot.windows.iter().find(|w| w.bounds.contains(cursor))
+        }
+    };
+    let Some(win) = win else {
         return vec![free_space_candidate(baseline, source)];
     };
 
