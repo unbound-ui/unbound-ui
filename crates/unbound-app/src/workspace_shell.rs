@@ -16,8 +16,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use accesskit::Role;
 use rustc_hash::FxHashMap;
-use unbound_a11y::{A11yNode, Role};
+use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
 use unbound_input::{CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
@@ -31,18 +32,17 @@ use unbound_widgets::{
     ChromeCollapseState, ColorGroupEditorPopoverWidget, ContextMenuDismissReason, ControlState,
     CrossSpaceJumpRequest, DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger,
     ExternalSpaceTabEntry, FluentIcon, FusedTitleBarLayout, IconDrawCommand, IconRenderOptions,
-    IconSource, InlineEditableTextState, MULTI_SPLIT_GUTTER_SIZE,
-    MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, ScrollAxis, SplitPane,
-    TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT,
-    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
-    TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget, VERTICAL_STRIP_COLLAPSED_WIDTH,
-    VerticalTabStripHoverState, VerticalTabStripLayout, VerticalTabStripWidget,
-    WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
-    WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
-    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
-    WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripLayout,
-    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer, build_drag_hud_layout,
-    collect_recently_closed_entries, compute_fused_title_bar_layout,
+    IconSource, InlineEditableTextState, MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics,
+    OpenTabFlyoutEntry, ScrollAxis, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID,
+    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget,
+    TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
+    VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
+    VerticalTabStripWidget, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH,
+    WORKSPACE_TAB_MIN_WIDTH, WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
+    WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
+    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
+    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    build_drag_hud_layout, collect_recently_closed_entries, compute_fused_title_bar_layout,
     emit_drag_feedback_hud_with_text, format_unnamed_nested_title, position_drag_hud_rect,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
@@ -64,15 +64,15 @@ use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome, ClosedEntry,
     ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
     DockCandidate, DockEdge, DragSource, EscCancelContext, EscCancelStep, IdGenerator,
-    LastTabPolicy,
-    LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
-    Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SlowDragDropOutcome,
-    SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget, SnapshotLayoutMetrics,
-    SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor,
-    TabGroupNode, TabSlot, TabSlotKind, TabStripMainAxis, WindowId as WorkspaceWindowId,
-    WorkAreaRect, Workspace, WorkspaceCommand, WorkspaceHibernationState, WorkspaceLifecycleEvent,
-    WorkspaceLifecycleTransition, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
-    WorkspaceSpaceManager, remap_slot_ids, resolve_restore_plan, validate_tree,
+    LastTabPolicy, LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId,
+    OpenSpaceInNewWindowOutcome, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
+    SlowDragDropOutcome, SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget,
+    SnapshotLayoutMetrics, SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome,
+    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, TabStripMainAxis,
+    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceCommand,
+    WorkspaceHibernationState, WorkspaceLifecycleEvent, WorkspaceLifecycleTransition,
+    WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId, WorkspaceSpaceManager,
+    remap_slot_ids, resolve_restore_plan, validate_tree,
 };
 
 use crate::shell_context_menu::{
@@ -474,7 +474,7 @@ impl UiWidget for WindowChromeEntryWidget {
         } else if self.is_pill {
             Token::SURFACE_RAISED
         } else {
-            Token::SURFACE_BASE
+            Token::SURFACE
         };
         let radius = if self.is_pill { 12.0 } else { 6.0 };
         out.primitives.push(surface(rect, radius, bg_token, z));
@@ -2266,20 +2266,34 @@ impl WorkspaceWindowShell {
                     }
                     if *node == close_group_key {
                         if let Some(editor) = self.color_group_editor.take() {
+                            let will_replace = self
+                                .workspace
+                                .policy()
+                                .last_tab_policy(self.workspace.is_main_window())
+                                == LastTabPolicy::ReplaceWithDefault;
+                            let mut precreated_default = if will_replace {
+                                delegate.create_default_content()
+                            } else {
+                                None
+                            };
+                            let mut fallback_seed = self.fallback_content_seed;
                             let close_result = {
                                 let mut hook = DelegateCloseHook::new(delegate);
-                                let fallback = || {
-                                    delegate.create_default_content().unwrap_or_else(|| {
-                                        ContentId::new(self.fallback_content_seed)
-                                    })
-                                };
                                 self.workspace.close_color_group(
                                     editor.group_id,
                                     editor.color_group_id,
                                     &mut hook,
-                                    fallback,
+                                    || {
+                                        if let Some(cid) = precreated_default.take() {
+                                            cid
+                                        } else {
+                                            fallback_seed = fallback_seed.saturating_add(1);
+                                            ContentId::new(fallback_seed)
+                                        }
+                                    },
                                 )
                             };
+                            self.fallback_content_seed = fallback_seed;
                             if let Ok(close_outcomes) = close_result {
                                 for close_outcome in close_outcomes {
                                     match close_outcome {
@@ -4049,7 +4063,7 @@ impl WorkspaceWindowShell {
     fn emit_window_switcher_pill(&self, ui: &mut ViewBuilder<'_>, rect: Rect, blocked: bool) {
         let active_name = self
             .space_manager
-            .active_space_for_window(self.workspace.window_id())
+            .space_for_window(self.workspace.window_id())
             .and_then(|sid| self.space_manager.space(sid))
             .map_or_else(|| "Workspaces".to_owned(), |s| s.name.clone());
         let pill_desc = RawNodeDesc::container().absolute().bounds(
@@ -4070,12 +4084,7 @@ impl WorkspaceWindowShell {
         );
     }
 
-    fn emit_window_tab_actions_button(
-        &self,
-        ui: &mut ViewBuilder<'_>,
-        rect: Rect,
-        blocked: bool,
-    ) {
+    fn emit_window_tab_actions_button(&self, ui: &mut ViewBuilder<'_>, rect: Rect, blocked: bool) {
         let actions_key =
             workspace_tab_actions_node(self.group_node_key(self.workspace.root().id()));
         let btn_desc = RawNodeDesc::container().absolute().bounds(
@@ -5274,9 +5283,13 @@ impl WorkspaceWindowShell {
                             ..
                         } => {
                             let owns_all_target_slots = session.group_id == target_group_id
-                                && self.workspace.root().find_group(target_group_id).is_some_and(
-                                    |g| g.color_group_slot_ids(cg_id).len() >= g.slots.len(),
-                                );
+                                && self
+                                    .workspace
+                                    .root()
+                                    .find_group(target_group_id)
+                                    .is_some_and(|g| {
+                                        g.color_group_slot_ids(cg_id).len() >= g.slots.len()
+                                    });
                             if !owns_all_target_slots
                                 && let Ok((cg, slots, det_evs, _)) = self
                                     .workspace
@@ -5353,11 +5366,12 @@ impl WorkspaceWindowShell {
                                 }
                                 if let Ok(att_evs) =
                                     self.workspace.attach_color_group_from_transfer(
-                                    cg,
-                                    slots,
-                                    target_group_id,
-                                    Some(insert_index),
-                                ) {
+                                        cg,
+                                        slots,
+                                        target_group_id,
+                                        Some(insert_index),
+                                    )
+                                {
                                     for ev in &att_evs {
                                         delegate.on_lifecycle_event(ev);
                                     }
@@ -5377,11 +5391,12 @@ impl WorkspaceWindowShell {
                                 }
                                 if let Ok(att_evs) =
                                     self.workspace.attach_color_group_from_transfer(
-                                    cg,
-                                    slots,
-                                    target_group_id,
-                                    None,
-                                ) {
+                                        cg,
+                                        slots,
+                                        target_group_id,
+                                        None,
+                                    )
+                                {
                                     for ev in &att_evs {
                                         delegate.on_lifecycle_event(ev);
                                     }
@@ -7589,7 +7604,7 @@ mod tests {
             &AppEvent::Wheel {
                 pos: Vec2::new(100.0, 200.0),
                 delta: Vec2::new(0.0, -3.0),
-                modifiers: Modifiers::default(),
+                target: None,
             },
             &mut ctx,
             &mut delegate,
@@ -7643,7 +7658,7 @@ mod tests {
                 pos: start_pos,
                 target: Some(card0),
                 button: PointerButton::Left,
-                modifiers: Modifiers::default(),
+                click_count: 1,
             },
             &mut ctx,
             &mut delegate,
@@ -7676,8 +7691,8 @@ mod tests {
         let _ = shell.handle_event(
             &AppEvent::PointerUp {
                 pos: target_center,
+                target: None,
                 button: PointerButton::Left,
-                modifiers: Modifiers::default(),
             },
             &mut ctx,
             &mut delegate,
