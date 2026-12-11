@@ -64,12 +64,8 @@ const KNOBS_INFO_BAR: &[KnobSpec] = &[
 const KNOBS_BANNER: &[KnobSpec] = &[
     KnobSpec::segmented("Severity", &["Info", "Success", "Warning", "Error"], 0),
     KnobSpec::toggle("Disabled", false),
-    KnobSpec::segmented("Mode", &["Banner", "Update Sandbox"], 0),
-    KnobSpec::segmented(
-        "Update State",
-        &["Available", "Downloading", "Ready", "Failed"],
-        0,
-    ),
+    KnobSpec::segmented("Mode", &["Standard", "Custom"], 0),
+    KnobSpec::segmented("Status", &["Idle", "Loading", "Ready", "Error"], 0),
     KnobSpec::slider("Progress", 0.0, 100.0, 5.0, 65.0, "%"),
 ];
 
@@ -81,10 +77,10 @@ const KNOBS_INFO_BADGE: &[KnobSpec] = &[
     ),
     KnobSpec::toggle("Show Dot", true),
     KnobSpec::toggle("Dot Only", false),
-    KnobSpec::segmented("Mode", &["InfoBadge", "Update Badge"], 0),
+    KnobSpec::segmented("Mode", &["Standard", "Custom"], 0),
     KnobSpec::segmented(
-        "Update State",
-        &["Hidden", "Available", "Downloading", "Ready", "Failed"],
+        "Status",
+        &["Hidden", "Idle", "Loading", "Ready", "Error"],
         2,
     ),
     KnobSpec::slider("Progress", 0.0, 100.0, 5.0, 65.0, "%"),
