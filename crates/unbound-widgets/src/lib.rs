@@ -36,6 +36,7 @@ pub mod search_box;
 pub mod shell;
 #[cfg(feature = "parity-fixtures")]
 pub mod slot_fixture;
+pub mod snapshot;
 pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
@@ -45,6 +46,12 @@ pub mod tree_search_filter;
 pub mod vertical_tab_strip;
 pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
+
+pub use snapshot::{
+    DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
+    DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
+    ElementPrimitiveSnapshot, compose_drag_snapshot,
+};
 
 #[cfg(feature = "parity-fixtures")]
 pub use slot_fixture::{
@@ -124,11 +131,16 @@ pub use column_header_bar::{
     emit_column_header_bar_chrome, emit_column_header_bar_text_layer,
 };
 pub use drag_hud::{
+    DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
+    DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
+    DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY, DRAG_COUNT_BADGE_MIN_WIDTH_DP,
     DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET, DRAG_HUD_MAX_WIDTH,
     DRAG_HUD_MIN_WIDTH, DRAG_HUD_SINGLE_LINE_HEIGHT, DRAG_HUD_THREE_LINE_HEIGHT,
-    DRAG_HUD_TWO_LINE_HEIGHT, DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens,
-    DragHudTone, ExternalDropHint, build_drag_hud_layout, emit_drag_feedback_hud,
-    emit_drag_feedback_hud_with_text, position_drag_hud_rect,
+    DRAG_HUD_TWO_LINE_HEIGHT, DragCompositeLayout, DragCompositeLayoutConfig,
+    DragCompositeQuadrant, DragCountBadgeLayout, DragFeedbackHudLayout, DragFeedbackHudSpec,
+    DragHudPlacement, DragHudTokens, DragHudTone, DragPreviewSource, ExternalDropHint,
+    build_drag_hud_layout, emit_drag_composite, emit_drag_feedback_hud,
+    emit_drag_feedback_hud_with_text, format_drag_count_badge, position_drag_hud_rect,
 };
 pub use draw_list::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, Draw2dColor, Draw2dCommand,

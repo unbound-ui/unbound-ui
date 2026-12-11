@@ -69,6 +69,10 @@ pub struct RichTextLineDesc {
     pub label: Option<String>,
     /// Base draw-order Z key.
     pub z: u16,
+    /// 是否启用自动换行（默认 `false`，保持单行向后兼容）。
+    pub word_wrap: bool,
+    /// 自动换行时的显式最大宽度（逻辑像素；`None` 表示在 `word_wrap == true` 时取 `rect.width()`）。
+    pub max_width: Option<f32>,
 }
 
 impl RichTextLineDesc {
@@ -86,6 +90,8 @@ impl RichTextLineDesc {
             align_y: AlignY::Middle,
             label: None,
             z: 500,
+            word_wrap: false,
+            max_width: None,
         }
     }
 
@@ -130,6 +136,41 @@ impl RichTextLineDesc {
     pub const fn with_z(mut self, z: u16) -> Self {
         self.z = z;
         self
+    }
+
+    /// 启用或禁用自动换行；开启时自动将默认垂直对齐从居中调整为顶部对齐（[`AlignY::Top`]），
+    /// 避免多行折行文本在容器内被垂直居中偏移。
+    #[must_use]
+    pub const fn with_word_wrap(mut self, word_wrap: bool) -> Self {
+        self.word_wrap = word_wrap;
+        if word_wrap && matches!(self.align_y, AlignY::Middle) {
+            self.align_y = AlignY::Top;
+        }
+        self
+    }
+
+    /// 显式设置自动换行时的最大宽度（逻辑像素）。
+    #[must_use]
+    pub const fn with_max_width(mut self, max_width: Option<f32>) -> Self {
+        self.max_width = max_width;
+        self
+    }
+
+    /// 计算当前描述符生效的折行最大宽度（逻辑像素）。
+    ///
+    /// 当 `word_wrap == false` 时返回 `None`；当 `word_wrap == true` 时优先使用有效的
+    /// `max_width`，否则回退到 `rect.width()`。
+    #[must_use]
+    pub fn effective_max_width(&self) -> Option<f32> {
+        if !self.word_wrap {
+            return None;
+        }
+        self.max_width
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .or_else(|| {
+                (self.rect.width().is_finite() && self.rect.width() > 0.0)
+                    .then_some(self.rect.width())
+            })
     }
 
     /// Return the effective base style with monospace family applied when `monospace` is enabled.

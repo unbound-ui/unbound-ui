@@ -235,10 +235,10 @@ pub use mcp_settings::{
     mask_token_preview,
 };
 pub use multi_window::{
-    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, GhostPurpose,
-    MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory, WindowAcquireStrategy,
-    WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken, run_multi_window,
-    run_multi_window_with_config,
+    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, DragProxyCompositePayload,
+    GhostPurpose, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
+    WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken,
+    run_multi_window, run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use performance::{
@@ -307,13 +307,18 @@ pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
 pub use unbound_widgets::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
-    Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc,
-    TiledImageDesc, TilingBasis, TilingMode, TilingRange, build_drag_hud_layout,
-    emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_feedback_hud,
-    emit_drag_feedback_hud_with_text, emit_draw_list, emit_draw_list_in_layer,
-    emit_draw_list_in_layer_with_text, emit_draw_list_with_text, emit_gradient_surface,
-    emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
+    DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
+    DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
+    DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY, DRAG_COUNT_BADGE_MIN_WIDTH_DP,
+    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositeQuadrant, DragCountBadgeLayout,
+    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudPlacement, DragHudTokens, DragHudTone,
+    DragPreviewSource, Draw2dColor, Draw2dCommand, Draw2dListDesc, ExternalDropHint,
+    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_composite,
+    emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
+    emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
+    emit_gradient_surface, emit_tiled_image, format_drag_count_badge, position_drag_hud_rect,
+    triangulate_polygon,
 };
 pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
@@ -1844,6 +1849,17 @@ impl AppContext {
             .borrow()
             .get::<unbound_widgets::ScrollState>(area_id)
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    /// 只读查询运行时托管的 `ScrollableArea` 最大可滚距离（未注册过时返回 `Vec2::ZERO`）。
+    #[must_use]
+    pub fn scroll_max_offset(&self, area_id: u64) -> Vec2 {
+        self.scroll_areas
+            .borrow()
+            .iter()
+            .rev()
+            .find(|area| area.id == area_id)
+            .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
     }
 
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
@@ -5643,6 +5659,22 @@ impl<'a> ViewBuilder<'a> {
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
     }
 
+    /// 只读查询运行时托管的 `ScrollableArea` 最大可滚距离（未注册过时返回 `Vec2::ZERO`）。
+    #[must_use]
+    pub fn scroll_max_offset(&self, area_id: u64) -> Vec2 {
+        let effective_key = if !self.key_scope.is_root() && area_id != 0 {
+            self.key_scope.key(area_id)
+        } else {
+            area_id
+        };
+        self.scroll_areas
+            .borrow()
+            .iter()
+            .rev()
+            .find(|area| area.id == effective_key)
+            .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
+    }
+
     /// 查询指定滚动区域当前是否正处于滚动条滑块拖拽态。
     #[must_use]
     pub fn is_scrollbar_dragging(&self, key: u64) -> bool {
@@ -7065,7 +7097,7 @@ impl<'a> ViewBuilder<'a> {
             .borrow()
             .get::<unbound_widgets::TextEditState>(effective_input_key)
             .map(|st| st.text().to_owned());
-        let effective_text = if self.ctx.focused == Some(effective_input_key) {
+        let effective_text = if self.ctx.focused_raw() == Some(effective_input_key) {
             stored_text.unwrap_or_else(|| desc.value.clone())
         } else if !desc.value.is_empty() {
             desc.value.clone()
@@ -11107,11 +11139,20 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline(key, text, style, unbound_theme::Token::PRIMARY)
     }
 
-    /// Place a single-line rich text widget rendering colored [`unbound_text::TextSpan`] runs.
+    /// Place a rich text widget rendering colored [`unbound_text::TextSpan`] runs.
+    ///
+    /// 当 `desc.word_wrap == true` 时自动设置 `width: 100%`、`min_width: 0px`、`flex_shrink: 1.0`
+    /// 与 [`NodeFlags::WRAP`]，使布局器在求解期按父容器可用宽度动态折行测量真实高度。
     #[track_caller]
     pub fn rich_text_line(&mut self, key: u64, desc: unbound_widgets::RichTextLineDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container().key(key);
-        node_desc.flex_shrink = 0.0;
+        if desc.word_wrap {
+            node_desc = node_desc.width(Dim::percent(100.0)).flags(NodeFlags::WRAP);
+            node_desc.min_width = Dim::px(0.0);
+            node_desc.flex_shrink = 1.0;
+        } else {
+            node_desc.flex_shrink = 0.0;
+        }
         if desc.rect.width() > 0.0 {
             node_desc = node_desc.width(Dim::px(desc.rect.width()));
         }
@@ -11141,6 +11182,22 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let desc = unbound_widgets::RichTextLineDesc::new(Rect::ZERO, text, spans)
             .with_base_style(base_style);
+        self.rich_text_line(key, desc)
+    }
+
+    /// 放置支持自动换行的彩色富文本控件，随父容器可用宽度动态折行并以顶部对齐绘制多行内容。
+    #[track_caller]
+    pub fn rich_text_spans_wrapped(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        spans: Vec<unbound_text::TextSpan>,
+        base_style: TextStyle,
+    ) -> NodeId {
+        let desc = unbound_widgets::RichTextLineDesc::new(Rect::ZERO, text, spans)
+            .with_base_style(base_style)
+            .with_word_wrap(true)
+            .with_align(unbound_widgets::AlignX::Left, unbound_widgets::AlignY::Top);
         self.rich_text_line(key, desc)
     }
 
@@ -14785,6 +14842,105 @@ impl<A: Application> AppRuntime<A> {
                     .and_then(|node| self.world.get(*node))
                     .map(|node| node.world_rect)
             })
+    }
+
+    /// Captures a self-contained primitive snapshot of `key` and its entire subtree
+    /// normalized to `(0, 0)`, stripping ancestor scroll-container clipping while
+    /// preserving internal subtree rounded clips. Zero synchronous I/O.
+    #[must_use]
+    pub fn capture_element_snapshot(
+        &self,
+        key: u64,
+    ) -> Option<unbound_widgets::ElementPrimitiveSnapshot> {
+        if key == 0 {
+            return None;
+        }
+        let mut subtree_keys = Vec::new();
+        fn push_with_derived(out: &mut Vec<u64>, k: u64) {
+            if k == 0 {
+                return;
+            }
+            let surface_k = k.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+            let outline_k = k.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(2);
+            out.push(k);
+            out.push(surface_k);
+            out.push(outline_k);
+        }
+        if let Some(root_id) = self.world.find_key(key) {
+            let mut stack = vec![root_id];
+            while let Some(node_id) = stack.pop() {
+                if let Some(node) = self.world.get(node_id) {
+                    push_with_derived(&mut subtree_keys, node.desc.key);
+                    for child in self.world.children(node_id) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        if !subtree_keys.contains(&key) {
+            push_with_derived(&mut subtree_keys, key);
+        }
+        self.collector.extract_subtree_snapshot(key, &subtree_keys)
+    }
+
+    /// Captures a `K = 3` multi-selection drag snapshot composite (`primary_key` +
+    /// up to 2 visible `secondary_keys`, synthesizing congruent rounded theme
+    /// backplates for off-viewport selections) within the configured safe envelope.
+    #[must_use]
+    pub fn capture_drag_snapshot_composite(
+        &self,
+        primary_key: u64,
+        secondary_keys: &[u64],
+        total_selected: usize,
+        config: &unbound_widgets::DragSnapshotCompositeConfig,
+    ) -> Option<unbound_widgets::DragSnapshotComposite> {
+        let primary = self.capture_element_snapshot(primary_key)?;
+        let max_secondaries = config.max_samples.clamp(1, 3).saturating_sub(1);
+        let mut secondaries = Vec::with_capacity(max_secondaries);
+        for &sec_key in secondary_keys {
+            if sec_key == primary_key || sec_key == 0 {
+                continue;
+            }
+            if secondaries.len() >= max_secondaries {
+                break;
+            }
+            if let Some(snap) = self.capture_element_snapshot(sec_key) {
+                secondaries.push(snap);
+            }
+        }
+        Some(unbound_widgets::compose_drag_snapshot(
+            &primary,
+            &secondaries,
+            total_selected,
+            config,
+        ))
+    }
+
+    /// Captures and rasterizes a `K = 3` multi-selection drag snapshot composite
+    /// onto an offscreen [`unbound_gpu::SharedSnapshotTexture`] using the source
+    /// `Renderer` with transparent `RGBA(0, 0, 0, 0)` clear and optional right/bottom
+    /// alpha feathering.
+    ///
+    /// # Errors
+    /// Returns [`unbound_gpu::GpuError`] if GPU allocation or offscreen rendering fails.
+    pub fn rasterize_drag_snapshot_offscreen(
+        &self,
+        renderer: &mut unbound_gpu::Renderer,
+        primary_key: u64,
+        secondary_keys: &[u64],
+        total_selected: usize,
+        config: &unbound_widgets::DragSnapshotCompositeConfig,
+        dpi_scale: f32,
+    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
+        let Some(composite) = self.capture_drag_snapshot_composite(
+            primary_key,
+            secondary_keys,
+            total_selected,
+            config,
+        ) else {
+            return Ok(None);
+        };
+        rasterize_drag_snapshot_composite(renderer, &composite, dpi_scale).map(Some)
     }
 
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
@@ -20210,17 +20366,28 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                     WidgetSpec::RichTextLine(desc) => {
-                        let font_scale = self.ctx.font_scale();
-                        let base = scale_text_style(&desc.effective_base_style(), font_scale);
-                        let spans = desc.effective_spans();
-                        if desc.text.is_empty() {
-                            Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
+                        if desc.word_wrap {
+                            // 自动换行富文本交由布局求解期的动态宽度测量回调按父容器可用宽度实时计算高度。
+                            None
                         } else {
-                            let measured = text_ctx.measure_rich_line(&desc.text, &base, &spans);
-                            Some(Vec2::new(
-                                measured.x.ceil() + 2.0,
-                                measured.y.max(base.font_size * 1.35).ceil(),
-                            ))
+                            let font_scale = self.ctx.font_scale();
+                            let base = scale_text_style(&desc.effective_base_style(), font_scale);
+                            let mut spans = desc.effective_spans();
+                            if (font_scale - 1.0).abs() > 1e-4 {
+                                for span in &mut spans {
+                                    span.style = scale_text_style(&span.style, font_scale);
+                                }
+                            }
+                            if desc.text.is_empty() {
+                                Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
+                            } else {
+                                let measured =
+                                    text_ctx.measure_rich_line(&desc.text, &base, &spans);
+                                Some(Vec2::new(
+                                    measured.x.ceil() + 2.0,
+                                    measured.y.max(base.font_size * 1.35).ceil(),
+                                ))
+                            }
                         }
                     }
                     WidgetSpec::Image(img) => (img.rect.width() > 0.0 || img.rect.height() > 0.0)
@@ -22941,6 +23108,26 @@ fn scrollbar_thumb_rect_for(
     axis: unbound_widgets::ScrollbarAxis,
 ) -> Option<Rect> {
     visible_scrollbar_desc_for(scroll_areas, widget_state, key, axis).map(|bar| bar.thumb_rect())
+}
+
+/// Rasterizes a composed [`unbound_widgets::DragSnapshotComposite`] into a device-local
+/// [`unbound_gpu::SharedSnapshotTexture`] with transparent `RGBA(0, 0, 0, 0)` clear
+/// and right/bottom alpha feathering when the content exceeds the safe envelope.
+///
+/// # Errors
+/// Returns [`unbound_gpu::GpuError`] if GPU allocation or offscreen rendering fails.
+pub fn rasterize_drag_snapshot_composite(
+    renderer: &mut unbound_gpu::Renderer,
+    composite: &unbound_widgets::DragSnapshotComposite,
+    dpi_scale: f32,
+) -> Result<unbound_gpu::SharedSnapshotTexture, unbound_gpu::GpuError> {
+    let scene = composite.to_scene_upload(1, dpi_scale);
+    renderer.rasterize_primitives_offscreen(
+        &scene,
+        [composite.envelope_size.x, composite.envelope_size.y],
+        dpi_scale,
+        composite.feather,
+    )
 }
 
 #[cfg(test)]
@@ -31794,5 +31981,271 @@ mod tests {
             Some(0),
             "unmasked modal trap must block PointerDown delivery to outside mounted_widgets"
         );
+    }
+
+    #[test]
+    fn view_builder_scroll_max_offset_returns_scroll_bounds() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        const SCROLL_KEY: u64 = 99_101;
+        const UNKNOWN_KEY: u64 = 99_102;
+
+        struct ScrollMaxApp {
+            observed_max: Rc<Cell<Vec2>>,
+            observed_unknown: Rc<Cell<Vec2>>,
+        }
+
+        impl Application for ScrollMaxApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                self.observed_max.set(ui.scroll_max_offset(SCROLL_KEY));
+                self.observed_unknown.set(ui.scroll_max_offset(UNKNOWN_KEY));
+                let root = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(240.0))
+                    .height(Dim::px(120.0));
+                ui.container(99_100, root, |ui| {
+                    ui.scroll_view(SCROLL_KEY, true, |ui| {
+                        let tall = RawNodeDesc::container()
+                            .width(Dim::px(220.0))
+                            .height(Dim::px(420.0));
+                        ui.container(99_103, tall, |_| {});
+                    });
+                });
+            }
+        }
+
+        let observed_max = Rc::new(Cell::new(Vec2::ZERO));
+        let observed_unknown = Rc::new(Cell::new(Vec2::ZERO));
+        let mut rt = AppRuntime::new(
+            ScrollMaxApp {
+                observed_max: Rc::clone(&observed_max),
+                observed_unknown: Rc::clone(&observed_unknown),
+            },
+            Vec2::new(240.0, 120.0),
+        );
+        // 首帧完成布局与滚动容器注册，第二帧视图构建可读回上一帧写入的最大可滚距离。
+        let _ = rt.frame(0.016);
+        let ctx_max = rt.context().scroll_max_offset(SCROLL_KEY);
+        assert!(
+            ctx_max.y >= 290.0,
+            "expected vertical scroll_max_offset >= 290.0, got {ctx_max:?}"
+        );
+        assert_eq!(rt.context().scroll_max_offset(UNKNOWN_KEY), Vec2::ZERO);
+
+        rt.force_rebuild = true;
+        let _ = rt.frame(0.016);
+        assert!(
+            (observed_max.get().y - ctx_max.y).abs() < 1e-2,
+            "ViewBuilder::scroll_max_offset must match ScrollState::max_offset: vb={:?}, ctx={ctx_max:?}",
+            observed_max.get()
+        );
+        assert_eq!(observed_unknown.get(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn view_builder_rich_text_spans_wrapped_measures_height_by_container_width() {
+        const SINGLE_KEY: u64 = 99_201;
+        const WRAPPED_KEY: u64 = 99_202;
+
+        struct WrapRichApp {
+            container_width: f32,
+        }
+
+        impl Application for WrapRichApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let text = "Markdown rich text paragraph with styled inline spans that must wrap cleanly inside narrow sidebars.";
+                let base = TextStyle::sized(14.0);
+                let spans = vec![
+                    unbound_text::TextSpan::new(0..8, base.clone(), unbound_theme::Token::PRIMARY),
+                    unbound_text::TextSpan::new(
+                        34..47,
+                        base.clone(),
+                        unbound_theme::Token::SUCCESS,
+                    ),
+                ];
+                let box_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(self.container_width))
+                    .gap(4.0);
+                ui.container(99_200, box_desc, |ui| {
+                    ui.rich_text_spans(SINGLE_KEY, text, spans.clone(), base.clone());
+                    ui.rich_text_spans_wrapped(WRAPPED_KEY, text, spans, base);
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            WrapRichApp {
+                container_width: 180.0,
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.016);
+
+        let single_node = rt
+            .world
+            .find_key(SINGLE_KEY)
+            .expect("single node must exist");
+        let wrapped_node = rt
+            .world
+            .find_key(WRAPPED_KEY)
+            .expect("wrapped node must exist");
+        let single_rect = rt.world.get(single_node).expect("single data").world_rect;
+        let wrapped_rect = rt.world.get(wrapped_node).expect("wrapped data").world_rect;
+
+        assert!(
+            wrapped_rect.width() <= 181.0,
+            "wrapped rich text width must respect container width, got {wrapped_rect:?}"
+        );
+        assert!(
+            wrapped_rect.height() > single_rect.height() * 1.5,
+            "wrapped rich text height must exceed single-line height: wrapped={wrapped_rect:?}, single={single_rect:?}"
+        );
+    }
+
+    #[test]
+    fn capture_element_snapshot_strips_scroll_clip_and_normalizes_subtree() {
+        struct ScrolledCardApp;
+        impl Application for ScrolledCardApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                let scroll_desc = RawNodeDesc::container()
+                    .width(Dim::px(220.0))
+                    .height(Dim::px(100.0))
+                    .column()
+                    .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+                view.scroll_view_with(9100, scroll_desc, true, |v| {
+                    let card_desc = RawNodeDesc::container()
+                        .width(Dim::px(180.0))
+                        .height(Dim::px(140.0))
+                        .column()
+                        .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                        .radius(12.0)
+                        .padding(unbound_abi::Edges::all(12.0));
+                    v.container(9101, card_desc, |cv| {
+                        cv.text(
+                            9102,
+                            "Snapshot Card Title",
+                            unbound_text::TextStyle::default(),
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(ScrolledCardApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let snap = rt
+            .capture_element_snapshot(9101)
+            .expect("subtree snapshot for card 9101 should be captured");
+        assert!(!snap.is_empty());
+        assert_eq!(snap.root_key, 9101);
+        assert!(
+            (snap.size.x - 180.0).abs() < 1.0 && (snap.size.y - 140.0).abs() < 1.0,
+            "expected unclipped 180x140 card size even inside 100px-tall scroll view, got {:?}",
+            snap.size
+        );
+        // Verify normalized origin starts at (0, 0) and ancestor 100px scroll clip was relaxed.
+        let mut max_bottom = 0.0f32;
+        for prim in &snap.primitives {
+            assert!(
+                prim.local_pos[0] >= -1.0 && prim.local_pos[1] >= -1.0,
+                "primitive should be normalized near (0,0), got {:?}",
+                prim.local_pos
+            );
+            max_bottom = max_bottom.max(prim.local_pos[1] + prim.size[1]);
+        }
+        assert!(
+            max_bottom > 110.0,
+            "captured primitives should retain full 140dp height beyond 100dp scroll viewport: {max_bottom}"
+        );
+        for clip in &snap.clips {
+            assert!(
+                clip.aabb_clip[3] >= 139.0,
+                "ancestor scroll clip bottom should be relaxed to >= 139dp, got {:?}",
+                clip.aabb_clip
+            );
+        }
+    }
+
+    #[test]
+    fn capture_drag_snapshot_composite_stacks_visible_and_synthesizes_off_viewport() {
+        struct MultiItemApp;
+        impl Application for MultiItemApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.column(9200, |col| {
+                    for idx in 0..2u64 {
+                        let card_desc = RawNodeDesc::container()
+                            .width(Dim::px(160.0))
+                            .height(Dim::px(60.0))
+                            .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                            .radius(8.0);
+                        col.container(9201 + idx, card_desc, |cv| {
+                            cv.text(9210 + idx, "Row", unbound_text::TextStyle::default());
+                        });
+                    }
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(MultiItemApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let config = unbound_widgets::DragSnapshotCompositeConfig::default();
+        // 9201 (visible primary), 9202 (visible secondary), 9999 (off-viewport missing key).
+        let composite = rt
+            .capture_drag_snapshot_composite(9201, &[9201, 9202, 9999], 5, &config)
+            .expect("multi-select composite should succeed");
+        assert_eq!(composite.sampled_count, 2);
+        assert_eq!(composite.synthesized_backplate_count, 1);
+        assert!(composite.feather.is_empty());
+        assert!(composite.envelope_size.x <= 420.0 && composite.envelope_size.y <= 320.0);
     }
 }

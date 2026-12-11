@@ -788,6 +788,9 @@ struct WaylandState {
     custom_cursor_surface: Option<wl_surface::WlSurface>,
     custom_cursor_pool: Option<SlotPool>,
     custom_cursor_buffer: Option<ShmBuffer>,
+    dnd_icon_surface: Option<wl_surface::WlSurface>,
+    dnd_icon_pool: Option<SlotPool>,
+    dnd_icon_buffer: Option<ShmBuffer>,
     last_key_serial: u32,
     next_window_id: isize,
 
@@ -1337,6 +1340,14 @@ impl WaylandState {
                     })
                     .or_else(|| self.windows.first())
                     .map(|w| w.sctk_window.wl_surface().clone());
+                let icon_surface = if self.data_device_manager.is_some()
+                    && self.data_device.is_some()
+                    && origin_surface.is_some()
+                {
+                    self.prepare_dnd_icon_surface(qh)
+                } else {
+                    None
+                };
                 if let (Some(ddm), Some(dd), Some(origin)) =
                     (&self.data_device_manager, &self.data_device, origin_surface)
                 {
@@ -1348,13 +1359,54 @@ impl WaylandState {
                     self.dnd_outbound_uri_list = uri_list;
                     self.dnd_outbound_reply = Some(reply);
                     self.dnd_outbound_action = DndAction::empty();
-                    source.start_drag(dd, &origin, None, self.last_pointer_serial);
+                    source.start_drag(dd, &origin, icon_surface.as_ref(), self.last_pointer_serial);
                     self.dnd_source = Some(source);
                 } else {
                     let _ = reply.send(crate::ole_drag::OutboundFileDragOutcome::Cancelled);
                 }
             }
         }
+    }
+
+    /// Prepares a `wl_shm` premultiplied `Argb8888` icon surface for `wl_data_device::start_drag`,
+    /// returning `None` when no bitmap is staged or allocation fails.
+    fn prepare_dnd_icon_surface(
+        &mut self,
+        qh: &QueueHandle<Self>,
+    ) -> Option<wl_surface::WlSurface> {
+        self.dnd_icon_buffer = None;
+        self.dnd_icon_pool = None;
+        let bmp = crate::linux_dnd::active_drag_icon_bitmap()?;
+        let argb8888 = bmp.to_premultiplied_argb8888()?;
+        let width = i32::try_from(bmp.width).ok()?;
+        let height = i32::try_from(bmp.height).ok()?;
+        let stride = width.checked_mul(4)?;
+        let mut pool = SlotPool::new(argb8888.len().max(4096), &self.shm).ok()?;
+        let (buffer, canvas) = pool
+            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
+            .ok()?;
+        if canvas.len() < argb8888.len() {
+            return None;
+        }
+        canvas[..argb8888.len()].copy_from_slice(&argb8888);
+        let surface = self
+            .dnd_icon_surface
+            .get_or_insert_with(|| self.compositor_state.create_surface(qh))
+            .clone();
+        if buffer.attach_to(&surface).is_err() {
+            return None;
+        }
+        surface.damage_buffer(0, 0, width, height);
+        surface.commit();
+        self.dnd_icon_buffer = Some(buffer);
+        self.dnd_icon_pool = Some(pool);
+        Some(surface)
+    }
+
+    fn clear_dnd_icon_surface(&mut self) {
+        self.dnd_icon_buffer = None;
+        self.dnd_icon_pool = None;
+        self.dnd_icon_surface = None;
     }
 
     fn apply_ime_protocol_action(&self, action: WaylandImeProtocolAction) {
@@ -2343,6 +2395,7 @@ impl DataSourceHandler for WaylandState {
             .is_some_and(|s| s.inner() == source)
         {
             self.dnd_source = None;
+            self.clear_dnd_icon_surface();
             if let Some(reply) = self.dnd_outbound_reply.take() {
                 let _ = reply.send(crate::ole_drag::OutboundFileDragOutcome::Cancelled);
             }
@@ -2361,6 +2414,7 @@ impl DataSourceHandler for WaylandState {
         _source: &WlDataSource,
     ) {
         self.dnd_source = None;
+        self.clear_dnd_icon_surface();
         if let Some(reply) = self.dnd_outbound_reply.take() {
             let effect = if self.dnd_outbound_action.contains(DndAction::Move) {
                 crate::overlay_host::FileDragEffect::Move
@@ -2532,6 +2586,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         custom_cursor_surface: None,
         custom_cursor_pool: None,
         custom_cursor_buffer: None,
+        dnd_icon_surface: None,
+        dnd_icon_pool: None,
+        dnd_icon_buffer: None,
         last_key_serial: 0,
         next_window_id: 1,
         windows: Vec::new(),
@@ -2587,6 +2644,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     }
 
     while !wl.exit_requested && !wl.windows.is_empty() {
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::EventDispatch);
         let _ = event_queue.dispatch_pending(&mut wl);
         let woke = wake_pipe.drain();
 
@@ -2742,6 +2801,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         }
 
         // 7. 可见性驱动节流与出帧（仅在状态跃迁至 Suspended 时边沿触发 `app.suspended`）。
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::Rendering);
         let frame_now = Instant::now();
         let mut min_wait: Option<Duration> = None;
         for idx in 0..wl.windows.len() {

@@ -986,6 +986,7 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             unbound_devtools::DevToolsAction::OpenVramInspector { focus_category } => {
+                self.inspector.set_enabled(true);
                 self.inspector.devtools_mut().apply_action(
                     unbound_devtools::DevToolsAction::OpenVramInspector { focus_category },
                     viewport,

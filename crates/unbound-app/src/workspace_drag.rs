@@ -20,12 +20,16 @@
 //!    - 覆盖 `Esc`、左键拖动中点击右键取消、`WM_CAPTURECHANGED`、左键物理松手补漏、
 //!      目标副窗中途关闭、锁屏/DPI 突变、`SplitResizeDrag` 失焦立即回滚及 `Alt+Tab` 双分流。
 
+use std::fmt;
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 use unbound_anim::{MotionPolicy, MotionToken, Tween};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
-    GhostPurpose, ScreenRect, WindowConfig, WindowId as PlatformWindowId, WindowLaunchToken,
-    WindowRole,
+    GhostPurpose, NativePlatformDragProbe, PlatformDragProbe, ScreenRect, WindowConfig,
+    WindowId as PlatformWindowId, WindowLaunchToken, WindowRole, ZOrderHitTarget,
+    ZOrderProbeFilter,
 };
 use unbound_theme::Token;
 use unbound_widgets::{
@@ -35,11 +39,12 @@ use unbound_widgets::{
 use unbound_workspace::{
     ActiveDragKind, BaselineHitSnapshot, ColorGroupId, ContentId, DockCandidate, DockDragModifiers,
     DockEdge, DockForbidReason, DockSession, DragConflict, DragPolicy, DragSessionArbitrator,
-    DragSource, EvaluatedDockCandidate, LayoutNode, LayoutRect, LevelBreadcrumb, LevelStep,
-    LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
-    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, Point2D,
-    SlotId, SnapshotLayoutMetrics, SplitOrientation, TabSlot, TabSlotKind,
-    WindowId as WorkspaceWindowId, Workspace, WorkspaceError, simulate_drop, wrap_tree_as_nested,
+    DragSource, EvaluatedDockCandidate, IdGenerator, LayoutNode, LayoutRect, LevelBreadcrumb,
+    LevelStep, LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase,
+    LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
+    NodeId as WorkspaceNodeId, OsTopmostWindowHint, Point2D, SlotId, SnapshotLayoutMetrics,
+    SplitOrientation, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId, Workspace,
+    WorkspaceError, remap_slot_ids, simulate_drop, wrap_tree_as_nested,
 };
 
 use crate::{Application, MultiWindowCoordinator};
@@ -147,6 +152,8 @@ pub struct WorkspaceWindowDescriptor {
     pub workspace: Workspace,
     /// 窗口布局度量（标签栏高度与嵌套内缩）。
     pub metrics: SnapshotLayoutMetrics,
+    /// 可选的 OS 原生窗口句柄（Windows `HWND` / X11 `Window`，供 OS Z 序短路校验）。
+    pub native_handle: Option<isize>,
 }
 
 impl WorkspaceWindowDescriptor {
@@ -165,7 +172,15 @@ impl WorkspaceWindowDescriptor {
             bounds,
             workspace,
             metrics,
+            native_handle: None,
         }
+    }
+
+    /// 绑定 OS 原生窗口句柄（用于 OS 顶层 Z 序探测与遮挡短路）。
+    #[must_use]
+    pub const fn with_native_handle(mut self, native_handle: Option<isize>) -> Self {
+        self.native_handle = native_handle;
+        self
     }
 }
 
@@ -371,6 +386,8 @@ pub struct SlotTransferRequest {
     pub desired_window_bounds: Option<LayoutRect>,
     /// 窗口启动关联令牌，用于并发建窗时按令牌精确提取载荷。
     pub launch_token: Option<WindowLaunchToken>,
+    /// 递归收集的槽位及内层嵌套子树的全部叶子内容标识列表（确保分屏/嵌套拆窗不丢失业务内容映射）。
+    pub content_ids: Vec<ContentId>,
 }
 
 /// 副窗整窗回靠时的内容打包结果。
@@ -930,6 +947,7 @@ struct ActiveTabDragSession {
 #[derive(Clone, Debug)]
 struct ActiveSecondaryWindowDragSession {
     source_window: WorkspaceWindowId,
+    source_native_handle: Option<isize>,
     window_title: String,
     grab_offset: Point2D,
     current_cursor: Point2D,
@@ -964,12 +982,15 @@ struct ActiveSplitResizeSession {
 /// 统一驱动进程级 [`DragSessionArbitrator`]、三阶段 Tab 实时预览、副窗半透明防抖回靠、
 /// 分屏分隔条回滚、`GhostPurpose::DragProxy` / `GhostPurpose::TearOutPreview` 幽灵窗与
 /// `16ms` 异常中断看门狗（[`DragWatchdog`]）。
-#[derive(Debug)]
 pub struct WorkspaceDragCoordinator {
     arbitrator: DragSessionArbitrator,
     motion_policy: MotionPolicy,
     monitor_bounds: Vec<Rect>,
     watchdog: DragWatchdog,
+    /// OS 顶层窗口 Z 序探测后端（默认真实平台，支持测试注入 `VirtualPlatformDnD`）。
+    drag_probe: Arc<dyn PlatformDragProbe>,
+    /// 拖拽期间需排除在 OS Z 序探测之外的原生句柄（源窗、拆出临时窗、幽灵窗与隐藏复用窗）。
+    excluded_native_handles: Vec<isize>,
     tab_drag: Option<ActiveTabDragSession>,
     live_tab_drag: Option<LiveTabDragSession>,
     last_live_rollback: Option<LiveTabDragStep>,
@@ -987,6 +1008,28 @@ pub struct WorkspaceDragCoordinator {
     detached_temp_workspace_window: Option<WorkspaceWindowId>,
 }
 
+impl fmt::Debug for WorkspaceDragCoordinator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceDragCoordinator")
+            .field("arbitrator", &self.arbitrator)
+            .field("motion_policy", &self.motion_policy)
+            .field("monitor_bounds", &self.monitor_bounds)
+            .field("watchdog", &self.watchdog)
+            .field("excluded_native_handles", &self.excluded_native_handles)
+            .field("tab_drag", &self.tab_drag.is_some())
+            .field("live_tab_drag", &self.live_tab_drag.is_some())
+            .field("window_drag", &self.window_drag.is_some())
+            .field("split_resize", &self.split_resize.is_some())
+            .field("upgrade_mode", &self.upgrade_mode)
+            .field("hidden_temp_window_id", &self.hidden_temp_window_id)
+            .field(
+                "detached_temp_workspace_window",
+                &self.detached_temp_workspace_window,
+            )
+            .finish()
+    }
+}
+
 impl Default for WorkspaceDragCoordinator {
     fn default() -> Self {
         Self::new()
@@ -1002,6 +1045,8 @@ impl WorkspaceDragCoordinator {
             motion_policy: MotionPolicy::normal(),
             monitor_bounds: Vec::new(),
             watchdog: DragWatchdog::default(),
+            drag_probe: Arc::new(NativePlatformDragProbe),
+            excluded_native_handles: Vec::new(),
             tab_drag: None,
             live_tab_drag: None,
             last_live_rollback: None,
@@ -1016,6 +1061,28 @@ impl WorkspaceDragCoordinator {
             hidden_temp_window_id: None,
             detached_temp_workspace_window: None,
         }
+    }
+
+    /// 注入自定义 OS Z 序与拖拽探测后端（默认走 `NativePlatformDragProbe`，测试可注入 `VirtualPlatformDnD`）。
+    pub fn set_drag_probe(&mut self, probe: Arc<dyn PlatformDragProbe>) {
+        self.drag_probe = probe;
+    }
+
+    /// 读取当前绑定的 OS Z 序探测后端。
+    #[must_use]
+    pub fn drag_probe(&self) -> &Arc<dyn PlatformDragProbe> {
+        &self.drag_probe
+    }
+
+    /// 设置需在 OS Z 序探测中跳过的原生窗口句柄列表（如幽灵窗、原生弹窗、拆出临时窗）。
+    pub fn set_excluded_native_handles(&mut self, handles: Vec<isize>) {
+        self.excluded_native_handles = handles;
+    }
+
+    /// 读取当前 OS Z 序探测排除的原生窗口句柄列表。
+    #[must_use]
+    pub fn excluded_native_handles(&self) -> &[isize] {
+        &self.excluded_native_handles
     }
 
     /// 设置全局动效策略（用于 `reduced_motion` 瞬切与速率倍率控制）。
@@ -1309,7 +1376,7 @@ impl WorkspaceDragCoordinator {
             let single =
                 BaselineHitSnapshot::from_workspace(&desc.workspace, desc.bounds, desc.metrics);
             if let Some(win_snap) = single.windows.into_iter().next() {
-                window_snapshots.push(win_snap);
+                window_snapshots.push(win_snap.with_native_handle(desc.native_handle));
             }
             window_map.insert(desc.window_id, desc);
         }
@@ -1495,10 +1562,26 @@ impl WorkspaceDragCoordinator {
             });
         }
 
-        // 阶段 2 & 阶段 3：使用冻结基准树 `DockSession` 执行 5 区热区命中与滞回防振荡。
-        let dock_update = session
+        // 阶段 2 & 阶段 3：先执行 OS 顶层 Z 序探测，再交由 `DockSession` 执行 5 区热区命中。
+        let candidate_handles: Vec<(WorkspaceWindowId, Option<isize>)> = session
             .dock_session
-            .update_pointer(cursor, modifiers.to_dock_modifiers());
+            .snapshot()
+            .windows
+            .iter()
+            .map(|w| (w.window_id, w.native_handle))
+            .collect();
+        let os_hint = resolve_os_topmost_hint_with_probe(
+            self.drag_probe.as_ref(),
+            &self.excluded_native_handles,
+            cursor,
+            &candidate_handles,
+            &[],
+        );
+        let dock_update = session.dock_session.update_pointer_with_os_topmost(
+            cursor,
+            modifiers.to_dock_modifiers(),
+            os_hint,
+        );
         Some(self.finalize_tab_dock_update(dock_update.hit, dock_update.breadcrumb, dt_secs))
     }
 
@@ -1543,6 +1626,11 @@ impl WorkspaceDragCoordinator {
         let effective_singleton = session.is_singleton || session.all_singletons;
         let effective_duplicate = session.modifiers.ctrl && !effective_singleton;
         let singleton_degraded = session.modifiers.ctrl && effective_singleton;
+        let content_ids = session
+            .windows
+            .get(&session.source_window)
+            .and_then(|desc| desc.workspace.collect_slot_content_ids(session.slot_id))
+            .unwrap_or_default();
 
         match session.last_phase {
             Some(TabDragPhase::SameGroupReorder {
@@ -1565,6 +1653,7 @@ impl WorkspaceDragCoordinator {
                     candidate: DockCandidate::TearOut,
                     desired_window_bounds: Some(outline_rect),
                     launch_token: Some(WindowLaunchToken::next()),
+                    content_ids,
                 })
             }
             Some(TabDragPhase::UpgradedToWindowMove {
@@ -1607,6 +1696,7 @@ impl WorkspaceDragCoordinator {
                         candidate: hit.candidate,
                         desired_window_bounds: None,
                         launch_token: None,
+                        content_ids,
                     })
                 }
             }
@@ -1644,6 +1734,7 @@ impl WorkspaceDragCoordinator {
 
         let source_bounds = source_desc.bounds;
         let source_workspace = source_desc.workspace.clone();
+        let source_native_handle = source_desc.native_handle;
         let grab_offset = Point2D::new(
             params.cursor.x - source_bounds.x,
             params.cursor.y - source_bounds.y,
@@ -1662,7 +1753,7 @@ impl WorkspaceDragCoordinator {
             let single =
                 BaselineHitSnapshot::from_workspace(&desc.workspace, desc.bounds, desc.metrics);
             if let Some(ws) = single.windows.into_iter().next() {
-                other_snaps.push(ws);
+                other_snaps.push(ws.with_native_handle(desc.native_handle));
             }
             reference_workspace = desc.workspace.clone();
             other_map.insert(desc.window_id, desc);
@@ -1679,6 +1770,7 @@ impl WorkspaceDragCoordinator {
 
         self.window_drag = Some(ActiveSecondaryWindowDragSession {
             source_window: params.source_window,
+            source_native_handle,
             window_title: params.window_title,
             grab_offset,
             current_cursor: params.cursor,
@@ -1716,13 +1808,38 @@ impl WorkspaceDragCoordinator {
             cursor.y - session.grab_offset.y,
         );
 
-        let hovered_window = session
+        let candidate_handles: Vec<(WorkspaceWindowId, Option<isize>)> = session
             .dock_session
             .snapshot()
             .windows
             .iter()
-            .find(|w| w.bounds.contains(cursor))
-            .map(|w| w.window_id);
+            .map(|w| (w.window_id, w.native_handle))
+            .collect();
+        let extra_excluded: Vec<isize> = session.source_native_handle.into_iter().collect();
+        let os_hint = resolve_os_topmost_hint_with_probe(
+            self.drag_probe.as_ref(),
+            &self.excluded_native_handles,
+            cursor,
+            &candidate_handles,
+            &extra_excluded,
+        );
+        let hovered_window = match os_hint {
+            OsTopmostWindowHint::OccludedOrExternal => None,
+            OsTopmostWindowHint::AppWindow(top_id) => session
+                .dock_session
+                .snapshot()
+                .windows
+                .iter()
+                .find(|w| w.window_id == top_id && w.bounds.contains(cursor))
+                .map(|w| w.window_id),
+            OsTopmostWindowHint::Unconstrained => session
+                .dock_session
+                .snapshot()
+                .windows
+                .iter()
+                .find(|w| w.bounds.contains(cursor))
+                .map(|w| w.window_id),
+        };
 
         match hovered_window {
             None => {
@@ -1793,10 +1910,12 @@ impl WorkspaceDragCoordinator {
             });
         }
 
-        // 已武装整窗回靠：基于冻结快照计算停靠候选并按需运行预测。
-        let dock_update = session
-            .dock_session
-            .update_pointer(cursor, DockDragModifiers::default());
+        // 已武装整窗回靠：基于冻结快照与 OS Z 序提示计算停靠候选并按需运行预测。
+        let dock_update = session.dock_session.update_pointer_with_os_topmost(
+            cursor,
+            DockDragModifiers::default(),
+            os_hint,
+        );
         let hit = dock_update.hit;
         let candidate_changed = session
             .last_hit
@@ -2138,7 +2257,50 @@ impl WorkspaceDragCoordinator {
         Ok(initial_phase)
     }
 
-    /// 推进浏览器式实时 Tab 拖拽：标签栏内重排、超阈值立即拆真窗、进入他窗/原窗标签栏立即吸回。
+    /// 构造实时 Tab 拖拽期间的 OS 顶层窗口约束提示，自动排除拆出活窗与试停期隐藏窗口句柄。
+    fn compute_live_tab_drag_os_hint(
+        drag_probe: &dyn PlatformDragProbe,
+        excluded_native_handles: &[isize],
+        session: &LiveTabDragSession,
+        cursor: Point2D,
+    ) -> OsTopmostWindowHint {
+        // 排除当前跟随光标移动的拆出临时窗以及试停期已隐藏的窗口，防止其干扰 OS Z 序命中。
+        let detached_win_id = match session.phase() {
+            Some(LiveTabDragPhase::DetachedLiveWindow { live_window_id, .. }) => {
+                Some(*live_window_id)
+            }
+            _ => None,
+        };
+        let hidden_ids = session.hidden_window_ids();
+        let mut extra_excluded = Vec::new();
+        for &hidden_id in &hidden_ids {
+            if let Some(hidden_entry) = session.hidden_window(hidden_id)
+                && let Some(h) = hidden_entry.native_handle
+            {
+                extra_excluded.push(h);
+            }
+        }
+        let mut candidate_handles = Vec::new();
+        for entry in session.windows() {
+            if detached_win_id == Some(entry.window_id) || hidden_ids.contains(&entry.window_id) {
+                if let Some(h) = entry.native_handle {
+                    extra_excluded.push(h);
+                }
+            } else {
+                candidate_handles.push((entry.window_id, entry.native_handle));
+            }
+        }
+        resolve_os_topmost_hint_with_probe(
+            drag_probe,
+            excluded_native_handles,
+            cursor,
+            &candidate_handles,
+            &extra_excluded,
+        )
+    }
+
+    /// 推进浏览器式实时 Tab 拖拽：标签栏内重排、超阈值立即拆真窗、进入他窗/原窗标签栏立即吸回，
+    /// 并先执行 OS 顶层 Z 序探测短路第三方窗口遮挡与桌面空白区域（无外部时钟时启用即时驻留）。
     pub fn update_live_tab_drag(
         &mut self,
         cursor: Point2D,
@@ -2147,7 +2309,37 @@ impl WorkspaceDragCoordinator {
         let session = self.live_tab_drag.as_mut()?;
         // 浏览器式实时拆窗绝不产出空壳幽灵窗或「拖拽停靠」浮动卡片。
         self.last_ghost_directive = None;
+
+        let os_hint = Self::compute_live_tab_drag_os_hint(
+            self.drag_probe.as_ref(),
+            &self.excluded_native_handles,
+            session,
+            cursor,
+        );
+        session.set_os_topmost_hint(os_hint);
         session.update(cursor, modifiers.ctrl, modifiers.alt).ok()
+    }
+
+    /// 带单调时间戳推进浏览器式实时 Tab 拖拽（支持无预览实时停靠防抖与 OS Z 序短路）。
+    pub fn update_live_tab_drag_at(
+        &mut self,
+        cursor: Point2D,
+        modifiers: WorkspaceDragModifiers,
+        now_ms: u64,
+    ) -> Option<LiveTabDragStep> {
+        let session = self.live_tab_drag.as_mut()?;
+        // 浏览器式实时拆窗绝不产出空壳幽灵窗或「拖拽停靠」浮动卡片。
+        self.last_ghost_directive = None;
+
+        let os_hint = Self::compute_live_tab_drag_os_hint(
+            self.drag_probe.as_ref(),
+            &self.excluded_native_handles,
+            session,
+            cursor,
+        );
+        session
+            .update_with_context(cursor, modifiers.ctrl, modifiers.alt, now_ms, os_hint)
+            .ok()
     }
 
     /// 正常松手提交浏览器式实时 Tab 拖拽。
@@ -2230,6 +2422,53 @@ impl WorkspaceDragCoordinator {
     /// - `StartedSingleTabWindowMove` / `MovedLiveWindow`：更新内存坐标并下发定向外框位移命令驱动原生窗口紧跟光标；
     /// - `ReattachedToTabStrip`：将刚拆出的临时窗口先隐藏挂起缓存到 `hidden_temp_window_id` 复用而非立刻销毁；
     /// - `CommittedInPlace` / `CommittedEdgeOrNestDock` / `RolledBack`：统一异步排入延迟关窗回收，若最终停留在拆出态松手则激活新窗。
+    ///
+    /// 将包含隐藏/复显窗口指令的完整 [`LiveTabDragStep`] 同步到 [`MultiWindowCoordinator`]：
+    /// - 执行 `step.hidden_windows`：仅隐藏（不销毁 Swapchain），并将对应 `hwnd` 加入 OS Z 序排除集；
+    /// - 执行 `step.shown_windows`：复显对应窗口，并将对应 `hwnd` 移出 OS Z 序排除集；
+    /// - 继续分发 `step.action`（新建/复用拆出窗、位移跟随、最终 commit/rollback 统一清理）。
+    pub fn sync_live_tab_drag_step_to_multi_window<A: Application>(
+        &mut self,
+        step: &LiveTabDragStep,
+        coordinator: &mut MultiWindowCoordinator<A>,
+        window_map: &mut FxHashMap<WorkspaceWindowId, PlatformWindowId>,
+        make_window_config: impl FnMut(WorkspaceWindowId, LayoutRect) -> WindowConfig,
+    ) -> Option<WindowLaunchToken> {
+        for ws_win_id in &step.hidden_windows {
+            if let Some(&plat_id) = window_map.get(ws_win_id) {
+                let _ = coordinator.set_target_window_visible(plat_id, false);
+                if let Some(hwnd) = coordinator.window_hwnd(plat_id)
+                    && !self.excluded_native_handles.contains(&hwnd)
+                {
+                    self.excluded_native_handles.push(hwnd);
+                }
+            }
+        }
+        for ws_win_id in &step.shown_windows {
+            if let Some(&plat_id) = window_map.get(ws_win_id) {
+                let _ = coordinator.set_target_window_visible(plat_id, true);
+                if let Some(hwnd) = coordinator.window_hwnd(plat_id) {
+                    self.excluded_native_handles.retain(|&h| h != hwnd);
+                }
+            }
+        }
+        let token = self.sync_live_tab_drag_to_multi_window(
+            &step.action,
+            coordinator,
+            window_map,
+            make_window_config,
+        );
+        if matches!(
+            step.action,
+            LiveTabDragAction::CommittedInPlace { .. }
+                | LiveTabDragAction::CommittedEdgeOrNestDock { .. }
+                | LiveTabDragAction::RolledBack { .. }
+        ) {
+            self.excluded_native_handles.clear();
+        }
+        token
+    }
+
     pub fn sync_live_tab_drag_to_multi_window<A: Application>(
         &mut self,
         action: &LiveTabDragAction,
@@ -2286,16 +2525,19 @@ impl WorkspaceDragCoordinator {
                 destroyed_window_id,
                 ..
             } => {
-                if let Some(plat_id) = window_map.remove(destroyed_window_id) {
-                    if let Some(prev_hidden) = self.hidden_temp_window_id.replace(plat_id) {
-                        if prev_hidden != plat_id {
-                            let _ = coordinator.schedule_deferred_window_close(prev_hidden);
-                        }
-                    }
-                    let _ = coordinator.set_target_window_visible(plat_id, false);
-                }
                 if self.detached_temp_workspace_window == Some(*destroyed_window_id) {
                     self.detached_temp_workspace_window = None;
+                    if let Some(plat_id) = window_map.remove(destroyed_window_id) {
+                        if let Some(prev_hidden) = self.hidden_temp_window_id.replace(plat_id)
+                            && prev_hidden != plat_id
+                        {
+                            let _ = coordinator.schedule_deferred_window_close(prev_hidden);
+                        }
+                        let _ = coordinator.set_target_window_visible(plat_id, false);
+                    }
+                } else if let Some(&plat_id) = window_map.get(destroyed_window_id) {
+                    // 基线单标签源窗试停期仅隐藏挂起复用，绝不移出 window_map 或加入延迟关窗队列。
+                    let _ = coordinator.set_target_window_visible(plat_id, false);
                 }
                 coordinator.set_cross_window_drag_excluded_window(None);
                 None
@@ -2330,8 +2572,8 @@ impl WorkspaceDragCoordinator {
                 None
             }
             LiveTabDragAction::RolledBack {
+                restored_window_ids,
                 destroyed_temp_windows,
-                ..
             } => {
                 if let Some(hidden_plat_id) = self.hidden_temp_window_id.take() {
                     let _ = coordinator.schedule_deferred_window_close(hidden_plat_id);
@@ -2340,6 +2582,11 @@ impl WorkspaceDragCoordinator {
                 for ws_win_id in destroyed_temp_windows {
                     if let Some(plat_id) = window_map.remove(ws_win_id) {
                         let _ = coordinator.schedule_deferred_window_close(plat_id);
+                    }
+                }
+                for ws_win_id in restored_window_ids {
+                    if let Some(&plat_id) = window_map.get(ws_win_id) {
+                        let _ = coordinator.set_target_window_visible(plat_id, true);
                     }
                 }
                 coordinator.set_cross_window_drag_excluded_window(None);
@@ -3060,9 +3307,11 @@ fn simulate_cross_window_slot_drop(
     candidate: &DockCandidate,
 ) -> Option<LayoutNode> {
     let mut cloned = target_baseline.clone();
-    // 为迁入槽位分配目标窗口内不冲突的临时 `SlotId`，避免与目标窗已有槽位撞车。
-    let fresh_slot_id = allocate_non_colliding_slot_id(&cloned);
-    incoming_slot.id = fresh_slot_id;
+    // 递归重映射迁入槽位及内层嵌套子树的全部 NodeId / SlotId，避免与目标窗口已有节点冲突。
+    let mut ids = IdGenerator::new();
+    ids.sync_from_tree(cloned.root());
+    remap_slot_ids(&mut incoming_slot, &mut ids);
+    let fresh_slot_id = incoming_slot.id;
 
     match candidate {
         DockCandidate::TabBarInsert {
@@ -3123,17 +3372,38 @@ fn simulate_cross_window_slot_drop(
     }
 }
 
-/// 扫描工作区全部槽位，分配一个不与现有槽位冲突的新 `SlotId`。
-fn allocate_non_colliding_slot_id(workspace: &Workspace) -> SlotId {
-    let mut max_raw = 0u64;
-    for gid in workspace.root().collect_group_ids() {
-        if let Some(group) = workspace.root().find_group(gid) {
-            for slot in &group.slots {
-                max_raw = max_raw.max(slot.id.raw());
-            }
+/// 使用给定 `PlatformDragProbe` 与排除句柄集解析当前指针下的 OS 顶层窗口约束提示。
+fn resolve_os_topmost_hint_with_probe(
+    drag_probe: &dyn PlatformDragProbe,
+    base_excluded: &[isize],
+    cursor: Point2D,
+    candidate_handles: &[(WorkspaceWindowId, Option<isize>)],
+    extra_excluded: &[isize],
+) -> OsTopmostWindowHint {
+    let mut filter = ZOrderProbeFilter::for_current_process();
+    filter.exclude_hwnds(base_excluded.iter().copied());
+    filter.exclude_hwnds(extra_excluded.iter().copied());
+    for &(_, hwnd) in candidate_handles {
+        if let Some(h) = hwnd
+            && !filter.is_excluded(h)
+        {
+            filter.app_target_hwnds.push(h);
         }
     }
-    SlotId::new(max_raw.saturating_add(1).max(1))
+    if filter.app_target_hwnds.is_empty() {
+        return OsTopmostWindowHint::Unconstrained;
+    }
+    let screen_pt = (cursor.x.round() as i32, cursor.y.round() as i32);
+    match drag_probe.probe_topmost_window_at_point(screen_pt.0, screen_pt.1, &filter) {
+        ZOrderHitTarget::AppWindow { hwnd, .. } => candidate_handles
+            .iter()
+            .find_map(|&(wid, h)| (h == Some(hwnd)).then_some(OsTopmostWindowHint::AppWindow(wid)))
+            .unwrap_or(OsTopmostWindowHint::OccludedOrExternal),
+        ZOrderHitTarget::ExternalWindow { .. } | ZOrderHitTarget::DesktopBlank => {
+            OsTopmostWindowHint::OccludedOrExternal
+        }
+        ZOrderHitTarget::Unsupported => OsTopmostWindowHint::Unconstrained,
+    }
 }
 
 /// 递归计算布局树中所有沿激活链可见的标签组矩形及激活内容标识（供平滑让位动画使用）。

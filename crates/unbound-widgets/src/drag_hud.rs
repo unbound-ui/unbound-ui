@@ -8,12 +8,18 @@
 //!
 //! 严格非交互穿透（`hit = None`、`a11y = None`、`focusable = false`），绝不抢占焦点。
 
+use unbound_gpu::data::{TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK};
+use unbound_gpu::{
+    CLIP_NONE, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
+    ImageChannelMask, PrimType, SubElement,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_workspace::DropEffect;
 
-use crate::primitive::{glyphs, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::snapshot::DragSnapshotComposite;
 use crate::{AlignX, AlignY, TextCtx, WidgetOutput};
 
 /// 反馈胶囊相对光标热点的默认避让偏移（逻辑/物理同坐标系）。
@@ -902,9 +908,595 @@ pub fn emit_drag_feedback_hud_with_text(
     }
 }
 
+/// Default cursor avoidance offset for [`DragCompositeLayout`] in logical dp.
+pub const DRAG_COMPOSITE_CURSOR_OFFSET: Vec2 = Vec2::new(14.0, 14.0);
+
+/// Default vertical gap between the drag preview body and the HUD capsule (`6.0..=8.0` dp).
+pub const DRAG_COMPOSITE_HUD_GAP_DP: f32 = 8.0;
+
+/// Minimum allowed vertical gap between the drag preview body and the HUD capsule.
+pub const DRAG_COMPOSITE_HUD_MIN_GAP_DP: f32 = 6.0;
+
+/// Maximum allowed vertical gap between the drag preview body and the HUD capsule.
+pub const DRAG_COMPOSITE_HUD_MAX_GAP_DP: f32 = 8.0;
+
+/// Horizontal gap between the preview body's top-right outer edge and the count badge.
+pub const DRAG_COUNT_BADGE_GAP_DP: f32 = 4.0;
+
+/// Logical height of the multi-selection count badge pill.
+pub const DRAG_COUNT_BADGE_HEIGHT_DP: f32 = 20.0;
+
+/// Minimum logical width of the multi-selection count badge pill.
+pub const DRAG_COUNT_BADGE_MIN_WIDTH_DP: f32 = 22.0;
+
+/// Maximum exact count displayed before switching to `"9999+"`.
+pub const DRAG_COUNT_BADGE_MAX_DISPLAY: usize = 9999;
+
+/// Default outer shadow padding around the composite envelope for ghost window bounds.
+pub const DRAG_COMPOSITE_SHADOW_PAD_DP: f32 = 12.0;
+
+/// Placement side of the `DragFeedbackHud` capsule relative to the drag preview body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DragHudPlacement {
+    /// Default placement directly below the drag preview body.
+    BelowPreview,
+    /// Flipped placement directly above the drag preview body near the bottom of `work_area`.
+    AbovePreview,
+}
+
+/// Active screen quadrant of [`DragCompositeLayout`] relative to the cursor hotspot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DragCompositeQuadrant {
+    /// Default quadrant: right of and below the cursor.
+    BottomRight,
+    /// Flipped horizontally: left of and below the cursor.
+    BottomLeft,
+    /// Flipped vertically: right of and above the cursor.
+    TopRight,
+    /// Flipped both horizontally and vertically: left of and above the cursor.
+    TopLeft,
+}
+
+/// Layout geometry and label for the multi-selection count badge (`total_count >= 2`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragCountBadgeLayout {
+    /// Exact non-overlapping rectangle attached to the top-right outer edge of the preview body.
+    pub rect: Rect,
+    /// Formatted badge text (`"2"`..=`"9999"`, or `"9999+"` when exceeding 4 digits).
+    pub label: String,
+    /// Original total selection count.
+    pub count: usize,
+}
+
+/// Configuration parameters for [`DragCompositeLayout::solve`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragCompositeLayoutConfig {
+    /// Avoidance offset from the cursor hotspot in logical dp.
+    pub cursor_offset: Vec2,
+    /// Vertical gap between the preview body and the HUD capsule (clamped to `6.0..=8.0` dp).
+    pub hud_gap_dp: f32,
+    /// Horizontal gap between the preview body's right edge and the count badge.
+    pub badge_gap_dp: f32,
+    /// Logical height of the count badge pill.
+    pub badge_height_dp: f32,
+    /// Outer shadow margin added to `envelope_rect` to form `window_bounds`.
+    pub shadow_pad_dp: f32,
+}
+
+impl Default for DragCompositeLayoutConfig {
+    fn default() -> Self {
+        Self {
+            cursor_offset: DRAG_COMPOSITE_CURSOR_OFFSET,
+            hud_gap_dp: DRAG_COMPOSITE_HUD_GAP_DP,
+            badge_gap_dp: DRAG_COUNT_BADGE_GAP_DP,
+            badge_height_dp: DRAG_COUNT_BADGE_HEIGHT_DP,
+            shadow_pad_dp: DRAG_COMPOSITE_SHADOW_PAD_DP,
+        }
+    }
+}
+
+/// Unified non-overlapping layout for a drag preview body, optional multi-selection count badge,
+/// and `DragFeedbackHud` capsule inside a monitor `work_area`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragCompositeLayout {
+    /// Geometry of the drag preview body.
+    pub preview_rect: Rect,
+    /// Optional multi-selection count badge (`Some` when `total_count >= 2`).
+    pub count_badge: Option<DragCountBadgeLayout>,
+    /// Geometry of the `DragFeedbackHud` capsule.
+    pub hud_rect: Rect,
+    /// Compiled HUD layout metadata.
+    pub hud_layout: DragFeedbackHudLayout,
+    /// Whether the HUD sits below or above the preview body.
+    pub hud_placement: DragHudPlacement,
+    /// Resolved quadrant relative to the cursor.
+    pub quadrant: DragCompositeQuadrant,
+    /// Tight union of `preview_rect`, `count_badge.rect` (if any), and `hud_rect`.
+    pub envelope_rect: Rect,
+    /// Recommended ghost window bounds (`envelope_rect` inflated by shadow padding, clamped to `work_area`).
+    pub window_bounds: Rect,
+    /// Base Z-order for the drag preview body.
+    pub preview_z: u16,
+    /// Z-order for the count badge (strictly above `preview_z`).
+    pub badge_z: u16,
+    /// Z-order for the `DragFeedbackHud` capsule (strictly above both preview and badge).
+    pub hud_z: u16,
+}
+
+/// Visual source for the drag preview body emitted by [`emit_drag_composite`].
+#[derive(Clone, Copy, Debug)]
+pub enum DragPreviewSource<'a> {
+    /// External GPU texture slot (e.g. a [`SharedSnapshotTexture`](unbound_gpu::SharedSnapshotTexture)
+    /// registered via `Renderer::register_external_texture`).
+    Texture {
+        /// External texture bindless slot returned by `register_external_texture`.
+        tex_slot: u32,
+        /// Normalized UV rectangle `[u0, v0, u1, v1]`.
+        uv_rect: [f32; 4],
+        /// Corner radius in logical dp.
+        corner_radius: f32,
+        /// Preview opacity multiplier in `0.0..=1.0`.
+        opacity: f32,
+    },
+    /// Direct inline replay of a composed [`DragSnapshotComposite`] for single-window paths.
+    Snapshot(&'a DragSnapshotComposite),
+}
+
+/// Formats the multi-selection count badge string (`None` for `<= 1`, exact up to `9999`, `"9999+"` above).
+#[must_use]
+pub fn format_drag_count_badge(total_count: usize) -> Option<String> {
+    if total_count <= 1 {
+        None
+    } else if total_count <= DRAG_COUNT_BADGE_MAX_DISPLAY {
+        Some(total_count.to_string())
+    } else {
+        Some("9999+".to_owned())
+    }
+}
+
+fn shift_gpu_clip(mut clip: GpuClipNode, offset: Vec2) -> GpuClipNode {
+    clip.aabb_clip[0] += offset.x;
+    clip.aabb_clip[2] += offset.x;
+    clip.aabb_clip[1] += offset.y;
+    clip.aabb_clip[3] += offset.y;
+    if clip.rounded_clip_0[2] < 1.0e8 && clip.rounded_clip_0[3] < 1.0e8 {
+        clip.rounded_clip_0[0] += offset.x;
+        clip.rounded_clip_0[1] += offset.y;
+    }
+    if clip.rounded_clip_1[2] < 1.0e8 && clip.rounded_clip_1[3] < 1.0e8 {
+        clip.rounded_clip_1[0] += offset.x;
+        clip.rounded_clip_1[1] += offset.y;
+    }
+    clip
+}
+
+impl DragCompositeLayout {
+    /// Solves a non-overlapping four-quadrant layout for the drag preview body, optional
+    /// multi-selection count badge (`total_count >= 2`), and `DragFeedbackHud` capsule within `work_area`.
+    #[must_use]
+    pub fn solve(
+        cursor: Vec2,
+        work_area: Rect,
+        preview_size: Vec2,
+        total_count: usize,
+        hud_spec: &DragFeedbackHudSpec,
+        config: &DragCompositeLayoutConfig,
+        z_base: u16,
+    ) -> Self {
+        let ox = config.cursor_offset.x.abs().max(4.0);
+        let oy = config.cursor_offset.y.abs().max(4.0);
+        let hud_gap = config
+            .hud_gap_dp
+            .clamp(DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP);
+        let badge_gap = config.badge_gap_dp.max(2.0);
+        let badge_h = config.badge_height_dp.max(16.0);
+
+        let has_work_area = work_area.size.x > 0.0 && work_area.size.y > 0.0;
+        let max_area_w = if has_work_area {
+            work_area.size.x.max(1.0)
+        } else {
+            f32::INFINITY
+        };
+        let max_area_h = if has_work_area {
+            work_area.size.y.max(1.0)
+        } else {
+            f32::INFINITY
+        };
+
+        let preview_w = preview_size.x.max(1.0).min(max_area_w);
+        let preview_h = preview_size.y.max(1.0).min(max_area_h);
+
+        let badge_label = format_drag_count_badge(total_count);
+        let badge_dims = badge_label.as_ref().map(|label| {
+            let w = (label.chars().count() as f32 * 7.2 + 12.0)
+                .max(DRAG_COUNT_BADGE_MIN_WIDTH_DP)
+                .min(max_area_w);
+            (w, badge_h.min(max_area_h))
+        });
+
+        let hud_layout = build_drag_hud_layout(hud_spec);
+        let hud_w = hud_layout.preferred_size.x.max(1.0).min(max_area_w);
+        let hud_h = hud_layout.preferred_size.y.max(1.0).min(max_area_h);
+
+        // Horizontal envelope relative to `preview_x` so centered HUD and right-edge badge stay inside `work_area`.
+        let hud_half_overhang = ((hud_w - preview_w) * 0.5).max(0.0);
+        let badge_ext = badge_dims.map_or(0.0, |(bw, _)| badge_gap + bw);
+        let left_ext = hud_half_overhang;
+        let right_ext = preview_w + hud_half_overhang.max(badge_ext);
+
+        let (preview_x, flipped_x) = if !has_work_area {
+            (cursor.x + ox + left_ext, false)
+        } else {
+            let right_candidate = cursor.x + ox + left_ext;
+            if right_candidate + right_ext <= work_area.max().x {
+                (right_candidate, false)
+            } else {
+                let left_candidate = cursor.x - ox - right_ext;
+                let min_px = work_area.origin.x + left_ext;
+                let max_px = (work_area.max().x - right_ext).max(min_px);
+                (left_candidate.clamp(min_px, max_px), true)
+            }
+        };
+
+        // Ensure vertical clearance above/below preview clears both `preview_h` and `badge_h`.
+        let body_span_h = preview_h.max(badge_dims.map_or(0.0, |(_, bh)| bh));
+        let total_v_span = body_span_h + hud_gap + hud_h;
+
+        let (preview_y, hud_y, hud_placement, flipped_y) = if !has_work_area {
+            let py = cursor.y + oy;
+            (
+                py,
+                py + body_span_h + hud_gap,
+                DragHudPlacement::BelowPreview,
+                false,
+            )
+        } else {
+            let bottom_candidate_py = cursor.y + oy;
+            let bottom_candidate_hy = bottom_candidate_py + body_span_h + hud_gap;
+            if bottom_candidate_hy + hud_h <= work_area.max().y {
+                (
+                    bottom_candidate_py,
+                    bottom_candidate_hy,
+                    DragHudPlacement::BelowPreview,
+                    false,
+                )
+            } else {
+                // Flip vertically above cursor with HUD flipped above preview.
+                let top_candidate_py = cursor.y - oy - body_span_h;
+                let top_candidate_hy = top_candidate_py - hud_gap - hud_h;
+                if top_candidate_hy >= work_area.origin.y {
+                    (
+                        top_candidate_py,
+                        top_candidate_hy,
+                        DragHudPlacement::AbovePreview,
+                        true,
+                    )
+                } else {
+                    // Constrained height fallback: clamp composite inside `work_area` while keeping zero overlap.
+                    let min_py = work_area.origin.y + hud_h + hud_gap;
+                    let max_py = (work_area.max().y - body_span_h).max(min_py);
+                    if min_py <= work_area.max().y - body_span_h {
+                        let py = top_candidate_py.clamp(min_py, max_py);
+                        let hy = (py - hud_gap - hud_h).max(work_area.origin.y);
+                        (py, hy, DragHudPlacement::AbovePreview, true)
+                    } else {
+                        let py = work_area.origin.y;
+                        let hy = (py + body_span_h + hud_gap)
+                            .min((work_area.max().y - hud_h).max(work_area.origin.y));
+                        (
+                            py,
+                            hy,
+                            DragHudPlacement::BelowPreview,
+                            total_v_span > work_area.size.y,
+                        )
+                    }
+                }
+            }
+        };
+
+        let mut preview_rect = Rect::new(preview_x, preview_y, preview_w, preview_h);
+
+        let count_badge = badge_label.zip(badge_dims).map(|(label, (bw, bh))| {
+            let mut bx = preview_rect.max().x + badge_gap;
+            if has_work_area && bx + bw > work_area.max().x {
+                // Shift preview left if needed so badge stays strictly outside `preview_rect` and inside `work_area`.
+                let max_bx = (work_area.max().x - bw).max(work_area.origin.x);
+                let shift_left = (bx - max_bx).max(0.0);
+                if preview_rect.origin.x - shift_left >= work_area.origin.x {
+                    preview_rect.origin.x -= shift_left;
+                    bx = preview_rect.max().x + badge_gap;
+                } else {
+                    bx = max_bx;
+                }
+            }
+            let by = if has_work_area {
+                preview_rect.origin.y.clamp(
+                    work_area.origin.y,
+                    (work_area.max().y - bh).max(work_area.origin.y),
+                )
+            } else {
+                preview_rect.origin.y
+            };
+            DragCountBadgeLayout {
+                rect: Rect::new(bx, by, bw, bh),
+                label,
+                count: total_count,
+            }
+        });
+
+        // Center HUD horizontally on `preview_rect`, then clamp within `work_area`.
+        let ideal_hud_x = preview_rect.origin.x + (preview_rect.size.x - hud_w) * 0.5;
+        let hud_x = if has_work_area {
+            let max_hx = (work_area.max().x - hud_w).max(work_area.origin.x);
+            ideal_hud_x.clamp(work_area.origin.x, max_hx)
+        } else {
+            ideal_hud_x
+        };
+        let hud_rect = Rect::new(hud_x, hud_y, hud_w, hud_h);
+
+        let quadrant = match (flipped_x, flipped_y) {
+            (false, false) => DragCompositeQuadrant::BottomRight,
+            (true, false) => DragCompositeQuadrant::BottomLeft,
+            (false, true) => DragCompositeQuadrant::TopRight,
+            (true, true) => DragCompositeQuadrant::TopLeft,
+        };
+
+        let mut envelope_rect = preview_rect.union(&hud_rect);
+        if let Some(badge) = &count_badge {
+            envelope_rect = envelope_rect.union(&badge.rect);
+        }
+
+        let shadow_pad = config.shadow_pad_dp.max(0.0);
+        let inflated = envelope_rect.inflate(shadow_pad);
+        let window_bounds = if has_work_area {
+            let clamped = inflated.intersect(&work_area);
+            if clamped.is_empty() {
+                envelope_rect
+            } else {
+                clamped
+            }
+        } else {
+            inflated
+        };
+
+        // Reserve z_base..=z_base+1 for preview, z_base+2 for badge, and z_base+4 for HUD.
+        let preview_z = z_base;
+        let badge_z = z_base.saturating_add(2);
+        let hud_z = z_base.saturating_add(4);
+
+        Self {
+            preview_rect,
+            count_badge,
+            hud_rect,
+            hud_layout,
+            hud_placement,
+            quadrant,
+            envelope_rect,
+            window_bounds,
+            preview_z,
+            badge_z,
+            hud_z,
+        }
+    }
+
+    /// Convenience solver taking a [`DragSnapshotComposite`] directly.
+    #[must_use]
+    pub fn from_snapshot(
+        cursor: Vec2,
+        work_area: Rect,
+        snapshot: &DragSnapshotComposite,
+        total_count: usize,
+        hud_spec: &DragFeedbackHudSpec,
+        config: &DragCompositeLayoutConfig,
+        z_base: u16,
+    ) -> Self {
+        Self::solve(
+            cursor,
+            work_area,
+            snapshot.envelope_size,
+            total_count,
+            hud_spec,
+            config,
+            z_base,
+        )
+    }
+
+    /// Multi-monitor solver selecting the active `work_area` containing or nearest to `cursor`.
+    #[must_use]
+    pub fn solve_multi_monitor(
+        cursor: Vec2,
+        monitor_bounds: &[Rect],
+        preview_size: Vec2,
+        total_count: usize,
+        hud_spec: &DragFeedbackHudSpec,
+        config: &DragCompositeLayoutConfig,
+        z_base: u16,
+    ) -> Self {
+        let work_area = select_monitor_bounds(cursor, monitor_bounds)
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, 0.0, 0.0));
+        Self::solve(
+            cursor,
+            work_area,
+            preview_size,
+            total_count,
+            hud_spec,
+            config,
+            z_base,
+        )
+    }
+}
+
+/// Emits non-interactive GPU primitives for the entire drag composite
+/// (preview texture or inline snapshot + optional multi-selection count badge + `DragFeedbackHud`).
+#[must_use]
+pub fn emit_drag_composite(
+    source: DragPreviewSource<'_>,
+    hud_spec: &DragFeedbackHudSpec,
+    layout: &DragCompositeLayout,
+    tokens: DragHudTokens,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
+    let mut primitives = Vec::new();
+    let mut payloads = Vec::new();
+    let mut clips = Vec::new();
+    let mut transforms = Vec::new();
+
+    // 1. Emit preview body at `layout.preview_z` (or `preview_z..=preview_z+1` for snapshots).
+    match source {
+        DragPreviewSource::Texture {
+            tex_slot,
+            uv_rect,
+            corner_radius,
+            opacity,
+        } => {
+            let payload_idx = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+            payloads.push(GpuPayload::image_sampled(
+                [uv_rect[0], uv_rect[1]],
+                [uv_rect[2], uv_rect[3]],
+                ImageChannelMask::Rgba,
+                true,
+                ExternalTextureFilter::Linear,
+                false,
+            ));
+            let mut prim = instance(
+                layout.preview_rect,
+                [corner_radius.max(0.0); 4],
+                Token::NONE,
+                Token::NONE,
+                0.0,
+                0.0,
+                PrimType::Image,
+                SubElement::Content,
+                layout.preview_z,
+            );
+            prim.border_token_or_tex = tex_slot;
+            prim.extra_payload_idx = payload_idx;
+            let alpha = if opacity.is_finite() {
+                opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(layout.preview_z, alpha);
+            primitives.push(prim);
+        }
+        DragPreviewSource::Snapshot(composite) => {
+            let offset = layout.preview_rect.origin;
+            let payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+            payloads.extend_from_slice(&composite.payloads);
+
+            let clip_base = u32::try_from(clips.len()).unwrap_or(CLIP_NONE - 1);
+            for &clip in &composite.clips {
+                clips.push(shift_gpu_clip(clip, offset));
+            }
+
+            // `DragSnapshotComposite::transforms[0]` is IDENTITY; `WidgetOutput::transforms` is 1-based.
+            let tf_base = u32::try_from(transforms.len()).unwrap_or(TRANSFORM_INDEX_MASK);
+            for tf in composite.transforms.iter().skip(1) {
+                let mut shifted = *tf;
+                shifted.translation[0] += offset.x;
+                shifted.translation[1] += offset.y;
+                transforms.push(shifted);
+            }
+
+            let z_lo = u32::from(layout.preview_z);
+            let z_hi = u32::from(layout.preview_z.saturating_add(1));
+            for src_prim in &composite.primitives {
+                let mut prim = *src_prim;
+                let raw_tf = prim.transform_index();
+                if raw_tf == 0 {
+                    prim.local_pos[0] += offset.x;
+                    prim.local_pos[1] += offset.y;
+                } else {
+                    let anim_bit = prim.transform_idx & TRANSFORM_ANIMATED_BIT;
+                    let mapped = tf_base.saturating_add(raw_tf) & TRANSFORM_INDEX_MASK;
+                    prim.transform_idx = anim_bit | mapped;
+                }
+
+                if prim.clip_idx != CLIP_NONE {
+                    prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
+                }
+                if WidgetOutput::primitive_uses_payload(&prim) {
+                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+                }
+
+                let src_z = u32::from((prim.z_and_opacity >> 16) as u16);
+                let mapped_z = z_lo + ((src_z * (z_hi - z_lo)) / 65535);
+                let src_alpha = f32::from((prim.z_and_opacity & 0xFFFF) as u16) / 65535.0;
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+                    u16::try_from(mapped_z.min(65535)).unwrap_or(layout.preview_z),
+                    src_alpha,
+                );
+                primitives.push(prim);
+            }
+        }
+    }
+
+    // 2. Emit high-contrast accent count badge at the top-right outer edge when `total_count >= 2`.
+    if let Some(badge) = &layout.count_badge {
+        let radius = badge.rect.size.y * 0.5;
+        primitives.push(outlined(
+            badge.rect,
+            radius,
+            tokens.badge_bg,
+            tokens.bg,
+            1.5,
+            4.0,
+            layout.badge_z,
+        ));
+        if let Some(ctx) = text_ctx.as_deref_mut() {
+            let shaped = ctx.shape_line_ellipsized(
+                &badge.label,
+                badge.rect,
+                11.0,
+                600,
+                AlignX::Center,
+                AlignY::Middle,
+            );
+            glyphs(
+                &shaped,
+                tokens.badge_text,
+                layout.badge_z,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+    }
+
+    // 3. Emit `DragFeedbackHud` capsule at `layout.hud_z` (strictly higher than preview and badge).
+    let hud_out = emit_drag_feedback_hud_with_text(
+        hud_spec,
+        layout.hud_rect,
+        tokens,
+        &[],
+        &[],
+        text_ctx,
+        layout.hud_z,
+    );
+    let hud_payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+    payloads.extend_from_slice(&hud_out.payloads);
+    for mut prim in hud_out.primitives {
+        if WidgetOutput::primitive_uses_payload(&prim) {
+            prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(hud_payload_base);
+        }
+        primitives.push(prim);
+    }
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        clips,
+        transforms,
+        hit: None,
+        a11y: None,
+        focusable: false,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_gpu::GpuTransform;
 
     #[test]
     fn build_layout_covers_all_four_drag_hud_dimensions() {
@@ -1145,5 +1737,288 @@ mod tests {
         assert!(out.primitives.len() >= 3);
         assert!(out.hit.is_none());
         assert!(!out.focusable);
+    }
+    #[test]
+    fn drag_composite_count_badge_formats_and_clamps_above_four_digits() {
+        assert_eq!(format_drag_count_badge(0), None);
+        assert_eq!(format_drag_count_badge(1), None);
+        assert_eq!(format_drag_count_badge(2).as_deref(), Some("2"));
+        assert_eq!(format_drag_count_badge(42).as_deref(), Some("42"));
+        assert_eq!(format_drag_count_badge(9999).as_deref(), Some("9999"));
+        assert_eq!(format_drag_count_badge(10_000).as_deref(), Some("9999+"));
+        assert_eq!(format_drag_count_badge(250_000).as_deref(), Some("9999+"));
+    }
+
+    #[test]
+    fn drag_composite_layout_default_bottom_right_and_zero_overlap() {
+        let work_area = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let cursor = Vec2::new(400.0, 300.0);
+        let preview_size = Vec2::new(180.0, 200.0);
+        let hud_spec = DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Move,
+            item_count: 3,
+            target_label: Some("Archive".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let cfg = DragCompositeLayoutConfig::default();
+
+        // Single-item drag: no count badge.
+        let single =
+            DragCompositeLayout::solve(cursor, work_area, preview_size, 1, &hud_spec, &cfg, 800);
+        assert!(single.count_badge.is_none());
+        assert_eq!(single.quadrant, DragCompositeQuadrant::BottomRight);
+        assert_eq!(single.hud_placement, DragHudPlacement::BelowPreview);
+        assert!(!single.preview_rect.touches(&single.hud_rect));
+        assert!(!single.preview_rect.contains_point(cursor));
+        assert!(!single.hud_rect.contains_point(cursor));
+        assert!(work_area.contains_rect(&single.envelope_rect));
+        assert!(single.hud_z > single.preview_z);
+
+        // Multi-item drag (total_count = 3): badge sits on top-right outer edge with zero overlap.
+        let multi =
+            DragCompositeLayout::solve(cursor, work_area, preview_size, 3, &hud_spec, &cfg, 800);
+        let badge = multi.count_badge.as_ref().expect("badge for count 3");
+        assert_eq!(badge.label, "3");
+        assert_eq!(badge.count, 3);
+        assert!(!multi.preview_rect.touches(&badge.rect));
+        assert!(!multi.preview_rect.touches(&multi.hud_rect));
+        assert!(!badge.rect.touches(&multi.hud_rect));
+        assert!(badge.rect.origin.x > multi.preview_rect.max().x);
+        assert!((multi.hud_rect.origin.y - multi.preview_rect.max().y - 8.0).abs() < 1.0e-3);
+        let preview_cx = multi.preview_rect.center().x;
+        let hud_cx = multi.hud_rect.center().x;
+        assert!((preview_cx - hud_cx).abs() < 1.0e-3);
+        assert!(multi.hud_z > multi.badge_z);
+        assert!(multi.badge_z > multi.preview_z);
+        assert!(work_area.contains_rect(&multi.envelope_rect));
+    }
+
+    #[test]
+    fn drag_composite_layout_four_quadrant_flips_and_work_area_containment() {
+        let monitors = [
+            Rect::new(0.0, 0.0, 1920.0, 1080.0),
+            Rect::new(1920.0, 0.0, 2560.0, 1440.0),
+        ];
+        let preview_size = Vec2::new(200.0, 180.0);
+        let hud_spec = DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Copy,
+            item_count: 12,
+            target_label: Some("Projects".to_owned()),
+            hold_progress: Some(0.5),
+            reject_reason: None,
+        };
+        let cfg = DragCompositeLayoutConfig::default();
+
+        let cases = [
+            (
+                Vec2::new(300.0, 300.0),
+                monitors[0],
+                DragCompositeQuadrant::BottomRight,
+                DragHudPlacement::BelowPreview,
+            ),
+            (
+                Vec2::new(1880.0, 300.0),
+                monitors[0],
+                DragCompositeQuadrant::BottomLeft,
+                DragHudPlacement::BelowPreview,
+            ),
+            (
+                Vec2::new(300.0, 1020.0),
+                monitors[0],
+                DragCompositeQuadrant::TopRight,
+                DragHudPlacement::AbovePreview,
+            ),
+            (
+                Vec2::new(1880.0, 1040.0),
+                monitors[0],
+                DragCompositeQuadrant::TopLeft,
+                DragHudPlacement::AbovePreview,
+            ),
+            (
+                Vec2::new(4450.0, 1410.0),
+                monitors[1],
+                DragCompositeQuadrant::TopLeft,
+                DragHudPlacement::AbovePreview,
+            ),
+        ];
+
+        for (cursor, expected_area, expected_quad, expected_hud_place) in cases {
+            let layout = DragCompositeLayout::solve_multi_monitor(
+                cursor,
+                &monitors,
+                preview_size,
+                12,
+                &hud_spec,
+                &cfg,
+                900,
+            );
+            assert_eq!(layout.quadrant, expected_quad);
+            assert_eq!(layout.hud_placement, expected_hud_place);
+            assert!(expected_area.contains_rect(&layout.envelope_rect));
+            assert!(expected_area.contains_rect(&layout.window_bounds));
+
+            let badge = layout.count_badge.as_ref().expect("badge");
+            assert_eq!(badge.label, "12");
+            assert!(!layout.preview_rect.touches(&badge.rect));
+            assert!(!layout.preview_rect.touches(&layout.hud_rect));
+            assert!(!badge.rect.touches(&layout.hud_rect));
+            assert!(!layout.preview_rect.contains_point(cursor));
+            assert!(!badge.rect.contains_point(cursor));
+            assert!(!layout.hud_rect.contains_point(cursor));
+        }
+    }
+
+    #[test]
+    fn drag_composite_layout_handles_wide_hud_and_short_preview_without_overlap() {
+        let work_area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let cursor = Vec2::new(600.0, 690.0);
+        // Short tree row (18dp < 20dp badge height) + wide 3-line HUD.
+        let preview_size = Vec2::new(80.0, 18.0);
+        let hud_spec = DragFeedbackHudSpec::TabDrag {
+            intent_label: "Split Right".to_owned(),
+            hierarchy_breadcrumb: vec!["Workspace".to_owned(), "Pane 2".to_owned()],
+            duplicate_copy: true,
+            nest_mode: false,
+            blocked: false,
+            reject_reason: None,
+            key_hints: vec![
+                "Alt Nest".to_owned(),
+                "Ctrl Copy".to_owned(),
+                "Esc Cancel".to_owned(),
+            ],
+        };
+        let layout = DragCompositeLayout::solve(
+            cursor,
+            work_area,
+            preview_size,
+            10_500,
+            &hud_spec,
+            &DragCompositeLayoutConfig::default(),
+            700,
+        );
+        let badge = layout.count_badge.as_ref().expect("badge");
+        assert_eq!(badge.label, "9999+");
+        assert!(!layout.preview_rect.touches(&badge.rect));
+        assert!(!layout.preview_rect.touches(&layout.hud_rect));
+        assert!(!badge.rect.touches(&layout.hud_rect));
+        assert!(work_area.contains_rect(&layout.envelope_rect));
+    }
+
+    #[test]
+    fn emit_drag_composite_emits_texture_and_snapshot_with_badge_and_hud_z_order() {
+        let work_area = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let cursor = Vec2::new(250.0, 250.0);
+        let hud_spec = DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Move,
+            item_count: 5,
+            target_label: Some("Inbox".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let cfg = DragCompositeLayoutConfig::default();
+        let tokens = DragHudTokens::standard();
+
+        // 1. External texture source (DragProxy / cross-window path).
+        let tex_layout = DragCompositeLayout::solve(
+            cursor,
+            work_area,
+            Vec2::new(160.0, 120.0),
+            5,
+            &hud_spec,
+            &cfg,
+            850,
+        );
+        let tex_out = emit_drag_composite(
+            DragPreviewSource::Texture {
+                tex_slot: 52,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                corner_radius: 8.0,
+                opacity: 0.92,
+            },
+            &hud_spec,
+            &tex_layout,
+            tokens,
+            None,
+        );
+        assert!(tex_out.hit.is_none());
+        assert!(tex_out.a11y.is_none());
+        assert!(!tex_out.focusable);
+
+        let img_prim = tex_out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Image)
+            .expect("preview image primitive");
+        assert_eq!(img_prim.border_token_or_tex, 52);
+        assert_eq!(img_prim.depth_u16(), tex_layout.preview_z);
+        assert_eq!(
+            img_prim.local_pos,
+            [
+                tex_layout.preview_rect.origin.x,
+                tex_layout.preview_rect.origin.y
+            ]
+        );
+
+        let badge = tex_layout.count_badge.as_ref().expect("badge");
+        assert!(tex_out.primitives.iter().any(|p| {
+            p.depth_u16() == tex_layout.badge_z
+                && p.local_pos == [badge.rect.origin.x, badge.rect.origin.y]
+                && p.fill_token_or_uv == u32::from(tokens.badge_bg.raw())
+        }));
+
+        let hud_min_z = tex_out
+            .primitives
+            .iter()
+            .filter(|p| p.depth_u16() == tex_layout.hud_z)
+            .map(GpuPrimitiveInstance::depth_u16)
+            .min()
+            .expect("hud primitives");
+        assert!(hud_min_z > tex_layout.preview_z);
+        assert!(hud_min_z > tex_layout.badge_z);
+
+        // 2. Inline snapshot replay source (single-window path).
+        let primary_snap = crate::snapshot::ElementPrimitiveSnapshot {
+            primitives: vec![surface(
+                Rect::new(0.0, 0.0, 140.0, 90.0),
+                8.0,
+                Token::SURFACE_RAISED,
+                100,
+            )],
+            transforms: vec![GpuTransform::IDENTITY],
+            clips: Vec::new(),
+            payloads: Vec::new(),
+            size: Vec2::new(140.0, 90.0),
+            source_bounds: Rect::new(10.0, 20.0, 140.0, 90.0),
+            root_key: 42,
+        };
+        let composite = crate::snapshot::compose_drag_snapshot(
+            &primary_snap,
+            &[],
+            5,
+            &crate::snapshot::DragSnapshotCompositeConfig::default(),
+        );
+        let snap_layout = DragCompositeLayout::from_snapshot(
+            cursor, work_area, &composite, 5, &hud_spec, &cfg, 850,
+        );
+        let snap_out = emit_drag_composite(
+            DragPreviewSource::Snapshot(&composite),
+            &hud_spec,
+            &snap_layout,
+            tokens,
+            None,
+        );
+        assert!(snap_out.hit.is_none());
+        assert!(snap_out.a11y.is_none());
+        assert!(!snap_out.focusable);
+        assert!(snap_out.primitives.len() > composite.primitives.len());
+        let max_preview_z = snap_out
+            .primitives
+            .iter()
+            .filter(|p| p.depth_u16() < snap_layout.badge_z)
+            .map(GpuPrimitiveInstance::depth_u16)
+            .max()
+            .expect("replayed snapshot primitives");
+        assert!(snap_layout.hud_z > max_preview_z);
     }
 }

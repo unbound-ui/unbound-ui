@@ -1684,7 +1684,12 @@ fn render_code_editor_chrome<'a>(
         Token::HOVER,
         desc.z + 1,
     );
-    let cur_line_alpha = if cursor_visible { 1.0 } else { 0.0 };
+    // 只读态隐藏当前行高亮底条，避免展示型代码块出现误导性编辑指示。
+    let cur_line_alpha = if cursor_visible && !desc.read_only {
+        1.0
+    } else {
+        0.0
+    };
     cur_line_prim.z_and_opacity =
         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, cur_line_alpha);
     primitives.push(cur_line_prim);
@@ -1761,8 +1766,10 @@ fn render_code_editor_chrome<'a>(
         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, primary_sel_alpha);
     primitives.push(sel_prim);
 
-    // 槽位 4：匹配括号高亮（按真实行号与视口裁剪，绝不 `% 16` 回绕）。
-    let (brk_rect, brk_alpha) = if let Some((bl, bc)) = desc.matching_bracket {
+    // 槽位 4：匹配括号高亮（只读态隐藏；按真实行号与视口裁剪，绝不 `% 16` 回绕）。
+    let (brk_rect, brk_alpha) = if !desc.read_only
+        && let Some((bl, bc)) = desc.matching_bracket
+    {
         if is_line_visible(bl) {
             let line_opt = line_lookup(bl);
             let bx = text_origin_x + col_to_visual(line_opt, bc) as f32 * col_w - scroll_x;
@@ -2536,5 +2543,31 @@ mod tests {
             out.primitives[8].fill_token_or_uv,
             u32::from(Token::PRIMARY.raw())
         );
+    }
+
+    #[test]
+    fn code_editor_read_only_hides_caret_current_line_and_bracket_highlights() {
+        let mut desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 480.0, 200.0), 2, 0)
+            .with_lines(vec!["fn main() {".to_owned(), "}".to_owned()])
+            .with_cursor_col(10)
+            .with_matching_bracket(Some((1, 0)));
+        let focused = ControlState {
+            focused: true,
+            ..ControlState::default()
+        };
+
+        // 可编辑态应正常点亮当前行高亮（槽位 2）、括号高亮（槽位 4）与插入符（槽位 5）。
+        let editable_out = emit_code_editor(41, &desc, focused, &[]);
+        assert!(editable_out.primitives[2].opacity() > 0.5);
+        assert!(editable_out.primitives[4].opacity() > 0.5);
+        assert!(editable_out.primitives[5].opacity() > 0.5);
+
+        // 只读态必须维持 7 槽位稳定形状，但隐藏当前行高亮、括号高亮与插入符（不透明度为 0）。
+        desc.read_only = true;
+        let ro_out = emit_code_editor(41, &desc, focused, &[]);
+        assert_eq!(ro_out.primitives.len(), editable_out.primitives.len());
+        assert_eq!(ro_out.primitives[2].opacity(), 0.0);
+        assert_eq!(ro_out.primitives[4].opacity(), 0.0);
+        assert_eq!(ro_out.primitives[5].opacity(), 0.0);
     }
 }

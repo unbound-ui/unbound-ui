@@ -16,8 +16,10 @@ use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, ExternalTextureDesc,
     ExternalTextureHandle, Modifiers, ViewBuilder,
 };
-use unbound_devtools::{DevToolsAction, DevToolsPanel};
-use unbound_devtools::{VramChannelFilter, VramExportFormat, VramExportState, VramPreviewBinding};
+use unbound_devtools::{
+    DevToolsAction, DevToolsPanel, VramChannelFilter, VramExportFormat, VramExportState,
+    VramPreviewBinding, compute_panel_layout, vram_props_area_rect,
+};
 use unbound_gpu::Renderer;
 use unbound_gpu::vram_inventory::{SwapchainVramMeta, VramResourceKind};
 use unbound_math::{Rect, Vec2};
@@ -224,13 +226,13 @@ fn l3_vram_zero_overhead_when_closed_and_full_lifecycle() {
     assert!(!harness.runtime().devtools_state().vram.search_focused);
 
     // 7. 预览画布滚轮缩放、拖拽平移与双击重置 Fit。
-    let layout = harness
-        .runtime()
-        .devtools_state()
-        .panel_rect(Vec2::new(1080.0, 700.0));
+    let panel_layout =
+        compute_panel_layout(harness.runtime().devtools_state(), Vec2::new(1080.0, 700.0));
+    let props_rect = vram_props_area_rect(&panel_layout);
+    let preview_h = (panel_layout.detail_rect.size.y - props_rect.size.y).max(1.0);
     let preview_probe = Vec2::new(
-        layout.origin.x + layout.size.x * 0.75,
-        layout.origin.y + layout.size.y * 0.35,
+        panel_layout.detail_rect.origin.x + panel_layout.detail_rect.size.x * 0.5,
+        panel_layout.detail_rect.origin.y + preview_h * 0.5,
     );
     harness.wheel(preview_probe, Vec2::new(0.0, 2.0));
     assert!(!harness.runtime().devtools_state().vram.fit_mode);

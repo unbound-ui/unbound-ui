@@ -987,4 +987,111 @@ mod l3_virtual_desktop {
 
         let _ = std::fs::remove_dir_all(&out_dir);
     }
+
+    #[test]
+    fn mixed_dpi_physical_hit_test_hover_wake_and_delayed_ole_arbitration() {
+        use unbound_platform::{
+            InProcessFileDragSession, Modifiers, PlatformDragPayload, ScreenRect, ZOrderHitTarget,
+        };
+
+        let primary_mon = super::VirtualMonitor::new(0, 0, 1920, 1080)
+            .primary()
+            .with_bottom_taskbar(40)
+            .into_work_area();
+        let right_hidpi = super::VirtualMonitor::new(1920, 0, 2880, 1620)
+            .with_bottom_taskbar(60)
+            .into_work_area();
+        let win_a_cfg = WindowConfig {
+            title: "Source 1x".to_owned(),
+            width: 800,
+            height: 600,
+            position: WindowPosition::Physical { x: 100, y: 100 },
+            ..WindowConfig::default()
+        };
+        let mut harness = VirtualDesktopHarness::new(win_a_cfg, super::desktop_probe_factory)
+            .with_monitors([primary_mon, right_hidpi]);
+        let _ = harness.step_frame(0.0);
+        let win_b = harness.open_window(WindowConfig {
+            title: "Target 1.5x".to_owned(),
+            width: 900,
+            height: 600,
+            position: WindowPosition::Physical { x: 2020, y: 150 },
+            ..WindowConfig::default()
+        });
+        let _ = harness.step_frame(0.0);
+        harness.coordinator_mut().set_window_os_scale(win_b, 1.5);
+
+        // Unified virtual desktop physical pixel hit-test on win_b (1.5x DPI):
+        // (2170 - 2020) / 1.5 = 100.0, (300 - 150) / 1.5 = 100.0
+        let (hit_id, hit_local) = harness
+            .coordinator()
+            .hit_test_window_physical(2170, 300, None)
+            .expect("win_b must hit at 1.5x physical coordinates");
+        assert_eq!(hit_id, win_b);
+        assert!((hit_local.x - 100.0).abs() < 1.0);
+        assert!((hit_local.y - 100.0).abs() < 1.0);
+
+        // Inter-window gap returns None and does NOT trigger OLE.
+        assert!(
+            harness
+                .coordinator()
+                .hit_test_window_physical(1500, 300, None)
+                .is_none()
+        );
+        let mut session = InProcessFileDragSession::new();
+        assert!(session.begin(
+            101,
+            PlatformDragPayload::from_files(vec![std::path::PathBuf::from("/tmp/doc.txt")]),
+            1,
+            (200, 200),
+        ));
+        let rect_b = ScreenRect {
+            x: 2020,
+            y: 150,
+            width: 1350,
+            height: 900,
+        };
+        session.update_pointer(
+            (2170, 300),
+            Modifiers::default(),
+            &ZOrderHitTarget::AppWindow {
+                hwnd: 202,
+                rect: rect_b,
+            },
+        );
+        assert!(!session.should_handoff_to_external_ole());
+        session.update_pointer(
+            (1500, 300),
+            Modifiers::default(),
+            &ZOrderHitTarget::DesktopBlank,
+        );
+        assert!(!session.should_handoff_to_external_ole());
+        session.update_pointer(
+            (50, 50),
+            Modifiers::default(),
+            &ZOrderHitTarget::ExternalWindow {
+                hwnd: 0xBEEF,
+                process_id: 9999,
+                rect: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: 500,
+                    height: 500,
+                },
+            },
+        );
+        assert!(session.should_handoff_to_external_ole());
+
+        // Cross-window hover wake increments wake count on win_b.
+        let wakes_before = harness.coordinator().cross_drag_wake_count();
+        assert!(
+            harness
+                .coordinator_mut()
+                .wake_window_for_cross_drag(win_b, std::time::Instant::now())
+        );
+        assert_eq!(
+            harness.coordinator().cross_drag_wake_count(),
+            wakes_before + 1
+        );
+    }
 }
