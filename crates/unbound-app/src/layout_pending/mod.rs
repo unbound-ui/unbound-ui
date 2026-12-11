@@ -200,6 +200,7 @@ impl<A: Application> AppRuntime<A> {
             && !self.world.topology_dirty()
             && self.collector.scroll_areas.is_empty()
             && self.scroll_areas.is_empty()
+            && self.logical_viewports.is_empty()
         {
             self.viewport_3d_nodes.clear();
             self.viewport_3d_last_entries.clear();
@@ -275,6 +276,7 @@ impl<A: Application> AppRuntime<A> {
         self.mounted_widgets.clear();
         self.sub_widget_rects.clear();
         self.scroll_areas.clear();
+        self.logical_viewports.clear();
         self.active_context_menus.clear();
         self.viewport_3d_nodes.clear();
         self.viewport_3d_last_entries.clear();
@@ -301,6 +303,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::VirtualViewportScopeBegin { .. }
+                    | WidgetSpec::VirtualViewportScopeEnd
                     | WidgetSpec::FocusScopeBegin(_)
                     | WidgetSpec::FocusScopeEnd
             );
@@ -337,6 +341,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::VirtualViewportScopeBegin { .. }
+                    | WidgetSpec::VirtualViewportScopeEnd
                     | WidgetSpec::FocusScopeBegin(_)
                     | WidgetSpec::FocusScopeEnd
             );
@@ -418,6 +424,9 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::CanvasDrawList { .. } => self.emit_canvas_draw_list(entry, ctx),
                 WidgetSpec::CanvasTileLayer { .. } => self.emit_canvas_tile_layer(entry, ctx),
                 WidgetSpec::ScrollScopeBegin { .. } => self.emit_scroll_scope_begin(entry, ctx),
+                WidgetSpec::VirtualViewportScopeBegin { .. } => {
+                    self.emit_virtual_viewport_scope_begin(entry, ctx)
+                }
                 WidgetSpec::ClipScopeBegin { radii } => {
                     let mut clip = GpuClipNode::from_aabb(rect.to_min_max_array());
                     if radii.iter().any(|&r| r > 0.0) {
@@ -431,6 +440,9 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::ScrollScopeEnd => {
                     self.collector.pop_transform();
+                    self.collector.pop_clip();
+                }
+                WidgetSpec::VirtualViewportScopeEnd => {
                     self.collector.pop_clip();
                 }
                 WidgetSpec::FocusScopeBegin(scope) => {
