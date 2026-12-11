@@ -1045,7 +1045,7 @@ impl UiWidget for HexViewDesc {
                     (layout.gutter_w - HEX_VIEW_PADDING_X).max(8.0),
                     layout.line_h,
                 );
-                let addr_quads = text_ctx.shape_line(
+                let addr_quads = text_ctx.shape_line_monospace(
                     &addr_str,
                     addr_r,
                     desc.font_size,
@@ -1064,7 +1064,7 @@ impl UiWidget for HexViewDesc {
                     layout.line_h,
                 );
                 let hex_quads = text_ctx
-                    .shape_line(
+                    .shape_line_monospace(
                         &hex_str,
                         hex_r,
                         desc.font_size,
@@ -1085,7 +1085,7 @@ impl UiWidget for HexViewDesc {
                     layout.line_h,
                 );
                 let ascii_quads = text_ctx
-                    .shape_line(
+                    .shape_line_monospace(
                         &ascii_str,
                         ascii_r,
                         desc.font_size,

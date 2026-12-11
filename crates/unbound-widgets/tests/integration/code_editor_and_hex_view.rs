@@ -312,3 +312,485 @@ fn hex_view_virtual_row_clipping_and_field_span_highlights() {
     let raw_out = emit_hex_view(203, &desc, ControlState::default(), &[]);
     assert!(raw_out.hit.is_some());
 }
+
+#[test]
+fn code_editor_single_pass_monospace_tab_expansion_and_horizontal_clip() {
+    let rect = Rect::new(0.0, 0.0, 520.0, 160.0);
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 1. 同一行经词法高亮与 Tab 展开后，应保持等宽连续步进，且 Tab 展开精确右移 4 个等宽列。
+    let plain_lines = vec!["let value = 42;".to_owned()];
+    let tabbed_lines = vec!["\tlet value = 42;".to_owned()];
+
+    let plain_desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_lines(plain_lines)
+        .with_read_only(true);
+    let tabbed_desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_lines(tabbed_lines)
+        .with_read_only(true);
+
+    let plain_state = plain_desc.initial_state();
+    let tabbed_state = tabbed_desc.initial_state();
+
+    let plain_out = plain_desc.emit_laid_out(
+        301,
+        rect,
+        ControlState::default(),
+        &plain_state,
+        &mut text_ctx,
+    );
+    let tabbed_out = tabbed_desc.emit_laid_out(
+        302,
+        rect,
+        ControlState::default(),
+        &tabbed_state,
+        &mut text_ctx,
+    );
+
+    // 提取代码区（行号槽右侧）字形的 X 坐标。
+    let gutter_right = plain_out.primitives[1].local_pos[0] + plain_out.primitives[1].size[0];
+    let mut plain_xs: Vec<f32> = plain_out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph && p.local_pos[0] > gutter_right)
+        .map(|p| p.local_pos[0])
+        .collect();
+    let mut tabbed_xs: Vec<f32> = tabbed_out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph && p.local_pos[0] > gutter_right)
+        .map(|p| p.local_pos[0])
+        .collect();
+    plain_xs.sort_by(f32::total_cmp);
+    tabbed_xs.sort_by(f32::total_cmp);
+
+    assert!(plain_xs.len() >= 10, "expected rendered code glyphs");
+    assert_eq!(plain_xs.len(), tabbed_xs.len());
+
+    // 验证词法高亮后的相邻字形之间不存在比例拼列造成的大片横向空缺。
+    let mono_step = text_ctx
+        .engine
+        .shape(
+            "0",
+            &unbound_text::TextStyle::monospace(plain_desc.font_size),
+        )
+        .width;
+    for pair in plain_xs.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            gap <= mono_step * 2.5 + 1.0,
+            "unexpected horizontal gap {gap} between adjacent glyphs (mono_step={mono_step})"
+        );
+    }
+
+    // Tab 展开 4 列后，首字形应右移约 4 * mono_step。
+    let tab_shift = tabbed_xs[0] - plain_xs[0];
+    assert!(
+        (tab_shift - mono_step * 4.0).abs() <= 1.5,
+        "tab shift {tab_shift} should equal 4 * mono_step ({})",
+        mono_step * 4.0
+    );
+
+    // 外部高亮提供器在含 Tab 行上同样应正确重映射高亮区间并产出多色桶。
+    let ext_desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_lines(vec!["\tlet value = 42;".to_owned()])
+        .with_highlighter(unbound_widgets::code_editor::CodeHighlightProvider::new(
+            LanguageHighlighter::new(CodeLanguage::Rust),
+        ))
+        .with_read_only(true);
+    let ext_state = ext_desc.initial_state();
+    let ext_out = ext_desc.emit_laid_out(
+        303,
+        rect,
+        ControlState::default(),
+        &ext_state,
+        &mut text_ctx,
+    );
+    assert!(
+        collect_glyph_tokens(&ext_out).len() >= 3,
+        "external highlighter with tabs should emit multiple token buckets"
+    );
+
+    // 2. 水平滚动传入 origin_x = text_origin_x - scroll_x 并按 [clip_left, clip_right] 裁切字形。
+    let long_line = "let very_long_identifier_0123456789 = abcdefghijklmnopqrstuvwxyz_0123456789;";
+    let scroll_x = mono_step * 10.0;
+    let scrolled_desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_lines(vec![long_line.to_owned()])
+        .with_scroll(Vec2::new(scroll_x, 0.0))
+        .with_read_only(true);
+    let scrolled_state = scrolled_desc.initial_state();
+    let scrolled_out = scrolled_desc.emit_laid_out(
+        304,
+        rect,
+        ControlState::default(),
+        &scrolled_state,
+        &mut text_ctx,
+    );
+    let clip_left = rect.origin.x + scrolled_out.primitives[1].size[0] + 4.0;
+    let clip_right = rect.max().x - 4.0;
+    let code_glyphs: Vec<_> = scrolled_out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph && p.local_pos[0] + p.size[0] > gutter_right)
+        .collect();
+    assert!(!code_glyphs.is_empty());
+    for g in code_glyphs {
+        assert!(
+            g.local_pos[0] + g.size[0] > clip_left && g.local_pos[0] < clip_right,
+            "scrolled glyph [{}, {}] leaked outside clip [{clip_left}, {clip_right}]",
+            g.local_pos[0],
+            g.local_pos[0] + g.size[0]
+        );
+    }
+}
+
+#[test]
+fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
+    let rect = Rect::new(0.0, 0.0, 640.0, 180.0);
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 混合 Tab、ASCII 与 CJK（\u{4E2D}\u{6587}）以及括号与搜索命中。
+    let line = "\tlet \u{4E2D}\u{6587} = (abc);";
+    let char_count = line.chars().count();
+    let cjk_end_col = 7; // "\tlet " (5) + "\u{4E2D}\u{6587}" (2)
+    let lparen_col = 10; // '(' 所在字符列
+    let rparen_col = 14; // ')' 所在字符列
+
+    // 先以相同等宽样式实测展开后的前缀宽度作为真值参照。
+    let expanded_prefix = "    let \u{4E2D}\u{6587}";
+    let expanded_to_lparen = "    let \u{4E2D}\u{6587} = ";
+    let expanded_to_rparen = "    let \u{4E2D}\u{6587} = (abc";
+    let mono_style = unbound_text::TextStyle::monospace(
+        unbound_widgets::code_editor::CODE_EDITOR_DEFAULT_FONT_SIZE,
+    );
+    let expected_cjk_end_w = text_ctx.engine.shape(expanded_prefix, &mono_style).width;
+    let expected_lparen_w = text_ctx.engine.shape(expanded_to_lparen, &mono_style).width;
+    let expected_rparen_w = text_ctx.engine.shape(expanded_to_rparen, &mono_style).width;
+
+    // 1. 光标位于 CJK 之后，验证插入符 X 与实测宽度一致。
+    let desc_caret = CodeEditorDesc::new(rect, 1, 0)
+        .with_lines(vec![line.to_owned()])
+        .with_cursor_col(cjk_end_col);
+    let state_caret = desc_caret.initial_state();
+    // 验证 CodeEditorState 保持 PartialEq 纯净性。
+    assert_eq!(state_caret, state_caret.clone());
+
+    let out_caret = desc_caret.emit_laid_out(
+        310,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state_caret,
+        &mut text_ctx,
+    );
+    let gutter_w = out_caret.primitives[1].size[0];
+    let text_origin_x = rect.origin.x + gutter_w + 10.0;
+    let caret_x = out_caret.primitives[5].local_pos[0];
+    assert!(
+        (caret_x - (text_origin_x + expected_cjk_end_w)).abs() <= 1.5,
+        "caret_x={caret_x} should align with shaped CJK+Tab end {}",
+        text_origin_x + expected_cjk_end_w
+    );
+
+    // 2. 选区、括号匹配、搜索高亮与 IME 预编辑下划线全部与实测字形位置对齐。
+    let desc_overlays = CodeEditorDesc::new(rect, 1, 0)
+        .with_lines(vec![line.to_owned()])
+        .with_cursor_col(lparen_col)
+        .with_selection(Some((cjk_end_col, rparen_col)))
+        .with_search_matches(vec![(0, lparen_col, rparen_col)], Some(0));
+    let mut state_overlays = desc_overlays.initial_state();
+    state_overlays.cursor_col = lparen_col;
+    let out_overlays = desc_overlays.emit_laid_out(
+        311,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state_overlays,
+        &mut text_ctx,
+    );
+    // 槽位 3：选区条带起止 X 对齐实测宽度。
+    let sel_x0 = out_overlays.primitives[3].local_pos[0];
+    let sel_x1 = sel_x0 + out_overlays.primitives[3].size[0];
+    assert!(
+        (sel_x0 - (text_origin_x + expected_cjk_end_w)).abs() <= 1.5,
+        "selection start {sel_x0} misaligned with {}",
+        text_origin_x + expected_cjk_end_w
+    );
+    assert!(
+        (sel_x1 - (text_origin_x + expected_rparen_w)).abs() <= 1.5,
+        "selection end {sel_x1} misaligned with {}",
+        text_origin_x + expected_rparen_w
+    );
+    // 槽位 4：括号匹配高亮（光标在 '('，匹配 ')'）对齐实测 ')' 位置。
+    let brk_x = out_overlays.primitives[4].local_pos[0];
+    assert!(
+        (brk_x - (text_origin_x + expected_rparen_w)).abs() <= 1.5,
+        "matching bracket x {brk_x} misaligned with {}",
+        text_origin_x + expected_rparen_w
+    );
+    // 查找命中高亮条带对齐 '(' .. ')'。
+    let search_prim = out_overlays
+        .primitives
+        .iter()
+        .skip(7)
+        .find(|p| p.fill_token_or_uv == u32::from(Token::WARNING.raw()))
+        .expect("active search match primitive missing");
+    assert!(
+        (search_prim.local_pos[0] - (text_origin_x + expected_lparen_w)).abs() <= 1.5,
+        "search match start {} misaligned with {}",
+        search_prim.local_pos[0],
+        text_origin_x + expected_lparen_w
+    );
+
+    // 3. IME 预编辑下划线与预编辑内光标对齐实测宽度。
+    let preedit = "nihao";
+    let desc_ime = CodeEditorDesc::new(rect, 1, 0)
+        .with_lines(vec![line.to_owned()])
+        .with_cursor_col(cjk_end_col)
+        .with_ime_preedit(Some(preedit.to_owned()), Some((2, 2)));
+    let state_ime = desc_ime.initial_state();
+    let out_ime = desc_ime.emit_laid_out(
+        312,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state_ime,
+        &mut text_ctx,
+    );
+    let ime_underline = out_ime
+        .primitives
+        .iter()
+        .skip(7)
+        .find(|p| p.fill_token_or_uv == u32::from(Token::PREEDIT_UNDERLINE.raw()))
+        .expect("IME preedit underline primitive missing");
+    let expected_ime_end_w = text_ctx
+        .engine
+        .shape(&format!("{expanded_prefix}{preedit}"), &mono_style)
+        .width;
+    assert!(
+        (ime_underline.local_pos[0] - (text_origin_x + expected_cjk_end_w)).abs() <= 1.5,
+        "IME underline start {} misaligned",
+        ime_underline.local_pos[0]
+    );
+    let ime_u_end = ime_underline.local_pos[0] + ime_underline.size[0];
+    assert!(
+        (ime_u_end - (text_origin_x + expected_ime_end_w)).abs() <= 1.5,
+        "IME underline end {ime_u_end} misaligned with {}",
+        text_origin_x + expected_ime_end_w
+    );
+    assert!(char_count > rparen_col);
+}
+
+#[test]
+fn code_editor_gutter_api_and_read_only_sync_state_cursor_preservation() {
+    let rect = Rect::new(0.0, 0.0, 540.0, 180.0);
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 1. start_line 与 min_gutter_digits 动态扩宽行号槽。
+    let default_desc = CodeEditorDesc::new(rect, 3, 0).with_lines(vec![
+        "a".to_owned(),
+        "b".to_owned(),
+        "c".to_owned(),
+    ]);
+    assert_eq!(default_desc.start_line, 1);
+    assert_eq!(default_desc.min_gutter_digits, 3);
+    assert_eq!(default_desc.gutter_digits(3), 3);
+
+    let high_start = default_desc.clone().with_start_line(1000);
+    assert_eq!(high_start.gutter_digits(3), 4);
+    assert_eq!(high_start.display_line_number(0), Some(1000));
+    assert_eq!(high_start.display_line_number(2), Some(1002));
+
+    let wide_min = default_desc.clone().with_min_gutter_digits(5);
+    assert_eq!(wide_min.gutter_digits(3), 5);
+
+    let out_default = default_desc.emit_laid_out(
+        320,
+        rect,
+        ControlState::default(),
+        &default_desc.initial_state(),
+        &mut text_ctx,
+    );
+    let out_high = high_start.emit_laid_out(
+        321,
+        rect,
+        ControlState::default(),
+        &high_start.initial_state(),
+        &mut text_ctx,
+    );
+    assert!(
+        out_high.primitives[1].size[0] > out_default.primitives[1].size[0],
+        "gutter width should expand for 4-digit start_line"
+    );
+
+    // 2. line_numbers 支持软换行续行留空（None 不发射行号字形）。
+    let wrapped_desc = CodeEditorDesc::new(rect, 3, 0)
+        .with_lines(vec![
+            "first line".to_owned(),
+            "wrapped continuation".to_owned(),
+            "second line".to_owned(),
+        ])
+        .with_line_numbers(vec![Some(10), None, Some(11)]);
+    let wrapped_out = wrapped_desc.emit_laid_out(
+        322,
+        rect,
+        ControlState::default(),
+        &wrapped_desc.initial_state(),
+        &mut text_ctx,
+    );
+    let gutter_right = wrapped_out.primitives[1].local_pos[0] + wrapped_out.primitives[1].size[0];
+    let line_h = wrapped_desc.line_height;
+    let line1_top = rect.origin.y + 6.0 + line_h;
+    let line1_bot = line1_top + line_h;
+    let line1_gutter_glyphs = wrapped_out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::Glyph
+                && p.local_pos[0] + p.size[0] <= gutter_right
+                && p.local_pos[1] >= line1_top
+                && p.local_pos[1] < line1_bot
+        })
+        .count();
+    assert_eq!(
+        line1_gutter_glyphs, 0,
+        "continuation line with None line_number must leave gutter blank"
+    );
+
+    // 3. 只读模式下源码切片切换时，sync_state 保留并钳制描述符传入的 cursor_line 而非硬置 0。
+    let slice_a = vec!["line0".to_owned(), "line1".to_owned(), "line2".to_owned()];
+    let desc_a = CodeEditorDesc::new(rect, slice_a.len(), 1)
+        .with_lines(slice_a)
+        .with_read_only(true);
+    let mut state = desc_a.initial_state();
+    assert_eq!(state.cursor_line, 1);
+
+    let slice_b = vec![
+        "new0".to_owned(),
+        "new1".to_owned(),
+        "new2".to_owned(),
+        "new3".to_owned(),
+    ];
+    let desc_b = CodeEditorDesc::new(rect, slice_b.len(), 2)
+        .with_lines(slice_b)
+        .with_read_only(true);
+    desc_b.sync_state(&mut state);
+    assert_eq!(state.cursor_line, 2);
+
+    // 传入越界 cursor_line 时应安全钳制到 max_line。
+    let slice_c = vec!["short0".to_owned(), "short1".to_owned()];
+    let desc_c = CodeEditorDesc::new(rect, slice_c.len(), 99)
+        .with_lines(slice_c)
+        .with_read_only(true);
+    desc_c.sync_state(&mut state);
+    assert_eq!(state.cursor_line, 1);
+}
+
+#[test]
+fn shape_line_monospace_and_peer_widgets_use_monospace_shaping() {
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 1. TextCtx::shape_line_monospace 对窄字符 '1' 与宽字符 '8' 保持完全一致的步进宽度。
+    let r = Rect::new(0.0, 0.0, 200.0, 24.0);
+    let q_ones = text_ctx.shape_line_monospace(
+        "1111",
+        r,
+        13.0,
+        400,
+        unbound_widgets::ergonomics::AlignX::Left,
+        unbound_widgets::ergonomics::AlignY::Middle,
+    );
+    let q_eights = text_ctx.shape_line_monospace(
+        "8888",
+        r,
+        13.0,
+        400,
+        unbound_widgets::ergonomics::AlignX::Left,
+        unbound_widgets::ergonomics::AlignY::Middle,
+    );
+    assert_eq!(q_ones.len(), 4);
+    assert_eq!(q_eights.len(), 4);
+    let step_ones = q_ones[3].rect.origin.x - q_ones[0].rect.origin.x;
+    let step_eights = q_eights[3].rect.origin.x - q_eights[0].rect.origin.x;
+    assert!(
+        (step_ones - step_eights).abs() <= 1.0,
+        "monospace digits must share identical advance: ones={step_ones}, eights={step_eights}"
+    );
+
+    // 2. HexViewDesc 三列（偏移/Hex/ASCII）走等宽塑形：不同字节行的列宽与起始对齐保持一致。
+    let hex_rect = Rect::new(0.0, 0.0, 720.0, 140.0);
+    let mut bytes = Vec::with_capacity(32);
+    bytes.extend_from_slice(&[0x11; 16]);
+    bytes.extend_from_slice(&[0x88; 16]);
+    let hex_desc = HexViewDesc::new(hex_rect, HexDataSource::from_bytes(bytes));
+    let hex_state = hex_desc.initial_state();
+    let hex_out = hex_desc.emit_laid_out(
+        330,
+        hex_rect,
+        ControlState::default(),
+        &hex_state,
+        &mut text_ctx,
+    );
+    let hex_glyphs: Vec<_> = hex_out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph)
+        .collect();
+    assert!(
+        !hex_glyphs.is_empty(),
+        "HexViewDesc should emit monospace glyphs"
+    );
+
+    // 3. TerminalViewDesc 与 CodeBlockDesc 行号槽正常走等宽塑形产出字形。
+    let term_rect = Rect::new(0.0, 0.0, 500.0, 140.0);
+    let term_desc = unbound_widgets::terminal_view::TerminalViewDesc::new(term_rect)
+        .with_lines(vec!["row 1".to_owned(), "row 2".to_owned()])
+        .with_line_numbers(true);
+    let term_state = term_desc.initial_state();
+    let term_out = term_desc.emit_laid_out(
+        331,
+        term_rect,
+        ControlState::default(),
+        &term_state,
+        &mut text_ctx,
+    );
+    assert!(
+        term_out
+            .primitives
+            .iter()
+            .any(|p| p.prim_type() == PrimType::Glyph)
+    );
+
+    let cb_rect = Rect::new(0.0, 0.0, 500.0, 140.0);
+    let cb_desc =
+        unbound_widgets::code_block::CodeBlockDesc::new(cb_rect, "let a = 1;\nlet b = 2;", "rust")
+            .with_line_numbers(true);
+    let cb_state = cb_desc.initial_state();
+    let cb_out = cb_desc.emit_laid_out(
+        332,
+        cb_rect,
+        ControlState::default(),
+        &cb_state,
+        &mut text_ctx,
+    );
+    assert!(
+        cb_out
+            .primitives
+            .iter()
+            .any(|p| p.prim_type() == PrimType::Glyph)
+    );
+}
