@@ -5,8 +5,8 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
-use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
@@ -49,7 +49,10 @@ impl AutoCompleteState {
 
     /// 按 `query` 使用默认 [`SearchConfig`] 过滤 `candidates`，返回带得分与高亮区间的匹配列表。
     #[must_use]
-    pub fn filter_with_highlights<'a>(&self, candidates: &'a [String]) -> Vec<AutoCompleteMatch<'a>> {
+    pub fn filter_with_highlights<'a>(
+        &self,
+        candidates: &'a [String],
+    ) -> Vec<AutoCompleteMatch<'a>> {
         self.filter_with_config(candidates, SearchConfig::new())
     }
 
@@ -242,12 +245,27 @@ pub fn emit_autocomplete_with_suggestions(
         A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect).disabled(state.disabled);
     a11y.value = desc.value.clone();
 
+    let text_input_mode = if !state.disabled {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [
+                desc.rect.origin.x,
+                desc.rect.origin.y,
+                desc.rect.size.x,
+                desc.rect.size.y,
+            ],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        text_input_mode,
         ..Default::default()
     };
 

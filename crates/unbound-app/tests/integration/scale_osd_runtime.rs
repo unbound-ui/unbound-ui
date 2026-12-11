@@ -340,7 +340,7 @@ fn escape_dismisses_scale_osd_without_breaking_modal_priority() {
     let _ = rt.open_overlay(OverlayEntry::modal(
         MODAL_OVERLAY_KEY,
         Rect::new(100.0, 100.0, 300.0, 200.0),
-        Vec::new(),
+        unbound_input::ScopeId::from_raw(MODAL_OVERLAY_KEY),
     ));
     assert!(rt.overlays().stack().contains(MODAL_OVERLAY_KEY));
     assert!(rt.context().is_scale_osd_visible());

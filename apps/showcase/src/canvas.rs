@@ -872,7 +872,11 @@ impl<'a> Canvas<'a> {
             }
             self.a11y_nodes.push(sub_key);
         }
-        self.focus_order.extend_from_slice(&output.sub_focus_order);
+        for emit in &output.focus_emits {
+            if let unbound_widgets::FocusEmit::Node(focus_node) = emit {
+                self.focus_order.push(focus_node.id.raw());
+            }
+        }
     }
 
     /// 绘制真实组件的输出并记录其发射器已运行。

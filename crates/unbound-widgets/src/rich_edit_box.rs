@@ -213,6 +213,14 @@ pub fn emit_rich_edit_box(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        text_input_mode: if !disabled {
+            unbound_input::TextInputMode::active_with_cursor_area(
+                true,
+                [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
+            )
+        } else {
+            unbound_input::TextInputMode::None
+        },
         ..Default::default()
     }
 }

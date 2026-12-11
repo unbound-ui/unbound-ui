@@ -179,7 +179,7 @@ fn merge_output(dst: &mut WidgetOutput, mut src: WidgetOutput) {
     }
     dst.sub_a11y.extend(src.sub_a11y);
     dst.focusable |= src.focusable;
-    dst.sub_focus_order.extend(src.sub_focus_order);
+    dst.focus_emits.extend(src.focus_emits);
 }
 
 /// 展厅组件发射器的交互旋钮与沙盒状态参数。
@@ -1448,7 +1448,15 @@ where
                 Vec2::new(panel_x + 16.0, o.y + 48.0),
                 12.5,
             ));
-            crate::drawer::emit_drawer(node, &desc, &drawer, &[10, 11], &glyphs, state).output
+            crate::drawer::emit_drawer(
+                node,
+                &desc,
+                &drawer,
+                unbound_input::ScopeId::from_raw(node),
+                &glyphs,
+                state,
+            )
+            .output
         }
         WidgetCatalogId::FileDrop => {
             let desc = FileDropDesc::new(rect);
@@ -1685,7 +1693,14 @@ where
                 rect
             };
             let desc = ModalDesc::new(card_rect).with_label("Settings");
-            let mut out = crate::modal::emit_modal(node, rect, &desc, &[10, 11], state).output;
+            let mut out = crate::modal::emit_modal(
+                node,
+                rect,
+                &desc,
+                unbound_input::ScopeId::from_raw(node),
+                state,
+            )
+            .output;
             let title_g = shape(
                 "Settings",
                 Vec2::new(card_rect.origin.x + 20.0, card_rect.origin.y + 18.0),
@@ -5257,6 +5272,7 @@ pub fn _register_text_ctx_emitters() {
     let _ = crate::command_palette::emit_command_row_with_text_ctx;
     let _ = crate::list_box::emit_list_box_with_text_ctx;
     let _ = crate::tree_view::emit_tree_background;
+    let _ = crate::tree_view::emit_tree_background_with_state;
     let _ = crate::tree_view::emit_tree_row_with_options_and_text_ctx;
     let _ = crate::hotkey_input::emit_hotkey_input_with_text_ctx;
     let _ = crate::kbd::emit_kbd_with_text_ctx;

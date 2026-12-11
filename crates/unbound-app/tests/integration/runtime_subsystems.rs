@@ -27,7 +27,7 @@ struct Probe {
     blurred: Vec<u64>,
     timer_hits: u32,
     async_hits: u32,
-    shortcuts: Vec<u64>,
+    shortcuts: Vec<String>,
     wheel: Vec<(Option<u64>, Vec2)>,
     menus: Vec<u64>,
     clicks: u32,
@@ -75,8 +75,8 @@ impl Application for SubsystemApp {
                 state.async_hits += 1;
                 DirtyFlags::PAINT
             }
-            AppEvent::Shortcut { action } => {
-                state.shortcuts.push(action);
+            AppEvent::Command { id, .. } => {
+                state.shortcuts.push(id.as_str().to_owned());
                 DirtyFlags::PAINT
             }
             AppEvent::Wheel { target, delta, .. } => {
@@ -215,17 +215,16 @@ fn a_background_task_is_reduced_without_polling_the_loop_by_hand() {
 #[test]
 fn a_two_chord_sequence_fires_a_shortcut_and_plain_keys_still_reduce() {
     let mut runtime = runtime();
-    runtime.keymap_mut().bind_sequence(
-        unbound_app::AppKey::Character('k').chord(Modifiers {
-            ctrl: true,
-            ..Modifiers::default()
-        }),
-        unbound_app::AppKey::Character('s').chord(Modifiers {
-            ctrl: true,
-            ..Modifiers::default()
-        }),
-        None,
-        42,
+    let seq = unbound_input::InputSequence::from_chords(vec![
+        unbound_input::InputChord::character('k').with_ctrl(),
+        unbound_input::InputChord::character('s').with_ctrl(),
+    ]);
+    runtime.register_command(
+        unbound_input::CommandMeta::new("test.save_chord", "Save Chord", "Test")
+            .with_default_binding(unbound_input::DefaultBinding::new(
+                seq,
+                unbound_input::TriggerPhase::Press,
+            )),
     );
 
     let ctrl = Modifiers {
@@ -235,7 +234,10 @@ fn a_two_chord_sequence_fires_a_shortcut_and_plain_keys_still_reduce() {
     runtime.key(AppKey::Character('k'), true, ctrl);
     assert!(runtime.state().shortcuts.is_empty());
     runtime.key(AppKey::Character('s'), true, ctrl);
-    assert_eq!(runtime.state().shortcuts, vec![42]);
+    assert_eq!(
+        runtime.state().shortcuts,
+        vec!["test.save_chord".to_owned()]
+    );
 }
 
 #[test]

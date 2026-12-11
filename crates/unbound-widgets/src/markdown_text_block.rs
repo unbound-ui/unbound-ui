@@ -1202,7 +1202,11 @@ pub fn emit_markdown_text_block_colored(
 ) -> WidgetOutput {
     let layout = desc.layout(state);
     let mut primitives = Vec::with_capacity(
-        layout.block_rects.len() * 3 + text_glyphs.len() + colored_glyphs.len() + decorations.len() + 4,
+        layout.block_rects.len() * 3
+            + text_glyphs.len()
+            + colored_glyphs.len()
+            + decorations.len()
+            + 4,
     );
     let mut payloads = Vec::with_capacity(text_glyphs.len() + colored_glyphs.len());
 
@@ -1426,7 +1430,8 @@ pub fn emit_markdown_text_block_colored(
         a11y: Some(a11y),
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
-        sub_focus_order: smallvec::SmallVec::new(),
+        text_input_mode: unbound_input::TextInputMode::None,
+        focus_emits: smallvec::SmallVec::new(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
@@ -1508,15 +1513,21 @@ fn answer() -> u32 { 42 }
 
         match &blocks[2] {
             MarkdownBlock::Paragraph { inlines } => {
-                assert!(inlines
-                    .iter()
-                    .any(|i| matches!(i, MarkdownInline::Bold(s) if s == "bold")));
-                assert!(inlines
-                    .iter()
-                    .any(|i| matches!(i, MarkdownInline::Italic(s) if s == "italic")));
-                assert!(inlines
-                    .iter()
-                    .any(|i| matches!(i, MarkdownInline::Code(s) if s == "code")));
+                assert!(
+                    inlines
+                        .iter()
+                        .any(|i| matches!(i, MarkdownInline::Bold(s) if s == "bold"))
+                );
+                assert!(
+                    inlines
+                        .iter()
+                        .any(|i| matches!(i, MarkdownInline::Italic(s) if s == "italic"))
+                );
+                assert!(
+                    inlines
+                        .iter()
+                        .any(|i| matches!(i, MarkdownInline::Code(s) if s == "code"))
+                );
                 assert!(inlines.iter().any(|i| matches!(
                     i,
                     MarkdownInline::Link { label, url, .. }

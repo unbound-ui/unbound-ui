@@ -664,12 +664,23 @@ pub fn render_tag_input_with_blink(
     a11y.value = state.tags.join(", ");
     a11y.description = desc.placeholder.clone();
 
+    let effective_disabled = control.disabled || desc.disabled;
+    let text_input_mode = if !effective_disabled {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
-        focusable: !control.disabled,
+        focusable: !effective_disabled,
+        text_input_mode,
         ..Default::default()
     }
 }

@@ -178,7 +178,7 @@ impl<A: Application> AppRuntime<A> {
             };
             let row_state = ControlState {
                 phase: row_phase,
-                focused: self.ctx.focused == Some(row.row.id) && self.ctx.focus_visible,
+                focused: self.ctx.focus_visual(row.row.id).show_focus_ring,
                 disabled: state.disabled,
                 selected: snap.selected,
             };

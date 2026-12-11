@@ -276,8 +276,16 @@ fn tab_focuses_the_button_and_the_next_frame_repaints_the_ring() {
 
     let flags = runtime.key(AppKey::Tab, true, Modifiers::default());
     assert!(flags.merge(DirtyFlags::NONE) != DirtyFlags::NONE);
-    assert_eq!(runtime.focus().focused(), Some(BUTTON));
-    assert!(runtime.focus().focus_visible());
+    assert_eq!(
+        runtime.focus().focused(),
+        Some(unbound_input::FocusId::new(BUTTON))
+    );
+    assert!(
+        runtime
+            .focus()
+            .focus_visual(unbound_input::FocusId::new(BUTTON))
+            .show_focus_ring
+    );
 
     let report = runtime.frame(1.0 / 60.0);
     assert!(matches!(

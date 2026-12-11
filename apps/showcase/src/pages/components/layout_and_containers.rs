@@ -1085,7 +1085,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 &mut out.payloads,
             );
 
-            let drawer_out = emit_drawer(node, &desc, &drawer, &[10, 11], &[], state).output;
+            let drawer_out = emit_drawer(
+                node,
+                &desc,
+                &drawer,
+                unbound_input::ScopeId::from_raw(node),
+                &[],
+                state,
+            )
+            .output;
             out.append_child_primitives(drawer_out);
 
             if open {

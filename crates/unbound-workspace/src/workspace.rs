@@ -4,6 +4,7 @@
 //! 尾标签与关闭激活策略、标签克隆原语、跨窗摘离/挂载与单窗拓扑撤销栈。
 
 use serde::{Deserialize, Serialize};
+use unbound_input::{FocusId, FocusScope, FocusTree, ScopeId};
 
 use crate::command::BatchCloseScope;
 use crate::drag::SlowDragDropOutcome;
@@ -208,9 +209,50 @@ impl WindowLayout {
         &self.root
     }
 
-    /// 获取当前聚焦的标签组标识。
+    /// 获取当前活跃/聚焦的标签组标识（无焦点树时的纯逻辑回退值）。
     pub const fn focused_group_id(&self) -> NodeId {
         self.focused_group_id
+    }
+
+    /// 将指定分屏组标识映射为声明式 [`FocusScope`]（标记为 `F6` 地标并允许容器自聚焦）。
+    #[must_use]
+    pub const fn group_focus_scope(scope_id: ScopeId) -> FocusScope {
+        FocusScope::new(scope_id)
+            .with_landmark(true)
+            .with_self_focusable(true)
+    }
+
+    /// 从 [`FocusTree`] 单一真相源解析当前逻辑焦点所属的分屏组。
+    ///
+    /// 按树深度优先遍历所有分屏组，若存在嵌套分屏则优先返回最内层命中组。
+    #[must_use]
+    pub fn focused_group_in_focus_tree(
+        &self,
+        tree: &FocusTree,
+        focused: Option<FocusId>,
+        mut scope_of_group: impl FnMut(NodeId) -> ScopeId,
+    ) -> Option<NodeId> {
+        let focused = focused?;
+        let mut matched = None;
+        for group_id in self.root.collect_group_ids() {
+            let scope = scope_of_group(group_id);
+            if tree.is_within_scope(focused, scope) {
+                matched = Some(group_id);
+            }
+        }
+        matched
+    }
+
+    /// 根据 [`FocusTree`] 单一真相源单向同步当前活跃分屏组，消除独立 `focused_group_id` 双真相源。
+    pub fn sync_focused_group_from_focus_tree(
+        &mut self,
+        tree: &FocusTree,
+        focused: Option<FocusId>,
+        scope_of_group: impl FnMut(NodeId) -> ScopeId,
+    ) -> Option<NodeId> {
+        let matched = self.focused_group_in_focus_tree(tree, focused, scope_of_group)?;
+        self.focused_group_id = matched;
+        Some(matched)
     }
 
     /// 获取当前处于 Pane Zoom 放大态的标签组标识（纯视图态，不影响树结构）。

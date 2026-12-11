@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+unbound-input = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -10,7 +10,9 @@ use unbound_gpu::data::{
     BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, TextInputMode,
+};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_text::SpanColor;
 use unbound_theme::Token;
@@ -2571,7 +2573,15 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         overlay.icons = icons;
         overlay.hits = hits.into();
         overlay.a11y = a11y.into();
-        overlay.focus_order = focus_order.into();
+        overlay.begin_focus_scope(FocusScope::new(ScopeId::from_raw(overlay_key)));
+        for key in focus_order {
+            let mut focus_node = FocusNode::new(FocusId::new(key));
+            if key == input_key {
+                focus_node = focus_node.with_text_input(TextInputMode::active(true));
+            }
+            overlay.push_focus_node(focus_node);
+        }
+        overlay.end_focus_scope();
         overlay.backdrop = BackdropRequest::new(overlay_key, geom.bounds, 16.0);
 
         let mut out = WidgetOutput::default();

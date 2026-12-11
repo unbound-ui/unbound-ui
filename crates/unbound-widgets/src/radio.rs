@@ -184,6 +184,18 @@ impl RadioGroupDesc {
         self.items.is_empty()
     }
 
+    /// 构造单选组的声明式 [`unbound_input::FocusScope`]（`TabNavigationMode::Once` + 双向循环漫游）。
+    #[must_use]
+    pub const fn focus_scope(node: u64, enabled: bool) -> unbound_input::FocusScope {
+        unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+            .with_navigation(unbound_input::TabNavigationMode::Once)
+            .with_roving(unbound_input::RovingPolicy::linear(
+                unbound_input::RovingOrientation::Both,
+                true,
+            ))
+            .with_enabled(enabled)
+    }
+
     /// 游走 Tab 停靠点：当前选中项；若尚未选中任何项，则为第一项。
     ///
     /// 并非所有单选按钮都参与 Tab 顺序——Tab 进入组一次，组内通过方向键移动。

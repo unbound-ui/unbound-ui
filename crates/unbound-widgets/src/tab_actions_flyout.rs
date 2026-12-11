@@ -899,7 +899,9 @@ impl UiWidget for TabActionsFlyoutWidget {
             overlay.hits.push(
                 HitRegion::new(act_key, PORTAL_LAYER, 3, *row_r).with_cursor(CursorKind::Pointer),
             );
-            overlay.focus_order.push(act_key);
+            overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
+                act_key,
+            )));
             overlay.a11y.push((
                 act_key,
                 A11yNode::new(Role::Button, label.to_owned(), *row_r),
@@ -1225,7 +1227,9 @@ fn emit_result_row(
     overlay
         .hits
         .push(HitRegion::new(row_key, PORTAL_LAYER, 3, row_rect).with_cursor(CursorKind::Pointer));
-    overlay.focus_order.push(row_key);
+    overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
+        row_key,
+    )));
     overlay.a11y.push((
         row_key,
         A11yNode::new(Role::ListItem, row.title.clone(), row_rect).clickable(),

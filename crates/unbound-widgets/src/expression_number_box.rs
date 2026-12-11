@@ -397,6 +397,19 @@ pub fn emit_expression_number_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<G
             A11yNode::new(Role::Group, desc.expression.clone(), desc.rect).disabled(disabled),
         ),
         focusable: !disabled,
+        text_input_mode: if !disabled {
+            unbound_input::TextInputMode::active_with_cursor_area(
+                true,
+                [
+                    desc.rect.origin.x,
+                    desc.rect.origin.y,
+                    desc.rect.size.x,
+                    desc.rect.size.y,
+                ],
+            )
+        } else {
+            unbound_input::TextInputMode::None
+        },
         ..Default::default()
     }
 }
@@ -406,7 +419,7 @@ mod tests {
     use unbound_math::Rect;
 
     use crate::expression_number_box::{
-        emit_expression_number_box, eval_simple_expression, ExpressionNumberBoxDesc,
+        ExpressionNumberBoxDesc, emit_expression_number_box, eval_simple_expression,
     };
     use crate::{ControlState, PointerPhase};
 

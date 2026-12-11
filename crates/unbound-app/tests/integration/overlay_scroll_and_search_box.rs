@@ -189,10 +189,10 @@ fn floating_acrylic_overlay_search_box_focuses_types_and_clears() {
     rt.pointer_up(search_center, PointerButton::Left);
     rt.frame(0.016);
 
-    assert_eq!(rt.context().focused, Some(SEARCH_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
     assert!(
-        rt.is_focused_text_editable(),
-        "focused declarative search_box must report is_focused_text_editable() == true"
+        rt.context().is_text_input_active(),
+        "focused declarative search_box must report is_text_input_active() == true"
     );
 
     // 2. 键盘输入更新搜索词，AppRuntime 与双向绑定均可读取最新值。
@@ -215,8 +215,8 @@ fn floating_acrylic_overlay_search_box_focuses_types_and_clears() {
 
     assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some(""));
     assert_eq!(rt.state().query, "");
-    assert_eq!(rt.context().focused, Some(SEARCH_KEY));
-    assert!(rt.is_focused_text_editable());
+    assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
+    assert!(rt.context().is_text_input_active());
 
     // 4. 清空后继续输入，以及程序化写入均正常工作。
     rt.text("zoom");

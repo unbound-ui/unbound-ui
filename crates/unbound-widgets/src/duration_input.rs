@@ -12,7 +12,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::number_input::{spin_down_rect, spin_up_rect, NUMBER_RADIUS};
+use crate::number_input::{NUMBER_RADIUS, spin_down_rect, spin_up_rect};
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -287,7 +287,11 @@ impl DurationInputState {
         if delta_steps == 0 {
             return false;
         }
-        let step = if large { self.large_step_ms } else { self.step_ms };
+        let step = if large {
+            self.large_step_ms
+        } else {
+            self.step_ms
+        };
         let magnitude = step.saturating_mul(delta_steps.unsigned_abs() as u64);
         let next = if delta_steps > 0 {
             self.value_ms.saturating_add(magnitude)
@@ -379,7 +383,12 @@ impl DurationInputDesc {
     /// 返回校验错误提示槽位矩形（位于输入框下方 4px）。
     #[must_use]
     pub fn error_message_rect(&self) -> Rect {
-        Rect::new(self.rect.origin.x, self.rect.max().y + 4.0, self.rect.width(), 18.0)
+        Rect::new(
+            self.rect.origin.x,
+            self.rect.max().y + 4.0,
+            self.rect.width(),
+            18.0,
+        )
     }
 }
 
@@ -426,7 +435,12 @@ pub fn emit_duration_input(
         Token::PRIMARY
     };
     let mut accent = surface(
-        Rect::new(r.origin.x + 1.0, r.max().y - 2.0, (r.width() - 2.0).max(0.0), 2.0),
+        Rect::new(
+            r.origin.x + 1.0,
+            r.max().y - 2.0,
+            (r.width() - 2.0).max(0.0),
+            2.0,
+        ),
         0.0,
         accent_tok,
         z + 1,
@@ -463,13 +477,45 @@ pub fn emit_duration_input(
     };
     let ux = up_r.origin.x + up_r.width() * 0.5;
     let uy = up_r.origin.y + up_r.height() * 0.5;
-    curve_stroke([ux - 3.0, uy + 1.5], [ux, uy - 1.5], 1.4, arrow_tok, z + 2, &mut primitives, &mut payloads);
-    curve_stroke([ux, uy - 1.5], [ux + 3.0, uy + 1.5], 1.4, arrow_tok, z + 2, &mut primitives, &mut payloads);
+    curve_stroke(
+        [ux - 3.0, uy + 1.5],
+        [ux, uy - 1.5],
+        1.4,
+        arrow_tok,
+        z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+    curve_stroke(
+        [ux, uy - 1.5],
+        [ux + 3.0, uy + 1.5],
+        1.4,
+        arrow_tok,
+        z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
 
     let dx = down_r.origin.x + down_r.width() * 0.5;
     let dy = down_r.origin.y + down_r.height() * 0.5;
-    curve_stroke([dx - 3.0, dy - 1.5], [dx, dy + 1.5], 1.4, arrow_tok, z + 2, &mut primitives, &mut payloads);
-    curve_stroke([dx, dy + 1.5], [dx + 3.0, dy - 1.5], 1.4, arrow_tok, z + 2, &mut primitives, &mut payloads);
+    curve_stroke(
+        [dx - 3.0, dy - 1.5],
+        [dx, dy + 1.5],
+        1.4,
+        arrow_tok,
+        z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+    curve_stroke(
+        [dx, dy + 1.5],
+        [dx + 3.0, dy - 1.5],
+        1.4,
+        arrow_tok,
+        z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
 
     // 校验错误提示槽位（无错误时透明以维持 24 态恒定图元数）。
     let mut err_bg = outlined(
@@ -530,12 +576,22 @@ pub fn emit_duration_input(
             .with_cursor(CursorKind::Text)
     });
 
+    let text_input_mode = if !state.disabled {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [r.origin.x, r.origin.y, r.size.x, r.size.y],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        text_input_mode,
         ..Default::default()
     };
 
@@ -620,7 +676,11 @@ mod tests {
         assert_eq!(a11y.value, "1.5s");
 
         let base = out.primitives.len();
-        for phase in [PointerPhase::Idle, PointerPhase::Hovered, PointerPhase::Pressed] {
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
             for focused in [false, true] {
                 for disabled in [false, true] {
                     for selected in [false, true] {

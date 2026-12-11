@@ -9,6 +9,7 @@
 //!    弹窗绝不能比其触发器存活更久而留下幽灵命中区。
 
 use unbound_gpu::data::PassLayer;
+use unbound_input::ScopeId;
 use unbound_math::{Rect, Vec2};
 
 /// 锚点与弹窗之间的默认间距（逻辑像素）。
@@ -898,8 +899,9 @@ impl AnchoredFlyoutFrame {
     pub fn build_popover_surface(&self, overlay_key: u64) -> crate::OverlaySurface {
         let popup_rect = self.placed.rect;
         let effective_override = self.style.surface_override.or_else(|| {
-            (self.style.blur_radius <= 0.0)
-                .then_some(unbound_theme::SurfaceOverride::Style(unbound_theme::SurfaceStyle::Solid))
+            (self.style.blur_radius <= 0.0).then_some(unbound_theme::SurfaceOverride::Style(
+                unbound_theme::SurfaceStyle::Solid,
+            ))
         });
         let chrome = crate::surface_chrome::SurfaceChrome::overlay(popup_rect, 0)
             .with_node(overlay_key)
@@ -1101,8 +1103,10 @@ pub struct OverlayEntry {
     pub kind: OverlayKind,
     /// 窗口空间下的弹窗边界。
     pub bounds: Rect,
-    /// 模态框将 `Tab` 焦点限制在内的可聚焦节点列表。
-    pub focus_scope: Vec<u64>,
+    /// 浮层在 [`unbound_input::FocusTree`] 中对应的声明式焦点作用域标识。
+    pub focus_scope: Option<ScopeId>,
+    /// 点击浮层外部触发轻关闭时，是否将本次指针事件穿透给下层控件（默认 `false`，即消费外部点击）。
+    pub pass_through_outside_pointer: bool,
     /// 锚点是否已滚出其裁剪区域。被裁剪的锚点会隐藏浮层但不关闭它，
     /// 以便锚点滚回视图时重新显示。
     pub anchor_clipped: bool,
@@ -1121,7 +1125,8 @@ impl OverlayEntry {
             anchor: Some(anchor),
             kind: OverlayKind::Popover,
             bounds,
-            focus_scope: Vec::new(),
+            focus_scope: Some(ScopeId::from_raw(node)),
+            pass_through_outside_pointer: false,
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,
@@ -1136,7 +1141,8 @@ impl OverlayEntry {
             anchor: Some(anchor),
             kind: OverlayKind::Menu,
             bounds,
-            focus_scope: Vec::new(),
+            focus_scope: Some(ScopeId::from_raw(node)),
+            pass_through_outside_pointer: false,
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,
@@ -1151,7 +1157,8 @@ impl OverlayEntry {
             anchor: Some(anchor),
             kind: OverlayKind::Tooltip,
             bounds,
-            focus_scope: Vec::new(),
+            focus_scope: None,
+            pass_through_outside_pointer: true,
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,
@@ -1166,26 +1173,42 @@ impl OverlayEntry {
             anchor: None,
             kind: OverlayKind::WindowOverlay,
             bounds,
-            focus_scope: Vec::new(),
+            focus_scope: None,
+            pass_through_outside_pointer: false,
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,
         }
     }
 
-    /// 创建带焦点作用域的模态对话框条目。
+    /// 创建带声明式焦点作用域的模态对话框条目。
     #[must_use]
-    pub fn modal(node: u64, bounds: Rect, focus_scope: Vec<u64>) -> Self {
+    pub fn modal(node: u64, bounds: Rect, focus_scope: ScopeId) -> Self {
         Self {
             node,
             anchor: None,
             kind: OverlayKind::Modal,
             bounds,
-            focus_scope,
+            focus_scope: Some(focus_scope),
+            pass_through_outside_pointer: false,
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,
         }
+    }
+
+    /// 显式覆写该浮层关联的 [`ScopeId`]。
+    #[must_use]
+    pub const fn with_focus_scope(mut self, focus_scope: ScopeId) -> Self {
+        self.focus_scope = Some(focus_scope);
+        self
+    }
+
+    /// 设置外部指针点击触发轻关闭时是否允许指针事件穿透到下层（默认 `false`）。
+    #[must_use]
+    pub const fn with_pass_through_outside_pointer(mut self, pass_through: bool) -> Self {
+        self.pass_through_outside_pointer = pass_through;
+        self
     }
 
     /// 标记锚点是否已滚出其裁剪区域。
@@ -1402,14 +1425,25 @@ impl OverlayStack {
         before - self.entries.len()
     }
 
-    /// 若存在打开的模态框，返回最顶层模态框的焦点作用域。
+    /// 若存在打开的模态框，返回最顶层模态框的声明式 [`ScopeId`]。
     #[must_use]
-    pub fn focus_scope(&self) -> Option<&[u64]> {
+    pub fn focus_scope(&self) -> Option<ScopeId> {
         self.entries
             .iter()
             .filter(|entry| entry.kind == OverlayKind::Modal)
             .max_by_key(|entry| self.key_of(entry))
-            .map(|entry| entry.focus_scope.as_slice())
+            .map(|entry| {
+                entry
+                    .focus_scope
+                    .unwrap_or_else(|| ScopeId::from_raw(entry.node))
+            })
+    }
+
+    /// 返回当前最顶层可见浮层的外部点击穿透策略（默认 `false`）。
+    #[must_use]
+    pub fn top_pass_through_outside_pointer(&self) -> bool {
+        self.top()
+            .is_some_and(|entry| entry.pass_through_outside_pointer)
     }
 
     /// 条目渲染层与顺序的排序前缀。
@@ -2217,7 +2251,7 @@ mod tests {
         stack.push(OverlayEntry::modal(
             2,
             Rect::new(10.0, 10.0, 100.0, 100.0),
-            vec![20, 21],
+            ScopeId::from_raw(2),
         ));
         assert_eq!(stack.close_outside(Vec2::new(500.0, 500.0)), None);
         assert!(stack.contains(2));
@@ -2246,7 +2280,7 @@ mod tests {
         stack.push(OverlayEntry::modal(
             2,
             Rect::new(0.0, 0.0, 10.0, 10.0),
-            vec![],
+            ScopeId::from_raw(2),
         ));
         assert_eq!(stack.prune_anchors(|anchor| anchor != 10), 1);
         assert!(!stack.contains(1));
@@ -2259,10 +2293,11 @@ mod tests {
         stack.push(OverlayEntry::modal(
             1,
             Rect::new(0.0, 0.0, 10.0, 10.0),
-            vec![7, 8],
+            ScopeId::from_raw(700),
         ));
         stack.push(OverlayEntry::popover(2, 7, Rect::new(0.0, 0.0, 10.0, 10.0)));
-        assert_eq!(stack.focus_scope(), Some([7, 8].as_slice()));
+        assert_eq!(stack.focus_scope(), Some(ScopeId::from_raw(700)));
+        assert!(!stack.top_pass_through_outside_pointer());
     }
 
     #[test]
@@ -2270,9 +2305,9 @@ mod tests {
         let mut stack = OverlayStack::new();
         let b1 = Rect::new(10.0, 20.0, 200.0, 120.0);
         let b2 = Rect::new(30.0, 40.0, 240.0, 160.0);
-        let _ = stack.push(OverlayEntry::modal(42, b1, Vec::new()));
+        let _ = stack.push(OverlayEntry::modal(42, b1, ScopeId::from_raw(42)));
         for _ in 0..60 {
-            let _ = stack.push(OverlayEntry::modal(42, b2, Vec::new()));
+            let _ = stack.push(OverlayEntry::modal(42, b2, ScopeId::from_raw(42)));
         }
         assert_eq!(stack.len(), 1);
         assert_eq!(stack.entries()[0].node, 42);
@@ -2414,9 +2449,14 @@ mod tests {
         );
 
         let mut collector = crate::SceneCollector::new(0);
-        let mut wrap = crate::WidgetOutput::default(); wrap.overlays.push(surface); collector.push(1, wrap);
+        let mut wrap = crate::WidgetOutput::default();
+        wrap.overlays.push(surface);
+        collector.push(1, wrap);
         assert_eq!(collector.backdrops.len(), 1);
-        assert_eq!(collector.backdrops[0].corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
+        assert_eq!(
+            collector.backdrops[0].corner_radii,
+            [ACRYLIC_OVERLAY_RADIUS; 4]
+        );
         // 经 SceneCollector 展开为 1 个统一 SDF RoundedRect 图元（同时携带阴影、底板与描边）。
         assert_eq!(collector.primitives.len(), 1);
         assert_eq!(
@@ -2619,7 +2659,7 @@ mod tests {
         assert!(stack.is_empty());
 
         // 4. 存在 Modal 底座时，外部点击级联至 Modal 即止，不关闭 Modal。
-        stack.push(OverlayEntry::modal(10, layer1, vec![101]));
+        stack.push(OverlayEntry::modal(10, layer1, ScopeId::from_raw(10)));
         stack.push(OverlayEntry::popover(11, 101, layer2).with_parent_overlay(10));
         assert_eq!(
             stack.close_outside_cascade(Vec2::new(800.0, 600.0)),
@@ -2728,9 +2768,11 @@ mod tests {
                 collector.push(102, out);
             }
             "popover" => {
-                let mut desc = crate::popover::PopoverDesc::new(anchor, vp, Vec2::new(200.0, 120.0));
+                let mut desc =
+                    crate::popover::PopoverDesc::new(anchor, vp, Vec2::new(200.0, 120.0));
                 desc.surface_override = override_opt;
-                let pop = crate::popover::emit_popover(103, 1, &desc, crate::ControlState::default());
+                let pop =
+                    crate::popover::emit_popover(103, 1, &desc, crate::ControlState::default());
                 collector.push(103, pop.output);
             }
             "combobox" => {
@@ -2750,9 +2792,10 @@ mod tests {
                 collector.push(104, out);
             }
             "input_dropdown" => {
-                let mut desc = crate::input_dropdown::InputDropdownDesc::new(anchor, vp).with_items(
-                    vec![crate::input_dropdown::InputDropdownItem::new("1", "Item 1")],
-                );
+                let mut desc = crate::input_dropdown::InputDropdownDesc::new(anchor, vp)
+                    .with_items(vec![crate::input_dropdown::InputDropdownItem::new(
+                        "1", "Item 1",
+                    )]);
                 desc.surface_override = override_opt;
                 let mut state = crate::input_dropdown::InputDropdownState {
                     open: true,
@@ -2822,14 +2865,13 @@ mod tests {
                 collector.push(109, out.output);
             }
             "modal" => {
-                let mut desc =
-                    crate::modal::ModalDesc::new(Rect::new(360.0, 180.0, 440.0, 260.0));
+                let mut desc = crate::modal::ModalDesc::new(Rect::new(360.0, 180.0, 440.0, 260.0));
                 desc.surface_override = override_opt;
                 let out = crate::modal::emit_modal(
                     110,
                     vp,
                     &desc,
-                    &[110],
+                    ScopeId::from_raw(110),
                     crate::ControlState::default(),
                 );
                 collector.push(110, out.output);
@@ -2845,7 +2887,9 @@ mod tests {
                     Placement::BottomStart,
                     style,
                 );
-                let mut wrap = crate::WidgetOutput::default(); wrap.overlays.push(frame.build_popover_surface(111)); collector.push(111, wrap);
+                let mut wrap = crate::WidgetOutput::default();
+                wrap.overlays.push(frame.build_popover_surface(111));
+                collector.push(111, wrap);
             }
             other => panic!("unknown overlay case: {other}"),
         }

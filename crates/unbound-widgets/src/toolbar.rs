@@ -738,6 +738,17 @@ impl ToolbarTokens {
     }
 }
 
+/// 构造工具栏的声明式 [`unbound_input::FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+#[must_use]
+pub const fn toolbar_focus_scope(node: u64) -> unbound_input::FocusScope {
+    unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+        .with_navigation(unbound_input::TabNavigationMode::Once)
+        .with_roving(unbound_input::RovingPolicy::linear(
+            unbound_input::RovingOrientation::Horizontal,
+            true,
+        ))
+}
+
 /// 输出工具栏背景及其底部细分隔线。
 #[must_use]
 pub fn emit_toolbar(desc: &ToolbarDesc, tokens: ToolbarTokens) -> WidgetOutput {
