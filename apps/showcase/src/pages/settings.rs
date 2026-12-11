@@ -566,10 +566,19 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::BrowseSlideshowFolderRequested
         | SettingsEvent::UpdateSettingsChanged { .. }
         | SettingsEvent::UpdateReleaseNotesToggled(_)
+        | SettingsEvent::UpdateManualDownloadToggled(_)
+        | SettingsEvent::UpdateLocalPackagePathChanged(_)
+        | SettingsEvent::UpdateLocalPackageSha256Changed(_)
         | SettingsEvent::UpdateCheckRequested
         | SettingsEvent::UpdateDownloadRequested
+        | SettingsEvent::UpdatePauseRequested
+        | SettingsEvent::UpdateResumeRequested
         | SettingsEvent::UpdateCancelRequested
         | SettingsEvent::UpdateRestartNowRequested
+        | SettingsEvent::UpdateCopyDownloadLinkRequested(_)
+        | SettingsEvent::UpdateOpenDownloadLinkRequested(_)
+        | SettingsEvent::UpdateBrowseLocalPackageRequested
+        | SettingsEvent::UpdateInstallLocalPackageRequested { .. }
         | SettingsEvent::NetworkProfileModeChanged(_)
         | SettingsEvent::NetworkSettingsDraftChanged(_)
         | SettingsEvent::MirrorRuleReordered { .. }
@@ -583,6 +592,7 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::NetworkImportProfileRequested
         | SettingsEvent::NetworkExportProfileRequested
         | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
+        | SettingsEvent::NetworkRestoreBuiltinMirrorsRequested
         | SettingsEvent::BrowseVideoRequested
         | SettingsEvent::ModuleNavigated { .. } => {}
     }
