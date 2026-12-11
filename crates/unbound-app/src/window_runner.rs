@@ -38,8 +38,9 @@ use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult, Tra
 use crate::window_host_core::{
     ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
     WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
-    register_viewport_pass_factory, resolve_composite_alpha, sync_os_scale, translate_modifiers,
-    translate_pointer_button, translate_tray_context_key, window_instance_extensions,
+    register_viewport_pass_factory, resolve_composite_alpha, resolve_initial_backdrop_extension,
+    sync_os_scale, translate_modifiers, translate_pointer_button, translate_tray_context_key,
+    window_instance_extensions,
 };
 use crate::{
     AppRuntime, Application, Bc7GpuOp, ExternalTextureOp, ImeUpdate, ManagedExternalTextureOp,
@@ -295,6 +296,9 @@ impl TrayMenuWindowSurface {
     pub(crate) fn new(gpu: Arc<Gpu>, window: &NativeWindow) -> Result<Self, String> {
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
+        if gpu.is_software_rasterizer() {
+            window.set_dwm_frame_extension_disabled(true);
+        }
         let surface = window
             .create_vulkan_surface(&gpu)
             .map_err(|err| format!("tray menu surface creation failed: {err:?}"))?;
@@ -1871,6 +1875,9 @@ impl<A: Application> WindowedRunner<A> {
                     return Err(err);
                 }
             };
+            if gpu.is_software_rasterizer() {
+                window.set_dwm_frame_extension_disabled(true);
+            }
             let composite_alpha = resolve_composite_alpha(requested_alpha, &surface, &gpu);
             let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
                 .with_composite_alpha(composite_alpha);
@@ -2166,6 +2173,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
         };
 
+        let is_software_rasterizer = gpu.is_software_rasterizer();
+        if is_software_rasterizer {
+            // 软光栅（如 Windows + Mesa Lavapipe）通过 GDI WSI 呈现，禁用一切非零 DWM 帧扩展并归零边距。
+            window.set_dwm_frame_extension_disabled(true);
+        }
         let composite_alpha = resolve_composite_alpha(self.surface_alpha, &surface, &gpu);
         self.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
@@ -2252,6 +2264,20 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
         let metrics = Arc::new(FrameHitMetrics::new());
         metrics.set_scale_factor(os_scale);
+        if let Some(material) = resolve_initial_backdrop_extension(
+            self.runtime.backdrop(),
+            None,
+            self.runtime.premultiplied_surface(),
+            is_software_rasterizer,
+        ) {
+            metrics
+                .backdrop_extended
+                .store(true, std::sync::atomic::Ordering::Release);
+            metrics.backdrop_material_raw.store(
+                material.dwm_backdrop_type_raw(),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
         window.install_custom_frame(metrics.clone());
         self.frame_metrics = Some(metrics);
 

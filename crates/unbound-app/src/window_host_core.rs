@@ -62,21 +62,69 @@ impl crate::AppWaker for SignalWaker {
 /// 请求预乘 alpha 但驱动不支持时回退为不透明：宁可窗口不透明，也不能让内容以
 /// 未定义的 alpha 语义参与合成。回退只影响观感（原生材质被内容盖住），不会让
 /// 窗口变成「透明却没有材质」的空壳。
-pub(crate) fn resolve_composite_alpha(
+/// 按表面能力与设备类型解析交换链合成方式（纯逻辑，便于跨平台单元测试）。
+///
+/// 软件光栅器（如 Windows 下的 Mesa Lavapipe / `VK_PHYSICAL_DEVICE_TYPE_CPU`）通过 GDI WSI
+/// 呈现帧缓冲，重定向表面 alpha 通道恒为 0；强制回退为 `CompositeAlphaMode::Opaque`。
+#[must_use]
+pub(crate) const fn resolve_effective_composite_alpha(
     requested: SurfaceAlpha,
-    surface: &Surface,
-    gpu: &Gpu,
+    surface_supports_premultiplied: bool,
+    is_software_rasterizer: bool,
 ) -> CompositeAlphaMode {
+    if is_software_rasterizer {
+        return CompositeAlphaMode::Opaque;
+    }
     match requested {
         SurfaceAlpha::Opaque => CompositeAlphaMode::Opaque,
         SurfaceAlpha::PreMultiplied => {
-            if surface.supports_premultiplied_alpha(gpu).unwrap_or(false) {
+            if surface_supports_premultiplied {
                 CompositeAlphaMode::PreMultiplied
             } else {
                 CompositeAlphaMode::Opaque
             }
         }
     }
+}
+
+/// 计算安装自定义边框子类前是否应预标记 DWM 全客户区后景扩展。
+///
+/// 仅当意图为非 `None` 材质、交换链实际启用预乘 Alpha 且非软件光栅器时返回 `Some(material)`；
+/// 否则返回 `None`，避免在不支持预乘、已关闭材质或软光栅环境下写入 `(-1,-1,-1,-1)` 玻璃边距。
+#[must_use]
+pub(crate) const fn resolve_initial_backdrop_extension(
+    runtime_backdrop: Option<WindowBackdropMaterial>,
+    config_backdrop: Option<WindowBackdropMaterial>,
+    premultiplied_surface: bool,
+    is_software_rasterizer: bool,
+) -> Option<WindowBackdropMaterial> {
+    if is_software_rasterizer || !premultiplied_surface {
+        return None;
+    }
+    let effective = match runtime_backdrop {
+        Some(material) => Some(material),
+        None => config_backdrop,
+    };
+    match effective {
+        Some(WindowBackdropMaterial::None) | None => None,
+        other => other,
+    }
+}
+
+pub(crate) fn resolve_composite_alpha(
+    requested: SurfaceAlpha,
+    surface: &Surface,
+    gpu: &Gpu,
+) -> CompositeAlphaMode {
+    let surface_supports_premultiplied = match requested {
+        SurfaceAlpha::Opaque => false,
+        SurfaceAlpha::PreMultiplied => surface.supports_premultiplied_alpha(gpu).unwrap_or(false),
+    };
+    resolve_effective_composite_alpha(
+        requested,
+        surface_supports_premultiplied,
+        gpu.is_software_rasterizer(),
+    )
 }
 
 /// 将平台按键翻译为运行时的 [`AppKey`] 词汇表。
@@ -1415,12 +1463,17 @@ impl WindowAppearanceHost<'_> {
     ) {
         // 运行期从不透明窗口动态切入 Transparent/Mica/Tabbed/Acrylic 时，
         // 自动升格表面合成模式为 PreMultiplied 并触发一次交换链重建。
+        let is_software_rasterizer = self
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.gpu.is_software_rasterizer());
         let intent = runtime.backdrop_intent();
-        let needs_premultiplied = matches!(
-            intent,
-            AppearanceIntent::Material(Some(material))
-                if material != WindowBackdropMaterial::None
-        ) || matches!(intent, AppearanceIntent::AccentTint(_));
+        let needs_premultiplied = !is_software_rasterizer
+            && (matches!(
+                intent,
+                AppearanceIntent::Material(Some(material))
+                    if material != WindowBackdropMaterial::None
+            ) || matches!(intent, AppearanceIntent::AccentTint(_)));
         if needs_premultiplied && *self.surface_alpha != SurfaceAlpha::PreMultiplied {
             *self.surface_alpha = SurfaceAlpha::PreMultiplied;
             *self.swapchain_dirty = true;
@@ -1428,7 +1481,7 @@ impl WindowAppearanceHost<'_> {
         }
         let caps = AppearanceCaps::new(
             unbound_platform::windows_build(),
-            runtime.premultiplied_surface(),
+            runtime.premultiplied_surface() && !is_software_rasterizer,
             unbound_platform::accent_policy_export_available(),
         );
         // 修订后 ADR 0034：原生后景在 t = 0 即刻同步目标深浅模式，与系统 Mica 渐变同步起跑。
@@ -2186,6 +2239,75 @@ mod tests {
                 .get::<NavigationViewState>(NAV_KEY)
                 .map(|st| st.search_box.query()),
             Some("sQ ")
+        );
+    }
+
+    #[test]
+    fn software_rasterizer_forces_opaque_composite_alpha_and_skips_initial_backdrop_extension() {
+        use super::{
+            CompositeAlphaMode, SurfaceAlpha, WindowBackdropMaterial,
+            resolve_effective_composite_alpha, resolve_initial_backdrop_extension,
+        };
+        // 软光栅（如 Windows + Mesa Lavapipe / VK_PHYSICAL_DEVICE_TYPE_CPU）即使驱动宣称支持预乘，
+        // 也必须回退为 Opaque，防止 DWM 玻璃延伸与 GDI alpha=0 冲突导致窗口全透明隐形。
+        assert_eq!(
+            resolve_effective_composite_alpha(SurfaceAlpha::PreMultiplied, true, true),
+            CompositeAlphaMode::Opaque
+        );
+        assert_eq!(
+            resolve_effective_composite_alpha(SurfaceAlpha::PreMultiplied, false, true),
+            CompositeAlphaMode::Opaque
+        );
+        // 硬件 GPU 按表面能力决策。
+        assert_eq!(
+            resolve_effective_composite_alpha(SurfaceAlpha::PreMultiplied, true, false),
+            CompositeAlphaMode::PreMultiplied
+        );
+        assert_eq!(
+            resolve_effective_composite_alpha(SurfaceAlpha::PreMultiplied, false, false),
+            CompositeAlphaMode::Opaque
+        );
+        assert_eq!(
+            resolve_effective_composite_alpha(SurfaceAlpha::Opaque, true, false),
+            CompositeAlphaMode::Opaque
+        );
+
+        // 软光栅、非预乘表面、或运行时显式关闭材质（即使 config.backdrop 为 Tabbed）均不得预标记扩展。
+        assert_eq!(
+            resolve_initial_backdrop_extension(
+                Some(WindowBackdropMaterial::Tabbed),
+                Some(WindowBackdropMaterial::Tabbed),
+                true,
+                true,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_initial_backdrop_extension(
+                Some(WindowBackdropMaterial::Tabbed),
+                Some(WindowBackdropMaterial::Tabbed),
+                false,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_initial_backdrop_extension(
+                Some(WindowBackdropMaterial::None),
+                Some(WindowBackdropMaterial::Tabbed),
+                true,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_initial_backdrop_extension(
+                Some(WindowBackdropMaterial::Tabbed),
+                None,
+                true,
+                false,
+            ),
+            Some(WindowBackdropMaterial::Tabbed)
         );
     }
 }

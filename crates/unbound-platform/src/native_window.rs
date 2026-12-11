@@ -14,7 +14,8 @@ use raw_window_handle::{
 use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea};
 use crate::win32_frame::{
     FrameHitMetrics, WindowBackdropMaterial, clear_window_accent_tint, install_custom_frame,
-    set_window_accent_tint, set_window_backdrop, set_window_dark_mode, set_window_icon,
+    set_window_accent_tint, set_window_backdrop, set_window_dark_mode,
+    set_window_dwm_frame_extension_disabled, set_window_icon,
 };
 use crate::win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window as Win32Window,
@@ -672,6 +673,21 @@ impl NativeWindow {
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
             NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
                 let _ = dark;
+            }
+        }
+    }
+
+    /// 禁用或恢复 Win32 无边框窗口的 DWM 帧扩展（软光栅 / 非预乘 WSI 回退时强制 `MARGINS{0,0,0,0}`）。
+    ///
+    /// 非 Windows 平台安全无操作。
+    pub fn set_dwm_frame_extension_disabled(&self, disabled: bool) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => {
+                set_window_dwm_frame_extension_disabled(w.hwnd(), disabled);
+            }
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = disabled;
             }
         }
     }

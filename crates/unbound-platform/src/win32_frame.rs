@@ -406,7 +406,7 @@ pub fn evaluate_frame_nchittest(
 pub(crate) mod win32 {
     use super::*;
     use core::ffi::c_void;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::{Mutex, OnceLock};
 
     use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -789,9 +789,11 @@ pub(crate) mod win32 {
                     }
                 }
                 WM_SHOWWINDOW => {
-                    // 首次显示时重刷已启用的 DWM 后景扩展边距，避免显示前下发未生效。
+                    // 首次显示时重刷已启用的 DWM 后景扩展边距，避免显示前下发未生效；
+                    // 软光栅等禁用 DWM 帧扩展的窗口跳过重刷，保持 MARGINS{0,0,0,0}。
                     if wparam.0 != 0
                         && !metrics.first_show_refreshed.swap(true, Ordering::AcqRel)
+                        && !is_dwm_frame_extension_disabled(hwnd.0 as isize)
                         && metrics.backdrop_extended.load(Ordering::Acquire)
                     {
                         let cfg = borderless_dwm_config(hwnd.0 as isize);
@@ -871,11 +873,89 @@ pub(crate) mod win32 {
         map.insert(hwnd, config);
     }
 
+    /// 禁止任何非零 `DwmExtendFrameIntoClientArea` 边距的窗口集合（软光栅 / GDI WSI 兼容模式）。
+    fn dwm_frame_extension_disabled_registry() -> &'static Mutex<HashSet<isize>> {
+        static REGISTRY: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+        REGISTRY.get_or_init(|| Mutex::new(HashSet::new()))
+    }
+
+    /// 记录曾设置过非零 `DwmExtendFrameIntoClientArea` 边距的窗口，便于后续准确重置回 `(0, 0, 0, 0)`。
+    fn dwm_margins_extended_registry() -> &'static Mutex<HashSet<isize>> {
+        static REGISTRY: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+        REGISTRY.get_or_init(|| Mutex::new(HashSet::new()))
+    }
+
+    fn is_dwm_frame_extension_disabled(hwnd: isize) -> bool {
+        let set = dwm_frame_extension_disabled_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.contains(&hwnd)
+    }
+
+    fn is_dwm_margins_extended(hwnd: isize) -> bool {
+        let set = dwm_margins_extended_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.contains(&hwnd)
+    }
+
+    fn record_dwm_margins_state(hwnd: isize, margins: (i32, i32, i32, i32)) {
+        let mut set = dwm_margins_extended_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if margins == (0, 0, 0, 0) {
+            set.remove(&hwnd);
+        } else {
+            set.insert(hwnd);
+        }
+    }
+
+    /// 切换指定窗口的 DWM 帧扩展禁用开关；开启时立即将系统材质归零并重置 `MARGINS{0,0,0,0}`。
+    pub fn set_window_dwm_frame_extension_disabled(hwnd: isize, disabled: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        {
+            let mut set = dwm_frame_extension_disabled_registry()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if disabled {
+                set.insert(hwnd);
+            } else {
+                set.remove(&hwnd);
+            }
+        }
+        if disabled {
+            if let Some(metrics) = subclass_metrics(hwnd) {
+                metrics.backdrop_extended.store(false, Ordering::Release);
+                metrics.backdrop_material_raw.store(
+                    WindowBackdropMaterial::None.dwm_backdrop_type_raw(),
+                    Ordering::Release,
+                );
+                metrics.lock_mica_active.store(false, Ordering::Release);
+            }
+            let hwnd_ptr = hwnd_from_isize(hwnd);
+            let none_val = WindowBackdropMaterial::None.dwm_backdrop_type_raw();
+            let _ = unsafe { refresh_dwm_backdrop(hwnd_ptr, none_val, false, false) };
+            record_dwm_margins_state(hwnd, (0, 0, 0, 0));
+        }
+    }
+
     pub fn unregister_borderless_dwm_config(hwnd: isize) {
         let mut map = borderless_dwm_config_registry()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.remove(&hwnd);
+        drop(map);
+        let mut disabled = dwm_frame_extension_disabled_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        disabled.remove(&hwnd);
+        drop(disabled);
+        let mut extended = dwm_margins_extended_registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        extended.remove(&hwnd);
     }
 
     fn borderless_dwm_config(hwnd: isize) -> BorderlessDwmConfig {
@@ -974,11 +1054,18 @@ pub(crate) mod win32 {
             return false;
         }
         let hwnd_ptr = hwnd_from_isize(hwnd);
-        let extended = material != WindowBackdropMaterial::None;
-        let val = material.dwm_backdrop_type_raw();
+        let frame_ext_disabled = is_dwm_frame_extension_disabled(hwnd);
+        let effective_material = if frame_ext_disabled {
+            WindowBackdropMaterial::None
+        } else {
+            material
+        };
+        let extended = effective_material != WindowBackdropMaterial::None;
+        let val = effective_material.dwm_backdrop_type_raw();
         let cfg = borderless_dwm_config(hwnd);
+        let effective_shadow = cfg.borderless_shadow && !frame_ext_disabled;
         let effective_corner =
-            super::resolve_backdrop_corner_preference(material, cfg.corner_preference);
+            super::resolve_backdrop_corner_preference(effective_material, cfg.corner_preference);
         let corner_pref = to_dwm_corner_preference(effective_corner);
         unsafe {
             let _ = DwmSetWindowAttribute(
@@ -988,7 +1075,10 @@ pub(crate) mod win32 {
                 core::mem::size_of_val(&corner_pref) as u32,
             );
         }
-        let ok = unsafe { refresh_dwm_backdrop(hwnd_ptr, val, extended, cfg.borderless_shadow) };
+        let ok = unsafe { refresh_dwm_backdrop(hwnd_ptr, val, extended, effective_shadow) };
+        let applied_margins =
+            super::resolve_dwm_frame_margins(extended, cfg.borderless_shadow, frame_ext_disabled);
+        record_dwm_margins_state(hwnd, applied_margins);
         if let Some(metrics) = subclass_metrics(hwnd) {
             metrics.backdrop_extended.store(extended, Ordering::Release);
             metrics.backdrop_material_raw.store(val, Ordering::Release);
@@ -1021,12 +1111,21 @@ pub(crate) mod win32 {
                 core::mem::size_of_val(&corner_pref) as u32,
             );
 
-            // 若自定义边框子类或窗口配置已启用 DWM 系统背景材质，则保留全客户区扩展边距。
-            let keep_extended = has_backdrop
-                || subclass_metrics(hwnd)
-                    .is_some_and(|metrics| metrics.backdrop_extended.load(Ordering::Acquire));
+            // 若自定义边框子类或窗口配置已启用 DWM 系统背景材质，则保留全客户区扩展边距；
+            // 软光栅等禁用帧扩展模式强制重置为 (0,0,0,0)；若窗口此前曾扩展过边距，也显式归零避免残留。
+            let frame_ext_disabled = is_dwm_frame_extension_disabled(hwnd);
+            let previously_extended = is_dwm_margins_extended(hwnd);
+            let keep_extended = !frame_ext_disabled
+                && (has_backdrop
+                    || subclass_metrics(hwnd)
+                        .is_some_and(|metrics| metrics.backdrop_extended.load(Ordering::Acquire)));
             if let Some((left, right, top, bottom)) =
-                super::resolve_borderless_dwm_margins(keep_extended, config.borderless_shadow)
+                super::resolve_borderless_dwm_margins_with_history(
+                    keep_extended,
+                    config.borderless_shadow,
+                    frame_ext_disabled,
+                    previously_extended,
+                )
             {
                 let margins = MARGINS {
                     cxLeftWidth: left,
@@ -1035,6 +1134,7 @@ pub(crate) mod win32 {
                     cyBottomHeight: bottom,
                 };
                 let _ = DwmExtendFrameIntoClientArea(hwnd_ptr, &margins);
+                record_dwm_margins_state(hwnd, (left, right, top, bottom));
             }
 
             // 触发非客户区重新计算。
@@ -1067,6 +1167,10 @@ pub(crate) mod win32 {
             return;
         }
         let cfg = borderless_dwm_config(hwnd);
+        if is_dwm_frame_extension_disabled(hwnd) {
+            apply_borderless_dwm_with_config(hwnd, cfg, false);
+            return;
+        }
         if let Some(metrics) =
             subclass_metrics(hwnd).filter(|m| m.backdrop_extended.load(Ordering::Acquire))
         {
@@ -1395,6 +1499,72 @@ pub const fn resolve_borderless_dwm_margins(
         Some((0, 0, 1, 0))
     } else {
         None
+    }
+}
+
+/// 计算考虑「禁用 DWM 帧扩展」约束后的最终 `DwmExtendFrameIntoClientArea` 边距。
+///
+/// 当 `disable_frame_extension == true`（例如 Windows 软光栅 / Lavapipe GDI WSI 路径）时，
+/// 无论是否请求后景材质或无边框阴影，始终返回 `(0, 0, 0, 0)`，防止 DWM 将 alpha=0 的
+/// GDI 重定向表面合成为整窗全透明隐形。
+#[must_use]
+pub const fn resolve_dwm_frame_margins(
+    backdrop_extended: bool,
+    borderless_shadow: bool,
+    disable_frame_extension: bool,
+) -> (i32, i32, i32, i32) {
+    if disable_frame_extension {
+        (0, 0, 0, 0)
+    } else if backdrop_extended {
+        (-1, -1, -1, -1)
+    } else if borderless_shadow {
+        (0, 0, 1, 0)
+    } else {
+        (0, 0, 0, 0)
+    }
+}
+
+/// 结合「禁用帧扩展」与「历史是否曾扩展过非零边距」计算无边框 DWM 边距调用决策。
+///
+/// - `disable_frame_extension == true`：始终返回 `Some((0, 0, 0, 0))`，强制撤销可能残留的非零玻璃边距；
+/// - `backdrop_extended == true`：返回 `Some((-1, -1, -1, -1))`；
+/// - `borderless_shadow == true`：返回 `Some((0, 0, 1, 0))`；
+/// - 两者皆为 `false` 但 `previously_extended == true`：返回 `Some((0, 0, 0, 0))` 显式归零；
+/// - 两者皆为 `false` 且从未扩展过（如幽灵覆盖窗）：返回 `None` 跳过调用。
+#[must_use]
+pub const fn resolve_borderless_dwm_margins_with_history(
+    backdrop_extended: bool,
+    borderless_shadow: bool,
+    disable_frame_extension: bool,
+    previously_extended: bool,
+) -> Option<(i32, i32, i32, i32)> {
+    if disable_frame_extension {
+        Some((0, 0, 0, 0))
+    } else if backdrop_extended {
+        Some((-1, -1, -1, -1))
+    } else if borderless_shadow {
+        Some((0, 0, 1, 0))
+    } else if previously_extended {
+        Some((0, 0, 0, 0))
+    } else {
+        None
+    }
+}
+
+/// 禁用或恢复指定窗口的 DWM 帧扩展（`DwmExtendFrameIntoClientArea`）。
+///
+/// 在 Windows 软光栅（如 Mesa Lavapipe）或非预乘 GDI WSI 路径下调用 `disabled = true`，
+/// 会立即将 `DWMWA_SYSTEMBACKDROP_TYPE` 设为 `None` 并将帧边距重置为 `MARGINS{0,0,0,0}`，
+/// 同时阻止后续子类化、后景同步或 `WM_DWMCOMPOSITIONCHANGED` 重新写入非零玻璃边距。
+/// 非 Windows 平台或空句柄安全无操作。
+pub fn set_window_dwm_frame_extension_disabled(hwnd: isize, disabled: bool) {
+    #[cfg(windows)]
+    {
+        win32::set_window_dwm_frame_extension_disabled(hwnd, disabled);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, disabled);
     }
 }
 
@@ -2189,6 +2359,47 @@ mod tests {
     fn refresh_borderless_dwm_frame_is_headless_safe_for_null_hwnd() {
         // 空句柄在任何平台下都必须安全早退，不得 panic。
         refresh_borderless_dwm_frame(0);
+        set_window_dwm_frame_extension_disabled(0, true);
+        set_window_dwm_frame_extension_disabled(0, false);
+    }
+
+    #[test]
+    fn resolve_dwm_frame_margins_forces_zero_when_frame_extension_disabled() {
+        // 软光栅（如 Windows + Mesa Lavapipe）下，无论后景或无边框阴影开关状态，一律归零边距。
+        assert_eq!(resolve_dwm_frame_margins(true, true, true), (0, 0, 0, 0));
+        assert_eq!(resolve_dwm_frame_margins(true, false, true), (0, 0, 0, 0));
+        assert_eq!(resolve_dwm_frame_margins(false, true, true), (0, 0, 0, 0));
+        assert_eq!(resolve_dwm_frame_margins(false, false, true), (0, 0, 0, 0));
+        // 硬件 GPU 常规路径保持原有边距语义。
+        assert_eq!(
+            resolve_dwm_frame_margins(true, true, false),
+            (-1, -1, -1, -1)
+        );
+        assert_eq!(resolve_dwm_frame_margins(false, true, false), (0, 0, 1, 0));
+        assert_eq!(resolve_dwm_frame_margins(false, false, false), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn resolve_borderless_dwm_margins_with_history_resets_prior_extension_and_skips_ghost() {
+        // 禁用帧扩展时始终返回 Some((0,0,0,0)) 以显式撤销建窗阶段可能已写入的非零边距。
+        assert_eq!(
+            resolve_borderless_dwm_margins_with_history(true, true, true, false),
+            Some((0, 0, 0, 0))
+        );
+        assert_eq!(
+            resolve_borderless_dwm_margins_with_history(false, true, true, true),
+            Some((0, 0, 0, 0))
+        );
+        // 曾扩展过边距的窗口在关闭后景与阴影时必须显式重置为 (0,0,0,0)。
+        assert_eq!(
+            resolve_borderless_dwm_margins_with_history(false, false, false, true),
+            Some((0, 0, 0, 0))
+        );
+        // 从未扩展过的无阴影幽灵窗保持跳过调用（ADR-0076）。
+        assert_eq!(
+            resolve_borderless_dwm_margins_with_history(false, false, false, false),
+            None
+        );
     }
 
     #[cfg(windows)]

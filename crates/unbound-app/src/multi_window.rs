@@ -49,9 +49,9 @@ use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult};
 use crate::window_host_core::{
     ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
     WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
-    register_viewport_pass_factory, resolve_composite_alpha, sync_os_scale, translate_app_key,
-    translate_modifiers, translate_pointer_button, translate_tray_context_key,
-    window_instance_extensions,
+    register_viewport_pass_factory, resolve_composite_alpha, resolve_initial_backdrop_extension,
+    sync_os_scale, translate_app_key, translate_modifiers, translate_pointer_button,
+    translate_tray_context_key, window_instance_extensions,
 };
 use crate::window_runner::TrayMenuWindowSurface;
 use crate::{
@@ -4461,6 +4461,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             surface.destroy(&gpu);
             return Err("window context missing during GPU reattach".to_string());
         };
+        if gpu.is_software_rasterizer() {
+            window.set_dwm_frame_extension_disabled(true);
+        }
         let os_scale = ctx.sync_os_scale(window);
         let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
         ctx.runtime
@@ -4674,6 +4677,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         };
 
+        let is_software_rasterizer = gpu.is_software_rasterizer();
+        if is_software_rasterizer {
+            // 软光栅（如 Windows + Mesa Lavapipe）通过 GDI WSI 呈现，禁用一切非零 DWM 帧扩展并归零边距。
+            window.set_dwm_frame_extension_disabled(true);
+        }
         let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
         ctx.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
@@ -4758,12 +4766,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.register_all_viewport_passes();
         let metrics = Arc::new(FrameHitMetrics::new());
         metrics.set_scale_factor(os_scale);
-        if let Some(material) = ctx
-            .runtime
-            .backdrop()
-            .or(config.backdrop)
-            .filter(|material| *material != WindowBackdropMaterial::None)
-        {
+        if let Some(material) = resolve_initial_backdrop_extension(
+            ctx.runtime.backdrop(),
+            config.backdrop,
+            ctx.runtime.premultiplied_surface(),
+            is_software_rasterizer,
+        ) {
             // 安装子类化前预先同步初始后景扩展标记，避免 DwmExtendFrameIntoClientArea 先被覆写回 (0,0,1,0) 再抖动刷回 (-1,-1,-1,-1)。
             metrics
                 .backdrop_extended

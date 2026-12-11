@@ -2622,9 +2622,14 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         self.ctx.dirty = true;
         self.sync_frame_hit_metrics();
 
+        let is_software_rasterizer = gpu.is_software_rasterizer();
+        if is_software_rasterizer {
+            window.set_dwm_frame_extension_disabled(true);
+        }
         let wants_backdrop = self.backdrop_preference.to_window_backdrop();
-        let supports_premul =
-            wants_backdrop.is_some() && surface.supports_premultiplied_alpha(&gpu).unwrap_or(false);
+        let supports_premul = !is_software_rasterizer
+            && wants_backdrop.is_some()
+            && surface.supports_premultiplied_alpha(&gpu).unwrap_or(false);
         let mut present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false);
         if supports_premul {
             present = present.with_composite_alpha(CompositeAlphaMode::PreMultiplied);
