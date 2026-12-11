@@ -16993,8 +16993,11 @@ impl<A: Application> AppRuntime<A> {
             && self.overlays.top_escape_dismissible_layer().is_some()
         {
             let focused_raw = self.ctx.focused_raw();
-            let focused_is_mounted_widget =
-                focused_raw.is_some_and(|k| self.mounted_widgets.contains_key(&k));
+            let focused_is_managed_select = focused_raw.is_some_and(|k| {
+                self.registered_selects
+                    .iter()
+                    .any(|(select_key, _)| *select_key == k)
+            });
             if self.ctx.is_text_input_active()
                 && let Some(focused_key) = focused_raw
                 && let Some((rect, widget)) = self.mounted_widgets.get(&focused_key).cloned()
@@ -17017,7 +17020,7 @@ impl<A: Application> AppRuntime<A> {
                 .has_escape_dismissible_above_focus(focused_raw, |focused, top_overlay| {
                     self.is_node_descendant_of_overlay(focused, top_overlay)
                 });
-            if (overlay_above_focus || focused_is_mounted_widget)
+            if (overlay_above_focus || focused_is_managed_select)
                 && let Some(node) = self
                     .overlays
                     .handle_escape(&mut self.focus, self.collector.focus_tree())
