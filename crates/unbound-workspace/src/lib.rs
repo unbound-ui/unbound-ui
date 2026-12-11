@@ -37,11 +37,13 @@ pub use docking::{
 pub use drag::{
     ActiveDragKind, DEFAULT_DOUBLE_CLICK_GUARD_MS, DEFAULT_DRAG_START_THRESHOLD_DP,
     DEFAULT_HOLD_GATE_CHAIN_MS, DEFAULT_HOLD_GATE_CHAIN_WINDOW_MS, DEFAULT_HOLD_GATE_INITIAL_MS,
+    DEFAULT_SLOW_DRAG_EDGE_REORDER_RATIO, DEFAULT_SLOW_DRAG_GROUP_DWELL_MS,
     DEFAULT_TAB_HOVER_ACTIVATE_MS, DragConflict, DragGatePhase, DragImageData, DragModifiers,
     DragMoveOutcome, DragPayload, DragReleaseOutcome, DragSessionArbitrator, DragSourceGate,
     DragStartSurface, DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, HoldGate,
-    StandardPayload, TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
-    negotiate_drop_target, resolve_file_drop_effect,
+    SlowDragDropOutcome, SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget,
+    SlowDragTabZone, StandardPayload, TabHoverActivateTimer, TabHoverActivated, TabHoverTarget,
+    TabStripMainAxis, VirtualFileDesc, negotiate_drop_target, resolve_file_drop_effect,
 };
 pub use error::WorkspaceError;
 pub use events::{
@@ -78,9 +80,11 @@ pub use policy::{
 };
 pub use singleton::{SingletonLocation, SingletonMigrationDecision, resolve_singleton_migration};
 pub use spaces::{
-    DEFAULT_WORKSPACE_SPACE_NAME, OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces,
-    SkippedCorruptedSpacePage, SwitchSpaceInPlaceOutcome, WORKSPACE_SPACES_SCHEMA_VERSION,
-    WorkspaceSpace, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
+    DEFAULT_WARM_SUSPENDED_LRU_CAPACITY, DEFAULT_WORKSPACE_SPACE_NAME, OpenSpaceInNewWindowOutcome,
+    RestoredWorkspaceSpaces, SkippedCorruptedSpacePage, SwitchSpaceInPlaceOutcome,
+    WORKSPACE_SPACES_SCHEMA_VERSION, WorkspaceHibernationState, WorkspaceIcon, WorkspaceId,
+    WorkspaceLifecycleTransition, WorkspaceManager, WorkspaceSpace,
+    WorkspaceSpace as NamedWorkspace, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
     WorkspaceSpaceManager, WorkspaceSpacesSnapshot,
 };
 pub use transaction::{TransactionCommit, WorkspaceTransaction};
@@ -93,7 +97,7 @@ pub use tree::{
 pub use undo::{
     DEFAULT_TOPOLOGY_UNDO_LIMIT, TopologyChangeKind, TopologySnapshot, TopologyUndoStack,
 };
-pub use workspace::Workspace;
+pub use workspace::{WindowLayout, Workspace};
 
 #[cfg(test)]
 mod tests;

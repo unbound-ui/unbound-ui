@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use unbound_input::{FocusId, FocusScope, FocusTree, ScopeId};
 
 use crate::command::BatchCloseScope;
+use crate::drag::SlowDragDropOutcome;
 use crate::error::WorkspaceError;
 use crate::events::{
     BeforeCloseContext, BeforeCloseHook, CloneOutcome, CloneProvider, CloseDecision, CloseReason,
@@ -21,9 +22,12 @@ use crate::tree::{
 };
 use crate::undo::{TopologyChangeKind, TopologySnapshot, TopologyUndoStack};
 
-/// 单窗口工作区状态容器。
+/// 单窗口分屏与标签布局状态容器（领域正名 `WindowLayout`）。
+///
+/// 负责单窗口内的 N 路分屏拓扑、固定标签隔离、标签色彩组、焦点与 Pane Zoom 视图态
+/// 以及单窗拓扑撤销栈；面向用户的命名布局集合请使用 [`crate::spaces::Workspace`]。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Workspace {
+pub struct WindowLayout {
     pub(crate) window_id: WindowId,
     pub(crate) is_main_window: bool,
     pub(crate) root: LayoutNode,
@@ -34,7 +38,10 @@ pub struct Workspace {
     pub(crate) undo_stack: TopologyUndoStack,
 }
 
-impl Workspace {
+/// 向后兼容的过渡期类型别名：旧名 `Workspace` 现已正名为单窗口布局引擎 [`WindowLayout`]。
+pub type Workspace = WindowLayout;
+
+impl WindowLayout {
     /// 以单个初始页面创建单窗格工作区。
     pub fn new(
         window_id: WindowId,
@@ -136,6 +143,65 @@ impl Workspace {
     /// 判断当前工作区是否属于主窗口。
     pub const fn is_main_window(&self) -> bool {
         self.is_main_window
+    }
+
+    /// 在热挂起工作区唤醒回绑至目标窗口时更新所属窗口标识与主窗标记。
+    pub(crate) fn rebind_window(&mut self, window_id: WindowId, is_main_window: bool) {
+        self.window_id = window_id;
+        self.is_main_window = is_main_window;
+    }
+
+    /// 将慢拖自动成组状态机的落点结算结果提交到当前单窗布局树。
+    ///
+    /// - `Reorder`：执行常规槽位重排，不产生新色彩组；
+    /// - `FormNewColorGroup`：将目标槽位与被拖槽位打包为新建色彩组并返回新组标识；
+    /// - `JoinColorGroup`：将被拖槽位并入既有色彩组并返回该组标识；
+    /// - `LeaveColorGroup`：将槽位移出原色彩组并重排到目标索引。
+    pub fn apply_slow_drag_drop_outcome(
+        &mut self,
+        group_id: NodeId,
+        outcome: SlowDragDropOutcome,
+        new_group_title: impl Into<String>,
+        new_group_color: TabGroupColor,
+    ) -> Result<Option<ColorGroupId>, WorkspaceError> {
+        match outcome {
+            SlowDragDropOutcome::Reorder {
+                dragged_slot_id,
+                target_index,
+            } => {
+                self.reorder_tab(group_id, dragged_slot_id, target_index)?;
+                Ok(None)
+            }
+            SlowDragDropOutcome::FormNewColorGroup {
+                dragged_slot_id,
+                target_slot_id,
+            } => {
+                let cg_id = self.create_color_group(
+                    group_id,
+                    &[target_slot_id, dragged_slot_id],
+                    new_group_title,
+                    new_group_color,
+                )?;
+                Ok(Some(cg_id))
+            }
+            SlowDragDropOutcome::JoinColorGroup {
+                dragged_slot_id,
+                color_group_id,
+                ..
+            } => {
+                self.add_slot_to_color_group(group_id, dragged_slot_id, color_group_id)?;
+                Ok(Some(color_group_id))
+            }
+            SlowDragDropOutcome::LeaveColorGroup {
+                dragged_slot_id,
+                target_index,
+                ..
+            } => {
+                self.remove_slot_from_color_group(group_id, dragged_slot_id)?;
+                self.reorder_tab(group_id, dragged_slot_id, target_index)?;
+                Ok(None)
+            }
+        }
     }
 
     /// 获取当前布局树只读引用。

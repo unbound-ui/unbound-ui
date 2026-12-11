@@ -10,20 +10,26 @@ use unbound_gpu::data::{
     BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::{CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, TextInputMode};
 use unbound_math::{Rect, Vec2, f16};
+use unbound_text::SpanColor;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{curve_stroke, glyphs, glyphs_with_opacity, instance, outlined, surface};
+use crate::overlay::BackdropRequest;
+use crate::primitive::{
+    curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, surface,
+};
 use crate::shell::icon_badge_rect;
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
 };
-use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
+use crate::{
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+};
 
 // ============================================================================
 // 1. 6 级窗口标准 Z 序插槽契约
@@ -602,6 +608,81 @@ pub const fn workspace_color_group_header_node(group_key: u64, color_group_id: u
         ^ 0x66
 }
 
+/// 垂直标签栏色彩组标题头右侧「组内新建标签 (`+`)」按钮的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_add_node(group_key: u64, color_group_id: u64) -> u64 {
+    group_key
+        ^ 0x5753_4341_0000_0000u64
+        ^ color_group_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+        ^ 0x77
+}
+
+/// 垂直标签栏色彩组标题头右侧「编辑分组 (`✎`)」按钮的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_edit_node(group_key: u64, color_group_id: u64) -> u64 {
+    group_key
+        ^ 0x5753_4345_0000_0000u64
+        ^ color_group_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+        ^ 0x88
+}
+
+/// 色彩组内置 Fluent 2 语义色盘预设数量（9 色）。
+pub const WORKSPACE_COLOR_GROUP_PALETTE_LEN: usize = 9;
+
+/// 按 Edge / Fluent 2 双主题语义色盘返回第 `index` 个预设色（与 `TabGroupColor::presets()` 严格对齐）。
+#[must_use]
+pub const fn workspace_color_group_preset_rgba(index: usize, dark_mode: bool) -> [u8; 4] {
+    match (index % WORKSPACE_COLOR_GROUP_PALETTE_LEN, dark_mode) {
+        (0, false) => [0x00, 0x67, 0xC0, 0xFF],
+        (0, true) => [0x60, 0xCD, 0xFF, 0xFF],
+        (1, false) => [0x03, 0x83, 0x87, 0xFF],
+        (1, true) => [0x4C, 0xC2, 0xC6, 0xFF],
+        (2, false) => [0x0F, 0x7B, 0x0F, 0xFF],
+        (2, true) => [0x6C, 0xCB, 0x5F, 0xFF],
+        (3, false) => [0x9D, 0x5D, 0x00, 0xFF],
+        (3, true) => [0xFC, 0xE1, 0x00, 0xFF],
+        (4, false) => [0xCA, 0x50, 0x10, 0xFF],
+        (4, true) => [0xF7, 0x8A, 0x4E, 0xFF],
+        (5, false) => [0xC4, 0x2B, 0x1C, 0xFF],
+        (5, true) => [0xFF, 0x99, 0xA4, 0xFF],
+        (6, false) => [0x87, 0x64, 0xB8, 0xFF],
+        (6, true) => [0xC2, 0x9F, 0xF0, 0xFF],
+        (7, false) => [0xC2, 0x39, 0xB3, 0xFF],
+        (7, true) => [0xF2, 0x86, 0xE2, 0xFF],
+        (_, false) => [0x5D, 0x5A, 0x58, 0xFF],
+        (_, true) => [0xA1, 0x9F, 0x9D, 0xFF],
+    }
+}
+
+/// 返回第 `index` 个预设色的英文无障碍与展示名称。
+#[must_use]
+pub const fn workspace_color_group_preset_name(index: usize) -> &'static str {
+    match index % WORKSPACE_COLOR_GROUP_PALETTE_LEN {
+        0 => "Blue",
+        1 => "Teal",
+        2 => "Green",
+        3 => "Yellow",
+        4 => "Orange",
+        5 => "Red",
+        6 => "Purple",
+        7 => "Pink",
+        _ => "Gray",
+    }
+}
+
+/// 根据色彩组药丸底色计算高对比度前景字色（浅色高明度药丸返回深炭黑，深色饱和药丸返回纯白）。
+#[must_use]
+pub fn workspace_color_group_contrast_fg(bg_rgba: [u8; 4]) -> [u8; 4] {
+    let luma = 0.299 * f32::from(bg_rgba[0])
+        + 0.587 * f32::from(bg_rgba[1])
+        + 0.114 * f32::from(bg_rgba[2]);
+    if luma >= 145.0 {
+        [0x14, 0x14, 0x14, 0xFF]
+    } else {
+        [0xFF, 0xFF, 0xFF, 0xFF]
+    }
+}
+
 /// 水平标签条内单个色彩组胶囊头的布局结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorGroupHeaderLayout {
@@ -646,6 +727,8 @@ pub struct WorkspaceTabStripLayout {
     pub close_rects: Vec<Option<Rect>>,
     /// 所有标签色彩组胶囊头的布局列表（按标签栏从左到右出现顺序排列）。
     pub color_group_headers: Vec<ColorGroupHeaderLayout>,
+    /// 展开态色彩组贯穿胶囊头与全部连续成员的连续 `2px` 顶部组色连线 `(rect, rgba)`。
+    pub color_group_bars: Vec<(Rect, [u8; 4])>,
     /// 最后一个固定标签与第一个普通标签之间的垂直分隔线矩形（无分区边界或不可见时为 `None`）。
     pub pinned_divider_rect: Option<Rect>,
     /// 右侧溢出下拉清单触发钮矩形（仅在 `is_overflowing` 为真时存在）。
@@ -930,6 +1013,39 @@ impl WorkspaceTabStripLayout {
 
         let occupied_right_x = cursor_x.min(bounds.max().x);
 
+        // 为每个展开态色彩组计算贯穿组头药丸与全部连续成员的连续无断口 `2px` 组色连线。
+        let mut color_group_bars = Vec::with_capacity(color_group_headers.len());
+        for header in &color_group_headers {
+            if header.collapsed || header.member_count == 0 {
+                continue;
+            }
+            let mut span_left = f32::INFINITY;
+            let mut span_right = f32::NEG_INFINITY;
+            if header.rect.size.x > 0.5 {
+                span_left = span_left.min(header.rect.origin.x);
+                span_right = span_right.max(header.rect.max().x);
+            }
+            let end_idx = (header.first_item_index + header.member_count).min(tab_rects.len());
+            for member_rect in &tab_rects[header.first_item_index..end_idx] {
+                if member_rect.size.x > 0.5 {
+                    span_left = span_left.min(member_rect.origin.x);
+                    span_right = span_right.max(member_rect.max().x);
+                }
+            }
+            if span_right > span_left + 1.0 {
+                let raw_bar = Rect::new(
+                    span_left,
+                    card_y,
+                    span_right - span_left,
+                    WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
+                );
+                let vis_bar = raw_bar.intersect(&viewport_rect);
+                if vis_bar.size.x > 0.5 && vis_bar.size.y > 0.5 {
+                    color_group_bars.push((vis_bar, header.rgba));
+                }
+            }
+        }
+
         Self {
             bounds,
             viewport_rect,
@@ -941,6 +1057,7 @@ impl WorkspaceTabStripLayout {
             tab_rects,
             close_rects,
             color_group_headers,
+            color_group_bars,
             pinned_divider_rect,
             overflow_button_rect,
             add_button_rect,
@@ -1167,6 +1284,8 @@ pub struct WorkspaceTabStripWidget {
     pub opacity: f32,
     /// 当前是否被上层 `WindowContentOverlay` 或模态框屏蔽底层交互。
     pub interaction_blocked: bool,
+    /// 慢拖成组 400ms 预览态的目标槽位与预分配组色 `(slot_id, rgba)`。
+    pub group_merge_preview: Option<(u64, [u8; 4])>,
 }
 
 impl WorkspaceTabStripWidget {
@@ -1188,6 +1307,7 @@ impl WorkspaceTabStripWidget {
             z_layer: WorkspaceZLayer::WorkspacePane,
             opacity: 1.0,
             interaction_blocked: false,
+            group_merge_preview: None,
         }
     }
 
@@ -1214,6 +1334,7 @@ impl WorkspaceTabStripWidget {
             z_layer: WorkspaceZLayer::FusedTabStrip,
             opacity: 1.0,
             interaction_blocked: false,
+            group_merge_preview: None,
         }
     }
 
@@ -1449,55 +1570,36 @@ impl UiWidget for WorkspaceTabStripWidget {
         let text_z = base_z.saturating_add(30);
         let close_z = base_z.saturating_add(40);
 
-        // 渲染水平标签条内的标签色彩组胶囊头（色点/色条 + 标题 + 激活强调态 + 热区）。
+        // 渲染水平标签条内的 Edge 风格实心高对比度色彩组药丸头与折叠激活强调态。
         for header in &strip_layout.color_group_headers {
             let h_rect = header.rect;
             if h_rect.size.x <= 0.5 || h_rect.size.y <= 0.5 {
                 continue;
             }
             let header_z = card_z.saturating_add(4);
-            let pill_radius = h_rect.size.y * 0.5;
-            let fill_alpha = if header.collapsed && header.contains_active {
-                104
-            } else if header.contains_active {
-                72
-            } else {
-                48
-            };
-            let border_alpha = if header.contains_active { 235 } else { 150 };
-            let border_width = if header.collapsed && header.contains_active {
-                1.5
-            } else {
-                1.0
-            };
-            let fill_rgba = [header.rgba[0], header.rgba[1], header.rgba[2], fill_alpha];
-            let border_rgba = [header.rgba[0], header.rgba[1], header.rgba[2], border_alpha];
-            out.primitives.push(rgba_outlined(
+            let pill_radius = 6.0_f32.min(h_rect.size.y * 0.5);
+            out.primitives.push(rgba_surface(
                 h_rect,
                 pill_radius,
-                fill_rgba,
-                border_rgba,
-                border_width,
+                header.rgba,
                 header_z,
                 opacity,
             ));
 
-            // 折叠态包含激活标签时在胶囊底缘叠加 2px 全不透明组色强调条。
-            if header.collapsed && header.contains_active && h_rect.size.x > 10.0 {
-                let bar_w = (h_rect.size.x - 10.0).max(4.0);
-                let accent_bar = Rect::new(
-                    h_rect.origin.x + (h_rect.size.x - bar_w) * 0.5,
-                    h_rect.max().y - WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
-                    bar_w,
-                    WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
+            // 折叠态包含激活标签时在药丸外缘叠加高对比度轮廓与 2px 底缘强调条。
+            if header.collapsed && header.contains_active {
+                let mut ring = outlined(
+                    h_rect,
+                    pill_radius,
+                    Token::NONE,
+                    Token::ACCENT,
+                    1.5,
+                    0.0,
+                    header_z.saturating_add(1),
                 );
-                out.primitives.push(rgba_surface(
-                    accent_bar,
-                    1.0,
-                    header.rgba,
-                    header_z.saturating_add(2),
-                    opacity,
-                ));
+                ring.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(header_z.saturating_add(1), opacity);
+                out.primitives.push(ring);
             }
 
             let trimmed_title = header.title.trim();
@@ -1513,44 +1615,45 @@ impl UiWidget for WorkspaceTabStripWidget {
                 None
             };
 
-            let dot_size = 8.0_f32.min((h_rect.size.y - 6.0).max(4.0));
-            let dot_y = h_rect.origin.y + (h_rect.size.y - dot_size) * 0.5;
-            let dot_x = if show_label.is_some() {
-                h_rect.origin.x + 7.0
+            let fg_rgba = workspace_color_group_contrast_fg(header.rgba);
+            if let Some(label) = show_label {
+                let label_rect = Rect::new(
+                    h_rect.origin.x + 6.0,
+                    h_rect.origin.y,
+                    (h_rect.size.x - 12.0).max(4.0),
+                    h_rect.size.y,
+                );
+                let shaped = text_ctx.shape_line_ellipsized(
+                    &label,
+                    label_rect,
+                    11.0,
+                    600,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+                glyphs_colored(
+                    &shaped,
+                    SpanColor::Rgba(fg_rgba),
+                    opacity,
+                    text_z,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
             } else {
-                h_rect.origin.x + (h_rect.size.x - dot_size) * 0.5
-            };
-            if dot_x + dot_size <= h_rect.max().x - 2.0 {
+                let dot_size = 6.0_f32.min((h_rect.size.y - 8.0).max(4.0));
+                let dot_rect = Rect::new(
+                    h_rect.origin.x + (h_rect.size.x - dot_size) * 0.5,
+                    h_rect.origin.y + (h_rect.size.y - dot_size) * 0.5,
+                    dot_size,
+                    dot_size,
+                );
                 out.primitives.push(rgba_surface(
-                    Rect::new(dot_x, dot_y, dot_size, dot_size),
+                    dot_rect,
                     dot_size * 0.5,
-                    header.rgba,
+                    fg_rgba,
                     text_z,
                     opacity,
                 ));
-            }
-
-            if let Some(label) = show_label {
-                let label_left = dot_x + dot_size + 5.0;
-                let label_w = (h_rect.max().x - 6.0 - label_left).max(0.0);
-                if label_w > 4.0 {
-                    let label_rect = Rect::new(label_left, h_rect.origin.y, label_w, h_rect.size.y);
-                    let shaped = text_ctx.shape_line_ellipsized(
-                        &label,
-                        label_rect,
-                        11.0,
-                        600,
-                        AlignX::Left,
-                        AlignY::Middle,
-                    );
-                    glyphs(
-                        &shaped,
-                        Token::TEXT_PRIMARY,
-                        text_z,
-                        &mut out.primitives,
-                        &mut out.payloads,
-                    );
-                }
             }
 
             if !self.interaction_blocked {
@@ -1566,6 +1669,17 @@ impl UiWidget for WorkspaceTabStripWidget {
                     .with_cursor(CursorKind::Pointer),
                 );
             }
+        }
+
+        // 渲染展开态色彩组贯穿组头药丸至末成员的连续无断口 `2px` 顶部组色连线。
+        for (bar_rect, bar_rgba) in &strip_layout.color_group_bars {
+            out.primitives.push(rgba_surface(
+                *bar_rect,
+                1.0,
+                *bar_rgba,
+                card_z.saturating_add(5),
+                opacity,
+            ));
         }
 
         // 逐项发射 Tab 卡片与独立 `×` 关闭钮热区。
@@ -1606,23 +1720,23 @@ impl UiWidget for WorkspaceTabStripWidget {
             card_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(card_z, opacity);
             out.primitives.push(card_prim);
 
-            // 展开态色彩组成员标签顶部 2px 组色提示条；非色彩组的嵌套工作台沿用主题强调条。
-            if let Some(cg) = item.color_group.as_ref().filter(|cg| !cg.collapsed) {
-                if card_rect.size.x > 8.0 {
-                    out.primitives.push(rgba_surface(
-                        Rect::new(
-                            card_rect.origin.x + 4.0,
-                            card_rect.origin.y,
-                            (card_rect.size.x - 8.0).max(2.0),
-                            WORKSPACE_COLOR_GROUP_BAR_HEIGHT,
-                        ),
-                        1.0,
-                        cg.rgba,
-                        card_z.saturating_add(5),
-                        opacity,
-                    ));
-                }
-            } else if item.is_nested && card_rect.size.x > 8.0 {
+            // 慢拖成组 400ms 目标预览色环轮廓。
+            if let Some((preview_slot, preview_rgba)) = self.group_merge_preview
+                && preview_slot == item.slot_id
+            {
+                out.primitives.push(rgba_outlined(
+                    card_rect,
+                    TAB_SHELL_CORNER_RADIUS,
+                    [preview_rgba[0], preview_rgba[1], preview_rgba[2], 32],
+                    preview_rgba,
+                    2.0,
+                    card_z.saturating_add(6),
+                    opacity,
+                ));
+            }
+
+            // 非色彩组的嵌套工作台沿用顶部主题强调条；展开态色彩组改由下方连续 2px 整组连线统一绘制。
+            if item.color_group.is_none() && item.is_nested && card_rect.size.x > 8.0 {
                 let mut nested_bar = surface(
                     Rect::new(
                         card_rect.origin.x + 4.0,
@@ -2088,6 +2202,371 @@ impl UiWidget for WorkspaceContentOverlayScrim {
             "Window Content Overlay".to_owned(),
             rect,
         ));
+        out
+    }
+}
+
+// ============================================================================
+// 6. Edge 风格标签色彩组命名与 9 色选色编辑气泡控件
+// ============================================================================
+
+/// 标签色彩组编辑气泡宽度（dp）。
+pub const COLOR_GROUP_EDITOR_POPOVER_WIDTH: f32 = 248.0;
+
+/// 标签色彩组编辑气泡高度（dp）。
+pub const COLOR_GROUP_EDITOR_POPOVER_HEIGHT: f32 = 176.0;
+
+/// 生成色彩组编辑气泡 `OverlaySurface` 的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_editor_overlay_node(base_key: u64) -> u64 {
+    base_key ^ 0x4347_454F_0000_0001u64
+}
+
+/// 生成色彩组编辑气泡名称输入框的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_editor_input_node(base_key: u64) -> u64 {
+    base_key ^ 0x4347_4549_0000_0002u64
+}
+
+/// 生成色彩组编辑气泡第 `index` 个色块（`0..9`）的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_editor_swatch_node(base_key: u64, index: usize) -> u64 {
+    base_key ^ 0x4347_4553_0000_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+}
+
+/// 生成色彩组编辑气泡「取消分组（Ungroup）」动作行的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_editor_ungroup_node(base_key: u64) -> u64 {
+    base_key ^ 0x4347_4555_0000_0003u64
+}
+
+/// 生成色彩组编辑气泡「关闭整组（Close Group）」动作行的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_editor_close_group_node(base_key: u64) -> u64 {
+    base_key ^ 0x4347_4543_0000_0004u64
+}
+
+/// 标签色彩组编辑气泡的精确布局几何。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorGroupEditorPopoverGeometry {
+    /// 气泡整体包围盒。
+    pub bounds: Rect,
+    /// 名称输入框区域矩形。
+    pub input_rect: Rect,
+    /// 9 色 Fluent 语义色块矩形列表。
+    pub swatch_rects: [Rect; WORKSPACE_COLOR_GROUP_PALETTE_LEN],
+    /// 色板下方 1px 分割线矩形。
+    pub divider_rect: Rect,
+    /// 「Ungroup」操作按钮矩形。
+    pub ungroup_rect: Rect,
+    /// 「Close Group」操作按钮矩形。
+    pub close_group_rect: Rect,
+}
+
+/// Edge 风格标签色彩组内联编辑气泡控件（名称输入 + 9 色色板 + 取消分组/关闭整组）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorGroupEditorPopoverWidget {
+    /// 派生确定性子热区键的基准键。
+    pub base_key: u64,
+    /// 锚点矩形（组头药丸或编辑按钮矩形）。
+    pub anchor_rect: Rect,
+    /// 宿主窗口视口边界（用于防止气泡溢出屏幕）。
+    pub viewport: Rect,
+    /// 当前编辑中的分组名称草稿。
+    pub title_draft: String,
+    /// 当前选中的 9 色色盘索引（`0..9`）。
+    pub selected_color_index: usize,
+    /// 当前主题是否为深色模式（决定 9 色色盘精确 RGB）。
+    pub dark_mode: bool,
+}
+
+impl ColorGroupEditorPopoverWidget {
+    /// 构造默认色彩组编辑气泡控件。
+    #[must_use]
+    pub fn new(
+        base_key: u64,
+        anchor_rect: Rect,
+        viewport: Rect,
+        title_draft: impl Into<String>,
+        selected_color_index: usize,
+        dark_mode: bool,
+    ) -> Self {
+        Self {
+            base_key,
+            anchor_rect,
+            viewport,
+            title_draft: title_draft.into(),
+            selected_color_index: selected_color_index % WORKSPACE_COLOR_GROUP_PALETTE_LEN,
+            dark_mode,
+        }
+    }
+
+    /// 计算气泡及其全部交互子区域的精确布局几何。
+    #[must_use]
+    pub fn compute_geometry(&self) -> ColorGroupEditorPopoverGeometry {
+        let w = COLOR_GROUP_EDITOR_POPOVER_WIDTH;
+        let h = COLOR_GROUP_EDITOR_POPOVER_HEIGHT;
+        let max_x = (self.viewport.max().x - w - 6.0).max(self.viewport.origin.x + 6.0);
+        let max_y = (self.viewport.max().y - h - 6.0).max(self.viewport.origin.y + 6.0);
+        let x = self
+            .anchor_rect
+            .origin
+            .x
+            .clamp(self.viewport.origin.x + 6.0, max_x);
+        let preferred_y = self.anchor_rect.max().y + 6.0;
+        let y = if preferred_y + h <= self.viewport.max().y - 6.0 {
+            preferred_y
+        } else {
+            (self.anchor_rect.origin.y - h - 6.0).clamp(self.viewport.origin.y + 6.0, max_y)
+        };
+        let bounds = Rect::new(x, y, w, h);
+        let pad = 12.0;
+        let inner_w = w - pad * 2.0;
+        let input_rect = Rect::new(bounds.origin.x + pad, bounds.origin.y + pad, inner_w, 30.0);
+
+        let swatch_y = input_rect.max().y + 12.0;
+        let swatch_size = 18.0;
+        let swatch_gap =
+            ((inner_w - swatch_size * WORKSPACE_COLOR_GROUP_PALETTE_LEN as f32) / 8.0).max(4.0);
+        let mut swatch_rects = [Rect::ZERO; WORKSPACE_COLOR_GROUP_PALETTE_LEN];
+        for (i, slot) in swatch_rects.iter_mut().enumerate() {
+            let sx = bounds.origin.x + pad + i as f32 * (swatch_size + swatch_gap);
+            *slot = Rect::new(sx, swatch_y, swatch_size, swatch_size);
+        }
+
+        let divider_rect = Rect::new(
+            bounds.origin.x + pad,
+            swatch_y + swatch_size + 12.0,
+            inner_w,
+            1.0,
+        );
+        let ungroup_rect = Rect::new(
+            bounds.origin.x + 8.0,
+            divider_rect.max().y + 6.0,
+            w - 16.0,
+            30.0,
+        );
+        let close_group_rect = Rect::new(
+            bounds.origin.x + 8.0,
+            ungroup_rect.max().y + 2.0,
+            w - 16.0,
+            30.0,
+        );
+
+        ColorGroupEditorPopoverGeometry {
+            bounds,
+            input_rect,
+            swatch_rects,
+            divider_rect,
+            ungroup_rect,
+            close_group_rect,
+        }
+    }
+}
+
+impl UiWidget for ColorGroupEditorPopoverWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(
+            COLOR_GROUP_EDITOR_POPOVER_WIDTH,
+            COLOR_GROUP_EDITOR_POPOVER_HEIGHT,
+        )
+    }
+
+    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
+        false
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        _rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let geom = self.compute_geometry();
+        let overlay_key = workspace_color_group_editor_overlay_node(self.base_key);
+        let mut primitives = Vec::new();
+        let mut payloads = Vec::new();
+        let mut icons = Vec::new();
+        let mut hits = Vec::new();
+        let mut a11y = Vec::new();
+        let mut focus_order = Vec::new();
+
+        let mut bg = outlined(
+            geom.bounds,
+            8.0,
+            Token::OVERLAY_BG,
+            Token::CARD_BORDER,
+            1.0,
+            0.0,
+            0,
+        );
+        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, 0.96);
+        primitives.push(bg);
+
+        // 1. 名称输入区。
+        let input_key = workspace_color_group_editor_input_node(self.base_key);
+        primitives.push(outlined(
+            geom.input_rect,
+            6.0,
+            Token::SURFACE_SUNKEN,
+            Token::ACCENT,
+            1.2,
+            0.0,
+            1,
+        ));
+        let display_title = if self.title_draft.is_empty() {
+            "Name this group"
+        } else {
+            self.title_draft.as_str()
+        };
+        let title_token = if self.title_draft.is_empty() {
+            Token::TEXT_SECONDARY
+        } else {
+            Token::TEXT_PRIMARY
+        };
+        let text_r = Rect::new(
+            geom.input_rect.origin.x + 8.0,
+            geom.input_rect.origin.y,
+            (geom.input_rect.size.x - 16.0).max(4.0),
+            geom.input_rect.size.y,
+        );
+        let shaped = text_ctx.shape_line_ellipsized(
+            display_title,
+            text_r,
+            12.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        glyphs(&shaped, title_token, 2, &mut primitives, &mut payloads);
+        hits.push(
+            HitRegion::new(input_key, unbound_input::PORTAL_LAYER, 2, geom.input_rect)
+                .with_cursor(CursorKind::Text),
+        );
+        focus_order.push(input_key);
+        a11y.push((
+            input_key,
+            A11yNode::new(Role::TextInput, "Group Name".to_owned(), geom.input_rect),
+        ));
+
+        // 2. 9 色 Fluent 语义色块行。
+        for (idx, &swatch_r) in geom.swatch_rects.iter().enumerate() {
+            let rgba = workspace_color_group_preset_rgba(idx, self.dark_mode);
+            let sw_key = workspace_color_group_editor_swatch_node(self.base_key, idx);
+            primitives.push(rgba_surface(swatch_r, swatch_r.size.x * 0.5, rgba, 1, 1.0));
+            if idx == self.selected_color_index {
+                primitives.push(outlined(
+                    swatch_r,
+                    swatch_r.size.x * 0.5,
+                    Token::NONE,
+                    Token::TEXT_PRIMARY,
+                    1.5,
+                    0.0,
+                    2,
+                ));
+                let fg = workspace_color_group_contrast_fg(rgba);
+                let dot_r = Rect::new(
+                    swatch_r.origin.x + (swatch_r.size.x - 6.0) * 0.5,
+                    swatch_r.origin.y + (swatch_r.size.y - 6.0) * 0.5,
+                    6.0,
+                    6.0,
+                );
+                primitives.push(rgba_surface(dot_r, 3.0, fg, 3, 1.0));
+            }
+            hits.push(
+                HitRegion::new(sw_key, unbound_input::PORTAL_LAYER, 3, swatch_r)
+                    .with_cursor(CursorKind::Pointer),
+            );
+            focus_order.push(sw_key);
+            a11y.push((
+                sw_key,
+                A11yNode::new(
+                    Role::Button,
+                    workspace_color_group_preset_name(idx).to_owned(),
+                    swatch_r,
+                ),
+            ));
+        }
+
+        // 3. 分割线与底部动作项（Ungroup / Close Group）。
+        primitives.push(surface(geom.divider_rect, 0.0, Token::DIVIDER, 1));
+        for (action_key, action_rect, label, icon, color) in [
+            (
+                workspace_color_group_editor_ungroup_node(self.base_key),
+                geom.ungroup_rect,
+                "Ungroup",
+                FluentIcon::Unpin,
+                Token::TEXT_PRIMARY,
+            ),
+            (
+                workspace_color_group_editor_close_group_node(self.base_key),
+                geom.close_group_rect,
+                "Close Group",
+                FluentIcon::Close,
+                Token::ERROR,
+            ),
+        ] {
+            let icon_r = Rect::new(
+                action_rect.origin.x + 8.0,
+                action_rect.origin.y + (action_rect.size.y - 14.0) * 0.5,
+                14.0,
+                14.0,
+            );
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(icon),
+                icon_r,
+                14.0,
+                IconRenderOptions::new(color).with_z(2),
+            ));
+            let lbl_r = Rect::new(
+                action_rect.origin.x + 28.0,
+                action_rect.origin.y,
+                (action_rect.size.x - 36.0).max(4.0),
+                action_rect.size.y,
+            );
+            let shaped_lbl = text_ctx.shape_line_ellipsized(
+                label,
+                lbl_r,
+                12.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            glyphs(&shaped_lbl, color, 2, &mut primitives, &mut payloads);
+            hits.push(
+                HitRegion::new(action_key, unbound_input::PORTAL_LAYER, 2, action_rect)
+                    .with_cursor(CursorKind::Pointer),
+            );
+            focus_order.push(action_key);
+            a11y.push((
+                action_key,
+                A11yNode::new(Role::Button, label.to_owned(), action_rect),
+            ));
+        }
+
+        let mut overlay = OverlaySurface::popover(overlay_key, geom.bounds);
+        overlay.primitives = primitives;
+        overlay.payloads = payloads;
+        overlay.icons = icons;
+        overlay.hits = hits.into();
+        overlay.a11y = a11y.into();
+        overlay.begin_focus_scope(FocusScope::new(ScopeId::from_raw(overlay_key)));
+        for key in focus_order {
+            let mut focus_node = FocusNode::new(FocusId::new(key));
+            if key == input_key {
+                focus_node = focus_node.with_text_input(TextInputMode::active(true));
+            }
+            overlay.push_focus_node(focus_node);
+        }
+        overlay.end_focus_scope();
+        overlay.backdrop = BackdropRequest::new(overlay_key, geom.bounds, 16.0);
+
+        let mut out = WidgetOutput::default();
+        out.overlays.push(overlay);
         out
     }
 }
@@ -2590,5 +3069,119 @@ mod tests {
         locked_col.push(81, locked_out);
         assert!(locked_col.backdrops.is_empty());
         assert_eq!(locked_col.primitives[0].opacity(), 1.0);
+    }
+
+    #[test]
+    fn horizontal_expanded_color_group_emits_continuous_2px_bar_and_high_contrast_pill() {
+        let dark_blue = workspace_color_group_preset_rgba(0, true);
+        let light_blue = workspace_color_group_preset_rgba(0, false);
+        assert_eq!(
+            workspace_color_group_contrast_fg(dark_blue),
+            [0x14, 0x14, 0x14, 0xFF]
+        );
+        assert_eq!(
+            workspace_color_group_contrast_fg(light_blue),
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        );
+
+        let cg = WorkspaceTabColorGroupTag {
+            color_group_id: 7,
+            title: "Work".to_owned(),
+            rgba: dark_blue,
+            collapsed: false,
+        };
+        let items = vec![
+            WorkspaceTabVisualItem::new(1, "Alpha").with_color_group(Some(cg.clone())),
+            WorkspaceTabVisualItem::new(2, "Beta").with_color_group(Some(cg)),
+            WorkspaceTabVisualItem::new(3, "Solo"),
+        ];
+        let bounds = Rect::new(0.0, 0.0, 720.0, 36.0);
+        let layout = WorkspaceTabStripLayout::compute(
+            bounds,
+            &items,
+            0.0,
+            WORKSPACE_TAB_MIN_WIDTH,
+            WORKSPACE_TAB_MAX_WIDTH,
+            true,
+            false,
+        );
+        assert_eq!(layout.color_group_bars.len(), 1);
+        let (bar_rect, bar_rgba) = layout.color_group_bars[0];
+        assert_eq!(bar_rgba, dark_blue);
+        assert!((bar_rect.size.y - WORKSPACE_COLOR_GROUP_BAR_HEIGHT).abs() < 0.01);
+        let header_x = layout.color_group_headers[0].rect.origin.x;
+        let last_member_right = layout.tab_rects[1].max().x;
+        assert!((bar_rect.origin.x - header_x).abs() < 0.5);
+        assert!((bar_rect.max().x - last_member_right).abs() < 0.5);
+
+        // 慢拖成组 400ms 预览态应发射 2px 组色轮廓环。
+        let mut widget = WorkspaceTabStripWidget::embedded(77, items);
+        widget.group_merge_preview = Some((3, light_blue));
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = widget.emit_laid_out(77, bounds, ControlState::default(), &(), &mut ctx);
+        let packed_blue = pack_rgba8(light_blue);
+        assert!(
+            out.primitives
+                .iter()
+                .any(|p| p.border_token_or_tex == packed_blue)
+        );
+    }
+
+    #[test]
+    fn color_group_editor_popover_emits_9_swatches_and_actions() {
+        let widget = ColorGroupEditorPopoverWidget::new(
+            55,
+            Rect::new(40.0, 60.0, 100.0, 28.0),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+            "Docs",
+            2,
+            true,
+        );
+        let geom = widget.compute_geometry();
+        assert_eq!(geom.swatch_rects.len(), WORKSPACE_COLOR_GROUP_PALETTE_LEN);
+        assert!(geom.ungroup_rect.origin.y > geom.divider_rect.max().y);
+        assert!(geom.close_group_rect.origin.y > geom.ungroup_rect.max().y);
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = widget.emit_laid_out(55, geom.bounds, ControlState::default(), &(), &mut ctx);
+        assert_eq!(out.overlays.len(), 1);
+        let ov = &out.overlays[0];
+        assert!(ov.backdrop.is_some());
+        assert!(
+            ov.hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_editor_input_node(55))
+        );
+        assert!(
+            ov.hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_editor_swatch_node(55, 8))
+        );
+        assert!(
+            ov.hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_editor_ungroup_node(55))
+        );
+        assert!(
+            ov.hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_editor_close_group_node(55))
+        );
     }
 }

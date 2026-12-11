@@ -730,7 +730,7 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
             "view.add(ui_key!(\"hex\"), HexViewDesc::from_bytes(rect, &bytes[..]));"
         }
         WidgetCatalogId::OrientationGizmo3D => {
-            "emit_orientation_gizmo_3d(node, rect, &OrientationGizmo3DDesc::new(cam), state);"
+            "let desc = OrientationGizmo3DDesc::new(cam).with_hovered_axis(hovered); emit_orientation_gizmo_3d(node, rect, &desc, state);"
         }
         WidgetCatalogId::PixelInspector => {
             "emit_pixel_inspector(node, &PixelInspectorDesc::new(rect), state);"
@@ -739,7 +739,7 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
             "emit_viewport_2d(node, &Viewport2DDesc::new(rect), false, state);"
         }
         WidgetCatalogId::Viewport3D => {
-            "view.add(ui_key!(\"vp3d\"), Viewport3DDesc::new(ViewportId::new(1)));"
+            "ctx.register_mesh_viewport(id, pass_desc, params); ctx.upload_viewport_mesh(id, mesh.vertices, Some(mesh.indices)); view.viewport_3d(ui_key!(\"vp3d\"), Viewport3DDesc::new(id));"
         }
         WidgetCatalogId::Grid => "view.add(ui_key!(\"grid\"), GridDesc::new(rect, 3, 2));",
         WidgetCatalogId::Canvas => "view.add(ui_key!(\"cnv\"), CanvasDesc::new(rect));",

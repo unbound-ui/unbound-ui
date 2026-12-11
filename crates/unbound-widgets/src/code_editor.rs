@@ -54,12 +54,18 @@ pub fn monospace_col_advance(font_size: f32) -> f32 {
     (fs * 0.6).max(4.0)
 }
 
+/// 根据行号位数与字号计算行号槽自然宽度（逻辑像素）。
+#[must_use]
+pub fn gutter_width_for_digits(digits: usize, font_size: f32) -> f32 {
+    let col_w = monospace_col_advance(font_size);
+    (digits.max(1) as f32 * col_w + 16.0).max(32.0)
+}
+
 /// 根据总行数与字号计算行号槽自然宽度（逻辑像素）。
 #[must_use]
 pub fn gutter_width_for_lines(line_count: usize, font_size: f32) -> f32 {
     let digits = (line_count.max(1).ilog10() as usize + 1).max(3);
-    let col_w = monospace_col_advance(font_size);
-    (digits as f32 * col_w + 16.0).max(32.0)
+    gutter_width_for_digits(digits, font_size)
 }
 
 /// 计算单个 Unicode 字符在等宽代码视图中的显示列宽（ASCII 为 1，CJK/全角/Emoji 为 2，零宽/控制字符为 0）。
@@ -510,9 +516,20 @@ impl CodeEditorState {
     /// 将屏幕指针坐标命中测试为 `(line, char_col)`（正确处理滚动偏移、制表符与 CJK 宽字符）。
     #[must_use]
     pub fn hit_test_line_col(&self, rect: Rect, pos: Vec2) -> (usize, usize) {
+        let gutter_w = effective_gutter_width(rect.width(), self.line_count(), self.font_size);
+        self.hit_test_line_col_with_gutter(rect, pos, gutter_w)
+    }
+
+    /// 按显式行号槽宽度将屏幕指针坐标命中测试为 `(line, char_col)`（供 `start_line`/`min_gutter_digits` 等扩展槽宽复用）。
+    #[must_use]
+    pub(crate) fn hit_test_line_col_with_gutter(
+        &self,
+        rect: Rect,
+        pos: Vec2,
+        gutter_w: f32,
+    ) -> (usize, usize) {
         let count = self.line_count();
         let line_h = effective_line_height(self.line_height, rect.height());
-        let gutter_w = effective_gutter_width(rect.width(), count, self.font_size);
         let sy = if self.scroll_y.is_finite() {
             self.scroll_y.max(0.0)
         } else {
@@ -814,6 +831,12 @@ impl CodeEditorState {
 
     /// 调整垂直与水平滚动偏移以确保当前光标处于视口可见范围内。
     pub fn ensure_cursor_visible(&mut self, viewport: Rect) {
+        let gutter_w = effective_gutter_width(viewport.width(), self.line_count(), self.font_size);
+        self.ensure_cursor_visible_with_gutter(viewport, gutter_w);
+    }
+
+    /// 按显式行号槽宽度调整垂直与水平滚动偏移，确保光标处于可见文本区内。
+    pub(crate) fn ensure_cursor_visible_with_gutter(&mut self, viewport: Rect, gutter_w: f32) {
         let line_h = effective_line_height(self.line_height, viewport.height());
         let view_h = (viewport.height() - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
         let cursor_top = self.cursor_line as f32 * line_h;
@@ -826,8 +849,6 @@ impl CodeEditorState {
         } else if cursor_bottom > self.scroll_y + view_h {
             self.scroll_y = (cursor_bottom - view_h).max(0.0);
         }
-
-        let gutter_w = effective_gutter_width(viewport.width(), self.line_count(), self.font_size);
         let view_w = (viewport.width() - gutter_w - CODE_EDITOR_TEXT_GAP_X - 8.0).max(16.0);
         let col_w = monospace_col_advance(self.font_size);
         let line = self.line_str(self.cursor_line).unwrap_or("");
@@ -1326,6 +1347,12 @@ pub struct CodeEditorDesc {
     pub highlighter: Option<CodeHighlightProvider>,
     /// 水平/垂直滚动偏移量。
     pub scroll: Vec2,
+    /// 起始显示行号（1-based，默认 `1`；未提供 `line_numbers` 时按 `start_line + line_idx` 递增）。
+    pub start_line: usize,
+    /// 可选的显式行号映射序列（`Some(n)` 渲染行号 `n`，`None` 留空供软换行续行）。
+    pub line_numbers: Option<Vec<Option<usize>>>,
+    /// 行号槽最小保留位数（默认 `3`）。
+    pub min_gutter_digits: usize,
     /// 无障碍标签。
     pub label: String,
     /// 基础 z-index。
@@ -1357,6 +1384,9 @@ impl CodeEditorDesc {
             highlight_lines: Vec::new(),
             highlighter: None,
             scroll: Vec2::ZERO,
+            start_line: 1,
+            line_numbers: None,
+            min_gutter_digits: 3,
             label: "Code Editor".to_owned(),
             z: 600,
         }
@@ -1488,6 +1518,86 @@ impl CodeEditorDesc {
         self.scroll = scroll;
         self
     }
+
+    /// 设置起始显示行号（1-based，最小为 `1`）。
+    #[must_use]
+    pub fn with_start_line(mut self, start_line: usize) -> Self {
+        self.start_line = start_line.max(1);
+        self
+    }
+
+    /// 设置显式行号映射序列（`Some(n)` 渲染行号，`None` 留空供软换行续行）。
+    #[must_use]
+    pub fn with_line_numbers(mut self, line_numbers: Vec<Option<usize>>) -> Self {
+        self.line_numbers = Some(line_numbers);
+        self
+    }
+
+    /// 设置行号槽最小保留位数（最小为 `1`）。
+    #[must_use]
+    pub fn with_min_gutter_digits(mut self, min_gutter_digits: usize) -> Self {
+        self.min_gutter_digits = min_gutter_digits.max(1);
+        self
+    }
+
+    /// 返回指定 0-based 行应显示的行号（`None` 表示续行留空）。
+    #[must_use]
+    pub fn display_line_number(&self, line_idx: usize) -> Option<usize> {
+        if let Some(numbers) = &self.line_numbers {
+            numbers.get(line_idx).copied().flatten()
+        } else {
+            Some(self.start_line.max(1).saturating_add(line_idx))
+        }
+    }
+
+    /// 计算行号槽所需的十进制位数（取 `min_gutter_digits` 与最大可见/声明行号位数的较大值）。
+    #[must_use]
+    pub fn gutter_digits(&self, total_lines: usize) -> usize {
+        let max_num = if let Some(numbers) = &self.line_numbers {
+            numbers.iter().flatten().copied().max().unwrap_or(1).max(1)
+        } else {
+            self.start_line
+                .max(1)
+                .saturating_add(total_lines.max(1).saturating_sub(1))
+        };
+        let num_digits = max_num.ilog10() as usize + 1;
+        num_digits.max(self.min_gutter_digits.max(1))
+    }
+
+    /// 按当前描述符的行号规则计算钳制后的有效行号槽宽度。
+    #[must_use]
+    pub(crate) fn effective_gutter_width(&self, rect_width: f32, total_lines: usize) -> f32 {
+        let natural = gutter_width_for_digits(self.gutter_digits(total_lines), self.font_size);
+        if rect_width.is_finite() && rect_width > 0.0 {
+            natural.min((rect_width * 0.35).max(0.0))
+        } else {
+            0.0
+        }
+    }
+}
+
+/// 单行代码经真实等宽塑形后提取的列 X 查找表（仅用于帧内渲染覆盖层对齐，不存入交互状态）。
+#[derive(Clone, Debug)]
+pub(crate) struct ShapedLineLayout {
+    /// 原始行各字符列 `0..=char_len` 相对 `line_origin_x` 的实测逻辑 X 偏移。
+    pub char_x: Vec<f32>,
+    /// 该行实测等宽单列步进（逻辑像素）。
+    pub col_advance: f32,
+    /// 若该行含活动 IME 预编辑，记录 `(preedit_start_x, ime_caret_x, preedit_end_x)`。
+    pub ime_x: Option<(f32, f32, f32)>,
+}
+
+impl ShapedLineLayout {
+    /// 查询指定字符列相对 `line_origin_x` 的实测逻辑 X 偏移。
+    #[must_use]
+    pub fn x_for_col(&self, col: usize) -> f32 {
+        if let Some(&x) = self.char_x.get(col) {
+            return x;
+        }
+        let last_idx = self.char_x.len().saturating_sub(1);
+        let base = self.char_x.last().copied().unwrap_or(0.0);
+        base + col.saturating_sub(last_idx) as f32 * self.col_advance
+    }
 }
 
 /// 发射固定形状的代码编辑器（背景 + 行号槽 + 当前行 + 选区 + 括号 + 光标 + 焦点环 = 7 个固定基础槽位）。
@@ -1516,6 +1626,7 @@ pub fn render_code_editor_with_blink(
         caret_blink_visible,
         label_glyphs.len(),
         |idx| desc.lines.get(idx).map(String::as_str),
+        |_| None,
     );
     if !label_glyphs.is_empty() {
         glyphs(
@@ -1558,6 +1669,28 @@ pub(crate) fn render_code_editor_with_line_lookup<'a>(
     caret_blink_visible: bool,
     line_lookup: impl Fn(usize) -> Option<&'a str>,
 ) -> WidgetOutput {
+    render_code_editor_with_shaped_lines(
+        node,
+        desc,
+        state,
+        colored_glyphs,
+        caret_blink_visible,
+        line_lookup,
+        |_| None,
+    )
+}
+
+/// 内部共享渲染入口：在视口行切片之外接入每行真实等宽塑形坐标查找表，供覆盖层真值对齐。
+#[must_use]
+pub(crate) fn render_code_editor_with_shaped_lines<'a>(
+    node: u64,
+    desc: &CodeEditorDesc,
+    state: ControlState,
+    colored_glyphs: &[(Token, Vec<GlyphQuad>)],
+    caret_blink_visible: bool,
+    line_lookup: impl Fn(usize) -> Option<&'a str>,
+    shaped_lookup: impl Fn(usize) -> Option<&'a ShapedLineLayout>,
+) -> WidgetOutput {
     let total_glyphs: usize = colored_glyphs.iter().map(|(_, q)| q.len()).sum();
     let mut output = render_code_editor_chrome(
         node,
@@ -1566,6 +1699,7 @@ pub(crate) fn render_code_editor_with_line_lookup<'a>(
         caret_blink_visible,
         total_glyphs,
         line_lookup,
+        shaped_lookup,
     );
     for (token, quads) in colored_glyphs {
         if !quads.is_empty() {
@@ -1604,13 +1738,14 @@ fn render_code_editor_chrome<'a>(
     caret_blink_visible: bool,
     glyph_capacity: usize,
     line_lookup: impl Fn(usize) -> Option<&'a str>,
+    shaped_lookup: impl Fn(usize) -> Option<&'a ShapedLineLayout>,
 ) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(7 + glyph_capacity);
     let payloads = Vec::with_capacity(glyph_capacity);
 
     let line_count = desc.line_count.max(1);
     let line_h = effective_line_height(desc.line_height, desc.rect.height());
-    let gutter_w = effective_gutter_width(desc.rect.width(), line_count, desc.font_size);
+    let gutter_w = desc.effective_gutter_width(desc.rect.width(), line_count);
     let col_w = monospace_col_advance(desc.font_size);
     let scroll_y = if desc.scroll.y.is_finite() {
         desc.scroll.y.max(0.0)
@@ -1628,6 +1763,13 @@ fn render_code_editor_chrome<'a>(
     let text_origin_x = desc.rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
     let text_clip_left = desc.rect.origin.x + gutter_w + 4.0;
     let text_clip_right = (desc.rect.max().x - 4.0).max(text_clip_left);
+    let x_for_line_col = |line_idx: usize, line_opt: Option<&str>, col: usize| -> f32 {
+        if let Some(layout) = shaped_lookup(line_idx) {
+            text_origin_x + layout.x_for_col(col) - scroll_x
+        } else {
+            text_origin_x + col_to_visual(line_opt, col) as f32 * col_w - scroll_x
+        }
+    };
     let line_y_for = |line_idx: usize| -> f32 {
         desc.rect.origin.y + CODE_EDITOR_PADDING_Y + line_idx as f32 * line_h - scroll_y
     };
@@ -1726,16 +1868,21 @@ fn render_code_editor_chrome<'a>(
                 } else {
                     line_opt.map_or(start_c + 1, |l| l.chars().count() + 1)
                 };
-                let x0 = text_origin_x + col_to_visual(line_opt, start_c) as f32 * col_w - scroll_x;
+                let x0 = x_for_line_col(li, line_opt, start_c);
                 let x1 = if li < e_line && line_opt.is_none() {
                     text_clip_right
-                } else {
-                    let end_vis = if li < e_line {
-                        line_opt.map_or(end_c, |l| line_visual_cols_up_to(l, l.chars().count()) + 1)
+                } else if li < e_line {
+                    if let Some(layout) = shaped_lookup(li) {
+                        let line_end_col = line_opt.map_or(end_c, |l| l.chars().count());
+                        text_origin_x + layout.x_for_col(line_end_col) + layout.col_advance
+                            - scroll_x
                     } else {
-                        col_to_visual(line_opt, end_c)
-                    };
-                    text_origin_x + end_vis as f32 * col_w - scroll_x
+                        let end_vis = line_opt
+                            .map_or(end_c, |l| line_visual_cols_up_to(l, l.chars().count()) + 1);
+                        text_origin_x + end_vis as f32 * col_w - scroll_x
+                    }
+                } else {
+                    x_for_line_col(li, line_opt, end_c)
                 };
                 if let Some((sx, sw)) =
                     clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right)
@@ -1772,9 +1919,15 @@ fn render_code_editor_chrome<'a>(
     {
         if is_line_visible(bl) {
             let line_opt = line_lookup(bl);
-            let bx = text_origin_x + col_to_visual(line_opt, bc) as f32 * col_w - scroll_x;
+            let bx = x_for_line_col(bl, line_opt, bc);
+            let bx_end = if let Some(layout) = shaped_lookup(bl) {
+                (text_origin_x + layout.x_for_col(bc.saturating_add(1)) - scroll_x)
+                    .max(bx + layout.col_advance.min(2.0))
+            } else {
+                bx + col_w
+            };
             if let Some((cx, cw)) =
-                clip_horizontal_strip(bx, bx + col_w, text_clip_left, text_clip_right)
+                clip_horizontal_strip(bx, bx_end, text_clip_left, text_clip_right)
             {
                 let by = line_y_for(bl);
                 (Rect::new(cx, by + 1.0, cw, (line_h - 2.0).max(4.0)), 1.0)
@@ -1822,7 +1975,15 @@ fn render_code_editor_chrome<'a>(
             line_visual_cols_up_to(preedit, usize::MAX)
         }
     });
-    let raw_caret_x = text_origin_x + (base_cursor_vis + ime_offset_vis) as f32 * col_w - scroll_x;
+    let raw_caret_x = if let Some(layout) = shaped_lookup(desc.cursor_line) {
+        if let Some((_, ime_caret_x, _)) = layout.ime_x {
+            text_origin_x + ime_caret_x - scroll_x
+        } else {
+            text_origin_x + layout.x_for_col(desc.cursor_col) - scroll_x
+        }
+    } else {
+        text_origin_x + (base_cursor_vis + ime_offset_vis) as f32 * col_w - scroll_x
+    };
     let caret_in_x =
         raw_caret_x.is_finite() && raw_caret_x >= text_clip_left && raw_caret_x <= text_clip_right;
     let caret_x = if raw_caret_x.is_finite() {
@@ -1894,8 +2055,8 @@ fn render_code_editor_chrome<'a>(
             continue;
         }
         let line_opt = line_lookup(m_line);
-        let x0 = text_origin_x + col_to_visual(line_opt, m_start) as f32 * col_w - scroll_x;
-        let x1 = text_origin_x + col_to_visual(line_opt, m_end) as f32 * col_w - scroll_x;
+        let x0 = x_for_line_col(m_line, line_opt, m_start);
+        let x1 = x_for_line_col(m_line, line_opt, m_end);
         if let Some((mx, mw)) = clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right) {
             let my = line_y_for(m_line);
             let is_active = desc.active_match == Some(idx);
@@ -1922,11 +2083,20 @@ fn render_code_editor_chrome<'a>(
         && let Some(preedit) = desc.ime_preedit.as_deref()
         && !preedit.is_empty()
     {
-        let start_x = text_origin_x + base_cursor_vis as f32 * col_w - scroll_x;
-        let preedit_w = (line_visual_cols_up_to(preedit, usize::MAX) as f32 * col_w).max(col_w);
+        let (start_x, end_x) = if let Some(layout) = shaped_lookup(desc.cursor_line)
+            && let Some((s_x, _, e_x)) = layout.ime_x
+        {
+            let sx = text_origin_x + s_x - scroll_x;
+            let ex = (text_origin_x + e_x - scroll_x).max(sx + layout.col_advance);
+            (sx, ex)
+        } else {
+            let sx = text_origin_x + base_cursor_vis as f32 * col_w - scroll_x;
+            let pw = (line_visual_cols_up_to(preedit, usize::MAX) as f32 * col_w).max(col_w);
+            (sx, sx + pw)
+        };
         if let Some((ux, uw)) = clip_horizontal_strip(
             start_x,
-            start_x + preedit_w,
+            end_x,
             text_clip_left,
             text_clip_right,
         ) {
@@ -2031,6 +2201,7 @@ pub fn emit_code_editor_colored(
         true,
         decorations.len() + colored_glyphs.len(),
         |idx| desc.lines.get(idx).map(String::as_str),
+        |_| None,
     );
     output.clips.push(clip_node);
     let clip_idx = (output.clips.len() - 1) as u32;
@@ -2299,6 +2470,44 @@ mod tests {
         assert_eq!((l1_c, c1_c), (1, 2));
         let (l1_d, c1_d) = state.hit_test_line_col(rect, Vec2::new(text_x + col_w * 5.2, y1));
         assert_eq!((l1_d, c1_d), (1, 3));
+    }
+
+    #[test]
+    fn hit_test_and_scroll_respect_custom_gutter_digits() {
+        let rect = Rect::new(10.0, 20.0, 480.0, 200.0);
+        let mut state = CodeEditorState::new("0123456789abcdef");
+        let desc = CodeEditorDesc::new(rect, 1, 0)
+            .with_start_line(10_000)
+            .with_min_gutter_digits(6);
+        let default_gutter =
+            effective_gutter_width(rect.width(), state.line_count(), state.font_size);
+        let custom_gutter = desc.effective_gutter_width(rect.width(), state.line_count());
+        assert!(custom_gutter > default_gutter);
+
+        let col_w = monospace_col_advance(state.font_size);
+        let text_x = rect.origin.x + custom_gutter + CODE_EDITOR_TEXT_GAP_X;
+        let click_pos = Vec2::new(
+            text_x + col_w * 4.1,
+            rect.origin.y + CODE_EDITOR_PADDING_Y + 5.0,
+        );
+        // 传入扩展后的行号槽宽度时，命中列应精确落在第 4 列，不发生左移偏差。
+        assert_eq!(
+            state.hit_test_line_col_with_gutter(rect, click_pos, custom_gutter),
+            (0, 4)
+        );
+        // 默认 3 位槽宽的命中结果会因槽宽低估而偏右。
+        assert!(state.hit_test_line_col(rect, click_pos).1 > 4);
+
+        // 窄视口下，扩展槽宽压缩可见文本区，ensure_cursor_visible_with_gutter 应触发更大的水平滚动。
+        let narrow = Rect::new(0.0, 0.0, 160.0, 120.0);
+        let narrow_custom_gutter = desc.effective_gutter_width(narrow.width(), state.line_count());
+        state.cursor_col = 14;
+        state.scroll_x = 0.0;
+        state.ensure_cursor_visible(narrow);
+        let default_scroll = state.scroll_x;
+        state.scroll_x = 0.0;
+        state.ensure_cursor_visible_with_gutter(narrow, narrow_custom_gutter);
+        assert!(state.scroll_x > default_scroll);
     }
 
     #[test]
