@@ -6,7 +6,8 @@
 //! 1. `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops`（含子键，
 //!    捕获 `CurrentVirtualDesktop` 切换与 `Desktops\{GUID}\Wallpaper` 变更）；
 //! 2. `HKCU\Control Panel\Desktop`（捕获 `WallPaper` / `TranscodedImageCache` 变更，
-//!    兜底 Windows Spotlight 与幻灯片静默换壁纸）。
+//!    兜底 Windows Spotlight 与幻灯片静默换壁纸）；
+//! 3. `HKCU\Control Panel\Colors`（捕获系统纯色桌面背景 `Background` 变更）。
 //!
 //! 非 Windows 平台提供同名轻量桩实现，保证跨平台 API 一致与零额外开销。
 
@@ -19,11 +20,43 @@ pub const DEFAULT_DEBOUNCE_MS: u32 = 150;
 /// 后台壁纸监听器上报的事件类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WallpaperWatchEvent {
-    /// 系统桌面壁纸文件或缓存键发生变更。
+    /// 系统桌面壁纸文件、纯色背景或缓存键发生变更。
     WallpaperChanged,
     /// 当前虚拟桌面切换或其独立壁纸键发生变更。
     VirtualDesktopChanged,
 }
+
+/// Windows 注册表监听键规格（纯逻辑声明，供后台监听线程与跨平台单测共用）。
+#[cfg(any(target_os = "windows", test))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WatchedRegistrySpec {
+    /// 相对 `HKCU` 的子键路径。
+    pub(crate) subkey: &'static str,
+    /// 是否递归监听子键变更。
+    pub(crate) watch_subtree: bool,
+    /// 变更后上报的事件类型。
+    pub(crate) kind: WallpaperWatchEvent,
+}
+
+/// Windows 下 `WallpaperWatcher` 监听的 `HKCU` 注册表键清单。
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WATCHED_REGISTRY_SPECS: &[WatchedRegistrySpec] = &[
+    WatchedRegistrySpec {
+        subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
+        watch_subtree: true,
+        kind: WallpaperWatchEvent::VirtualDesktopChanged,
+    },
+    WatchedRegistrySpec {
+        subkey: "Control Panel\\Desktop",
+        watch_subtree: false,
+        kind: WallpaperWatchEvent::WallpaperChanged,
+    },
+    WatchedRegistrySpec {
+        subkey: "Control Panel\\Colors",
+        watch_subtree: false,
+        kind: WallpaperWatchEvent::WallpaperChanged,
+    },
+];
 
 /// 尾沿防抖合流状态机（纯逻辑接缝，供跨平台单元测试与 Windows 线程共用）。
 #[cfg(any(target_os = "windows", test))]
@@ -194,9 +227,9 @@ mod win32_impl {
     use ::windows::Win32::System::Threading::{
         CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
     };
-    use ::windows::core::{PCWSTR, w};
+    use ::windows::core::{HSTRING, PCWSTR};
 
-    use super::{DebounceCoalescer, WallpaperWatchEvent};
+    use super::{DebounceCoalescer, WATCHED_REGISTRY_SPECS, WallpaperWatchEvent};
 
     /// 跨线程传递 Win32 内核事件句柄的安全封装（由 `ActiveWatcher` 保证关闭顺序）。
     #[derive(Copy, Clone)]
@@ -261,11 +294,18 @@ mod win32_impl {
     }
 
     impl WatchedKey {
-        fn open(path: PCWSTR, watch_subtree: bool, kind: WallpaperWatchEvent) -> Option<Self> {
+        fn open(path: &str, watch_subtree: bool, kind: WallpaperWatchEvent) -> Option<Self> {
+            let path_w = HSTRING::from(path);
             let mut hkey = HKEY::default();
-            // SAFETY: `path` 为静态 NUL 结尾宽字符串，`KEY_NOTIFY` 仅请求变更通知权限。
+            // SAFETY: `path_w` 为有效的 NUL 结尾 UTF-16 字符串，`KEY_NOTIFY` 仅请求变更通知权限。
             let status = unsafe {
-                RegOpenKeyExW(HKEY_CURRENT_USER, path, Some(0), KEY_NOTIFY, &raw mut hkey)
+                RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(path_w.as_ptr()),
+                    Some(0),
+                    KEY_NOTIFY,
+                    &raw mut hkey,
+                )
             };
             if status.is_err() {
                 return None;
@@ -318,20 +358,11 @@ mod win32_impl {
         debounce_ms: u32,
         callback: &(dyn Fn(WallpaperWatchEvent) + Send + Sync),
     ) {
-        let mut keys = Vec::with_capacity(2);
-        if let Some(vd) = WatchedKey::open(
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops"),
-            true,
-            WallpaperWatchEvent::VirtualDesktopChanged,
-        ) {
-            keys.push(vd);
-        }
-        if let Some(desktop) = WatchedKey::open(
-            w!("Control Panel\\Desktop"),
-            false,
-            WallpaperWatchEvent::WallpaperChanged,
-        ) {
-            keys.push(desktop);
+        let mut keys = Vec::with_capacity(WATCHED_REGISTRY_SPECS.len());
+        for spec in WATCHED_REGISTRY_SPECS {
+            if let Some(watched) = WatchedKey::open(spec.subkey, spec.watch_subtree, spec.kind) {
+                keys.push(watched);
+            }
         }
         if keys.is_empty() {
             return;
@@ -415,5 +446,25 @@ mod tests {
             assert!(!watcher.is_active());
             watcher.stop();
         }
+    }
+
+    #[test]
+    fn watched_registry_specs_cover_virtual_desktops_wallpaper_and_solid_colors() {
+        assert_eq!(WATCHED_REGISTRY_SPECS.len(), 3);
+        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
+            subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
+            watch_subtree: true,
+            kind: WallpaperWatchEvent::VirtualDesktopChanged,
+        }));
+        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
+            subkey: "Control Panel\\Desktop",
+            watch_subtree: false,
+            kind: WallpaperWatchEvent::WallpaperChanged,
+        }));
+        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
+            subkey: "Control Panel\\Colors",
+            watch_subtree: false,
+            kind: WallpaperWatchEvent::WallpaperChanged,
+        }));
     }
 }
