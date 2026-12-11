@@ -17768,7 +17768,7 @@ impl<A: Application> AppRuntime<A> {
             && !modifiers.meta
             && !modifiers.shift
         {
-            if let Some(focused_node) = self.ctx.focused {
+            if let Some(focused_node) = self.ctx.focused_raw() {
                 if let Some(&(viewport_id, true)) = self.viewport_3d_nodes.get(&focused_node) {
                     let vp_event = match key {
                         AppKey::Character(c) if c.eq_ignore_ascii_case(&'f') && !modifiers.ctrl => {
