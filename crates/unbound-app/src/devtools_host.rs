@@ -2781,7 +2781,7 @@ impl<A: Application> AppRuntime<A> {
             icon_atlas,
             &mut text_ctx,
             safe_scale,
-            false,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
         let mut clips = Vec::new();

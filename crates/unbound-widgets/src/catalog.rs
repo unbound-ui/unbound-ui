@@ -539,7 +539,13 @@ where
                     _ => {}
                 }
 
-                let text_x = if item.icon.is_some() {
+                let has_visible_icon = !matches!(
+                    item.icon,
+                    None | Some(crate::navigation_view::NavigationViewIcon::Widget(
+                        crate::WidgetIcon::None
+                    ))
+                );
+                let text_x = if has_visible_icon {
                     icon_x + 28.0
                 } else {
                     row.rect.origin.x + 12.0 + indent

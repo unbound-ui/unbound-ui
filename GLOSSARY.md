@@ -1014,7 +1014,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 *避免使用*：在图标矢量中硬编码亮暗主题十六进制色值、拿文本主色替代双色强调槽位
 
 **高对比度单色回退（High-Contrast Monochrome Fallback）**：
-当宿主检测到 `ThemeKind::HighContrast` 并透传至 `IconEmitContext::with_high_contrast(true)` 时触发的确定性无障碍降级机制（ADR-0078 Phase 2）：自动将 `FluentColorIcon`、多色 SVG 与双色分层图标回退为单色 `u_atlas_r8` `PRIM_GLYPH`（按 `ICON_PRIMARY` 或禁用态令牌着色），确保高对比度主题下图形边界清晰且零彩底对比度失效。
+当宿主检测到 `ThemeKind::HighContrast` 并透传至 `IconEmitContext::with_high_contrast(true)` 时触发的确定性无障碍降级机制（ADR-0078 Phase 2）：自动将 `FluentColorIcon` 与多色 `Svg(Multicolor)` 回退为单色 `u_atlas_r8` `PRIM_GLYPH` 并按 `Token::TEXT_PRIMARY`（禁用态 `Token::TEXT_DISABLED`）着色，同时 `DuotonePreset` 消费高对比度不透明 `ICON_PRIMARY` / `ICON_ACCENT`，确保高对比度主题下图形边界清晰且零彩底对比度失效。
 *避免使用*：高对比度模式下继续原样绘制多色低对比渐变图标、手动在业务层写 `if high_contrast` 替换图标源
 
 ## 模块化设置系统（Modular Settings System）

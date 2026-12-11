@@ -66,7 +66,7 @@
 
 1. **设置侧边栏 L1 彩色分类图标默认启用**：
    - `SettingsModuleDescriptor.icon` 由单一 `FluentIcon` 升级为统一 `WidgetIcon` 槽位（兼容 `FluentIcon`、`FluentColorIcon`、`DuotonePreset` 与自定义 `IconSource` 的 `Into<WidgetIcon>` 零破坏转换）。
-   - `SettingsRegistry::with_default_modules()` 全部 5 大内置模块（`Appearance`、`Background`、`Display`、`Language`、`Motion`）默认装配对应 `FluentColorIcon` 彩色分类图标（`Appearance` / `Personalization` / `Display` / `Language` / `Motion`），下游自定义模块（如 Showcase 的 `showcase_custom`）亦推荐传入 `FluentColorIcon` 以保持 L1 侧边栏视觉统一。
+   - `SettingsRegistry::with_default_modules()` 全部 7 大内置模块（`Appearance`、`Background`、`Display`、`Language`、`Motion`、`Network`、`Updates`）默认装配对应 `FluentColorIcon` 彩色分类图标（`Appearance` / `Background` / `Display` / `Language` / `Motion` / `Network` / `Updates`），下游自定义模块（如 Showcase 的 `showcase_custom`）亦推荐传入 `FluentColorIcon` 以保持 L1 侧边栏视觉统一。
    - 高对比度主题下，宿主经 `IconEmitContext::with_high_contrast(true)` 自动将侧边栏 L1 彩色图标无损回退为单色 `FluentIcon` 字形。
 2. **正文卡片严守 L3 / L2 / L4 红线（禁止 L1 全彩污染）**：
    - 设置正文区域（`SettingsCard`、`SettingsExpander` 及其子行）严格遵守 **L3 单色线性（`FluentIcon`）**、**L2 双色语义状态徽章（`SettingsIconSlot::StatusBadge` / `DuotonePreset`）** 与 **L4 显式无图标（`ExplicitlyIconless`）** 三态边界；

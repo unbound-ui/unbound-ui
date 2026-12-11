@@ -564,7 +564,7 @@ pub fn emit_toast(
             } else {
                 accent
             },
-            effective_opacity,
+            opacity,
             control.disabled,
             562,
             &mut icons,

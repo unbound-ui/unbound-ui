@@ -117,12 +117,12 @@
    - 配套新增 `DuotonePreset` 命令栏（20 项）与查看器/媒体（18 项）预设，连同原有窗格预设（8 项）合计 **46 项** 2 层 R8 语义双色预设，默认消费 `Token::ICON_PRIMARY` / `Token::ICON_ACCENT`。
 2. **专用图标语义令牌与高对比度单色回退（`IconEmitContext::with_high_contrast`）**：
    - 在 `unbound-theme` 确立 4 个图标专用语义令牌：`Token::ICON_PRIMARY`、`Token::ICON_SECONDARY`、`Token::ICON_ACCENT`、`Token::ICON_ACCENT_SOFT`，明暗与高对比度主题均自动解析。
-   - 宿主将 `ThemeKind::HighContrast` 透传至 `IconEmitContext::with_high_contrast(bool)`：开启时，所有 `FluentColor` / 多色 `Svg` / `Layered` / `DuotonePreset` 图标确定性降级为单色 `u_atlas_r8` `PRIM_GLYPH`（使用 `Token::ICON_PRIMARY` 或禁用态令牌），保障无障碍可读性。
+   - 宿主将 `ThemeKind::HighContrast` 透传至 `IconEmitContext::with_high_contrast(bool)`：开启时，`FluentColor` 与多色 `Svg(Multicolor)` 确定性回退为单色 `u_atlas_r8` `PRIM_GLYPH` 并按 `Token::TEXT_PRIMARY`（禁用态 `Token::TEXT_DISABLED`）着色；`DuotonePreset` 消费高对比度不透明 `Token::ICON_PRIMARY` / `Token::ICON_ACCENT`，保障无障碍可读性。
 3. **三槽位节点级 SVG 语义拆层（`SvgColorMode::SemanticTokens`）**：
    - 升级 `SemanticTokens` 拆层算法，从旧版粗粒度文本替换演进为基于节点属性解析的三语义槽拆层：识别 `currentColor`（主层）、`var(--secondary-color)` / `var(--icon-secondary)`（辅助层）与 `var(--accent-color)` / `var(--icon-accent)`（强调层），分别光栅化为独立 `u_atlas_r8` 掩码层，切换明暗主题与强调色保持严格 `0 µs` CPU 重光栅化。
 4. **自适应纹理过滤模式（`IconFilterMode::Auto`）**：
    - 在 `IconRenderOptions` 中引入 `IconFilterMode::{Auto, Nearest, Bilinear}`（默认 `Auto`）：静止且按 1:1 物理像素对齐时自动选 `Nearest` 保证边缘锐利；存在非整数缩放或旋转动画时自动切 `Bilinear`（配合 1-Pass Alpha Bleeding 消除暗边）。
 5. **`direct_color` 分层保护与分级禁用态透明衰减**：
-   - 确立三层禁用态视觉保护：单色 R8 掩码切换至 `Token::TEXT_DISABLED`；`Layered` / `DuotonePreset` 强制将各层色彩回退至禁用态语义令牌并乘以分层衰减系数（`0.38`）；全彩 RGBA8 图标（`FluentColor` / 多色 `Svg` / `Image` / `System`）不篡改色相，保持 `direct_color` 原彩通道并统一乘以 `0.38` 透明度。
+   - 确立分层禁用态视觉保护：所有单色 R8 掩码层（含 `Fluent`、`Svg(Monochrome)` 及 `Layered` / `DuotonePreset` 的 R8 子层）统一回退至 `Token::TEXT_DISABLED` 且保持 `opacity = 1.0`；仅全彩 RGBA8 `PRIM_IMAGE` 图标（`FluentColor` / 多色 `Svg` / `Image` / `System` 及分层原彩子层）不篡改色相，保持 `direct_color` 原彩通道并乘以 `0.38` 透明度衰减。
 6. **全控件 `WidgetIcon` 增量接入与 Showcase 交互展区**：
    - 为 `ToolbarItem`、`AppBarButtonDesc`、`AppBarToggleButtonDesc`、`SplitButtonDesc`、`ToggleButtonDesc`、`DropDownButtonDesc`、`Breadcrumb::Crumb`、`AlertDesc`、`ToastEntry` 与 `SettingsModuleDescriptor` 统一补齐 `WidgetIcon` 槽位与 `.with_icon(impl Into<WidgetIcon>)` 零破坏构建器，保持 24 态 `Stable Shape` 图元数恒定；Showcase `PageId::Icons` 同步新增 44 项 `FluentColorIcon` 与 46 项 `DuotonePreset` 实时高对比度/禁用态交互展区。
