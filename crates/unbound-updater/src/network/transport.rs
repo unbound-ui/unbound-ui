@@ -628,6 +628,7 @@ mod tests {
             bypass_proxy: true,
             fallback_to_origin: false,
             last_latency_ms: None,
+            builtin: false,
         });
 
         let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
@@ -703,6 +704,7 @@ mod tests {
             bypass_proxy: true,
             fallback_to_origin: true,
             last_latency_ms: None,
+            builtin: false,
         });
 
         let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
@@ -779,6 +781,7 @@ mod tests {
             bypass_proxy: true,
             fallback_to_origin: true,
             last_latency_ms: None,
+            builtin: false,
         };
         let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
         let result = client.probe_mirror_rule(&rule, Some("http://origin.invalid/health"));

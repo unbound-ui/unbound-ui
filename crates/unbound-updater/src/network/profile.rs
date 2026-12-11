@@ -1,14 +1,18 @@
-//! 跨应用共享网络档案（[`SharedNetworkProfile`]）、两层继承与惰性热重载存储。
+//! 跨应用共享网络档案（[`SharedNetworkProfile`]）、两层继承、v2 一次性迁移播种与惰性热重载存储。
 //!
 //! - 默认 OS 标准路径：
 //!   - Windows：`%APPDATA%/<namespace>/network.toml`
 //!   - Linux / macOS：`$XDG_CONFIG_HOME/<namespace>/network.toml` 或 `~/.config/<namespace>/network.toml`
 //!   - 默认 `namespace = "unbound-ui"`，支持环境变量 `UNBOUND_UI_NETWORK_PROFILE`（直接路径覆写）
 //!     与 `UNBOUND_UI_NETWORK_NAMESPACE`（命名空间覆写）；
+//! - Schema v2 一次性内置镜像播种：首次创建默认档案或从 v1 迁移至 v2 时仅注入一次内置公开
+//!   HTTPS GitHub 镜像预设并将 `builtin_mirrors_seeded` 置为 `true`，此后完全尊重用户编辑、
+//!   排序、禁用或删除操作，同时提供 [`SharedNetworkProfile::restore_builtin_github_mirrors`] 显式恢复；
 //! - 写盘采用同目录临时文件 + `sync_all` + Unix `0600` 权限 + 原子 `rename`，杜绝多进程并发撕裂；
 //! - 基于文件 `mtime` 惰性热重载，不常驻后台文件监听线程；
 //! - 支持 TOML / JSON 导入导出，导出时默认剥离代理密码。
 
+use std::collections::HashSet;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -30,8 +34,10 @@ pub const NETWORK_PROFILE_FILE_NAME: &str = "network.toml";
 pub const ENV_NETWORK_PROFILE_PATH: &str = "UNBOUND_UI_NETWORK_PROFILE";
 /// 环境变量：覆写共享网络档案默认命名空间。
 pub const ENV_NETWORK_NAMESPACE: &str = "UNBOUND_UI_NETWORK_NAMESPACE";
-/// 当前共享网络档案 Schema 版本号。
-pub const NETWORK_PROFILE_SCHEMA_VERSION: u32 = 1;
+/// 历史 v1 共享网络档案 Schema 版本号（向后兼容读取并自动迁移）。
+pub const NETWORK_PROFILE_SCHEMA_VERSION_V1: u32 = 1;
+/// 当前共享网络档案 Schema 版本号（v2：含内置 GitHub 镜像一次性播种标记）。
+pub const NETWORK_PROFILE_SCHEMA_VERSION: u32 = 2;
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -49,15 +55,20 @@ pub enum NetworkProfileMode {
 /// 共享或应用独立覆盖的网络配置档案。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedNetworkProfile {
-    /// 档案格式版本号（固定为 `1`）。
+    /// 档案格式版本号（当前为 `2`，向后兼容读取 `1` 并自动迁移）。
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     /// 网络代理与超时配置。
     #[serde(default)]
     pub proxy: NetworkProxyConfig,
-    /// URL 镜像重写规则列表（默认空，严禁内置第三方镜像域名）。
+    /// URL 镜像重写规则列表（首次创建或 v1→v2 迁移时自动播种内置公开 HTTPS GitHub 镜像）。
     #[serde(default)]
     pub mirror_rules: Vec<UrlMirrorRule>,
+    /// 是否已完成内置 GitHub 镜像预设的一次性播种。
+    ///
+    /// 置为 `true` 后，用户对内置镜像的任何编辑、排序、禁用或删除均会被永久尊重，不再强行复活。
+    #[serde(default)]
+    pub builtin_mirrors_seeded: bool,
 }
 
 const fn default_schema_version() -> u32 {
@@ -69,7 +80,8 @@ impl Default for SharedNetworkProfile {
         Self {
             schema_version: NETWORK_PROFILE_SCHEMA_VERSION,
             proxy: NetworkProxyConfig::default(),
-            mirror_rules: Vec::new(),
+            mirror_rules: UrlMirrorRule::builtin_github_mirrors(),
+            builtin_mirrors_seeded: true,
         }
     }
 }
@@ -82,7 +94,55 @@ impl SharedNetworkProfile {
             schema_version: self.schema_version,
             proxy: self.proxy.redacted_clone(),
             mirror_rules: self.mirror_rules.clone(),
+            builtin_mirrors_seeded: self.builtin_mirrors_seeded,
         }
+    }
+
+    /// 若档案处于 v1 或尚未执行一次性内置镜像播种，则迁移至 v2 并注入缺失的内置镜像预设。
+    ///
+    /// 返回本次是否发生了迁移或播种变更。已置位 `builtin_mirrors_seeded = true` 的 v2 档案
+    /// 不会再被修改，完整尊重用户对内置镜像的编辑、禁用或删除。
+    pub fn migrate_if_needed(&mut self) -> bool {
+        let mut changed = false;
+        if self.schema_version < NETWORK_PROFILE_SCHEMA_VERSION {
+            self.schema_version = NETWORK_PROFILE_SCHEMA_VERSION;
+            changed = true;
+        }
+        if !self.builtin_mirrors_seeded {
+            let existing_ids: HashSet<String> = self
+                .mirror_rules
+                .iter()
+                .map(|rule| rule.id.clone())
+                .collect();
+            for builtin in UrlMirrorRule::builtin_github_mirrors() {
+                if !existing_ids.contains(&builtin.id) {
+                    self.mirror_rules.push(builtin);
+                }
+            }
+            self.builtin_mirrors_seeded = true;
+            changed = true;
+        }
+        changed
+    }
+
+    /// 显式恢复全部内置公开 HTTPS GitHub 镜像预设，同时完整保留用户自行添加的自定义镜像规则。
+    ///
+    /// - 缺失的内置镜像会被补回，已被编辑或禁用的内置镜像会被重置为默认启用状态；
+    /// - 所有非内置用户自定义规则均按原顺序与原属性保留在内置规则之后；
+    /// - 返回恢复后的内置规则数量。
+    pub fn restore_builtin_github_mirrors(&mut self) -> usize {
+        let custom_rules: Vec<UrlMirrorRule> = self
+            .mirror_rules
+            .drain(..)
+            .filter(|rule| !rule.is_builtin_github_mirror())
+            .collect();
+        let builtins = UrlMirrorRule::builtin_github_mirrors();
+        let restored_count = builtins.len();
+        self.mirror_rules = builtins;
+        self.mirror_rules.extend(custom_rules);
+        self.schema_version = NETWORK_PROFILE_SCHEMA_VERSION;
+        self.builtin_mirrors_seeded = true;
+        restored_count
     }
 
     /// 导出为脱敏 TOML 文本（已剥离代理密码）。
@@ -106,21 +166,23 @@ impl SharedNetworkProfile {
         })
     }
 
-    /// 从 TOML 文本解析网络档案。
+    /// 从 TOML 文本解析网络档案（自动执行 v1 → v2 迁移与一次性内置镜像播种）。
     pub fn from_toml_str(raw: &str) -> UpdaterResult<Self> {
-        let profile: Self = toml::from_str(raw).map_err(|err| {
+        let mut profile: Self = toml::from_str(raw).map_err(|err| {
             UpdaterError::InvalidConfig(format!("failed to parse TOML network profile: {err}"))
         })?;
         profile.validate()?;
+        profile.migrate_if_needed();
         Ok(profile)
     }
 
-    /// 从 JSON 文本解析网络档案。
+    /// 从 JSON 文本解析网络档案（自动执行 v1 → v2 迁移与一次性内置镜像播种）。
     pub fn from_json_str(raw: &str) -> UpdaterResult<Self> {
-        let profile: Self = serde_json::from_str(raw).map_err(|err| {
+        let mut profile: Self = serde_json::from_str(raw).map_err(|err| {
             UpdaterError::InvalidConfig(format!("failed to parse JSON network profile: {err}"))
         })?;
         profile.validate()?;
+        profile.migrate_if_needed();
         Ok(profile)
     }
 
@@ -136,7 +198,9 @@ impl SharedNetworkProfile {
 
     /// 校验网络档案版本号与代理配置合法性。
     pub fn validate(&self) -> UpdaterResult<()> {
-        if self.schema_version == 0 || self.schema_version > NETWORK_PROFILE_SCHEMA_VERSION {
+        if self.schema_version < NETWORK_PROFILE_SCHEMA_VERSION_V1
+            || self.schema_version > NETWORK_PROFILE_SCHEMA_VERSION
+        {
             return Err(UpdaterError::InvalidConfig(format!(
                 "unsupported network profile schema_version: {}",
                 self.schema_version
@@ -425,7 +489,7 @@ impl NetworkProfileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::mirror::MirrorRuleMode;
+    use crate::network::mirror::{BUILTIN_GITHUB_MIRROR_ID_PREFIX, MirrorRuleMode};
     use crate::network::proxy::{ManualProxyEndpoint, ProxyAuth, ProxyMode, ProxyProtocol};
 
     fn unique_temp_dir(label: &str) -> PathBuf {
@@ -437,6 +501,155 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn default_profile_is_v2_and_seeds_builtin_github_mirrors_once() {
+        let profile = SharedNetworkProfile::default();
+        assert_eq!(profile.schema_version, NETWORK_PROFILE_SCHEMA_VERSION);
+        assert_eq!(profile.schema_version, 2);
+        assert!(profile.builtin_mirrors_seeded);
+        assert_eq!(profile.mirror_rules.len(), 3);
+        assert!(
+            profile
+                .mirror_rules
+                .iter()
+                .all(|rule| rule.builtin && rule.id.starts_with(BUILTIN_GITHUB_MIRROR_ID_PREFIX))
+        );
+    }
+
+    #[test]
+    fn v1_profile_migrates_to_v2_and_seeds_once_while_preserving_custom_rules() {
+        let v1_toml = r#"
+schema_version = 1
+
+[proxy]
+mode = "direct"
+timeout_secs = 45
+
+[[mirror_rules]]
+id = "custom-corp-mirror"
+name = "Custom Corp Mirror"
+enabled = true
+mode = "host_replace"
+match_patterns = ["assets.example.com"]
+target = "https://mirror.example.com"
+priority = 5
+bypass_proxy = true
+fallback_to_origin = true
+"#;
+
+        let migrated = SharedNetworkProfile::from_toml_str(v1_toml).unwrap();
+        assert_eq!(migrated.schema_version, 2);
+        assert!(migrated.builtin_mirrors_seeded);
+        assert_eq!(migrated.proxy.mode, ProxyMode::Direct);
+        assert_eq!(migrated.proxy.timeout_secs, 45);
+        assert_eq!(migrated.mirror_rules.len(), 4);
+        assert_eq!(migrated.mirror_rules[0].id, "custom-corp-mirror");
+        assert!(!migrated.mirror_rules[0].builtin);
+        assert_eq!(
+            migrated
+                .mirror_rules
+                .iter()
+                .filter(|r| r.is_builtin_github_mirror())
+                .count(),
+            3
+        );
+
+        // JSON 格式的 v1 档案同样应迁移并播种一次
+        let v1_json = r#"{"schema_version": 1, "proxy": {"mode": "auto"}, "mirror_rules": []}"#;
+        let migrated_json = SharedNetworkProfile::from_json_str(v1_json).unwrap();
+        assert_eq!(migrated_json.schema_version, 2);
+        assert!(migrated_json.builtin_mirrors_seeded);
+        assert_eq!(migrated_json.mirror_rules.len(), 3);
+    }
+
+    #[test]
+    fn user_edits_disable_or_deletion_of_builtin_mirrors_are_not_resurrected_on_reload() {
+        let dir = unique_temp_dir("respect-user-edits");
+        let shared = dir.join("network.toml");
+        let mut store =
+            NetworkProfileStore::new(shared.clone(), None, NetworkProfileMode::InheritShared);
+
+        // 从默认 v2 档案出发：删除前两条内置规则，禁用并修改第 3 条内置规则
+        let mut profile = SharedNetworkProfile::default();
+        profile.mirror_rules.drain(0..2);
+        profile.mirror_rules[0].enabled = false;
+        profile.mirror_rules[0].name = String::from("Renamed Builtin");
+        profile.mirror_rules[0].priority = 99;
+        store.save_active(&profile).unwrap();
+
+        // 使用全新 store 从磁盘冷加载，确认已删除规则不会复活，编辑与禁用状态完全保留
+        let mut fresh_store =
+            NetworkProfileStore::new(shared, None, NetworkProfileMode::InheritShared);
+        let (loaded, reloaded) = fresh_store.reload_if_changed().unwrap();
+        assert!(reloaded);
+        assert_eq!(loaded.schema_version, 2);
+        assert!(loaded.builtin_mirrors_seeded);
+        assert_eq!(loaded.mirror_rules.len(), 1);
+        assert!(!loaded.mirror_rules[0].enabled);
+        assert_eq!(loaded.mirror_rules[0].name, "Renamed Builtin");
+        assert_eq!(loaded.mirror_rules[0].priority, 99);
+
+        // 即使全部删除后重新加载，也绝不强行复活
+        let mut empty_profile = loaded.clone();
+        empty_profile.mirror_rules.clear();
+        let toml_text = empty_profile.to_toml_persisted().unwrap();
+        let reparsed = SharedNetworkProfile::from_toml_str(&toml_text).unwrap();
+        assert!(reparsed.builtin_mirrors_seeded);
+        assert!(reparsed.mirror_rules.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_builtin_github_mirrors_resets_builtins_and_keeps_custom_rules() {
+        let mut profile = SharedNetworkProfile::default();
+        // 删除 1 条内置镜像、修改并禁用另 1 条，并添加 2 条用户自定义规则
+        profile.mirror_rules.remove(0);
+        profile.mirror_rules[0].enabled = false;
+        profile.mirror_rules[0].target = String::from("https://modified.example/");
+        profile.mirror_rules.push(UrlMirrorRule {
+            id: String::from("user-rule-1"),
+            name: String::from("User Rule 1"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![String::from("files.example.org")],
+            target: String::from("https://cdn1.example.org"),
+            priority: 50,
+            bypass_proxy: false,
+            fallback_to_origin: true,
+            last_latency_ms: Some(42),
+            builtin: false,
+        });
+        profile.mirror_rules.push(UrlMirrorRule {
+            id: String::from("user-rule-2"),
+            name: String::from("User Rule 2"),
+            enabled: false,
+            mode: MirrorRuleMode::PrefixWrap,
+            match_patterns: vec![String::from("github.com")],
+            target: String::from("https://my-private-mirror.example/"),
+            priority: 60,
+            bypass_proxy: true,
+            fallback_to_origin: false,
+            last_latency_ms: None,
+            builtin: false,
+        });
+
+        let restored = profile.restore_builtin_github_mirrors();
+        assert_eq!(restored, 3);
+        assert_eq!(profile.schema_version, 2);
+        assert!(profile.builtin_mirrors_seeded);
+        assert_eq!(profile.mirror_rules.len(), 5);
+
+        // 前 3 条为干净的默认内置镜像
+        let expected_builtins = UrlMirrorRule::builtin_github_mirrors();
+        assert_eq!(&profile.mirror_rules[0..3], expected_builtins.as_slice());
+        // 后 2 条为用户自定义规则，完整保留
+        assert_eq!(profile.mirror_rules[3].id, "user-rule-1");
+        assert_eq!(profile.mirror_rules[3].last_latency_ms, Some(42));
+        assert_eq!(profile.mirror_rules[4].id, "user-rule-2");
+        assert!(!profile.mirror_rules[4].enabled);
     }
 
     #[test]
@@ -470,6 +683,7 @@ mod tests {
             bypass_proxy: true,
             fallback_to_origin: true,
             last_latency_ms: None,
+            builtin: false,
         });
 
         store.save_active(&profile).unwrap();
