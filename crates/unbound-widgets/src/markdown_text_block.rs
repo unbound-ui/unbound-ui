@@ -24,7 +24,7 @@ use crate::primitive::{
 use crate::rich_text::{HEADING_SCALE, RICH_TEXT_SIZE};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, WidgetOutput};
+use crate::{ControlState, WidgetOutput, sanitize_widget_zoom};
 
 /// 默认正文行高（逻辑像素）。
 pub const MARKDOWN_LINE_HEIGHT: f32 = 22.0;
@@ -226,24 +226,72 @@ impl MarkdownBlock {
         }
     }
 
-    /// 估算当前块的布局高度（逻辑像素）。
+    /// 估算当前块的布局高度（逻辑像素，不考虑容器折行，按 `line_height` 相对默认行高推导缩放比例）。
     #[must_use]
     pub fn estimated_height(&self, line_height: f32) -> f32 {
-        let base_lh = line_height.max(12.0);
+        let safe_lh = if line_height.is_finite() && line_height > 0.0 {
+            line_height
+        } else {
+            MARKDOWN_LINE_HEIGHT
+        };
+        let inferred_zoom = sanitize_widget_zoom(safe_lh / MARKDOWN_LINE_HEIGHT);
+        self.estimated_height_for_width(safe_lh, inferred_zoom, f32::INFINITY)
+    }
+
+    /// 结合容器可用宽度、有效行高与局部缩放倍率估算当前块的布局高度（含折行估算，避免缩放后块重叠）。
+    #[must_use]
+    pub fn estimated_height_for_width(
+        &self,
+        line_height: f32,
+        zoom: f32,
+        available_width: f32,
+    ) -> f32 {
+        let z = sanitize_widget_zoom(zoom);
+        let base_lh = if line_height.is_finite() && line_height > 0.0 {
+            line_height
+        } else {
+            MARKDOWN_LINE_HEIGHT * z
+        }
+        .max(8.0 * z);
+        let char_w = (APPROX_CHAR_WIDTH * z).max(2.0);
         match self {
-            Self::Heading { level, .. } => {
+            Self::Heading { level, inlines } => {
                 let scale = HEADING_SCALE[((*level).clamp(1, 6) - 1) as usize];
-                (RICH_TEXT_SIZE * scale * 1.35).max(base_lh)
+                let heading_lh = (RICH_TEXT_SIZE * z * scale * 1.35).max(base_lh);
+                let lines = wrapped_line_count(
+                    inlines_char_count(inlines),
+                    available_width,
+                    char_w * scale,
+                );
+                (lines as f32) * heading_lh
             }
-            Self::Paragraph { .. } => base_lh,
-            Self::BlockQuote { .. } => base_lh + 12.0,
-            Self::List { items, .. } => (items.len().max(1) as f32) * base_lh,
+            Self::Paragraph { inlines } => {
+                let lines = wrapped_line_count(inlines_char_count(inlines), available_width, char_w);
+                (lines as f32) * base_lh
+            }
+            Self::BlockQuote { inlines } => {
+                let lines = wrapped_line_count(inlines_char_count(inlines), available_width, char_w);
+                (lines as f32) * base_lh + 12.0 * z
+            }
+            Self::List { items, .. } => {
+                let total_lines: usize = if items.is_empty() {
+                    1
+                } else {
+                    items
+                        .iter()
+                        .map(|item| {
+                            wrapped_line_count(inlines_char_count(item), available_width, char_w)
+                        })
+                        .sum()
+                };
+                (total_lines.max(1) as f32) * base_lh
+            }
             Self::CodeBlock { code, .. } => {
                 let lines = code.lines().count().max(1) as f32;
-                lines * base_lh + 16.0
+                lines * base_lh + 16.0 * z
             }
-            Self::Table { rows, .. } => ((rows.len() + 1) as f32) * TABLE_ROW_HEIGHT,
-            Self::ThematicBreak => 12.0,
+            Self::Table { rows, .. } => ((rows.len() + 1) as f32) * (TABLE_ROW_HEIGHT * z),
+            Self::ThematicBreak => 12.0 * z,
         }
     }
 }
@@ -883,6 +931,21 @@ fn append_inlines_with_links(
     }
 }
 
+fn inlines_char_count(inlines: &[MarkdownInline]) -> usize {
+    inlines
+        .iter()
+        .map(|inline| inline.plain_text().chars().count())
+        .sum()
+}
+
+fn wrapped_line_count(char_count: usize, available_width: f32, approx_char_w: f32) -> usize {
+    if !available_width.is_finite() || available_width <= 0.0 || char_count == 0 {
+        return 1;
+    }
+    let cols = (available_width / approx_char_w.max(1.0)).floor().max(1.0) as usize;
+    char_count.div_ceil(cols).max(1)
+}
+
 fn snap_to_char_boundary(s: &str, byte_idx: usize) -> usize {
     let mut idx = byte_idx.min(s.len());
     while idx > 0 && !s.is_char_boundary(idx) {
@@ -902,6 +965,8 @@ pub struct MarkdownTextBlockDesc {
     pub line_height: f32,
     /// 列表与引用块左缩进。
     pub indent: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
     /// 无障碍名称。
     pub label: String,
     /// 绘制深度键。
@@ -917,6 +982,7 @@ impl MarkdownTextBlockDesc {
             block_gap: MARKDOWN_BLOCK_GAP,
             line_height: MARKDOWN_LINE_HEIGHT,
             indent: MARKDOWN_INDENT,
+            zoom: 1.0,
             label: "Markdown Document".to_owned(),
             z: 500,
         }
@@ -957,36 +1023,124 @@ impl MarkdownTextBlockDesc {
         self
     }
 
+    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
+    #[must_use]
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = sanitize_widget_zoom(zoom);
+        self
+    }
+
+    /// 返回归一化后的有效局部缩放倍率。
+    #[must_use]
+    pub fn effective_zoom(&self) -> f32 {
+        sanitize_widget_zoom(self.zoom)
+    }
+
+    /// 返回缩放后的正文字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_font_size(&self) -> f32 {
+        RICH_TEXT_SIZE * self.effective_zoom()
+    }
+
+    /// 返回缩放后的标题字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_heading_font_size(&self, level: u8) -> f32 {
+        let scale = HEADING_SCALE[(level.clamp(1, 6) - 1) as usize];
+        self.effective_font_size() * scale
+    }
+
+    /// 返回缩放后的围栏代码块字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_code_font_size(&self) -> f32 {
+        ((RICH_TEXT_SIZE - 1.5).max(11.0) * self.effective_zoom()).max(5.5)
+    }
+
+    /// 返回缩放后的正文行高（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_height(&self) -> f32 {
+        let base = if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height
+        } else {
+            MARKDOWN_LINE_HEIGHT
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回缩放后的块间垂直间距（逻辑像素）。
+    #[must_use]
+    pub fn effective_block_gap(&self) -> f32 {
+        let base = if self.block_gap.is_finite() && self.block_gap >= 0.0 {
+            self.block_gap
+        } else {
+            MARKDOWN_BLOCK_GAP
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回缩放后的列表与引用块左缩进（逻辑像素）。
+    #[must_use]
+    pub fn effective_indent(&self) -> f32 {
+        let base = if self.indent.is_finite() && self.indent >= 0.0 {
+            self.indent
+        } else {
+            MARKDOWN_INDENT
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回缩放后的表格行高（逻辑像素）。
+    #[must_use]
+    pub fn effective_table_row_height(&self) -> f32 {
+        TABLE_ROW_HEIGHT * self.effective_zoom()
+    }
+
+    /// 返回缩放后的估算单字符平均宽度（逻辑像素）。
+    #[must_use]
+    pub fn effective_approx_char_width(&self) -> f32 {
+        APPROX_CHAR_WIDTH * self.effective_zoom()
+    }
+
+    /// 返回缩放后的块级容器圆角半径（逻辑像素）。
+    #[must_use]
+    pub fn effective_block_radius(&self) -> f32 {
+        BLOCK_RADIUS * self.effective_zoom()
+    }
+
     /// 计算所有块与链接的确定性布局矩形。
     #[must_use]
     pub fn layout(&self, state: &MarkdownTextBlockState) -> MarkdownLayout {
         let mut block_rects = Vec::with_capacity(state.blocks().len());
         let mut link_rects = Vec::new();
         let mut y = self.rect.origin.y;
+        let zoom = self.effective_zoom();
+        let eff_lh = self.effective_line_height();
+        let eff_gap = self.effective_block_gap();
+        let eff_indent = self.effective_indent();
 
         for (block_index, block) in state.blocks().iter().enumerate() {
             let indent = match block {
-                MarkdownBlock::List { .. } | MarkdownBlock::BlockQuote { .. } => self.indent,
+                MarkdownBlock::List { .. } | MarkdownBlock::BlockQuote { .. } => eff_indent,
                 _ => 0.0,
             };
-            let height = block.estimated_height(self.line_height);
-            let block_rect = Rect::new(
-                self.rect.origin.x + indent,
-                y,
-                (self.rect.size.x - indent).max(0.0),
-                height,
-            );
+            let block_width = (self.rect.size.x - indent).max(0.0);
+            let wrap_width = if self.rect.size.x > 0.0 {
+                block_width
+            } else {
+                f32::INFINITY
+            };
+            let height = block.estimated_height_for_width(eff_lh, zoom, wrap_width);
+            let block_rect = Rect::new(self.rect.origin.x + indent, y, block_width, height);
             block_rects.push(block_rect);
 
             // 为该块内的每个链接估算行内命中矩形。
             self.collect_block_link_rects(block, block_index, block_rect, state, &mut link_rects);
-            y += height + self.block_gap;
+            y += height + eff_gap;
         }
 
         let content_height = if block_rects.is_empty() {
             0.0
         } else {
-            (y - self.block_gap - self.rect.origin.y).max(0.0)
+            (y - eff_gap - self.rect.origin.y).max(0.0)
         };
 
         MarkdownLayout {
@@ -1011,6 +1165,10 @@ impl MarkdownTextBlockDesc {
                 .find(|l| l.id == link_id && l.block_index == block_index)
                 .cloned()
         };
+        let zoom = self.effective_zoom();
+        let eff_lh = self.effective_line_height();
+        let eff_char_w = self.effective_approx_char_width();
+        let eff_table_row_h = self.effective_table_row_height();
 
         match block {
             MarkdownBlock::Heading { inlines, .. }
@@ -1021,48 +1179,61 @@ impl MarkdownTextBlockDesc {
                     block_rect.origin.x,
                     block_rect.origin.y,
                     block_rect.size.x,
-                    block_rect.size.y.min(self.line_height),
+                    block_rect.size.y.min(eff_lh),
+                    eff_char_w,
                     &find_meta,
                     out,
                 );
             }
             MarkdownBlock::List { items, .. } => {
-                for (item_idx, inlines) in items.iter().enumerate() {
-                    let row_y = block_rect.origin.y + (item_idx as f32) * self.line_height;
+                let mut item_y = block_rect.origin.y;
+                let wrap_w = if block_rect.size.x > 0.0 {
+                    block_rect.size.x
+                } else {
+                    f32::INFINITY
+                };
+                for inlines in items {
+                    let item_lines =
+                        wrapped_line_count(inlines_char_count(inlines), wrap_w, eff_char_w);
                     collect_inline_row_links(
                         inlines,
                         block_rect.origin.x,
-                        row_y,
+                        item_y,
                         block_rect.size.x,
-                        self.line_height,
+                        eff_lh,
+                        eff_char_w,
                         &find_meta,
                         out,
                     );
+                    item_y += (item_lines as f32) * eff_lh;
                 }
             }
             MarkdownBlock::Table { headers, rows, .. } => {
                 let col_count = headers.len().max(1);
                 let col_w = block_rect.size.x / (col_count as f32);
+                let cell_pad = 6.0 * zoom;
                 for (col_idx, cell) in headers.iter().enumerate() {
                     collect_inline_row_links(
                         cell,
-                        block_rect.origin.x + (col_idx as f32) * col_w + 6.0,
+                        block_rect.origin.x + (col_idx as f32) * col_w + cell_pad,
                         block_rect.origin.y,
-                        (col_w - 12.0).max(0.0),
-                        TABLE_ROW_HEIGHT,
+                        (col_w - cell_pad * 2.0).max(0.0),
+                        eff_table_row_h,
+                        eff_char_w,
                         &find_meta,
                         out,
                     );
                 }
                 for (row_idx, row) in rows.iter().enumerate() {
-                    let row_y = block_rect.origin.y + ((row_idx + 1) as f32) * TABLE_ROW_HEIGHT;
+                    let row_y = block_rect.origin.y + ((row_idx + 1) as f32) * eff_table_row_h;
                     for (col_idx, cell) in row.iter().enumerate() {
                         collect_inline_row_links(
                             cell,
-                            block_rect.origin.x + (col_idx as f32) * col_w + 6.0,
+                            block_rect.origin.x + (col_idx as f32) * col_w + cell_pad,
                             row_y,
-                            (col_w - 12.0).max(0.0),
-                            TABLE_ROW_HEIGHT,
+                            (col_w - cell_pad * 2.0).max(0.0),
+                            eff_table_row_h,
+                            eff_char_w,
                             &find_meta,
                             out,
                         );
@@ -1074,28 +1245,31 @@ impl MarkdownTextBlockDesc {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn collect_inline_row_links(
     inlines: &[MarkdownInline],
     start_x: f32,
     row_y: f32,
     max_width: f32,
     row_height: f32,
+    approx_char_w: f32,
     find_meta: &dyn Fn(u32) -> Option<MarkdownLink>,
     out: &mut Vec<MarkdownLinkRect>,
 ) {
     let mut cursor_x = start_x;
     let right_edge = start_x + max_width.max(0.0);
+    let min_row_h = row_height.max(6.0);
     for inline in inlines {
-        let width = (inline.plain_text().chars().count() as f32) * APPROX_CHAR_WIDTH;
+        let width = (inline.plain_text().chars().count() as f32) * approx_char_w;
         if let MarkdownInline::Link { link_id, .. } = inline {
             if let Some(meta) = find_meta(*link_id) {
                 let clamped_w = width
-                    .max(APPROX_CHAR_WIDTH)
+                    .max(approx_char_w)
                     .min((right_edge - cursor_x).max(0.0));
                 if clamped_w > 0.0 {
                     out.push(MarkdownLinkRect {
                         link: meta,
-                        rect: Rect::new(cursor_x, row_y, clamped_w, row_height.max(12.0)),
+                        rect: Rect::new(cursor_x, row_y, clamped_w, min_row_h),
                     });
                 }
             }
@@ -1117,7 +1291,11 @@ pub fn shape_markdown_code_blocks(
 ) -> (Vec<ColoredGlyphQuad>, Vec<SpanDecoration>) {
     let mut colored_glyphs = Vec::new();
     let mut decorations = Vec::new();
-    let base_style = TextStyle::monospace((RICH_TEXT_SIZE - 1.5).max(11.0));
+    let zoom = desc.effective_zoom();
+    let eff_lh = desc.effective_line_height();
+    let code_pad_x = 8.0 * zoom;
+    let code_pad_y = 6.0 * zoom;
+    let base_style = TextStyle::monospace(desc.effective_code_font_size());
 
     for (block, block_rect) in state.blocks().iter().zip(&layout.block_rects) {
         if block_rect.origin.y >= desc.rect.max().y {
@@ -1128,10 +1306,10 @@ pub fn shape_markdown_code_blocks(
         };
         let syntax_lang = SyntaxLanguage::from_tag(language.as_deref().unwrap_or(""));
         let mut line_state = LineHighlightState::default();
-        let code_w = (block_rect.size.x - 16.0).max(0.0);
+        let code_w = (block_rect.size.x - code_pad_x * 2.0).max(0.0);
 
         for (line_idx, code_line) in code.lines().enumerate() {
-            let y = block_rect.origin.y + 6.0 + (line_idx as f32) * desc.line_height;
+            let y = block_rect.origin.y + code_pad_y + (line_idx as f32) * eff_lh;
             if y >= desc.rect.max().y || y >= block_rect.max().y {
                 break;
             }
@@ -1139,7 +1317,7 @@ pub fn shape_markdown_code_blocks(
                 highlight_line_stateful(syntax_lang, code_line, line_state);
             line_state = next_state;
             let text_spans = spans_to_text_spans(&syntax_spans, &base_style);
-            let line_rect = Rect::new(block_rect.origin.x + 8.0, y, code_w, desc.line_height);
+            let line_rect = Rect::new(block_rect.origin.x + code_pad_x, y, code_w, eff_lh);
             let rich_desc = RichTextLineDesc::new(line_rect, code_line, text_spans)
                 .with_base_style(base_style.clone())
                 .with_default_color(Token::CODE_TEXT)
@@ -1210,6 +1388,12 @@ pub fn emit_markdown_text_block_colored(
     );
     let mut payloads = Vec::with_capacity(text_glyphs.len() + colored_glyphs.len());
 
+    let zoom = desc.effective_zoom();
+    let radius = desc.effective_block_radius();
+    let eff_lh = desc.effective_line_height();
+    let eff_table_row_h = desc.effective_table_row_height();
+    let eff_char_w = desc.effective_approx_char_width();
+
     // 1. 块级背景与结构装饰图元。
     for (block, rect) in state.blocks().iter().zip(&layout.block_rects) {
         if rect.origin.y >= desc.rect.max().y {
@@ -1229,7 +1413,7 @@ pub fn emit_markdown_text_block_colored(
             MarkdownBlock::CodeBlock { .. } => {
                 primitives.push(outlined(
                     *rect,
-                    BLOCK_RADIUS,
+                    radius,
                     Token::CODE_BG,
                     Token::CONTROL_STROKE,
                     1.0,
@@ -1238,37 +1422,50 @@ pub fn emit_markdown_text_block_colored(
                 ));
             }
             MarkdownBlock::BlockQuote { .. } => {
-                primitives.push(surface(*rect, BLOCK_RADIUS, Token::SURFACE_SUNKEN, desc.z));
+                primitives.push(surface(*rect, radius, Token::SURFACE_SUNKEN, desc.z));
                 primitives.push(surface(
                     Rect::new(
-                        rect.origin.x - 6.0,
-                        rect.origin.y + 2.0,
-                        3.0,
-                        (rect.size.y - 4.0).max(2.0),
+                        rect.origin.x - 6.0 * zoom,
+                        rect.origin.y + 2.0 * zoom,
+                        3.0 * zoom,
+                        (rect.size.y - 4.0 * zoom).max(2.0),
                     ),
-                    1.5,
+                    1.5 * zoom,
                     Token::PRIMARY,
                     desc.z + 1,
                 ));
             }
             MarkdownBlock::List { items, .. } => {
-                for item_idx in 0..items.len() {
-                    let bullet_y = rect.origin.y
-                        + (item_idx as f32) * desc.line_height
-                        + desc.line_height * 0.5
-                        - 2.5;
+                let bullet_size = 5.0 * zoom;
+                let bullet_offset = 10.0 * zoom;
+                let wrap_w = if rect.size.x > 0.0 {
+                    rect.size.x
+                } else {
+                    f32::INFINITY
+                };
+                let mut item_y = rect.origin.y;
+                for inlines in items {
+                    let bullet_y = item_y + eff_lh * 0.5 - bullet_size * 0.5;
                     primitives.push(surface(
-                        Rect::new(rect.origin.x - 10.0, bullet_y, 5.0, 5.0),
-                        2.5,
+                        Rect::new(
+                            rect.origin.x - bullet_offset,
+                            bullet_y,
+                            bullet_size,
+                            bullet_size,
+                        ),
+                        bullet_size * 0.5,
                         Token::TEXT_SECONDARY,
                         desc.z + 1,
                     ));
+                    let item_lines =
+                        wrapped_line_count(inlines_char_count(inlines), wrap_w, eff_char_w);
+                    item_y += (item_lines as f32) * eff_lh;
                 }
             }
             MarkdownBlock::Table { headers, rows, .. } => {
                 primitives.push(outlined(
                     *rect,
-                    BLOCK_RADIUS,
+                    radius,
                     Token::SURFACE,
                     Token::CONTROL_STROKE,
                     1.0,
@@ -1281,7 +1478,7 @@ pub fn emit_markdown_text_block_colored(
                         rect.origin.x + 1.0,
                         rect.origin.y + 1.0,
                         (rect.size.x - 2.0).max(0.0),
-                        (TABLE_ROW_HEIGHT - 1.0).max(0.0),
+                        (eff_table_row_h - 1.0).max(0.0),
                     ),
                     0.0,
                     Token::HEADER_BG,
@@ -1289,7 +1486,7 @@ pub fn emit_markdown_text_block_colored(
                 ));
                 // 水平行分隔线。
                 for row_idx in 1..=rows.len() {
-                    let sep_y = rect.origin.y + (row_idx as f32) * TABLE_ROW_HEIGHT;
+                    let sep_y = rect.origin.y + (row_idx as f32) * eff_table_row_h;
                     primitives.push(surface(
                         Rect::new(rect.origin.x, sep_y, rect.size.x, 1.0),
                         0.0,
@@ -1334,9 +1531,9 @@ pub fn emit_markdown_text_block_colored(
             desc.rect.origin.x + start_frac * desc.rect.size.x,
             desc.rect.origin.y,
             sel_w.min(desc.rect.size.x),
-            desc.line_height.min(desc.rect.size.y),
+            eff_lh.min(desc.rect.size.y),
         );
-        primitives.push(surface(sel_rect, 2.0, Token::SELECTION, desc.z + 2));
+        primitives.push(surface(sel_rect, 2.0 * zoom, Token::SELECTION, desc.z + 2));
     }
 
     // 3. 链接下划线装饰。
@@ -1398,7 +1595,7 @@ pub fn emit_markdown_text_block_colored(
     }
     primitives.push(focus_ring(
         desc.rect,
-        BLOCK_RADIUS,
+        radius,
         Token::FOCUS_RING,
         2.0,
         desc.z + 5,

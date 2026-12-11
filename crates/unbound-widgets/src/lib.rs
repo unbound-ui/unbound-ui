@@ -1114,8 +1114,24 @@ pub use chart::{
     SeriesKind, TOOLTIP_SIZE, emit_chart,
 };
 pub use checkbox::{CheckState, CheckboxDesc, CheckboxTokens};
+/// 控件局部缩放倍率的最小安全下限。
+pub const WIDGET_ZOOM_MIN: f32 = 0.5;
+/// 控件局部缩放倍率的最大安全上限。
+pub const WIDGET_ZOOM_MAX: f32 = 3.0;
+
+/// 归一化控件局部缩放倍率：非有限值回退 `1.0`，其余钳制到 `0.5..=3.0`。
+#[must_use]
+pub fn sanitize_widget_zoom(zoom: f32) -> f32 {
+    if zoom.is_finite() {
+        zoom.clamp(WIDGET_ZOOM_MIN, WIDGET_ZOOM_MAX)
+    } else {
+        1.0
+    }
+}
+
 pub use code_block::{
-    CODE_GUTTER, CODE_LINE_HEIGHT, COPY_CONFIRM_SECONDS, CodeBlockDesc, CodeBlockState,
+    CODE_DEFAULT_FONT_SIZE, CODE_GUTTER, CODE_LINE_HEIGHT, COPY_CONFIRM_SECONDS, CodeBlockDesc,
+    CodeBlockState,
     CodeLanguage, CodeSpan, SyntaxToken, advance_block_comment_state, emit_code_block,
     emit_code_block_colored, highlight_line, highlight_line_for_language,
     highlight_line_to_text_spans, highlight_line_with_language, highlight_line_with_state,
@@ -1125,7 +1141,8 @@ pub use code_editor::{
     CODE_EDITOR_DEFAULT_FONT_SIZE, CODE_EDITOR_MAX_UNDO_SNAPSHOTS,
     CODE_EDITOR_MAX_UNDO_TOTAL_BYTES, CodeEditorDesc, CodeEditorState, CodeHighlightProvider,
     CodeHighlightSpan, CodeHighlighter, LanguageHighlighter, char_display_cols, emit_code_editor,
-    emit_code_editor_colored, gutter_width_for_digits, gutter_width_for_lines,
+    emit_code_editor_colored, gutter_width_for_digits, gutter_width_for_digits_zoomed,
+    gutter_width_for_lines,
     line_visual_cols_up_to, monospace_col_advance, render_code_editor_with_blink,
     render_code_editor_with_colored_glyphs,
 };

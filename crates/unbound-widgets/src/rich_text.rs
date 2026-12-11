@@ -19,7 +19,7 @@ use unbound_theme::Token;
 
 use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, WidgetOutput};
+use crate::{ControlState, WidgetOutput, sanitize_widget_zoom};
 
 /// 已解析 Markdown 的默认正文字号。
 pub const RICH_TEXT_SIZE: f32 = 14.0;
@@ -60,6 +60,12 @@ impl BlockKind {
         }
     }
 
+    /// 按局部缩放倍率派生的块行高（逻辑像素）。
+    #[must_use]
+    pub fn line_height_for_zoom(self, zoom: f32) -> f32 {
+        self.line_height() * sanitize_widget_zoom(zoom)
+    }
+
     /// 该块是否在文本背后绘制表面背景。
     #[must_use]
     pub fn background(self) -> Option<Token> {
@@ -94,15 +100,22 @@ impl RichBlock {
     /// 应用行内覆盖之前的块基础样式。
     #[must_use]
     pub fn base_style(&self) -> TextStyle {
+        self.base_style_for_zoom(1.0)
+    }
+
+    /// 按局部缩放倍率派生的块基础样式。
+    #[must_use]
+    pub fn base_style_for_zoom(&self, zoom: f32) -> TextStyle {
+        let z = sanitize_widget_zoom(zoom);
         match self.kind {
             BlockKind::Heading(level) => {
                 let mut style = TextStyle::sized(
-                    RICH_TEXT_SIZE * HEADING_SCALE[(level.clamp(1, 6) - 1) as usize],
+                    RICH_TEXT_SIZE * z * HEADING_SCALE[(level.clamp(1, 6) - 1) as usize],
                 );
                 style.weight = 700;
                 style
             }
-            _ => TextStyle::sized(RICH_TEXT_SIZE),
+            _ => TextStyle::sized(RICH_TEXT_SIZE * z),
         }
     }
 }
@@ -287,6 +300,8 @@ pub struct RichTextDesc {
     pub gap: f32,
     /// 列表项与引用块的前导缩进。
     pub indent: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -300,6 +315,7 @@ impl RichTextDesc {
             label: String::new(),
             gap: 8.0,
             indent: 18.0,
+            zoom: 1.0,
             z: 500,
         }
     }
@@ -311,17 +327,78 @@ impl RichTextDesc {
         self
     }
 
+    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
+    #[must_use]
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = sanitize_widget_zoom(zoom);
+        self
+    }
+
+    /// 返回归一化后的有效局部缩放倍率。
+    #[must_use]
+    pub fn effective_zoom(&self) -> f32 {
+        sanitize_widget_zoom(self.zoom)
+    }
+
+    /// 返回缩放后的基准正文字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_font_size(&self) -> f32 {
+        RICH_TEXT_SIZE * self.effective_zoom()
+    }
+
+    /// 返回缩放后的块间垂直间距（逻辑像素）。
+    #[must_use]
+    pub fn effective_gap(&self) -> f32 {
+        let base = if self.gap.is_finite() && self.gap >= 0.0 {
+            self.gap
+        } else {
+            8.0
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回缩放后的列表与引用块前导缩进（逻辑像素）。
+    #[must_use]
+    pub fn effective_indent(&self) -> f32 {
+        let base = if self.indent.is_finite() && self.indent >= 0.0 {
+            self.indent
+        } else {
+            18.0
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回缩放后的块级表面圆角半径（逻辑像素）。
+    #[must_use]
+    pub fn effective_block_radius(&self) -> f32 {
+        BLOCK_RADIUS * self.effective_zoom()
+    }
+
+    /// 返回按当前局部缩放倍率派生的指定块类型行高。
+    #[must_use]
+    pub fn line_height_for_block(&self, kind: BlockKind) -> f32 {
+        kind.line_height_for_zoom(self.effective_zoom())
+    }
+
+    /// 返回按当前局部缩放倍率派生的指定块基础文本样式。
+    #[must_use]
+    pub fn base_style_for_block(&self, block: &RichBlock) -> TextStyle {
+        block.base_style_for_zoom(self.effective_zoom())
+    }
+
     /// 根据已测量的各块高度进行布局。
     #[must_use]
     pub fn layout(&self, document: &RichDocument, heights: &[f32]) -> Vec<Rect> {
         let mut out = Vec::with_capacity(document.blocks.len());
         let mut y = self.rect.origin.y;
+        let eff_indent = self.effective_indent();
+        let eff_gap = self.effective_gap();
         for (block, height) in document.blocks.iter().zip(heights) {
             if y >= self.rect.max().y {
                 break;
             }
             let indent = match block.kind {
-                BlockKind::Bullet | BlockKind::Quote => self.indent,
+                BlockKind::Bullet | BlockKind::Quote => eff_indent,
                 _ => 0.0,
             };
             out.push(Rect::new(
@@ -330,7 +407,7 @@ impl RichTextDesc {
                 (self.rect.size.x - indent).max(0.0),
                 *height,
             ));
-            y += height + self.gap;
+            y += height + eff_gap;
         }
         out
     }
@@ -348,14 +425,19 @@ pub fn emit_rich_text(
 ) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(layout.len() * 2 + rich_glyphs.len());
     let mut payloads = Vec::with_capacity(rich_glyphs.len());
+    let zoom = desc.effective_zoom();
+    let radius = desc.effective_block_radius();
+    let quote_offset = 4.0 * zoom;
+    let quote_width = 3.0 * zoom;
+    let quote_radius = 1.5 * zoom;
     for (block, rect) in document.blocks.iter().zip(layout) {
         if let Some(fill) = block.kind.background() {
-            // 围栏代码块与代码容器同规格：4px 圆角 + 1px `ControlStrokeColorDefault` 描边；
+            // 围栏代码块与代码容器同规格：4px 基准圆角 + 1px `ControlStrokeColorDefault` 描边；
             // 引用块只是次级表面，保持无描边。
             if block.kind == BlockKind::Code {
                 primitives.push(outlined(
                     *rect,
-                    BLOCK_RADIUS,
+                    radius,
                     fill,
                     Token::CONTROL_STROKE,
                     BLOCK_BORDER,
@@ -363,13 +445,18 @@ pub fn emit_rich_text(
                     desc.z,
                 ));
             } else {
-                primitives.push(surface(*rect, BLOCK_RADIUS, fill, desc.z));
+                primitives.push(surface(*rect, radius, fill, desc.z));
             }
         }
         if block.kind == BlockKind::Quote {
             primitives.push(surface(
-                Rect::new(rect.origin.x - 4.0, rect.origin.y, 3.0, rect.size.y),
-                1.5,
+                Rect::new(
+                    rect.origin.x - quote_offset,
+                    rect.origin.y,
+                    quote_width,
+                    rect.size.y,
+                ),
+                quote_radius,
                 Token::PRIMARY,
                 desc.z + 1,
             ));

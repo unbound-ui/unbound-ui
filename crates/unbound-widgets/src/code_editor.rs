@@ -21,7 +21,7 @@ use crate::code_block::{
 use crate::primitive::{focus_ring, glyphs, glyphs_colored, outlined, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
 
 /// 编辑器容器圆角，对齐 WinUI `ControlCornerRadius`（4）。
 const EDITOR_RADIUS: f32 = 4.0;
@@ -54,11 +54,18 @@ pub fn monospace_col_advance(font_size: f32) -> f32 {
     (fs * 0.6).max(4.0)
 }
 
+/// 根据行号位数、字号与局部缩放倍率计算行号槽自然宽度（逻辑像素）。
+#[must_use]
+pub fn gutter_width_for_digits_zoomed(digits: usize, font_size: f32, zoom: f32) -> f32 {
+    let z = sanitize_widget_zoom(zoom);
+    let col_w = monospace_col_advance(font_size);
+    (digits.max(1) as f32 * col_w + 16.0 * z).max(32.0 * z)
+}
+
 /// 根据行号位数与字号计算行号槽自然宽度（逻辑像素）。
 #[must_use]
 pub fn gutter_width_for_digits(digits: usize, font_size: f32) -> f32 {
-    let col_w = monospace_col_advance(font_size);
-    (digits.max(1) as f32 * col_w + 16.0).max(32.0)
+    gutter_width_for_digits_zoomed(digits, font_size, 1.0)
 }
 
 /// 根据总行数与字号计算行号槽自然宽度（逻辑像素）。
@@ -142,6 +149,7 @@ pub(crate) fn effective_line_height(line_height: f32, rect_height: f32) -> f32 {
 }
 
 /// 在给定矩形宽度下计算钳制后的有效行号槽宽度。
+#[cfg(test)]
 #[must_use]
 pub(crate) fn effective_gutter_width(rect_width: f32, line_count: usize, font_size: f32) -> f32 {
     let natural = gutter_width_for_lines(line_count, font_size);
@@ -152,16 +160,22 @@ pub(crate) fn effective_gutter_width(rect_width: f32, line_count: usize, font_si
     }
 }
 
-/// 按滚动偏移与视口高度计算可见行区间 `[first_line, end_line)`。
+/// 按滚动偏移、视口高度与垂直内边距计算可见行区间 `[first_line, end_line)`。
 #[must_use]
-pub(crate) fn visible_line_range(
+pub(crate) fn visible_line_range_with_padding(
     rect_height: f32,
     scroll_y: f32,
     line_height: f32,
+    padding_y: f32,
     line_count: usize,
 ) -> (usize, usize) {
     let total = line_count.max(1);
     let line_h = effective_line_height(line_height, rect_height);
+    let pad_y = if padding_y.is_finite() && padding_y >= 0.0 {
+        padding_y
+    } else {
+        CODE_EDITOR_PADDING_Y
+    };
     let sy = if scroll_y.is_finite() {
         scroll_y.max(0.0)
     } else {
@@ -169,7 +183,7 @@ pub(crate) fn visible_line_range(
     };
     let first_line = ((sy / line_h).floor().max(0.0) as usize).min(total.saturating_sub(1));
     let view_h = if rect_height.is_finite() && rect_height > 0.0 {
-        (rect_height - CODE_EDITOR_PADDING_Y * 2.0).max(line_h)
+        (rect_height - pad_y * 2.0).max(line_h)
     } else {
         line_h
     };
@@ -177,6 +191,7 @@ pub(crate) fn visible_line_range(
     let end_line = first_line.saturating_add(visible_rows).min(total);
     (first_line, end_line)
 }
+
 
 /// 单行内的词法高亮片段（按字符列区间 `[start_col, end_col)` 着色）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -370,6 +385,8 @@ pub struct CodeEditorState {
     pub line_height: f32,
     /// 字号（逻辑像素）。
     pub font_size: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
     /// 拖拽选区起始锚点 `(line, col)`。
     pub drag_anchor: Option<(usize, usize)>,
     undo_stack: Vec<EditorSnapshot>,
@@ -395,6 +412,7 @@ impl Default for CodeEditorState {
             drag_selecting: false,
             line_height: CODE_LINE_HEIGHT,
             font_size: CODE_EDITOR_DEFAULT_FONT_SIZE,
+            zoom: 1.0,
             drag_anchor: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -420,6 +438,7 @@ impl PartialEq for CodeEditorState {
             && self.drag_selecting == other.drag_selecting
             && self.line_height == other.line_height
             && self.font_size == other.font_size
+            && self.zoom == other.zoom
             && self.drag_anchor == other.drag_anchor
             && self.undo_stack == other.undo_stack
             && self.redo_stack == other.redo_stack
@@ -513,10 +532,52 @@ impl CodeEditorState {
         self.source.len()
     }
 
+    #[must_use]
+    fn effective_zoom(&self) -> f32 {
+        sanitize_widget_zoom(self.zoom)
+    }
+
+    #[must_use]
+    fn effective_font_size(&self) -> f32 {
+        let base = if self.font_size.is_finite() && self.font_size > 0.0 {
+            self.font_size
+        } else {
+            CODE_EDITOR_DEFAULT_FONT_SIZE
+        };
+        base * self.effective_zoom()
+    }
+
+    #[must_use]
+    fn effective_line_height_for_rect(&self, rect_height: f32) -> f32 {
+        let base = if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height
+        } else {
+            CODE_LINE_HEIGHT
+        };
+        effective_line_height(base * self.effective_zoom(), rect_height)
+    }
+
+    #[must_use]
+    fn effective_padding_y(&self) -> f32 {
+        CODE_EDITOR_PADDING_Y * self.effective_zoom()
+    }
+
+    #[must_use]
+    fn effective_text_gap_x(&self) -> f32 {
+        CODE_EDITOR_TEXT_GAP_X * self.effective_zoom()
+    }
+
     /// 将屏幕指针坐标命中测试为 `(line, char_col)`（正确处理滚动偏移、制表符与 CJK 宽字符）。
     #[must_use]
     pub fn hit_test_line_col(&self, rect: Rect, pos: Vec2) -> (usize, usize) {
-        let gutter_w = effective_gutter_width(rect.width(), self.line_count(), self.font_size);
+        let digits = (self.line_count().max(1).ilog10() as usize + 1).max(3);
+        let natural =
+            gutter_width_for_digits_zoomed(digits, self.effective_font_size(), self.effective_zoom());
+        let gutter_w = if rect.width().is_finite() && rect.width() > 0.0 {
+            natural.min((rect.width() * 0.35).max(0.0))
+        } else {
+            0.0
+        };
         self.hit_test_line_col_with_gutter(rect, pos, gutter_w)
     }
 
@@ -529,7 +590,9 @@ impl CodeEditorState {
         gutter_w: f32,
     ) -> (usize, usize) {
         let count = self.line_count();
-        let line_h = effective_line_height(self.line_height, rect.height());
+        let line_h = self.effective_line_height_for_rect(rect.height());
+        let pad_y = self.effective_padding_y();
+        let text_gap_x = self.effective_text_gap_x();
         let sy = if self.scroll_y.is_finite() {
             self.scroll_y.max(0.0)
         } else {
@@ -540,7 +603,7 @@ impl CodeEditorState {
         } else {
             0.0
         };
-        let rel_y = (pos.y - (rect.origin.y + CODE_EDITOR_PADDING_Y) + sy).max(0.0);
+        let rel_y = (pos.y - (rect.origin.y + pad_y) + sy).max(0.0);
         let raw_line = if rel_y.is_finite() {
             (rel_y / line_h).floor() as usize
         } else {
@@ -548,9 +611,9 @@ impl CodeEditorState {
         };
         let line_idx = raw_line.min(count.saturating_sub(1));
 
-        let text_origin_x = rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
+        let text_origin_x = rect.origin.x + gutter_w + text_gap_x;
         let rel_x = (pos.x - text_origin_x + sx).max(0.0);
-        let col_w = monospace_col_advance(self.font_size);
+        let col_w = monospace_col_advance(self.effective_font_size());
         let line = self.line_str(line_idx).unwrap_or("");
         let mut visual_col = 0usize;
         let mut char_idx = 0usize;
@@ -770,8 +833,9 @@ impl CodeEditorState {
 
     /// 向上翻页并同步滚动视口。
     pub fn page_up(&mut self, viewport_height: f32, extend_selection: bool) {
-        let line_h = effective_line_height(self.line_height, viewport_height);
-        let view_h = (viewport_height - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
+        let line_h = self.effective_line_height_for_rect(viewport_height);
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport_height - pad_y * 2.0).max(line_h);
         let page_lines = (view_h / line_h).floor().max(1.0) as usize;
         let target_line = self.cursor_line.saturating_sub(page_lines);
         self.move_cursor_to(target_line, self.cursor_col, extend_selection);
@@ -785,8 +849,9 @@ impl CodeEditorState {
 
     /// 向下翻页并同步滚动视口。
     pub fn page_down(&mut self, viewport_height: f32, extend_selection: bool) {
-        let line_h = effective_line_height(self.line_height, viewport_height);
-        let view_h = (viewport_height - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
+        let line_h = self.effective_line_height_for_rect(viewport_height);
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport_height - pad_y * 2.0).max(line_h);
         let page_lines = (view_h / line_h).floor().max(1.0) as usize;
         let max_line = self.line_count().saturating_sub(1);
         let target_line = self.cursor_line.saturating_add(page_lines).min(max_line);
@@ -805,8 +870,9 @@ impl CodeEditorState {
         if !delta_lines.is_finite() {
             return;
         }
-        let line_h = effective_line_height(self.line_height, viewport_height);
-        let view_h = (viewport_height - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
+        let line_h = self.effective_line_height_for_rect(viewport_height);
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport_height - pad_y * 2.0).max(line_h);
         let max_scroll = (self.line_count() as f32 * line_h - view_h).max(0.0);
         let base = if self.scroll_y.is_finite() {
             self.scroll_y
@@ -831,14 +897,24 @@ impl CodeEditorState {
 
     /// 调整垂直与水平滚动偏移以确保当前光标处于视口可见范围内。
     pub fn ensure_cursor_visible(&mut self, viewport: Rect) {
-        let gutter_w = effective_gutter_width(viewport.width(), self.line_count(), self.font_size);
+        let digits = (self.line_count().max(1).ilog10() as usize + 1).max(3);
+        let natural =
+            gutter_width_for_digits_zoomed(digits, self.effective_font_size(), self.effective_zoom());
+        let gutter_w = if viewport.width().is_finite() && viewport.width() > 0.0 {
+            natural.min((viewport.width() * 0.35).max(0.0))
+        } else {
+            0.0
+        };
         self.ensure_cursor_visible_with_gutter(viewport, gutter_w);
     }
 
     /// 按显式行号槽宽度调整垂直与水平滚动偏移，确保光标处于可见文本区内。
     pub(crate) fn ensure_cursor_visible_with_gutter(&mut self, viewport: Rect, gutter_w: f32) {
-        let line_h = effective_line_height(self.line_height, viewport.height());
-        let view_h = (viewport.height() - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
+        let zoom = self.effective_zoom();
+        let line_h = self.effective_line_height_for_rect(viewport.height());
+        let pad_y = self.effective_padding_y();
+        let text_gap_x = self.effective_text_gap_x();
+        let view_h = (viewport.height() - pad_y * 2.0).max(line_h);
         let cursor_top = self.cursor_line as f32 * line_h;
         let cursor_bottom = cursor_top + line_h;
         if !self.scroll_y.is_finite() {
@@ -849,8 +925,8 @@ impl CodeEditorState {
         } else if cursor_bottom > self.scroll_y + view_h {
             self.scroll_y = (cursor_bottom - view_h).max(0.0);
         }
-        let view_w = (viewport.width() - gutter_w - CODE_EDITOR_TEXT_GAP_X - 8.0).max(16.0);
-        let col_w = monospace_col_advance(self.font_size);
+        let view_w = (viewport.width() - gutter_w - text_gap_x - 8.0 * zoom).max(16.0 * zoom);
+        let col_w = monospace_col_advance(self.effective_font_size());
         let line = self.line_str(self.cursor_line).unwrap_or("");
         let visual_col = line_visual_cols_up_to(line, self.cursor_col);
         let cursor_x = visual_col as f32 * col_w;
@@ -1298,7 +1374,8 @@ impl CodeEditorState {
             .with_ime_preedit(self.ime_preedit.clone(), self.ime_cursor)
             .with_scroll(Vec2::new(self.scroll_x, self.scroll_y))
             .with_font_size(self.font_size)
-            .with_line_height(self.line_height);
+            .with_line_height(self.line_height)
+            .with_zoom(self.zoom);
         desc.search_match_count = self.search_matches.len();
         desc
     }
@@ -1341,6 +1418,10 @@ pub struct CodeEditorDesc {
     pub font_size: f32,
     /// 行高（逻辑像素）。
     pub line_height: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
+    /// 是否由调用方显式指定过行高（未显式设置时调整字号自动派生行高）。
+    line_height_explicit: bool,
     /// 需要高亮条带标注的 0-based 行号列表（诊断/指令高亮）。
     pub highlight_lines: Vec<usize>,
     /// 可选的外部词法高亮提供器。
@@ -1381,6 +1462,8 @@ impl CodeEditorDesc {
             ime_cursor: None,
             font_size: CODE_EDITOR_DEFAULT_FONT_SIZE,
             line_height: CODE_LINE_HEIGHT,
+            zoom: 1.0,
+            line_height_explicit: false,
             highlight_lines: Vec::new(),
             highlighter: None,
             scroll: Vec2::ZERO,
@@ -1484,18 +1567,94 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 设置正文字号。
+    /// 设置正文字号；若尚未显式调用 [`Self::with_line_height`]，按默认行高比自动派生行高。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
+        if !self.line_height_explicit && font_size.is_finite() && font_size > 0.0 {
+            self.line_height = font_size * (CODE_LINE_HEIGHT / CODE_EDITOR_DEFAULT_FONT_SIZE);
+        }
         self
     }
 
-    /// 设置行高。
+    /// 设置行高（显式覆盖自动派生行高）。
     #[must_use]
     pub fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
+        self.line_height_explicit = true;
         self
+    }
+
+    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
+    #[must_use]
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = sanitize_widget_zoom(zoom);
+        self
+    }
+
+    /// 返回归一化后的有效局部缩放倍率。
+    #[must_use]
+    pub fn effective_zoom(&self) -> f32 {
+        sanitize_widget_zoom(self.zoom)
+    }
+
+    /// 返回按局部缩放倍率联动后的有效正文字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_font_size(&self) -> f32 {
+        let base = if self.font_size.is_finite() && self.font_size > 0.0 {
+            self.font_size
+        } else {
+            CODE_EDITOR_DEFAULT_FONT_SIZE
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的未钳制行高（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_height_unclamped(&self) -> f32 {
+        let base = if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height
+        } else {
+            CODE_LINE_HEIGHT
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回在给定矩形高度下钳制后的有效行高（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_height_for_rect(&self, rect_height: f32) -> f32 {
+        effective_line_height(self.effective_line_height_unclamped(), rect_height)
+    }
+
+    /// 返回按局部缩放倍率联动后的垂直内边距（逻辑像素）。
+    #[must_use]
+    pub fn effective_padding_y(&self) -> f32 {
+        CODE_EDITOR_PADDING_Y * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的行号槽到代码首列间距（逻辑像素）。
+    #[must_use]
+    pub fn effective_text_gap_x(&self) -> f32 {
+        CODE_EDITOR_TEXT_GAP_X * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的容器圆角半径（逻辑像素）。
+    #[must_use]
+    pub fn effective_border_radius(&self) -> f32 {
+        EDITOR_RADIUS * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的有效行号字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_number_font_size(&self) -> f32 {
+        let z = self.effective_zoom();
+        (self.effective_font_size() - 1.0 * z).max(5.0)
+    }
+
+    /// 返回按局部缩放倍率联动后的水平裁剪内缩距离（逻辑像素）。
+    #[must_use]
+    pub fn effective_clip_inset(&self) -> f32 {
+        4.0 * self.effective_zoom()
     }
 
     /// 附加需要高亮条带标注的 0-based 行号列表（诊断/指令高亮）。
@@ -1564,10 +1723,14 @@ impl CodeEditorDesc {
         num_digits.max(self.min_gutter_digits.max(1))
     }
 
-    /// 按当前描述符的行号规则计算钳制后的有效行号槽宽度。
+    /// 按当前描述符的行号规则与局部缩放倍率计算钳制后的有效行号槽宽度。
     #[must_use]
-    pub(crate) fn effective_gutter_width(&self, rect_width: f32, total_lines: usize) -> f32 {
-        let natural = gutter_width_for_digits(self.gutter_digits(total_lines), self.font_size);
+    pub fn effective_gutter_width(&self, rect_width: f32, total_lines: usize) -> f32 {
+        let natural = gutter_width_for_digits_zoomed(
+            self.gutter_digits(total_lines),
+            self.effective_font_size(),
+            self.effective_zoom(),
+        );
         if rect_width.is_finite() && rect_width > 0.0 {
             natural.min((rect_width * 0.35).max(0.0))
         } else {
@@ -1744,9 +1907,13 @@ fn render_code_editor_chrome<'a>(
     let payloads = Vec::with_capacity(glyph_capacity);
 
     let line_count = desc.line_count.max(1);
-    let line_h = effective_line_height(desc.line_height, desc.rect.height());
+    let line_h = desc.effective_line_height_for_rect(desc.rect.height());
     let gutter_w = desc.effective_gutter_width(desc.rect.width(), line_count);
-    let col_w = monospace_col_advance(desc.font_size);
+    let col_w = monospace_col_advance(desc.effective_font_size());
+    let pad_y = desc.effective_padding_y();
+    let text_gap_x = desc.effective_text_gap_x();
+    let clip_inset = desc.effective_clip_inset();
+    let radius = desc.effective_border_radius();
     let scroll_y = if desc.scroll.y.is_finite() {
         desc.scroll.y.max(0.0)
     } else {
@@ -1757,12 +1924,17 @@ fn render_code_editor_chrome<'a>(
     } else {
         0.0
     };
-    let (first_line, end_line) =
-        visible_line_range(desc.rect.height(), scroll_y, desc.line_height, line_count);
+    let (first_line, end_line) = visible_line_range_with_padding(
+        desc.rect.height(),
+        scroll_y,
+        desc.effective_line_height_unclamped(),
+        pad_y,
+        line_count,
+    );
 
-    let text_origin_x = desc.rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
-    let text_clip_left = desc.rect.origin.x + gutter_w + 4.0;
-    let text_clip_right = (desc.rect.max().x - 4.0).max(text_clip_left);
+    let text_origin_x = desc.rect.origin.x + gutter_w + text_gap_x;
+    let text_clip_left = desc.rect.origin.x + gutter_w + clip_inset;
+    let text_clip_right = (desc.rect.max().x - clip_inset).max(text_clip_left);
     let x_for_line_col = |line_idx: usize, line_opt: Option<&str>, col: usize| -> f32 {
         if let Some(layout) = shaped_lookup(line_idx) {
             text_origin_x + layout.x_for_col(col) - scroll_x
@@ -1771,7 +1943,7 @@ fn render_code_editor_chrome<'a>(
         }
     };
     let line_y_for = |line_idx: usize| -> f32 {
-        desc.rect.origin.y + CODE_EDITOR_PADDING_Y + line_idx as f32 * line_h - scroll_y
+        desc.rect.origin.y + pad_y + line_idx as f32 * line_h - scroll_y
     };
     let is_line_visible = |line_idx: usize| -> bool {
         if line_idx < first_line || line_idx >= end_line {
@@ -1781,7 +1953,7 @@ fn render_code_editor_chrome<'a>(
         y + line_h > desc.rect.origin.y && y < desc.rect.max().y
     };
 
-    // 槽位 0：容器背景与描边（CODE_BG 底、4px 圆角、1px 描边）。
+    // 槽位 0：容器背景与描边（CODE_BG 底、按 zoom 缩放圆角、1px 描边）。
     let border = if state.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else if state.phase == PointerPhase::Hovered {
@@ -1791,7 +1963,7 @@ fn render_code_editor_chrome<'a>(
     };
     primitives.push(outlined(
         desc.rect,
-        EDITOR_RADIUS,
+        radius,
         Token::CODE_BG,
         border,
         EDITOR_BORDER,
@@ -2016,7 +2188,7 @@ fn render_code_editor_chrome<'a>(
     // 槽位 6：焦点环。
     primitives.push(focus_ring(
         desc.rect,
-        EDITOR_RADIUS,
+        radius,
         Token::FOCUS_RING,
         2.0,
         desc.z + 3,

@@ -17,7 +17,7 @@ use crate::code_editor::monospace_col_advance;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
 
 /// 每行固定显示的字节数（16 字节分组对齐：前 8 字节 + 间隔 + 后 8 字节）。
 pub const HEX_VIEW_BYTES_PER_ROW: usize = 16;
@@ -243,6 +243,40 @@ fn effective_hex_line_height(line_height: f32, rect_height: f32) -> f32 {
     }
 }
 
+/// 按滚动偏移、视口高度与垂直内边距计算可见行区间 `[first_row, end_row)`（O(1) 虚拟裁剪）。
+#[must_use]
+pub fn visible_hex_row_range_with_padding(
+    rect_height: f32,
+    scroll_y: f32,
+    line_height: f32,
+    padding_y: f32,
+    row_count: usize,
+) -> (usize, usize) {
+    if row_count == 0 {
+        return (0, 0);
+    }
+    let line_h = effective_hex_line_height(line_height, rect_height);
+    let pad_y = if padding_y.is_finite() && padding_y >= 0.0 {
+        padding_y
+    } else {
+        HEX_VIEW_PADDING_Y
+    };
+    let sy = if scroll_y.is_finite() {
+        scroll_y.max(0.0)
+    } else {
+        0.0
+    };
+    let first_row = ((sy / line_h).floor().max(0.0) as usize).min(row_count.saturating_sub(1));
+    let view_h = if rect_height.is_finite() && rect_height > 0.0 {
+        (rect_height - pad_y * 2.0).max(line_h)
+    } else {
+        line_h
+    };
+    let visible_rows = (view_h / line_h).ceil() as usize + 1;
+    let end_row = first_row.saturating_add(visible_rows).min(row_count);
+    (first_row, end_row)
+}
+
 /// 按滚动偏移与视口高度计算可见行区间 `[first_row, end_row)`（O(1) 虚拟裁剪）。
 #[must_use]
 pub fn visible_hex_row_range(
@@ -251,24 +285,13 @@ pub fn visible_hex_row_range(
     line_height: f32,
     row_count: usize,
 ) -> (usize, usize) {
-    if row_count == 0 {
-        return (0, 0);
-    }
-    let line_h = effective_hex_line_height(line_height, rect_height);
-    let sy = if scroll_y.is_finite() {
-        scroll_y.max(0.0)
-    } else {
-        0.0
-    };
-    let first_row = ((sy / line_h).floor().max(0.0) as usize).min(row_count.saturating_sub(1));
-    let view_h = if rect_height.is_finite() && rect_height > 0.0 {
-        (rect_height - HEX_VIEW_PADDING_Y * 2.0).max(line_h)
-    } else {
-        line_h
-    };
-    let visible_rows = (view_h / line_h).ceil() as usize + 1;
-    let end_row = first_row.saturating_add(visible_rows).min(row_count);
-    (first_row, end_row)
+    visible_hex_row_range_with_padding(
+        rect_height,
+        scroll_y,
+        line_height,
+        HEX_VIEW_PADDING_Y,
+        row_count,
+    )
 }
 
 /// [`HexViewDesc`] 的预计算列几何布局。
@@ -280,6 +303,10 @@ pub struct HexViewLayout {
     pub col_w: f32,
     /// 有效行高。
     pub line_h: f32,
+    /// 有效水平内边距。
+    pub padding_x: f32,
+    /// 有效垂直内边距。
+    pub padding_y: f32,
     /// 偏移地址列起始 X。
     pub offset_x: f32,
     /// Hex 数据列起始 X。
@@ -294,28 +321,35 @@ impl HexViewLayout {
     /// 计算给定描述符的列布局与可见行范围。
     #[must_use]
     pub fn compute(desc: &HexViewDesc) -> Self {
-        let col_w = monospace_col_advance(desc.font_size);
-        let line_h = effective_hex_line_height(desc.line_height, desc.rect.height());
-        let gutter_w = (10.0 * col_w + HEX_VIEW_PADDING_X * 2.0).min((desc.rect.width() * 0.35).max(0.0));
+        let eff_font_size = desc.effective_font_size();
+        let eff_line_height = desc.effective_line_height_unclamped();
+        let padding_x = desc.effective_padding_x();
+        let padding_y = desc.effective_padding_y();
+        let col_w = monospace_col_advance(eff_font_size);
+        let line_h = effective_hex_line_height(eff_line_height, desc.rect.height());
+        let gutter_w = (10.0 * col_w + padding_x * 2.0).min((desc.rect.width() * 0.35).max(0.0));
         let scroll_x = if desc.scroll.x.is_finite() {
             desc.scroll.x.max(0.0)
         } else {
             0.0
         };
-        let offset_x = desc.rect.origin.x + HEX_VIEW_PADDING_X;
-        let hex_x = desc.rect.origin.x + gutter_w + HEX_VIEW_PADDING_X - scroll_x;
+        let offset_x = desc.rect.origin.x + padding_x;
+        let hex_x = desc.rect.origin.x + gutter_w + padding_x - scroll_x;
         // 16 字节分组 Hex 列共占 48 列字符宽（16*2 + 15 单空格 + 1 分组空格），留 2 列间距后接 ASCII 列。
         let ascii_x = hex_x + 50.0 * col_w;
-        let visible_rows = visible_hex_row_range(
+        let visible_rows = visible_hex_row_range_with_padding(
             desc.rect.height(),
             desc.scroll.y,
-            desc.line_height,
+            eff_line_height,
+            padding_y,
             desc.row_count(),
         );
         Self {
             gutter_w,
             col_w,
             line_h,
+            padding_x,
+            padding_y,
             offset_x,
             hex_x,
             ascii_x,
@@ -360,7 +394,7 @@ impl HexViewLayout {
         } else {
             0.0
         };
-        let rel_y = pos.y - (rect.origin.y + HEX_VIEW_PADDING_Y) + sy;
+        let rel_y = pos.y - (rect.origin.y + self.padding_y) + sy;
         if rel_y < 0.0 || !rel_y.is_finite() {
             return None;
         }
@@ -404,6 +438,8 @@ pub struct HexViewState {
     pub line_height: f32,
     /// 字号（逻辑像素）。
     pub font_size: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
 }
 
 impl Default for HexViewState {
@@ -415,6 +451,7 @@ impl Default for HexViewState {
             selection_range: None,
             line_height: HEX_VIEW_DEFAULT_LINE_HEIGHT,
             font_size: HEX_VIEW_DEFAULT_FONT_SIZE,
+            zoom: 1.0,
         }
     }
 }
@@ -456,6 +493,24 @@ impl HexViewState {
         self.selected_byte.map(|b| b / HEX_VIEW_BYTES_PER_ROW)
     }
 
+    /// 计算当前状态在给定视口高度下的有效行高（含局部缩放）。
+    #[must_use]
+    fn effective_line_height(&self, viewport_height: f32) -> f32 {
+        let zoom = sanitize_widget_zoom(self.zoom);
+        let base = if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height
+        } else {
+            HEX_VIEW_DEFAULT_LINE_HEIGHT
+        };
+        effective_hex_line_height(base * zoom, viewport_height)
+    }
+
+    /// 计算当前状态的有效垂直内边距（含局部缩放）。
+    #[must_use]
+    fn effective_padding_y(&self) -> f32 {
+        HEX_VIEW_PADDING_Y * sanitize_widget_zoom(self.zoom)
+    }
+
     /// 将视口滚动到指定字节偏移所在行。
     pub fn scroll_to_offset(&mut self, offset: usize, viewport_height: f32, total_len: usize) {
         if total_len == 0 {
@@ -464,8 +519,9 @@ impl HexViewState {
         }
         let row_count = total_len.div_ceil(HEX_VIEW_BYTES_PER_ROW);
         let row = (offset.min(total_len - 1)) / HEX_VIEW_BYTES_PER_ROW;
-        let line_h = effective_hex_line_height(self.line_height, viewport_height);
-        let view_h = (viewport_height - HEX_VIEW_PADDING_Y * 2.0).max(line_h);
+        let line_h = self.effective_line_height(viewport_height);
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport_height - pad_y * 2.0).max(line_h);
         let max_scroll = (row_count as f32 * line_h - view_h).max(0.0);
         let row_top = row as f32 * line_h;
         let row_bottom = row_top + line_h;
@@ -484,8 +540,9 @@ impl HexViewState {
         if !delta_rows.is_finite() || row_count == 0 {
             return;
         }
-        let line_h = effective_hex_line_height(self.line_height, viewport_height);
-        let view_h = (viewport_height - HEX_VIEW_PADDING_Y * 2.0).max(line_h);
+        let line_h = self.effective_line_height(viewport_height);
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport_height - pad_y * 2.0).max(line_h);
         let max_scroll = (row_count as f32 * line_h - view_h).max(0.0);
         let base = if self.scroll_y.is_finite() {
             self.scroll_y
@@ -517,6 +574,10 @@ pub struct HexViewDesc {
     pub font_size: f32,
     /// 行高（逻辑像素）。
     pub line_height: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
+    /// 是否由调用方显式指定过行高（未显式设置时调整字号自动派生行高）。
+    line_height_explicit: bool,
     /// 无障碍标签。
     pub label: String,
     /// 基础 z-index。
@@ -537,6 +598,8 @@ impl HexViewDesc {
             scroll: Vec2::ZERO,
             font_size: HEX_VIEW_DEFAULT_FONT_SIZE,
             line_height: HEX_VIEW_DEFAULT_LINE_HEIGHT,
+            zoom: 1.0,
+            line_height_explicit: false,
             label: "Hex View".to_owned(),
             z: 600,
         }
@@ -583,18 +646,82 @@ impl HexViewDesc {
         self
     }
 
-    /// 设置字号。
+    /// 设置字号；若尚未显式调用 [`Self::with_line_height`]，按默认行高比自动派生行高。
     #[must_use]
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
+        if !self.line_height_explicit && font_size.is_finite() && font_size > 0.0 {
+            self.line_height =
+                font_size * (HEX_VIEW_DEFAULT_LINE_HEIGHT / HEX_VIEW_DEFAULT_FONT_SIZE);
+        }
         self
     }
 
-    /// 设置行高。
+    /// 设置行高（显式覆盖自动派生行高）。
     #[must_use]
     pub fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
+        self.line_height_explicit = true;
         self
+    }
+
+    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
+    #[must_use]
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = sanitize_widget_zoom(zoom);
+        self
+    }
+
+    /// 返回归一化后的有效局部缩放倍率。
+    #[must_use]
+    pub fn effective_zoom(&self) -> f32 {
+        sanitize_widget_zoom(self.zoom)
+    }
+
+    /// 返回按局部缩放倍率联动后的有效字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_font_size(&self) -> f32 {
+        let base = if self.font_size.is_finite() && self.font_size > 0.0 {
+            self.font_size
+        } else {
+            HEX_VIEW_DEFAULT_FONT_SIZE
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的未钳制行高（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_height_unclamped(&self) -> f32 {
+        let base = if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height
+        } else {
+            HEX_VIEW_DEFAULT_LINE_HEIGHT
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回在当前矩形高度下钳制后的有效行高（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_height(&self) -> f32 {
+        effective_hex_line_height(self.effective_line_height_unclamped(), self.rect.height())
+    }
+
+    /// 返回按局部缩放倍率联动后的水平内边距（逻辑像素）。
+    #[must_use]
+    pub fn effective_padding_x(&self) -> f32 {
+        HEX_VIEW_PADDING_X * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的垂直内边距（逻辑像素）。
+    #[must_use]
+    pub fn effective_padding_y(&self) -> f32 {
+        HEX_VIEW_PADDING_Y * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的容器圆角半径（逻辑像素）。
+    #[must_use]
+    pub fn effective_radius(&self) -> f32 {
+        HEX_VIEW_RADIUS * self.effective_zoom()
     }
 
     /// 设置无障碍标签。
@@ -613,10 +740,11 @@ impl HexViewDesc {
     /// 计算当前视口可见行区间 `[first_row, end_row)`。
     #[must_use]
     pub fn visible_row_range(&self) -> (usize, usize) {
-        visible_hex_row_range(
+        visible_hex_row_range_with_padding(
             self.rect.height(),
             self.scroll.y,
-            self.line_height,
+            self.effective_line_height_unclamped(),
+            self.effective_padding_y(),
             self.row_count(),
         )
     }
@@ -716,14 +844,17 @@ pub fn emit_hex_view(
     let mut payloads = Vec::with_capacity(total_glyphs);
 
     let layout = HexViewLayout::compute(desc);
+    let zoom = desc.effective_zoom();
+    let radius = desc.effective_radius();
+    let clip_inset = 4.0 * zoom;
     let total_len = desc.data.len();
     let scroll_y = if desc.scroll.y.is_finite() {
         desc.scroll.y.max(0.0)
     } else {
         0.0
     };
-    let clip_left = desc.rect.origin.x + layout.gutter_w + 4.0;
-    let clip_right = (desc.rect.max().x - 4.0).max(clip_left);
+    let clip_left = desc.rect.origin.x + layout.gutter_w + clip_inset;
+    let clip_right = (desc.rect.max().x - clip_inset).max(clip_left);
 
     let border = if state.disabled {
         Token::CONTROL_DISABLED_BORDER
@@ -734,7 +865,7 @@ pub fn emit_hex_view(
     };
     primitives.push(outlined(
         desc.rect,
-        HEX_VIEW_RADIUS,
+        radius,
         Token::CODE_BG,
         border,
         HEX_VIEW_BORDER,
@@ -768,7 +899,7 @@ pub fn emit_hex_view(
             break;
         }
         let row_bytes = (total_len - row_start).min(HEX_VIEW_BYTES_PER_ROW);
-        let y = desc.rect.origin.y + HEX_VIEW_PADDING_Y + row as f32 * layout.line_h - scroll_y;
+        let y = desc.rect.origin.y + layout.padding_y + row as f32 * layout.line_h - scroll_y;
         if y + layout.line_h <= desc.rect.origin.y || y >= desc.rect.max().y {
             continue;
         }
@@ -813,7 +944,7 @@ pub fn emit_hex_view(
 
     primitives.push(focus_ring(
         desc.rect,
-        HEX_VIEW_RADIUS,
+        radius,
         Token::FOCUS_RING,
         2.0,
         desc.z + 3,
@@ -908,6 +1039,7 @@ impl UiWidget for HexViewDesc {
         if self.line_height.is_finite() && self.line_height > 0.0 {
             state.line_height = self.line_height;
         }
+        state.zoom = self.effective_zoom();
         state
     }
 
@@ -918,6 +1050,7 @@ impl UiWidget for HexViewDesc {
         if self.line_height.is_finite() && self.line_height > 0.0 {
             state.line_height = self.line_height;
         }
+        state.zoom = self.effective_zoom();
         let total = self.data.len();
         if let Some(sel) = state.selected_byte
             && (total == 0 || sel >= total)
@@ -941,6 +1074,7 @@ impl UiWidget for HexViewDesc {
                 desc.scroll = Vec2::new(state.scroll_x, state.scroll_y);
                 desc.font_size = state.font_size;
                 desc.line_height = state.line_height;
+                desc.zoom = state.zoom;
                 if let Some(offset) = desc.hit_test_byte_offset(*pos) {
                     state.select_byte(offset, total_len);
                     state.scroll_to_offset(offset, rect.height(), total_len);
@@ -970,19 +1104,19 @@ impl UiWidget for HexViewDesc {
                     KeyName::Named("Home") => 0,
                     KeyName::Named("End") => total_len - 1,
                     KeyName::Named("PageUp") => {
-                        let line_h = effective_hex_line_height(state.line_height, rect.height());
-                        let page_rows =
-                            ((rect.height() - HEX_VIEW_PADDING_Y * 2.0).max(line_h) / line_h)
-                                .floor()
-                                .max(1.0) as usize;
+                        let line_h = state.effective_line_height(rect.height());
+                        let pad_y = state.effective_padding_y();
+                        let page_rows = ((rect.height() - pad_y * 2.0).max(line_h) / line_h)
+                            .floor()
+                            .max(1.0) as usize;
                         cur.saturating_sub(page_rows * HEX_VIEW_BYTES_PER_ROW)
                     }
                     KeyName::Named("PageDown") => {
-                        let line_h = effective_hex_line_height(state.line_height, rect.height());
-                        let page_rows =
-                            ((rect.height() - HEX_VIEW_PADDING_Y * 2.0).max(line_h) / line_h)
-                                .floor()
-                                .max(1.0) as usize;
+                        let line_h = state.effective_line_height(rect.height());
+                        let pad_y = state.effective_padding_y();
+                        let page_rows = ((rect.height() - pad_y * 2.0).max(line_h) / line_h)
+                            .floor()
+                            .max(1.0) as usize;
                         cur.saturating_add(page_rows * HEX_VIEW_BYTES_PER_ROW)
                             .min(total_len - 1)
                     }
@@ -1011,8 +1145,12 @@ impl UiWidget for HexViewDesc {
         desc.scroll = Vec2::new(state.scroll_x, state.scroll_y);
         desc.font_size = state.font_size;
         desc.line_height = state.line_height;
+        desc.zoom = state.zoom;
 
         let layout = HexViewLayout::compute(&desc);
+        let zoom = desc.effective_zoom();
+        let eff_font_size = desc.effective_font_size();
+        let clip_inset = 4.0 * zoom;
         let (first_row, end_row) = layout.visible_rows;
         let total_len = desc.data.len();
         let scroll_y = if desc.scroll.y.is_finite() {
@@ -1020,8 +1158,8 @@ impl UiWidget for HexViewDesc {
         } else {
             0.0
         };
-        let clip_left = rect.origin.x + layout.gutter_w + 4.0;
-        let clip_right = (rect.max().x - 4.0).max(clip_left);
+        let clip_left = rect.origin.x + layout.gutter_w + clip_inset;
+        let clip_right = (rect.max().x - clip_inset).max(clip_left);
 
         let mut buckets: Vec<(Token, Vec<GlyphQuad>)> = Vec::with_capacity(6);
         if first_row < end_row && total_len > 0 {
@@ -1032,7 +1170,7 @@ impl UiWidget for HexViewDesc {
             for (idx, row_slice) in chunk.chunks(HEX_VIEW_BYTES_PER_ROW).enumerate() {
                 let row = first_row + idx;
                 let row_offset = vis_offset + idx * HEX_VIEW_BYTES_PER_ROW;
-                let y = rect.origin.y + HEX_VIEW_PADDING_Y + row as f32 * layout.line_h - scroll_y;
+                let y = rect.origin.y + layout.padding_y + row as f32 * layout.line_h - scroll_y;
                 if y + layout.line_h <= rect.origin.y || y >= rect.max().y {
                     continue;
                 }
@@ -1042,13 +1180,13 @@ impl UiWidget for HexViewDesc {
                 let addr_r = Rect::new(
                     layout.offset_x,
                     y,
-                    (layout.gutter_w - HEX_VIEW_PADDING_X).max(8.0),
+                    (layout.gutter_w - layout.padding_x).max(8.0 * zoom),
                     layout.line_h,
                 );
                 let addr_quads = text_ctx.shape_line_monospace(
                     &addr_str,
                     addr_r,
-                    desc.font_size,
+                    eff_font_size,
                     400,
                     AlignX::Left,
                     AlignY::Middle,
@@ -1067,7 +1205,7 @@ impl UiWidget for HexViewDesc {
                     .shape_line_monospace(
                         &hex_str,
                         hex_r,
-                        desc.font_size,
+                        eff_font_size,
                         400,
                         AlignX::Left,
                         AlignY::Middle,
@@ -1088,7 +1226,7 @@ impl UiWidget for HexViewDesc {
                     .shape_line_monospace(
                         &ascii_str,
                         ascii_r,
-                        desc.font_size,
+                        eff_font_size,
                         400,
                         AlignX::Left,
                         AlignY::Middle,
