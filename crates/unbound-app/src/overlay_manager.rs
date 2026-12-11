@@ -427,7 +427,20 @@ impl OverlayManager {
             }
         }
         self.newly_declared.clear();
-        self.prune_anchors(anchor_alive, focus, tree)
+        let clipped_nodes: Vec<u64> = self
+            .stack
+            .entries()
+            .iter()
+            .filter(|entry| entry.anchor_clipped && entry.kind.light_dismiss())
+            .map(|entry| entry.node)
+            .collect();
+        let mut pruned = self.prune_anchors(anchor_alive, focus, tree);
+        for node in clipped_nodes {
+            if self.close(node, focus, tree) && !pruned.contains(&node) {
+                pruned.push(node);
+            }
+        }
+        pruned
     }
 
     /// 打开浮层时向 [`FocusManager`] 登记作用域陷阱与恢复栈条目。

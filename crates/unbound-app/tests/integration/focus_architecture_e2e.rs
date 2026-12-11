@@ -748,6 +748,7 @@ fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
         ) -> EventOutcome {
             if let AppEvent::Click { node, .. } = event {
                 self.clicks.push(node);
+                return EventOutcome::stopping(DirtyFlags::NONE);
             }
             EventOutcome::new(DirtyFlags::NONE)
         }

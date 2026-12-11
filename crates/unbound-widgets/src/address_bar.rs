@@ -4792,6 +4792,12 @@ where
                     edit_r.size.y,
                 ],
             )
+        } else if state.search_focused {
+            let sr = layout.search_rect.unwrap_or(desc.rect);
+            TextInputMode::active_with_cursor_area(
+                true,
+                [sr.origin.x, sr.origin.y, sr.size.x, sr.size.y],
+            )
         } else {
             TextInputMode::None
         };

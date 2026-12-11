@@ -1361,6 +1361,12 @@ impl<'a> ViewBuilder<'a> {
                 .cursor_icon(NodeCursorIcon::Default);
         }
 
+        let scoped_scrim_key = self.scoped_key(spec.scrim_key);
+        if scoped_scrim_key != effective_key {
+            self.collector
+                .hit_owners
+                .insert(scoped_scrim_key, effective_key);
+        }
         let scope = unbound_input::FocusScope::new(modal_scope_id)
             .with_navigation(unbound_input::TabNavigationMode::Cycle);
         self.focus_scope(scope, |vb| {

@@ -5287,6 +5287,8 @@ pub enum WidgetSpec {
     FocusScopeBegin(FocusScope),
     /// 声明式焦点作用域结束标记。
     FocusScopeEnd,
+    /// 已预布局完成的原始控件输出（按声明顺序在 `layout_pending` 中写入收集器）。
+    RawOutput(Box<WidgetOutput>),
 }
 
 /// 单个延迟控件及其由布局引擎求解的节点。
@@ -5645,7 +5647,6 @@ impl<'a> ViewBuilder<'a> {
     pub fn focus_scope(&mut self, scope: FocusScope, build: impl FnOnce(&mut Self)) {
         let node = self.parent;
         let z_base = self.z_base;
-        self.collector.begin_focus_scope(scope);
         self.pending.push(PendingWidget {
             key: scope.id.raw(),
             node,
@@ -5653,7 +5654,6 @@ impl<'a> ViewBuilder<'a> {
             z_base,
         });
         build(self);
-        self.collector.end_focus_scope();
         self.pending.push(PendingWidget {
             key: 0,
             node,
@@ -5724,7 +5724,16 @@ impl<'a> ViewBuilder<'a> {
             output.focusable = false;
         }
         self.resolve_output_icons(&mut output);
-        self.collector.push(key, output);
+        if self.pending.is_empty() {
+            self.collector.push(key, output);
+        } else {
+            self.pending.push(PendingWidget {
+                key,
+                node: self.parent,
+                spec: WidgetSpec::RawOutput(Box::new(output)),
+                z_base: self.z_base,
+            });
+        }
     }
 
     /// 向运行时统一基础设施注册一个 [`unbound_widgets::ScrollableArea`]。
@@ -6995,6 +7004,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::FocusScopeBegin(_)
             | WidgetSpec::FocusScopeEnd
+            | WidgetSpec::RawOutput(_)
             | WidgetSpec::MarqueeOverlay { .. }
             | WidgetSpec::AcrylicBackdrop { .. }
             | WidgetSpec::SurfaceChrome(_)
@@ -16975,14 +16985,33 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // 浮层先于底层聚焦节点响应 Escape（当焦点不在顶层可按 Escape 关闭的浮层子树内时）。
+        // 浮层与聚焦控件的 Escape 三段降级（第 2 段：聚焦文本/编辑态控件 → 第 3 段：顶层可关闭浮层）：
+        // 仅当聚焦控件未消费 Escape 时由 OverlayManager 关闭顶层浮层，避免向 `app.reduce` 泄漏 `Key(Escape)`。
         if pressed
             && key == AppKey::Escape
-            && self.overlays.has_escape_dismissible_above_focus(
-                self.ctx.focused_raw(),
-                |focused, top_overlay| self.is_node_descendant_of_overlay(focused, top_overlay),
-            )
+            && self.overlays.top_escape_dismissible_layer().is_some()
         {
+            if self.ctx.is_text_input_active()
+                && let Some(focused_key) = self.ctx.focused_raw()
+                && let Some((rect, widget)) = self.mounted_widgets.get(&focused_key).cloned()
+            {
+                let mut chord = InputChord::named("Escape");
+                chord.ctrl = modifiers.ctrl;
+                chord.shift = modifiers.shift;
+                chord.alt = modifiers.alt;
+                chord.meta = modifiers.meta;
+                let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+                let mut store = self.widget_state.borrow_mut();
+                let consumed = widget.reduce_erased(focused_key, rect, &w_evt, &mut store);
+                drop(store);
+                if consumed {
+                    let _ = self.sync_form_binding(focused_key);
+                    self.force_rebuild = true;
+                    flags = flags.merge(DirtyFlags::ALL);
+                    self.mark(flags);
+                    return (flags, true);
+                }
+            }
             if let Some(node) = self
                 .overlays
                 .handle_escape(&mut self.focus, self.collector.focus_tree())
@@ -17060,6 +17089,14 @@ impl<A: Application> AppRuntime<A> {
         // 文本编辑保护键（裸字符 / Shift+字符 / 编辑导航键）在文本输入激活态下不再继续落入 L4/L5 快捷键；
         // 但返回 `consumed = false`，确保原生窗口层（如 `window_host_core`）继续向运行时补发 `AppEvent::Text`。
         if pressed && text_edit_protected {
+            if !dispatched_to_app && !occludes_workspace {
+                let outcome = self.dispatch_outcome(AppEvent::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                });
+                flags = flags.merge(outcome.dirty);
+            }
             if self.dismiss_managed_tooltip(true) {
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
@@ -20752,6 +20789,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::FocusScopeBegin(_)
                     | WidgetSpec::FocusScopeEnd
+                    | WidgetSpec::RawOutput(_)
                     | WidgetSpec::MarqueeOverlay { .. }
                     | WidgetSpec::AcrylicBackdrop { .. }
                     | WidgetSpec::SurfaceChrome(_)

@@ -68,7 +68,6 @@ pub(super) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
     out
 }
 
-
 /// 布局求解期按父容器可用宽度动态测量的文本节点类型（普通换行段落或自动换行富文本）。
 #[derive(Clone, Copy)]
 enum MeasurableText<'a> {
@@ -434,6 +433,9 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::FocusScopeEnd => {
                     self.collector.end_focus_scope();
+                }
+                WidgetSpec::RawOutput(out) => {
+                    self.collector.push(entry.key, (**out).clone());
                 }
                 WidgetSpec::MarqueeOverlay { .. } => self.emit_marquee_overlay(entry, ctx),
                 WidgetSpec::AcrylicBackdrop { .. } => self.emit_acrylic_backdrop(entry, ctx),
