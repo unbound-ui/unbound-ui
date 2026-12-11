@@ -145,6 +145,7 @@ pub enum FluentIcon {
     // ── Actions ──
     Refresh,
     RotateCw,
+    RotateCcw,
     ResetView,
     Search,
     Plus,
@@ -153,6 +154,7 @@ pub enum FluentIcon {
     Close,
     Check,
     Save,
+    SaveAs,
     Download,
     Upload,
     Share,
@@ -161,6 +163,7 @@ pub enum FluentIcon {
     Edit,
     Rename,
     Copy,
+    Duplicate,
     Cut,
     Paste,
     Undo,
@@ -177,6 +180,8 @@ pub enum FluentIcon {
     ZoomIn,
     ZoomOut,
     Sync,
+    SelectAll,
+    SelectInvert,
 
     // ── Files ──
     Folder,
@@ -193,6 +198,7 @@ pub enum FluentIcon {
     Videos,
     Video,
     Archive,
+    Extract,
     Drive,
     Computer,
     Desktop,
@@ -221,6 +227,8 @@ pub enum FluentIcon {
     Heart,
     Star,
     StarFilled,
+    FlipHorizontal,
+    FlipVertical,
 
     // ── Status ──
     Info,
@@ -289,6 +297,27 @@ pub enum FluentIcon {
     Square,
     Fullscreen,
     FullscreenExit,
+    AlignLeft,
+    AlignCenterH,
+    AlignRight,
+    AlignTop,
+    AlignCenterV,
+    AlignBottom,
+    DistributeH,
+    DistributeV,
+    BringToFront,
+    SendToBack,
+    BringForward,
+    SendBackward,
+    FitToScreen,
+    ActualSize,
+    FitWidth,
+    FitHeight,
+    DotGrid,
+    Minimap,
+    Masonry,
+    LayoutRow,
+    LayoutColumn,
 }
 
 impl FluentIcon {
@@ -444,6 +473,35 @@ impl FluentIcon {
         Self::Accessibility,
         Self::Fullscreen,
         Self::FullscreenExit,
+        Self::RotateCcw,
+        Self::SaveAs,
+        Self::Duplicate,
+        Self::SelectAll,
+        Self::SelectInvert,
+        Self::Extract,
+        Self::FlipHorizontal,
+        Self::FlipVertical,
+        Self::AlignLeft,
+        Self::AlignCenterH,
+        Self::AlignRight,
+        Self::AlignTop,
+        Self::AlignCenterV,
+        Self::AlignBottom,
+        Self::DistributeH,
+        Self::DistributeV,
+        Self::BringToFront,
+        Self::SendToBack,
+        Self::BringForward,
+        Self::SendBackward,
+        Self::FitToScreen,
+        Self::ActualSize,
+        Self::FitWidth,
+        Self::FitHeight,
+        Self::DotGrid,
+        Self::Minimap,
+        Self::Masonry,
+        Self::LayoutRow,
+        Self::LayoutColumn,
     ];
 
     /// 返回 Rust 枚举变体名（供 Showcase 搜索与一键复制）。
@@ -600,7 +658,46 @@ impl FluentIcon {
             Self::Accessibility => "Accessibility",
             Self::Fullscreen => "Fullscreen",
             Self::FullscreenExit => "FullscreenExit",
+            Self::RotateCcw => "RotateCcw",
+            Self::SaveAs => "SaveAs",
+            Self::Duplicate => "Duplicate",
+            Self::SelectAll => "SelectAll",
+            Self::SelectInvert => "SelectInvert",
+            Self::Extract => "Extract",
+            Self::FlipHorizontal => "FlipHorizontal",
+            Self::FlipVertical => "FlipVertical",
+            Self::AlignLeft => "AlignLeft",
+            Self::AlignCenterH => "AlignCenterH",
+            Self::AlignRight => "AlignRight",
+            Self::AlignTop => "AlignTop",
+            Self::AlignCenterV => "AlignCenterV",
+            Self::AlignBottom => "AlignBottom",
+            Self::DistributeH => "DistributeH",
+            Self::DistributeV => "DistributeV",
+            Self::BringToFront => "BringToFront",
+            Self::SendToBack => "SendToBack",
+            Self::BringForward => "BringForward",
+            Self::SendBackward => "SendBackward",
+            Self::FitToScreen => "FitToScreen",
+            Self::ActualSize => "ActualSize",
+            Self::FitWidth => "FitWidth",
+            Self::FitHeight => "FitHeight",
+            Self::DotGrid => "DotGrid",
+            Self::Minimap => "Minimap",
+            Self::Masonry => "Masonry",
+            Self::LayoutRow => "LayoutRow",
+            Self::LayoutColumn => "LayoutColumn",
         }
+    }
+
+    /// 按 PascalCase 枚举变体名查找对应的 [`FluentIcon`]（未命中返回 `None`）。
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        let trimmed = name.trim();
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|icon| icon.name() == trimmed)
     }
 
     /// 返回所属分类。
@@ -657,7 +754,12 @@ impl FluentIcon {
             | Self::Ellipsis
             | Self::ZoomIn
             | Self::ZoomOut
-            | Self::Sync => FluentIconCategory::Actions,
+            | Self::Sync
+            | Self::RotateCcw
+            | Self::SaveAs
+            | Self::Duplicate
+            | Self::SelectAll
+            | Self::SelectInvert => FluentIconCategory::Actions,
 
             Self::Folder
             | Self::FolderOpen
@@ -676,7 +778,8 @@ impl FluentIcon {
             | Self::Drive
             | Self::Computer
             | Self::Desktop
-            | Self::Cloud => FluentIconCategory::Files,
+            | Self::Cloud
+            | Self::Extract => FluentIconCategory::Files,
 
             Self::Play
             | Self::Pause
@@ -698,7 +801,9 @@ impl FluentIcon {
             | Self::Bookmark
             | Self::Heart
             | Self::Star
-            | Self::StarFilled => FluentIconCategory::Editing,
+            | Self::StarFilled
+            | Self::FlipHorizontal
+            | Self::FlipVertical => FluentIconCategory::Editing,
 
             Self::Info
             | Self::Warning
@@ -763,7 +868,28 @@ impl FluentIcon {
             | Self::Checkbox
             | Self::Square
             | Self::Fullscreen
-            | Self::FullscreenExit => FluentIconCategory::Layout,
+            | Self::FullscreenExit
+            | Self::AlignLeft
+            | Self::AlignCenterH
+            | Self::AlignRight
+            | Self::AlignTop
+            | Self::AlignCenterV
+            | Self::AlignBottom
+            | Self::DistributeH
+            | Self::DistributeV
+            | Self::BringToFront
+            | Self::SendToBack
+            | Self::BringForward
+            | Self::SendBackward
+            | Self::FitToScreen
+            | Self::ActualSize
+            | Self::FitWidth
+            | Self::FitHeight
+            | Self::DotGrid
+            | Self::Minimap
+            | Self::Masonry
+            | Self::LayoutRow
+            | Self::LayoutColumn => FluentIconCategory::Layout,
         }
     }
 
@@ -1273,6 +1399,114 @@ impl FluentIcon {
             ),
             Self::FullscreenExit => FluentGlyphSpec::stroke(
                 "M7.5 3.5V7.5H3.5M16.5 7.5H12.5V3.5M12.5 16.5V12.5H16.5M3.5 12.5H7.5V16.5",
+                None,
+            ),
+            Self::RotateCcw => {
+                FluentGlyphSpec::stroke("M4.2 6.2A6.5 6.5 0 1 1 3.6 11.3M3.8 3V6.6H7.4", None)
+            }
+            Self::SaveAs => FluentGlyphSpec::stroke(
+                "M10 16.5H4.5A1 1 0 0 1 3.5 15.5V4.5A1 1 0 0 1 4.5 3.5H13.5L16.5 6.5V10M6.5 3.5V7.5H12.5V3.5M6.5 16.5V12H9.5M14.5 12V17M12 14.5H17",
+                None,
+            ),
+            Self::Duplicate => FluentGlyphSpec::stroke(
+                "M8 6.5H15A1.5 1.5 0 0 1 16.5 8V15A1.5 1.5 0 0 1 15 16.5H8A1.5 1.5 0 0 1 6.5 15V8A1.5 1.5 0 0 1 8 6.5ZM13.5 6.5V5A1.5 1.5 0 0 0 12 3.5H5A1.5 1.5 0 0 0 3.5 5V12A1.5 1.5 0 0 0 5 13.5H6.5M11.5 9.5V13.5M9.5 11.5H13.5",
+                None,
+            ),
+            Self::SelectAll => FluentGlyphSpec::stroke(
+                "M3.5 6V4.5A1 1 0 0 1 4.5 3.5H6M9 3.5H11M14 3.5H15.5A1 1 0 0 1 16.5 4.5V6M16.5 9V11M16.5 14V15.5A1 1 0 0 1 15.5 16.5H14M11 16.5H9M6 16.5H4.5A1 1 0 0 1 3.5 15.5V14M3.5 11V9M7 7H13V13H7Z",
+                None,
+            ),
+            Self::SelectInvert => FluentGlyphSpec::stroke(
+                "M4.5 3.5H15.5A1 1 0 0 1 16.5 4.5V15.5A1 1 0 0 1 15.5 16.5H4.5A1 1 0 0 1 3.5 15.5V4.5A1 1 0 0 1 4.5 3.5ZM16 4L4 16M7.5 16L16 7.5M11.5 16L16 11.5",
+                None,
+            ),
+            Self::Extract => FluentGlyphSpec::stroke(
+                "M4 10.5V15A1.5 1.5 0 0 0 5.5 16.5H14.5A1.5 1.5 0 0 0 16 15V10.5M10 12.5V3.5M6.8 6.7L10 3.5L13.2 6.7",
+                None,
+            ),
+            Self::FlipHorizontal => {
+                FluentGlyphSpec::stroke("M10 3V17M7.5 5.5L3 14.5H7.5ZM12.5 5.5L17 14.5H12.5Z", None)
+            }
+            Self::FlipVertical => {
+                FluentGlyphSpec::stroke("M3 10H17M5.5 7.5L14.5 3V7.5ZM5.5 12.5L14.5 17V12.5Z", None)
+            }
+            Self::AlignLeft => FluentGlyphSpec::stroke(
+                "M3.5 3V17M6.5 5.5H16V8.5H6.5ZM6.5 11.5H12.5V14.5H6.5Z",
+                None,
+            ),
+            Self::AlignCenterH => FluentGlyphSpec::stroke(
+                "M10 3V5.5M10 8.5V11.5M10 14.5V17M4.5 5.5H15.5V8.5H4.5ZM6.5 11.5H13.5V14.5H6.5Z",
+                None,
+            ),
+            Self::AlignRight => FluentGlyphSpec::stroke(
+                "M16.5 3V17M4 5.5H13.5V8.5H4ZM7.5 11.5H13.5V14.5H7.5Z",
+                None,
+            ),
+            Self::AlignTop => FluentGlyphSpec::stroke(
+                "M3 3.5H17M5.5 6.5H8.5V16H5.5ZM11.5 6.5H14.5V12.5H11.5Z",
+                None,
+            ),
+            Self::AlignCenterV => FluentGlyphSpec::stroke(
+                "M3 10H5.5M8.5 10H11.5M14.5 10H17M5.5 4.5H8.5V15.5H5.5ZM11.5 6.5H14.5V13.5H11.5Z",
+                None,
+            ),
+            Self::AlignBottom => FluentGlyphSpec::stroke(
+                "M3 16.5H17M5.5 4H8.5V13.5H5.5ZM11.5 7.5H14.5V13.5H11.5Z",
+                None,
+            ),
+            Self::DistributeH => {
+                FluentGlyphSpec::stroke("M3.5 3.5V16.5M16.5 3.5V16.5M8 6H12V14H8Z", None)
+            }
+            Self::DistributeV => {
+                FluentGlyphSpec::stroke("M3.5 3.5H16.5M3.5 16.5H16.5M6 8H14V12H6Z", None)
+            }
+            Self::BringToFront => FluentGlyphSpec::stroke(
+                "M7 7H13V13H7ZM3.5 9.5V3.5H9.5V7M3.5 9.5H7M10.5 13V16.5H16.5V10.5H13",
+                None,
+            ),
+            Self::SendToBack => FluentGlyphSpec::stroke(
+                "M3.5 3.5H9.5V9.5H3.5ZM10.5 10.5H16.5V16.5H10.5ZM9.5 7H13V10.5M7 9.5V13H10.5",
+                None,
+            ),
+            Self::BringForward => {
+                FluentGlyphSpec::stroke("M3.5 3.5H12.5V12.5H3.5ZM12.5 7.5H16.5V16.5H7.5V12.5", None)
+            }
+            Self::SendBackward => {
+                FluentGlyphSpec::stroke("M7.5 7.5H16.5V16.5H7.5ZM7.5 12.5H3.5V3.5H12.5V7.5", None)
+            }
+            Self::FitToScreen => FluentGlyphSpec::stroke(
+                "M3.5 7V4.5A1 1 0 0 1 4.5 3.5H7M13 3.5H15.5A1 1 0 0 1 16.5 4.5V7M16.5 13V15.5A1 1 0 0 1 15.5 16.5H13M7 16.5H4.5A1 1 0 0 1 3.5 15.5V13M7.5 7.5H12.5V12.5H7.5Z",
+                None,
+            ),
+            Self::ActualSize => FluentGlyphSpec::stroke(
+                "M4.5 7.2L6 6V14M10 8.2H10.01M10 11.8H10.01M13.5 7.2L15 6V14",
+                None,
+            ),
+            Self::FitWidth => FluentGlyphSpec::stroke(
+                "M3.5 4V16M16.5 4V16M6.5 10H13.5M8.5 7.8L6.2 10L8.5 12.2M11.5 7.8L13.8 10L11.5 12.2",
+                None,
+            ),
+            Self::FitHeight => FluentGlyphSpec::stroke(
+                "M4 3.5H16M4 16.5H16M10 6.5V13.5M7.8 8.5L10 6.2L12.2 8.5M7.8 11.5L10 13.8L12.2 11.5",
+                None,
+            ),
+            Self::DotGrid => FluentGlyphSpec::filled(
+                "M5 3.75A1.25 1.25 0 1 0 5.01 3.75ZM10 3.75A1.25 1.25 0 1 0 10.01 3.75ZM15 3.75A1.25 1.25 0 1 0 15.01 3.75ZM5 8.75A1.25 1.25 0 1 0 5.01 8.75ZM10 8.75A1.25 1.25 0 1 0 10.01 8.75ZM15 8.75A1.25 1.25 0 1 0 15.01 8.75ZM5 13.75A1.25 1.25 0 1 0 5.01 13.75ZM10 13.75A1.25 1.25 0 1 0 10.01 13.75ZM15 13.75A1.25 1.25 0 1 0 15.01 13.75Z",
+            ),
+            Self::Minimap => FluentGlyphSpec::stroke(
+                "M4 4H16A1.5 1.5 0 0 1 17.5 5.5V14.5A1.5 1.5 0 0 1 16 16H4A1.5 1.5 0 0 1 2.5 14.5V5.5A1.5 1.5 0 0 1 4 4ZM10.5 10H15V13.5H10.5Z",
+                None,
+            ),
+            Self::Masonry => FluentGlyphSpec::stroke(
+                "M3.5 3.5H8.5V11H3.5ZM3.5 13.5H8.5V16.5H3.5ZM11.5 3.5H16.5V6.5H11.5ZM11.5 9H16.5V16.5H11.5Z",
+                None,
+            ),
+            Self::LayoutRow => FluentGlyphSpec::stroke(
+                "M3.5 4.5H6.5V15.5H3.5ZM8.5 4.5H11.5V15.5H8.5ZM13.5 4.5H16.5V15.5H13.5Z",
+                None,
+            ),
+            Self::LayoutColumn => FluentGlyphSpec::stroke(
+                "M4.5 3.5H15.5V6.5H4.5ZM4.5 8.5H15.5V11.5H4.5ZM4.5 13.5H15.5V16.5H4.5Z",
                 None,
             ),
         }

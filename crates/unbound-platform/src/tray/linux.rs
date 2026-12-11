@@ -279,7 +279,8 @@ fn insert_icon_props(props: &mut HashMap<String, OwnedValue>, icon: Option<&Tray
                 }
             }
         }
-        None => {}
+        // `Fluent` 变体专供自绘 Fluent 托盘菜单渲染；原生 DBusMenu 无对应主题名时静默省略。
+        Some(TrayMenuIcon::Fluent(_)) | None => {}
     }
 }
 

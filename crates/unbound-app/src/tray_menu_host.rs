@@ -6,8 +6,8 @@ use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
     FloatingWindowPolicy, ScreenRect, SurfaceAlpha, TrayCustomMenuRequest, TrayId, TrayMenuAnchor,
-    TrayMenuId, TrayMenuModel, TrayMenuNode, TrayMenuRequestId, TrayThemeMode, WindowConfig,
-    WindowId, WindowLaunchToken, WindowRole,
+    TrayMenuIcon, TrayMenuId, TrayMenuModel, TrayMenuNode, TrayMenuRequestId, TrayThemeMode,
+    WindowConfig, WindowId, WindowLaunchToken, WindowRole,
 };
 use unbound_text::{AtlasTarget, GlyphCache, TextEngine};
 use unbound_theme::typography::font_size;
@@ -105,6 +105,25 @@ impl TrayMappedMenu {
     }
 }
 
+/// 将托盘菜单节点可选图标 [`TrayMenuIcon`] 转换为自绘菜单控件 [`WidgetIcon`]。
+fn map_tray_menu_icon(icon: Option<&TrayMenuIcon>) -> WidgetIcon {
+    match icon {
+        Some(TrayMenuIcon::Fluent(fluent)) => WidgetIcon::fluent(*fluent),
+        Some(TrayMenuIcon::Rgba(frame)) if frame.is_valid() => {
+            WidgetIcon::inline_rgba(frame.width, frame.height, frame.rgba.clone())
+        }
+        Some(TrayMenuIcon::ThemeName(name)) => {
+            let trimmed = name.trim();
+            if let Some(pascal) = trimmed.strip_prefix("fluent:") {
+                FluentIcon::from_name(pascal).map_or(WidgetIcon::None, WidgetIcon::fluent)
+            } else {
+                WidgetIcon::None
+            }
+        }
+        Some(TrayMenuIcon::Rgba(_)) | None => WidgetIcon::None,
+    }
+}
+
 /// 递归将 [`TrayMenuNode`] 列表映射为 [`MenuItem`] 与命令反查节点列表。
 fn map_nodes(nodes: &[TrayMenuNode]) -> (Vec<MenuItem>, Vec<TrayMappedNode>) {
     let mut items = Vec::with_capacity(nodes.len());
@@ -117,9 +136,10 @@ fn map_nodes(nodes: &[TrayMenuNode]) -> (Vec<MenuItem>, Vec<TrayMappedNode>) {
                 label,
                 enabled,
                 shortcut_hint,
-                ..
+                icon,
             } => {
-                let mut item = MenuItem::action(label.clone());
+                let mut item = MenuItem::action(label.clone())
+                    .with_widget_icon(map_tray_menu_icon(icon.as_ref()));
                 if let Some(shortcut) = shortcut_hint {
                     item = item.with_shortcut(shortcut.clone());
                 }
@@ -138,9 +158,11 @@ fn map_nodes(nodes: &[TrayMenuNode]) -> (Vec<MenuItem>, Vec<TrayMappedNode>) {
                 enabled,
                 checked,
                 shortcut_hint,
-                ..
+                icon,
             } => {
-                let mut item = MenuItem::action(label.clone()).checked(*checked);
+                let mut item = MenuItem::action(label.clone())
+                    .checked(*checked)
+                    .with_widget_icon(map_tray_menu_icon(icon.as_ref()));
                 if let Some(shortcut) = shortcut_hint {
                     item = item.with_shortcut(shortcut.clone());
                 }
@@ -159,9 +181,12 @@ fn map_nodes(nodes: &[TrayMenuNode]) -> (Vec<MenuItem>, Vec<TrayMappedNode>) {
                 enabled,
                 checked,
                 shortcut_hint,
+                icon,
                 ..
             } => {
-                let mut item = MenuItem::action(label.clone()).checked(*checked);
+                let mut item = MenuItem::action(label.clone())
+                    .with_radio(*checked)
+                    .with_widget_icon(map_tray_menu_icon(icon.as_ref()));
                 if let Some(shortcut) = shortcut_hint {
                     item = item.with_shortcut(shortcut.clone());
                 }
@@ -178,11 +203,13 @@ fn map_nodes(nodes: &[TrayMenuNode]) -> (Vec<MenuItem>, Vec<TrayMappedNode>) {
                 id,
                 label,
                 enabled,
+                icon,
                 children,
-                ..
             } => {
                 let (child_items, child_nodes) = map_nodes(children);
-                let mut item = MenuItem::action(label.clone()).with_submenu(child_items);
+                let mut item = MenuItem::action(label.clone())
+                    .with_widget_icon(map_tray_menu_icon(icon.as_ref()))
+                    .with_submenu(child_items);
                 if !enabled {
                     item = item.disabled();
                 }
@@ -968,12 +995,14 @@ mod tests {
         build_tray_menu_tree, compute_tray_menu_popup_rect,
     };
     use std::sync::Arc;
+    use unbound_icons::FluentIcon;
     use unbound_math::Vec2;
     use unbound_platform::{
-        MockTrayBackend, ScreenRect, TrayConfig, TrayMenuAnchor, TrayMenuId, TrayMenuModel,
-        TrayMenuNode,
+        MockTrayBackend, ScreenRect, TrayConfig, TrayMenuAnchor, TrayMenuIcon, TrayMenuId,
+        TrayMenuModel, TrayMenuNode, TrayRgbaFrame,
     };
     use unbound_widgets::ContextKey;
+    use unbound_widgets::shell::WidgetIcon;
 
     use crate::tray::ManagedTrayHost;
 
@@ -1004,9 +1033,11 @@ mod tests {
         assert!(mapped.items()[3].has_submenu());
         let sub = mapped.items()[3].submenu.as_deref().unwrap_or(&[]);
         assert_eq!(sub.len(), 2);
-        assert_eq!(sub[0].checked, Some(false));
+        assert_eq!(sub[0].radio, Some(false));
+        assert_eq!(sub[0].checked, None);
         assert!(!sub[0].selected);
-        assert_eq!(sub[1].checked, Some(true));
+        assert_eq!(sub[1].radio, Some(true));
+        assert_eq!(sub[1].checked, None);
         assert!(!sub[1].selected);
         assert!(sub[1].disabled);
 
@@ -1336,6 +1367,56 @@ mod tests {
         assert!(
             !tray_frame.atlas_uploads.is_empty(),
             "isolated tray glyph cache must emit atlas uploads for its own AtlasSet"
+        );
+    }
+
+    #[test]
+    fn build_tray_menu_tree_forwards_icons_for_all_node_kinds_and_maps_radio() {
+        let rgba_frame = TrayRgbaFrame::new(2, 2, vec![255; 16]);
+        let model = TrayMenuModel::new(vec![
+            TrayMenuNode::action(1, "Settings").with_icon(FluentIcon::Settings),
+            TrayMenuNode::check_item(2, "Auto Sync", true)
+                .with_icon(TrayMenuIcon::ThemeName("fluent:Sync".to_owned())),
+            TrayMenuNode::submenu(
+                3,
+                "Theme",
+                vec![
+                    TrayMenuNode::radio_item(4, "Light", "theme", false).with_icon(FluentIcon::Sun),
+                    TrayMenuNode::radio_item(5, "Dark", "theme", true)
+                        .with_icon(TrayMenuIcon::Rgba(rgba_frame)),
+                ],
+            )
+            .with_icon(TrayMenuIcon::fluent(FluentIcon::Palette)),
+            TrayMenuNode::action(6, "Unknown Theme Icon")
+                .with_icon(TrayMenuIcon::ThemeName("freedesktop-only".to_owned())),
+        ]);
+
+        let mapped = build_tray_menu_tree(&model);
+        let items = mapped.items();
+        assert_eq!(items.len(), 4);
+        assert_eq!(
+            items[0].widget_icon,
+            WidgetIcon::fluent(FluentIcon::Settings)
+        );
+        assert_eq!(items[1].checked, Some(true));
+        assert_eq!(items[1].radio, None);
+        assert_eq!(items[1].widget_icon, WidgetIcon::fluent(FluentIcon::Sync));
+        assert_eq!(
+            items[2].widget_icon,
+            WidgetIcon::fluent(FluentIcon::Palette)
+        );
+        assert_eq!(items[3].widget_icon, WidgetIcon::None);
+
+        let sub = items[2].submenu.as_deref().expect("theme submenu");
+        assert_eq!(sub.len(), 2);
+        assert_eq!(sub[0].radio, Some(false));
+        assert_eq!(sub[0].checked, None);
+        assert_eq!(sub[0].widget_icon, WidgetIcon::fluent(FluentIcon::Sun));
+        assert_eq!(sub[1].radio, Some(true));
+        assert_eq!(sub[1].checked, None);
+        assert_eq!(
+            sub[1].widget_icon,
+            WidgetIcon::inline_rgba(2, 2, vec![255; 16])
         );
     }
 }

@@ -389,4 +389,142 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn desktop_extension_fluent_icons_roundtrip_name_category_and_rasterize() {
+        let cases = [
+            (
+                FluentIcon::RotateCcw,
+                "RotateCcw",
+                FluentIconCategory::Actions,
+            ),
+            (
+                FluentIcon::FlipHorizontal,
+                "FlipHorizontal",
+                FluentIconCategory::Editing,
+            ),
+            (
+                FluentIcon::FlipVertical,
+                "FlipVertical",
+                FluentIconCategory::Editing,
+            ),
+            (FluentIcon::SaveAs, "SaveAs", FluentIconCategory::Actions),
+            (
+                FluentIcon::Duplicate,
+                "Duplicate",
+                FluentIconCategory::Actions,
+            ),
+            (
+                FluentIcon::SelectAll,
+                "SelectAll",
+                FluentIconCategory::Actions,
+            ),
+            (
+                FluentIcon::SelectInvert,
+                "SelectInvert",
+                FluentIconCategory::Actions,
+            ),
+            (
+                FluentIcon::AlignLeft,
+                "AlignLeft",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::AlignCenterH,
+                "AlignCenterH",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::AlignRight,
+                "AlignRight",
+                FluentIconCategory::Layout,
+            ),
+            (FluentIcon::AlignTop, "AlignTop", FluentIconCategory::Layout),
+            (
+                FluentIcon::AlignCenterV,
+                "AlignCenterV",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::AlignBottom,
+                "AlignBottom",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::DistributeH,
+                "DistributeH",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::DistributeV,
+                "DistributeV",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::BringToFront,
+                "BringToFront",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::SendToBack,
+                "SendToBack",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::BringForward,
+                "BringForward",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::SendBackward,
+                "SendBackward",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::FitToScreen,
+                "FitToScreen",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::ActualSize,
+                "ActualSize",
+                FluentIconCategory::Layout,
+            ),
+            (FluentIcon::FitWidth, "FitWidth", FluentIconCategory::Layout),
+            (
+                FluentIcon::FitHeight,
+                "FitHeight",
+                FluentIconCategory::Layout,
+            ),
+            (FluentIcon::DotGrid, "DotGrid", FluentIconCategory::Layout),
+            (FluentIcon::Minimap, "Minimap", FluentIconCategory::Layout),
+            (FluentIcon::Extract, "Extract", FluentIconCategory::Files),
+            (FluentIcon::Masonry, "Masonry", FluentIconCategory::Layout),
+            (
+                FluentIcon::LayoutRow,
+                "LayoutRow",
+                FluentIconCategory::Layout,
+            ),
+            (
+                FluentIcon::LayoutColumn,
+                "LayoutColumn",
+                FluentIconCategory::Layout,
+            ),
+        ];
+
+        assert_eq!(FluentIcon::from_name("NonExistentIcon"), None);
+        for (icon, expected_name, expected_cat) in cases {
+            assert!(FluentIcon::ALL.contains(&icon));
+            assert_eq!(icon.name(), expected_name);
+            assert_eq!(FluentIcon::from_name(expected_name), Some(icon));
+            assert_eq!(icon.category(), expected_cat);
+            let svg = icon.to_svg(IconVariant::Regular);
+            let mask = rasterize_svg_r8(&svg, 20, 20)
+                .unwrap_or_else(|| panic!("{expected_name} failed to rasterize"));
+            assert!(
+                mask.iter().any(|&a| a > 0),
+                "{expected_name} produced empty raster mask"
+            );
+        }
+    }
 }

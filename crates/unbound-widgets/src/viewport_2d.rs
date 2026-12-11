@@ -58,6 +58,39 @@ fn ortho_inverse(v: Vec2, rotation_deg: f32, flip_x: bool, flip_y: bool) -> Vec2
     Vec2::new(if flip_x { -rx } else { rx }, if flip_y { -ry } else { ry })
 }
 
+/// 计算 2D 视口高倍率像素网格的旋转归约原点偏移（传给 [`ProceduralGridDesc::with_origin_offset`]）。
+///
+/// 数学步骤：
+/// 1. 将 `center * zoom` 经正交视图变换 `ortho_forward` 映射到屏幕增量，求世界原点 `(0, 0)` 在视口局部的屏幕坐标 `p_screen`；
+/// 2. 旋入网格局部空间 `p_grid = R(-rot) * p_screen`；
+/// 3. 按主网格间距 `major_spacing = grid_spacing * 8.0` 执行欧氏取模归约，防止主网格线每移 1 格跳变；
+/// 4. 旋回屏幕空间 `p0 = R(+rot) * p_grid_mod`，确保着色器计算 `R(-rot) * (v_local - p0)` 时
+///    与未归约世界网格仅差 `major_spacing` 的整数倍（缩放与平移下相位零漂移）。
+#[must_use]
+pub fn compute_pixel_grid_origin_offset(
+    viewport_size: Vec2,
+    center: Vec2,
+    zoom: f32,
+    rotation_deg: f32,
+    flip_x: bool,
+    flip_y: bool,
+) -> Vec2 {
+    let grid_spacing = zoom.max(1.0);
+    let major_spacing = grid_spacing * 8.0;
+    let scaled_center = Vec2::new(center.x * zoom, center.y * zoom);
+    let rotated_center = ortho_forward(scaled_center, rotation_deg, flip_x, flip_y);
+    let p_screen = Vec2::new(
+        viewport_size.x * 0.5 - rotated_center.x,
+        viewport_size.y * 0.5 - rotated_center.y,
+    );
+    let p_grid = ortho_inverse(p_screen, rotation_deg, false, false);
+    let p_grid_mod = Vec2::new(
+        p_grid.x.rem_euclid(major_spacing),
+        p_grid.y.rem_euclid(major_spacing),
+    );
+    ortho_forward(p_grid_mod, rotation_deg, false, false)
+}
+
 /// 规范化角度到 `[0.0, 360.0)`。
 #[inline]
 #[must_use]
@@ -710,15 +743,20 @@ pub fn emit_viewport_2d_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     // 2. 高倍率像素网格（缩放 > 800% 自动显现，其余倍率保持槽位但 opacity = 0.0）。
     let grid_visible = desc.pixel_grid_visible();
     let grid_spacing = desc.zoom.max(1.0);
-    let grid_origin = Vec2::new(
-        (desc.rect.width() * 0.5 - desc.center.x * desc.zoom).rem_euclid(grid_spacing),
-        (desc.rect.height() * 0.5 - desc.center.y * desc.zoom).rem_euclid(grid_spacing),
+    let major_spacing = grid_spacing * 8.0;
+    let grid_origin = compute_pixel_grid_origin_offset(
+        desc.rect.size,
+        desc.center,
+        desc.zoom,
+        desc.rotation_deg,
+        desc.flip_x,
+        desc.flip_y,
     );
     let mut grid_out = emit_procedural_grid(
         &ProceduralGridDesc::new(desc.rect)
             .with_origin_offset(grid_origin)
             .with_minor_spacing(grid_spacing)
-            .with_major_spacing(grid_spacing * 8.0)
+            .with_major_spacing(major_spacing)
             .with_minor_rgba([255, 255, 255, 42])
             .with_major_rgba([255, 255, 255, 96])
             .with_rotation_deg(desc.rotation_deg)
@@ -873,5 +911,114 @@ mod tests {
             }
         }
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+
+    /// 模拟 `PRIM_PROCEDURAL_GRID` 着色器中的周期相位差，返回 `[0, period / 2]` 内的最小环绕距离。
+    fn periodic_phase_diff(a: f32, b: f32, period: f32) -> f32 {
+        let diff = (a - b).rem_euclid(period);
+        diff.min(period - diff)
+    }
+
+    #[test]
+    fn pixel_grid_origin_offset_zero_phase_drift_and_no_major_jump_across_rotations() {
+        let rect = Rect::new(24.0, 40.0, 800.0, 600.0);
+        let rotations = [0.0_f32, 37.0, 90.0];
+        let zooms = [10.0_f32, 16.0, 25.5];
+        let centers = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, 1.0),
+            Vec2::new(3.25, -5.75),
+            Vec2::new(-17.4, 29.8),
+        ];
+        let probe_worlds = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(8.0, 0.0),
+            Vec2::new(-16.0, 24.0),
+            Vec2::new(3.5, -2.25),
+        ];
+
+        for rot in rotations {
+            for zoom in zooms {
+                let minor_spacing = zoom.max(1.0);
+                let major_spacing = minor_spacing * 8.0;
+
+                for center in centers {
+                    let mut ctrl = Viewport2DController::new(Vec2::new(256.0, 256.0));
+                    ctrl.zoom = zoom;
+                    ctrl.center = center;
+                    ctrl.rotation_deg = rot;
+
+                    let p0 = compute_pixel_grid_origin_offset(
+                        rect.size,
+                        ctrl.center,
+                        ctrl.zoom,
+                        ctrl.rotation_deg,
+                        ctrl.flip_x,
+                        ctrl.flip_y,
+                    );
+
+                    // 验证所有探针世界点经着色器公式 `gp = R(-rot) * (v_local - p0)` 映射后，
+                    // 其主/次网格相位与世界坐标 `world * zoom` 严格一致，无漂移也无主网格跳变。
+                    for world in probe_worlds {
+                        let screen = ctrl.world_to_screen(world, rect);
+                        let v_local = Vec2::new(screen.x - rect.origin.x, screen.y - rect.origin.y);
+                        let delta = Vec2::new(v_local.x - p0.x, v_local.y - p0.y);
+                        let gp = ortho_inverse(delta, rot, false, false);
+
+                        let expected_x = world.x * zoom;
+                        let expected_y = world.y * zoom;
+
+                        let major_err_x = periodic_phase_diff(gp.x, expected_x, major_spacing);
+                        let major_err_y = periodic_phase_diff(gp.y, expected_y, major_spacing);
+                        assert!(
+                            major_err_x < 1e-2 && major_err_y < 1e-2,
+                            "major phase drift at rot={rot}, zoom={zoom}, center={center:?}, world={world:?}: err=({major_err_x}, {major_err_y})"
+                        );
+
+                        let minor_err_x = periodic_phase_diff(gp.x, expected_x, minor_spacing);
+                        let minor_err_y = periodic_phase_diff(gp.y, expected_y, minor_spacing);
+                        assert!(
+                            minor_err_x < 1e-2 && minor_err_y < 1e-2,
+                            "minor phase drift at rot={rot}, zoom={zoom}, center={center:?}, world={world:?}: err=({minor_err_x}, {minor_err_y})"
+                        );
+                    }
+                }
+
+                // 单独验证逐格平移 1 格（0..=8）时，世界主网格点 `(8, 0)` 在网格空间中始终落在主网格线上。
+                for step in 0..=8 {
+                    let mut ctrl = Viewport2DController::new(Vec2::new(256.0, 256.0));
+                    ctrl.zoom = zoom;
+                    ctrl.center = Vec2::new(step as f32, -(step as f32) * 0.5);
+                    ctrl.rotation_deg = rot;
+
+                    let p0 = compute_pixel_grid_origin_offset(
+                        rect.size,
+                        ctrl.center,
+                        ctrl.zoom,
+                        ctrl.rotation_deg,
+                        ctrl.flip_x,
+                        ctrl.flip_y,
+                    );
+                    let screen_major = ctrl.world_to_screen(Vec2::new(8.0, 0.0), rect);
+                    let v_local = Vec2::new(
+                        screen_major.x - rect.origin.x,
+                        screen_major.y - rect.origin.y,
+                    );
+                    let gp = ortho_inverse(
+                        Vec2::new(v_local.x - p0.x, v_local.y - p0.y),
+                        rot,
+                        false,
+                        false,
+                    );
+                    let err_x = periodic_phase_diff(gp.x, 0.0, major_spacing);
+                    let err_y = periodic_phase_diff(gp.y, 0.0, major_spacing);
+                    assert!(
+                        err_x < 1e-2 && err_y < 1e-2,
+                        "major grid jumped at rot={rot}, zoom={zoom}, step={step}: err=({err_x}, {err_y})"
+                    );
+                }
+            }
+        }
     }
 }

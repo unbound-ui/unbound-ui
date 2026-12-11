@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use unbound_icons::FluentIcon;
 use unbound_input::{KeyDisplayDialect, ShortcutDisplaySpec, parse_shortcut_str};
 
 use super::model::{TrayMenuId, TrayRgbaFrame};
@@ -9,10 +10,26 @@ use super::model::{TrayMenuId, TrayRgbaFrame};
 /// 托盘菜单项可选图标来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayMenuIcon {
-    /// 桌面主题图标名称。
+    /// 桌面主题图标名称（自绘菜单亦兼容 `"fluent:<PascalName>"` 前缀解析内置 [`FluentIcon`]）。
     ThemeName(String),
     /// 单帧 RGBA8 位图图标。
     Rgba(TrayRgbaFrame),
+    /// 内置单色语义矢量图标（[`FluentIcon`]）。
+    Fluent(FluentIcon),
+}
+
+impl TrayMenuIcon {
+    /// 以内置 [`FluentIcon`] 构造托盘菜单图标。
+    #[must_use]
+    pub const fn fluent(icon: FluentIcon) -> Self {
+        Self::Fluent(icon)
+    }
+}
+
+impl From<FluentIcon> for TrayMenuIcon {
+    fn from(icon: FluentIcon) -> Self {
+        Self::Fluent(icon)
+    }
 }
 
 /// 声明式托盘菜单树节点。
@@ -187,10 +204,10 @@ impl TrayMenuNode {
         }
     }
 
-    /// 设置当前节点的图标（分隔线不受影响）。
+    /// 设置当前节点的图标（支持 [`TrayMenuIcon`] 或直接传入 [`FluentIcon`]，分隔线不受影响）。
     #[must_use]
-    pub fn with_icon(mut self, icon: TrayMenuIcon) -> Self {
-        let icon = Some(icon);
+    pub fn with_icon(mut self, icon: impl Into<TrayMenuIcon>) -> Self {
+        let icon = Some(icon.into());
         match &mut self {
             Self::Action { icon: slot, .. }
             | Self::CheckItem { icon: slot, .. }
