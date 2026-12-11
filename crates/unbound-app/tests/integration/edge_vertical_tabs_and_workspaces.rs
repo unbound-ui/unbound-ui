@@ -142,8 +142,8 @@ fn make_workspace_with_tabs(
 
 /// 辅助按节点键从当前帧场景命中表中定位矩形中心。
 fn hit_center_by_node(rt: &AppRuntime<EdgeShellApp>, target_node: u64) -> Option<Vec2> {
-    rt.scene()
-        .regions
+    rt.router()
+        .regions()
         .iter()
         .find(|r| r.node == target_node)
         .map(|r| r.bounds.center())
@@ -230,7 +230,7 @@ fn vertical_tab_bar_dual_state_new_tab_pinned_divider_and_wheel_scroll() {
     let before_tab_y = overflow_layout.tab_rects[1].origin.y;
     let wheel_pos = overflow_layout.scroll_viewport_rect.center();
     rt.pointer_move(wheel_pos);
-    rt.wheel(wheel_pos, Vec2::new(0.0, 2.5));
+    rt.wheel(wheel_pos, Vec2::new(0.0, -2.5));
     rt.frame(1.0 / 60.0);
 
     let scroll_after = rt.app().shell.borrow().tab_scroll_offset(root_group);
@@ -292,12 +292,14 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
 
     // 1. 指针移入 48dp 窄条：80ms (<120ms) 不得误展开，累计 140ms (>=120ms) 展开亚克力浮层。
     rt.pointer_move(Vec2::new(20.0, 140.0));
-    rt.frame(0.08);
+    rt.tick(0.08);
+    rt.frame(0.0);
     assert!(
         !rt.app().shell.borrow().vertical_hover_state().flyout_open,
         "80ms hover must stay closed before 120ms open debounce"
     );
-    rt.frame(0.06);
+    rt.tick(0.06);
+    rt.frame(0.0);
     assert!(
         rt.app().shell.borrow().vertical_hover_state().flyout_open,
         "140ms hover must open acrylic flyout"
@@ -309,7 +311,8 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     // 2a. TabActionsFlyout 锁定。
     rt.app().shell.borrow_mut().toggle_tab_actions_flyout();
     rt.request_full_rebuild();
-    rt.frame(0.35);
+    rt.tick(0.35);
+    rt.frame(0.0);
     assert!(rt.app().shell.borrow().is_vertical_hover_locked());
     assert!(
         rt.app().shell.borrow().vertical_hover_state().flyout_open,
@@ -320,7 +323,8 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     // 2b. WorkspaceSpacesFlyout 锁定。
     rt.app().shell.borrow_mut().open_workspace_spaces_flyout();
     rt.request_full_rebuild();
-    rt.frame(0.35);
+    rt.tick(0.35);
+    rt.frame(0.0);
     assert!(rt.app().shell.borrow().is_vertical_hover_locked());
     assert!(
         rt.app().shell.borrow().vertical_hover_state().flyout_open,
@@ -336,7 +340,8 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     );
     assert!(opened);
     rt.request_full_rebuild();
-    rt.frame(0.35);
+    rt.tick(0.35);
+    rt.frame(0.0);
     assert!(rt.app().shell.borrow().is_vertical_hover_locked());
     assert!(
         rt.app().shell.borrow().vertical_hover_state().flyout_open,
@@ -351,12 +356,14 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     assert!(!rt.app().shell.borrow().is_vertical_hover_locked());
 
     // 3. 解除锁定后指针仍在窗外：100ms (<200ms) 仍保持展开，累计 250ms (>=200ms) 平滑收起。
-    rt.frame(0.10);
+    rt.tick(0.10);
+    rt.frame(0.0);
     assert!(
         rt.app().shell.borrow().vertical_hover_state().flyout_open,
         "100ms leave must stay open before 200ms close debounce"
     );
-    rt.frame(0.15);
+    rt.tick(0.15);
+    rt.frame(0.0);
     assert!(
         !rt.app().shell.borrow().vertical_hover_state().flyout_open,
         "250ms leave after unlock must collapse flyout"
@@ -387,7 +394,8 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
     rt.pointer_move(tab1_start);
     rt.pointer_down(tab1_start, PointerButton::Left);
     rt.pointer_move(tab2_center);
-    rt.frame(0.20);
+    rt.tick(0.20);
+    rt.frame(0.0);
     assert!(
         rt.app().shell.borrow().group_merge_preview().is_none(),
         "200ms dwell (<400ms) must not trigger group merge preview"
@@ -434,8 +442,10 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
     rt.pointer_move(drag_origin);
     rt.pointer_down(drag_origin, PointerButton::Left);
     rt.pointer_move(target_center);
-    rt.frame(0.25);
-    rt.frame(0.20);
+    rt.tick(0.25);
+    rt.frame(0.0);
+    rt.tick(0.20);
+    rt.frame(0.0);
     let preview = rt
         .app()
         .shell
@@ -567,8 +577,10 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
     rt.pointer_move(row0_start);
     rt.pointer_down(row0_start, PointerButton::Left);
     rt.pointer_move(row1_center);
-    rt.frame(0.25);
-    rt.frame(0.20);
+    rt.tick(0.25);
+    rt.frame(0.0);
+    rt.tick(0.20);
+    rt.frame(0.0);
     let preview = rt
         .app()
         .shell
@@ -685,8 +697,8 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         )
     };
     let window_actions_count = rt
-        .scene()
-        .regions
+        .router()
+        .regions()
         .iter()
         .filter(|r| r.node == window_actions_key)
         .count();
@@ -695,8 +707,8 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         "multi-pane horizontal window must emit exactly one window-level TabActions trigger"
     );
     let right_actions_count = rt
-        .scene()
-        .regions
+        .router()
+        .regions()
         .iter()
         .filter(|r| r.node == workspace_tab_actions_node(right_key))
         .count();
@@ -705,8 +717,8 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         "secondary split pane must never duplicate window-level TabActions trigger"
     );
     let horiz_pill_count = rt
-        .scene()
-        .regions
+        .router()
+        .regions()
         .iter()
         .filter(|r| r.node == pill_key)
         .count();
@@ -721,8 +733,8 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
     rt.frame(1.0 / 60.0);
     let root_key = rt.app().shell.borrow().group_node_key(root_group);
     let vertical_menu_hits = rt
-        .scene()
-        .regions
+        .router()
+        .regions()
         .iter()
         .filter(|r| {
             r.node == vertical_tab_workspace_menu_node(root_key)
@@ -736,8 +748,8 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
 
     // 2. 验证窗口顶层工作区切换药丸通过真实 `AppRuntime` 指针命中开关 `WorkspaceSpacesFlyout`（每窗唯一）。
     let vert_pill_count = rt
-        .scene()
-        .regions
+        .router()
+        .regions()
         .iter()
         .filter(|r| r.node == pill_key)
         .count();
