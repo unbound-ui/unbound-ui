@@ -10,7 +10,10 @@ use std::fs;
 use std::path::Path;
 
 fn main() {
-    println!("cargo:rerun-if-changed=src");
+    // 仅注册文件级 rerun-if-changed，避免目录级指令在 Cargo content 指纹模式下回退检查目录 mtime。
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/lib.rs");
+    println!("cargo:rerun-if-changed=src/catalog.rs");
 
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let src_dir = Path::new(&manifest_dir).join("src");
@@ -84,16 +87,24 @@ fn main() {
         .expect("define_widget_catalog! not found");
     let catalog_macro_body = &lib_rs[catalog_macro_start..];
 
-    // 扫描 `src/*.rs` 下的所有文件
+    // 扫描 `src/*.rs` 下的所有文件并排序，保证 rerun-if-changed 输出顺序确定。
     let entries = fs::read_dir(&src_dir).expect("failed to read src dir");
+    let mut rs_files = Vec::new();
     for entry in entries {
         let entry = entry.expect("failed to read dir entry");
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+        if !path.is_file() || path.extension().and_then(|s| s.to_str()) != Some("rs") {
             continue;
         }
+        rs_files.push(path);
+    }
+    rs_files.sort();
 
+    for path in rs_files {
         let file_name = path.file_name().unwrap().to_str().unwrap();
+        if file_name != "lib.rs" && file_name != "catalog.rs" {
+            println!("cargo:rerun-if-changed=src/{file_name}");
+        }
         if file_name == "lib.rs" {
             continue;
         }

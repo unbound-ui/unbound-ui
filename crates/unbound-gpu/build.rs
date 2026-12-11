@@ -59,11 +59,13 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=shaders");
+    // 仅注册文件级 rerun-if-changed，避免目录级指令在 Cargo content 指纹模式下回退检查目录 mtime。
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=shaders/common.glsl");
     for s in SHADERS {
         println!("cargo:rerun-if-changed=shaders/{s}");
+        println!("cargo:rerun-if-changed=shaders/spv/{s}.spv");
     }
-    println!("cargo:rerun-if-changed=shaders/common.glsl");
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
