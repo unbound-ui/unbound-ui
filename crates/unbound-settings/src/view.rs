@@ -26,10 +26,11 @@ use unbound_theme::{
 };
 use unbound_widgets::primitive::{focus_ring, instance, outlined};
 use unbound_widgets::{
-    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat, ColorPickerDesc,
-    ColorPickerState, ControlState, PointerPhase, PreviewBackdropVisual, SelectDesc,
-    SettingsPreviewCardDesc, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc,
-    ThemeModeToggleDesc, UiWidget, WidgetIcon, WidgetOutput,
+    AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat,
+    ColorPickerDesc, ColorPickerState, ControlState, PathPickerDesc, PointerPhase,
+    PreviewBackdropVisual, ProgressDesc, SelectDesc, SettingsPreviewCardDesc, Severity,
+    ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon,
+    WidgetOutput,
 };
 
 use unbound_app::i18n::Locale;
@@ -46,8 +47,8 @@ use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes
 use super::search::SettingsSearchIndex;
 use super::state::{
     AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, NetworkProfileMode,
-    ProxyMode, ProxyProtocol, SettingsState, UpdateChannel, UpdateInstallCapability,
-    UpdatePhaseState,
+    ProxyMode, ProxyProtocol, SettingsState, UpdateChannel, UpdateDownloadLinks,
+    UpdateInstallCapability, UpdatePhaseState, UpdateVerificationLevel,
 };
 
 /// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
@@ -98,6 +99,11 @@ const KIND_UPDATE_RESTART: u16 = 0x0083;
 const KIND_UPDATE_AUTO_CHECK: u16 = 0x0084;
 const KIND_UPDATE_APPLY_ON_EXIT: u16 = 0x0085;
 const KIND_UPDATE_OPEN_NETWORK: u16 = 0x0086;
+const KIND_UPDATE_PAUSE: u16 = 0x0087;
+const KIND_UPDATE_RESUME: u16 = 0x0088;
+const KIND_UPDATE_COPY_LINK: u16 = 0x0089;
+const KIND_UPDATE_OPEN_LINK: u16 = 0x008A;
+const KIND_UPDATE_INSTALL_LOCAL_PACKAGE: u16 = 0x008B;
 const KIND_NETWORK_SAVE: u16 = 0x0090;
 const KIND_NETWORK_DISCARD: u16 = 0x0091;
 const KIND_NETWORK_IMPORT: u16 = 0x0092;
@@ -108,6 +114,7 @@ const KIND_NETWORK_PROBE_ALL: u16 = 0x0096;
 const KIND_NETWORK_SORT_LATENCY: u16 = 0x0097;
 const KIND_NETWORK_ADD_SKELETON: u16 = 0x0098;
 const KIND_NETWORK_APPLY_PROXY_TEXT: u16 = 0x0099;
+const KIND_NETWORK_RESTORE_BUILTIN_MIRRORS: u16 = 0x009A;
 const KIND_MIRROR_TOGGLE_ENABLED: u16 = 0x00A0;
 const KIND_MIRROR_TOGGLE_MODE: u16 = 0x00A1;
 const KIND_MIRROR_MOVE_UP: u16 = 0x00A2;
@@ -131,6 +138,10 @@ pub const SETTINGS_PROXY_PORT_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIEL
 pub const SETTINGS_PROXY_BYPASS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 6);
 /// 自定义强调色拾色器（2D 色盘 + 色相滑块）确定性节点键。
 pub const SETTINGS_ACCENT_COLOR_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 7);
+/// 本地离线安装包路径选择器（`PathPickerDesc`）确定性节点键。
+pub const SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 8);
+/// 本地离线安装包可选 SHA-256 输入框确定性节点键。
+pub const SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 9);
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
@@ -194,6 +205,8 @@ pub const SETTINGS_NAV_DRAWER_TOGGLE_KEY: u64 = encode_action_key(KIND_NAV_DRAWE
 pub const SETTINGS_NAV_DRAWER_SCRIM_KEY: u64 = encode_action_key(KIND_NAV_DRAWER, 2);
 /// 更新变更日志折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_RELEASE_NOTES_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 2);
+/// 更新手动下载引导折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 3);
 /// 常用网络请求超时预设（秒）。
 pub const NETWORK_TIMEOUT_PRESETS: [u16; 5] = [10, 30, 60, 120, 300];
 
@@ -561,6 +574,18 @@ impl SettingsActionDecoder {
                 }
             }
         }
+        if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Updates) {
+            if let Some(path) = ctx.path_picker_value(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
+                if view_state.local_package_path_input != path {
+                    view_state.local_package_path_input = path;
+                }
+            }
+            if let Some(sha256) = ctx.text_input_value(SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY) {
+                if view_state.local_package_sha256_input != sha256 {
+                    view_state.local_package_sha256_input = sha256;
+                }
+            }
+        }
     }
 
     /// 将设置视图内控件点击产生的 `action_key` 解码为强类型 [`SettingsEvent`]。
@@ -813,6 +838,23 @@ impl SettingsActionDecoder {
             let next = !state.updates.release_notes_expanded;
             return Some(SettingsEvent::UpdateReleaseNotesToggled(next));
         }
+        if action_key == SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY {
+            let next = !state.updates.effective_manual_download_expanded();
+            return Some(SettingsEvent::UpdateManualDownloadToggled(next));
+        }
+        if action_key == PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
+            return Some(SettingsEvent::UpdateBrowseLocalPackageRequested);
+        }
+        if action_key == PathPickerDesc::input_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
+            return Some(SettingsEvent::UpdateLocalPackagePathChanged(
+                view_state.local_package_path_input.clone(),
+            ));
+        }
+        if action_key == SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY {
+            return Some(SettingsEvent::UpdateLocalPackageSha256Changed(
+                view_state.local_package_sha256_input.clone(),
+            ));
+        }
         if let Some(ev) = Self::decode_select_option(action_key, state, registry) {
             return Some(ev);
         }
@@ -1058,8 +1100,29 @@ impl SettingsActionDecoder {
             }
             KIND_UPDATE_CHECK => Some(SettingsEvent::UpdateCheckRequested),
             KIND_UPDATE_DOWNLOAD => Some(SettingsEvent::UpdateDownloadRequested),
+            KIND_UPDATE_PAUSE => Some(SettingsEvent::UpdatePauseRequested),
+            KIND_UPDATE_RESUME => Some(SettingsEvent::UpdateResumeRequested),
             KIND_UPDATE_CANCEL => Some(SettingsEvent::UpdateCancelRequested),
             KIND_UPDATE_RESTART => Some(SettingsEvent::UpdateRestartNowRequested),
+            KIND_UPDATE_COPY_LINK => {
+                resolve_download_link_slot(&state.updates.download_links, payload)
+                    .map(SettingsEvent::UpdateCopyDownloadLinkRequested)
+            }
+            KIND_UPDATE_OPEN_LINK => {
+                resolve_download_link_slot(&state.updates.download_links, payload)
+                    .map(SettingsEvent::UpdateOpenDownloadLinkRequested)
+            }
+            KIND_UPDATE_INSTALL_LOCAL_PACKAGE => {
+                let (path, expected_sha256) = resolve_local_package_inputs(state, view_state);
+                if path.is_empty() {
+                    None
+                } else {
+                    Some(SettingsEvent::UpdateInstallLocalPackageRequested {
+                        path,
+                        expected_sha256,
+                    })
+                }
+            }
             KIND_UPDATE_AUTO_CHECK => Some(SettingsEvent::UpdateSettingsChanged {
                 channel: state.updates.channel.clone(),
                 auto_check: !state.updates.auto_check,
@@ -1086,6 +1149,9 @@ impl SettingsActionDecoder {
             KIND_NETWORK_TEST_CONN => Some(SettingsEvent::NetworkTestConnectivityRequested),
             KIND_NETWORK_PROBE_ALL => Some(SettingsEvent::NetworkProbeMirrorsRequested),
             KIND_NETWORK_SORT_LATENCY => Some(SettingsEvent::MirrorRulesSortedByLatency),
+            KIND_NETWORK_RESTORE_BUILTIN_MIRRORS => {
+                Some(SettingsEvent::NetworkRestoreBuiltinMirrorsRequested)
+            }
             KIND_NETWORK_ADD_SKELETON => {
                 let mut draft = state.network.clone();
                 draft.add_common_source_skeleton(
@@ -3010,6 +3076,60 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
+/// 根据已下载字节、总字节与当前速率计算紧凑 ETA 字符串（纯 ASCII 单位，未知时返回 `"--"`）。
+fn format_eta_human(downloaded_bytes: u64, total_bytes: Option<u64>, bytes_per_sec: u64) -> String {
+    let Some(total) = total_bytes else {
+        return "--".to_owned();
+    };
+    if bytes_per_sec == 0 || total <= downloaded_bytes {
+        return "--".to_owned();
+    }
+    let remaining_bytes = total - downloaded_bytes;
+    let secs = remaining_bytes.div_ceil(bytes_per_sec);
+    if secs >= 3600 {
+        let hours = secs / 3600;
+        let mins = (secs % 3600) / 60;
+        format!("{hours}h {mins:02}m")
+    } else if secs >= 60 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        format!("{mins}m {rem:02}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// 按槽位索引提取手动下载非空链接（`0 = mirror_url`, `1 = direct_url`, `2 = release_page_url`）。
+fn resolve_download_link_slot(links: &UpdateDownloadLinks, slot: u32) -> Option<String> {
+    let raw = match slot {
+        0 => links.mirror_url.as_deref(),
+        1 => links.direct_url.as_deref(),
+        2 => links.release_page_url.as_deref(),
+        _ => None,
+    }?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// 解析本地离线安装包路径与可选 SHA-256 输入（优先读取视图草稿缓冲，回退状态持久化字段）。
+fn resolve_local_package_inputs(
+    state: &SettingsState,
+    view_state: &SettingsViewState,
+) -> (String, Option<String>) {
+    let raw_path = if !view_state.local_package_path_input.trim().is_empty() {
+        view_state.local_package_path_input.trim()
+    } else {
+        state.updates.local_package_path.trim()
+    };
+    let raw_sha = if !view_state.local_package_sha256_input.trim().is_empty() {
+        view_state.local_package_sha256_input.trim()
+    } else {
+        state.updates.local_package_sha256.trim()
+    };
+    let sha = (!raw_sha.is_empty()).then(|| raw_sha.to_owned());
+    (raw_path.to_owned(), sha)
+}
+
 /// 渲染「网络（Network）」内置模块（共享档案 / 独立覆盖、代理配置、零硬编码 URL 镜像重写规则与测速）。
 fn render_network_module(
     col: &mut ViewBuilder<'_>,
@@ -3361,6 +3481,14 @@ fn render_network_module(
                                 .shell_icon(FluentIcon::Sort),
                             SettingsEvent::MirrorRulesSortedByLatency,
                         );
+                        ui.button_action(
+                            encode_action_key(KIND_NETWORK_RESTORE_BUILTIN_MIRRORS, 0),
+                            ButtonDesc::label(strings.network_mirrors_restore_builtin)
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Sm)
+                                .shell_icon(FluentIcon::Restore),
+                            SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
+                        );
                     });
                 });
             },
@@ -3396,6 +3524,16 @@ fn render_network_module(
                 card.custom_row(mix_key(row_key, 0x700), |wrap| {
                     wrap.settings_list_item_card(row_key, list_desc, |right| {
                         right.row_start(mix_key(row_key, 0x1), 6.0, |ctrls| {
+                            if rule.builtin {
+                                ctrls.badge(
+                                    mix_key(row_key, 0x1B),
+                                    BadgeDesc::new(
+                                        Rect::ZERO,
+                                        strings.network_mirror_builtin_badge,
+                                    )
+                                    .variant(BadgeVariant::Primary),
+                                );
+                            }
                             // 延迟颜色分层徽标：<300ms 绿 / 300..1000ms 黄 / >=1000ms 或失败红。
                             match &rule.probe_status {
                                 MirrorProbeStatus::Reachable { latency_ms } => {
@@ -3559,7 +3697,109 @@ fn render_network_module(
     hooks.render_slot(col, SettingsExtensionSlot::NetworkFooterSections);
 }
 
-/// 渲染「更新（Updates）」内置模块（Win11 Hero 状态区、增量收益、脱敏变更日志、重启交接与扩展插槽）。
+/// 渲染独立的下载/暂停进度状态卡（结构化 `ProgressDesc` + 字节/速率/ETA + 镜像与增量节省徽章）。
+#[allow(clippy::too_many_arguments)]
+fn render_update_progress_card(
+    col: &mut ViewBuilder<'_>,
+    card_key: u64,
+    strings: &SettingsStrings,
+    icon: FluentIcon,
+    title: &str,
+    subtitle: &str,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    bytes_per_sec: Option<u64>,
+    progress_percent: Option<u8>,
+    active_mirror_name: Option<&str>,
+    active_delta: Option<&super::state::UpdateDeltaSummary>,
+    is_paused: bool,
+) {
+    col.settings_card(card_key, |card| {
+        card.row_with_icon(mix_key(card_key, 0x1), icon, title, subtitle, |right, _| {
+            right.row_start(mix_key(card_key, 0x2), 6.0, |badges| {
+                match active_mirror_name.map(str::trim).filter(|m| !m.is_empty()) {
+                    Some(mirror) => {
+                        badges.badge(
+                            mix_key(card_key, 0x3),
+                            BadgeDesc::new(Rect::ZERO, mirror).variant(BadgeVariant::Primary),
+                        );
+                    }
+                    None => {
+                        badges.badge(
+                            mix_key(card_key, 0x3),
+                            BadgeDesc::new(Rect::ZERO, strings.updates_mirror_direct)
+                                .variant(BadgeVariant::Neutral),
+                        );
+                    }
+                }
+                if let Some(delta) = active_delta {
+                    if delta.is_incremental && delta.saved_percent() > 0 {
+                        badges.badge(
+                            mix_key(card_key, 0x4),
+                            BadgeDesc::new(Rect::ZERO, format!("-{}%", delta.saved_percent()))
+                                .variant(BadgeVariant::Success),
+                        );
+                    }
+                }
+            });
+        });
+
+        card.custom_row(mix_key(card_key, 0x5), |row| {
+            let mut progress_layout = RawNodeDesc::container()
+                .width(Dim::percent(100.0))
+                .height(Dim::px(8.0));
+            progress_layout.flex_shrink = 0.0;
+            let progress_desc = match progress_percent {
+                Some(pct) => ProgressDesc::new(Rect::ZERO)
+                    .value(f32::from(pct.min(100)) / 100.0)
+                    .with_label(title),
+                None if is_paused => ProgressDesc::new(Rect::ZERO).value(0.0).with_label(title),
+                None => ProgressDesc::new(Rect::ZERO)
+                    .indeterminate()
+                    .with_label(title),
+            };
+            row.add_with_layout(mix_key(card_key, 0x6), progress_layout, progress_desc);
+        });
+
+        card.custom_row(mix_key(card_key, 0x7), |row| {
+            let total_str = total_bytes.map_or_else(|| "?".to_owned(), format_bytes_human);
+            let pct_suffix = progress_percent
+                .map(|p| format!(" ({p}%)"))
+                .unwrap_or_default();
+            let bytes_metric = format!(
+                "{} / {total_str}{pct_suffix}",
+                format_bytes_human(downloaded_bytes),
+            );
+            row.row_start(mix_key(card_key, 0x8), 16.0, |metrics| {
+                metrics.text_primary(
+                    mix_key(card_key, 0x9),
+                    bytes_metric,
+                    typography::font_size::CAPTION,
+                    typography::weight::SEMIBOLD,
+                );
+                if let Some(bps) = bytes_per_sec {
+                    metrics.text_muted(
+                        mix_key(card_key, 0xA),
+                        format!(
+                            "{}: {}/s",
+                            strings.updates_metric_speed,
+                            format_bytes_human(bps)
+                        ),
+                        typography::font_size::CAPTION,
+                    );
+                    let eta_str = format_eta_human(downloaded_bytes, total_bytes, bps);
+                    metrics.text_muted(
+                        mix_key(card_key, 0xB),
+                        format!("{}: {eta_str}", strings.updates_metric_eta),
+                        typography::font_size::CAPTION,
+                    );
+                }
+            });
+        });
+    });
+}
+
+/// 渲染「更新（Updates）」内置模块（Win11 Hero 状态区、断点进度卡、失败 InfoBar、手动下载、本地包与扩展插槽）。
 fn render_updates_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -3575,7 +3815,7 @@ fn render_updates_module(
     let is_read_only = upd.install_capability == UpdateInstallCapability::ManagedReadOnly
         || matches!(upd.phase, UpdatePhaseState::ExternallyManaged { .. });
 
-    // 1. 顶部 Win11 更新页无框 Hero 状态横幅（96×96px 状态大图标 + 18px/14px 居中状态 + 136×32px 强调色主按钮 + Checking 态 293×3px 进度条零跳动）。
+    // 1. 顶部 Win11 更新页无框 Hero 状态横幅（96×96px 状态大图标 + 18px/14px 居中状态 + 全状态主副按钮矩阵 + 零跳动）。
     let (hero_icon_slot, hero_title) = match &upd.phase {
         UpdatePhaseState::Idle => (
             SettingsIconSlot::fluent(FluentIcon::Sync),
@@ -3596,6 +3836,10 @@ fn render_updates_module(
         UpdatePhaseState::Downloading { .. } => (
             SettingsIconSlot::fluent(FluentIcon::Download),
             strings.updates_status_downloading,
+        ),
+        UpdatePhaseState::Paused { .. } => (
+            SettingsIconSlot::status_warning(WidgetIcon::fluent(FluentIcon::Pause)),
+            strings.updates_status_paused,
         ),
         UpdatePhaseState::Verifying { .. } => (
             SettingsIconSlot::fluent(FluentIcon::Shield),
@@ -3657,11 +3901,18 @@ fn render_updates_module(
                 false,
             ),
             UpdatePhaseState::Downloading { .. } => (
-                encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
-                strings.updates_status_downloading,
-                None,
-                None,
-                true,
+                encode_action_key(KIND_UPDATE_PAUSE, 0),
+                strings.updates_btn_pause,
+                Some(FluentIcon::Pause),
+                Some(SettingsEvent::UpdatePauseRequested),
+                false,
+            ),
+            UpdatePhaseState::Paused { .. } if !is_read_only => (
+                encode_action_key(KIND_UPDATE_RESUME, 0),
+                strings.updates_btn_resume,
+                Some(FluentIcon::Play),
+                Some(SettingsEvent::UpdateResumeRequested),
+                false,
             ),
             UpdatePhaseState::Checking
             | UpdatePhaseState::Verifying { .. }
@@ -3672,13 +3923,25 @@ fn render_updates_module(
                 None,
                 true,
             ),
-            UpdatePhaseState::Failed { .. } if !is_read_only => (
-                encode_action_key(KIND_UPDATE_CHECK, 0),
-                strings.updates_btn_retry,
-                Some(FluentIcon::Refresh),
-                Some(SettingsEvent::UpdateCheckRequested),
-                false,
-            ),
+            UpdatePhaseState::Failed { can_resume, .. } if !is_read_only => {
+                if *can_resume {
+                    (
+                        encode_action_key(KIND_UPDATE_RESUME, 0),
+                        strings.updates_btn_retry_download,
+                        Some(FluentIcon::Refresh),
+                        Some(SettingsEvent::UpdateResumeRequested),
+                        false,
+                    )
+                } else {
+                    (
+                        encode_action_key(KIND_UPDATE_CHECK, 0),
+                        strings.updates_btn_retry_check,
+                        Some(FluentIcon::Refresh),
+                        Some(SettingsEvent::UpdateCheckRequested),
+                        false,
+                    )
+                }
+            }
             _ if is_read_only => (
                 encode_action_key(KIND_UPDATE_CHECK, 0),
                 strings.updates_status_managed,
@@ -3705,6 +3968,10 @@ fn render_updates_module(
         UpdatePhaseState::Downloading {
             progress_percent: Some(pct),
             ..
+        }
+        | UpdatePhaseState::Paused {
+            progress_percent: Some(pct),
+            ..
         } => Some(f32::from(*pct) / 100.0),
         _ => None,
     };
@@ -3716,7 +3983,12 @@ fn render_updates_module(
         primary_key,
         primary_label,
     )
-    .with_checking(is_busy)
+    .with_checking(matches!(
+        upd.phase,
+        UpdatePhaseState::Checking
+            | UpdatePhaseState::Verifying { .. }
+            | UpdatePhaseState::Staging { .. }
+    ))
     .with_progress(hero_progress)
     .with_primary_disabled(primary_disabled)
     .with_primary_icon(primary_icon)
@@ -3725,8 +3997,8 @@ fn render_updates_module(
     col.settings_update_hero_with_extras(
         mix_key(mod_key, 0x10),
         hero_desc,
-        |secondary| {
-            if matches!(upd.phase, UpdatePhaseState::Downloading { .. }) {
+        |secondary| match &upd.phase {
+            UpdatePhaseState::Downloading { .. } | UpdatePhaseState::Paused { .. } => {
                 secondary.unscoped(|ui| {
                     ui.button_action(
                         encode_action_key(KIND_UPDATE_CANCEL, 0),
@@ -3737,37 +4009,22 @@ fn render_updates_module(
                     );
                 });
             }
+            UpdatePhaseState::Failed {
+                can_resume: true, ..
+            } if !is_read_only => {
+                secondary.unscoped(|ui| {
+                    ui.button_action(
+                        encode_action_key(KIND_UPDATE_CHECK, 0),
+                        ButtonDesc::label(strings.updates_btn_retry_check)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Md),
+                        SettingsEvent::UpdateCheckRequested,
+                    );
+                });
+            }
+            _ => {}
         },
         |extras| {
-            // 下载中真实速率与镜像详情。
-            if let UpdatePhaseState::Downloading {
-                target_version,
-                downloaded_bytes,
-                total_bytes,
-                bytes_per_sec,
-                stage_detail,
-                active_mirror_name,
-                ..
-            } = &upd.phase
-            {
-                let total_str = total_bytes.map_or_else(|| "?".to_owned(), format_bytes_human);
-                let mirror_suffix = active_mirror_name
-                    .as_deref()
-                    .map(|m| format!(" | {m}"))
-                    .unwrap_or_default();
-                let detail = format!(
-                    "{target_version} | {} / {} ({}/s) | {stage_detail}{mirror_suffix}",
-                    format_bytes_human(*downloaded_bytes),
-                    total_str,
-                    format_bytes_human(*bytes_per_sec),
-                );
-                extras.text_muted(
-                    mix_key(mod_key, 0x19),
-                    detail,
-                    typography::font_size::CAPTION,
-                );
-            }
-
             // 只读 / 外部受管权限提示。
             if is_read_only {
                 let hint = match &upd.phase {
@@ -3800,49 +4057,148 @@ fn render_updates_module(
                     typography::font_size::CAPTION,
                 );
             }
-
-            // 错误态：摘要 + 脱敏诊断详情 + 直达「前往网络设置」按钮。
-            if let UpdatePhaseState::Failed {
-                summary,
-                diagnostic_detail,
-                is_network_related,
-            } = &upd.phase
-            {
-                extras.text_primary(
-                    mix_key(mod_key, 0x1C),
-                    summary.as_str(),
-                    typography::font_size::BODY,
-                    typography::weight::REGULAR,
-                );
-                if let Some(detail) = diagnostic_detail.as_deref().filter(|d| !d.is_empty()) {
-                    extras.text_muted(
-                        mix_key(mod_key, 0x1D),
-                        detail,
-                        typography::font_size::CAPTION,
-                    );
-                }
-                if *is_network_related {
-                    extras.row_start(mix_key(mod_key, 0x1E), 8.0, |row| {
-                        row.unscoped(|ui| {
-                            ui.button_action(
-                                encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
-                                ButtonDesc::label(strings.updates_btn_open_network)
-                                    .variant(ButtonVariant::Secondary)
-                                    .size(ButtonSize::Sm)
-                                    .shell_icon(FluentIcon::Cloud),
-                                SettingsEvent::ModuleNavigated {
-                                    module_id: SettingsModuleId::Builtin(
-                                        BuiltinSettingsModule::Network,
-                                    ),
-                                    subpage_id: None,
-                                },
-                            );
-                        });
-                    });
-                }
-            }
         },
     );
+
+    // 1.1 本地手动导入未校验远端哈希提示横幅（AlertDesc Warning InfoBar）。
+    if matches!(upd.phase, UpdatePhaseState::ReadyToRestart { .. })
+        && upd.staged_verification_level == UpdateVerificationLevel::LocalUnverified
+    {
+        let mut alert_layout = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::px(68.0));
+        alert_layout.flex_shrink = 0.0;
+        col.add_with_layout(
+            mix_key(mod_key, 0x17),
+            alert_layout,
+            AlertDesc::new(
+                Rect::ZERO,
+                Severity::Warning,
+                strings.updates_local_unverified_title,
+            )
+            .with_message(strings.updates_local_unverified_desc),
+        );
+    }
+
+    // 1.2 独立下载进度状态卡（Downloading / Paused：ProgressDesc + 字节/速率/ETA + 镜像与增量节省徽章）。
+    match &upd.phase {
+        UpdatePhaseState::Downloading {
+            target_version,
+            downloaded_bytes,
+            total_bytes,
+            bytes_per_sec,
+            progress_percent,
+            stage_detail,
+            active_mirror_name,
+        } => {
+            render_update_progress_card(
+                col,
+                mix_key(mod_key, 0x18),
+                strings,
+                FluentIcon::Download,
+                &format!("{} {target_version}", strings.updates_progress_title),
+                stage_detail.as_str(),
+                *downloaded_bytes,
+                *total_bytes,
+                Some(*bytes_per_sec),
+                *progress_percent,
+                active_mirror_name.as_deref(),
+                upd.active_delta.as_ref(),
+                false,
+            );
+        }
+        UpdatePhaseState::Paused {
+            target_version,
+            downloaded_bytes,
+            total_bytes,
+            progress_percent,
+            active_mirror_name,
+        } => {
+            render_update_progress_card(
+                col,
+                mix_key(mod_key, 0x18),
+                strings,
+                FluentIcon::Pause,
+                &format!("{} {target_version}", strings.updates_progress_paused_title),
+                strings.updates_status_paused_hint,
+                *downloaded_bytes,
+                *total_bytes,
+                None,
+                *progress_percent,
+                active_mirror_name.as_deref(),
+                upd.active_delta.as_ref(),
+                true,
+            );
+        }
+        _ => {}
+    }
+
+    // 1.3 失败态 AlertDesc InfoBar（4px 左侧强调条 + 诊断/重试/镜像上下文 + 直达「前往网络设置」按钮）。
+    if let UpdatePhaseState::Failed {
+        summary,
+        diagnostic_detail,
+        is_network_related,
+        can_resume,
+        retry_count,
+        active_mirror_name,
+    } = &upd.phase
+    {
+        let mut msg_parts: Vec<String> = Vec::new();
+        if let Some(detail) = diagnostic_detail
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+        {
+            msg_parts.push(detail.trim().to_owned());
+        }
+        if *retry_count > 0 {
+            msg_parts.push(format!(
+                "{}: {}",
+                strings.updates_failed_retry_count, retry_count
+            ));
+        }
+        if let Some(mirror) = active_mirror_name
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+        {
+            msg_parts.push(format!(
+                "{}: {}",
+                strings.updates_metric_mirror,
+                mirror.trim()
+            ));
+        }
+        if *can_resume {
+            msg_parts.push(strings.updates_failed_can_resume_hint.to_owned());
+        }
+        let message = msg_parts.join(" | ");
+        let alert_h = if message.is_empty() { 48.0 } else { 68.0 };
+        let mut alert_layout = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::px(alert_h));
+        alert_layout.flex_shrink = 0.0;
+        let mut alert_desc = AlertDesc::new(Rect::ZERO, Severity::Error, summary.as_str());
+        if !message.is_empty() {
+            alert_desc = alert_desc.with_message(message);
+        }
+        col.add_with_layout(mix_key(mod_key, 0x1C), alert_layout, alert_desc);
+
+        if *is_network_related || active_mirror_name.is_some() || *retry_count > 0 {
+            col.row_start(mix_key(mod_key, 0x1E), 8.0, |row| {
+                row.unscoped(|ui| {
+                    ui.button_action(
+                        encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
+                        ButtonDesc::label(strings.updates_btn_open_network)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .shell_icon(FluentIcon::Cloud),
+                        SettingsEvent::ModuleNavigated {
+                            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+                            subpage_id: None,
+                        },
+                    );
+                });
+            });
+        }
+    }
 
     // 2. 发现新版本时的增量收益展示 + 默认折叠的脱敏 Release Notes。
     if let UpdatePhaseState::Available {
@@ -3948,6 +4304,159 @@ fn render_updates_module(
                         });
                     },
                 );
+            });
+        });
+    }
+
+    // 2.1 手动下载引导 SettingsExpander（默认折叠、失败态自动展开，支持复制与浏览器打开）。
+    if upd.download_links.has_any() || matches!(upd.phase, UpdatePhaseState::Failed { .. }) {
+        let manual_expanded = upd.effective_manual_download_expanded();
+        col.settings_card_group(mix_key(mod_key, 0x28), |group| {
+            group.unscoped(|ui| {
+                ui.bind_action(
+                    SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+                    SettingsEvent::UpdateManualDownloadToggled(!manual_expanded),
+                );
+                ui.settings_expander_with_icon_slot(
+                    SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+                    SettingsIconSlot::fluent(FluentIcon::Link),
+                    strings.updates_manual_download_title,
+                    strings.updates_manual_download_subtitle,
+                    manual_expanded,
+                    |body| {
+                        let slots: [(u32, &str, Option<&str>); 3] = [
+                            (
+                                0,
+                                strings.updates_link_mirror_label,
+                                upd.download_links.mirror_url.as_deref(),
+                            ),
+                            (
+                                1,
+                                strings.updates_link_direct_label,
+                                upd.download_links.direct_url.as_deref(),
+                            ),
+                            (
+                                2,
+                                strings.updates_link_release_page_label,
+                                upd.download_links.release_page_url.as_deref(),
+                            ),
+                        ];
+                        let mut rendered_any = false;
+                        for (slot_idx, label, maybe_url) in slots {
+                            let Some(url) = maybe_url.map(str::trim).filter(|u| !u.is_empty())
+                            else {
+                                continue;
+                            };
+                            rendered_any = true;
+                            let url_owned = url.to_owned();
+                            let row_key = mix_key(mod_key, 0x290 + u64::from(slot_idx));
+                            body.row(row_key, label, url, |right, _| {
+                                right.row_start(mix_key(row_key, 0x1), 6.0, |btns| {
+                                    btns.unscoped(|btn_ui| {
+                                        btn_ui.button_action(
+                                            encode_action_key(KIND_UPDATE_COPY_LINK, slot_idx),
+                                            ButtonDesc::label(strings.updates_btn_copy_link)
+                                                .variant(ButtonVariant::Secondary)
+                                                .size(ButtonSize::Sm)
+                                                .shell_icon(FluentIcon::Copy),
+                                            SettingsEvent::UpdateCopyDownloadLinkRequested(
+                                                url_owned.clone(),
+                                            ),
+                                        );
+                                        btn_ui.button_action(
+                                            encode_action_key(KIND_UPDATE_OPEN_LINK, slot_idx),
+                                            ButtonDesc::label(strings.updates_btn_open_link)
+                                                .variant(ButtonVariant::Subtle)
+                                                .size(ButtonSize::Sm)
+                                                .shell_icon(FluentIcon::ExternalLink),
+                                            SettingsEvent::UpdateOpenDownloadLinkRequested(
+                                                url_owned,
+                                            ),
+                                        );
+                                    });
+                                });
+                            });
+                        }
+                        if !rendered_any {
+                            body.custom_row(mix_key(mod_key, 0x29F), |empty_col| {
+                                empty_col.text_muted(
+                                    mix_key(mod_key, 0x2A0),
+                                    strings.updates_manual_download_empty,
+                                    typography::font_size::CAPTION,
+                                );
+                            });
+                        }
+                    },
+                );
+            });
+        });
+    }
+
+    // 2.2 内联「从本地安装包更新」卡片（PathPickerDesc + 可选 SHA-256 + 校验并安装，零磁盘 I/O）。
+    {
+        let (effective_path, expected_sha256) = resolve_local_package_inputs(state, view_state);
+        let install_disabled = is_busy || is_read_only || effective_path.is_empty();
+        col.settings_card(mix_key(mod_key, 0x30), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x31),
+                FluentIcon::Archive,
+                strings.updates_local_package_title,
+                strings.updates_local_package_subtitle,
+                hl("updates.local_package"),
+                |_, _| {},
+            );
+            card.custom_row(mix_key(mod_key, 0x32), |row| {
+                let mut picker_desc = PathPickerDesc::file(effective_path.clone())
+                    .with_placeholder(strings.updates_local_package_path_placeholder)
+                    .with_browse_tooltip(strings.updates_local_package_browse_tooltip)
+                    .with_disabled(is_busy || is_read_only);
+                picker_desc.auto_validate = !effective_path.is_empty();
+                row.unscoped(|ui| {
+                    ui.bind_action(
+                        PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY),
+                        SettingsEvent::UpdateBrowseLocalPackageRequested,
+                    );
+                    ui.path_picker(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, picker_desc);
+                });
+            });
+            card.custom_row(mix_key(mod_key, 0x33), |row| {
+                row.row_start(mix_key(mod_key, 0x34), 8.0, |ctrls| {
+                    ctrls.unscoped(|ui| {
+                        let mut sha_layout = RawNodeDesc::container()
+                            .height(Dim::px(typography::geometry::INPUT_HEIGHT))
+                            .flex_grow(1.0);
+                        sha_layout.min_width = Dim::px(0.0);
+                        let mut sha_desc = TextInputDesc::new(Rect::ZERO)
+                            .placeholder(strings.updates_local_package_sha256_placeholder);
+                        sha_desc.disabled = is_busy || is_read_only;
+                        ui.add_with_layout(
+                            SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+                            sha_layout,
+                            sha_desc,
+                        );
+                        let install_key = encode_action_key(KIND_UPDATE_INSTALL_LOCAL_PACKAGE, 0);
+                        let install_btn = ButtonDesc::label(strings.updates_btn_verify_install)
+                            .variant(if install_disabled {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Primary
+                            })
+                            .size(ButtonSize::Sm)
+                            .shell_icon(FluentIcon::Shield);
+                        if install_disabled {
+                            ui.button(install_key, install_btn);
+                        } else {
+                            ui.button_action(
+                                install_key,
+                                install_btn,
+                                SettingsEvent::UpdateInstallLocalPackageRequested {
+                                    path: effective_path.clone(),
+                                    expected_sha256: expected_sha256.clone(),
+                                },
+                            );
+                        }
+                    });
+                });
             });
         });
     }
@@ -4472,5 +4981,203 @@ mod tests {
             )
             .unwrap();
         assert_eq!(auto_check_row.desc.min_height, Dim::px(70.0));
+    }
+
+    #[test]
+    fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local_package() {
+        use crate::{
+            NoopSettingsHooks, SettingsViewConfig, UpdateDeltaSummary, UpdateDownloadLinks,
+            UpdatePhaseState, UpdateVerificationLevel,
+        };
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome,
+        };
+        use unbound_math::Vec2;
+
+        const ROOT_KEY: u64 = 0x9200_0099;
+
+        struct UpdatesUiTestApp {
+            module: BuiltinSettingsModule,
+        }
+        impl Application for UpdatesUiTestApp {
+            type State = (SettingsState, SettingsViewState, SettingsRegistry);
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                let state = SettingsState::default();
+                let mut vs = SettingsViewState::new();
+                vs.active_module = SettingsModuleId::Builtin(self.module);
+                (state, vs, SettingsRegistry::with_default_modules())
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+                let cfg = SettingsViewConfig::new(Locale::EnUs);
+                let mut vs = state.1.clone();
+                let mut hooks = NoopSettingsHooks;
+                super::render_settings_view(
+                    ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks,
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            UpdatesUiTestApp {
+                module: BuiltinSettingsModule::Updates,
+            },
+            Vec2::new(1280.0, 900.0),
+        );
+        let upd_mod = unbound_app::mix_key(ROOT_KEY, 0x09da_7e00);
+
+        // 1. Downloading: Pause primary + Cancel secondary + standalone progress card + local package picker.
+        rt.state_mut().0.updates.active_delta = Some(UpdateDeltaSummary {
+            download_bytes: 12_000_000,
+            full_package_bytes: 60_000_000,
+            skipped_components: 10,
+            is_incremental: true,
+        });
+        rt.state_mut().0.updates.phase = UpdatePhaseState::Downloading {
+            target_version: "2.0.0".to_owned(),
+            downloaded_bytes: 6_000_000,
+            total_bytes: Some(12_000_000),
+            bytes_per_sec: 1_500_000,
+            progress_percent: Some(50),
+            stage_detail: "Downloading delta package".to_owned(),
+            active_mirror_name: Some("Mirror A".to_owned()),
+        };
+        rt.request_full_rebuild();
+        let _ = rt.frame(0.0);
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_PAUSE, 0))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_CANCEL, 0))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(unbound_app::mix_key(upd_mod, 0x18))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(super::SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY)
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(super::SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY)
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(encode_action_key(
+                super::KIND_UPDATE_INSTALL_LOCAL_PACKAGE,
+                0
+            ))
+            .is_some()
+        );
+
+        // 2. Paused: Resume primary + Cancel secondary + standalone progress card.
+        rt.state_mut().0.updates.phase = UpdatePhaseState::Paused {
+            target_version: "2.0.0".to_owned(),
+            downloaded_bytes: 6_000_000,
+            total_bytes: Some(12_000_000),
+            progress_percent: Some(50),
+            active_mirror_name: Some("Mirror A".to_owned()),
+        };
+        rt.request_full_rebuild();
+        let _ = rt.frame(0.016);
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_RESUME, 0))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_CANCEL, 0))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(unbound_app::mix_key(upd_mod, 0x18))
+                .is_some()
+        );
+
+        // 3. Failed (can_resume = true): Resume primary + Retry check secondary + AlertDesc InfoBar + auto-expanded manual download.
+        rt.state_mut().0.updates.download_links = UpdateDownloadLinks {
+            mirror_url: Some("https://mirror.example/app.zip".to_owned()),
+            direct_url: Some(
+                "https://github.com/org/repo/releases/download/v2.0.0/app.zip".to_owned(),
+            ),
+            release_page_url: Some("https://github.com/org/repo/releases/tag/v2.0.0".to_owned()),
+        };
+        rt.state_mut().0.updates.phase = UpdatePhaseState::Failed {
+            summary: "Download failed".to_owned(),
+            diagnostic_detail: Some("HTTP 502".to_owned()),
+            is_network_related: true,
+            can_resume: true,
+            retry_count: 3,
+            active_mirror_name: Some("Mirror A".to_owned()),
+        };
+        rt.request_full_rebuild();
+        let _ = rt.frame(0.032);
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_RESUME, 0))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_CHECK, 0))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(unbound_app::mix_key(upd_mod, 0x1C))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_OPEN_NETWORK, 0))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(super::SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY)
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_COPY_LINK, 0))
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(encode_action_key(super::KIND_UPDATE_OPEN_LINK, 2))
+                .is_some()
+        );
+
+        // 4. ReadyToRestart + LocalUnverified renders warning AlertDesc.
+        rt.state_mut().0.updates.staged_verification_level =
+            UpdateVerificationLevel::LocalUnverified;
+        rt.state_mut().0.updates.phase = UpdatePhaseState::ReadyToRestart {
+            target_version: "2.0.0".to_owned(),
+            requires_elevation: false,
+        };
+        rt.request_full_rebuild();
+        let _ = rt.frame(0.048);
+        assert!(
+            rt.widget_rect(unbound_app::mix_key(upd_mod, 0x17))
+                .is_some()
+        );
+
+        // 5. Network module renders Restore built-in presets button.
+        let mut rt_net = AppRuntime::new(
+            UpdatesUiTestApp {
+                module: BuiltinSettingsModule::Network,
+            },
+            Vec2::new(1280.0, 900.0),
+        );
+        let _ = rt_net.frame(0.0);
+        assert!(
+            rt_net
+                .widget_rect(encode_action_key(
+                    super::KIND_NETWORK_RESTORE_BUILTIN_MIRRORS,
+                    0
+                ))
+                .is_some()
+        );
     }
 }

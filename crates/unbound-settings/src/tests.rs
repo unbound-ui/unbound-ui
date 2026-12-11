@@ -1061,3 +1061,345 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
         WidgetIcon::from(DuotonePreset::FolderAccent)
     );
 }
+
+#[test]
+fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction() {
+    use super::{MirrorRuleView, UpdateDownloadLinks, UpdatePhaseState, UpdateVerificationLevel};
+
+    // 1. Paused 不属于忙碌态，Failed 携带可续传/重试/镜像上下文。
+    let paused = UpdatePhaseState::Paused {
+        target_version: "2.1.0".to_owned(),
+        downloaded_bytes: 5_000_000,
+        total_bytes: Some(10_000_000),
+        progress_percent: Some(50),
+        active_mirror_name: Some("GitHub Mirror #1".to_owned()),
+    };
+    assert!(!paused.is_busy());
+
+    let failed = UpdatePhaseState::Failed {
+        summary: "Connection reset".to_owned(),
+        diagnostic_detail: Some("EOF while reading body".to_owned()),
+        is_network_related: true,
+        can_resume: true,
+        retry_count: 3,
+        active_mirror_name: Some("GitHub Mirror #1".to_owned()),
+    };
+    assert!(!failed.is_busy());
+
+    // 2. 手动下载折叠卡默认折叠、失败态自动展开，且尊重用户手动切换。
+    let mut state = SettingsState::default();
+    assert!(!state.updates.download_links.has_any());
+    assert!(!state.updates.effective_manual_download_expanded());
+
+    state.updates.phase = failed;
+    assert!(state.updates.effective_manual_download_expanded());
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::UpdateManualDownloadToggled(false),
+    );
+    assert!(!state.updates.effective_manual_download_expanded());
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::UpdateManualDownloadToggled(true),
+    );
+    assert!(state.updates.effective_manual_download_expanded());
+
+    state.updates.download_links = UpdateDownloadLinks {
+        mirror_url: Some(
+            "https://mirror.example/https://github.com/org/app/releases/download/v2.1.0/app.zip"
+                .to_owned(),
+        ),
+        direct_url: Some("https://github.com/org/app/releases/download/v2.1.0/app.zip".to_owned()),
+        release_page_url: Some("https://github.com/org/app/releases/tag/v2.1.0".to_owned()),
+    };
+    assert!(state.updates.download_links.has_any());
+
+    // 3. 本地离线安装包路径与可选 SHA-256 归约，以及未校验标记。
+    apply_event(
+        &mut state,
+        &SettingsEvent::UpdateLocalPackagePathChanged("/tmp/app-v2.1.0.zip".to_owned()),
+    );
+    apply_event(
+        &mut state,
+        &SettingsEvent::UpdateLocalPackageSha256Changed("abcdef0123456789".to_owned()),
+    );
+    assert_eq!(state.updates.local_package_path, "/tmp/app-v2.1.0.zip");
+    assert_eq!(state.updates.local_package_sha256, "abcdef0123456789");
+    state.updates.staged_verification_level = UpdateVerificationLevel::LocalUnverified;
+    assert_eq!(
+        state.updates.staged_verification_level,
+        UpdateVerificationLevel::LocalUnverified
+    );
+
+    // 4. 异步意图事件在 apply_event 中保持零副作用（ADR-0062）。
+    let snapshot = state.clone();
+    for intent in [
+        SettingsEvent::UpdatePauseRequested,
+        SettingsEvent::UpdateResumeRequested,
+        SettingsEvent::UpdateCopyDownloadLinkRequested("https://example.org/a.zip".to_owned()),
+        SettingsEvent::UpdateOpenDownloadLinkRequested("https://example.org/release".to_owned()),
+        SettingsEvent::UpdateBrowseLocalPackageRequested,
+        SettingsEvent::UpdateInstallLocalPackageRequested {
+            path: "/tmp/app-v2.1.0.zip".to_owned(),
+            expected_sha256: Some("abcdef0123456789".to_owned()),
+        },
+        SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
+    ] {
+        apply_event(&mut state, &intent);
+    }
+    assert_eq!(state, snapshot);
+
+    // 5. MirrorRuleView.builtin 默认 false 且向后兼容旧 JSON 反序列化。
+    let legacy_rule: MirrorRuleView = serde_json::from_str(
+        r#"{"id":"m1","name":"Custom","enabled":true,"source_hosts":["github.com"],"target":"https://mirror.example"}"#,
+    )
+    .expect("legacy MirrorRuleView JSON must deserialize");
+    assert!(!legacy_rule.builtin);
+}
+
+#[test]
+fn settings_action_decoder_covers_new_updates_and_network_actions() {
+    use super::view::{
+        SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+        SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SettingsActionDecoder, encode_action_key,
+    };
+    use super::{UpdateDownloadLinks, UpdatePhaseState};
+    use unbound_widgets::PathPickerDesc;
+
+    let mut state = SettingsState::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    // 暂停、继续与恢复内置镜像。
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x0087, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdatePauseRequested)
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x0088, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateResumeRequested)
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x009A, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::NetworkRestoreBuiltinMirrorsRequested)
+    );
+
+    // 手动下载折叠卡切换（默认折叠 -> true；失败态默认展开 -> false）。
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateManualDownloadToggled(true))
+    );
+    state.updates.phase = UpdatePhaseState::Failed {
+        summary: "Timeout".to_owned(),
+        diagnostic_detail: None,
+        is_network_related: true,
+        can_resume: false,
+        retry_count: 1,
+        active_mirror_name: None,
+    };
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateManualDownloadToggled(false))
+    );
+
+    // 三类手动下载链接复制与打开解码（空链接返回 None）。
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x0089, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        None
+    );
+    state.updates.download_links = UpdateDownloadLinks {
+        mirror_url: Some("https://mirror.example/pkg.zip".to_owned()),
+        direct_url: Some("https://github.com/org/repo/releases/download/v1.0.0/pkg.zip".to_owned()),
+        release_page_url: Some("https://github.com/org/repo/releases/tag/v1.0.0".to_owned()),
+    };
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x0089, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateCopyDownloadLinkRequested(
+            "https://mirror.example/pkg.zip".to_owned()
+        ))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x008A, 1),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateOpenDownloadLinkRequested(
+            "https://github.com/org/repo/releases/download/v1.0.0/pkg.zip".to_owned()
+        ))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x008A, 2),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateOpenDownloadLinkRequested(
+            "https://github.com/org/repo/releases/tag/v1.0.0".to_owned()
+        ))
+    );
+
+    // 本地安装包浏览、输入编辑与校验安装解码。
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateBrowseLocalPackageRequested)
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x008B, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        None
+    );
+    view_state.local_package_path_input = " /downloads/release.tar.gz ".to_owned();
+    view_state.local_package_sha256_input = "   ".to_owned();
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            PathPickerDesc::input_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateLocalPackagePathChanged(
+            " /downloads/release.tar.gz ".to_owned()
+        ))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x008B, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateInstallLocalPackageRequested {
+            path: "/downloads/release.tar.gz".to_owned(),
+            expected_sha256: None,
+        })
+    );
+    view_state.local_package_sha256_input = "deadbeef".to_owned();
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateLocalPackageSha256Changed(
+            "deadbeef".to_owned()
+        ))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x008B, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateInstallLocalPackageRequested {
+            path: "/downloads/release.tar.gz".to_owned(),
+            expected_sha256: Some("deadbeef".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn bilingual_strings_and_search_cover_new_updates_and_mirror_restore_entries() {
+    let en = SettingsStrings::for_locale(Locale::EnUs);
+    let zh = SettingsStrings::for_locale(Locale::ZhCn);
+    for (en_val, zh_val) in [
+        (
+            en.network_mirrors_restore_builtin,
+            zh.network_mirrors_restore_builtin,
+        ),
+        (
+            en.network_mirror_builtin_badge,
+            zh.network_mirror_builtin_badge,
+        ),
+        (en.updates_status_paused, zh.updates_status_paused),
+        (en.updates_btn_pause, zh.updates_btn_pause),
+        (en.updates_btn_resume, zh.updates_btn_resume),
+        (en.updates_btn_retry_download, zh.updates_btn_retry_download),
+        (en.updates_btn_retry_check, zh.updates_btn_retry_check),
+        (
+            en.updates_manual_download_title,
+            zh.updates_manual_download_title,
+        ),
+        (
+            en.updates_local_package_title,
+            zh.updates_local_package_title,
+        ),
+        (en.updates_btn_verify_install, zh.updates_btn_verify_install),
+        (
+            en.updates_local_unverified_title,
+            zh.updates_local_unverified_title,
+        ),
+    ] {
+        assert!(!en_val.trim().is_empty());
+        assert!(!zh_val.trim().is_empty());
+        assert_ne!(en_val, zh_val);
+    }
+
+    let registry = SettingsRegistry::with_default_modules();
+    for (query, locale, expected_id) in [
+        ("断点续传", Locale::ZhCn, "updates.check"),
+        ("resume", Locale::EnUs, "updates.check"),
+        ("手动下载", Locale::ZhCn, "updates.manual_download"),
+        ("manual download", Locale::EnUs, "updates.manual_download"),
+        ("离线安装包", Locale::ZhCn, "updates.local_package"),
+        ("offline", Locale::EnUs, "updates.local_package"),
+        ("恢复内置镜像", Locale::ZhCn, "network.mirrors"),
+        ("restore", Locale::EnUs, "network.mirrors"),
+    ] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
+        assert!(
+            hits.iter().any(|h| h.item_id == expected_id),
+            "query `{query}` ({locale:?}) should match `{expected_id}`, got: {hits:?}"
+        );
+    }
+}
