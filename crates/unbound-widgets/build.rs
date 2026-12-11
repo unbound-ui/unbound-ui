@@ -40,6 +40,7 @@ fn main() {
         "icon_renderer",
         "input_dropdown",
         "inventory",
+        "light_direction_pad_3d",
         "marquee",
         "path_picker",
         "primitive",
@@ -55,6 +56,10 @@ fn main() {
         "tree_search_filter",
         "title_bar",
         "vertical_tab_strip",
+        "viewport_3d_camera_inspector",
+        "viewport_3d_scale_bar",
+        "viewport_3d_stats_overlay",
+        "viewport_3d_toolbar",
         "workspace_chrome",
         "workspace_spaces_flyout",
     ];

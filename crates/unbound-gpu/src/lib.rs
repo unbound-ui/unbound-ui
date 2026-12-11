@@ -66,7 +66,8 @@ pub use custom_pass::{
     CameraPresetTransition, CustomViewportPass, MAX_VIEWPORT_RENDER_SCALE,
     MIN_VIEWPORT_RENDER_SCALE, ProjectionMode, ViewPreset, ViewportCamera3D,
     ViewportCameraConstraints, ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext,
-    ViewportReadback, ViewportRenderPassDesc, clamp_render_scale, compute_viewport_physical_extent,
+    ViewportReadback, ViewportRenderPassDesc, ViewportUpAxis, clamp_render_scale,
+    compute_viewport_physical_extent,
 };
 pub use data::{
     BlendMode, CLIP_NONE, DrawIndirectCommand, FramePushConstants, GRADIENT_FLAG_DIRECT_RGBA,
@@ -100,8 +101,8 @@ pub use frame::{
     plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
 };
 pub use mesh_viewport::{
-    MeshShadingMode, MeshVertex3D, MeshViewportParams, build_wireframe_edge_indices,
-    compute_mesh_aabb,
+    MeshShadingMode, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams,
+    build_wireframe_edge_indices, compute_mesh_aabb,
 };
 pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};
 pub use quarantine::{EpochQuarantine, QuarantinedBlock};

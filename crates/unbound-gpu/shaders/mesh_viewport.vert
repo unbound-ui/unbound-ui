@@ -1,24 +1,31 @@
-#version 450
+#version 460
 
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec4 in_color;
 layout(location = 3) in vec2 in_uv;
 
-layout(push_constant) uniform MeshPushConstants {
+layout(set = 0, binding = 0, std140) uniform MeshViewportUniform {
     mat4 view_proj;
+    mat4 view_matrix;
     vec4 color;
     vec4 aabb_min_mode;
     vec4 aabb_max_param;
-    vec4 eye_pos;
-} pc;
+    vec4 eye_pos_dist;
+    vec4 light_dir_intensity;
+    vec4 light_color_rough;
+    vec4 material_params;
+    uvec4 flags;
+    vec4 bg_top;
+    vec4 bg_bottom;
+} ubo;
 
 layout(location = 0) out vec3 v_world_pos;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec4 v_color;
 layout(location = 3) out vec2 v_uv;
 
-// 生成包围盒 12 条边（24 个顶点）的角点索引。
+// Generates corner positions for the 12 AABB edges (24 line vertices).
 vec3 aabb_corner(uint idx, vec3 bmin, vec3 bmax) {
     uint edge = idx / 2u;
     uint end_bit = idx & 1u;
@@ -44,15 +51,32 @@ vec3 aabb_corner(uint idx, vec3 bmin, vec3 bmax) {
 }
 
 void main() {
-    int mode = int(pc.aabb_min_mode.w + 0.5);
+    int mode = int(ubo.aabb_min_mode.w + 0.5);
+
+    if (mode == 7) {
+        // Fullscreen triangle for vertical background gradient (Vulkan NDC: y=-1 top, y=+1 bottom).
+        const vec2 POS[3] = vec2[3](
+            vec2(-1.0, -1.0),
+            vec2( 3.0, -1.0),
+            vec2(-1.0,  3.0)
+        );
+        vec2 ndc = POS[gl_VertexIndex % 3u];
+        v_world_pos = vec3(0.0);
+        v_normal = vec3(0.0, 0.0, 1.0);
+        v_color = vec4(1.0);
+        v_uv = ndc * 0.5 + 0.5;
+        gl_Position = vec4(ndc, 0.0, 1.0);
+        return;
+    }
+
     vec3 world_pos = in_pos;
     vec3 normal = in_normal;
     vec4 color = in_color;
     vec2 uv = in_uv;
 
     if (mode == 5) {
-        // 程序化地面参考网格四边形（Y = 0 平面，6 个顶点组成 2 个三角形）。
-        float extent = max(pc.aabb_max_param.w, 1.0);
+        // Procedural ground reference quad (Y=0 for YUp, Z=0 for ZUp; 6 vertices = 2 triangles).
+        float extent = max(ubo.aabb_max_param.w, 1.0);
         const vec2 QUAD[6] = vec2[6](
             vec2(-1.0, -1.0),
             vec2( 1.0, -1.0),
@@ -62,15 +86,20 @@ void main() {
             vec2(-1.0,  1.0)
         );
         vec2 q = QUAD[gl_VertexIndex % 6u] * extent;
-        world_pos = vec3(q.x, 0.0, q.y);
-        normal = vec3(0.0, 1.0, 0.0);
+        if (ubo.flags.z == 1u) {
+            world_pos = vec3(q.x, q.y, 0.0);
+            normal = vec3(0.0, 0.0, 1.0);
+        } else {
+            world_pos = vec3(q.x, 0.0, q.y);
+            normal = vec3(0.0, 1.0, 0.0);
+        }
         color = vec4(1.0);
         uv = q;
     } else if (mode == 6) {
-        // 程序化 AABB 包围盒 12 条边（24 个线段顶点）。
-        world_pos = aabb_corner(uint(gl_VertexIndex) % 24u, pc.aabb_min_mode.xyz, pc.aabb_max_param.xyz);
-        normal = vec3(0.0, 1.0, 0.0);
-        color = pc.color;
+        // Procedural AABB wireframe (12 edges = 24 vertices).
+        world_pos = aabb_corner(uint(gl_VertexIndex) % 24u, ubo.aabb_min_mode.xyz, ubo.aabb_max_param.xyz);
+        normal = (ubo.flags.z == 1u) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+        color = ubo.color;
         uv = vec2(0.0);
     }
 
@@ -79,8 +108,8 @@ void main() {
     v_color = color;
     v_uv = uv;
 
-    gl_Position = pc.view_proj * vec4(world_pos, 1.0);
+    gl_Position = ubo.view_proj * vec4(world_pos, 1.0);
     if (mode == 4) {
-        gl_PointSize = 1.0;
+        gl_PointSize = max(ubo.aabb_max_param.w, 1.0);
     }
 }

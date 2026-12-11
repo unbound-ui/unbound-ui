@@ -200,6 +200,16 @@ pub enum ProjectionMode {
     Orthographic,
 }
 
+/// World up-axis convention for 3D viewports, orbit cameras, view presets, and ground grids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ViewportUpAxis {
+    /// Standard Y-up right-handed coordinates (+Y up, XZ ground plane).
+    #[default]
+    YUp,
+    /// Engineering / CAD Z-up right-handed coordinates (+Z up, XY ground plane).
+    ZUp,
+}
+
 /// 3D 视口六向标准预设视角。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewPreset {
@@ -218,9 +228,20 @@ pub enum ViewPreset {
 }
 
 impl ViewPreset {
-    /// 返回预设视角对应的 `(orbit_yaw, orbit_pitch)` 弧度角。
+    /// Returns `(orbit_yaw, orbit_pitch)` in radians for the default Y-up coordinate system.
     #[must_use]
     pub const fn yaw_pitch(self) -> (f32, f32) {
+        self.yaw_pitch_for_axis(ViewportUpAxis::YUp)
+    }
+
+    /// Returns `(orbit_yaw, orbit_pitch)` in radians for the specified [`ViewportUpAxis`].
+    ///
+    /// Both `YUp` (+Y up, Front from +Z) and `ZUp` (+Z up, Front from -Y) share the same
+    /// canonical yaw/pitch parameterization because [`ViewportCamera3D::basis_vectors`]
+    /// maps `(yaw, pitch)` to the corresponding right-handed basis for each up axis.
+    #[must_use]
+    pub const fn yaw_pitch_for_axis(self, axis: ViewportUpAxis) -> (f32, f32) {
+        let _ = axis;
         let top_pitch = 89.0_f32 * core::f32::consts::PI / 180.0;
         match self {
             Self::Front => (0.0, 0.0),
@@ -252,6 +273,8 @@ pub struct ViewportCamera3D {
     pub far: f32,
     /// 投影模式（透视或正交）。
     pub projection: ProjectionMode,
+    /// World up-axis convention (`YUp` by default, or `ZUp`).
+    pub up_axis: ViewportUpAxis,
     /// 俯仰角与距离约束。
     pub constraints: ViewportCameraConstraints,
 }
@@ -267,6 +290,7 @@ impl Default for ViewportCamera3D {
             near: 0.05,
             far: 1000.0,
             projection: ProjectionMode::default(),
+            up_axis: ViewportUpAxis::default(),
             constraints: ViewportCameraConstraints::default(),
         }
     }
@@ -295,19 +319,21 @@ impl ViewportCamera3D {
             .clamp_pitch(self.orbit_pitch + delta.y * sensitivity);
     }
 
-    /// 沿当前相机视图平面的右向量与上向量平移观察目标点（按距离缩放）。
-    pub fn pan(&mut self, dx: f32, dy: f32) {
-        let cp = self.orbit_pitch.cos();
-        let sp = self.orbit_pitch.sin();
-        let cy = self.orbit_yaw.cos();
-        let sy = self.orbit_yaw.sin();
+    /// Sets the world up-axis convention using builder style.
+    #[must_use]
+    pub const fn with_up_axis(mut self, up_axis: ViewportUpAxis) -> Self {
+        self.up_axis = up_axis;
+        self
+    }
 
-        // 与 `eye_position` 保持右手系一致：
-        // forward = [-cp * sy, -sp, -cp * cy]
-        // right   = normalize(forward × world_up) = [cy, 0, -sy]
-        // up      = right × forward = [-sp * sy, cp, -sp * cy]
-        let right = [cy, 0.0, -sy];
-        let up = [-sp * sy, cp, -sp * cy];
+    /// Updates the world up-axis convention in place.
+    pub fn set_up_axis(&mut self, up_axis: ViewportUpAxis) {
+        self.up_axis = up_axis;
+    }
+
+    /// Pans the orbit target along the active camera view-plane right and up vectors.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        let (right, up, _) = self.basis_vectors();
 
         let scale = self.distance.max(1e-3);
         let rx = dx * scale;
@@ -317,22 +343,19 @@ impl ViewportCamera3D {
         self.target[2] += right[2] * rx + up[2] * ry;
     }
 
-    /// 根据滚轮缩放系数调整观察距离（按约束钳制）。
+    /// Adjusts orbit distance by `zoom_factor`, clamped to active constraints.
     pub fn dolly(&mut self, zoom_factor: f32) {
         self.distance = self.constraints.clamp_distance(self.distance * zoom_factor);
     }
 
-    /// 计算相机在世界空间中的眼睛坐标。
+    /// Computes the camera eye position in world space respecting `self.up_axis`.
     #[must_use]
     pub fn eye_position(&self) -> [f32; 3] {
-        let cp = self.orbit_pitch.cos();
-        let sp = self.orbit_pitch.sin();
-        let cy = self.orbit_yaw.cos();
-        let sy = self.orbit_yaw.sin();
+        let (_, _, forward) = self.basis_vectors();
         [
-            self.target[0] + self.distance * cp * sy,
-            self.target[1] + self.distance * sp,
-            self.target[2] + self.distance * cp * cy,
+            self.target[0] - forward[0] * self.distance,
+            self.target[1] - forward[1] * self.distance,
+            self.target[2] - forward[2] * self.distance,
         ]
     }
 
@@ -378,16 +401,16 @@ impl ViewportCamera3D {
         self.distance = self.constraints.clamp_distance(fit_distance);
     }
 
-    /// 立即对齐到指定的六向预设视角。
+    /// Snaps the orbit camera immediately to the specified 6-axis view preset.
     pub fn snap_to_preset(&mut self, preset: ViewPreset) {
-        let (yaw, pitch) = preset.yaw_pitch();
+        let (yaw, pitch) = preset.yaw_pitch_for_axis(self.up_axis);
         self.orbit_yaw = yaw;
         self.orbit_pitch = self.constraints.clamp_pitch(pitch);
     }
 
-    /// 按插值因子 `t`（`[0.0, 1.0]`）向目标预设视角平滑插值，返回是否仍在过渡中。
+    /// Smoothly interpolates toward the specified view preset by factor `t` in `[0.0, 1.0]`.
     pub fn interpolate_preset(&mut self, preset: ViewPreset, t: f32) -> bool {
-        let (target_yaw, raw_target_pitch) = preset.yaw_pitch();
+        let (target_yaw, raw_target_pitch) = preset.yaw_pitch_for_axis(self.up_axis);
         let target_pitch = self.constraints.clamp_pitch(raw_target_pitch);
         let alpha = if t.is_finite() {
             t.clamp(0.0, 1.0)
@@ -417,17 +440,27 @@ impl ViewportCamera3D {
         true
     }
 
-    /// 返回当前相机在世界空间中的正交基向量 `(right, up, forward)`。
+    /// Returns the camera's right-handed orthonormal world basis `(right, up, forward)`.
     #[must_use]
     pub fn basis_vectors(&self) -> ([f32; 3], [f32; 3], [f32; 3]) {
         let cp = self.orbit_pitch.cos();
         let sp = self.orbit_pitch.sin();
         let cy = self.orbit_yaw.cos();
         let sy = self.orbit_yaw.sin();
-        let right = [cy, 0.0, -sy];
-        let up = [-sp * sy, cp, -sp * cy];
-        let forward = [-cp * sy, -sp, -cp * cy];
-        (right, up, forward)
+        match self.up_axis {
+            ViewportUpAxis::YUp => {
+                let right = [cy, 0.0, -sy];
+                let up = [-sp * sy, cp, -sp * cy];
+                let forward = [-cp * sy, -sp, -cp * cy];
+                (right, up, forward)
+            }
+            ViewportUpAxis::ZUp => {
+                let right = [cy, sy, 0.0];
+                let up = [-sp * sy, sp * cy, cp];
+                let forward = [-cp * sy, cp * cy, -sp];
+                (right, up, forward)
+            }
+        }
     }
 
     /// 计算列主序右手系视图矩阵（`mat4`）。
@@ -492,11 +525,25 @@ impl ViewportCamera3D {
                 ]
             }
             ProjectionMode::Orthographic => {
-                let half_h = (self.distance * half_tan).max(1e-4);
+                let safe_dist = if self.distance.is_finite() && self.distance > 1e-4 {
+                    self.distance
+                } else {
+                    1.0
+                };
+                let half_h = (safe_dist * half_tan).max(1e-4);
                 let half_w = (half_h * safe_aspect).max(1e-4);
+                // Center the orthographic depth range symmetrically around the target plane
+                // (`z_view = -distance`) so geometry around the target is never clipped by
+                // the near plane regardless of camera distance.
+                let half_depth = (far * 0.5).max(safe_dist * 4.0).max(1.0);
+                let inv_depth_span = 1.0 / (2.0 * half_depth);
                 let (m22, m32) = match depth_mode {
-                    ViewportDepthMode::Standard => (-1.0 / (far - near), -near / (far - near)),
-                    ViewportDepthMode::ReverseZ => (1.0 / (far - near), far / (far - near)),
+                    ViewportDepthMode::Standard => {
+                        (-inv_depth_span, (half_depth - safe_dist) * inv_depth_span)
+                    }
+                    ViewportDepthMode::ReverseZ => {
+                        (inv_depth_span, (half_depth + safe_dist) * inv_depth_span)
+                    }
                 };
                 [
                     [1.0 / half_w, 0.0, 0.0, 0.0],
@@ -945,6 +992,91 @@ mod tests {
                 let vp = cam.view_projection_matrix(16.0 / 9.0, depth);
                 assert!(vp.iter().flatten().all(|v| v.is_finite()));
             }
+        }
+    }
+
+    #[test]
+    fn z_up_camera_basis_presets_and_pan_are_right_handed_and_consistent() {
+        let mut cam = ViewportCamera3D {
+            orbit_yaw: 0.0,
+            orbit_pitch: 0.0,
+            distance: 4.0,
+            target: [0.0, 0.0, 0.0],
+            up_axis: ViewportUpAxis::ZUp,
+            ..ViewportCamera3D::default()
+        };
+
+        // Front in ZUp looks from -Y toward +Y with +X right and +Z up.
+        let (r, u, f) = cam.basis_vectors();
+        assert!((r[0] - 1.0).abs() < 1e-5 && r[1].abs() < 1e-5 && r[2].abs() < 1e-5);
+        assert!(u[0].abs() < 1e-5 && u[1].abs() < 1e-5 && (u[2] - 1.0).abs() < 1e-5);
+        assert!(f[0].abs() < 1e-5 && (f[1] - 1.0).abs() < 1e-5 && f[2].abs() < 1e-5);
+
+        let eye = cam.eye_position();
+        assert!(eye[0].abs() < 1e-5 && (eye[1] + 4.0).abs() < 1e-5 && eye[2].abs() < 1e-5);
+
+        // Pan moves along +X (right) and +Z (up) in ZUp Front view.
+        cam.pan(0.5, 0.25);
+        assert!((cam.target[0] - 2.0).abs() < 1e-5);
+        assert!(cam.target[1].abs() < 1e-5);
+        assert!((cam.target[2] - 1.0).abs() < 1e-5);
+
+        // Top preset in ZUp places eye above +Z looking down -Z.
+        cam.target = [0.0, 0.0, 0.0];
+        cam.snap_to_preset(ViewPreset::Top);
+        let top_eye = cam.eye_position();
+        assert!(top_eye[2] > 3.9);
+
+        // Right preset in ZUp places eye at +X looking toward -X.
+        cam.snap_to_preset(ViewPreset::Right);
+        let right_eye = cam.eye_position();
+        assert!((right_eye[0] - 4.0).abs() < 1e-5 && right_eye[1].abs() < 1e-5);
+    }
+
+    #[test]
+    fn orthographic_projection_matches_perspective_scale_at_target_and_avoids_near_clip() {
+        let mut cam = ViewportCamera3D {
+            orbit_yaw: 0.0,
+            orbit_pitch: 0.0,
+            distance: 2.0,
+            target: [0.0, 0.0, 0.0],
+            fov_y_rad: core::f32::consts::FRAC_PI_4,
+            near: 0.05,
+            far: 100.0,
+            projection: ProjectionMode::Perspective,
+            up_axis: ViewportUpAxis::YUp,
+            ..ViewportCamera3D::default()
+        };
+
+        let project_point = |vp: [[f32; 4]; 4], pt: [f32; 3]| -> [f32; 3] {
+            let x = vp[0][0] * pt[0] + vp[1][0] * pt[1] + vp[2][0] * pt[2] + vp[3][0];
+            let y = vp[0][1] * pt[0] + vp[1][1] * pt[1] + vp[2][1] * pt[2] + vp[3][1];
+            let z = vp[0][2] * pt[0] + vp[1][2] * pt[1] + vp[2][2] * pt[2] + vp[3][2];
+            let w = vp[0][3] * pt[0] + vp[1][3] * pt[1] + vp[2][3] * pt[2] + vp[3][3];
+            [x / w, y / w, z / w]
+        };
+
+        let target_offset_pt = [0.5, 0.5, 0.0];
+        let vp_persp = cam.view_projection_matrix(1.0, ViewportDepthMode::Standard);
+        let ndc_persp = project_point(vp_persp, target_offset_pt);
+
+        cam.set_projection(ProjectionMode::Orthographic);
+        for depth_mode in [ViewportDepthMode::Standard, ViewportDepthMode::ReverseZ] {
+            let vp_ortho = cam.view_projection_matrix(1.0, depth_mode);
+            let ndc_ortho = project_point(vp_ortho, target_offset_pt);
+            // X and Y NDC at the target plane must match perspective 1:1.
+            assert!((ndc_ortho[0] - ndc_persp[0]).abs() < 1e-5);
+            assert!((ndc_ortho[1] - ndc_persp[1]).abs() < 1e-5);
+            // Target plane sits at the center of the symmetric depth range (z_ndc == 0.5).
+            assert!((ndc_ortho[2] - 0.5).abs() < 1e-5);
+
+            // A point behind the eye (z = +5.0 when eye is at z = +2.0) must still stay inside [0, 1].
+            let behind_eye_ndc = project_point(vp_ortho, [0.0, 0.0, 5.0]);
+            assert!(
+                behind_eye_ndc[2] > 0.0 && behind_eye_ndc[2] < 1.0,
+                "ortho geometry behind eye must not clip: z_ndc = {}",
+                behind_eye_ndc[2]
+            );
         }
     }
 }

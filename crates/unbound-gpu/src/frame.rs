@@ -1975,8 +1975,13 @@ impl Renderer {
             .graphics_for_format(&self.gpu, active_format)?;
 
         // 在 UI 主 Pass 开启前录制全部活跃的离屏 3D 视口 Pass，确保同帧 UI 可直接采样无黑帧。
-        self.viewport_3d
-            .record_passes(&self.gpu, cmd, self.frame_index);
+        self.viewport_3d.record_passes(
+            &self.gpu,
+            cmd,
+            self.frame_index,
+            frame_slot,
+            self.pipelines.sets[frame_slot],
+        );
 
         let total_prims = scene.primitives.len() as u32;
         let canvas_count = scene.canvas_primitive_count.min(total_prims);
@@ -2855,8 +2860,14 @@ impl Renderer {
         vertices: &[MeshVertex3D],
         indices: Option<&[u32]>,
     ) -> Result<(), GpuError> {
-        self.viewport_3d
-            .upload_mesh(&self.gpu, self.frame_index, id, vertices, indices)
+        self.viewport_3d.upload_mesh(
+            &self.gpu,
+            self.pipelines.set_layout,
+            self.frame_index,
+            id,
+            vertices,
+            indices,
+        )
     }
 
     /// 更新指定 3D 视口的轨道相机参数。

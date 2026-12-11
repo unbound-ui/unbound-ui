@@ -487,6 +487,94 @@ fn to_u32(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
+/// Generates a procedural RGBA8 UV-grid / checkerboard albedo texture (`size x size`).
+#[must_use]
+pub fn build_sample_albedo_rgba8(size: u32) -> Vec<u8> {
+    let dim = size.max(16);
+    let mut data = Vec::with_capacity((dim * dim * 4) as usize);
+    let cells = 8.0_f32;
+    for y in 0..dim {
+        let v = (y as f32 + 0.5) / dim as f32;
+        let cy = (v * cells).floor() as u32;
+        let fy = (v * cells).fract();
+        for x in 0..dim {
+            let u = (x as f32 + 0.5) / dim as f32;
+            let cx = (u * cells).floor() as u32;
+            let fx = (u * cells).fract();
+            let is_border = fx < 0.06 || fx > 0.94 || fy < 0.06 || fy > 0.94;
+            let is_even = (cx + cy) % 2 == 0;
+            let (r, g, b): (f32, f32, f32) = if is_border {
+                (38.0, 56.0, 84.0)
+            } else if is_even {
+                (224.0 + u * 24.0, 218.0 + v * 20.0, 204.0)
+            } else {
+                (68.0 + u * 28.0, 118.0 + v * 32.0, 182.0)
+            };
+            data.push(r.clamp(0.0, 255.0) as u8);
+            data.push(g.clamp(0.0, 255.0) as u8);
+            data.push(b.clamp(0.0, 255.0) as u8);
+            data.push(255);
+        }
+    }
+    data
+}
+
+/// Generates a procedural RGBA8 studio-lit sphere MatCap texture (`size x size`).
+#[must_use]
+pub fn build_sample_matcap_rgba8(size: u32) -> Vec<u8> {
+    let dim = size.max(16);
+    let mut data = Vec::with_capacity((dim * dim * 4) as usize);
+    let key_dir = [0.45_f32, 0.65, 0.61];
+    let rim_dir = [-0.62_f32, 0.35, 0.70];
+    let key_len =
+        (key_dir[0] * key_dir[0] + key_dir[1] * key_dir[1] + key_dir[2] * key_dir[2]).sqrt();
+    let rim_len =
+        (rim_dir[0] * rim_dir[0] + rim_dir[1] * rim_dir[1] + rim_dir[2] * rim_dir[2]).sqrt();
+    let kx = key_dir[0] / key_len;
+    let ky = key_dir[1] / key_len;
+    let kz = key_dir[2] / key_len;
+    let rx = rim_dir[0] / rim_len;
+    let ry = rim_dir[1] / rim_len;
+    let rz = rim_dir[2] / rim_len;
+
+    for y in 0..dim {
+        let ny_raw = 1.0 - 2.0 * ((y as f32 + 0.5) / dim as f32);
+        for x in 0..dim {
+            let nx_raw = 2.0 * ((x as f32 + 0.5) / dim as f32) - 1.0;
+            let r2 = nx_raw * nx_raw + ny_raw * ny_raw;
+            let (nx, ny, nz) = if r2 >= 1.0 {
+                let inv = r2.sqrt().recip();
+                (nx_raw * inv, ny_raw * inv, 0.0)
+            } else {
+                (nx_raw, ny_raw, (1.0 - r2).sqrt())
+            };
+
+            let ndl_key = (nx * kx + ny * ky + nz * kz).max(0.0);
+            let ndl_rim = (nx * rx + ny * ry + nz * rz).max(0.0);
+            let hemi = 0.5 + 0.5 * ny;
+
+            // Half-vector with view = (0, 0, 1) for glossy studio highlight.
+            let hx = kx;
+            let hy = ky;
+            let hz = kz + 1.0;
+            let h_len = (hx * hx + hy * hy + hz * hz).sqrt();
+            let ndh = ((nx * hx + ny * hy + nz * hz) / h_len).max(0.0);
+            let spec = ndh.powf(36.0) * 0.85;
+            let fresnel = (1.0 - nz).powf(3.0) * 0.35;
+
+            let r = 0.14 + hemi * 0.12 + ndl_key * 0.58 + ndl_rim * 0.18 + spec + fresnel * 0.45;
+            let g = 0.16 + hemi * 0.14 + ndl_key * 0.52 + ndl_rim * 0.24 + spec + fresnel * 0.62;
+            let b = 0.22 + hemi * 0.18 + ndl_key * 0.44 + ndl_rim * 0.38 + spec + fresnel * 0.85;
+
+            data.push((r.clamp(0.0, 1.0) * 255.0).round() as u8);
+            data.push((g.clamp(0.0, 1.0) * 255.0).round() as u8);
+            data.push((b.clamp(0.0, 1.0) * 255.0).round() as u8);
+            data.push(255);
+        }
+    }
+    data
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

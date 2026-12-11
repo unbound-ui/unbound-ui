@@ -1516,6 +1516,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         let _ = ctx.runtime.tick(dt);
         let report = ctx.runtime.frame(0.0);
+        for (vp_id, event) in &report.viewport_3d_events {
+            let _ = ctx.runtime.dispatch(crate::AppEvent::Viewport3D {
+                id: *vp_id,
+                event: event.clone(),
+            });
+        }
         Some((before_render_dirty, report))
     }
 
@@ -6599,6 +6605,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
         let _ = ctx.runtime.tick_with_clock(dt, raw_dt);
         let report = ctx.runtime.frame(0.0);
+        if !report.viewport_3d_events.is_empty() {
+            let mut vp_dirty = DirtyFlags::NONE;
+            for (vp_id, event) in &report.viewport_3d_events {
+                vp_dirty = vp_dirty.merge(ctx.runtime.dispatch(crate::AppEvent::Viewport3D {
+                    id: *vp_id,
+                    event: event.clone(),
+                }));
+            }
+            if vp_dirty != DirtyFlags::NONE {
+                window.request_redraw();
+            }
+        }
         let now_secs = self.theme_clock_epoch.elapsed().as_secs_f64();
         let trigger_secs = {
             let app_ctx = ctx.runtime.context();

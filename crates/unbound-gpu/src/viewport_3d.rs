@@ -339,9 +339,13 @@ impl Viewport3DManager {
         }
     }
 
-    fn ensure_mesh_renderer(&mut self, gpu: &Gpu) -> Result<&mut MeshViewportRenderer, GpuError> {
+    fn ensure_mesh_renderer(
+        &mut self,
+        gpu: &Gpu,
+        bindless_set_layout: vk::DescriptorSetLayout,
+    ) -> Result<&mut MeshViewportRenderer, GpuError> {
         if self.mesh_renderer.is_none() {
-            self.mesh_renderer = Some(MeshViewportRenderer::new(gpu)?);
+            self.mesh_renderer = Some(MeshViewportRenderer::new(gpu, bindless_set_layout)?);
         }
         self.mesh_renderer
             .as_mut()
@@ -403,7 +407,7 @@ impl Viewport3DManager {
         mut desc: ViewportRenderPassDesc,
         params: MeshViewportParams,
     ) -> Result<u32, GpuError> {
-        let _ = self.ensure_mesh_renderer(gpu)?;
+        let _ = self.ensure_mesh_renderer(gpu, pipelines.set_layout)?;
         desc.viewport_id = id;
         desc.render_scale = clamp_render_scale(desc.render_scale);
 
@@ -443,6 +447,7 @@ impl Viewport3DManager {
     pub(crate) fn upload_mesh(
         &mut self,
         gpu: &Gpu,
+        bindless_set_layout: vk::DescriptorSetLayout,
         frame_index: u64,
         id: ViewportId,
         vertices: &[MeshVertex3D],
@@ -455,7 +460,7 @@ impl Viewport3DManager {
             )));
         }
         let completed = self.last_completed_generation;
-        let renderer = self.ensure_mesh_renderer(gpu)?;
+        let renderer = self.ensure_mesh_renderer(gpu, bindless_set_layout)?;
         renderer.upload_mesh(gpu, frame_index, completed, id, vertices, indices)
     }
 
@@ -920,7 +925,14 @@ impl Viewport3DManager {
     }
 
     /// 按 [`ViewportId`] 确定性升序录制全部活跃的离屏 3D 视口自定义 Pass。
-    pub(crate) fn record_passes(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, frame_index: u64) {
+    pub(crate) fn record_passes(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        frame_index: u64,
+        frame_slot: usize,
+        bindless_set: vk::DescriptorSet,
+    ) {
         if self.passes.is_empty() {
             return;
         }
@@ -1077,6 +1089,8 @@ impl Viewport3DManager {
                             gpu,
                             cmd,
                             frame_index,
+                            frame_slot,
+                            bindless_set,
                             id,
                             (att.width, att.height),
                             att.sample_count,

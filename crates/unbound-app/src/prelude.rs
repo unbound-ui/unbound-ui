@@ -56,6 +56,9 @@ pub use crate::tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
+pub use crate::viewport_3d_state::{
+    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, MeshSurfaceTexture, Viewport3DState,
+};
 pub use crate::window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 pub use crate::window_runner::{
     ViewportPassFactory, WindowedRunner, run_windowed, run_windowed_with_hwnd,
@@ -106,9 +109,10 @@ pub use unbound_abi::{
 pub use unbound_canvas::{Handle, HandleDrag, SnapGuide};
 pub use unbound_gpu::{
     CameraPresetTransition, CustomViewportPass, ExternalTextureFilter, ImageChannelMask,
-    MeshShadingMode, MeshVertex3D, MeshViewportParams, ProjectionMode, TextureAddressMode,
-    ViewPreset, ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode, ViewportId,
-    ViewportMsaa, ViewportPassContext, ViewportReadback, ViewportRenderPassDesc,
+    MeshShadingMode, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode,
+    TextureAddressMode, ViewPreset, ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode,
+    ViewportId, ViewportMsaa, ViewportPassContext, ViewportReadback, ViewportRenderPassDesc,
+    ViewportUpAxis,
 };
 pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use unbound_input::{
@@ -154,6 +158,15 @@ pub use unbound_theme::{
     Token, snap_ui_scale, step_ui_scale, typography,
 };
 pub use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+pub use unbound_widgets::light_direction_pad_3d::{
+    LIGHT_PAD_3D_DEFAULT_PAD_SIZE, LIGHT_PAD_3D_DEFAULT_WIDTH, LIGHT_PAD_3D_DEFAULT_Z,
+    LIGHT_PAD_MAX_ROUGHNESS, LIGHT_PAD_MIN_ROUGHNESS, LIGHT_PAD_MIN_Z_COMPONENT,
+    LightDirectionPad3DDesc, LightDirectionPad3DLabels, LightDirectionPadLayout,
+    LightDirectionPadPart, WIREFRAME_COLOR_SWATCHES, compute_light_pad_layout,
+    emit_light_direction_pad_3d, emit_light_direction_pad_3d_with_shaper,
+    hemisphere_point_to_light_dir, light_dir_to_hemisphere_point, light_pad_event_for_interaction,
+    light_pad_event_for_part,
+};
 pub use unbound_widgets::marquee::{
     DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,
     DEFAULT_EDGE_AUTOSCROLL_MIN_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_OUTER_MAX_SPEED_DP_S,
@@ -166,6 +179,35 @@ pub use unbound_widgets::marquee::{
 pub use unbound_widgets::overlay::{
     OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
     OverlayLayerKind, OverlayStack,
+};
+pub use unbound_widgets::viewport_3d_camera_inspector::{
+    CAMERA_INSPECTOR_DEFAULT_TARGET_RANGE, CAMERA_INSPECTOR_DEFAULT_WIDTH,
+    CAMERA_INSPECTOR_DEFAULT_Z, CAMERA_INSPECTOR_MAX_FOV_DEG, CAMERA_INSPECTOR_MIN_FOV_DEG,
+    CameraInspectorLayout, CameraInspectorParamRowLayout, CameraInspectorPart,
+    Viewport3DCameraInspectorDesc, Viewport3DCameraInspectorLabels, camera_inspector_drag_event,
+    camera_inspector_drag_event_with_target_range, camera_inspector_event_for_hit,
+    compute_camera_inspector_layout, emit_viewport_3d_camera_inspector,
+    emit_viewport_3d_camera_inspector_with_shaper,
+};
+pub use unbound_widgets::viewport_3d_scale_bar::{
+    VIEWPORT_3D_SCALE_BAR_BG_SUB_OFFSET, VIEWPORT_3D_SCALE_BAR_DEFAULT_MARGIN,
+    VIEWPORT_3D_SCALE_BAR_DEFAULT_WIDTH_PX, VIEWPORT_3D_SCALE_BAR_DEFAULT_Z,
+    Viewport3DScaleBarDesc, Viewport3DScaleBarMetrics, compute_world_scale_bar,
+    compute_world_scale_bar_with_unit, emit_viewport_3d_scale_bar,
+    emit_viewport_3d_scale_bar_with_shaper,
+};
+pub use unbound_widgets::viewport_3d_stats_overlay::{
+    VIEWPORT_3D_STATS_BG_SUB_OFFSET, VIEWPORT_3D_STATS_DEFAULT_COLLAPSE_WIDTH,
+    VIEWPORT_3D_STATS_DEFAULT_MARGIN, VIEWPORT_3D_STATS_DEFAULT_Z,
+    VIEWPORT_3D_STATS_TOGGLE_SUB_OFFSET, Viewport3DStatsData, Viewport3DStatsOverlayDesc,
+    Viewport3DStatsOverlayLabels, emit_viewport_3d_stats_overlay,
+    emit_viewport_3d_stats_overlay_with_shaper,
+};
+pub use unbound_widgets::viewport_3d_toolbar::{
+    VIEWPORT_3D_TOOLBAR_BG_SUB_OFFSET, VIEWPORT_3D_TOOLBAR_DEFAULT_MARGIN,
+    VIEWPORT_3D_TOOLBAR_DEFAULT_Z, Viewport3DToolbarAction, Viewport3DToolbarDesc,
+    Viewport3DToolbarLabels, cycle_shading_mode, emit_viewport_3d_toolbar,
+    emit_viewport_3d_toolbar_with_shaper, toolbar_action_to_event,
 };
 pub use unbound_widgets::virtual_masonry::MasonryItem;
 pub use unbound_widgets::{
@@ -222,17 +264,18 @@ pub use unbound_widgets::{
     ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey, ToggleSplitPart, TooltipDesc,
     TooltipLayout, TooltipPadding, TooltipState, TourDesc, TransferDesc, TransferState,
     TreeRowIcon, TreeTableDesc, TreeTableState, TreeViewDensity, TreeViewDesc, TreeViewEvent,
-    TreeViewState, UpsertOutcome, Viewport3DDesc, Viewport3DGesture, Viewport3DGestureEvent,
-    VirtualMasonryDesc, VirtualMasonryState, WORKSPACE_PINNED_DIVIDER_GAP,
-    WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY, WORKSPACE_Z_FUSED_TAB_STRIP,
-    WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE, WORKSPACE_Z_TITLE_BAR_CONTROLS,
-    WORKSPACE_Z_WINDOW_CONTENT_OVERLAY, WatermarkDesc, WidgetCatalogId, WidgetIcon, WidgetOutput,
-    WindowCaptionButton, WindowCaptionButtonControlStates, WindowCaptionButtonEntry,
-    WindowCaptionButtons, WindowCaptionButtonsLayout, WindowCaptionButtonsOutput,
-    WindowCaptionFrameHitContract, WindowCaptionKind, WindowCaptionLabels,
-    WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget, WorkspaceTabStripHit,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    address_bar_owns_node, append_subdir_if_missing, column_header_sub_node,
+    TreeViewState, UpsertOutcome, Viewport3DDesc, Viewport3DDragMode, Viewport3DEvent,
+    Viewport3DGesture, Viewport3DGestureEvent, Viewport3DNavigationConfig,
+    Viewport3DNavigationPreset, VirtualMasonryDesc, VirtualMasonryState,
+    WORKSPACE_PINNED_DIVIDER_GAP, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,
+    WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE,
+    WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY, WatermarkDesc,
+    WidgetCatalogId, WidgetIcon, WidgetOutput, WindowCaptionButton,
+    WindowCaptionButtonControlStates, WindowCaptionButtonEntry, WindowCaptionButtons,
+    WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
+    WindowCaptionKind, WindowCaptionLabels, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
+    WorkspaceTabStripHit, WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem,
+    WorkspaceZLayer, address_bar_owns_node, append_subdir_if_missing, column_header_sub_node,
     compute_anchored_zoom_pan, compute_anchored_zoom_scroll_offset, compute_column_header_layout,
     compute_fused_title_bar_layout, emit_brand_badge, emit_checkerboard, emit_column_header_bar,
     emit_column_header_bar_chrome, emit_column_header_bar_text_layer, emit_draw_list,

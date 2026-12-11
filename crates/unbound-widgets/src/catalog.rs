@@ -4432,7 +4432,17 @@ where
                     .with_size(vp_r.size)
                     .with_interactive(params.active)
                     .with_alt("3D viewport");
-            crate::viewport_3d::emit_viewport_3d(node, vp_r, &desc, state)
+            if variant_idx % 2 == 0 {
+                crate::viewport_3d::emit_viewport_3d(node, vp_r, &desc, state)
+            } else {
+                crate::viewport_3d::emit_viewport_3d_with_shaper(
+                    node,
+                    vp_r,
+                    &desc,
+                    state,
+                    |s, p, fs| shape(s, p, fs),
+                )
+            }
         }
         WidgetCatalogId::SettingsCard => {
             let sc_r = Rect::new(

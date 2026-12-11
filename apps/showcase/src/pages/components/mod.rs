@@ -739,7 +739,7 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
             "emit_viewport_2d(node, &Viewport2DDesc::new(rect), false, state);"
         }
         WidgetCatalogId::Viewport3D => {
-            "ctx.register_mesh_viewport(id, pass_desc, params); ctx.upload_viewport_mesh(id, mesh.vertices, Some(mesh.indices)); view.viewport_3d(ui_key!(\"vp3d\"), Viewport3DDesc::new(id));"
+            "let mut vp = Viewport3DState::new(id); view.viewport_3d(ui_key!(\"vp3d\"), Viewport3DDesc::new(id).with_gizmo(vp.camera).with_toolbar(toolbar).with_stats_overlay(stats).with_scale_bar(scale_bar));"
         }
         WidgetCatalogId::Grid => "view.add(ui_key!(\"grid\"), GridDesc::new(rect, 3, 2));",
         WidgetCatalogId::Canvas => "view.add(ui_key!(\"cnv\"), CanvasDesc::new(rect));",
@@ -1208,7 +1208,7 @@ define_showcase_components! {
     OrientationGizmo3D => "Orientation Gizmo 3D", "Interactive 3D axis orientation indicator with preset snap.", 260.0,
     PixelInspector => "Pixel Inspector", "Hover pixel probe HUD displaying coordinates and color values.", 280.0,
     Viewport2D => "Viewport 2D", "Interactive 2D image/texture viewport with pan, zoom, and pixel grid.", 420.0,
-    Viewport3D => "Viewport 3D", "Interactive 3D render viewport with orbit, pan, and zoom gestures.", 420.0,
+    Viewport3D => "Viewport 3D", "Unified 3D viewport suite with built-in HUDs, camera/light inspectors, navigation presets, and GGX surface shading.", 440.0,
     Grid => "Grid", "Row-and-column layout panel with star and fixed tracks.", 280.0,
     Canvas => "Canvas", "Absolute-coordinate panel positioning children by x/y.", 280.0,
     RelativePanel => "RelativePanel", "Constraint panel aligning children to siblings.", 280.0,
@@ -1715,7 +1715,9 @@ pub const fn component_description_localized(
         }
         WidgetCatalogId::PixelInspector => "悬停显示像素坐标、RGBA 通道值与缩放倍率的探针浮层。",
         WidgetCatalogId::Viewport2D => "支持缩放、平移、棋盘格背景与高倍率像素网格的 2D 纹理视口。",
-        WidgetCatalogId::Viewport3D => "支持轨道旋转、平移与滚轮缩放手势的交互式 3D 渲染视口。",
+        WidgetCatalogId::Viewport3D => {
+            "集成内建 HUD、相机与光球检视器、DCC 导航预设、YUp/ZUp 坐标系与轻量 GGX 表面着色的全套 3D 视口。"
+        }
         WidgetCatalogId::Grid => "支持比例星号与固定轨道的行列网格布局面板。",
         WidgetCatalogId::Canvas => "按绝对 X/Y 坐标定位子元素的自由画布布局面板。",
         WidgetCatalogId::RelativePanel => "依据兄弟节点与容器边缘约束排布子元素的相对布局面板。",
@@ -1967,7 +1969,7 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::PixelInspector => "像素探针 色值采样 坐标 pixel inspector rgba",
         WidgetCatalogId::Viewport2D => "2D视口 纹理视口 缩放平移 像素网格 viewport 2d pan zoom",
         WidgetCatalogId::Viewport3D => {
-            "3D视口 三维视图 渲染视口 轨道相机 viewport 3d orbit pan zoom"
+            "3D视口 三维视图 渲染视口 轨道相机 工具栏 比例尺 光球 材质 viewport 3d orbit pan zoom toolbar inspector matcap albedo ggx"
         }
         WidgetCatalogId::Grid => "网格面板 行列布局 表格布局 grid panel layout",
         WidgetCatalogId::Canvas => "绝对画布 坐标定位 自由布局 canvas absolute layout",
@@ -3846,5 +3848,91 @@ pub fn draw_category_hub(
                 }
             }
         }
+    }
+}
+
+/// Returns localized labels for [`unbound_widgets::Viewport3DCameraInspectorDesc`].
+#[must_use]
+pub const fn viewport_3d_camera_inspector_labels(
+    locale: unbound_app::Locale,
+) -> unbound_widgets::Viewport3DCameraInspectorLabels<'static> {
+    if !locale.is_zh() {
+        return unbound_widgets::Viewport3DCameraInspectorLabels {
+            title: "Camera",
+            presets: "View Presets",
+            front: "Front",
+            back: "Back",
+            left: "Left",
+            right: "Right",
+            top: "Top",
+            bottom: "Bottom",
+            projection: "Projection",
+            perspective: "Perspective",
+            orthographic: "Orthographic",
+            up_axis: "Up Axis",
+            y_up: "Y-Up",
+            z_up: "Z-Up",
+            yaw: "Yaw",
+            pitch: "Pitch",
+            distance: "Distance",
+            target_x: "Target X",
+            target_y: "Target Y",
+            target_z: "Target Z",
+            fov: "FOV",
+        };
+    }
+    unbound_widgets::Viewport3DCameraInspectorLabels {
+        title: "相机检视器",
+        presets: "视图预设",
+        front: "前",
+        back: "后",
+        left: "左",
+        right: "右",
+        top: "顶",
+        bottom: "底",
+        projection: "投影",
+        perspective: "透视",
+        orthographic: "正交",
+        up_axis: "上轴",
+        y_up: "Y 轴",
+        z_up: "Z 轴",
+        yaw: "偏航",
+        pitch: "俯仰",
+        distance: "距离",
+        target_x: "目标 X",
+        target_y: "目标 Y",
+        target_z: "目标 Z",
+        fov: "视场角",
+    }
+}
+
+/// Returns localized labels for [`unbound_widgets::LightDirectionPad3DDesc`].
+#[must_use]
+pub const fn viewport_3d_light_pad_labels(
+    locale: unbound_app::Locale,
+) -> unbound_widgets::LightDirectionPad3DLabels<'static> {
+    if !locale.is_zh() {
+        return unbound_widgets::LightDirectionPad3DLabels {
+            title: "Key Light & Surface",
+            roughness: "Roughness",
+            metallic: "Metallic",
+            wireframe_opacity: "Wire Opacity",
+            wireframe_color: "Wire Color",
+            surface_texture: "Surface Texture",
+            texture_none: "None",
+            texture_albedo: "Albedo",
+            texture_matcap: "MatCap",
+        };
+    }
+    unbound_widgets::LightDirectionPad3DLabels {
+        title: "主光与表面材质",
+        roughness: "粗糙度",
+        metallic: "金属度",
+        wireframe_opacity: "线框透明",
+        wireframe_color: "线框颜色",
+        surface_texture: "表面纹理",
+        texture_none: "无",
+        texture_albedo: "反照率",
+        texture_matcap: "材质球",
     }
 }

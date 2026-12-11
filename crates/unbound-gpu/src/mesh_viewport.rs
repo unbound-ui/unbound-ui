@@ -1,9 +1,11 @@
-//! 内置持久化 VBO/IBO 三维网格渲染管线。
+//! Built-in persistent VBO/IBO 3D mesh viewport rendering pipeline.
 //!
-//! 基于 Vulkan 1.3 Dynamic Rendering（支持 1x/4x MSAA 与 Standard/Reverse-Z `D32_SFLOAT`），
-//! 按 [`ViewportId`] 托管持久化顶点与索引缓冲（支持容量复用、按需更新与在飞帧安全延迟销毁），
-//! 并支持实体三点布光、刻面着色、法线可视化、线框、实体+线框叠加、点云、
-//! 解析抗锯齿 3D 地面参考网格及 AABB 包围盒线框绘制。
+//! Built on Vulkan 1.3 Dynamic Rendering (1x/4x MSAA and Standard/Reverse-Z `D32_SFLOAT`),
+//! managing per-[`ViewportId`] persistent vertex and index buffers with capacity reuse and
+//! in-flight-safe deferred destruction. Supports lightweight GGX direct lighting + hemisphere
+//! ambient, faceted shading, normal visualization, wireframe with configurable opacity,
+//! point clouds, single-slot Bindless `Albedo` / `MatCap` surface textures, fullscreen
+//! vertical gradient backgrounds, adaptive 10x ground grids (`YUp` / `ZUp`), and AABB bounds.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -11,38 +13,43 @@ use std::io::Cursor;
 use ash::vk;
 use bytemuck::{Pod, Zeroable};
 
-use crate::custom_pass::{ViewportDepthMode, ViewportId, ViewportMsaa, ViewportRenderPassDesc};
+use crate::custom_pass::{
+    ViewportDepthMode, ViewportId, ViewportMsaa, ViewportRenderPassDesc, ViewportUpAxis,
+};
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
-use crate::pipeline::DEPTH_FORMAT;
+use crate::pipeline::{DEPTH_FORMAT, MAX_RGBA_BINDLESS_SLOTS};
 
-/// 3D 视口离屏颜色附件格式（与 `viewport_3d.rs` 保持一致）。
+/// Offscreen 3D viewport color attachment format (matches `viewport_3d.rs`).
 const VIEWPORT_COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
-/// 嵌入式顶点着色器 SPIR-V 字节流。
+/// Maximum per-frame dynamic UBO draw slots (supports dozens of viewports per frame).
+const UBO_SLOTS_PER_FRAME: usize = 512;
+
+/// Embedded vertex shader SPIR-V bytecode.
 const MESH_VIEWPORT_VERT_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/spv/mesh_viewport.vert.spv"));
 
-/// 嵌入式片元着色器 SPIR-V 字节流。
+/// Embedded fragment shader SPIR-V bytecode.
 const MESH_VIEWPORT_FRAG_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/spv/mesh_viewport.frag.spv"));
 
-/// 通用 3D 网格顶点格式（48 字节紧凑排列）。
+/// Standard 3D mesh vertex format (48 bytes tightly packed).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct MeshVertex3D {
-    /// 世界/模型空间位置 `[x, y, z]`。
+    /// World or model space position `[x, y, z]`.
     pub position: [f32; 3],
-    /// 顶点法线 `[nx, ny, nz]`。
+    /// Surface normal `[nx, ny, nz]`.
     pub normal: [f32; 3],
-    /// 线性 RGBA 顶点颜色 `[r, g, b, a]`。
+    /// Linear RGBA vertex color `[r, g, b, a]`.
     pub color: [f32; 4],
-    /// 纹理坐标 `[u, v]`。
+    /// Texture coordinates `[u, v]`.
     pub uv: [f32; 2],
 }
 
 impl MeshVertex3D {
-    /// 构造标准顶点（默认白色不透明与零 UV）。
+    /// Constructs a vertex with opaque white color and zero UVs.
     #[must_use]
     pub const fn new(position: [f32; 3], normal: [f32; 3]) -> Self {
         Self {
@@ -53,14 +60,14 @@ impl MeshVertex3D {
         }
     }
 
-    /// 构造带颜色的顶点。
+    /// Sets the vertex RGBA color.
     #[must_use]
     pub const fn with_color(mut self, color: [f32; 4]) -> Self {
         self.color = color;
         self
     }
 
-    /// 构造带 UV 的顶点。
+    /// Sets the vertex texture coordinates.
     #[must_use]
     pub const fn with_uv(mut self, uv: [f32; 2]) -> Self {
         self.uv = uv;
@@ -68,41 +75,78 @@ impl MeshVertex3D {
     }
 }
 
-/// 3D 网格视口着色与图元渲染模式。
+/// Shading and primitive topology mode for a 3D mesh viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MeshShadingMode {
-    /// 实体三点布光（主光 + 补光 + 轮廓光 + 半球环境光）。
+    /// Solid GGX direct lighting with hemisphere ambient.
     #[default]
     SolidLit,
-    /// 刻面平直着色（片元屏幕导数重建三角面法线）。
+    /// Flat faceted shading using screen-space derivative face normals.
     Faceted,
-    /// 世界空间法线可视化（`N * 0.5 + 0.5`）。
+    /// World-space normal visualization (`N * 0.5 + 0.5`).
     Normals,
-    /// 纯线框渲染（`LINE_LIST` 边索引管线）。
+    /// Pure wireframe rendering (`LINE_LIST` edge index pipeline).
     Wireframe,
-    /// 实体三点布光 + 线框叠加。
+    /// Solid GGX lighting with wireframe overlay.
     SolidWithWireframe,
-    /// 顶点点云渲染（`POINT_LIST`）。
+    /// Vertex point cloud rendering (`POINT_LIST`).
     PointCloud,
 }
 
-/// 单个 3D 网格视口的渲染参数配置。
+/// Single-slot external texture binding for lightweight mesh surface shading.
+///
+/// Reuses `unbound-gpu`'s Bindless RGBA external texture slots without introducing
+/// a multi-texture PBR material pipeline (per ADR-0088).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MeshSurfaceTextureSlot {
+    /// No external texture bound; uses vertex color multiplied by `base_color`.
+    #[default]
+    None,
+    /// Samples the Bindless RGBA slot at vertex `uv` as surface albedo.
+    Albedo(u32),
+    /// Samples the Bindless RGBA slot as a view-space normal MatCap sphere map.
+    MatCap(u32),
+}
+
+/// Rendering parameters for a single 3D mesh viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshViewportParams {
-    /// 网格着色模式。
+    /// Mesh shading mode.
     pub shading_mode: MeshShadingMode,
-    /// 是否绘制解析抗锯齿 3D 地面参考网格。
+    /// Whether to draw the adaptive 10x ground reference grid.
     pub show_grid: bool,
-    /// 是否绘制网格 AABB 包围盒线框。
+    /// Whether to draw the mesh AABB wireframe box.
     pub show_aabb: bool,
-    /// 实体/点云基础倍乘颜色（RGBA）。
+    /// Base multiplier color (RGBA) for solid / point cloud surfaces.
     pub base_color: [f32; 4],
-    /// 线框颜色（RGBA）。
+    /// Wireframe color (RGBA).
     pub wireframe_color: [f32; 4],
-    /// AABB 包围盒线框颜色（RGBA）。
+    /// AABB wireframe color (RGBA).
     pub aabb_color: [f32; 4],
-    /// 地面参考网格半边长（世界单位）。
+    /// Half-extent of the ground reference grid in world units.
     pub grid_extent: f32,
+    /// GGX surface roughness in `[0.04, 1.0]`.
+    pub roughness: f32,
+    /// GGX surface metallic factor in `[0.0, 1.0]`.
+    pub metallic: f32,
+    /// World-space direction toward the key light.
+    pub key_light_dir: [f32; 3],
+    /// Key light intensity multiplier (`>= 0.0`).
+    pub key_light_intensity: f32,
+    /// Key light RGB color.
+    pub key_light_color: [f32; 3],
+    /// Optional top RGBA color for a vertical gradient viewport background.
+    pub background_top: Option<[f32; 4]>,
+    /// Optional bottom RGBA color for a vertical gradient viewport background.
+    pub background_bottom: Option<[f32; 4]>,
+    /// Opacity multiplier in `[0.0, 1.0]` applied to wireframe edges.
+    pub wireframe_opacity: f32,
+    /// Whether to highlight the horizontal principal axes on the ground grid.
+    pub grid_highlight_axes: bool,
+    /// World up-axis convention (`YUp` or `ZUp`) for ground grid and hemisphere ambient.
+    pub up_axis: ViewportUpAxis,
+    /// Optional single-slot Bindless RGBA texture (`None`, `Albedo(slot)`, or `MatCap(slot)`).
+    pub surface_texture: MeshSurfaceTextureSlot,
 }
 
 impl Default for MeshViewportParams {
@@ -115,52 +159,224 @@ impl Default for MeshViewportParams {
             wireframe_color: [0.10, 0.85, 0.95, 1.0],
             aabb_color: [1.0, 0.72, 0.18, 1.0],
             grid_extent: 20.0,
+            roughness: 0.45,
+            metallic: 0.0,
+            key_light_dir: [0.55, 0.78, 0.55],
+            key_light_intensity: 1.0,
+            key_light_color: [1.0, 0.99, 0.97],
+            background_top: None,
+            background_bottom: None,
+            wireframe_opacity: 0.85,
+            grid_highlight_axes: true,
+            up_axis: ViewportUpAxis::YUp,
+            surface_texture: MeshSurfaceTextureSlot::None,
         }
     }
 }
 
 impl MeshViewportParams {
-    /// 设置着色模式。
+    /// Sets the mesh shading mode.
     #[must_use]
     pub const fn with_shading_mode(mut self, mode: MeshShadingMode) -> Self {
         self.shading_mode = mode;
         self
     }
 
-    /// 设置是否显示地面参考网格。
+    /// Enables or disables the ground reference grid.
     #[must_use]
     pub const fn with_grid(mut self, show_grid: bool) -> Self {
         self.show_grid = show_grid;
         self
     }
 
-    /// 设置是否显示 AABB 包围盒线框。
+    /// Enables or disables the AABB wireframe box.
     #[must_use]
     pub const fn with_aabb(mut self, show_aabb: bool) -> Self {
         self.show_aabb = show_aabb;
         self
     }
 
-    /// 设置线框颜色。
+    /// Sets the wireframe RGBA color.
     #[must_use]
     pub const fn with_wireframe_color(mut self, color: [f32; 4]) -> Self {
         self.wireframe_color = color;
         self
     }
+
+    /// Sets the GGX roughness factor.
+    #[must_use]
+    pub const fn with_roughness(mut self, roughness: f32) -> Self {
+        self.roughness = roughness;
+        self
+    }
+
+    /// Sets the GGX metallic factor.
+    #[must_use]
+    pub const fn with_metallic(mut self, metallic: f32) -> Self {
+        self.metallic = metallic;
+        self
+    }
+
+    /// Configures key light direction, intensity, and RGB color.
+    #[must_use]
+    pub const fn with_key_light(mut self, dir: [f32; 3], intensity: f32, color: [f32; 3]) -> Self {
+        self.key_light_dir = dir;
+        self.key_light_intensity = intensity;
+        self.key_light_color = color;
+        self
+    }
+
+    /// Configures a vertical gradient background from `top` to `bottom`.
+    #[must_use]
+    pub const fn with_background_gradient(mut self, top: [f32; 4], bottom: [f32; 4]) -> Self {
+        self.background_top = Some(top);
+        self.background_bottom = Some(bottom);
+        self
+    }
+
+    /// Sets the wireframe opacity multiplier in `[0.0, 1.0]`.
+    #[must_use]
+    pub const fn with_wireframe_opacity(mut self, opacity: f32) -> Self {
+        self.wireframe_opacity = opacity;
+        self
+    }
+
+    /// Enables or disables principal axis highlighting on the ground grid.
+    #[must_use]
+    pub const fn with_grid_highlight_axes(mut self, highlight: bool) -> Self {
+        self.grid_highlight_axes = highlight;
+        self
+    }
+
+    /// Sets the world up-axis convention (`YUp` or `ZUp`).
+    #[must_use]
+    pub const fn with_up_axis(mut self, up_axis: ViewportUpAxis) -> Self {
+        self.up_axis = up_axis;
+        self
+    }
+
+    /// Sets the single-slot Bindless surface texture mode (`None`, `Albedo`, or `MatCap`).
+    #[must_use]
+    pub const fn with_surface_texture(mut self, surface_texture: MeshSurfaceTextureSlot) -> Self {
+        self.surface_texture = surface_texture;
+        self
+    }
 }
 
-/// 128 字节 Push Constant 布局，与 `mesh_viewport.{vert,frag}` 严格对齐。
+/// 288-byte `std140` Uniform Buffer block matching `mesh_viewport.{vert,frag}`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct MeshPushConstants {
+struct MeshViewportUniform {
     view_proj: [[f32; 4]; 4],
+    view_matrix: [[f32; 4]; 4],
     color: [f32; 4],
     aabb_min_mode: [f32; 4],
     aabb_max_param: [f32; 4],
-    eye_pos: [f32; 4],
+    eye_pos_dist: [f32; 4],
+    light_dir_intensity: [f32; 4],
+    light_color_rough: [f32; 4],
+    material_params: [f32; 4],
+    flags: [u32; 4],
+    bg_top: [f32; 4],
+    bg_bottom: [f32; 4],
 }
 
-/// 管线变体键：按实际采样数、深度约定与拓扑类别惰性缓存。
+impl MeshViewportUniform {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "constructs std140 uniform block from viewport state"
+    )]
+    fn from_state(
+        view_proj: [[f32; 4]; 4],
+        view_matrix: [[f32; 4]; 4],
+        color: [f32; 4],
+        aabb_min: [f32; 3],
+        aabb_max: [f32; 3],
+        mode: f32,
+        param: f32,
+        eye: [f32; 3],
+        camera_distance: f32,
+        params: &MeshViewportParams,
+    ) -> Self {
+        let roughness = if params.roughness.is_finite() {
+            params.roughness.clamp(0.04, 1.0)
+        } else {
+            0.45
+        };
+        let metallic = if params.metallic.is_finite() {
+            params.metallic.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let light_intensity = if params.key_light_intensity.is_finite() {
+            params.key_light_intensity.max(0.0)
+        } else {
+            1.0
+        };
+        let wire_opacity = if params.wireframe_opacity.is_finite() {
+            params.wireframe_opacity.clamp(0.0, 1.0)
+        } else {
+            0.85
+        };
+        let safe_dist = if camera_distance.is_finite() && camera_distance > 1e-4 {
+            camera_distance
+        } else {
+            1.0
+        };
+
+        let (tex_mode, tex_slot) = match params.surface_texture {
+            MeshSurfaceTextureSlot::None => (0u32, 0u32),
+            MeshSurfaceTextureSlot::Albedo(slot) if slot < MAX_RGBA_BINDLESS_SLOTS => (1u32, slot),
+            MeshSurfaceTextureSlot::MatCap(slot) if slot < MAX_RGBA_BINDLESS_SLOTS => (2u32, slot),
+            MeshSurfaceTextureSlot::Albedo(_) | MeshSurfaceTextureSlot::MatCap(_) => (0u32, 0u32),
+        };
+        let up_axis_flag = match params.up_axis {
+            ViewportUpAxis::YUp => 0u32,
+            ViewportUpAxis::ZUp => 1u32,
+        };
+        let highlight_axes_flag = u32::from(params.grid_highlight_axes);
+
+        Self {
+            view_proj,
+            view_matrix,
+            color,
+            aabb_min_mode: [aabb_min[0], aabb_min[1], aabb_min[2], mode],
+            aabb_max_param: [aabb_max[0], aabb_max[1], aabb_max[2], param],
+            eye_pos_dist: [eye[0], eye[1], eye[2], safe_dist],
+            light_dir_intensity: [
+                params.key_light_dir[0],
+                params.key_light_dir[1],
+                params.key_light_dir[2],
+                light_intensity,
+            ],
+            light_color_rough: [
+                params.key_light_color[0],
+                params.key_light_color[1],
+                params.key_light_color[2],
+                roughness,
+            ],
+            material_params: [metallic, wire_opacity, 0.0, 0.0],
+            flags: [tex_mode, tex_slot, up_axis_flag, highlight_axes_flag],
+            bg_top: params.background_top.unwrap_or([0.0; 4]),
+            bg_bottom: params.background_bottom.unwrap_or([0.0; 4]),
+        }
+    }
+}
+
+#[inline]
+const fn align_up(value: u64, align: u64) -> u64 {
+    if align <= 1 {
+        return value;
+    }
+    let rem = value % align;
+    if rem == 0 {
+        value
+    } else {
+        value + (align - rem)
+    }
+}
+
+/// Pipeline cache key partitioned by MSAA sample count, depth convention, and topology kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct MeshPipelineKey {
     samples: ViewportMsaa,
@@ -170,13 +386,14 @@ struct MeshPipelineKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum MeshPipelineKind {
+    Background,
     Triangle,
     Line,
     Point,
     Grid,
 }
 
-/// 单个 [`ViewportId`] 持有的持久化 GPU VBO/IBO 槽位。
+/// Persistent GPU VBO/IBO slot owned per [`ViewportId`].
 #[derive(Debug)]
 struct MeshGpuSlot {
     vbo: Option<Buffer>,
@@ -226,7 +443,7 @@ impl MeshGpuSlot {
     }
 }
 
-/// 计算顶点数组的轴对齐包围盒（空数组或全非有限值回退为原点零盒）。
+/// Computes the axis-aligned bounding box of `vertices` (falls back to zero box if empty).
 #[must_use]
 pub fn compute_mesh_aabb(vertices: &[MeshVertex3D]) -> ([f32; 3], [f32; 3]) {
     let mut min = [f32::INFINITY; 3];
@@ -248,7 +465,7 @@ pub fn compute_mesh_aabb(vertices: &[MeshVertex3D]) -> ([f32; 3], [f32; 3]) {
     }
 }
 
-/// 从三角面索引（或隐式顺序顶点）生成 `LINE_LIST` 边线索引数组。
+/// Builds `LINE_LIST` wireframe edge indices from triangle indices or sequential vertices.
 #[must_use]
 pub fn build_wireframe_edge_indices(vertex_count: usize, indices: Option<&[u32]>) -> Vec<u32> {
     match indices {
@@ -272,7 +489,7 @@ pub fn build_wireframe_edge_indices(vertex_count: usize, indices: Option<&[u32]>
     }
 }
 
-/// 持久化缓冲区上传上下文（收敛帧代数与延迟销毁队列，避免过多函数参数）。
+/// Upload context bundling timeline generation and deferred buffer destruction queue.
 struct BufferUploadContext<'a> {
     gpu: &'a Gpu,
     last_rendered_frame: Option<u64>,
@@ -281,7 +498,7 @@ struct BufferUploadContext<'a> {
     deferred: &'a mut DeferredDestroyQueue<Buffer>,
 }
 
-/// 将任意字节切片上传至持久化缓冲区：当现有容量充足且无在飞帧引用时原地复用，否则重分配并延迟销毁旧缓冲。
+/// Uploads bytes into a persistent buffer, reusing capacity in place when no in-flight frame references it.
 fn upload_or_reuse_buffer(
     ctx: &mut BufferUploadContext<'_>,
     slot_buf: &mut Option<Buffer>,
@@ -301,7 +518,7 @@ fn upload_or_reuse_buffer(
     if in_flight_safe && *slot_capacity >= required {
         if let Some(buf) = slot_buf.as_ref() {
             if let Some(ptr) = buf.host_ptr(0) {
-                // SAFETY: `buf` 具备足够容量且已通过上述代数检查确认无在飞帧读取。
+                // SAFETY: `buf` has sufficient capacity and no in-flight GPU frame reads it.
                 unsafe {
                     core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
                 }
@@ -315,13 +532,13 @@ fn upload_or_reuse_buffer(
         .gpu
         .create_buffer(alloc_bytes, usage, MemoryKind::HostVisible, label)?;
     let Some(ptr) = new_buf.host_ptr(0) else {
-        // SAFETY: 新建缓冲区未映射到主机地址空间，立即销毁以防泄漏。
+        // SAFETY: newly allocated buffer is not host-mapped; destroy immediately to avoid leaking.
         unsafe { ctx.gpu.destroy_buffer(&new_buf) };
         return Err(GpuError::Allocation(format!(
             "{label}: host-visible buffer is not mapped"
         )));
     };
-    // SAFETY: `alloc_bytes >= bytes.len()`，新建缓冲区尚未暴露给任何命令缓冲区。
+    // SAFETY: `alloc_bytes >= bytes.len()` and `new_buf` is not yet exposed to any command buffer.
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
     }
@@ -334,8 +551,15 @@ fn upload_or_reuse_buffer(
     Ok(())
 }
 
-/// 内置 3D 网格视口渲染器：管理 Vulkan 管线缓存与按 `ViewportId` 隔离的持久化 VBO/IBO 槽位。
+/// Built-in 3D mesh viewport renderer owning dynamic UBO rings, Vulkan pipelines, and persistent VBO/IBO slots.
 pub(crate) struct MeshViewportRenderer {
+    ubo_set_layout: vk::DescriptorSetLayout,
+    ubo_pool: vk::DescriptorPool,
+    ubo_buffers: Vec<Buffer>,
+    ubo_sets: Vec<vk::DescriptorSet>,
+    ubo_stride: u64,
+    last_ubo_frame_index: Option<u64>,
+    ubo_cursor: usize,
     pipeline_layout: vk::PipelineLayout,
     vert_module: vk::ShaderModule,
     frag_module: vk::ShaderModule,
@@ -350,14 +574,19 @@ impl core::fmt::Debug for MeshViewportRenderer {
         f.debug_struct("MeshViewportRenderer")
             .field("pipelines_cached", &self.pipelines.len())
             .field("slots", &self.slots.len())
+            .field("ubo_buffers", &self.ubo_buffers.len())
+            .field("ubo_stride", &self.ubo_stride)
             .field("deferred_buffers", &self.deferred_buffers.len())
             .finish_non_exhaustive()
     }
 }
 
 impl MeshViewportRenderer {
-    /// 初始化管线布局、着色器模块与程序化绘制共用的占位顶点缓冲。
-    pub(crate) fn new(gpu: &Gpu) -> Result<Self, GpuError> {
+    /// Initializes descriptor layouts, per-frame dynamic UBO rings, shader modules, and dummy VBO.
+    pub(crate) fn new(
+        gpu: &Gpu,
+        bindless_set_layout: vk::DescriptorSetLayout,
+    ) -> Result<Self, GpuError> {
         let device = &gpu.device;
         let vert_words = {
             let mut cursor = Cursor::new(MESH_VIEWPORT_VERT_SPV);
@@ -372,7 +601,17 @@ impl MeshViewportRenderer {
             })?
         };
 
-        // SAFETY: 着色器字数组已通过 SPIR-V 解码验证，失败路径显式清理已创建句柄。
+        let frames = (gpu.frames_in_flight() as usize).max(1);
+        let min_align = gpu
+            .properties
+            .limits
+            .min_uniform_buffer_offset_alignment
+            .max(1);
+        let ubo_size = core::mem::size_of::<MeshViewportUniform>() as u64;
+        let ubo_stride = align_up(ubo_size, min_align);
+        let ubo_ring_bytes = ubo_stride.saturating_mul(UBO_SLOTS_PER_FRAME as u64);
+
+        // SAFETY: SPIR-V modules are validated above; all error paths explicitly destroy created handles.
         unsafe {
             let vert_module = device
                 .create_shader_module(
@@ -391,12 +630,13 @@ impl MeshViewportRenderer {
                 }
             };
 
-            let push_ranges = [vk::PushConstantRange::default()
-                .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
-                .offset(0)
-                .size(core::mem::size_of::<MeshPushConstants>() as u32)];
-            let pipeline_layout = match device.create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push_ranges),
+            let ubo_bindings = [vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)];
+            let ubo_set_layout = match device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&ubo_bindings),
                 None,
             ) {
                 Ok(layout) => layout,
@@ -406,6 +646,93 @@ impl MeshViewportRenderer {
                     return Err(GpuError::from(err));
                 }
             };
+
+            let set_layouts = [ubo_set_layout, bindless_set_layout];
+            let pipeline_layout = match device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts),
+                None,
+            ) {
+                Ok(layout) => layout,
+                Err(err) => {
+                    device.destroy_descriptor_set_layout(ubo_set_layout, None);
+                    device.destroy_shader_module(frag_module, None);
+                    device.destroy_shader_module(vert_module, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+
+            let pool_sizes = [vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
+                .descriptor_count(frames as u32)];
+            let ubo_pool = match device.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(frames as u32)
+                    .pool_sizes(&pool_sizes),
+                None,
+            ) {
+                Ok(pool) => pool,
+                Err(err) => {
+                    device.destroy_pipeline_layout(pipeline_layout, None);
+                    device.destroy_descriptor_set_layout(ubo_set_layout, None);
+                    device.destroy_shader_module(frag_module, None);
+                    device.destroy_shader_module(vert_module, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+
+            let alloc_layouts = vec![ubo_set_layout; frames];
+            let ubo_sets = match device.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(ubo_pool)
+                    .set_layouts(&alloc_layouts),
+            ) {
+                Ok(sets) => sets,
+                Err(err) => {
+                    device.destroy_descriptor_pool(ubo_pool, None);
+                    device.destroy_pipeline_layout(pipeline_layout, None);
+                    device.destroy_descriptor_set_layout(ubo_set_layout, None);
+                    device.destroy_shader_module(frag_module, None);
+                    device.destroy_shader_module(vert_module, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+
+            let mut ubo_buffers = Vec::with_capacity(frames);
+            for &ubo_set in ubo_sets.iter().take(frames) {
+                let buf = match gpu.create_buffer(
+                    ubo_ring_bytes,
+                    vk::BufferUsageFlags::UNIFORM_BUFFER,
+                    MemoryKind::HostVisible,
+                    "mesh-viewport-ubo-ring",
+                ) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        for b in &ubo_buffers {
+                            gpu.destroy_buffer(b);
+                        }
+                        device.destroy_descriptor_pool(ubo_pool, None);
+                        device.destroy_pipeline_layout(pipeline_layout, None);
+                        device.destroy_descriptor_set_layout(ubo_set_layout, None);
+                        device.destroy_shader_module(frag_module, None);
+                        device.destroy_shader_module(vert_module, None);
+                        return Err(err);
+                    }
+                };
+                if let Some(ptr) = buf.host_ptr(0) {
+                    core::ptr::write_bytes(ptr, 0, ubo_ring_bytes as usize);
+                }
+                let buf_info = [vk::DescriptorBufferInfo::default()
+                    .buffer(buf.raw)
+                    .offset(0)
+                    .range(ubo_size)];
+                let write = [vk::WriteDescriptorSet::default()
+                    .dst_set(ubo_set)
+                    .dst_binding(0)
+                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
+                    .buffer_info(&buf_info)];
+                device.update_descriptor_sets(&write, &[]);
+                ubo_buffers.push(buf);
+            }
 
             let dummy_bytes = (24 * core::mem::size_of::<MeshVertex3D>()) as u64;
             let dummy_vbo = match gpu.create_buffer(
@@ -421,7 +748,12 @@ impl MeshViewportRenderer {
                     buf
                 }
                 Err(err) => {
+                    for b in &ubo_buffers {
+                        gpu.destroy_buffer(b);
+                    }
+                    device.destroy_descriptor_pool(ubo_pool, None);
                     device.destroy_pipeline_layout(pipeline_layout, None);
+                    device.destroy_descriptor_set_layout(ubo_set_layout, None);
                     device.destroy_shader_module(frag_module, None);
                     device.destroy_shader_module(vert_module, None);
                     return Err(err);
@@ -429,6 +761,13 @@ impl MeshViewportRenderer {
             };
 
             Ok(Self {
+                ubo_set_layout,
+                ubo_pool,
+                ubo_buffers,
+                ubo_sets,
+                ubo_stride,
+                last_ubo_frame_index: None,
+                ubo_cursor: 0,
                 pipeline_layout,
                 vert_module,
                 frag_module,
@@ -440,7 +779,43 @@ impl MeshViewportRenderer {
         }
     }
 
-    /// 获取或惰性创建指定采样数、深度模式与拓扑类别的 Dynamic Rendering 图形管线。
+    /// Writes a uniform block into the active frame's dynamic UBO ring and returns `(set, dynamic_offset)`.
+    fn write_ubo(
+        &mut self,
+        frame_index: u64,
+        frame_slot: usize,
+        uniform: &MeshViewportUniform,
+    ) -> Result<(vk::DescriptorSet, u32), GpuError> {
+        if self.last_ubo_frame_index != Some(frame_index) {
+            self.last_ubo_frame_index = Some(frame_index);
+            self.ubo_cursor = 0;
+        }
+        if self.ubo_cursor >= UBO_SLOTS_PER_FRAME {
+            return Err(GpuError::Allocation(format!(
+                "mesh viewport UBO ring exhausted ({UBO_SLOTS_PER_FRAME} draws in frame {frame_index})"
+            )));
+        }
+        let ring_idx = frame_slot % self.ubo_buffers.len().max(1);
+        let byte_offset = (self.ubo_cursor as u64).saturating_mul(self.ubo_stride);
+        let buf = &self.ubo_buffers[ring_idx];
+        let Some(ptr) = buf.host_ptr(byte_offset) else {
+            return Err(GpuError::Allocation(
+                "mesh-viewport-ubo-ring is not host mapped".into(),
+            ));
+        };
+        let bytes = bytemuck::bytes_of(uniform);
+        // SAFETY: `byte_offset + bytes.len() <= ubo_ring_bytes` and `ring_idx` belongs exclusively to the current frame slot.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        }
+        self.ubo_cursor += 1;
+        let dyn_offset = u32::try_from(byte_offset).map_err(|_| {
+            GpuError::Allocation("mesh viewport UBO dynamic offset overflowed u32".into())
+        })?;
+        Ok((self.ubo_sets[ring_idx], dyn_offset))
+    }
+
+    /// Retrieves or lazily creates a Dynamic Rendering graphics pipeline for the given key.
     fn get_or_create_pipeline(
         &mut self,
         gpu: &Gpu,
@@ -493,7 +868,7 @@ impl MeshViewportRenderer {
             .vertex_attribute_descriptions(&attr_descs);
 
         let topology = match key.kind {
-            MeshPipelineKind::Triangle | MeshPipelineKind::Grid => {
+            MeshPipelineKind::Background | MeshPipelineKind::Triangle | MeshPipelineKind::Grid => {
                 vk::PrimitiveTopology::TRIANGLE_LIST
             }
             MeshPipelineKind::Line => vk::PrimitiveTopology::LINE_LIST,
@@ -518,9 +893,13 @@ impl MeshViewportRenderer {
             ViewportDepthMode::Standard => vk::CompareOp::LESS_OR_EQUAL,
             ViewportDepthMode::ReverseZ => vk::CompareOp::GREATER_OR_EQUAL,
         };
-        let depth_write = !matches!(key.kind, MeshPipelineKind::Grid);
+        let depth_test = !matches!(key.kind, MeshPipelineKind::Background);
+        let depth_write = !matches!(
+            key.kind,
+            MeshPipelineKind::Background | MeshPipelineKind::Grid
+        );
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(true)
+            .depth_test_enable(depth_test)
             .depth_write_enable(depth_write)
             .depth_compare_op(depth_compare);
 
@@ -559,7 +938,7 @@ impl MeshViewportRenderer {
             .dynamic_state(&dynamic_state)
             .layout(self.pipeline_layout);
 
-        // SAFETY: 所有着色器模块、管线布局与动态渲染附件格式均有效。
+        // SAFETY: shader modules, pipeline layout, and Dynamic Rendering formats are valid.
         let pipelines = unsafe {
             gpu.device
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[create_info], None)
@@ -570,7 +949,7 @@ impl MeshViewportRenderer {
         Ok(pipeline)
     }
 
-    /// 上传或更新指定视口的持久化 VBO/IBO 数据（支持容量复用与边线索引自动构建）。
+    /// Uploads or updates persistent VBO/IBO data for a viewport (reusing capacity when safe).
     pub(crate) fn upload_mesh(
         &mut self,
         gpu: &Gpu,
@@ -638,7 +1017,7 @@ impl MeshViewportRenderer {
         Ok(())
     }
 
-    /// 清空指定视口的网格数据（将底层缓冲推入延迟销毁队列）。
+    /// Removes a viewport's mesh slot and defers destruction of its underlying buffers.
     pub(crate) fn remove_slot(&mut self, gpu: &Gpu, frame_index: u64, id: ViewportId) {
         if let Some(slot) = self.slots.remove(&id) {
             if let Some(vbo) = slot.vbo {
@@ -656,16 +1035,16 @@ impl MeshViewportRenderer {
         }
     }
 
-    /// 回收已完成全部在飞帧引用的延迟销毁缓冲区。
+    /// Reclaims deferred buffers whose in-flight frames have completed on the GPU.
     pub(crate) fn reclaim_deferred(&mut self, gpu: &Gpu, completed_generation: u64) {
         self.deferred_buffers
             .drain_ready_with(completed_generation, |buf| {
-                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该缓冲区。
+                // SAFETY: corresponding in-flight frame fence has retired.
                 unsafe { gpu.destroy_buffer(&buf) };
             });
     }
 
-    /// 返回全部持久化网格槽位占用的显存字节数。
+    /// Returns total VRAM bytes occupied by all persistent mesh VBO/IBO slots.
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
         self.slots
@@ -673,13 +1052,18 @@ impl MeshViewportRenderer {
             .fold(0u64, |acc, s| acc.saturating_add(s.allocation_bytes()))
     }
 
-    /// 在已开启的离屏 Dynamic Rendering Pass 内录制单个 3D 网格视口的全部绘制命令。
-    #[allow(clippy::too_many_arguments)]
+    /// Records all draw calls for a single 3D mesh viewport inside an active Dynamic Rendering pass.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal render pass recording entry point"
+    )]
     pub(crate) fn record_viewport(
         &mut self,
         gpu: &Gpu,
         cmd: vk::CommandBuffer,
         frame_index: u64,
+        frame_slot: usize,
+        bindless_set: vk::DescriptorSet,
         id: ViewportId,
         extent: (u32, u32),
         samples: ViewportMsaa,
@@ -688,9 +1072,10 @@ impl MeshViewportRenderer {
         params: &MeshViewportParams,
     ) -> Result<(), GpuError> {
         let aspect = (extent.0 as f32) / (extent.1.max(1) as f32);
+        let view_matrix = desc.camera.view_matrix();
         let view_proj = desc.camera.view_projection_matrix(aspect, depth_mode);
         let eye = desc.camera.eye_position();
-        let eye_pos = [eye[0], eye[1], eye[2], 0.0];
+        let camera_distance = desc.camera.distance;
 
         let slot_snapshot = self.slots.get(&id).map(|s| {
             (
@@ -707,7 +1092,46 @@ impl MeshViewportRenderer {
 
         let device = &gpu.device;
 
-        // 1. 绘制主网格（实体/刻面/法线/线框/点云）。
+        // 0. Draw fullscreen vertical gradient background when both top and bottom colors are set.
+        if params.background_top.is_some() && params.background_bottom.is_some() {
+            let bg_pipe = self.get_or_create_pipeline(
+                gpu,
+                MeshPipelineKey {
+                    samples,
+                    depth_mode,
+                    kind: MeshPipelineKind::Background,
+                },
+            )?;
+            let uniform = MeshViewportUniform::from_state(
+                view_proj,
+                view_matrix,
+                [1.0; 4],
+                [0.0; 3],
+                [0.0; 3],
+                7.0,
+                0.0,
+                eye,
+                camera_distance,
+                params,
+            );
+            let (ubo_set, dyn_offset) = self.write_ubo(frame_index, frame_slot, &uniform)?;
+            // SAFETY: command buffer is inside a Dynamic Rendering pass; dummy_vbo has >= 3 vertices.
+            unsafe {
+                device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, bg_pipe);
+                device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    self.pipeline_layout,
+                    0,
+                    &[ubo_set, bindless_set],
+                    &[dyn_offset],
+                );
+                device.cmd_bind_vertex_buffers(cmd, 0, &[self.dummy_vbo.raw], &[0]);
+                device.cmd_draw(cmd, 3, 1, 0, 0);
+            }
+        }
+
+        // 1. Draw primary mesh (solid/faceted/normals/wireframe/point cloud) and optional AABB.
         if let Some((
             Some(vbo_raw),
             vertex_count,
@@ -747,22 +1171,30 @@ impl MeshViewportRenderer {
                         MeshShadingMode::Normals => 2.0_f32,
                         _ => 0.0_f32,
                     };
-                    let pc = MeshPushConstants {
+                    let uniform = MeshViewportUniform::from_state(
                         view_proj,
-                        color: params.base_color,
-                        aabb_min_mode: [aabb_min[0], aabb_min[1], aabb_min[2], mode_id],
-                        aabb_max_param: [aabb_max[0], aabb_max[1], aabb_max[2], 0.0],
-                        eye_pos,
-                    };
-                    // SAFETY: 命令缓冲区处于 Dynamic Rendering Pass 内，VBO/IBO 与管线均有效。
+                        view_matrix,
+                        params.base_color,
+                        aabb_min,
+                        aabb_max,
+                        mode_id,
+                        0.0,
+                        eye,
+                        camera_distance,
+                        params,
+                    );
+                    let (ubo_set, dyn_offset) =
+                        self.write_ubo(frame_index, frame_slot, &uniform)?;
+                    // SAFETY: command buffer is inside Dynamic Rendering; VBO/IBO and descriptors are valid.
                     unsafe {
                         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, tri_pipe);
-                        device.cmd_push_constants(
+                        device.cmd_bind_descriptor_sets(
                             cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
                             self.pipeline_layout,
-                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                             0,
-                            bytemuck::bytes_of(&pc),
+                            &[ubo_set, bindless_set],
+                            &[dyn_offset],
                         );
                         device.cmd_bind_vertex_buffers(cmd, 0, &[vbo_raw], &[0]);
                         if let Some(ibo) = ibo_raw.filter(|_| index_count > 0) {
@@ -784,26 +1216,34 @@ impl MeshViewportRenderer {
                                 kind: MeshPipelineKind::Line,
                             },
                         )?;
-                        let pc = MeshPushConstants {
+                        let uniform = MeshViewportUniform::from_state(
                             view_proj,
-                            color: params.wireframe_color,
-                            aabb_min_mode: [aabb_min[0], aabb_min[1], aabb_min[2], 3.0],
-                            aabb_max_param: [aabb_max[0], aabb_max[1], aabb_max[2], 0.0],
-                            eye_pos,
-                        };
-                        // SAFETY: 命令缓冲区处于 Dynamic Rendering Pass 内，边索引缓冲与线段管线有效。
+                            view_matrix,
+                            params.wireframe_color,
+                            aabb_min,
+                            aabb_max,
+                            3.0,
+                            0.0,
+                            eye,
+                            camera_distance,
+                            params,
+                        );
+                        let (ubo_set, dyn_offset) =
+                            self.write_ubo(frame_index, frame_slot, &uniform)?;
+                        // SAFETY: command buffer is inside Dynamic Rendering; edge IBO and line pipeline are valid.
                         unsafe {
                             device.cmd_bind_pipeline(
                                 cmd,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 line_pipe,
                             );
-                            device.cmd_push_constants(
+                            device.cmd_bind_descriptor_sets(
                                 cmd,
+                                vk::PipelineBindPoint::GRAPHICS,
                                 self.pipeline_layout,
-                                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                                 0,
-                                bytemuck::bytes_of(&pc),
+                                &[ubo_set, bindless_set],
+                                &[dyn_offset],
                             );
                             device.cmd_bind_vertex_buffers(cmd, 0, &[vbo_raw], &[0]);
                             device.cmd_bind_index_buffer(cmd, edge_ibo, 0, vk::IndexType::UINT32);
@@ -821,22 +1261,30 @@ impl MeshViewportRenderer {
                             kind: MeshPipelineKind::Point,
                         },
                     )?;
-                    let pc = MeshPushConstants {
+                    let uniform = MeshViewportUniform::from_state(
                         view_proj,
-                        color: params.base_color,
-                        aabb_min_mode: [aabb_min[0], aabb_min[1], aabb_min[2], 4.0],
-                        aabb_max_param: [aabb_max[0], aabb_max[1], aabb_max[2], 1.0],
-                        eye_pos,
-                    };
-                    // SAFETY: 命令缓冲区处于 Dynamic Rendering Pass 内，点云管线与 VBO 有效。
+                        view_matrix,
+                        params.base_color,
+                        aabb_min,
+                        aabb_max,
+                        4.0,
+                        1.0,
+                        eye,
+                        camera_distance,
+                        params,
+                    );
+                    let (ubo_set, dyn_offset) =
+                        self.write_ubo(frame_index, frame_slot, &uniform)?;
+                    // SAFETY: command buffer is inside Dynamic Rendering; point pipeline and VBO are valid.
                     unsafe {
                         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, point_pipe);
-                        device.cmd_push_constants(
+                        device.cmd_bind_descriptor_sets(
                             cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
                             self.pipeline_layout,
-                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                             0,
-                            bytemuck::bytes_of(&pc),
+                            &[ubo_set, bindless_set],
+                            &[dyn_offset],
                         );
                         device.cmd_bind_vertex_buffers(cmd, 0, &[vbo_raw], &[0]);
                         device.cmd_draw(cmd, vertex_count, 1, 0, 0);
@@ -852,22 +1300,30 @@ impl MeshViewportRenderer {
                             kind: MeshPipelineKind::Line,
                         },
                     )?;
-                    let pc = MeshPushConstants {
+                    let uniform = MeshViewportUniform::from_state(
                         view_proj,
-                        color: params.aabb_color,
-                        aabb_min_mode: [aabb_min[0], aabb_min[1], aabb_min[2], 6.0],
-                        aabb_max_param: [aabb_max[0], aabb_max[1], aabb_max[2], 0.0],
-                        eye_pos,
-                    };
-                    // SAFETY: `dummy_vbo` 至少包含 24 个零化顶点，供程序化 AABB 线框绘制使用。
+                        view_matrix,
+                        params.aabb_color,
+                        aabb_min,
+                        aabb_max,
+                        6.0,
+                        0.0,
+                        eye,
+                        camera_distance,
+                        params,
+                    );
+                    let (ubo_set, dyn_offset) =
+                        self.write_ubo(frame_index, frame_slot, &uniform)?;
+                    // SAFETY: `dummy_vbo` has 24 zeroed vertices for procedural AABB wireframe drawing.
                     unsafe {
                         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, line_pipe);
-                        device.cmd_push_constants(
+                        device.cmd_bind_descriptor_sets(
                             cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
                             self.pipeline_layout,
-                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                             0,
-                            bytemuck::bytes_of(&pc),
+                            &[ubo_set, bindless_set],
+                            &[dyn_offset],
                         );
                         device.cmd_bind_vertex_buffers(cmd, 0, &[self.dummy_vbo.raw], &[0]);
                         device.cmd_draw(cmd, 24, 1, 0, 0);
@@ -880,7 +1336,7 @@ impl MeshViewportRenderer {
             }
         }
 
-        // 2. 绘制解析抗锯齿 3D 地面参考网格（在透明混合 Pass 阶段绘制以获得正确深度遮挡）。
+        // 2. Draw adaptive 10x ground reference grid with alpha blending and depth test.
         if params.show_grid || desc.show_grid {
             let grid_pipe = self.get_or_create_pipeline(
                 gpu,
@@ -895,22 +1351,29 @@ impl MeshViewportRenderer {
             } else {
                 20.0
             };
-            let pc = MeshPushConstants {
+            let uniform = MeshViewportUniform::from_state(
                 view_proj,
-                color: [1.0; 4],
-                aabb_min_mode: [0.0, 0.0, 0.0, 5.0],
-                aabb_max_param: [0.0, 0.0, 0.0, extent_val],
-                eye_pos,
-            };
-            // SAFETY: `dummy_vbo` 包含至少 6 个顶点，供程序化地面网格四边形绘制使用。
+                view_matrix,
+                [1.0; 4],
+                [0.0; 3],
+                [0.0; 3],
+                5.0,
+                extent_val,
+                eye,
+                camera_distance,
+                params,
+            );
+            let (ubo_set, dyn_offset) = self.write_ubo(frame_index, frame_slot, &uniform)?;
+            // SAFETY: `dummy_vbo` has >= 6 vertices for procedural ground quad drawing.
             unsafe {
                 device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, grid_pipe);
-                device.cmd_push_constants(
+                device.cmd_bind_descriptor_sets(
                     cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
                     self.pipeline_layout,
-                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                     0,
-                    bytemuck::bytes_of(&pc),
+                    &[ubo_set, bindless_set],
+                    &[dyn_offset],
                 );
                 device.cmd_bind_vertex_buffers(cmd, 0, &[self.dummy_vbo.raw], &[0]);
                 device.cmd_draw(cmd, 6, 1, 0, 0);
@@ -920,37 +1383,44 @@ impl MeshViewportRenderer {
         Ok(())
     }
 
-    /// 销毁全部槽位缓冲、延迟销毁队列、缓存管线与着色器模块。
+    /// Destroys all slot buffers, deferred queues, UBO rings, pipelines, layouts, and shader modules.
     ///
     /// # Safety
-    /// 调用方须确保设备已空闲且无在飞命令缓冲区引用这些资源。
+    /// Caller must ensure the device is idle and no in-flight command buffers reference these resources.
     pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu) {
         let device = &gpu.device;
         for (_, slot) in self.slots.drain() {
             if let Some(vbo) = slot.vbo {
-                // SAFETY: 设备已空闲。
+                // SAFETY: device is idle.
                 unsafe { gpu.destroy_buffer(&vbo) };
             }
             if let Some(ibo) = slot.ibo {
-                // SAFETY: 设备已空闲。
+                // SAFETY: device is idle.
                 unsafe { gpu.destroy_buffer(&ibo) };
             }
             if let Some(edge_ibo) = slot.edge_ibo {
-                // SAFETY: 设备已空闲。
+                // SAFETY: device is idle.
                 unsafe { gpu.destroy_buffer(&edge_ibo) };
             }
         }
         self.deferred_buffers.drain_all_with(|buf| {
-            // SAFETY: 设备已空闲。
+            // SAFETY: device is idle.
             unsafe { gpu.destroy_buffer(&buf) };
         });
-        // SAFETY: 设备已空闲，销毁占位 VBO、管线、管线布局与着色器模块。
+        for buf in self.ubo_buffers.drain(..) {
+            // SAFETY: device is idle.
+            unsafe { gpu.destroy_buffer(&buf) };
+        }
+        self.ubo_sets.clear();
+        // SAFETY: device is idle; destroy dummy VBO, pipelines, descriptor pool, layouts, and shader modules.
         unsafe {
             gpu.destroy_buffer(&self.dummy_vbo);
             for (_, pipe) in self.pipelines.drain() {
                 device.destroy_pipeline(pipe, None);
             }
+            device.destroy_descriptor_pool(self.ubo_pool, None);
             device.destroy_pipeline_layout(self.pipeline_layout, None);
+            device.destroy_descriptor_set_layout(self.ubo_set_layout, None);
             device.destroy_shader_module(self.frag_module, None);
             device.destroy_shader_module(self.vert_module, None);
         }
@@ -962,9 +1432,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mesh_vertex_layout_is_48_bytes() {
+    fn mesh_vertex_and_uniform_layouts_match_std140_contract() {
         assert_eq!(core::mem::size_of::<MeshVertex3D>(), 48);
-        assert_eq!(core::mem::size_of::<MeshPushConstants>(), 128);
+        assert_eq!(core::mem::size_of::<MeshViewportUniform>(), 288);
+        assert_eq!(core::mem::size_of::<MeshViewportUniform>() % 16, 0);
+        assert_eq!(align_up(288, 256), 512);
+        assert_eq!(align_up(288, 64), 320);
+        assert_eq!(align_up(288, 16), 288);
+    }
+
+    #[test]
+    fn mesh_viewport_params_defaults_and_builders_preserve_values() {
+        let p = MeshViewportParams::default();
+        assert_eq!(p.shading_mode, MeshShadingMode::SolidLit);
+        assert!((p.roughness - 0.45).abs() < 1e-6);
+        assert!(p.metallic.abs() < 1e-6);
+        assert!((p.key_light_intensity - 1.0).abs() < 1e-6);
+        assert!(p.background_top.is_none());
+        assert!(p.background_bottom.is_none());
+        assert!((p.wireframe_opacity - 0.85).abs() < 1e-6);
+        assert!(p.grid_highlight_axes);
+        assert_eq!(p.up_axis, ViewportUpAxis::YUp);
+        assert_eq!(p.surface_texture, MeshSurfaceTextureSlot::None);
+
+        let built = p
+            .with_roughness(0.2)
+            .with_metallic(0.85)
+            .with_key_light([0.0, 1.0, 0.0], 1.5, [0.9, 0.95, 1.0])
+            .with_background_gradient([0.1, 0.2, 0.3, 1.0], [0.02, 0.03, 0.04, 1.0])
+            .with_wireframe_opacity(0.4)
+            .with_grid_highlight_axes(false)
+            .with_up_axis(ViewportUpAxis::ZUp)
+            .with_surface_texture(MeshSurfaceTextureSlot::MatCap(52));
+
+        assert!((built.roughness - 0.2).abs() < 1e-6);
+        assert!((built.metallic - 0.85).abs() < 1e-6);
+        assert_eq!(built.key_light_dir, [0.0, 1.0, 0.0]);
+        assert!((built.key_light_intensity - 1.5).abs() < 1e-6);
+        assert_eq!(built.key_light_color, [0.9, 0.95, 1.0]);
+        assert_eq!(built.background_top, Some([0.1, 0.2, 0.3, 1.0]));
+        assert_eq!(built.background_bottom, Some([0.02, 0.03, 0.04, 1.0]));
+        assert!((built.wireframe_opacity - 0.4).abs() < 1e-6);
+        assert!(!built.grid_highlight_axes);
+        assert_eq!(built.up_axis, ViewportUpAxis::ZUp);
+        assert_eq!(built.surface_texture, MeshSurfaceTextureSlot::MatCap(52));
     }
 
     #[test]

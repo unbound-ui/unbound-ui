@@ -165,12 +165,9 @@ impl GalleryApp {
             .set_knob(PageId::Components, card, knob_index, value);
     }
 
-    /// 将当前 3D 视口沙盒状态同步为 `AppContext` 的 `MeshViewportOp` 与渲染倍率更新指令。
-    ///
-    /// - 处于 `Viewport3D` 详情页时，按需执行注册/重注册、网格上传、相机更新、参数更新与渲染倍率同步；
-    /// - 离开 `Viewport3D` 详情页时，自动注销已注册视口并重置本地缓存，避免显存泄漏。
+    /// Syncs the authoritative `Viewport3DState` and knob deltas to `AppContext`.
     pub fn sync_viewport_3d_ops(&mut self, ctx: &mut AppContext) {
-        let vp_id = self.state.viewport_3d.viewport_id;
+        let vp_id = self.state.viewport_3d.state.viewport_id;
         if !self.is_viewport_3d_active() {
             if self.state.viewport_3d.registered {
                 ctx.unregister_mesh_viewport(vp_id);
@@ -180,21 +177,96 @@ impl GalleryApp {
         }
 
         let knobs = self.state.viewport_3d_knobs();
+        let prev_knobs = self.state.viewport_3d.last_applied_knobs;
+        let vp_state = &mut self.state.viewport_3d.state;
+
+        if prev_knobs.is_none_or(|p| p.shading_mode != knobs.shading_mode) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetShadingMode(
+                knobs.shading_mode,
+            ));
+        }
+        if prev_knobs.is_none_or(|p| p.projection != knobs.projection) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetProjection(
+                knobs.projection,
+            ));
+        }
+        if prev_knobs.is_none_or(|p| p.show_grid != knobs.show_grid) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetShowGrid(
+                knobs.show_grid,
+            ));
+        }
+        if prev_knobs.is_none_or(|p| p.show_aabb != knobs.show_aabb) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetShowAabb(
+                knobs.show_aabb,
+            ));
+        }
+        if prev_knobs.is_none_or(|p| p.auto_rotate != knobs.auto_rotate) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetTurntable(
+                knobs.auto_rotate,
+            ));
+        }
+        if prev_knobs.is_none_or(|p| {
+            p.nav_preset != knobs.nav_preset
+                || p.invert_y != knobs.invert_y
+                || (p.render_scale - knobs.render_scale).abs() > 1e-4
+        }) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetNavigationConfig(
+                knobs.navigation_config(),
+            ));
+        }
+        if prev_knobs.is_none_or(|p| p.up_axis != knobs.up_axis) {
+            let _ =
+                vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetUpAxis(knobs.up_axis));
+        }
+        if prev_knobs.is_none_or(|p| (p.roughness - knobs.roughness).abs() > 1e-4) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetRoughness(
+                knobs.roughness,
+            ));
+        }
+        if prev_knobs.is_none_or(|p| (p.metallic - knobs.metallic).abs() > 1e-4) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetMetallic(
+                knobs.metallic,
+            ));
+        }
+        if prev_knobs.is_none_or(|p| (p.wireframe_opacity - knobs.wireframe_opacity).abs() > 1e-4) {
+            let _ = vp_state.apply_event(&unbound_widgets::Viewport3DEvent::SetWireframeOpacity(
+                knobs.wireframe_opacity,
+            ));
+        }
+
+        let tex_changed = prev_knobs.is_none_or(|p| p.surface_texture != knobs.surface_texture);
+        let tex_needs_resolve = knobs.surface_texture
+            != crate::state::ShowcaseSurfaceTextureMode::None
+            && vp_state.surface_texture == unbound_app::MeshSurfaceTexture::None;
+        if tex_changed || tex_needs_resolve {
+            let surface_tex = match knobs.surface_texture {
+                crate::state::ShowcaseSurfaceTextureMode::None => {
+                    unbound_app::MeshSurfaceTexture::None
+                }
+                crate::state::ShowcaseSurfaceTextureMode::Albedo => {
+                    self.state.viewport_3d.albedo_texture.map_or(
+                        unbound_app::MeshSurfaceTexture::None,
+                        unbound_app::MeshSurfaceTexture::Albedo,
+                    )
+                }
+                crate::state::ShowcaseSurfaceTextureMode::MatCap => {
+                    self.state.viewport_3d.matcap_texture.map_or(
+                        unbound_app::MeshSurfaceTexture::None,
+                        unbound_app::MeshSurfaceTexture::MatCap,
+                    )
+                }
+            };
+            vp_state.set_surface_texture(surface_tex);
+        }
+        self.state.viewport_3d.last_applied_knobs = Some(knobs);
+
         let is_dark = self.state.theme.is_dark();
         let desired_config = (knobs.msaa, knobs.transparent_bg, is_dark);
-        let params = knobs.mesh_params();
-
-        if self.state.viewport_3d.camera.projection != knobs.projection {
-            self.state
-                .viewport_3d
-                .camera
-                .set_projection(knobs.projection);
-            self.state.viewport_3d.camera_dirty = true;
-        }
 
         if !self.state.viewport_3d.registered
             || self.state.viewport_3d.registered_config != Some(desired_config)
         {
+            let vp_state = &self.state.viewport_3d.state;
             let mut pass_desc = unbound_gpu::ViewportRenderPassDesc::new(vp_id);
             pass_desc.sample_count = knobs.msaa;
             pass_desc.clear_color = if knobs.transparent_bg {
@@ -204,57 +276,263 @@ impl GalleryApp {
             } else {
                 [0.91, 0.93, 0.96, 1.0]
             };
-            pass_desc.render_scale = knobs.render_scale;
+            pass_desc.render_scale = vp_state.active_render_scale;
             pass_desc.bounds = self
                 .state
                 .viewport_3d
                 .last_viewport_rect
                 .get()
                 .unwrap_or_else(|| unbound_math::Rect::new(0.0, 0.0, 640.0, 340.0));
-            pass_desc.camera = self.state.viewport_3d.camera;
-            pass_desc.show_grid = knobs.show_grid;
+            pass_desc.camera = vp_state.camera;
+            pass_desc.show_grid = vp_state.params.show_grid;
 
-            ctx.register_mesh_viewport(vp_id, pass_desc, params);
+            ctx.register_mesh_viewport(vp_id, pass_desc, vp_state.params);
             self.state.viewport_3d.registered = true;
             self.state.viewport_3d.registered_config = Some(desired_config);
             self.state.viewport_3d.uploaded_mesh = None;
-            self.state.viewport_3d.last_synced_params = Some(params);
-            self.state.viewport_3d.last_synced_render_scale = Some(knobs.render_scale);
-            self.state.viewport_3d.camera_dirty = false;
-            self.state.viewport_3d.params_dirty = false;
-            self.state.viewport_3d.render_scale_dirty = false;
         }
 
         if self.state.viewport_3d.uploaded_mesh != Some(knobs.mesh_preset) {
             let mesh = crate::mesh_presets::build_preset_mesh(knobs.mesh_preset);
+            let bounds = unbound_gpu::compute_mesh_aabb(&mesh.vertices);
+            let stats = (mesh.vertices.len() as u32, (mesh.indices.len() / 3) as u32);
+            let had_mesh = self.state.viewport_3d.uploaded_mesh.is_some();
+            self.state.viewport_3d.mesh_stats = stats;
+            self.state.viewport_3d.state.set_bounds(Some(bounds));
+            if had_mesh {
+                let _ = self
+                    .state
+                    .viewport_3d
+                    .state
+                    .apply_event(&unbound_widgets::Viewport3DEvent::FocusBounds);
+            }
             ctx.upload_viewport_mesh(vp_id, mesh.vertices, Some(mesh.indices));
             self.state.viewport_3d.uploaded_mesh = Some(knobs.mesh_preset);
         }
 
-        if self.state.viewport_3d.camera_dirty {
-            ctx.update_viewport_camera(vp_id, self.state.viewport_3d.camera);
-            self.state.viewport_3d.camera_dirty = false;
+        self.state.viewport_3d.state.sync_to_context(ctx);
+    }
+
+    fn viewport_3d_inspector_bases(&self) -> (u64, u64) {
+        let card = crate::pages::components::component_card_index(
+            unbound_widgets::WidgetCatalogId::Viewport3D,
+        ) as u8;
+        let page = PageId::Components.index() as u8;
+        let cam_base = target::id(target::Target::Demo(
+            page,
+            card,
+            crate::pages::components::canvas_graph_and_devtools::VP3D_CAM_INSPECTOR_BASE,
+        ));
+        let light_base = target::id(target::Target::Demo(
+            page,
+            card,
+            crate::pages::components::canvas_graph_and_devtools::VP3D_LIGHT_PAD_BASE,
+        ));
+        (cam_base, light_base)
+    }
+
+    fn current_light_pad_desc(&self) -> unbound_widgets::LightDirectionPad3DDesc<'static> {
+        let mut desc = unbound_widgets::LightDirectionPad3DDesc::from_params(
+            &self.state.viewport_3d.state.params,
+        )
+        .with_pad_size(104.0);
+        if let Some(slot) = self.state.viewport_3d.albedo_slot {
+            desc = desc.with_albedo_slot(slot);
+        }
+        if let Some(slot) = self.state.viewport_3d.matcap_slot {
+            desc = desc.with_matcap_slot(slot);
+        }
+        desc
+    }
+
+    fn handle_viewport_3d_inspector_pointer_down(
+        &mut self,
+        pos: Vec2,
+        target: Option<u64>,
+        ctx: &mut AppContext,
+    ) -> bool {
+        if !self.is_viewport_3d_active() {
+            return false;
+        }
+        let knobs = self.state.viewport_3d_knobs();
+        if !knobs.interactive || knobs.disabled {
+            return false;
+        }
+        let Some(hit_node) = target else {
+            return false;
+        };
+        let (cam_base, light_base) = self.viewport_3d_inspector_bases();
+        let vp_id = self.state.viewport_3d.state.viewport_id;
+
+        if let Some(part) = unbound_widgets::CameraInspectorPart::from_hit_node(cam_base, hit_node)
+            && part.is_slider_track()
+            && let Some(cam_rect) = self.state.viewport_3d.camera_inspector_rect.get()
+        {
+            self.state.viewport_3d.camera_inspector_active = Some(part);
+            if let Some(ev) = unbound_widgets::camera_inspector_drag_event(
+                part,
+                pos,
+                cam_rect,
+                &self.state.viewport_3d.state.camera,
+            ) {
+                let _ = self.state.viewport_3d.state.managed_update(
+                    &AppEvent::Viewport3D {
+                        id: vp_id,
+                        event: ev,
+                    },
+                    ctx,
+                );
+                self.state.bump();
+            }
+            return true;
         }
 
-        if self.state.viewport_3d.params_dirty
-            || self.state.viewport_3d.last_synced_params != Some(params)
+        if let Some(part) =
+            unbound_widgets::LightDirectionPadPart::from_hit_node(light_base, hit_node)
+            && matches!(
+                part,
+                unbound_widgets::LightDirectionPadPart::HemispherePad
+                    | unbound_widgets::LightDirectionPadPart::RoughnessTrack
+                    | unbound_widgets::LightDirectionPadPart::MetallicTrack
+                    | unbound_widgets::LightDirectionPadPart::WireframeOpacityTrack
+            )
+            && let Some(light_rect) = self.state.viewport_3d.light_pad_rect.get()
         {
-            ctx.update_viewport_mesh_params(vp_id, params);
-            self.state.viewport_3d.last_synced_params = Some(params);
-            self.state.viewport_3d.params_dirty = false;
+            self.state.viewport_3d.light_pad_active = Some(part);
+            let light_desc = self.current_light_pad_desc();
+            if let Some(ev) =
+                unbound_widgets::light_pad_event_for_part(part, pos, light_rect, &light_desc)
+            {
+                let _ = self.state.viewport_3d.state.managed_update(
+                    &AppEvent::Viewport3D {
+                        id: vp_id,
+                        event: ev,
+                    },
+                    ctx,
+                );
+                self.state.bump();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_viewport_3d_inspector_pointer_move(
+        &mut self,
+        pos: Vec2,
+        hovered: Option<u64>,
+        ctx: &mut AppContext,
+    ) {
+        if !self.is_viewport_3d_active() {
+            return;
+        }
+        let (cam_base, light_base) = self.viewport_3d_inspector_bases();
+        let next_cam_hover =
+            hovered.and_then(|h| unbound_widgets::CameraInspectorPart::from_hit_node(cam_base, h));
+        if next_cam_hover != self.state.viewport_3d.camera_inspector_hovered {
+            self.state.viewport_3d.camera_inspector_hovered = next_cam_hover;
+            self.state.bump();
+        }
+        let next_light_hover = hovered
+            .and_then(|h| unbound_widgets::LightDirectionPadPart::from_hit_node(light_base, h));
+        if next_light_hover != self.state.viewport_3d.light_pad_hovered {
+            self.state.viewport_3d.light_pad_hovered = next_light_hover;
+            self.state.bump();
         }
 
-        if self.state.viewport_3d.render_scale_dirty
-            || self
-                .state
-                .viewport_3d
-                .last_synced_render_scale
-                .is_none_or(|prev| (prev - knobs.render_scale).abs() > 1e-4)
+        let vp_id = self.state.viewport_3d.state.viewport_id;
+        if let Some(part) = self.state.viewport_3d.camera_inspector_active
+            && let Some(cam_rect) = self.state.viewport_3d.camera_inspector_rect.get()
+            && let Some(ev) = unbound_widgets::camera_inspector_drag_event(
+                part,
+                pos,
+                cam_rect,
+                &self.state.viewport_3d.state.camera,
+            )
         {
-            ctx.set_viewport_render_scale(vp_id, knobs.render_scale);
-            self.state.viewport_3d.last_synced_render_scale = Some(knobs.render_scale);
-            self.state.viewport_3d.render_scale_dirty = false;
+            let _ = self.state.viewport_3d.state.managed_update(
+                &AppEvent::Viewport3D {
+                    id: vp_id,
+                    event: ev,
+                },
+                ctx,
+            );
+            self.state.bump();
         }
+        if let Some(part) = self.state.viewport_3d.light_pad_active
+            && let Some(light_rect) = self.state.viewport_3d.light_pad_rect.get()
+        {
+            let light_desc = self.current_light_pad_desc();
+            if let Some(ev) =
+                unbound_widgets::light_pad_event_for_part(part, pos, light_rect, &light_desc)
+            {
+                let _ = self.state.viewport_3d.state.managed_update(
+                    &AppEvent::Viewport3D {
+                        id: vp_id,
+                        event: ev,
+                    },
+                    ctx,
+                );
+                self.state.bump();
+            }
+        }
+    }
+
+    fn handle_viewport_3d_inspector_click(
+        &mut self,
+        node: u64,
+        pos: Vec2,
+        ctx: &mut AppContext,
+    ) -> bool {
+        if !self.is_viewport_3d_active() {
+            return false;
+        }
+        let knobs = self.state.viewport_3d_knobs();
+        if !knobs.interactive || knobs.disabled {
+            return false;
+        }
+        let (cam_base, light_base) = self.viewport_3d_inspector_bases();
+        let vp_id = self.state.viewport_3d.state.viewport_id;
+        if let Some(cam_rect) = self.state.viewport_3d.camera_inspector_rect.get()
+            && let Some(ev) = unbound_widgets::camera_inspector_event_for_hit(
+                cam_base,
+                node,
+                pos,
+                cam_rect,
+                &self.state.viewport_3d.state.camera,
+            )
+        {
+            let _ = self.state.viewport_3d.state.managed_update(
+                &AppEvent::Viewport3D {
+                    id: vp_id,
+                    event: ev,
+                },
+                ctx,
+            );
+            self.state.bump();
+            return true;
+        }
+        if let Some(light_rect) = self.state.viewport_3d.light_pad_rect.get() {
+            let light_desc = self.current_light_pad_desc();
+            if let Some(ev) = unbound_widgets::light_pad_event_for_interaction(
+                light_base,
+                node,
+                pos,
+                light_rect,
+                &light_desc,
+            ) {
+                let _ = self.state.viewport_3d.state.managed_update(
+                    &AppEvent::Viewport3D {
+                        id: vp_id,
+                        event: ev,
+                    },
+                    ctx,
+                );
+                self.state.bump();
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -292,6 +570,7 @@ impl Application for GalleryApp {
         match event {
             AppEvent::PointerMove { pos, .. } => {
                 self.pointer_move(pos);
+                self.handle_viewport_3d_inspector_pointer_move(pos, ctx.hovered, ctx);
                 self.sync_tooltip_hover(ctx.hovered, ctx);
             }
             AppEvent::PointerDown {
@@ -307,6 +586,9 @@ impl Application for GalleryApp {
                     && pos.y < crate::layout_tree::TOP_BAR_HEIGHT
                 {
                     ctx.push_window_command(RuntimeWindowCommand::StartDrag);
+                } else if button == PointerButton::Left
+                    && self.handle_viewport_3d_inspector_pointer_down(pos, target, ctx)
+                {
                 } else if button != PointerButton::Middle {
                     self.pointer_down(pos, target, button);
                 }
@@ -323,6 +605,7 @@ impl Application for GalleryApp {
                     && crate::pages::settings::handle_settings_click(node, &mut self.state, ctx)
                 {
                     self.sync_backdrop_plan();
+                } else if self.handle_viewport_3d_inspector_click(node, pos, ctx) {
                 } else {
                     self.click(node, pos);
                 }
@@ -335,7 +618,10 @@ impl Application for GalleryApp {
             // （滚动条抓取、滑块、画布平移、框选、卡片重排）会像越过阈值前一样继续跟随指针。
             //
             //
-            AppEvent::DragStart { pos, .. } | AppEvent::Drag { pos, .. } => self.pointer_move(pos),
+            AppEvent::DragStart { pos, .. } | AppEvent::Drag { pos, .. } => {
+                self.pointer_move(pos);
+                self.handle_viewport_3d_inspector_pointer_move(pos, ctx.hovered, ctx);
+            }
             AppEvent::DoubleClick { node, pos } => {
                 if node == 0 && pos.y < crate::layout_tree::TOP_BAR_HEIGHT {
                     ctx.push_window_command(RuntimeWindowCommand::ToggleMaximize);
@@ -359,8 +645,8 @@ impl Application for GalleryApp {
             AppEvent::Wheel { pos, delta, .. } => {
                 let menu_was_open = self.editor_menu_open();
                 self.pointer_move(pos);
-                if !menu_was_open && self.wheel_viewport_3d(pos, delta.y) {
-                    // 3D 视口滚轮缩放已消费本次增量，阻断外层 `CONTENT_SCROLL_AREA_ID` 滚动。
+                if !menu_was_open && self.is_viewport_3d_hit(pos) {
+                    // Runtime routes Viewport3D wheel zoom via AppEvent::Viewport3D; block outer page scroll.
                     ctx.consume_scroll(delta);
                 } else {
                     self.wheel(delta.y);
@@ -413,7 +699,16 @@ impl Application for GalleryApp {
             AppEvent::Tick { dt } => {
                 is_tick_event = true;
                 let (moved, needs_layout) = self.tick_with_flags(dt);
-                tick_moved = moved;
+                let vp_moved = self.is_viewport_3d_active()
+                    && self
+                        .state
+                        .viewport_3d
+                        .state
+                        .managed_update(&AppEvent::Tick { dt }, ctx);
+                if vp_moved {
+                    self.state.bump();
+                }
+                tick_moved = moved || vp_moved;
                 tick_needs_layout = needs_layout;
             }
             AppEvent::UiScaleChanged { scale } => {
@@ -432,6 +727,23 @@ impl Application for GalleryApp {
             }
             AppEvent::Timer { token } => {
                 let _ = self.handle_tooltip_timer(token);
+            }
+            AppEvent::Viewport3D {
+                id,
+                event: vp_event,
+            } => {
+                if self.is_viewport_3d_active()
+                    && id == self.state.viewport_3d.state.viewport_id
+                    && self.state.viewport_3d.state.managed_update(
+                        &AppEvent::Viewport3D {
+                            id,
+                            event: vp_event,
+                        },
+                        ctx,
+                    )
+                {
+                    self.state.bump();
+                }
             }
             AppEvent::FileHover { .. }
             | AppEvent::FileDrop { .. }
@@ -688,7 +1000,40 @@ impl Application for GalleryApp {
             );
         }
 
-        // 在 `Viewport3D` 组件页声明式挂载真实离屏 3D 视口表面（GPU 操作已在 `init`/`reduce` 同步）。
+        // Mount the unified Viewport3D with built-in HUDs (Gizmo, Toolbar, StatsOverlay, ScaleBar).
+        if self.is_viewport_3d_active() {
+            if self.state.viewport_3d.albedo_texture.is_none() {
+                let albedo = view.upload_external_rgba8_with_sampler(
+                    128,
+                    128,
+                    true,
+                    unbound_gpu::ExternalTextureFilter::Linear,
+                    unbound_gpu::TextureAddressMode::Repeat,
+                    crate::mesh_presets::build_sample_albedo_rgba8(128),
+                );
+                self.state.viewport_3d.albedo_texture = Some(albedo);
+            }
+            if self.state.viewport_3d.matcap_texture.is_none() {
+                let matcap = view.upload_external_rgba8(
+                    128,
+                    128,
+                    true,
+                    crate::mesh_presets::build_sample_matcap_rgba8(128),
+                );
+                self.state.viewport_3d.matcap_texture = Some(matcap);
+            }
+            self.state.viewport_3d.albedo_slot = self
+                .state
+                .viewport_3d
+                .albedo_texture
+                .and_then(|h| view.assets().external_texture_slot(h).map(|(s, _, _)| s));
+            self.state.viewport_3d.matcap_slot = self
+                .state
+                .viewport_3d
+                .matcap_texture
+                .and_then(|h| view.assets().external_texture_slot(h).map(|(s, _, _)| s));
+        }
+
         if self.is_viewport_3d_active()
             && let Some(vp_rect) = self
                 .state
@@ -698,6 +1043,8 @@ impl Application for GalleryApp {
                 .filter(|r| r.size.x > 0.0 && r.size.y > 0.0)
         {
             let knobs = self.state.viewport_3d_knobs();
+            let vp_state = &self.state.viewport_3d.state;
+            let interactive = knobs.interactive && !knobs.disabled;
             let mut host_desc = unbound_abi::RawNodeDesc::container()
                 .width(unbound_abi::Dim::px(vp_rect.size.x))
                 .height(unbound_abi::Dim::px(vp_rect.size.y));
@@ -713,17 +1060,51 @@ impl Application for GalleryApp {
             } else {
                 unbound_theme::Token::SURFACE_SUNKEN
             };
-            let vp_desc = unbound_widgets::viewport_3d::Viewport3DDesc::new(
-                self.state.viewport_3d.viewport_id,
-            )
-            .with_size(vp_rect.size)
-            .with_opacity(knobs.opacity)
-            .with_render_scale(knobs.render_scale)
-            .with_border(knobs.border_width, unbound_theme::Token::OUTLINE)
-            .with_placeholder_color(placeholder_tok)
-            .with_interactive(knobs.interactive && !knobs.disabled)
-            .with_z(unbound_widgets::viewport_3d::VIEWPORT_3D_DEFAULT_Z.saturating_add(1))
-            .with_alt("Interactive 3D mesh viewport");
+            let (verts, tris) = self.state.viewport_3d.mesh_stats;
+            let bounds_size = vp_state.bounds.map_or([0.0, 0.0, 0.0], |(min, max)| {
+                [
+                    (max[0] - min[0]).abs(),
+                    (max[1] - min[1]).abs(),
+                    (max[2] - min[2]).abs(),
+                ]
+            });
+            let stats = unbound_widgets::Viewport3DStatsData::default()
+                .with_counts(verts, tris)
+                .with_bounds_size(bounds_size)
+                .with_render_scale(vp_state.active_render_scale)
+                .with_projection(vp_state.camera.projection);
+            let gizmo = unbound_widgets::OrientationGizmo3DDesc::new(vp_state.camera)
+                .with_corner(unbound_widgets::GizmoCorner::TopRight)
+                .with_size(84.0)
+                .with_margin(12.0)
+                .with_interactive(interactive);
+            let toolbar = unbound_widgets::Viewport3DToolbarDesc::new()
+                .with_shading_mode(vp_state.params.shading_mode)
+                .with_projection(vp_state.camera.projection)
+                .with_show_grid(vp_state.params.show_grid)
+                .with_show_aabb(vp_state.params.show_aabb)
+                .with_turntable_enabled(vp_state.turntable_enabled)
+                .with_anchor(unbound_widgets::Viewport3DHudAnchor::TopLeft)
+                .with_interactive(interactive);
+            let stats_overlay = unbound_widgets::Viewport3DStatsOverlayDesc::new(stats)
+                .with_anchor(unbound_widgets::Viewport3DHudAnchor::BottomLeft)
+                .with_interactive(interactive);
+            let scale_bar = unbound_widgets::Viewport3DScaleBarDesc::new(vp_state.camera)
+                .with_anchor(unbound_widgets::Viewport3DHudAnchor::BottomRight);
+
+            let vp_desc = unbound_widgets::viewport_3d::Viewport3DDesc::new(vp_state.viewport_id)
+                .with_size(vp_rect.size)
+                .with_opacity(knobs.opacity)
+                .with_render_scale(vp_state.active_render_scale)
+                .with_border(knobs.border_width, unbound_theme::Token::OUTLINE)
+                .with_placeholder_color(placeholder_tok)
+                .with_interactive(interactive)
+                .with_z(unbound_widgets::viewport_3d::VIEWPORT_3D_DEFAULT_Z.saturating_add(1))
+                .with_gizmo_desc(gizmo)
+                .with_toolbar(toolbar)
+                .with_stats_overlay(stats_overlay)
+                .with_scale_bar(scale_bar)
+                .with_alt("Interactive 3D mesh viewport");
             let _ = view.viewport_3d_with_layout(
                 unbound_app::ui_key!("showcase_viewport_3d"),
                 host_desc,
