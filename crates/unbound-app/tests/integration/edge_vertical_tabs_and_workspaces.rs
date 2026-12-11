@@ -372,7 +372,7 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
 
 #[test]
 fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
-    let (ws, root_group, slots) = make_workspace_with_tabs(3);
+    let (ws, root_group, _slots) = make_workspace_with_tabs(3);
     let (app, _) = EdgeShellApp::new(ws, WorkspaceShellConfig::default());
     let mut rt = AppRuntime::new(app, Vec2::new(1200.0, 700.0));
     rt.frame(0.0);
@@ -428,16 +428,15 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
         fused2.tab_strip.tab_rects[0].center().y,
     );
     let target_center = fused2.tab_strip.tab_rects[1].center();
-    let expected_target_slot = rt
-        .app()
-        .shell
-        .borrow()
-        .workspace()
-        .root()
-        .find_group(root_group)
-        .expect("group")
-        .slots[1]
-        .id;
+    let (expected_dragged_slot, expected_target_slot) = {
+        let shell = rt.app().shell.borrow();
+        let g = shell
+            .workspace()
+            .root()
+            .find_group(root_group)
+            .expect("group");
+        (g.slots[0].id, g.slots[1].id)
+    };
 
     rt.pointer_move(drag_origin);
     rt.pointer_down(drag_origin, PointerButton::Left);
@@ -471,8 +470,8 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
         assert_eq!(group.color_groups.len(), 1);
         let cg = &group.color_groups[0];
         assert_eq!(group.color_group_slot_ids(cg.id).len(), 2);
-        assert!(group.color_group_slot_ids(cg.id).contains(&slots[0]));
-        assert!(group.color_group_slot_ids(cg.id).contains(&slots[1]));
+        assert!(group.color_group_slot_ids(cg.id).contains(&expected_dragged_slot));
+        assert!(group.color_group_slot_ids(cg.id).contains(&expected_target_slot));
         cg.id
     };
 

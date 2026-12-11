@@ -5434,15 +5434,10 @@ impl WorkspaceWindowShell {
         }
 
         // 单标签慢拖 `400ms` 自动成组 / 入组 / 出组提交：
-        // 状态机仅在指针仍落于源标签栏内时保留意图（离栏即 `reset()`），垂直标签栏位于窗口左侧区会被
-        // 协调器判为同窗 `SameWindowDock`，因此只要非跨窗/撕出/窗体移动，慢拖成组优先提交。
-        if matches!(
-            commit,
-            WorkspaceDragCommit::SameGroupReorder { .. }
-                | WorkspaceDragCommit::SameWindowDock { .. }
-                | WorkspaceDragCommit::NoOp
-        ) && let Some(drop_outcome) = slow_drag_outcome
-        {
+        // 状态机仅在指针仍落于源标签栏内时保留意图（离栏即 `reset()`）；垂直标签栏垂向拖距超
+        // 36dp 或落于内容区左侧时，协调器可能将其判为 `SameWindowDock` 或 `TearOutNewWindow`，
+        // 因此慢拖成组/入组/出组意图直接优先于协调器默认落点提交，而 `Reorder` 仍交由 `commit`。
+        if let Some(drop_outcome) = slow_drag_outcome {
             match drop_outcome {
                 SlowDragDropOutcome::FormNewColorGroup { .. } => {
                     let (next_idx, title) = self
