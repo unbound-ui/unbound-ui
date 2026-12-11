@@ -1199,6 +1199,10 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 锚定于触发控件或视口区域的非模态瞬态交互浮层，可承载富内容、列表或操作表单，并在视口空间不足时自动翻转、适配尺寸与触发轻关闭；其声明式滚动主体（`FlyoutScrollBody::Scrollable`）支持按 `ScrollAxis`（默认 `Vertical`，可选 `Horizontal` / `Both`）配置滚动轴，配合 `FlyoutExtent::Auto` 在宽或高任一维度超出安全区时按溢出维度自动激活对应方向按需滚动条，短/窄内容下紧贴收缩且不截断内容。它区别于阻塞主窗口交互的模态对话框（`Modal`）与纯展示且鼠标穿透的工具提示（`ToolTip`）。
 *避免使用*：手写绝对定位弹窗、非模态 Dialog、仅支持单一纵向滚动的硬编码浮层滚动区
 
+**自适应滚动容器（`adaptive_scroll_view`）**：
+`ViewBuilder` 提供的语义化纵向自适应滚动容器原语（含 `adaptive_scroll_view` / `adaptive_scroll_view_with` / `adaptive_scroll_view_with_visibility`），其外层视口与内层内容容器的弹性约束与 `FlyoutScrollBody::Scrollable` 严格同构（外层 `height: Dim::AUTO`、`flex_basis: Dim::AUTO`、`flex_grow: 1.0`、`flex_shrink: 1.0`、`min_height: Dim::px(0.0)`，内层 `flex_shrink: 0.0`、`height: Dim::AUTO`），并显式要求传入 `ScrollPersistence` 以遵守 ADR-0062。它用于在 `FlyoutScrollBody::None` 多栏浮层等组合布局中让单个内容分栏参与两趟自适应测量：空间充足时自然撑开且不激活滚动条，空间受限时收缩并按需启用垂直滚动条；区别于默认满高且禁止收缩的常规 `scroll_view`。
+*避免使用*：在多栏 `Flyout` 分栏中直接套用满高 `scroll_view` 或手写散落的 `min_height: 0` / `flex_shrink` 滚动样板
+
 **浮层互斥组（`OverlayGroupId`）**：
 用于归类同区域互斥瞬态浮层的语义分组标识；同一互斥组内打开新浮层时会自动替换关闭旧浮层，避免多个同位瞬态浮层相互叠压。
 *避免使用*：手写互斥布尔标志、散落的硬编码关闭链

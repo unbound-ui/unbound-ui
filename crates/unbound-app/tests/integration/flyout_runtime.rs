@@ -28,6 +28,9 @@ const FLYOUT_D_KEY: u64 = 20_004;
 const FLYOUT_E_KEY: u64 = 20_005;
 const HEADER_PROBE_KEY: u64 = 30_101;
 const FOOTER_PROBE_KEY: u64 = 30_102;
+const TWO_COL_ROW_KEY: u64 = 30_201;
+const TWO_COL_LEFT_KEY: u64 = 30_202;
+const TWO_COL_RIGHT_SCROLL_KEY: u64 = 30_203;
 const GROUP_SIDE: OverlayGroupId = OverlayGroupId::new(77);
 
 #[derive(Default)]
@@ -41,6 +44,8 @@ struct FlyoutTestState {
     last_virtual_window: Cell<(usize, usize, f32)>,
     header_probe_node: Cell<Option<NodeId>>,
     footer_probe_node: Cell<Option<NodeId>>,
+    two_col_row_node: Cell<Option<NodeId>>,
+    two_col_left_node: Cell<Option<NodeId>>,
     adaptive_scroll_axis: ScrollAxis,
     adaptive_item_width: f32,
     adaptive_item_height: f32,
@@ -62,6 +67,7 @@ enum FlyoutTestMode {
     VirtualTenThousandList,
     StackedScrollablePair,
     AdaptiveAutoAxis,
+    TwoColumnAdaptiveNone,
 }
 
 struct FlyoutTestApp;
@@ -399,6 +405,54 @@ impl Application for FlyoutTestApp {
                                 .height(Dim::px(32.0));
                             body.container(71_000 + idx, row_desc, |_| {});
                         }
+                    });
+                });
+            }
+            FlyoutTestMode::TwoColumnAdaptiveNone => {
+                let desc = FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
+                    .with_width(FlyoutExtent::fixed(520.0))
+                    .with_height(FlyoutExtent::auto(80.0, f32::INFINITY))
+                    .with_padding(FlyoutPadding::None)
+                    .with_scroll(FlyoutScrollBody::None);
+                ui.flyout(FLYOUT_A_KEY, desc, |slots| {
+                    slots.body(|body| {
+                        let mut row_desc =
+                            RawNodeDesc::container().row().width(Dim::percent(100.0));
+                        row_desc.flex_grow = 1.0;
+                        row_desc.flex_shrink = 1.0;
+                        row_desc.min_height = Dim::px(0.0);
+
+                        let row_node = body.container(TWO_COL_ROW_KEY, row_desc, |row| {
+                            // 左栏固定导航（4 项 × 40px = 160px 自然高度，禁止收缩）。
+                            let mut left_desc =
+                                RawNodeDesc::container().column().width(Dim::px(160.0));
+                            left_desc.flex_shrink = 0.0;
+                            let left_node = row.container(TWO_COL_LEFT_KEY, left_desc, |left| {
+                                for idx in 0..4u64 {
+                                    let nav_desc = RawNodeDesc::container()
+                                        .width(Dim::percent(100.0))
+                                        .height(Dim::px(40.0));
+                                    left.container(72_000 + idx, nav_desc, |_| {});
+                                }
+                            });
+                            state.two_col_left_node.set(Some(left_node));
+
+                            // 右栏自适应滚动容器（12 项 × 36px = 432px，高于左栏 160px）。
+                            row.adaptive_scroll_view(
+                                TWO_COL_RIGHT_SCROLL_KEY,
+                                ScrollPersistence::Ephemeral,
+                                |content| {
+                                    let count = state.long_items.max(1) as u64;
+                                    for idx in 0..count {
+                                        let item_desc = RawNodeDesc::container()
+                                            .width(Dim::percent(100.0))
+                                            .height(Dim::px(36.0));
+                                        content.container(73_000 + idx, item_desc, |_| {});
+                                    }
+                                },
+                            );
+                        });
+                        state.two_col_row_node.set(Some(row_node));
                     });
                 });
             }
@@ -1137,5 +1191,158 @@ fn adaptive_auto_flyout_horizontal_only_axis_propagates_and_activates_horizontal
             .scrollbar_thumb_rect(scroll.id, ScrollbarAxis::Vertical)
             .is_none(),
         "horizontal-only flyout must not activate vertical scrollbar thumb"
+    );
+}
+
+#[test]
+fn two_column_flyout_scroll_none_with_adaptive_scroll_view_expands_then_clamps_in_two_passes() {
+    // 1. 空间充足视口：Pass 1 自然撑开至 max(左栏 160px, 右栏 432px)，零二次子树重排，右栏无溢出且无滚动条。
+    let mut ample_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 700.0));
+    ample_rt.state_mut().mode = FlyoutTestMode::TwoColumnAdaptiveNone;
+    ample_rt.state_mut().long_items = 12;
+    ample_rt.invalidate();
+    let _ = ample_rt.frame(0.016);
+
+    assert_eq!(
+        ample_rt.flyout_subtree_relayout_count(),
+        0,
+        "ample viewport must complete two-column adaptive layout in Pass 1 without subtree relayout"
+    );
+
+    let ample_flyout_bounds = ample_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("ample two-column flyout entry")
+        .bounds;
+    let ample_row_node = ample_rt
+        .state()
+        .two_col_row_node
+        .get()
+        .expect("ample two-col row node");
+    let ample_left_node = ample_rt
+        .state()
+        .two_col_left_node
+        .get()
+        .expect("ample two-col left node");
+    let ample_row_rect = ample_rt
+        .world()
+        .get(ample_row_node)
+        .expect("ample row in world")
+        .world_rect;
+    let ample_left_rect = ample_rt
+        .world()
+        .get(ample_left_node)
+        .expect("ample left in world")
+        .world_rect;
+
+    let expected_natural_h = 12.0 * 36.0;
+    assert!(
+        ample_row_rect.height() >= expected_natural_h - 0.5,
+        "two-column row should expand to max(left=160, right={expected_natural_h}), got {}",
+        ample_row_rect.height()
+    );
+    assert!(
+        ample_flyout_bounds.height() >= expected_natural_h - 0.5,
+        "flyout root should expand to natural height >= {expected_natural_h}, got {}",
+        ample_flyout_bounds.height()
+    );
+    assert!(
+        ample_left_rect.width() >= 159.5,
+        "left nav column must preserve fixed width 160px, got {}",
+        ample_left_rect.width()
+    );
+
+    let ample_scroll = ample_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.id == TWO_COL_RIGHT_SCROLL_KEY)
+        .expect("right adaptive scroll area in ample viewport")
+        .clone();
+    assert!(
+        ample_scroll.content_size.y <= ample_scroll.viewport.height() + 0.5,
+        "right column must not overflow in ample viewport: content={} viewport={}",
+        ample_scroll.content_size.y,
+        ample_scroll.viewport.height()
+    );
+    assert!(
+        ample_rt
+            .scrollbar_thumb_rect(ample_scroll.id, ScrollbarAxis::Vertical)
+            .is_none(),
+        "right column must not activate vertical scrollbar in ample viewport"
+    );
+
+    // 2. 空间受限视口：触发 Pass 2 局部子树重排，收缩至可用空间并激活右栏垂直滚动条，同时左栏不坍缩。
+    let mut tight_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 320.0));
+    tight_rt.state_mut().mode = FlyoutTestMode::TwoColumnAdaptiveNone;
+    tight_rt.state_mut().long_items = 12;
+    tight_rt.invalidate();
+    let _ = tight_rt.frame(0.016);
+
+    assert_eq!(
+        tight_rt.flyout_subtree_relayout_count(),
+        1,
+        "constrained viewport must trigger exactly 1 Pass-2 flyout subtree relayout"
+    );
+
+    let tight_flyout_bounds = tight_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("tight two-column flyout entry")
+        .bounds;
+    assert!(
+        tight_flyout_bounds.height() < expected_natural_h - 40.0,
+        "constrained flyout height {} must clamp well below natural height {expected_natural_h}",
+        tight_flyout_bounds.height()
+    );
+    assert!(
+        tight_flyout_bounds.max().y <= 312.5,
+        "constrained flyout bottom {} must stay within viewport safe margin",
+        tight_flyout_bounds.max().y
+    );
+
+    let tight_left_node = tight_rt
+        .state()
+        .two_col_left_node
+        .get()
+        .expect("tight two-col left node");
+    let tight_left_rect = tight_rt
+        .world()
+        .get(tight_left_node)
+        .expect("tight left in world")
+        .world_rect;
+    assert!(
+        tight_left_rect.width() >= 159.5,
+        "left nav column width must not collapse under tight viewport, got {}",
+        tight_left_rect.width()
+    );
+    assert!(
+        tight_left_rect.height() >= 159.5,
+        "left nav column height must not collapse under tight viewport, got {}",
+        tight_left_rect.height()
+    );
+
+    let tight_scroll = tight_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.id == TWO_COL_RIGHT_SCROLL_KEY)
+        .expect("right adaptive scroll area in tight viewport")
+        .clone();
+    assert!(
+        tight_scroll.content_size.y > tight_scroll.viewport.height() + 10.0,
+        "right column must overflow and become scrollable under tight viewport: content={} viewport={}",
+        tight_scroll.content_size.y,
+        tight_scroll.viewport.height()
+    );
+    assert!(
+        tight_rt
+            .scrollbar_thumb_rect(tight_scroll.id, ScrollbarAxis::Vertical)
+            .is_some(),
+        "right column must activate vertical scrollbar thumb under tight viewport"
     );
 }

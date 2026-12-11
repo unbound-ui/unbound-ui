@@ -6,8 +6,8 @@
 //! 3. 空字符串、空白、截断 XML、非法标记、仅 `<defs>` 与零尺寸 SVG 的无 panic 安全回退。
 
 use unbound_icons::{
-    FluentColorIcon, IconAtlas, IconCacheKey, IconRasterMode, IconVariant, hash_bytes_fnv1a64,
-    rasterize_svg_r8, rasterize_svg_rgba8, split_semantic_svg_layers,
+    FluentColorIcon, FluentIcon, IconAtlas, IconCacheKey, IconRasterMode, IconVariant, StockIconId,
+    Symbol, hash_bytes_fnv1a64, rasterize_svg_r8, rasterize_svg_rgba8, split_semantic_svg_layers,
 };
 
 fn alpha_at(mask: &[u8], phys_w: usize, x: usize, y: usize) -> u8 {
@@ -170,4 +170,72 @@ fn fluent_color_r8_and_rgba8_atlas_keys_remain_isolated() {
     assert_ne!(rgba_slot.layer, r8_slot.layer);
     assert_eq!(atlas.stats().rgba8_entries, 1);
     assert_eq!(atlas.stats().r8_entries, 1);
+}
+
+#[test]
+fn fluent_settings_uses_continuous_closed_gear_contour_and_diverges_from_sun() {
+    let settings_spec = FluentIcon::Settings.spec();
+    let sun_spec = FluentIcon::Sun.spec();
+
+    // Regular 与 Filled 均应包含连续封闭外齿廓与封闭中心圆（两条闭合子路径，无太阳射线式断开线段）。
+    assert_eq!(
+        settings_spec.regular_d.matches('Z').count(),
+        2,
+        "FluentIcon::Settings regular path must contain closed outer gear contour and closed center circle"
+    );
+    let filled_d = settings_spec
+        .filled_d
+        .expect("FluentIcon::Settings must provide an explicit filled gear path");
+    assert_eq!(
+        filled_d.matches('Z').count(),
+        2,
+        "FluentIcon::Settings filled path must contain closed outer gear contour and closed center hole"
+    );
+    assert_ne!(settings_spec.regular_d, sun_spec.regular_d);
+
+    for variant in [IconVariant::Regular, IconVariant::Filled] {
+        let settings_svg = FluentIcon::Settings.to_svg(variant);
+        let sun_svg = FluentIcon::Sun.to_svg(variant);
+        assert_ne!(settings_svg, sun_svg);
+
+        // 16px 与 24px 栅格均必须非空且有效。
+        for size in [16u32, 24u32] {
+            let mask = rasterize_svg_r8(&settings_svg, size, size)
+                .expect("FluentIcon::Settings must rasterize cleanly");
+            let non_zero = mask.iter().filter(|&&a| a > 0).count();
+            assert!(
+                non_zero > size as usize,
+                "FluentIcon::Settings ({variant:?}) at {size}px should have non-empty gear coverage, got {non_zero}"
+            );
+        }
+
+        // 20px 基准尺寸下中心孔保持透明，齿轮环带实体非空，且与 FluentIcon::Sun 存在显著像素差异。
+        let settings_20 = rasterize_svg_r8(&settings_svg, 20, 20).expect("settings 20px");
+        let sun_20 = rasterize_svg_r8(&sun_svg, 20, 20).expect("sun 20px");
+        assert_eq!(
+            alpha_at(&settings_20, 20, 10, 10),
+            0,
+            "FluentIcon::Settings ({variant:?}) center hole must stay hollow"
+        );
+        let diff_pixels = settings_20
+            .iter()
+            .zip(sun_20.iter())
+            .filter(|&(&a, &b)| a.abs_diff(b) > 32)
+            .count();
+        assert!(
+            diff_pixels >= 40,
+            "FluentIcon::Settings ({variant:?}) must visibly diverge from FluentIcon::Sun, diff_pixels={diff_pixels}"
+        );
+    }
+
+    // 统一路由验证：Symbol::Settings、StockIconId::Settings 与 FluentColorIcon::Settings 回退均指向新齿轮路径。
+    assert_eq!(Symbol::Settings.fallback_fluent(), FluentIcon::Settings);
+    assert_eq!(
+        StockIconId::Settings.default_fallback_fluent(),
+        FluentIcon::Settings
+    );
+    assert_eq!(
+        FluentColorIcon::Settings.fallback_fluent(),
+        FluentIcon::Settings
+    );
 }
