@@ -16994,9 +16994,10 @@ impl<A: Application> AppRuntime<A> {
         {
             let focused_raw = self.ctx.focused_raw();
             let focused_is_managed_select = focused_raw.is_some_and(|k| {
-                self.registered_selects
-                    .iter()
-                    .any(|(select_key, _)| *select_key == k)
+                self.widget_state
+                    .borrow()
+                    .get::<unbound_widgets::SelectState>(k)
+                    .is_some()
             });
             if self.ctx.is_text_input_active()
                 && let Some(focused_key) = focused_raw
