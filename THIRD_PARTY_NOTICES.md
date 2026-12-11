@@ -12,6 +12,7 @@ This repository (`unbound-ui`) incorporates or depends on the following third-pa
 - **License**: MIT License
 - **Copyright**: Copyright (c) 2020 Microsoft Corporation
 - **Usage**: Selected `20×20` Regular and Filled SVG path data are extracted into the static read-only `FluentIcon` path table and `DuotonePreset` layered definitions (see ADR-0078).
+- **Original Simplified MIT Vector Assets**: The 44 multicolor gradient icons in `FluentColorIcon` (`Settings` 21 + `FilesAndWorkspace` 23) and the extended `DuotonePreset` library (46 dual-layer presets across `LayoutAndPanes`, `CommandBar`, and `ViewerAndMedia`) are authored as original simplified geometric SVG/path assets released under the MIT License (zero proprietary OS or third-party artwork bundled).
 
 ```text
 MIT License

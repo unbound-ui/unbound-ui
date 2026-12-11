@@ -311,8 +311,14 @@ fn theme_and_accent_color_switches_trigger_zero_rerasterization() {
         // 验证 GPU 图元携带新主题色与强调色，但光栅化计数严格不变且缓存命中递增。
         assert_eq!(prims.len(), 3);
         assert_eq!(prims[0].fill_token_or_uv, u32::from(fg.raw()));
-        assert_eq!(prims[1].fill_token_or_uv, u32::from(fg.raw()));
-        assert_eq!(prims[2].fill_token_or_uv, u32::from(accent.raw()));
+        assert_eq!(
+            prims[1].fill_token_or_uv,
+            u32::from(Token::ICON_PRIMARY.raw())
+        );
+        assert_eq!(
+            prims[2].fill_token_or_uv,
+            u32::from(Token::ICON_ACCENT.raw())
+        );
 
         let stats = atlas.stats();
         assert_eq!(

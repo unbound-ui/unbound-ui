@@ -189,7 +189,10 @@ pub use title_bar::{
     WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
     WindowCaptionKind, WindowCaptionLabels, emit_window_caption_buttons,
 };
-pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
+pub use unbound_icons::{
+    DuotonePreset, DuotonePresetCategory, FluentColorCategory, FluentColorIcon, FluentIcon,
+    IconFilterMode, IconRenderOptions, IconSource, IconVariant,
+};
 pub use vertical_tab_strip::{
     VERTICAL_COLOR_GROUP_ACTION_SIZE, VERTICAL_COLOR_GROUP_BAR_WIDTH,
     VERTICAL_COLOR_GROUP_HEADER_HEIGHT, VERTICAL_PINNED_TILE_COMPACT_SIZE,

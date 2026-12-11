@@ -260,6 +260,11 @@ pub fn dark() -> Palette {
         (Token::ANSI_BRIGHT_MAGENTA, c(216, 132, 232, 255)),
         (Token::ANSI_BRIGHT_CYAN, c(122, 232, 232, 255)),
         (Token::ANSI_BRIGHT_WHITE, c(242, 242, 242, 255)),
+        // ---- 图标专用语义色令牌（深色强调层取高对比度浅强调档位）--------
+        (Token::ICON_PRIMARY, c(255, 255, 255, 255)),
+        (Token::ICON_SECONDARY, c(197, 197, 197, 255)),
+        (Token::ICON_ACCENT, c(153, 235, 255, 255)),
+        (Token::ICON_ACCENT_SOFT, c(96, 205, 255, 72)),
     ];
     entries.extend(swatch_ramp(true));
     Palette::new(ThemeKind::Dark, &entries)
@@ -450,6 +455,11 @@ pub fn light() -> Palette {
         (Token::ANSI_BRIGHT_MAGENTA, c(154, 46, 166, 255)),
         (Token::ANSI_BRIGHT_CYAN, c(0, 110, 117, 255)),
         (Token::ANSI_BRIGHT_WHITE, c(17, 17, 17, 255)),
+        // ---- 图标专用语义色令牌 -----------------------------------------
+        (Token::ICON_PRIMARY, c(26, 26, 26, 255)),
+        (Token::ICON_SECONDARY, c(97, 97, 97, 255)),
+        (Token::ICON_ACCENT, c(0, 103, 192, 255)),
+        (Token::ICON_ACCENT_SOFT, c(0, 103, 192, 56)),
     ];
     entries.extend(swatch_ramp(false));
     Palette::new(ThemeKind::Light, &entries)

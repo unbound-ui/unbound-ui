@@ -504,24 +504,48 @@ where
                     Token::NAV_TEXT
                 };
                 let icon_x = row.rect.origin.x + 12.0 + indent;
-                if let Some(crate::navigation_view::NavigationViewIcon::Shell(fluent_icon)) =
-                    item.icon.as_ref()
-                {
-                    let icon_r = Rect::new(
-                        icon_x,
-                        row.rect.origin.y + (row.rect.height() - 16.0) * 0.5,
-                        16.0,
-                        16.0,
-                    );
-                    out.icons.push(crate::IconDrawCommand::centered(
-                        unbound_icons::IconSource::fluent(*fluent_icon),
-                        icon_r,
-                        16.0,
-                        unbound_icons::IconRenderOptions::new(ink).with_z(active_z + 1),
-                    ));
+                match item.icon.as_ref() {
+                    Some(crate::navigation_view::NavigationViewIcon::Shell(fluent_icon)) => {
+                        let icon_r = Rect::new(
+                            icon_x,
+                            row.rect.origin.y + (row.rect.height() - 16.0) * 0.5,
+                            16.0,
+                            16.0,
+                        );
+                        out.icons.push(crate::IconDrawCommand::centered(
+                            unbound_icons::IconSource::fluent(*fluent_icon),
+                            icon_r,
+                            16.0,
+                            unbound_icons::IconRenderOptions::new(ink).with_z(active_z + 1),
+                        ));
+                    }
+                    Some(crate::navigation_view::NavigationViewIcon::Widget(widget_icon)) => {
+                        let icon_r = Rect::new(
+                            icon_x,
+                            row.rect.origin.y + (row.rect.height() - 16.0) * 0.5,
+                            16.0,
+                            16.0,
+                        );
+                        crate::push_widget_icon_command(
+                            widget_icon,
+                            icon_r,
+                            16.0,
+                            ink,
+                            row_disabled,
+                            active_z + 1,
+                            &mut out.icons,
+                        );
+                    }
+                    _ => {}
                 }
 
-                let text_x = if item.icon.is_some() {
+                let has_visible_icon = !matches!(
+                    item.icon,
+                    None | Some(crate::navigation_view::NavigationViewIcon::Widget(
+                        crate::WidgetIcon::None
+                    ))
+                );
+                let text_x = if has_visible_icon {
                     icon_x + 28.0
                 } else {
                     row.rect.origin.x + 12.0 + indent

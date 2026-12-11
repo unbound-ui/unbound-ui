@@ -124,6 +124,8 @@ pub struct Canvas<'a> {
     rounded_stack: Vec<[Option<RoundedSlot>; 2]>,
     scale: f32,
     snap: bool,
+    /// 当前是否启用高对比度主题（透传至 `IconEmitContext::with_high_contrast`）。
+    high_contrast: bool,
     static_ids: u64,
     /// 每个控件拥有的图元范围。
     node_spans: FxHashMap<u64, (u32, u32)>,
@@ -177,10 +179,29 @@ impl<'a> Canvas<'a> {
             rounded_stack: Vec::new(),
             scale: scale.max(0.25),
             snap,
+            high_contrast: false,
             static_ids: 0,
             node_spans: FxHashMap::default(),
             emitted_widgets: FxHashSet::default(),
         }
+    }
+
+    /// 启用或关闭高对比度图标回退模式（默认关闭，由宿主从 `ThemeKind::HighContrast` 透传）。
+    #[must_use]
+    pub fn with_high_contrast(mut self, high_contrast: bool) -> Self {
+        self.high_contrast = high_contrast;
+        self
+    }
+
+    /// 查询当前画布是否处于高对比度模式。
+    #[must_use]
+    pub fn high_contrast(&self) -> bool {
+        self.high_contrast
+    }
+
+    /// 动态切换当前画布的高对比度图标模式（用于展厅局部实时预览，退出后请恢复原值）。
+    pub fn set_high_contrast(&mut self, high_contrast: bool) {
+        self.high_contrast = high_contrast;
     }
 
     /// 下一个图元将占用的索引。
@@ -727,6 +748,7 @@ impl<'a> Canvas<'a> {
                 text_ctx.shape_symbol_glyph(glyph, target, size)
             };
             let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+                .with_high_contrast(self.high_contrast)
                 .with_system_extractor(&extractor)
                 .with_symbol_shaper(&mut shaper);
             icon_ctx.resolve_commands(&mut icon_cmds, &mut icon_prims, &mut icon_payloads);
@@ -1046,6 +1068,7 @@ impl<'a> Canvas<'a> {
         let mut shaper =
             |glyph: &str, target: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, target, size);
         let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+            .with_high_contrast(self.high_contrast)
             .with_system_extractor(&extractor)
             .with_symbol_shaper(&mut shaper);
         icon_ctx.emit_icon(
@@ -1079,6 +1102,7 @@ impl<'a> Canvas<'a> {
         let mut shaper =
             |glyph: &str, target: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, target, size);
         let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+            .with_high_contrast(self.high_contrast)
             .with_symbol_shaper(&mut shaper);
         icon_ctx.emit_icon(
             source,

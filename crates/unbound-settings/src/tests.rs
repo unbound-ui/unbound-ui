@@ -81,7 +81,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
         title_zh: "快捷键".to_owned(),
         description_en: "Customize keyboard bindings".to_owned(),
         description_zh: "自定义键盘快捷键绑定".to_owned(),
-        icon: FluentIcon::Keyboard,
+        icon: FluentIcon::Keyboard.into(),
         items: vec![SettingsItemMeta {
             item_id: "shortcuts.keymap".to_owned(),
             module_id: custom_id.clone(),
@@ -1008,4 +1008,56 @@ fn preview_card_config_propagates_real_handles_and_backdrop_metadata() {
         PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(19))
     );
     assert_eq!(config.preview_blurred_backdrop_asset, Some(AssetId(23)));
+}
+
+#[test]
+fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergonomics() {
+    use unbound_icons::{DuotonePreset, FluentColorIcon, IconSource};
+    use unbound_widgets::WidgetIcon;
+
+    let registry = SettingsRegistry::with_default_modules();
+    let expected = [
+        (
+            BuiltinSettingsModule::Appearance,
+            FluentColorIcon::Appearance,
+        ),
+        (
+            BuiltinSettingsModule::Background,
+            FluentColorIcon::Background,
+        ),
+        (BuiltinSettingsModule::Display, FluentColorIcon::Display),
+        (BuiltinSettingsModule::Language, FluentColorIcon::Language),
+        (BuiltinSettingsModule::Motion, FluentColorIcon::Motion),
+        (BuiltinSettingsModule::Network, FluentColorIcon::Network),
+        (BuiltinSettingsModule::Updates, FluentColorIcon::Updates),
+    ];
+
+    for (module, expected_color) in expected {
+        assert_eq!(module.color_icon(), expected_color);
+        let desc = registry
+            .find_module(&SettingsModuleId::Builtin(module))
+            .expect("builtin module must be registered");
+        assert_eq!(
+            desc.icon,
+            WidgetIcon::Source(IconSource::FluentColor(expected_color)),
+            "L1 settings sidebar module {module:?} must default to FluentColorIcon::{expected_color:?}"
+        );
+    }
+
+    // 验证单槽构造器兼容 FluentIcon / FluentColorIcon / DuotonePreset。
+    let fluent_mod = SettingsModuleDescriptor::new(
+        "plugins",
+        "Plugins",
+        "插件",
+        "Manage extensions",
+        "管理扩展插件",
+        FluentIcon::Keyboard,
+    );
+    assert_eq!(fluent_mod.icon, WidgetIcon::fluent(FluentIcon::Keyboard));
+
+    let duotone_mod = fluent_mod.with_icon(DuotonePreset::FolderAccent);
+    assert_eq!(
+        duotone_mod.icon,
+        WidgetIcon::from(DuotonePreset::FolderAccent)
+    );
 }

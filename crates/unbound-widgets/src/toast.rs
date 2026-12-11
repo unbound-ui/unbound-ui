@@ -21,6 +21,7 @@ use unbound_theme::Token;
 
 use crate::alert::Severity;
 use crate::primitive::{instance, surface};
+use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
 use crate::{ControlState, WidgetOutput};
 
 use accesskit::Role;
@@ -35,6 +36,8 @@ pub const TOAST_CLOSE_SIZE: f32 = 24.0;
 pub const TOAST_ACTION_SIZE: (f32, f32) = (76.0, 32.0);
 /// Toast 圆角半径。对齐 WinUI `ControlCornerRadius = 4`（InfoBar 的 CornerRadius）。
 pub const TOAST_RADIUS: f32 = 4.0;
+/// Toast 自定义图标光学尺寸。对齐 WinUI `InfoBarIconFontSize = 16`。
+pub const TOAST_ICON_SIZE: f32 = 16.0;
 const TOAST_SHADOW: f32 = 18.0;
 
 /// 临界阻尼标量弹簧。
@@ -95,6 +98,8 @@ pub struct ToastEntry {
     /// 正文文本。
     pub severity: Severity,
     /// 严重级别分类。
+    pub icon: WidgetIcon,
+    /// 可选自定义统一图标；非 [`WidgetIcon::None`] 时在内容左侧渲染自定义图标并替代默认严重级别几何符号。
     pub duration_ms: f32,
     /// 总生命周期；`0.0` 表示常驻不自动消失。
     pub remaining_ms: f32,
@@ -115,6 +120,7 @@ impl ToastEntry {
             title: title.into(),
             message: String::new(),
             severity,
+            icon: WidgetIcon::None,
             duration_ms: TOAST_DURATION_MS,
             remaining_ms: TOAST_DURATION_MS,
             action_label: None,
@@ -129,6 +135,13 @@ impl ToastEntry {
                 target: 1.0,
             },
         }
+    }
+
+    /// 附加自定义统一图标（非 [`WidgetIcon::None`] 时替代默认严重级别几何符号）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     /// 创建从下方淡入的 Toast。
@@ -209,10 +222,25 @@ impl ToastEntry {
         })
     }
 
+    /// 自定义图标正方形区域（位于卡片左侧内边距处）。
+    #[must_use]
+    pub fn icon_rect(&self, rect: Rect) -> Rect {
+        Rect::new(
+            rect.origin.x + 16.0,
+            rect.origin.y + 16.0,
+            TOAST_ICON_SIZE,
+            TOAST_ICON_SIZE,
+        )
+    }
+
     /// 操作按钮矩形（当 Toast 带有操作标签时）。
     #[must_use]
     pub fn content_rect(&self, rect: Rect) -> Rect {
-        let left = rect.origin.x + 16.0;
+        let left = if self.icon != WidgetIcon::None {
+            rect.origin.x + 16.0 + TOAST_ICON_SIZE + 10.0
+        } else {
+            rect.origin.x + 16.0
+        };
         let right = self.close_rect(rect).origin.x - 6.0;
         // 垂直内边距对齐 WinUI `InfoBarIconMargin = 0,16,14,16` 的上下 16。
         Rect::new(
@@ -458,14 +486,16 @@ pub fn emit_toast(
             SubElement::Border,
             560,
         ),
-        surface(
+    ];
+    if entry.icon == WidgetIcon::None {
+        primitives_raw.push(surface(
             // 左侧状态条 4px，与 InfoBar 的严重级别状态条一致。
             Rect::new(rect.origin.x, rect.origin.y, 4.0, rect.size.y),
             2.0,
             accent,
             561,
-        ),
-    ];
+        ));
+    }
 
     let close = entry.close_rect(rect);
     let inset = 7.0;
@@ -522,12 +552,29 @@ pub fn emit_toast(
         primitives_raw.push(surface(action, 4.0, Token::PRIMARY_SOFT, 561));
     }
 
+    let effective_opacity = opacity * if control.disabled { 0.6 } else { 1.0 };
+    let mut icons = Vec::new();
+    if entry.icon != WidgetIcon::None {
+        push_widget_icon_command_with_opacity(
+            &entry.icon,
+            entry.icon_rect(rect),
+            TOAST_ICON_SIZE,
+            if control.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                accent
+            },
+            opacity,
+            control.disabled,
+            562,
+            &mut icons,
+        );
+    }
+
     primitives_raw.extend(glyph_primitives);
     for primitive in &mut primitives_raw {
-        primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-            primitive.depth_u16(),
-            opacity * if control.disabled { 0.6 } else { 1.0 },
-        );
+        primitive.z_and_opacity =
+            GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), effective_opacity);
     }
 
     let mut a11y = A11yNode::new(Role::Alert, entry.title.clone(), rect);
@@ -550,6 +597,7 @@ pub fn emit_toast(
         output: WidgetOutput {
             primitives: primitives_raw,
             payloads,
+            icons,
             // 主体命中区域用于在指针停留在堆栈上时暂停倒计时。
             //
             hit: Some(
@@ -789,5 +837,58 @@ mod tests {
             .expect("glyph primitive");
         assert_eq!(glyph_prim.local_pos[0], glyph.rect.origin.x);
         assert_eq!(glyph_prim.local_pos[1], glyph.rect.origin.y + 12.5);
+    }
+
+    #[test]
+    fn custom_widget_icon_replaces_default_severity_bar_and_keeps_24_state_stable_shape() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_icons::{FluentColorIcon, IconAtlas};
+
+        let rect = Rect::new(900.0, 600.0, 320.0, 64.0);
+        let mut default_toast = entry(20);
+        default_toast.y_spring.value = 0.0;
+        default_toast.opacity_spring.value = 1.0;
+        let default_out = emit_toast(11, &default_toast, rect, &[], ControlState::default());
+        assert!(default_out.output.icons.is_empty());
+        // 默认：阴影 + 背景 + 边框 + 左侧 4px 严重级别条 + 2 条关闭线 = 6。
+        assert_eq!(default_out.output.primitives.len(), 6);
+
+        let custom_toast = default_toast.with_icon(FluentColorIcon::TaskCenter);
+        assert!(custom_toast.content_rect(rect).origin.x > custom_toast.icon_rect(rect).max().x);
+
+        let mut atlas = IconAtlas::new();
+        let mut counts = Vec::new();
+        for phase in [
+            crate::PointerPhase::Idle,
+            crate::PointerPhase::Hovered,
+            crate::PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut out = emit_toast(11, &custom_toast, rect, &[], control);
+                        // 显式图标替代默认左侧严重级别条：阴影 + 背景 + 边框 + 2 条关闭线 = 5。
+                        assert_eq!(out.output.primitives.len(), 5);
+                        assert_eq!(out.output.icons.len(), 1);
+                        assert_eq!(out.output.icons[0].rect, custom_toast.icon_rect(rect));
+                        assert_eq!(out.output.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0)
+                            .resolve_widget_output(&mut out.output);
+                        counts.push(out.output.primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "Toast custom icon 24-state primitive counts diverged: {counts:?}"
+        );
+        assert_eq!(counts[0], 6);
     }
 }

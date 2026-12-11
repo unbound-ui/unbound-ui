@@ -16,6 +16,7 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::primitive::{
     chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface,
 };
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
@@ -24,6 +25,10 @@ pub const DROP_DOWN_BUTTON_RADIUS: f32 = 4.0;
 pub const DROP_DOWN_BUTTON_HEIGHT: f32 = 32.0;
 /// 右侧下拉箭头距控件右沿的距离。
 pub const DROP_DOWN_BUTTON_CHEVRON_INSET: f32 = 18.0;
+/// 下拉按钮前置图标默认光学尺寸。
+pub const DROP_DOWN_BUTTON_ICON_SIZE: f32 = 16.0;
+/// 下拉按钮前置图标与标签之间的水平间距。
+pub const DROP_DOWN_BUTTON_ICON_GAP: f32 = 8.0;
 
 /// 下拉按钮支持的键盘按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +50,8 @@ pub struct DropDownButtonDesc {
     pub rect: Rect,
     /// 无障碍标签与显示文本。
     pub label: String,
+    /// 可选前置统一图标（默认 [`WidgetIcon::None`]）。
+    pub icon: WidgetIcon,
     /// 圆角半径。
     pub radius: f32,
     /// 禁用交互。
@@ -60,6 +67,7 @@ impl DropDownButtonDesc {
         Self {
             rect,
             label: label.into(),
+            icon: WidgetIcon::None,
             radius: DROP_DOWN_BUTTON_RADIUS,
             disabled: false,
             z: 707,
@@ -70,6 +78,13 @@ impl DropDownButtonDesc {
     #[must_use]
     pub fn label(label: impl Into<String>) -> Self {
         Self::new(Rect::new(0.0, 0.0, 120.0, DROP_DOWN_BUTTON_HEIGHT), label)
+    }
+
+    /// 附加前置统一图标（支持单色、双色预设与多色图标）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     /// 设置圆角半径。
@@ -209,6 +224,7 @@ pub fn emit_drop_down_button(
 
     let mut primitives = Vec::with_capacity(6 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len() + 2);
+    let mut icons = Vec::new();
 
     let fill_rect = if !disabled { rect.inflate(-1.0) } else { rect };
     let fill_radius = if !disabled {
@@ -259,6 +275,44 @@ pub fn emit_drop_down_button(
         &mut payloads,
     );
 
+    if desc.icon != WidgetIcon::None {
+        let content_right =
+            (rect.max().x - DROP_DOWN_BUTTON_CHEVRON_INSET - 8.0).max(rect.origin.x);
+        let content_w = (content_right - rect.origin.x).max(0.0);
+        let icon_size = DROP_DOWN_BUTTON_ICON_SIZE
+            .min(content_w)
+            .min(rect.height().max(0.0));
+        let icon_rect = if glyphs.is_empty() {
+            Rect::new(rect.origin.x, rect.origin.y, content_w, rect.height())
+        } else {
+            let r = Rect::new(
+                rect.origin.x + 12.0,
+                rect.origin.y + (rect.height() - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+            );
+            let min_text_x = r.max().x + DROP_DOWN_BUTTON_ICON_GAP;
+            if let Some(first_x) = glyphs.iter().map(|q| q.rect.origin.x).reduce(f32::min) {
+                if first_x < min_text_x {
+                    let dx = min_text_x - first_x;
+                    for quad in glyphs.iter_mut() {
+                        quad.rect.origin.x += dx;
+                    }
+                }
+            }
+            r
+        };
+        push_widget_icon_command(
+            &desc.icon,
+            icon_rect,
+            icon_size,
+            ink,
+            disabled,
+            z + 2,
+            &mut icons,
+        );
+    }
+
     emit_glyphs(glyphs, ink, z + 2, &mut primitives, &mut payloads);
     primitives.push(focus_ring(
         rect,
@@ -285,6 +339,7 @@ pub fn emit_drop_down_button(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
@@ -297,7 +352,14 @@ impl UiWidget for DropDownButtonDesc {
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let measured = text_ctx.measure_line(&self.label, 14.0, 500);
-        let w = (measured.x + 39.0).max(self.rect.width()).max(80.0);
+        let icon_extra = if self.icon != WidgetIcon::None {
+            DROP_DOWN_BUTTON_ICON_SIZE + DROP_DOWN_BUTTON_ICON_GAP
+        } else {
+            0.0
+        };
+        let w = (measured.x + 39.0 + icon_extra)
+            .max(self.rect.width())
+            .max(80.0);
         let h = DROP_DOWN_BUTTON_HEIGHT.max(self.rect.height());
         Vec2::new(w, h)
     }
@@ -334,10 +396,16 @@ impl UiWidget for DropDownButtonDesc {
         desc.rect = rect;
         // WinUI 为右侧 chevron 预留 32px 列，内容列左边距 12px，超出部分在 chevron 之前裁切；
         // 参考截图因此显示为 `DropDownB`。
+        let has_icon = desc.icon != WidgetIcon::None;
+        let icon_offset = if has_icon {
+            DROP_DOWN_BUTTON_ICON_SIZE + DROP_DOWN_BUTTON_ICON_GAP
+        } else {
+            0.0
+        };
         let content_r = Rect::new(
-            rect.origin.x + 12.0,
+            rect.origin.x + 12.0 + icon_offset,
             rect.origin.y,
-            (rect.width() - 40.0).max(0.0),
+            (rect.width() - 40.0 - icon_offset).max(0.0),
             rect.height(),
         );
         let mut glyphs = text_ctx.shape_line(
@@ -348,7 +416,12 @@ impl UiWidget for DropDownButtonDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        glyphs.retain(|quad| quad.rect.origin.x < rect.origin.x + 84.0);
+        let clip_x = if has_icon {
+            rect.max().x - DROP_DOWN_BUTTON_CHEVRON_INSET - 8.0
+        } else {
+            rect.origin.x + 84.0
+        };
+        glyphs.retain(|quad| quad.rect.origin.x < clip_x);
         emit_drop_down_button(node, &desc, state, control, &mut glyphs)
     }
 }
@@ -462,5 +535,49 @@ mod tests {
         assert!(!state.open);
         assert!(state.handle_key(DropDownButtonKey::Enter));
         assert!(state.open);
+    }
+
+    #[test]
+    fn drop_down_button_emits_icon_and_keeps_24_state_stable_shape() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_icons::{DuotonePreset, IconAtlas};
+
+        let d = desc().with_icon(DuotonePreset::Sort);
+        let mut atlas = IconAtlas::new();
+        let mut counts = Vec::new();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut out = emit_drop_down_button(
+                            1,
+                            &d,
+                            &DropDownButtonState::new(),
+                            control,
+                            &mut [],
+                        );
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "DropDownButton 24-state primitive counts diverged: {counts:?}"
+        );
+        assert!(counts[0] > 6);
     }
 }

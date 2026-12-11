@@ -67,6 +67,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
         // 基于最终布局视口钳制有效滚动偏移，并反向对齐运行时 `ScrollState` 与同步水位，
@@ -120,6 +121,7 @@ impl<A: Application> AppRuntime<A> {
                     &mut self.icon_atlas,
                     &mut text_ctx,
                     raster_scale,
+                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                 );
             }
             // 将 `WidgetIcon::ExternalTexture(handle_raw)` 统一桥接至 `AssetHub` 已上传的外部纹理 GPU 槽位；
@@ -203,6 +205,7 @@ impl<A: Application> AppRuntime<A> {
                 &mut self.icon_atlas,
                 &mut text_ctx,
                 raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
         }
         self.collector.pop_clip();
@@ -352,6 +355,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
         let mut header_glyphs = Vec::new();
@@ -402,6 +406,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
         self.collector.pop_clip();
     }
@@ -444,6 +449,7 @@ impl<A: Application> AppRuntime<A> {
                 &mut self.icon_atlas,
                 &mut text_ctx,
                 raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
             let tab_count = pane.tabs.len().max(1);
             let tab_w = (pane.tab_bar().width() / tab_count as f32).clamp(64.0, 180.0);
@@ -474,6 +480,7 @@ impl<A: Application> AppRuntime<A> {
                     &mut self.icon_atlas,
                     &mut text_ctx,
                     raster_scale,
+                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                 );
             }
         }
@@ -489,6 +496,7 @@ impl<A: Application> AppRuntime<A> {
                 &mut self.icon_atlas,
                 &mut text_ctx,
                 raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
         }
         if let Some(hover) = dock_state.hover {
@@ -501,6 +509,7 @@ impl<A: Application> AppRuntime<A> {
                 &mut self.icon_atlas,
                 &mut text_ctx,
                 raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
         }
     }

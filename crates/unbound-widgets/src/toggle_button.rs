@@ -7,9 +7,15 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::button::BUTTON_LAYER;
+use crate::button::{BUTTON_LAYER, ink_bounds};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
+
+/// 切换按钮前置图标默认光学尺寸。
+pub const TOGGLE_BUTTON_ICON_SIZE: f32 = 16.0;
+/// 切换按钮前置图标与标签之间的水平间距。
+pub const TOGGLE_BUTTON_ICON_GAP: f32 = 8.0;
 
 /// 切换按钮描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +23,8 @@ pub struct ToggleButtonDesc {
     pub rect: Rect,
     pub label: String,
     pub checked: bool,
+    /// 可选前置统一图标（默认 [`WidgetIcon::None`]）。
+    pub icon: WidgetIcon,
     pub radius: f32,
     pub disabled: bool,
 }
@@ -28,6 +36,7 @@ impl ToggleButtonDesc {
             rect,
             label: label.into(),
             checked,
+            icon: WidgetIcon::None,
             // WinUI ToggleButton CornerRadius = ControlCornerRadius = 4。
             radius: 4.0,
             disabled: false,
@@ -37,6 +46,13 @@ impl ToggleButtonDesc {
     #[must_use]
     pub fn label(label: impl Into<String>) -> Self {
         Self::new(Rect::ZERO, label, false)
+    }
+
+    /// 附加前置统一图标（支持单色、双色预设与多色图标）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     #[must_use]
@@ -142,27 +158,71 @@ pub fn emit_toggle_button_with_glyphs(
         z + 1,
     ));
 
-    if !label_glyphs.is_empty() {
-        let ink = if disabled {
-            if is_checked {
-                // ToggleButtonForegroundCheckedDisabled = TextOnAccentFillColorDisabled。
-                Token::ON_DISABLED
-            } else {
-                // ToggleButtonForegroundDisabled = TextFillColorDisabled。
-                Token::TEXT_DISABLED
-            }
-        } else if is_checked {
-            // ToggleButtonForegroundChecked = TextOnAccentFillColorPrimary。
-            Token::ON_PRIMARY
-        } else if control.phase == PointerPhase::Pressed {
-            // ToggleButtonForegroundPressed = TextFillColorSecondary。
-            Token::TEXT_SECONDARY
+    let ink = if disabled {
+        if is_checked {
+            // ToggleButtonForegroundCheckedDisabled = TextOnAccentFillColorDisabled。
+            Token::ON_DISABLED
         } else {
-            // ToggleButtonForeground = TextFillColorPrimary。
-            Token::TEXT_PRIMARY
+            // ToggleButtonForegroundDisabled = TextFillColorDisabled。
+            Token::TEXT_DISABLED
+        }
+    } else if is_checked {
+        // ToggleButtonForegroundChecked = TextOnAccentFillColorPrimary。
+        Token::ON_PRIMARY
+    } else if control.phase == PointerPhase::Pressed {
+        // ToggleButtonForegroundPressed = TextFillColorSecondary。
+        Token::TEXT_SECONDARY
+    } else {
+        // ToggleButtonForeground = TextFillColorPrimary。
+        Token::TEXT_PRIMARY
+    };
+
+    let mut shifted_glyphs: Option<Vec<GlyphQuad>> = None;
+    if desc.icon != WidgetIcon::None {
+        let icon_size = TOGGLE_BUTTON_ICON_SIZE
+            .min(rect.width().max(0.0))
+            .min(rect.height().max(0.0));
+        let icon_rect = if let Some(bounds) = ink_bounds(label_glyphs) {
+            let group_w = icon_size + TOGGLE_BUTTON_ICON_GAP + bounds.width();
+            let group_x = (rect.origin.x + (rect.width() - group_w) * 0.5).max(rect.origin.x + 8.0);
+            let target_label_x = group_x + icon_size + TOGGLE_BUTTON_ICON_GAP;
+            let dx = target_label_x - bounds.origin.x;
+            if dx.abs() > 0.01 {
+                shifted_glyphs = Some(
+                    label_glyphs
+                        .iter()
+                        .copied()
+                        .map(|mut quad| {
+                            quad.rect.origin.x += dx;
+                            quad
+                        })
+                        .collect(),
+                );
+            }
+            Rect::new(
+                group_x,
+                rect.origin.y + (rect.height() - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+            )
+        } else {
+            rect
         };
+        push_widget_icon_command(
+            &desc.icon,
+            icon_rect,
+            icon_size,
+            ink,
+            disabled,
+            z + 2,
+            &mut out.icons,
+        );
+    }
+
+    let final_glyphs = shifted_glyphs.as_deref().unwrap_or(label_glyphs);
+    if !final_glyphs.is_empty() {
         emit_glyphs(
-            label_glyphs,
+            final_glyphs,
             ink,
             z + 2,
             &mut out.primitives,
@@ -195,4 +255,76 @@ pub fn emit_toggle_button_with_glyphs(
     out.a11y = Some(a11y);
     out.focusable = !disabled;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icon_renderer::IconEmitContext;
+    use unbound_icons::{DuotonePreset, FluentColorIcon, IconAtlas};
+
+    #[test]
+    fn default_toggle_button_has_no_icon_and_keeps_baseline_primitives() {
+        let desc = ToggleButtonDesc::new(Rect::new(0.0, 0.0, 96.0, 32.0), "Pin", false);
+        assert_eq!(desc.icon, WidgetIcon::None);
+        let out = emit_toggle_button(
+            1,
+            &desc,
+            &ToggleButtonState::default(),
+            ControlState::default(),
+        );
+        assert!(out.icons.is_empty());
+        assert_eq!(out.primitives.len(), 3);
+    }
+
+    #[test]
+    fn toggle_button_emits_icon_and_keeps_24_state_stable_shape() {
+        let desc = ToggleButtonDesc::new(Rect::new(0.0, 0.0, 112.0, 32.0), "Pin", true)
+            .with_icon(DuotonePreset::Pin);
+        let state = ToggleButtonState::new(true);
+        let mut atlas = IconAtlas::new();
+        let mut counts = Vec::new();
+
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut out = emit_toggle_button(1, &desc, &state, control);
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "ToggleButton 24-state primitive counts diverged: {counts:?}"
+        );
+        assert!(counts[0] > 3);
+
+        let color_desc = ToggleButtonDesc::new(Rect::new(0.0, 0.0, 112.0, 32.0), "Settings", false)
+            .with_icon(FluentColorIcon::Settings);
+        let mut color_out = emit_toggle_button(
+            2,
+            &color_desc,
+            &ToggleButtonState::default(),
+            ControlState::default(),
+        );
+        assert_eq!(color_out.icons.len(), 1);
+        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out);
+        assert_eq!(color_out.primitives.len(), 4);
+    }
 }

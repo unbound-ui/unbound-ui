@@ -1554,7 +1554,7 @@ fn render_sidebar(
                         ui.bind_action(item_key, nav_ev);
                         ui.win11_nav_sidebar_item(
                             item_key,
-                            Some(module.icon),
+                            module.icon.clone(),
                             module.title_for(config.locale),
                             selected,
                         );

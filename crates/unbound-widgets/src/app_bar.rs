@@ -13,10 +13,13 @@ use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 命令栏按钮标准边长。
 pub const APP_BAR_ITEM_SIZE: f32 = 32.0;
+/// 命令栏按钮图标光学尺寸。对齐 WinUI `AppBarButtonContentHeight = 16`。
+pub const APP_BAR_ICON_SIZE: f32 = 16.0;
 /// 命令栏按钮圆角。
 pub const APP_BAR_RADIUS: f32 = 4.0;
 /// 分隔线厚度。
@@ -29,6 +32,8 @@ pub struct AppBarButtonDesc {
     pub rect: Rect,
     /// 无障碍标签。
     pub label: String,
+    /// 可选统一图标槽位（默认 [`WidgetIcon::None`]）。
+    pub icon: WidgetIcon,
     /// 圆角半径。
     pub radius: f32,
     /// 禁用交互。
@@ -44,10 +49,18 @@ impl AppBarButtonDesc {
         Self {
             rect,
             label: label.into(),
+            icon: WidgetIcon::None,
             radius: APP_BAR_RADIUS,
             disabled: false,
             z: 730,
         }
+    }
+
+    /// 附加统一图标（支持单色、双色预设与多色图标）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     /// 设置为禁用状态。
@@ -67,6 +80,8 @@ pub struct AppBarToggleButtonDesc {
     pub label: String,
     /// 是否处于选中态。
     pub checked: bool,
+    /// 可选统一图标槽位（默认 [`WidgetIcon::None`]）。
+    pub icon: WidgetIcon,
     /// 圆角半径。
     pub radius: f32,
     /// 禁用交互。
@@ -83,10 +98,18 @@ impl AppBarToggleButtonDesc {
             rect,
             label: label.into(),
             checked,
+            icon: WidgetIcon::None,
             radius: APP_BAR_RADIUS,
             disabled: false,
             z: 731,
         }
+    }
+
+    /// 附加统一图标（支持单色、双色预设与多色图标）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     /// 设置为选中状态。
@@ -154,7 +177,32 @@ pub fn emit_app_bar_button(
 
     let mut primitives = Vec::with_capacity(2 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
+    let mut icons = Vec::new();
     primitives.push(outlined(rect, desc.radius, fill, Token::NONE, 0.0, 0.0, z));
+    if desc.icon != WidgetIcon::None {
+        let icon_size = APP_BAR_ICON_SIZE
+            .min(rect.width().max(0.0))
+            .min(rect.height().max(0.0));
+        let icon_rect = if label_glyphs.is_empty() {
+            rect
+        } else {
+            Rect::new(
+                rect.origin.x + 8.0,
+                rect.origin.y + (rect.height() - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+            )
+        };
+        push_widget_icon_command(
+            &desc.icon,
+            icon_rect,
+            icon_size,
+            ink,
+            disabled,
+            z + 1,
+            &mut icons,
+        );
+    }
     emit_glyphs(label_glyphs, ink, z + 1, &mut primitives, &mut payloads);
     primitives.push(focus_ring(
         rect,
@@ -168,6 +216,7 @@ pub fn emit_app_bar_button(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit: (!disabled).then(|| {
             HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
@@ -226,6 +275,7 @@ pub fn emit_app_bar_toggle_button(
 
     let mut primitives = Vec::with_capacity(3 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
+    let mut icons = Vec::new();
     primitives.push(outlined(rect, desc.radius, fill, Token::NONE, 0.0, 0.0, z));
     primitives.push(surface(
         indicator,
@@ -237,6 +287,30 @@ pub fn emit_app_bar_toggle_button(
         },
         z + 1,
     ));
+    if desc.icon != WidgetIcon::None {
+        let icon_size = APP_BAR_ICON_SIZE
+            .min(rect.width().max(0.0))
+            .min(rect.height().max(0.0));
+        let icon_rect = if label_glyphs.is_empty() {
+            rect
+        } else {
+            Rect::new(
+                rect.origin.x + 8.0,
+                rect.origin.y + (rect.height() - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+            )
+        };
+        push_widget_icon_command(
+            &desc.icon,
+            icon_rect,
+            icon_size,
+            ink,
+            disabled,
+            z + 2,
+            &mut icons,
+        );
+    }
     emit_glyphs(label_glyphs, ink, z + 2, &mut primitives, &mut payloads);
     primitives.push(focus_ring(
         rect,
@@ -255,6 +329,7 @@ pub fn emit_app_bar_toggle_button(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit: (!disabled).then(|| {
             HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
@@ -371,6 +446,66 @@ mod tests {
         assert!(
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
+        );
+    }
+
+    #[test]
+    fn app_bar_buttons_emit_duotone_icons_with_stable_shape_across_24_states() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_icons::{DuotonePreset, IconAtlas};
+
+        let btn = AppBarButtonDesc::new(rect(), "Copy").with_icon(DuotonePreset::Copy);
+        let toggle = AppBarToggleButtonDesc::new(rect(), "Pin", true).with_icon(DuotonePreset::Pin);
+
+        let mut atlas = IconAtlas::new();
+        let mut btn_counts = Vec::new();
+        let mut toggle_counts = Vec::new();
+
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut b_out = emit_app_bar_button(1, &btn, control, &mut []);
+                        assert_eq!(b_out.icons.len(), 1);
+                        assert_eq!(b_out.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut b_out);
+                        btn_counts.push(b_out.primitives.len());
+
+                        let mut t_out = emit_app_bar_toggle_button(2, &toggle, control, &mut []);
+                        assert_eq!(t_out.icons.len(), 1);
+                        assert_eq!(t_out.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut t_out);
+                        toggle_counts.push(t_out.primitives.len());
+                    }
+                }
+            }
+        }
+
+        assert!(
+            btn_counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "AppBarButton 24-state primitive counts diverged: {btn_counts:?}"
+        );
+        assert!(
+            toggle_counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "AppBarToggleButton 24-state primitive counts diverged: {toggle_counts:?}"
+        );
+        assert!(
+            btn_counts[0] > 2,
+            "Duotone icon must resolve into glyph layers"
+        );
+        assert!(
+            toggle_counts[0] > 3,
+            "Duotone icon must resolve into glyph layers"
         );
     }
 }

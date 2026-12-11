@@ -4699,6 +4699,7 @@ struct ImageEmitCtx<'a, 't> {
     texture_blurs: &'a mut Vec<TextureBlurRequest>,
     blur_targets: &'a mut Vec<BlurPrimitiveTarget>,
     raster_scale: f32,
+    high_contrast: bool,
 }
 
 #[inline(never)]
@@ -4726,6 +4727,7 @@ fn emit_non_tiled_image_widget(
         ctx.icon_atlas,
         ctx.text_ctx,
         ctx.raster_scale,
+        ctx.high_contrast,
     );
     if let Some(blur_key) = blur_plan.pending_key {
         for idx in prim_start..ctx.collector.primitives.len() {
@@ -5668,7 +5670,13 @@ impl<'a> ViewBuilder<'a> {
             raster_scale: scale,
             caret_blink_visible: true,
         };
-        resolve_widget_output_icons(output, self.icon_atlas, &mut text_ctx, scale);
+        resolve_widget_output_icons(
+            output,
+            self.icon_atlas,
+            &mut text_ctx,
+            scale,
+            self.ctx.theme == ThemeKind::HighContrast,
+        );
     }
 
     /// 追加控件的输出。
@@ -10269,10 +10277,11 @@ impl<'a> ViewBuilder<'a> {
     pub fn win11_nav_sidebar_item(
         &mut self,
         key: impl KeyDiscriminator,
-        icon: Option<unbound_icons::FluentIcon>,
+        icon: impl Into<unbound_widgets::WidgetIcon>,
         label: &str,
         selected: bool,
     ) -> NodeId {
+        let icon = icon.into();
         let raw_key = key.into_u64();
         let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
             self.key_scope.key(raw_key)
@@ -10340,12 +10349,15 @@ impl<'a> ViewBuilder<'a> {
             content_desc.flex_basis = Dim::px(0.0);
 
             ui.container(mix_key(raw_key, 0x51de_c017), content_desc, |row| {
-                if let Some(ic) = icon {
-                    row.shell_icon(
+                if !matches!(icon, unbound_widgets::WidgetIcon::None) {
+                    row.add(
                         mix_key(raw_key, 0x51de_1c01),
-                        unbound_widgets::ShellIconDesc::new(ic)
-                            .size(unbound_theme::typography::geometry::NAV_ICON_SIZE)
-                            .color(unbound_theme::Token::TEXT_PRIMARY),
+                        NavSidebarIconWidget {
+                            icon: icon.clone(),
+                            size: unbound_theme::typography::geometry::NAV_ICON_SIZE,
+                            color: unbound_theme::Token::TEXT_PRIMARY,
+                            z: 690,
+                        },
                     );
                 }
 
@@ -18131,6 +18143,7 @@ impl<A: Application> AppRuntime<A> {
                 &mut self.icon_atlas,
                 &mut text_ctx,
                 scale,
+                self.ctx.theme == ThemeKind::HighContrast,
             );
         }
         self.apply_semantic_regions();
@@ -18395,6 +18408,7 @@ impl<A: Application> AppRuntime<A> {
                         &mut self.icon_atlas,
                         &mut text_ctx,
                         scale,
+                        self.ctx.theme == ThemeKind::HighContrast,
                     );
                     let tree_clip_idx = if panel_out.tree_clip_rect.size.x > 0.0
                         && panel_out.tree_clip_rect.size.y > 0.0
@@ -22747,11 +22761,51 @@ impl<A: Application> AppRuntime<A> {
 
 /// 使用共享 [`unbound_icons::IconAtlas`]、系统符号字体塑形器与原生系统图标提取回调，
 /// 统一解析 [`WidgetOutput`] 自身及其所有 [`unbound_widgets::OverlaySurface`] 的延迟图标指令（ADR-0078）。
+/// 侧边导航栏统一图标槽控件（支持 `FluentColorIcon` / `DuotonePreset` / `FluentIcon`）。
+#[derive(Clone, Debug)]
+struct NavSidebarIconWidget {
+    icon: unbound_widgets::WidgetIcon,
+    size: f32,
+    color: unbound_theme::Token,
+    z: u16,
+}
+
+impl unbound_widgets::UiWidget for NavSidebarIconWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.size.max(12.0), self.size.max(12.0))
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut out = WidgetOutput::default();
+        let optical_size = rect.width().min(rect.height()).max(10.0);
+        unbound_widgets::push_widget_icon_command(
+            &self.icon,
+            rect,
+            optical_size,
+            self.color,
+            control.disabled,
+            self.z,
+            &mut out.icons,
+        );
+        out
+    }
+}
+
 fn resolve_widget_output_icons(
     output: &mut WidgetOutput,
     icon_atlas: &mut unbound_icons::IconAtlas,
     text_ctx: &mut unbound_widgets::TextCtx<'_>,
     scale: f32,
+    high_contrast: bool,
 ) {
     if output.icons.is_empty() && output.overlays.iter().all(|ov| ov.icons.is_empty()) {
         return;
@@ -22762,6 +22816,7 @@ fn resolve_widget_output_icons(
     let mut shaper =
         |glyph: &str, rect: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, rect, size);
     let mut icon_ctx = unbound_widgets::IconEmitContext::new(icon_atlas, scale)
+        .with_high_contrast(high_contrast)
         .with_system_extractor(&extractor)
         .with_symbol_shaper(&mut shaper);
     icon_ctx.resolve_widget_output(output);
@@ -22776,6 +22831,7 @@ fn emit_popover_widget_spec(
     icon_atlas: &mut unbound_icons::IconAtlas,
     text_ctx: &mut unbound_widgets::TextCtx<'_>,
     raster_scale: f32,
+    high_contrast: bool,
     key: u64,
     z_base: u16,
     anchor_key: u64,
@@ -22802,6 +22858,7 @@ fn emit_popover_widget_spec(
         icon_atlas,
         text_ctx,
         raster_scale,
+        high_contrast,
     );
 }
 
@@ -22812,12 +22869,14 @@ fn push_resolved_widget_output(
     icon_atlas: &mut unbound_icons::IconAtlas,
     text_ctx: &mut unbound_widgets::TextCtx<'_>,
     scale: f32,
+    high_contrast: bool,
 ) {
-    resolve_widget_output_icons(&mut output, icon_atlas, text_ctx, scale);
+    resolve_widget_output_icons(&mut output, icon_atlas, text_ctx, scale, high_contrast);
     collector.push(key, output);
 }
 
 /// 解析延迟图标指令后以显式归属键将 [`WidgetOutput`] 推入 [`SceneCollector`]。
+#[expect(clippy::too_many_arguments)]
 fn push_resolved_widget_output_with_owner(
     collector: &mut SceneCollector,
     span_key: u64,
@@ -22826,8 +22885,9 @@ fn push_resolved_widget_output_with_owner(
     icon_atlas: &mut unbound_icons::IconAtlas,
     text_ctx: &mut unbound_widgets::TextCtx<'_>,
     scale: f32,
+    high_contrast: bool,
 ) {
-    resolve_widget_output_icons(&mut output, icon_atlas, text_ctx, scale);
+    resolve_widget_output_icons(&mut output, icon_atlas, text_ctx, scale, high_contrast);
     collector.push_with_owner(span_key, owner_key, output);
 }
 
@@ -32244,5 +32304,76 @@ mod tests {
         assert_eq!(composite.synthesized_backplate_count, 1);
         assert!(composite.feather.is_empty());
         assert!(composite.envelope_size.x <= 420.0 && composite.envelope_size.y <= 320.0);
+    }
+
+    #[test]
+    fn resolve_widget_output_icons_and_nav_sidebar_icon_honor_high_contrast() {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::{DuotonePreset, FluentColorIcon, IconAtlas};
+        use unbound_theme::Token;
+        use unbound_widgets::{TextCtx, UiWidget, WidgetIcon};
+
+        let mut text_engine = unbound_text::TextEngine::new();
+        let mut glyph_cache = unbound_text::GlyphCache::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        let rect = Rect::new(8.0, 8.0, 16.0, 16.0);
+        let color_slot = NavSidebarIconWidget {
+            icon: WidgetIcon::from(FluentColorIcon::Appearance),
+            size: 16.0,
+            color: Token::TEXT_PRIMARY,
+            z: 690,
+        };
+        let mut text_ctx = TextCtx {
+            engine: &mut text_engine,
+            cache: &mut glyph_cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let mut light_out =
+            color_slot.emit_laid_out(1, rect, ControlState::default(), &(), &mut text_ctx);
+        assert_eq!(light_out.icons.len(), 1);
+        resolve_widget_output_icons(&mut light_out, &mut icon_atlas, &mut text_ctx, 1.0, false);
+        assert!(
+            light_out
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image),
+            "Light/Dark mode must emit RGBA8 PrimType::Image for FluentColorIcon"
+        );
+
+        let mut hc_out =
+            color_slot.emit_laid_out(1, rect, ControlState::default(), &(), &mut text_ctx);
+        resolve_widget_output_icons(&mut hc_out, &mut icon_atlas, &mut text_ctx, 1.0, true);
+        assert!(
+            hc_out
+                .primitives
+                .iter()
+                .all(|p| p.prim_type() == PrimType::Glyph),
+            "HighContrast mode must downgrade FluentColorIcon to R8 PrimType::Glyph"
+        );
+        assert!(
+            hc_out
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == Token::TEXT_PRIMARY.index() as u32)
+        );
+
+        // 验证 DuotonePreset 同样可通过 NavSidebarIconWidget 正常发射双层 R8 图元。
+        let duotone_slot = NavSidebarIconWidget {
+            icon: WidgetIcon::from(DuotonePreset::FolderAccent),
+            size: 16.0,
+            color: Token::TEXT_PRIMARY,
+            z: 690,
+        };
+        let mut duo_out =
+            duotone_slot.emit_laid_out(2, rect, ControlState::default(), &(), &mut text_ctx);
+        resolve_widget_output_icons(&mut duo_out, &mut icon_atlas, &mut text_ctx, 1.0, false);
+        assert!(
+            duo_out.primitives.len() >= 2,
+            "DuotonePreset sidebar icon must emit multi-layer R8 glyphs"
+        );
     }
 }

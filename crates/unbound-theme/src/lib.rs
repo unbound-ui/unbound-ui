@@ -471,6 +471,17 @@ impl Token {
     /// ANSI 索引 15（SGR 97 / 107）：亮白（浅色主题下为极深炭黑）。
     pub const ANSI_BRIGHT_WHITE: Self = Self(143);
 
+    // ---- 图标专用语义色令牌（144..=147）---------------------------------
+
+    /// 图标中性前景底色（用于双色与分层图标主体轮廓）。
+    pub const ICON_PRIMARY: Self = Self(144);
+    /// 图标次级中性/弱化辅助层颜色。
+    pub const ICON_SECONDARY: Self = Self(145);
+    /// 双色图标强调层颜色（深色模式取高对比度浅强调档位）。
+    pub const ICON_ACCENT: Self = Self(146);
+    /// 双色图标柔和填充面颜色。
+    pub const ICON_ACCENT_SOFT: Self = Self(147);
+
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
     pub const fn ansi16(idx: u8) -> Self {
@@ -645,6 +656,10 @@ impl Token {
             Self::ANSI_BRIGHT_MAGENTA => Some("ANSI_BRIGHT_MAGENTA"),
             Self::ANSI_BRIGHT_CYAN => Some("ANSI_BRIGHT_CYAN"),
             Self::ANSI_BRIGHT_WHITE => Some("ANSI_BRIGHT_WHITE"),
+            Self::ICON_PRIMARY => Some("ICON_PRIMARY"),
+            Self::ICON_SECONDARY => Some("ICON_SECONDARY"),
+            Self::ICON_ACCENT => Some("ICON_ACCENT"),
+            Self::ICON_ACCENT_SOFT => Some("ICON_ACCENT_SOFT"),
             _ => None,
         }
     }
@@ -657,7 +672,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 141] = [
+pub const TOKENS: [Token; 145] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -799,6 +814,10 @@ pub const TOKENS: [Token; 141] = [
     Token::ANSI_BRIGHT_MAGENTA,
     Token::ANSI_BRIGHT_CYAN,
     Token::ANSI_BRIGHT_WHITE,
+    Token::ICON_PRIMARY,
+    Token::ICON_SECONDARY,
+    Token::ICON_ACCENT,
+    Token::ICON_ACCENT_SOFT,
 ];
 
 /// 当前激活的主题。
@@ -1195,6 +1214,10 @@ impl ThemeSet {
                 ),
                 (Token::ANSI_BRIGHT_CYAN, Color::from_srgb8(0, 110, 117, 255)),
                 (Token::ANSI_BRIGHT_WHITE, Color::from_srgb8(17, 17, 17, 255)),
+                (Token::ICON_PRIMARY, Color::from_srgb8(31, 35, 42, 255)),
+                (Token::ICON_SECONDARY, Color::from_srgb8(102, 108, 120, 255)),
+                (Token::ICON_ACCENT, Color::from_srgb8(38, 110, 255, 255)),
+                (Token::ICON_ACCENT_SOFT, Color::from_srgb8(38, 110, 255, 56)),
             ],
         );
 
@@ -1477,6 +1500,10 @@ impl ThemeSet {
                     Token::ANSI_BRIGHT_WHITE,
                     Color::from_srgb8(242, 242, 242, 255),
                 ),
+                (Token::ICON_PRIMARY, Color::from_srgb8(238, 240, 246, 255)),
+                (Token::ICON_SECONDARY, Color::from_srgb8(152, 158, 172, 255)),
+                (Token::ICON_ACCENT, Color::from_srgb8(147, 197, 253, 255)),
+                (Token::ICON_ACCENT_SOFT, Color::from_srgb8(96, 165, 250, 72)),
             ],
         );
 
@@ -1698,6 +1725,10 @@ impl ThemeSet {
                 Color::from_srgb8(120, 250, 255, 255),
             ),
             (Token::ANSI_BRIGHT_WHITE, Color::WHITE),
+            (Token::ICON_PRIMARY, Color::WHITE),
+            (Token::ICON_SECONDARY, Color::from_srgb8(224, 224, 224, 255)),
+            (Token::ICON_ACCENT, Color::from_srgb8(0, 230, 255, 255)),
+            (Token::ICON_ACCENT_SOFT, Color::from_srgb8(0, 96, 120, 255)),
         ];
         for (idx, brand) in AccentBrand::ALL.iter().enumerate() {
             high_contrast_entries.push((Token::accent_swatch(idx), brand.light_ramp().0));
@@ -2352,6 +2383,56 @@ mod tests {
                 let color = palette.color(Token::ansi16(idx));
                 assert!(color.is_finite());
                 assert_eq!(color.a, 1.0, "ANSI color {idx} must be opaque");
+            }
+        }
+    }
+
+    #[test]
+    fn icon_semantic_tokens_occupy_144_to_147_with_tri_theme_contrast() {
+        let expected = [
+            (Token::ICON_PRIMARY, 144u16, "ICON_PRIMARY"),
+            (Token::ICON_SECONDARY, 145u16, "ICON_SECONDARY"),
+            (Token::ICON_ACCENT, 146u16, "ICON_ACCENT"),
+            (Token::ICON_ACCENT_SOFT, 147u16, "ICON_ACCENT_SOFT"),
+        ];
+        for (tok, raw, name) in expected {
+            assert_eq!(tok.raw(), raw);
+            assert_eq!(tok.name(), Some(name));
+            assert!(TOKENS.contains(&tok), "{name} must be registered in TOKENS");
+        }
+
+        for set in [ThemeSet::default_set(), ThemeSet::standard()] {
+            let light = set.palette(ThemeKind::Light);
+            let dark = set.palette(ThemeKind::Dark);
+            let hc = set.palette(ThemeKind::HighContrast);
+
+            // 三态下全部 4 个图标语义令牌均有限且非透明。
+            for (tok, _, name) in expected {
+                for (kind, pal) in [
+                    (ThemeKind::Light, light),
+                    (ThemeKind::Dark, dark),
+                    (ThemeKind::HighContrast, hc),
+                ] {
+                    let col = pal.color(tok);
+                    assert!(col.is_finite(), "{name} in {kind:?} must be finite");
+                    assert!(col.a > 0.0, "{name} in {kind:?} must be visible");
+                }
+            }
+
+            // 深色模式双色强调层取高对比度浅强调档位（感知亮度高于浅色模式强调层）。
+            assert!(
+                dark.color(Token::ICON_ACCENT).luminance_perceptual()
+                    > light.color(Token::ICON_ACCENT).luminance_perceptual(),
+                "dark ICON_ACCENT must use a higher luminance ramp than light"
+            );
+
+            // 高对比度下所有图标语义令牌必须完全不透明。
+            for (tok, _, name) in expected {
+                assert_eq!(
+                    hc.color(tok).a,
+                    1.0,
+                    "high contrast {name} must be fully opaque"
+                );
             }
         }
     }

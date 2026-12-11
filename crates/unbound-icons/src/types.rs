@@ -12,6 +12,7 @@ use unbound_theme::Token;
 
 use crate::duotone::DuotonePreset;
 use crate::fluent::FluentIcon;
+use crate::fluent_color::FluentColorIcon;
 
 /// 内置矢量图标视觉变体。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -21,6 +22,19 @@ pub enum IconVariant {
     Regular,
     /// 实心填充（用于选中导航项、收藏星标、强调操作等）。
     Filled,
+}
+
+/// 多色/位图图标采样滤波策略（ADR-0078）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IconFilterMode {
+    /// 自适应滤波：静态 1:1 物理像素（`transform_idx == 0`）走最近邻保持锐利，
+    /// 发生旋转/缩放等变换（`transform_idx != 0`）自动切换双线性消除锯齿。
+    #[default]
+    Auto,
+    /// 强制最近邻采样。
+    Nearest,
+    /// 强制双线性采样。
+    Bilinear,
 }
 
 /// 统一图标渲染选项（与宿主控件状态解耦）。
@@ -38,6 +52,8 @@ pub struct IconRenderOptions {
     pub disabled: bool,
     /// 系统减少动态效果标志（传给 `AnimatedIconSource` 触发静态关键帧降级）。
     pub reduced_motion: bool,
+    /// 多色/位图图标采样滤波策略（默认 `IconFilterMode::Auto`）。
+    pub filter: IconFilterMode,
     /// 绘制深度基准键。
     pub z: u16,
 }
@@ -59,6 +75,7 @@ impl IconRenderOptions {
             opacity: 1.0,
             disabled: false,
             reduced_motion: false,
+            filter: IconFilterMode::Auto,
             z: 0,
         }
     }
@@ -95,6 +112,13 @@ impl IconRenderOptions {
     #[must_use]
     pub const fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
         self.reduced_motion = reduced_motion;
+        self
+    }
+
+    /// 设置多色/位图图标采样滤波策略。
+    #[must_use]
+    pub const fn with_filter(mut self, filter: IconFilterMode) -> Self {
+        self.filter = filter;
         self
     }
 
@@ -741,9 +765,13 @@ pub enum IconLayerColor {
     /// 跟随宿主当前交互态主前景色。
     #[default]
     Foreground,
+    /// 图标次级中性/弱化辅助层（默认绑定 `Token::ICON_SECONDARY`，禁用态衰减）。
+    Secondary,
     /// 跟随渲染选项中的 `accent_color`（禁用态自动衰减）。
     Accent,
-    /// 绑定固定语义令牌（如 `Token::WARNING` / `Token::SUCCESS` / `Token::DANGER`）。
+    /// 双色图标柔和填充面（默认绑定 `Token::ICON_ACCENT_SOFT`，禁用态衰减）。
+    AccentSoft,
+    /// 绑定固定语义令牌（如 `Token::ICON_PRIMARY` / `Token::ICON_ACCENT` / `Token::WARNING`）。
     Token(Token),
 }
 
@@ -753,7 +781,21 @@ impl IconLayerColor {
     pub const fn resolve(self, options: IconRenderOptions) -> Token {
         match self {
             Self::Foreground => options.effective_color(),
+            Self::Secondary => {
+                if options.disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::ICON_SECONDARY
+                }
+            }
             Self::Accent => options.effective_accent(),
+            Self::AccentSoft => {
+                if options.disabled {
+                    Token::TEXT_DISABLED
+                } else {
+                    Token::ICON_ACCENT_SOFT
+                }
+            }
             Self::Token(tok) => {
                 if options.disabled {
                     Token::TEXT_DISABLED
@@ -1082,6 +1124,8 @@ pub enum IconSource {
         /// 视觉变体（Regular / Filled）。
         variant: IconVariant,
     },
+    /// 1b. 内置原创 MIT 多色渐变图标（浅深主题共用一套 SVG，高对比度确定性回退 `fallback_fluent()`）。
+    FluentColor(FluentColorIcon),
     /// 2. SVG 矢量图标（单色 / 多色 / 双语义 Token）。
     Svg(SvgIconSource),
     /// 3. 任意 SVG Path 图标（`d` + `viewBox` + `fill`/`stroke`）。
@@ -1119,6 +1163,12 @@ impl IconSource {
             icon,
             variant: IconVariant::Filled,
         }
+    }
+
+    /// 构造内置多色渐变 Fluent 图标。
+    #[must_use]
+    pub const fn fluent_color(icon: FluentColorIcon) -> Self {
+        Self::FluentColor(icon)
     }
 
     /// 构造内置 Win11 菜单/导航风格双色预设图标。
@@ -1173,5 +1223,17 @@ impl IconSource {
 impl From<FluentIcon> for IconSource {
     fn from(icon: FluentIcon) -> Self {
         Self::fluent(icon)
+    }
+}
+
+impl From<FluentColorIcon> for IconSource {
+    fn from(icon: FluentColorIcon) -> Self {
+        Self::fluent_color(icon)
+    }
+}
+
+impl From<DuotonePreset> for IconSource {
+    fn from(preset: DuotonePreset) -> Self {
+        Self::duotone(preset)
     }
 }

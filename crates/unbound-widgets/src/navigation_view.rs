@@ -16,7 +16,7 @@ use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_anim::{Spring, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_icons::{DuotonePreset, FluentColorIcon, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
     ClipRect, CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord, KeyName,
     KeymapOverrides, ShortcutDisplaySpec, parse_shortcut_str,
@@ -37,6 +37,7 @@ use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
 };
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, WidgetOutput};
 
 /// 展开模式下左侧窗格默认宽度（对齐 WinUI `NavigationView.OpenPaneLength` = 320）。
@@ -214,18 +215,44 @@ pub enum NavigationViewOverflowLabelMode {
     NoLabel,
 }
 
-/// 导航项图标来源：支持内置 Fluent 图标或 Segoe Fluent Icons 字形。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 导航项图标来源：支持内置 Fluent 图标、Segoe Fluent Icons 字形或统一 [`WidgetIcon`]。
+#[derive(Clone, Debug, PartialEq)]
 pub enum NavigationViewIcon {
     /// 引擎内置 Fluent 图标。
     Shell(FluentIcon),
     /// 字体图标字形字符串（如 Segoe Fluent Icons 的 `"\u{E80F}"`）。
     Glyph(String),
+    /// 统一控件图标槽位（支持全彩 `FluentColorIcon`、双色 `DuotonePreset`、SVG、位图等）。
+    Widget(WidgetIcon),
 }
 
 impl From<FluentIcon> for NavigationViewIcon {
     fn from(icon: FluentIcon) -> Self {
         Self::Shell(icon)
+    }
+}
+
+impl From<WidgetIcon> for NavigationViewIcon {
+    fn from(icon: WidgetIcon) -> Self {
+        Self::Widget(icon)
+    }
+}
+
+impl From<IconSource> for NavigationViewIcon {
+    fn from(source: IconSource) -> Self {
+        Self::Widget(WidgetIcon::source(source))
+    }
+}
+
+impl From<FluentColorIcon> for NavigationViewIcon {
+    fn from(icon: FluentColorIcon) -> Self {
+        Self::Widget(WidgetIcon::fluent_color(icon))
+    }
+}
+
+impl From<DuotonePreset> for NavigationViewIcon {
+    fn from(preset: DuotonePreset) -> Self {
+        Self::Widget(WidgetIcon::duotone_source(preset))
     }
 }
 
@@ -402,6 +429,7 @@ impl Default for NavigationViewItemSeparator {
 
 /// 导航菜单项联合体（对齐 `NavigationView.MenuItems` 的三种标准元素）。
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::large_enum_variant)]
 pub enum NavigationViewMenuItem {
     /// 可交互导航项。
     Item(NavigationViewItem),
@@ -3493,12 +3521,24 @@ fn emit_interactive_nav_item(
                     glyphs(&quads, ink, z + 1, &mut out.primitives, &mut out.payloads);
                 }
             }
+            NavigationViewIcon::Widget(widget_icon) => {
+                push_widget_icon_command(
+                    widget_icon,
+                    icon_r,
+                    16.0,
+                    ink,
+                    disabled,
+                    z + 1,
+                    &mut out.icons,
+                );
+            }
         }
     }
 
     // 文本标签、子项折叠箭头与徽标：随窗格展开进度平滑淡出/淡入并受窗格右缘裁剪，`t <= 0.01` 时完全不画。
     if !collapsed {
-        let text_x = if icon.is_some() {
+        let has_visible_icon = !matches!(icon, None | Some(NavigationViewIcon::Widget(WidgetIcon::None)));
+        let text_x = if has_visible_icon {
             if is_top {
                 // WinUI 顶部模式图标盒 16px 后留 8px 间距（icon_x + 24.0），对齐 Home 与 Settings 文字左缘。
                 icon_x + 24.0
@@ -4517,5 +4557,123 @@ mod tests {
         assert!(flat_col.backdrops.is_empty());
         assert_eq!(flat_col.primitives[0].shadow_blur, 0);
         assert_eq!(flat_col.primitives[0].opacity(), 1.0);
+    }
+
+    #[test]
+    fn navigation_view_widget_icon_emits_color_and_duotone_with_stable_shape() {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::{DuotonePreset, FluentColorIcon, IconAtlas, IconSource};
+        use unbound_text::{GlyphCache, TextEngine};
+
+        use crate::PointerPhase;
+        use crate::icon_renderer::IconEmitContext;
+        use crate::shell::WidgetIcon;
+
+        assert_eq!(
+            NavigationViewIcon::from(FluentColorIcon::Home),
+            NavigationViewIcon::Widget(WidgetIcon::fluent_color(FluentColorIcon::Home))
+        );
+        assert_eq!(
+            NavigationViewIcon::from(IconSource::fluent(FluentIcon::Search)),
+            NavigationViewIcon::Widget(WidgetIcon::fluent(FluentIcon::Search))
+        );
+        assert_eq!(
+            NavigationViewIcon::from(WidgetIcon::duotone_source(DuotonePreset::NavigationPane)),
+            NavigationViewIcon::Widget(WidgetIcon::duotone_source(DuotonePreset::NavigationPane))
+        );
+
+        let desc = NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 960.0, 600.0),
+            vec![
+                NavigationViewMenuItem::item(
+                    NavigationViewItem::new(1, "Home").with_icon(FluentColorIcon::Home),
+                ),
+                NavigationViewMenuItem::item(
+                    NavigationViewItem::new(2, "Files")
+                        .with_icon(WidgetIcon::duotone_source(DuotonePreset::NavigationPane)),
+                ),
+                NavigationViewMenuItem::item(
+                    NavigationViewItem::new(3, "Disabled")
+                        .with_icon(FluentColorIcon::Settings)
+                        .enabled(false),
+                ),
+            ],
+        )
+        .pane_display_mode(NavigationViewPaneDisplayMode::Left)
+        .is_settings_visible(false)
+        .selected_item(Some(1));
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+
+        let mut expanded_counts = Vec::with_capacity(24);
+        let mut collapsed_counts = Vec::with_capacity(24);
+
+        for is_open in [true, false] {
+            let mode_desc = desc.clone().is_pane_open(is_open);
+            let mut state = NavigationViewState::from_desc(&mode_desc);
+            state.set_animations_enabled(false, &mode_desc);
+            for phase in [
+                PointerPhase::Idle,
+                PointerPhase::Hovered,
+                PointerPhase::Pressed,
+            ] {
+                for focused in [false, true] {
+                    for disabled in [false, true] {
+                        for selected in [false, true] {
+                            let ctrl = ControlState {
+                                phase,
+                                focused,
+                                disabled,
+                                selected,
+                            };
+                            let mut text_ctx = TextCtx {
+                                engine: &mut engine,
+                                cache: &mut cache,
+                                atlas_clock: 1,
+                                raster_scale: 1.0,
+                                caret_blink_visible: true,
+                            };
+                            let mut emitted = emit_navigation_view(
+                                100,
+                                &mode_desc,
+                                ctrl,
+                                &state,
+                                &mut text_ctx,
+                            );
+                            let has_color = emitted.output.icons.iter().any(|c| {
+                                c.source == IconSource::fluent_color(FluentColorIcon::Home)
+                            });
+                            let has_duotone = emitted.output.icons.iter().any(|c| {
+                                c.source == IconSource::duotone(DuotonePreset::NavigationPane)
+                            });
+                            assert!(has_color, "FluentColorIcon::Home command must be emitted");
+                            assert!(
+                                has_duotone,
+                                "DuotonePreset::NavigationPane command must be emitted"
+                            );
+                            IconEmitContext::new(&mut atlas, 1.0)
+                                .resolve_widget_output(&mut emitted.output);
+                            let img_count = emitted
+                                .output
+                                .primitives
+                                .iter()
+                                .filter(|p| p.prim_type() == PrimType::Image)
+                                .count();
+                            assert_eq!(img_count, 2);
+                            if is_open {
+                                expanded_counts.push(emitted.output.primitives.len());
+                            } else {
+                                collapsed_counts.push(emitted.output.primitives.len());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(expanded_counts.iter().all(|&c| c == expanded_counts[0]));
+        assert!(collapsed_counts.iter().all(|&c| c == collapsed_counts[0]));
     }
 }

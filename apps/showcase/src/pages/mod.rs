@@ -917,7 +917,7 @@ impl KnobSpec {
             "Grid step" => "网格步长",
             "Hairline border" => "细线描边",
             "Hex labels" => "十六进制色值",
-            "High contrast" => "高对比度",
+            "High contrast" | "High Contrast" => "高对比度",
             "Highlight Stage" => "高亮阶段",
             "Initials" => "首字母",
             "Italic slant" => "斜体倾角",
@@ -1338,6 +1338,14 @@ impl KnobSpec {
             "3. Render" => "3. 视图渲染",
             "All (12)" => "全部 (12)",
             "All (21)" => "全部 (21)",
+            "All (44)" => "全部 (44)",
+            "Settings (21)" => "系统设置 (21)",
+            "Files & Workspace (23)" => "文件与工作区 (23)",
+            "All (46)" => "全部 (46)",
+            "Layout & Panes (8)" => "布局与窗格 (8)",
+            "Command Bar (20)" => "命令栏 (20)",
+            "Viewer & Media (18)" => "查看器与媒体 (18)",
+            "Icon Accent" => "图标强调色",
             "Arabic BiDi + numbers" => "阿拉伯语 BiDi + 数字",
             "Bold 700" => "粗体 700",
             "Bottom" => "下方",
@@ -1823,9 +1831,17 @@ impl ExampleDef {
                 "7. 平台运行时系统图标 (SystemIcon)",
                 "Windows 运行时调用 SHGetStockIconInfo/SHGetFileInfoW 提取原生图标，非 Windows 自动矢量回退。",
             ),
-            DemoKind::Icons { .. } => (
+            DemoKind::Icons { section: 7 } => (
                 "8. 动态与状态图标 (AnimatedIcon / Refresh)",
                 "展示状态驱动动画图标与修复后的清晰 Refresh 刷新图标，彻底消除糊状重叠。",
+            ),
+            DemoKind::Icons { section: 8 } => (
+                "9. Fluent Color 彩色图标库（44 项全展示）",
+                "44 个 MIT 许可的渐变彩色图标（Settings 21 项 / Files & Workspace 23 项），支持高对比度自动单色回退与禁用态实时预览。",
+            ),
+            DemoKind::Icons { .. } => (
+                "10. 命令栏与查看器双色预设（46 项全展示）",
+                "46 个双层 R8 语义双色预设（含真实 AppBarButton 命令栏交互预览），支持强调色、高对比度与禁用态实时切换。",
             ),
             DemoKind::Buttons { icons: false } => (
                 "按钮变体 (Button Variants)",

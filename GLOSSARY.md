@@ -1005,6 +1005,18 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 由宿主或测试框架持有的深模块上下文（ADR-0078），封装每窗共享的 `&mut IconAtlas`、当前逻辑缩放比 `scale`、可选平台原生系统图标提取回调（`SystemIconExtractor`）及系统符号字体塑形回调（`SymbolShaper`）。提供 `emit_icon`、`resolve_commands`、`resolve_overlay` 与 `resolve_widget_output` 统一接缝，负责 CPU 侧 1:1 物理像素取整（`snap_icon_rect_to_physical_pixels`）与全部 8 大图标形态的光栅化合流。
 *避免使用*：把 `IconAtlas` 与 `scale` 裸透传至每个控件签名的散装参数列表
 
+**Fluent 彩色图标（FluentColorIcon）**：
+`unbound-icons` 内置的 44 项 MIT 许可渐变多色矢量图标枚举（覆盖 `Settings` 21 项与 `FilesAndWorkspace` 23 项，ADR-0078 Phase 2），专用于 Win11 设置 L1 侧边栏与文件/工作区顶层分类标识；运行时光栅化至 `u_atlas_rgba[40..48]` 并附带 1-Pass Alpha Bleeding，且每项均绑定确定性 `FluentIcon` 单色回退。禁止用于设置正文卡片（正文严格守住 L3/L2/L4 边界，见 ADR-0079）。
+*避免使用*：硬编码彩色 PNG 资源、在设置正文卡片中混用 L1 全彩图标
+
+**图标语义令牌（Icon Semantic Tokens）**：
+定义于 `unbound-theme::Token` 的 4 个图标专用颜色槽位：`ICON_PRIMARY`（主轮廓/默认前景）、`ICON_SECONDARY`（辅助弱化层）、`ICON_ACCENT`（高亮强调层）与 `ICON_ACCENT_SOFT`（柔和强调填充面）（ADR-0078 Phase 2）。所有 `DuotonePreset`、三槽位 `SvgColorMode::SemanticTokens` 与控件图标槽位均通过该组令牌绑定主题色，实现明暗/高对比度切换零 CPU 重光栅化。
+*避免使用*：在图标矢量中硬编码亮暗主题十六进制色值、拿文本主色替代双色强调槽位
+
+**高对比度单色回退（High-Contrast Monochrome Fallback）**：
+当宿主检测到 `ThemeKind::HighContrast` 并透传至 `IconEmitContext::with_high_contrast(true)` 时触发的确定性无障碍降级机制（ADR-0078 Phase 2）：自动将 `FluentColorIcon` 与多色 `Svg(Multicolor)` 回退为单色 `u_atlas_r8` `PRIM_GLYPH` 并按 `Token::TEXT_PRIMARY`（禁用态 `Token::TEXT_DISABLED`）着色，同时 `DuotonePreset` 消费高对比度不透明 `ICON_PRIMARY` / `ICON_ACCENT`，确保高对比度主题下图形边界清晰且零彩底对比度失效。
+*避免使用*：高对比度模式下继续原样绘制多色低对比渐变图标、手动在业务层写 `if high_contrast` 替换图标源
+
 ## 模块化设置系统（Modular Settings System）
 
 定义于 ADR-0079。`unbound-ui` 框架内置的 Win11 Fluent 2 风格模块化应用设置系统，由五层协同构成：
