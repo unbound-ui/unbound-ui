@@ -125,6 +125,108 @@ pub struct GpuFeatures {
     pub rebar: bool,
     /// `VK_KHR_external_memory_win32` 已启用，支持 Windows DXGI / D3D11/D3D12 外部显存零拷贝导入。
     pub external_memory_win32: bool,
+    /// `VK_KHR_external_semaphore_win32` 已启用，支持 Windows 跨 API 外部信号量同步。
+    pub external_semaphore_win32: bool,
+    /// `VK_KHR_win32_keyed_mutex` 已启用，支持 D3D11 KeyedMutex 跨 API 显存互斥同步。
+    pub win32_keyed_mutex: bool,
+}
+
+/// 物理设备的 Windows DXGI 适配器本地唯一标识符（LUID）与节点掩码快照。
+///
+/// 对应 Vulkan 1.1+ 核心结构体 `VkPhysicalDeviceIDProperties` 中的
+/// `deviceLUID`、`deviceLUIDValid` 与 `deviceNodeMask`，供上层匹配
+/// D3D11 / DXGI `IDXGIAdapter`（`DXGI_ADAPTER_DESC::AdapterLuid`），避免跨显卡导入共享纹理失败。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PhysicalDeviceLuid {
+    /// 8 字节原始 LUID（小端序：前 4 字节为 `LowPart`，后 4 字节为 `HighPart`）。
+    pub bytes: [u8; 8],
+    /// 物理设备在多 GPU 节点掩码中的位置（`deviceNodeMask`）。
+    pub node_mask: u32,
+}
+
+impl PhysicalDeviceLuid {
+    /// 从原始 `VkPhysicalDeviceIDProperties` 字段构造；当 `valid` 为 false 或全零字节时返回 `None`。
+    #[must_use]
+    pub const fn from_vk_raw(bytes: [u8; 8], valid: bool, node_mask: u32) -> Option<Self> {
+        if !valid || u64::from_le_bytes(bytes) == 0 {
+            return None;
+        }
+        Some(Self { bytes, node_mask })
+    }
+
+    /// 转换为 Windows `LUID` 的 `(LowPart, HighPart)` 整数对，便于直接与
+    /// `DXGI_ADAPTER_DESC::AdapterLuid` 逐字段比对。
+    #[must_use]
+    pub const fn as_win32_parts(self) -> (u32, i32) {
+        let low = u32::from_le_bytes([self.bytes[0], self.bytes[1], self.bytes[2], self.bytes[3]]);
+        let high = i32::from_le_bytes([self.bytes[4], self.bytes[5], self.bytes[6], self.bytes[7]]);
+        (low, high)
+    }
+
+    /// 以 64 位无符号整数形式返回（小端序）。
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        u64::from_le_bytes(self.bytes)
+    }
+
+    /// 判断是否与指定的 Windows `(LowPart, HighPart)` 适配器 LUID 一致。
+    #[must_use]
+    pub const fn matches_win32_luid(self, low_part: u32, high_part: i32) -> bool {
+        let (low, high) = self.as_win32_parts();
+        low == low_part && high == high_part
+    }
+}
+
+/// Windows 跨 API 外部显存与同步扩展能力快照。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Win32ExternalSyncCapabilities {
+    /// 是否已启用 `VK_KHR_external_memory_win32`（共享显存句柄导入基础）。
+    pub external_memory_win32: bool,
+    /// 是否已启用 `VK_KHR_external_semaphore_win32`（跨 API 信号量同步）。
+    pub external_semaphore_win32: bool,
+    /// 是否已启用 `VK_KHR_win32_keyed_mutex`（D3D11 KeyedMutex 同步）。
+    pub win32_keyed_mutex: bool,
+}
+
+impl Win32ExternalSyncCapabilities {
+    /// 当前设备是否至少支持一种 Win32 跨 API 同步扩展。
+    #[must_use]
+    pub const fn supports_any_sync(self) -> bool {
+        self.external_semaphore_win32 || self.win32_keyed_mutex
+    }
+
+    /// 当前设备是否同时具备共享显存导入与至少一种跨 API 同步能力。
+    #[must_use]
+    pub const fn supports_synced_zero_copy(self) -> bool {
+        self.external_memory_win32 && self.supports_any_sync()
+    }
+
+    /// 校验所需的 Win32 外部显存与同步扩展是否已启用；缺失时返回结构化 [`GpuError::UnsupportedFeatures`]。
+    ///
+    /// # Errors
+    /// 当一项或多项请求的扩展未启用时返回 [`GpuError::UnsupportedFeatures`]，列表按固定顺序包含缺失扩展名。
+    pub fn validate_requirements(
+        self,
+        require_memory: bool,
+        require_keyed_mutex: bool,
+        require_external_semaphore: bool,
+    ) -> Result<(), GpuError> {
+        let mut missing = Vec::new();
+        if require_memory && !self.external_memory_win32 {
+            missing.push("VK_KHR_external_memory_win32");
+        }
+        if require_keyed_mutex && !self.win32_keyed_mutex {
+            missing.push("VK_KHR_win32_keyed_mutex");
+        }
+        if require_external_semaphore && !self.external_semaphore_win32 {
+            missing.push("VK_KHR_external_semaphore_win32");
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(GpuError::UnsupportedFeatures(missing))
+        }
+    }
 }
 
 /// 压缩纹理当前激活的渲染后端路径。
@@ -928,6 +1030,8 @@ pub struct Gpu {
     max_image_dimension_2d: u32,
     /// 当前逻辑设备是否已启用 `VK_EXT_memory_budget` 扩展。
     supports_memory_budget_ext: bool,
+    /// 物理设备导出的 Windows DXGI LUID（非 Windows 或驱动不支持时为 `None`）。
+    device_luid: Option<PhysicalDeviceLuid>,
     pub enabled_device_extensions: Vec<String>,
     /// 实际启用的实例扩展列表。
     ///
@@ -1103,6 +1207,8 @@ pub fn is_optional_device_extension(name: &str) -> bool {
             | "VK_KHR_present_wait"
             | "VK_KHR_present_id"
             | "VK_KHR_external_memory_win32"
+            | "VK_KHR_external_semaphore_win32"
+            | "VK_KHR_win32_keyed_mutex"
             | "VK_EXT_memory_budget"
     )
 }
@@ -1238,6 +1344,23 @@ pub fn resolve_device_extensions(
             continue;
         }
 
+        if name == "VK_KHR_win32_keyed_mutex" {
+            if !has_dev_ext("VK_KHR_win32_keyed_mutex") {
+                skipped.push(
+                    "VK_KHR_win32_keyed_mutex (driver does not expose extension)".to_string(),
+                );
+            } else if !has_dev_ext("VK_KHR_external_memory_win32") {
+                skipped.push(
+                    "VK_KHR_win32_keyed_mutex (driver lacks dependency VK_KHR_external_memory_win32)"
+                        .to_string(),
+                );
+            } else {
+                push_unique(&mut enabled, "VK_KHR_external_memory_win32");
+                push_unique(&mut enabled, "VK_KHR_win32_keyed_mutex");
+            }
+            continue;
+        }
+
         if has_dev_ext(name) {
             push_unique(&mut enabled, name);
         } else if is_optional_device_extension(name) {
@@ -1354,6 +1477,8 @@ impl Gpu {
             #[cfg(windows)]
             {
                 push_unique(&mut exts, "VK_KHR_external_memory_win32");
+                push_unique(&mut exts, "VK_KHR_external_semaphore_win32");
+                push_unique(&mut exts, "VK_KHR_win32_keyed_mutex");
             }
             exts
         };
@@ -1738,6 +1863,9 @@ impl Gpu {
         let fifo_latest_ready_supported =
             has_latest_ready_ext && latest_ready_query.present_mode_fifo_latest_ready == vk::TRUE;
         let external_memory_win32_supported = has_enabled_dev_ext("VK_KHR_external_memory_win32");
+        let external_semaphore_win32_supported =
+            has_enabled_dev_ext("VK_KHR_external_semaphore_win32");
+        let win32_keyed_mutex_supported = has_enabled_dev_ext("VK_KHR_win32_keyed_mutex");
         if !present_wait_supported {
             device_exts.retain(|e| e != "VK_KHR_present_wait" && e != "VK_KHR_present_id");
         }
@@ -1790,6 +1918,8 @@ impl Gpu {
             texture_compression_bc: core.texture_compression_bc == vk::TRUE,
             rebar: false,
             external_memory_win32: external_memory_win32_supported,
+            external_semaphore_win32: external_semaphore_win32_supported,
+            win32_keyed_mutex: win32_keyed_mutex_supported,
         };
 
         let missing = features.missing_required();
@@ -2088,6 +2218,22 @@ impl Gpu {
             .iter()
             .any(|ext| ext == "VK_EXT_memory_budget");
 
+        // 探测物理设备 `deviceLUID`：仅在 Windows 上导出供上层匹配 DXGI Adapter，
+        // 非 Windows 或驱动未声明 `deviceLUIDValid` 时一律返回 `None`。
+        #[cfg(windows)]
+        let device_luid = {
+            let mut id_props = vk::PhysicalDeviceIDProperties::default();
+            let mut props2 = vk::PhysicalDeviceProperties2::default().push_next(&mut id_props);
+            instance.get_physical_device_properties2(physical, &mut props2);
+            PhysicalDeviceLuid::from_vk_raw(
+                id_props.device_luid,
+                id_props.device_luid_valid == vk::TRUE,
+                id_props.device_node_mask,
+            )
+        };
+        #[cfg(not(windows))]
+        let device_luid: Option<PhysicalDeviceLuid> = None;
+
         let lifetime = DeviceLifetime {
             device: device.clone(),
             alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -2110,6 +2256,7 @@ impl Gpu {
             rgba16_float_filter_linear,
             max_image_dimension_2d,
             supports_memory_budget_ext,
+            device_luid,
             enabled_device_extensions,
             enabled_instance_extensions,
             khr_dynamic_rendering,
@@ -2197,6 +2344,28 @@ impl Gpu {
     #[must_use]
     pub const fn supports_memory_budget_ext(&self) -> bool {
         self.supports_memory_budget_ext
+    }
+
+    /// 返回当前物理设备的 Windows DXGI `deviceLUID`（非 Windows 或驱动不支持时返回 `None`）。
+    #[must_use]
+    pub const fn device_luid(&self) -> Option<PhysicalDeviceLuid> {
+        self.device_luid
+    }
+
+    /// 当前物理设备是否成功导出了有效的 Windows DXGI `deviceLUID`。
+    #[must_use]
+    pub const fn has_device_luid(&self) -> bool {
+        self.device_luid.is_some()
+    }
+
+    /// 返回当前设备协商后的 Win32 外部显存与跨 API 同步扩展能力快照。
+    #[must_use]
+    pub const fn win32_external_sync_capabilities(&self) -> Win32ExternalSyncCapabilities {
+        Win32ExternalSyncCapabilities {
+            external_memory_win32: self.features.external_memory_win32,
+            external_semaphore_win32: self.features.external_semaphore_win32,
+            win32_keyed_mutex: self.features.win32_keyed_mutex,
+        }
     }
 
     /// 查询当前 GPU 的设备本地显存预算、占用与单张 2D 纹理尺寸上限快照。
@@ -2807,6 +2976,102 @@ impl<'a> SingleTimeCommand<'a> {
             Ok(())
         }
     }
+
+    /// 结束录制并以等待外部信号量方式提交并等待队列空闲，随后释放命令缓冲区。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 结束录制或队列提交等待错误。
+    pub fn finish_with_wait_semaphore(
+        mut self,
+        wait_semaphore: vk::Semaphore,
+        wait_stage: vk::PipelineStageFlags,
+    ) -> Result<(), GpuError> {
+        self.finished = true;
+        // SAFETY: `self._pool_guard` 仍独占 `self.gpu.command_pool`，`self.cmd` 由本守卫独占。
+        unsafe {
+            let end_res = self.gpu.device.end_command_buffer(self.cmd);
+            let cmds = [self.cmd];
+            let wait_sems = [wait_semaphore];
+            let wait_stages = [wait_stage];
+            let submit_result = match end_res {
+                Ok(()) => {
+                    let submit = vk::SubmitInfo::default()
+                        .command_buffers(&cmds)
+                        .wait_semaphores(&wait_sems)
+                        .wait_dst_stage_mask(&wait_stages);
+                    let _queue_guard = self.gpu.lock_graphics_queue();
+                    self.gpu
+                        .device
+                        .queue_submit(self.gpu.graphics_queue, &[submit], vk::Fence::null())
+                        .and_then(|()| self.gpu.device.queue_wait_idle(self.gpu.graphics_queue))
+                }
+                Err(err) => Err(err),
+            };
+            self.gpu
+                .device
+                .free_command_buffers(self.gpu.command_pool, &cmds);
+            submit_result?;
+            Ok(())
+        }
+    }
+
+    /// 结束录制并通过 `VK_KHR_win32_keyed_mutex` 链入 KeyedMutex 获取/释放信息后提交并等待空闲。
+    ///
+    /// # Errors
+    /// 设备未启用 `VK_KHR_win32_keyed_mutex` 时返回 [`GpuError::UnsupportedFeatures`]；
+    /// 否则透传 Vulkan 结束录制或队列提交等待错误。
+    #[cfg(windows)]
+    pub fn finish_with_keyed_mutex(
+        mut self,
+        memory: vk::DeviceMemory,
+        acquire_key: u64,
+        release_key: u64,
+        timeout_ms: u32,
+    ) -> Result<(), GpuError> {
+        self.finished = true;
+        // SAFETY: `self._pool_guard` 仍独占 `self.gpu.command_pool`，`self.cmd` 由本守卫独占。
+        unsafe {
+            let cmds = [self.cmd];
+            if !self.gpu.features.win32_keyed_mutex {
+                let _ = self.gpu.device.end_command_buffer(self.cmd);
+                self.gpu
+                    .device
+                    .free_command_buffers(self.gpu.command_pool, &cmds);
+                return Err(GpuError::UnsupportedFeatures(vec![
+                    "VK_KHR_win32_keyed_mutex",
+                ]));
+            }
+            let end_res = self.gpu.device.end_command_buffer(self.cmd);
+            let syncs = [memory];
+            let acquire_keys = [acquire_key];
+            let release_keys = [release_key];
+            let timeouts = [timeout_ms];
+            let mut keyed_mutex_info = vk::Win32KeyedMutexAcquireReleaseInfoKHR::default()
+                .acquire_syncs(&syncs)
+                .acquire_keys(&acquire_keys)
+                .acquire_timeouts(&timeouts)
+                .release_syncs(&syncs)
+                .release_keys(&release_keys);
+            let submit_result = match end_res {
+                Ok(()) => {
+                    let submit = vk::SubmitInfo::default()
+                        .command_buffers(&cmds)
+                        .push_next(&mut keyed_mutex_info);
+                    let _queue_guard = self.gpu.lock_graphics_queue();
+                    self.gpu
+                        .device
+                        .queue_submit(self.gpu.graphics_queue, &[submit], vk::Fence::null())
+                        .and_then(|()| self.gpu.device.queue_wait_idle(self.gpu.graphics_queue))
+                }
+                Err(err) => Err(err),
+            };
+            self.gpu
+                .device
+                .free_command_buffers(self.gpu.command_pool, &cmds);
+            submit_result?;
+            Ok(())
+        }
+    }
 }
 
 impl core::ops::Deref for SingleTimeCommand<'_> {
@@ -3343,5 +3608,117 @@ mod tests {
         };
         gpu.wait_graphics_queue_idle();
         gpu.destroy();
+    }
+
+    #[test]
+    fn physical_device_luid_validates_flag_zero_bytes_and_win32_parts() {
+        let raw = [0x78, 0x56, 0x34, 0x12, 0x01, 0x00, 0x00, 0x00];
+        let luid = PhysicalDeviceLuid::from_vk_raw(raw, true, 0b1)
+            .expect("valid non-zero LUID must parse");
+        assert_eq!(luid.as_win32_parts(), (0x1234_5678, 1));
+        assert!(luid.matches_win32_luid(0x1234_5678, 1));
+        assert!(!luid.matches_win32_luid(0x1234_5678, 2));
+        assert_eq!(luid.node_mask, 0b1);
+        assert_eq!(luid.as_u64(), 0x0000_0001_1234_5678);
+
+        assert_eq!(PhysicalDeviceLuid::from_vk_raw(raw, false, 1), None);
+        assert_eq!(PhysicalDeviceLuid::from_vk_raw([0u8; 8], true, 1), None);
+    }
+
+    #[test]
+    fn resolve_device_extensions_negotiates_win32_sync_extensions_and_dependencies() {
+        assert!(is_optional_device_extension(
+            "VK_KHR_external_semaphore_win32"
+        ));
+        assert!(is_optional_device_extension("VK_KHR_win32_keyed_mutex"));
+
+        let requested = vec![
+            "VK_KHR_external_memory_win32".to_string(),
+            "VK_KHR_external_semaphore_win32".to_string(),
+            "VK_KHR_win32_keyed_mutex".to_string(),
+        ];
+
+        // 驱动同时暴露三项扩展时全部启用。
+        let full = resolve_device_extensions(&requested, &requested, &[], vk::API_VERSION_1_3);
+        assert!(full.missing_required.is_empty());
+        assert!(
+            full.enabled
+                .iter()
+                .any(|e| e == "VK_KHR_external_memory_win32")
+        );
+        assert!(
+            full.enabled
+                .iter()
+                .any(|e| e == "VK_KHR_external_semaphore_win32")
+        );
+        assert!(full.enabled.iter().any(|e| e == "VK_KHR_win32_keyed_mutex"));
+
+        // 驱动仅暴露 keyed_mutex 但缺失 external_memory_win32 依赖时必须跳过 keyed_mutex。
+        let avail_no_mem = vec![
+            "VK_KHR_win32_keyed_mutex".to_string(),
+            "VK_KHR_external_semaphore_win32".to_string(),
+        ];
+        let partial =
+            resolve_device_extensions(&requested, &avail_no_mem, &[], vk::API_VERSION_1_3);
+        assert!(partial.missing_required.is_empty());
+        assert!(
+            !partial
+                .enabled
+                .iter()
+                .any(|e| e == "VK_KHR_win32_keyed_mutex")
+        );
+        assert!(
+            partial
+                .enabled
+                .iter()
+                .any(|e| e == "VK_KHR_external_semaphore_win32")
+        );
+        assert!(
+            partial
+                .skipped
+                .iter()
+                .any(|s| s.contains("VK_KHR_win32_keyed_mutex")
+                    && s.contains("VK_KHR_external_memory_win32"))
+        );
+
+        // 驱动完全不支持时全部安全跳过且不报错。
+        let none = resolve_device_extensions(&requested, &[], &[], vk::API_VERSION_1_3);
+        assert!(none.missing_required.is_empty());
+        assert!(none.enabled.is_empty());
+        assert_eq!(none.skipped.len(), 3);
+    }
+
+    #[test]
+    fn win32_external_sync_capabilities_reports_structured_missing_extensions() {
+        let none = Win32ExternalSyncCapabilities::default();
+        assert!(!none.supports_any_sync());
+        assert!(!none.supports_synced_zero_copy());
+        let Err(GpuError::UnsupportedFeatures(missing)) =
+            none.validate_requirements(true, true, true)
+        else {
+            panic!("expected UnsupportedFeatures when all Win32 extensions are absent");
+        };
+        assert_eq!(
+            missing,
+            vec![
+                "VK_KHR_external_memory_win32",
+                "VK_KHR_win32_keyed_mutex",
+                "VK_KHR_external_semaphore_win32",
+            ]
+        );
+
+        let keyed_only = Win32ExternalSyncCapabilities {
+            external_memory_win32: true,
+            external_semaphore_win32: false,
+            win32_keyed_mutex: true,
+        };
+        assert!(keyed_only.supports_any_sync());
+        assert!(keyed_only.supports_synced_zero_copy());
+        assert!(keyed_only.validate_requirements(true, true, false).is_ok());
+        assert!(matches!(
+            keyed_only.validate_requirements(true, false, true),
+            Err(GpuError::UnsupportedFeatures(ref list))
+                if list.as_slice() == ["VK_KHR_external_semaphore_win32"]
+        ));
     }
 }

@@ -98,12 +98,12 @@ pub use deferred_destroy::DeferredDestroyQueue;
 pub use device::{
     Buffer, CompressedTextureBackend, CompressedTextureCapabilities, DeviceExtensionResolution,
     Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry,
-    InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline, VramBudgetAvailability,
-    build_gpu_vram_telemetry, build_gpu_vram_telemetry_with_device_kind, create_headless_gpu,
-    explain_vk_result, filter_instance_extensions, is_13_backport_device_extension,
-    is_l3_required_from_env, is_optional_device_extension, is_optional_instance_extension,
-    last_init_diagnostics, resolve_device_extensions, sum_device_local_heap_bytes,
-    try_headless_gpu,
+    InstanceExtensionResolution, MemoryKind, PhysicalDeviceLuid, TestGpuMode, Timeline,
+    VramBudgetAvailability, Win32ExternalSyncCapabilities, build_gpu_vram_telemetry,
+    build_gpu_vram_telemetry_with_device_kind, create_headless_gpu, explain_vk_result,
+    filter_instance_extensions, is_13_backport_device_extension, is_l3_required_from_env,
+    is_optional_device_extension, is_optional_instance_extension, last_init_diagnostics,
+    resolve_device_extensions, sum_device_local_heap_bytes, try_headless_gpu,
 };
 pub use frame::{
     BackdropBlurPyramidKey, BackdropBlurStats, BackdropPyramidGroup, BackdropRequest, Camera,
@@ -142,9 +142,11 @@ pub use vram_inventory::{
 
 pub use inspector::{
     ChannelMask, EXTENDED_EXTERNAL_SLOTS, ExtendedExternalSlots, ExternalImageDesc,
-    ExternalMemoryHandleKind, ExternalMemoryImporter, HDR_EXPOSURE_EV_MAX, HDR_EXPOSURE_EV_MIN,
-    HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
-    HdrToneMapOp, ImportedExternalTexture, TextureInspectorParams,
+    ExternalMemoryHandleKind, ExternalMemoryImporter, ExternalSemaphoreDesc,
+    ExternalSemaphoreHandleKind, HDR_EXPOSURE_EV_MAX, HDR_EXPOSURE_EV_MIN, HdrAlphaMode,
+    HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
+    ImportedExternalSemaphore, ImportedExternalTexture, TextureInspectorParams,
+    Win32ExternalSyncBinding, Win32KeyedMutexSync,
 };
 pub use pipeline::TextureAddressMode as ExternalTextureAddressMode;
 pub use pipeline::{
