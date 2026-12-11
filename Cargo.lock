@@ -3125,6 +3125,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "unbound-webview"
+version = "0.1.0"
+
+[[package]]
 name = "unbound-widgets"
 version = "0.1.0"
 dependencies = [
