@@ -2521,15 +2521,17 @@ fn shape_highlighted_code_line(
 
     let scale = text_ctx.effective_raster_scale();
     let (colored_quads, _, shaped_opt) = text_ctx.shape_rich_line_with_shaped(&rich_desc);
-    for colored in colored_quads {
-        if colored.quad.rect.max().x <= clip_left || colored.quad.rect.origin.x >= clip_right {
-            continue;
+    if clip_right > clip_left {
+        for colored in colored_quads {
+            if colored.quad.rect.max().x <= clip_left || colored.quad.rect.origin.x >= clip_right {
+                continue;
+            }
+            let token = match colored.color {
+                unbound_text::SpanColor::Token(tok) => tok,
+                unbound_text::SpanColor::Rgba(_) => unbound_theme::Token::CODE_TEXT,
+            };
+            push_code_editor_token_quads(buckets, token, core::iter::once(colored.quad));
         }
-        let token = match colored.color {
-            unbound_text::SpanColor::Token(tok) => tok,
-            unbound_text::SpanColor::Rgba(_) => unbound_theme::Token::CODE_TEXT,
-        };
-        push_code_editor_token_quads(buckets, token, core::iter::once(colored.quad));
     }
 
     let Some(shaped) = shaped_opt else {
@@ -2698,6 +2700,10 @@ impl UiWidget for CodeEditorDesc {
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
         let read_only = self.read_only || state.read_only;
+        let ensure_visible = |state: &mut CodeEditorState| {
+            let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+            state.ensure_cursor_visible_with_gutter(rect, gutter_w);
+        };
         match event {
             WidgetInputEvent::PointerDown {
                 pos,
@@ -2705,7 +2711,8 @@ impl UiWidget for CodeEditorDesc {
                 shift,
             } => {
                 let _ = state.cancel_ime();
-                let (line, col) = state.hit_test_line_col(rect, *pos);
+                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                let (line, col) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
                 if *click_count >= 3 {
                     state.select_line(line);
                     state.drag_selecting = false;
@@ -2723,14 +2730,15 @@ impl UiWidget for CodeEditorDesc {
                         Some((line, col))
                     };
                 }
-                state.ensure_cursor_visible(rect);
+                ensure_visible(state);
                 true
             }
             WidgetInputEvent::PointerDrag { pos } => {
                 if !state.drag_selecting {
                     return false;
                 }
-                let (line, col) = state.hit_test_line_col(rect, *pos);
+                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                let (line, col) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
                 let anchor = state
                     .drag_anchor
                     .unwrap_or((state.cursor_line, state.cursor_col));
@@ -2741,7 +2749,7 @@ impl UiWidget for CodeEditorDesc {
                 } else {
                     Some((anchor, (line, col)))
                 };
-                state.ensure_cursor_visible(rect);
+                ensure_visible(state);
                 true
             }
             WidgetInputEvent::PointerUp { .. } => {
@@ -2777,7 +2785,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.insert_text(&normalized);
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2787,7 +2795,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.set_ime_preedit(text.clone(), cursor.map(|c| (c, c)));
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2797,7 +2805,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.commit_ime(text);
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2805,42 +2813,42 @@ impl UiWidget for CodeEditorDesc {
             WidgetInputEvent::KeyDown(chord) => match chord.key {
                 KeyName::Named("ArrowLeft") => {
                     state.move_left(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowRight") => {
                     state.move_right(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowUp") => {
                     state.move_up(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowDown") => {
                     state.move_down(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("Home") => {
                     state.move_line_start(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("End") => {
                     state.move_line_end(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("PageUp") => {
                     state.page_up(rect.height(), chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("PageDown") => {
                     state.page_down(rect.height(), chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
@@ -2849,7 +2857,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Enter") => {
                     if !read_only && state.insert_text("\n") {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2857,7 +2865,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Tab") => {
                     if !read_only && state.insert_text("    ") {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2865,7 +2873,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Backspace") => {
                     if !read_only && state.backspace() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2873,7 +2881,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Delete") => {
                     if !read_only && state.delete_forward() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2883,7 +2891,7 @@ impl UiWidget for CodeEditorDesc {
                     if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
                 {
                     if !read_only && state.undo() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2893,7 +2901,7 @@ impl UiWidget for CodeEditorDesc {
                     if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
                 {
                     if !read_only && state.redo() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2902,7 +2910,7 @@ impl UiWidget for CodeEditorDesc {
                 KeyName::Char('y' | 'Y')
                     if !read_only && chord.ctrl && !chord.alt && !chord.meta && state.redo() =>
                 {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 _ => false,

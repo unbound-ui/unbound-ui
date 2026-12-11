@@ -518,9 +518,20 @@ impl CodeEditorState {
     /// 将屏幕指针坐标命中测试为 `(line, char_col)`（正确处理滚动偏移、制表符与 CJK 宽字符）。
     #[must_use]
     pub fn hit_test_line_col(&self, rect: Rect, pos: Vec2) -> (usize, usize) {
+        let gutter_w = effective_gutter_width(rect.width(), self.line_count(), self.font_size);
+        self.hit_test_line_col_with_gutter(rect, pos, gutter_w)
+    }
+
+    /// 按显式行号槽宽度将屏幕指针坐标命中测试为 `(line, char_col)`（供 `start_line`/`min_gutter_digits` 等扩展槽宽复用）。
+    #[must_use]
+    pub(crate) fn hit_test_line_col_with_gutter(
+        &self,
+        rect: Rect,
+        pos: Vec2,
+        gutter_w: f32,
+    ) -> (usize, usize) {
         let count = self.line_count();
         let line_h = effective_line_height(self.line_height, rect.height());
-        let gutter_w = effective_gutter_width(rect.width(), count, self.font_size);
         let sy = if self.scroll_y.is_finite() {
             self.scroll_y.max(0.0)
         } else {
@@ -822,6 +833,12 @@ impl CodeEditorState {
 
     /// 调整垂直与水平滚动偏移以确保当前光标处于视口可见范围内。
     pub fn ensure_cursor_visible(&mut self, viewport: Rect) {
+        let gutter_w = effective_gutter_width(viewport.width(), self.line_count(), self.font_size);
+        self.ensure_cursor_visible_with_gutter(viewport, gutter_w);
+    }
+
+    /// 按显式行号槽宽度调整垂直与水平滚动偏移，确保光标处于可见文本区内。
+    pub(crate) fn ensure_cursor_visible_with_gutter(&mut self, viewport: Rect, gutter_w: f32) {
         let line_h = effective_line_height(self.line_height, viewport.height());
         let view_h = (viewport.height() - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
         let cursor_top = self.cursor_line as f32 * line_h;
@@ -834,8 +851,6 @@ impl CodeEditorState {
         } else if cursor_bottom > self.scroll_y + view_h {
             self.scroll_y = (cursor_bottom - view_h).max(0.0);
         }
-
-        let gutter_w = effective_gutter_width(viewport.width(), self.line_count(), self.font_size);
         let view_w = (viewport.width() - gutter_w - CODE_EDITOR_TEXT_GAP_X - 8.0).max(16.0);
         let col_w = monospace_col_advance(self.font_size);
         let line = self.line_str(self.cursor_line).unwrap_or("");
@@ -2442,6 +2457,44 @@ mod tests {
         assert_eq!((l1_c, c1_c), (1, 2));
         let (l1_d, c1_d) = state.hit_test_line_col(rect, Vec2::new(text_x + col_w * 5.2, y1));
         assert_eq!((l1_d, c1_d), (1, 3));
+    }
+
+    #[test]
+    fn hit_test_and_scroll_respect_custom_gutter_digits() {
+        let rect = Rect::new(10.0, 20.0, 480.0, 200.0);
+        let mut state = CodeEditorState::new("0123456789abcdef");
+        let desc = CodeEditorDesc::new(rect, 1, 0)
+            .with_start_line(10_000)
+            .with_min_gutter_digits(6);
+        let default_gutter =
+            effective_gutter_width(rect.width(), state.line_count(), state.font_size);
+        let custom_gutter = desc.effective_gutter_width(rect.width(), state.line_count());
+        assert!(custom_gutter > default_gutter);
+
+        let col_w = monospace_col_advance(state.font_size);
+        let text_x = rect.origin.x + custom_gutter + CODE_EDITOR_TEXT_GAP_X;
+        let click_pos = Vec2::new(
+            text_x + col_w * 4.1,
+            rect.origin.y + CODE_EDITOR_PADDING_Y + 5.0,
+        );
+        // 传入扩展后的行号槽宽度时，命中列应精确落在第 4 列，不发生左移偏差。
+        assert_eq!(
+            state.hit_test_line_col_with_gutter(rect, click_pos, custom_gutter),
+            (0, 4)
+        );
+        // 默认 3 位槽宽的命中结果会因槽宽低估而偏右。
+        assert!(state.hit_test_line_col(rect, click_pos).1 > 4);
+
+        // 窄视口下，扩展槽宽压缩可见文本区，ensure_cursor_visible_with_gutter 应触发更大的水平滚动。
+        let narrow = Rect::new(0.0, 0.0, 160.0, 120.0);
+        let narrow_custom_gutter = desc.effective_gutter_width(narrow.width(), state.line_count());
+        state.cursor_col = 14;
+        state.scroll_x = 0.0;
+        state.ensure_cursor_visible(narrow);
+        let default_scroll = state.scroll_x;
+        state.scroll_x = 0.0;
+        state.ensure_cursor_visible_with_gutter(narrow, narrow_custom_gutter);
+        assert!(state.scroll_x > default_scroll);
     }
 
     #[test]

@@ -1095,8 +1095,9 @@ pub use code_editor::{
     CODE_EDITOR_DEFAULT_FONT_SIZE, CODE_EDITOR_MAX_UNDO_SNAPSHOTS,
     CODE_EDITOR_MAX_UNDO_TOTAL_BYTES, CodeEditorDesc, CodeEditorState, CodeHighlightProvider,
     CodeHighlightSpan, CodeHighlighter, LanguageHighlighter, char_display_cols, emit_code_editor,
-    emit_code_editor_colored, gutter_width_for_lines, line_visual_cols_up_to,
-    monospace_col_advance, render_code_editor_with_blink, render_code_editor_with_colored_glyphs,
+    emit_code_editor_colored, gutter_width_for_digits, gutter_width_for_lines,
+    line_visual_cols_up_to, monospace_col_advance, render_code_editor_with_blink,
+    render_code_editor_with_colored_glyphs,
 };
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
