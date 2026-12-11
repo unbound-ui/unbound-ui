@@ -1203,12 +1203,10 @@ pub struct GalleryState {
     pub settings_state: SettingsState,
     /// 模块化 Win11 设置视图瞬态交互状态（搜索词、展开分组、滚动区等）。
     pub settings_view_state: SettingsViewState,
-    /// 模块化 Win11 设置注册表（5 大内置模块 + 1 个自定义示例模块 + 扩展行元数据）。
+    /// 模块化 Win11 设置注册表（7 大内置模块 + 1 个自定义示例模块 + 扩展行元数据）。
     pub settings_registry: SettingsRegistry,
     /// 自定义示例模块状态：诊断遥测采集开关。
     pub custom_telemetry_opt_in: bool,
-    /// 自定义示例模块状态：启动自动检查更新开关。
-    pub custom_auto_updates: bool,
     /// 自定义示例模块状态：紧凑卡片密度开关。
     pub custom_compact_cards: bool,
     /// 设置页连续 UI 缩放覆写（`None` 时按 `zoom_step` 查表）。
@@ -1290,7 +1288,6 @@ impl Default for GalleryState {
             settings_view_state: SettingsViewState::new(),
             settings_registry: crate::pages::settings::build_showcase_settings_registry(),
             custom_telemetry_opt_in: true,
-            custom_auto_updates: true,
             custom_compact_cards: false,
             custom_ui_scale: None,
             zoom_step: 0,

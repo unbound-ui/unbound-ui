@@ -50,5 +50,7 @@ pub mod testing;
 pub mod theme;
 /// 托管系统托盘图标生成、声明式菜单树与命令常量。
 pub mod tray;
+/// 应用级真实自更新闭环集成（`unbound-updater` 桥接与主壳层横幅/徽标投影）。
+pub mod updater;
 /// 可复用的展厅控件（按钮、开关、滑块、胶囊标签）。
 pub mod widgets;

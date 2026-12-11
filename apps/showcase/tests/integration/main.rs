@@ -17,4 +17,5 @@ mod showcase_audit_regression;
 mod text_render;
 mod theme;
 mod tray;
+mod updater;
 mod viewport_3d_offscreen;

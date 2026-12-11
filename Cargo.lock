@@ -2197,6 +2197,7 @@ name = "showcase"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "pengj-updater",
  "png",
  "raw-window-handle",
  "rustc-hash",
@@ -2219,6 +2220,7 @@ dependencies = [
  "unbound-settings",
  "unbound-text",
  "unbound-theme",
+ "unbound-updater",
  "unbound-vector",
  "unbound-widgets",
  "unbound-workspace",
