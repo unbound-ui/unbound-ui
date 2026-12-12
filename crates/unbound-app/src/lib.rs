@@ -8453,6 +8453,30 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
+    /// 声明式顶部全宽状态横幅快捷方式。
+    #[track_caller]
+    pub fn banner(&mut self, key: u64, desc: unbound_widgets::BannerDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式提示框快捷方式。
+    #[track_caller]
+    pub fn callout(&mut self, key: u64, desc: unbound_widgets::CalloutDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式角落堆叠通知卡片快捷方式。
+    #[track_caller]
+    pub fn growl(&mut self, key: u64, desc: unbound_widgets::GrowlDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式瞬态通知 Toast 卡片快捷方式。
+    #[track_caller]
+    pub fn toast(&mut self, key: u64, entry: unbound_widgets::ToastEntry) -> NodeId {
+        self.add(key, entry)
+    }
+
     /// 声明式进度指示器快捷方式。
     #[track_caller]
     pub fn progress(&mut self, key: u64, desc: ProgressDesc) -> NodeId {
@@ -16957,21 +16981,42 @@ impl<A: Application> AppRuntime<A> {
         let mut readonly_tick_dirty = DirtyFlags::NONE;
         let dt_ms = (clock_dt.max(0.0) * 1000.0).round() as u32;
         if dt_ms > 0 {
-            let mounted_keys: Vec<u64> = self
+            let copy_feedback_targets: Vec<(u64, u8)> = self
                 .mounted_widgets
                 .iter()
                 .filter_map(|(&k, (_, w))| {
-                    w.as_any()
-                        .is::<unbound_widgets::ReadOnlyInputDesc>()
-                        .then_some(k)
+                    let any = w.as_any();
+                    if any.is::<unbound_widgets::ReadOnlyInputDesc>() {
+                        Some((k, 0))
+                    } else if any.is::<unbound_widgets::AlertDesc>()
+                        || any.is::<unbound_widgets::ToastEntry>()
+                        || any.is::<unbound_widgets::BannerDesc>()
+                        || any.is::<unbound_widgets::GrowlDesc>()
+                    {
+                        Some((k, 1))
+                    } else if any.is::<unbound_widgets::CalloutDesc>() {
+                        Some((k, 2))
+                    } else {
+                        None
+                    }
                 })
                 .collect();
-            if !mounted_keys.is_empty() {
+            if !copy_feedback_targets.is_empty() {
                 let mut store = self.widget_state.borrow_mut();
-                for k in mounted_keys {
-                    if let Some(st) = store.get_mut::<unbound_widgets::ReadOnlyInputState>(k)
-                        && st.tick(dt_ms)
-                    {
+                for (k, kind) in copy_feedback_targets {
+                    let changed = match kind {
+                        0 => store
+                            .get_mut::<unbound_widgets::ReadOnlyInputState>(k)
+                            .is_some_and(|st| st.tick(dt_ms)),
+                        1 => store
+                            .get_mut::<unbound_widgets::NoticeCopyState>(k)
+                            .is_some_and(|st| st.tick(dt_ms)),
+                        2 => store
+                            .get_mut::<unbound_widgets::CalloutState>(k)
+                            .is_some_and(|st| st.tick(dt_ms)),
+                        _ => false,
+                    };
+                    if changed {
                         readonly_tick_dirty = readonly_tick_dirty.merge(DirtyFlags::PAINT);
                     }
                 }
@@ -25004,6 +25049,34 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
+    /// 统一拦截已挂载只读输入与 5 类提示组件的挂起剪贴板复制请求。
+    fn take_widget_pending_clipboard_copy(
+        widget: &dyn ErasedUiWidget,
+        owner_key: u64,
+        store: &mut WidgetStateStore,
+    ) -> Option<String> {
+        let any = widget.as_any();
+        if any.is::<unbound_widgets::ReadOnlyInputDesc>() {
+            store
+                .get_mut::<unbound_widgets::ReadOnlyInputState>(owner_key)
+                .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
+        } else if any.is::<unbound_widgets::AlertDesc>()
+            || any.is::<unbound_widgets::ToastEntry>()
+            || any.is::<unbound_widgets::BannerDesc>()
+            || any.is::<unbound_widgets::GrowlDesc>()
+        {
+            store
+                .get_mut::<unbound_widgets::NoticeCopyState>(owner_key)
+                .and_then(unbound_widgets::NoticeCopyState::take_pending_clipboard_copy)
+        } else if any.is::<unbound_widgets::CalloutDesc>() {
+            store
+                .get_mut::<unbound_widgets::CalloutState>(owner_key)
+                .and_then(unbound_widgets::CalloutState::take_pending_clipboard_copy)
+        } else {
+            None
+        }
+    }
+
     /// 将命中的主热区键或 `sub_hits` 合成键解析为已挂载的 `UiWidget` 宿主键。
     fn resolve_mounted_widget_key(&self, key: u64) -> Option<u64> {
         if self.mounted_widgets.contains_key(&key) {
@@ -25164,6 +25237,11 @@ impl<A: Application> AppRuntime<A> {
                                         .is::<unbound_widgets::ThemeModeToggleDesc>()
                                     || widget.as_any().is::<unbound_widgets::TextInputDesc>()
                                     || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
+                                    || widget.as_any().is::<unbound_widgets::AlertDesc>()
+                                    || widget.as_any().is::<unbound_widgets::ToastEntry>()
+                                    || widget.as_any().is::<unbound_widgets::BannerDesc>()
+                                    || widget.as_any().is::<unbound_widgets::CalloutDesc>()
+                                    || widget.as_any().is::<unbound_widgets::GrowlDesc>()
                                     || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
                                     || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
                             if !skip_non_left_widget {
@@ -25175,18 +25253,13 @@ impl<A: Application> AppRuntime<A> {
                                 let mut store = self.widget_state.borrow_mut();
                                 let changed =
                                     widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
-                                let pending_ro_copy = if widget
-                                    .as_any()
-                                    .is::<unbound_widgets::ReadOnlyInputDesc>()
-                                {
-                                    store
-                                    .get_mut::<unbound_widgets::ReadOnlyInputState>(owner_key)
-                                    .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
-                                } else {
-                                    None
-                                };
+                                let pending_copy = Self::take_widget_pending_clipboard_copy(
+                                    widget.as_ref(),
+                                    owner_key,
+                                    &mut store,
+                                );
                                 drop(store);
-                                if let Some(copy_text) = pending_ro_copy {
+                                if let Some(copy_text) = pending_copy {
                                     self.ctx.clipboard_set(&copy_text);
                                 }
                                 if changed {
@@ -25466,18 +25539,13 @@ impl<A: Application> AppRuntime<A> {
                             let mut store = self.widget_state.borrow_mut();
                             let changed =
                                 widget.reduce_erased(target_key, rect, &w_evt, &mut store);
-                            let pending_ro_copy = if widget
-                                .as_any()
-                                .is::<unbound_widgets::ReadOnlyInputDesc>()
-                            {
-                                store
-                                    .get_mut::<unbound_widgets::ReadOnlyInputState>(target_key)
-                                    .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
-                            } else {
-                                None
-                            };
+                            let pending_copy = Self::take_widget_pending_clipboard_copy(
+                                widget.as_ref(),
+                                target_key,
+                                &mut store,
+                            );
                             drop(store);
-                            if let Some(copy_text) = pending_ro_copy {
+                            if let Some(copy_text) = pending_copy {
                                 self.ctx.clipboard_set(&copy_text);
                             }
                             if changed {

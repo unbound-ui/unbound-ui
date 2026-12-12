@@ -44,6 +44,7 @@ mod layout_runtime;
 mod marquee;
 mod media_transport_controls;
 mod multi_window_ghost_purpose;
+mod notice_family_copy_and_center;
 mod offscreen_harness;
 mod outline_system;
 mod overlay_escape_system;
