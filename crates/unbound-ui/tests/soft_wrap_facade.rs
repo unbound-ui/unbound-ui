@@ -47,7 +47,7 @@ fn facade_reexports_soft_wrap_line_and_layout_primitives() {
         wrap_line_bytes(b"hello world", 6, 4, SoftWrapStrategy::Grapheme);
     assert_eq!(byte_subs.len(), 2);
 
-    assert_eq!(grapheme_display_cols("中", 0, 4), 2);
+    assert_eq!(grapheme_display_cols("\u{4E2D}", 0, 4), 2);
     assert_eq!(subline_visual_cols_up_to("ab", 2, 4), 2);
 
     let layout = SoftWrapLayout::new(line, 6, SoftWrapStrategy::Word);
