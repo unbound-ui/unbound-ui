@@ -83,11 +83,11 @@ pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
     FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, IdleReclaimCallback,
-    InterruptCallback, LaunchMode, LaunchOptions, OperationSilenceGuard, ResourceKey,
-    ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+    InterruptCallback, LaunchMode, LaunchOptions, OperationSilenceGuard, PathPickerDialogOptions,
+    ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
     ResourceTelemetrySnapshot, RovingPolicy, ScopeId, SemanticRegion, SemanticRegionSpace,
     TabNavigationMode, TextInputMode, TextOverflow, app_args, is_headless_requested,
-    launch_options, strip_framework_args,
+    launch_options, path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -112,9 +112,10 @@ pub use unbound_theme::{
     Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token, WindowCornerTier,
 };
 pub use unbound_widgets::path_picker::{
-    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
-    PathValidationError, PathValidationStatus, append_subdir_if_missing, evaluate_path_status,
-    validate_path,
+    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
+    PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerDesc, PathPickerLabels,
+    PathPickerMode, PathValidationError, PathValidationStatus, append_subdir_if_missing,
+    evaluate_path_status, normalize_path_input, resolve_path_picker_compact, validate_path,
 };
 pub use unbound_widgets::title_bar::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TitleBarBackdropMode, TitleBarChrome, TitleBarDesc,

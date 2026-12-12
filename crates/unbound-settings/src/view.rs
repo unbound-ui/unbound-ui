@@ -151,6 +151,12 @@ pub const SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY: u64 = encode_action_key(KIND
 pub const SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 9);
 /// 圆角系统自定义连续曲率滑块（`1.0..=10.0`）确定性节点键。
 pub const SETTINGS_SLIDER_CORNER_N_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 10);
+/// 自定义单图背景路径选择器（`PathPickerDesc`）确定性节点键。
+pub const SETTINGS_BG_PICTURE_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 11);
+/// 自定义幻灯片背景目录选择器（`PathPickerDesc`）确定性节点键。
+pub const SETTINGS_BG_SLIDESHOW_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 12);
+/// 自定义动态视频背景路径选择器（`PathPickerDesc`）确定性节点键。
+pub const SETTINGS_BG_VIDEO_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 13);
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
@@ -642,6 +648,24 @@ impl SettingsActionDecoder {
                 }
             }
         }
+        if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
+        {
+            if let Some(path) = ctx.path_picker_value(SETTINGS_BG_PICTURE_PICKER_KEY) {
+                if view_state.background_picture_path_input != path {
+                    view_state.background_picture_path_input = path;
+                }
+            }
+            if let Some(folder) = ctx.path_picker_value(SETTINGS_BG_SLIDESHOW_PICKER_KEY) {
+                if view_state.background_slideshow_folder_input != folder {
+                    view_state.background_slideshow_folder_input = folder;
+                }
+            }
+            if let Some(video) = ctx.path_picker_value(SETTINGS_BG_VIDEO_PICKER_KEY) {
+                if view_state.background_video_path_input != video {
+                    view_state.background_video_path_input = video;
+                }
+            }
+        }
         if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Network) {
             if let Some(host) = ctx.text_input_value(SETTINGS_PROXY_HOST_INPUT_KEY) {
                 if view_state.proxy_host_input != host {
@@ -1008,6 +1032,41 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY {
             let next = !state.updates.local_package_expanded;
             return Some(SettingsEvent::UpdateLocalPackageToggled(next));
+        }
+        if action_key == PathPickerDesc::browse_key(SETTINGS_BG_PICTURE_PICKER_KEY) {
+            return Some(SettingsEvent::BrowsePictureRequested);
+        }
+        if action_key == PathPickerDesc::input_key(SETTINGS_BG_PICTURE_PICKER_KEY) {
+            let trimmed = view_state.background_picture_path_input.trim();
+            let mut bg = state.background.clone();
+            bg.mode = BackgroundMode::Picture;
+            if trimmed.is_empty() {
+                bg.picture_path = None;
+            } else {
+                bg.picture_path = Some(trimmed.to_owned());
+                bg.push_recent_picture(trimmed.to_owned());
+            }
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == PathPickerDesc::browse_key(SETTINGS_BG_SLIDESHOW_PICKER_KEY) {
+            return Some(SettingsEvent::BrowseSlideshowFolderRequested);
+        }
+        if action_key == PathPickerDesc::input_key(SETTINGS_BG_SLIDESHOW_PICKER_KEY) {
+            let trimmed = view_state.background_slideshow_folder_input.trim();
+            let mut bg = state.background.clone();
+            bg.mode = BackgroundMode::Slideshow;
+            bg.slideshow_folder = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == PathPickerDesc::browse_key(SETTINGS_BG_VIDEO_PICKER_KEY) {
+            return Some(SettingsEvent::BrowseVideoRequested);
+        }
+        if action_key == PathPickerDesc::input_key(SETTINGS_BG_VIDEO_PICKER_KEY) {
+            let trimmed = view_state.background_video_path_input.trim();
+            let mut bg = state.background.clone();
+            bg.mode = BackgroundMode::Video;
+            bg.video_path = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            return Some(SettingsEvent::BackgroundChanged(bg));
         }
         if action_key == PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
             return Some(SettingsEvent::UpdateBrowseLocalPackageRequested);
@@ -2886,29 +2945,23 @@ fn render_background_module(
                 );
             }
             BackgroundMode::Picture => {
-                let current_pic = state
-                    .background
-                    .picture_path
-                    .as_deref()
-                    .unwrap_or(strings.background_no_picture_selected);
-                card.row_highlighted(
+                let effective_pic = if !view_state.background_picture_path_input.is_empty() {
+                    view_state.background_picture_path_input.clone()
+                } else {
+                    state.background.picture_path.clone().unwrap_or_default()
+                };
+                let picker_desc = PathPickerDesc::file(effective_pic)
+                    .with_placeholder(strings.background_no_picture_selected)
+                    .with_browse_tooltip(strings.background_browse_picture)
+                    .with_allow_empty(true);
+                render_background_path_picker_row(
+                    card,
                     mix_key(mod_key, 0x30),
                     strings.background_picture,
-                    current_pic,
+                    SETTINGS_BG_PICTURE_PICKER_KEY,
+                    picker_desc,
+                    SettingsEvent::BrowsePictureRequested,
                     hl("background.picture"),
-                    |right, _| {
-                        let k = encode_action_key(KIND_BG_BROWSE_PICTURE, 0);
-                        right.unscoped(|ui| {
-                            ui.button_action(
-                                k,
-                                ButtonDesc::label(strings.background_browse_picture)
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ButtonSize::Sm)
-                                    .shell_icon(FluentIcon::FolderOpen),
-                                SettingsEvent::BrowsePictureRequested,
-                            );
-                        });
-                    },
                 );
 
                 if !state.background.recent_pictures.is_empty() {
@@ -3022,28 +3075,27 @@ fn render_background_module(
                 );
             }
             BackgroundMode::Slideshow => {
-                let current_folder = state
-                    .background
-                    .slideshow_folder
-                    .as_deref()
-                    .unwrap_or(strings.background_no_album_folder_selected);
-                card.row(
+                let effective_folder = if !view_state.background_slideshow_folder_input.is_empty() {
+                    view_state.background_slideshow_folder_input.clone()
+                } else {
+                    state
+                        .background
+                        .slideshow_folder
+                        .clone()
+                        .unwrap_or_default()
+                };
+                let picker_desc = PathPickerDesc::directory(effective_folder)
+                    .with_placeholder(strings.background_no_album_folder_selected)
+                    .with_browse_tooltip(strings.background_browse_folder)
+                    .with_allow_empty(true);
+                render_background_path_picker_row(
+                    card,
                     mix_key(mod_key, 0x50),
                     strings.background_slideshow,
-                    current_folder,
-                    |right, _| {
-                        let k = encode_action_key(KIND_BG_BROWSE_FOLDER, 0);
-                        right.unscoped(|ui| {
-                            ui.button_action(
-                                k,
-                                ButtonDesc::label(strings.background_browse_folder)
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ButtonSize::Sm)
-                                    .shell_icon(FluentIcon::Folder),
-                                SettingsEvent::BrowseSlideshowFolderRequested,
-                            );
-                        });
-                    },
+                    SETTINGS_BG_SLIDESHOW_PICKER_KEY,
+                    picker_desc,
+                    SettingsEvent::BrowseSlideshowFolderRequested,
+                    false,
                 );
 
                 card.row(
@@ -3127,31 +3179,23 @@ fn render_background_module(
                 );
             }
             BackgroundMode::Video => {
-                let current_video = state
-                    .background
-                    .video_path
-                    .as_deref()
-                    .and_then(|raw| raw.rsplit(['/', '\\']).next())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(strings.background_no_video_selected);
-                card.row_highlighted(
+                let effective_video = if !view_state.background_video_path_input.is_empty() {
+                    view_state.background_video_path_input.clone()
+                } else {
+                    state.background.video_path.clone().unwrap_or_default()
+                };
+                let picker_desc = PathPickerDesc::file(effective_video)
+                    .with_placeholder(strings.background_no_video_selected)
+                    .with_browse_tooltip(strings.background_browse_video)
+                    .with_allow_empty(true);
+                render_background_path_picker_row(
+                    card,
                     mix_key(mod_key, 0x60),
                     strings.background_video,
-                    current_video,
+                    SETTINGS_BG_VIDEO_PICKER_KEY,
+                    picker_desc,
+                    SettingsEvent::BrowseVideoRequested,
                     hl("background.video"),
-                    |right, _| {
-                        let k = encode_action_key(KIND_BG_BROWSE_VIDEO, 0);
-                        right.unscoped(|ui| {
-                            ui.button_action(
-                                k,
-                                ButtonDesc::label(strings.background_browse_video)
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ButtonSize::Sm)
-                                    .shell_icon(FluentIcon::Video),
-                                SettingsEvent::BrowseVideoRequested,
-                            );
-                        });
-                    },
                 );
                 render_fit_row(
                     card,
@@ -3183,6 +3227,50 @@ fn render_background_module(
                 );
             }
         }
+    });
+}
+
+/// 渲染自定义背景（图片 / 幻灯片文件夹 / 视频）路径选择器设置行。
+///
+/// 恪守 ADR-0062 / ADR-0079 零磁盘 I/O 红线：仅渲染响应式 `PathPicker` 并将浏览点击
+/// 绑定为纯意图 `SettingsEvent`，不直接在设置视图层唤起磁盘 I/O。
+fn render_background_path_picker_row(
+    card: &mut unbound_app::SettingsCard<'_, '_>,
+    row_key: u64,
+    title: &str,
+    picker_key: u64,
+    picker_desc: PathPickerDesc,
+    browse_event: SettingsEvent,
+    highlighted: bool,
+) {
+    card.custom_row(row_key, |row| {
+        let mut stack_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .gap(6.0);
+        stack_desc.flex_shrink = 0.0;
+        row.container(mix_key(row_key, 0x1), stack_desc, |stack| {
+            let label_key = mix_key(row_key, 0x2);
+            if highlighted {
+                stack.text_accent(
+                    label_key,
+                    title,
+                    typography::font_size::BODY,
+                    typography::weight::SEMIBOLD,
+                );
+            } else {
+                stack.text_primary(
+                    label_key,
+                    title,
+                    typography::font_size::BODY,
+                    typography::weight::REGULAR,
+                );
+            }
+            stack.unscoped(|ui| {
+                ui.bind_action(PathPickerDesc::browse_key(picker_key), browse_event);
+                ui.path_picker(picker_key, picker_desc);
+            });
+        });
     });
 }
 
@@ -5314,23 +5402,23 @@ fn render_updates_module(
                         upd.local_package_expanded,
                         |body| {
                             body.custom_row(mix_key(mod_key, 0x32), |row| {
-                                let mut picker_desc = PathPickerDesc::file(effective_path.clone())
+                                let picker_desc = PathPickerDesc::file(effective_path.clone())
                                     .with_placeholder(
                                         strings.updates_local_package_path_placeholder,
                                     )
                                     .with_browse_tooltip(
                                         strings.updates_local_package_browse_tooltip,
                                     )
+                                    .with_allow_empty(true)
                                     .with_disabled(is_busy || is_read_only);
-                                picker_desc.auto_validate = !effective_path.is_empty();
-                                row.unscoped(|picker_ui| {
-                                    picker_ui.bind_action(
+                                row.unscoped(|ui| {
+                                    ui.bind_action(
                                         PathPickerDesc::browse_key(
                                             SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
                                         ),
                                         SettingsEvent::UpdateBrowseLocalPackageRequested,
                                     );
-                                    picker_ui.path_picker(
+                                    ui.path_picker(
                                         SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
                                         picker_desc,
                                     );
@@ -6701,5 +6789,133 @@ mod tests {
                     .is_some()
             );
         }
+    }
+
+    #[test]
+    fn non_root_key_scope_path_picker_browse_clicks_decode_settings_actions() {
+        use super::{
+            BackgroundMode, SETTINGS_BG_PICTURE_PICKER_KEY,
+            SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SettingsActionDecoder, SettingsViewConfig,
+            SettingsViewState, render_builtin_module_cards,
+        };
+        use crate::{BuiltinSettingsModule, SettingsEvent, SettingsRegistry, SettingsState};
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        };
+        use unbound_math::Vec2;
+        use unbound_widgets::PathPickerDesc;
+
+        struct ScopedSettingsState {
+            settings: SettingsState,
+            view_state: SettingsViewState,
+            registry: SettingsRegistry,
+            decoded: Vec<SettingsEvent>,
+        }
+
+        struct ScopedSettingsApp {
+            module: BuiltinSettingsModule,
+        }
+
+        impl Application for ScopedSettingsApp {
+            type State = ScopedSettingsState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                let mut settings = SettingsState::default();
+                settings.background.mode = BackgroundMode::Picture;
+                settings.updates.local_package_expanded = true;
+                ScopedSettingsState {
+                    settings,
+                    view_state: SettingsViewState::default(),
+                    registry: SettingsRegistry::with_default_modules(),
+                    decoded: Vec::new(),
+                }
+            }
+
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event {
+                    let bound = ctx.action::<SettingsEvent>(node);
+                    let decoded = SettingsActionDecoder::decode(
+                        node,
+                        &state.settings,
+                        &mut state.view_state,
+                        &state.registry,
+                    );
+                    assert_eq!(
+                        bound, decoded,
+                        "bind_action and SettingsActionDecoder must agree"
+                    );
+                    if let Some(ev) = decoded {
+                        state.decoded.push(ev);
+                    }
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let cfg = SettingsViewConfig::default();
+                ui.scope("outer_settings_scope", |scoped| {
+                    render_builtin_module_cards(
+                        scoped,
+                        0x5E77_0000,
+                        self.module,
+                        &cfg,
+                        &state.settings,
+                        &state.view_state,
+                        &state.registry,
+                    );
+                });
+            }
+        }
+
+        // 1. 背景模块图片路径选择器在非根 KeyScope 内渲染，点击浏览按钮应命中 SettingsActionDecoder。
+        let mut bg_rt = AppRuntime::new(
+            ScopedSettingsApp {
+                module: BuiltinSettingsModule::Background,
+            },
+            Vec2::new(1000.0, 800.0),
+        );
+        let _ = bg_rt.frame(0.0);
+        let bg_browse_key = PathPickerDesc::browse_key(SETTINGS_BG_PICTURE_PICKER_KEY);
+        assert!(
+            bg_rt.widget_rect(bg_browse_key).is_some(),
+            "background picture browse button must mount at unscoped key"
+        );
+        let _ = bg_rt.dispatch(AppEvent::Click {
+            node: bg_browse_key,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert_eq!(
+            bg_rt.state().decoded,
+            vec![SettingsEvent::BrowsePictureRequested]
+        );
+
+        // 2. 更新模块本地安装包路径选择器在非根 KeyScope 内渲染，点击浏览按钮应命中 SettingsActionDecoder。
+        let mut upd_rt = AppRuntime::new(
+            ScopedSettingsApp {
+                module: BuiltinSettingsModule::Updates,
+            },
+            Vec2::new(1000.0, 800.0),
+        );
+        let _ = upd_rt.frame(0.0);
+        let upd_browse_key = PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY);
+        assert!(
+            upd_rt.widget_rect(upd_browse_key).is_some(),
+            "updates local package browse button must mount at unscoped key"
+        );
+        let _ = upd_rt.dispatch(AppEvent::Click {
+            node: upd_browse_key,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert_eq!(
+            upd_rt.state().decoded,
+            vec![SettingsEvent::UpdateBrowseLocalPackageRequested]
+        );
     }
 }

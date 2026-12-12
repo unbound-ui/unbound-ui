@@ -150,9 +150,10 @@ pub use unbound_platform::{
     WindowRegionPoint, WindowRegionRect, WindowRegionShape, default_tray_backend,
     enumerate_monitor_work_areas, enumerate_monitors, monitor_for_logical_point,
     monitor_for_physical_point, notification_urgency, open_file, open_file_async, open_files,
+    open_files_async, pick_folder, pick_folder_async, pick_folders, pick_folders_async,
     probe_hwnd_occluded, read_system_accent_color, rects_cover, resolve_activation_event,
     rgba_to_argb32_be, save_file, save_file_async, select_active_menu, select_best_frame,
-    set_taskbar_progress, system_accent_color,
+    set_mock_dialog_path, set_mock_dialog_paths, set_taskbar_progress, system_accent_color,
 };
 pub use unbound_text::{
     PinyinConfig, PinyinMatch, PinyinMatcher, ShuangpinScheme, TextStyle, global_pinyin_config,
@@ -207,10 +208,11 @@ pub use unbound_widgets::{
     GradientSurfaceDesc, HeroBackdropDesc, HotkeyInputDesc, HotkeyInputState, IconButtonDesc,
     IconDrawCommand, IconEmitContext, KeybindingManagerState, LogicalScrollBarDesc,
     LogicalScrollbar, MultiSplitDesc, MultiSplitState, NestedFrameMetrics, NumberInputDesc,
-    NumberInputState, Orientation, PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP,
-    PaginationDesc, PaginationState, PathPickerDesc, PathPickerMode, PathSegment,
-    PathValidationError, PathValidationStatus, PipelineStageItem, PipelineViewDesc, PlacedPopup,
-    Placement, PopconfirmDesc, PopupPlacement, ProceduralGridDesc, ProgressDesc, ProgressState,
+    NumberInputState, Orientation, PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
+    PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PaginationDesc, PaginationState,
+    PathPickerDesc, PathPickerLabels, PathPickerMode, PathSegment, PathValidationError,
+    PathValidationStatus, PipelineStageItem, PipelineViewDesc, PlacedPopup, Placement,
+    PopconfirmDesc, PopupPlacement, ProceduralGridDesc, ProgressDesc, ProgressState,
     QueryBuilderDesc, QueryCombinator, QueryRule, ReadOnlyInputDesc, ReadOnlyInputState,
     ReadOnlyTextSelection, ReorderableListState, ResolvedSurfaceChrome,
     SCALE_OSD_DEFAULT_TIMEOUT_MS, SCALE_OSD_HEIGHT, SCALE_OSD_HOVER_LEAVE_TIMEOUT_MS,
@@ -369,3 +371,7 @@ pub use unbound_widgets::{
     DragPreviewSource, DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
     ElementPrimitiveSnapshot, compose_drag_snapshot, emit_drag_composite, format_drag_count_badge,
 };
+
+pub use crate::i18n::path_picker_labels;
+pub use crate::path_picker_dialog::PathPickerDialogOptions;
+pub use unbound_widgets::{normalize_path_input, resolve_path_picker_compact};

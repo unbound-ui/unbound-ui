@@ -513,3 +513,114 @@ fn update_hero_zero_layout_shift_and_list_archetype_geometry_match_phase1() {
     let exp_item_rect = rt.widget_rect(EXP_ITEM_KEY).expect("expandable list item");
     assert!(exp_item_rect.size.y >= geo::SETTINGS_EXPANDER_HEADER_HEIGHT - 0.5);
 }
+
+#[test]
+fn settings_card_embedded_path_picker_zero_layout_shift_and_responsive_hysteresis() {
+    use unbound_abi::{Dim, RawNodeDesc};
+    use unbound_widgets::{PATH_PICKER_BROWSE_BUTTON_WIDTH, PathPickerDesc};
+
+    const CARD_KEY: u64 = 0x5100_0200;
+    const PICKER_KEY: u64 = 0x5100_0201;
+    const FOLLOW_ROW_KEY: u64 = 0x5100_0202;
+    const FOLLOW_SWITCH_KEY: u64 = 0x5100_0203;
+
+    struct CardPickerState {
+        card_width: f32,
+        path: String,
+    }
+
+    struct CardPickerApp;
+    impl Application for CardPickerApp {
+        type State = CardPickerState;
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            CardPickerState {
+                card_width: 480.0,
+                path: r"C:\Packages\release.zip".to_owned(),
+            }
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(state.card_width));
+            ui.container(0x5100_01FF, wrap, |col| {
+                col.settings_card(CARD_KEY, |card| {
+                    card.custom_row(mix_key(CARD_KEY, 1), |row| {
+                        let desc = PathPickerDesc::file(state.path.clone())
+                            .with_browse_tooltip("Browse local package")
+                            .with_allow_empty(true);
+                        row.path_picker_bound::<CardPickerState>(PICKER_KEY, desc, |s, v| {
+                            s.path = v.to_owned();
+                        });
+                    });
+                    card.row(
+                        FOLLOW_ROW_KEY,
+                        "Auto verify",
+                        "Check signature",
+                        |ctrl, _| {
+                            ctrl.switch(FOLLOW_SWITCH_KEY, SwitchDesc::on(true));
+                        },
+                    );
+                });
+            });
+        }
+    }
+
+    let mut harness = HeadlessTestHarness::new(CardPickerApp, 800, 400);
+    harness.step_frames(1, 1.0 / 60.0);
+
+    let browse_key = PathPickerDesc::browse_key(PICKER_KEY);
+    let follow_rect_valid = harness
+        .runtime()
+        .widget_rect(FOLLOW_ROW_KEY)
+        .expect("follow row rect valid");
+
+    // 宽卡片下为带文案展开态按钮。
+    let wide_btn_w = harness
+        .runtime()
+        .widget_rect(browse_key)
+        .expect("browse btn rect wide")
+        .size
+        .x;
+    assert!(
+        wide_btn_w > PATH_PICKER_BROWSE_BUTTON_WIDTH + 10.0,
+        "expected expanded button inside wide SettingsCard, got {wide_btn_w}"
+    );
+
+    // 合法态 -> 非法路径错误态切换：后续设置行坐标与尺寸严格 0x0px 不变。
+    harness.runtime_mut().state_mut().path = r"C:\Packages\bad*name.zip".to_owned();
+    harness
+        .runtime_mut()
+        .context_mut()
+        .set_path_picker_value(PICKER_KEY, r"C:\Packages\bad*name.zip");
+    harness.runtime_mut().request_full_rebuild();
+    harness.step_frames(1, 1.0 / 60.0);
+    let follow_rect_invalid = harness
+        .runtime()
+        .widget_rect(FOLLOW_ROW_KEY)
+        .expect("follow row rect invalid");
+    assert_eq!(
+        follow_rect_valid, follow_rect_invalid,
+        "SettingsCard PathPicker validation toggle must produce 0x0px layout shift"
+    );
+
+    // 卡片缩窄至 340px（扣除内边距后内容宽 < 340px）：同帧收敛为 32px 紧凑图标按钮。
+    harness.runtime_mut().state_mut().card_width = 340.0;
+    harness.runtime_mut().request_full_rebuild();
+    harness.step_frames(1, 1.0 / 60.0);
+    let compact_btn_w = harness
+        .runtime()
+        .widget_rect(browse_key)
+        .expect("browse btn rect compact")
+        .size
+        .x;
+    assert!(
+        (compact_btn_w - PATH_PICKER_BROWSE_BUTTON_WIDTH).abs() < 0.5,
+        "expected 32px compact button inside narrow SettingsCard, got {compact_btn_w}"
+    );
+}

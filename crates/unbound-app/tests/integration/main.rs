@@ -53,6 +53,7 @@ mod overlay_focus_trap;
 mod overlay_portal_channel_l3;
 mod overlay_scroll_and_search_box;
 mod paint_only_intrinsic_relayout;
+mod path_picker_contract;
 mod post_layout_and_bc7_readiness;
 mod read_only_input;
 mod router_navigation;

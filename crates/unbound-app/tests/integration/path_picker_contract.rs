@@ -1,0 +1,533 @@
+//! End-to-end headless contract tests for unified responsive `PathPicker` and managed async file
+//! dialog orchestration (ADR-0095).
+//!
+//! Guards:
+//! 1. Nested `KeyScope` read/write/click alignment without `unscoped` workarounds.
+//! 2. Same-frame responsive width convergence with `20px` hysteresis (`>= 360px` expanded,
+//!    `< 340px` compact `32x32px` icon button, `340..360px` hysteresis) and `0x0px` vertical
+//!    zero layout shift when toggling between valid and invalid states.
+//! 3. Clipboard paste quote stripping (for `PathPicker` only, leaving plain `TextInput` raw),
+//!    `Enter` and dirty-only `Blur` `on_commit` semantics, and `Tab` focus order.
+//! 4. Managed async dialog orchestration (`path_picker_managed`) via platform mock stub:
+//!    reentrancy guard, cancel unlock without mutating value or firing callbacks, `append_subdir`
+//!    normalization, focus return to browse button, and `File` / `SaveFile` mode round-trips.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use unbound_abi::{Dim, RawNodeDesc};
+use unbound_app::{
+    AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FocusCause,
+    KeyScope, Modifiers, PathPickerDialogOptions, ViewBuilder,
+};
+use unbound_math::{Rect, Vec2};
+use unbound_platform::set_mock_dialog_path;
+use unbound_widgets::{
+    ButtonDesc, PATH_PICKER_BROWSE_BUTTON_WIDTH, PathPickerDesc, PathPickerMode, TextInputDesc,
+};
+
+#[test]
+fn nested_key_scope_path_picker_read_write_and_browse_action_align() {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Action {
+        BrowseClicked,
+    }
+
+    struct ScopedState {
+        path: String,
+        changes: Vec<String>,
+        browse_clicks: usize,
+    }
+
+    struct ScopedApp;
+    impl Application for ScopedApp {
+        type State = ScopedState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ScopedState {
+                path: r"C:\Workspace\Project".to_owned(),
+                changes: Vec::new(),
+                browse_clicks: 0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                if let Some(Action::BrowseClicked) = ctx.take_action::<Action>(node) {
+                    state.browse_clicks += 1;
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container().column().width(Dim::px(440.0));
+            ui.container(10, wrap, |col| {
+                col.scope("settings", |settings| {
+                    settings.scope("storage", |storage| {
+                        let desc = PathPickerDesc::directory(state.path.clone())
+                            .with_browse_tooltip("Browse storage folder");
+                        storage.path_picker_action::<ScopedState, Action>(
+                            42,
+                            desc,
+                            |s, v| {
+                                s.path = v.to_owned();
+                                s.changes.push(v.to_owned());
+                            },
+                            Action::BrowseClicked,
+                        );
+                    });
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ScopedApp, Vec2::new(640.0, 240.0));
+    let _ = rt.frame(0.0);
+
+    let scoped_root = KeyScope::root()
+        .scope("settings")
+        .scope("storage")
+        .key(42u64);
+    let scoped_browse = PathPickerDesc::browse_key(scoped_root);
+
+    // 1. 嵌套 KeyScope 下读取值与初始状态严格一致。
+    assert_eq!(
+        rt.context().path_picker_value(scoped_root).as_deref(),
+        Some(r"C:\Workspace\Project")
+    );
+
+    // 2. 通过作用域根键写入新路径后，立即读回一致。
+    rt.context_mut()
+        .set_path_picker_value(scoped_root, r"C:\Workspace\Updated");
+    assert_eq!(
+        rt.context().path_picker_value(scoped_root).as_deref(),
+        Some(r"C:\Workspace\Updated")
+    );
+
+    // 3. 点击派生浏览按钮键应准确触发绑定动作。
+    let browse_rect = rt
+        .widget_rect(scoped_browse)
+        .expect("scoped browse button rect");
+    let _ = rt.dispatch(AppEvent::Click {
+        node: scoped_browse,
+        pos: browse_rect.center(),
+        count: 1,
+    });
+    assert_eq!(rt.state().browse_clicks, 1);
+}
+
+#[test]
+fn responsive_hysteresis_same_frame_switch_and_validation_zero_layout_shift() {
+    struct ResponsiveState {
+        width: f32,
+        path: String,
+    }
+
+    struct ResponsiveApp;
+    impl Application for ResponsiveApp {
+        type State = ResponsiveState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ResponsiveState {
+                width: 400.0,
+                path: r"C:\Valid\Path".to_owned(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(state.width))
+                .gap(8.0);
+            ui.container(10, wrap, |col| {
+                col.path_picker_bound::<ResponsiveState>(
+                    100,
+                    PathPickerDesc::directory(state.path.clone())
+                        .with_browse_tooltip("Choose folder"),
+                    |s, v| s.path = v.to_owned(),
+                );
+                col.button(200, ButtonDesc::new(Rect::ZERO, "Sibling"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ResponsiveApp, Vec2::new(640.0, 320.0));
+    let _ = rt.frame(0.0);
+
+    let browse_key = PathPickerDesc::browse_key(100);
+    let sibling_before = rt.widget_rect(200).expect("sibling rect before");
+
+    // 1. 400px (>= 360px)：宽形态按钮宽度明显大于紧凑 32px。
+    let wide_w = rt.widget_rect(browse_key).expect("wide browse").size.x;
+    assert!(
+        wide_w > PATH_PICKER_BROWSE_BUTTON_WIDTH + 10.0,
+        "expected expanded browse button at 400px, got {wide_w}"
+    );
+
+    // 2. 合法态 <-> 校验错误态切换，下方兄弟控件矩形严格 0x0px 零位移。
+    rt.state_mut().path = r"C:\Invalid*Path".to_owned();
+    rt.context_mut()
+        .set_path_picker_value(100, r"C:\Invalid*Path");
+    rt.request_full_rebuild();
+    let _ = rt.frame(1.0 / 60.0);
+    let sibling_invalid = rt.widget_rect(200).expect("sibling rect invalid");
+    assert_eq!(
+        sibling_before, sibling_invalid,
+        "validation error toggle must cause 0x0px layout shift"
+    );
+
+    // 3. 缩窄至 350px（340..360 滞回区间）：保持宽形态不抖动。
+    rt.state_mut().width = 350.0;
+    rt.request_full_rebuild();
+    let _ = rt.frame(2.0 / 60.0);
+    let hyst_wide_w = rt.widget_rect(browse_key).expect("hyst wide").size.x;
+    assert!(
+        hyst_wide_w > PATH_PICKER_BROWSE_BUTTON_WIDTH + 10.0,
+        "expected hysteresis to keep expanded mode at 350px, got {hyst_wide_w}"
+    );
+
+    // 4. 缩窄至 300px (< 340px)：单帧同帧收敛为 32x32px 紧凑图标按钮。
+    rt.state_mut().width = 300.0;
+    rt.request_full_rebuild();
+    let _ = rt.frame(3.0 / 60.0);
+    let compact_rect = rt.widget_rect(browse_key).expect("compact browse");
+    assert!(
+        (compact_rect.size.x - PATH_PICKER_BROWSE_BUTTON_WIDTH).abs() < 0.5,
+        "expected 32px compact button at 300px in same frame, got {}",
+        compact_rect.size.x
+    );
+
+    // 5. 回到 350px（滞回区间）：保持窄形态不抖动。
+    rt.state_mut().width = 350.0;
+    rt.request_full_rebuild();
+    let _ = rt.frame(4.0 / 60.0);
+    let hyst_compact_w = rt.widget_rect(browse_key).expect("hyst compact").size.x;
+    assert!(
+        (hyst_compact_w - PATH_PICKER_BROWSE_BUTTON_WIDTH).abs() < 0.5,
+        "expected hysteresis to keep compact mode at 350px, got {hyst_compact_w}"
+    );
+
+    // 6. 扩宽至 360px：切回宽形态。
+    rt.state_mut().width = 360.0;
+    rt.request_full_rebuild();
+    let _ = rt.frame(5.0 / 60.0);
+    let reexpanded_w = rt
+        .widget_rect(browse_key)
+        .expect("reexpanded browse")
+        .size
+        .x;
+    assert!(
+        reexpanded_w > PATH_PICKER_BROWSE_BUTTON_WIDTH + 10.0,
+        "expected expanded mode at 360px, got {reexpanded_w}"
+    );
+}
+
+#[test]
+fn paste_quote_stripping_enter_blur_commit_dedup_and_tab_order() {
+    struct CommitState {
+        path: String,
+        plain: String,
+        changes: Vec<String>,
+        commits: Vec<String>,
+    }
+
+    struct CommitApp;
+    impl Application for CommitApp {
+        type State = CommitState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            CommitState {
+                path: String::new(),
+                plain: String::new(),
+                changes: Vec::new(),
+                commits: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(440.0))
+                .gap(8.0);
+            ui.container(10, wrap, |col| {
+                col.path_picker_bound_with_commit::<CommitState>(
+                    50,
+                    PathPickerDesc::directory(state.path.clone()).with_allow_empty(true),
+                    |s, v| {
+                        s.path = v.to_owned();
+                        s.changes.push(v.to_owned());
+                    },
+                    |s, v| {
+                        s.commits.push(v.to_owned());
+                    },
+                );
+                col.text_input_bound::<CommitState>(
+                    60,
+                    TextInputDesc::new(Rect::ZERO).placeholder("Plain"),
+                    |s, v| s.plain = v.to_owned(),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(CommitApp, Vec2::new(600.0, 260.0));
+    let _ = rt.frame(0.0);
+
+    let input_key = PathPickerDesc::input_key(50);
+    let browse_key = PathPickerDesc::browse_key(50);
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+
+    // 1. 聚焦 PathPicker 输入框并粘贴带首尾引号与换行符的路径，应即时去引号并触发 on_change。
+    rt.context_mut().request_focus = Some((input_key, FocusCause::Programmatic));
+    let _ = rt.dispatch(AppEvent::Custom {
+        id: 0,
+        payload: String::new(),
+    });
+    rt.context_mut()
+        .clipboard_set("  \"C:\\Program Files\\Demo App\"  \r\n");
+    let _ = rt.key(AppKey::Character('v'), true, ctrl);
+    assert_eq!(rt.state().path, r"C:\Program Files\Demo App");
+    assert_eq!(
+        rt.state().changes,
+        vec![r"C:\Program Files\Demo App".to_owned()]
+    );
+    assert!(rt.state().commits.is_empty());
+
+    // 2. 按 Enter 触发首次 on_commit。
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    assert_eq!(
+        rt.state().commits,
+        vec![r"C:\Program Files\Demo App".to_owned()]
+    );
+
+    // 3. 无变更时按 Tab 失焦：焦点落至浏览按钮，且不重复触发 on_commit。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(browse_key));
+    assert_eq!(rt.state().commits.len(), 1);
+
+    // 4. 回到输入框修改后再按 Tab 失焦：触发第二次 on_commit 且焦点回到浏览按钮。
+    rt.context_mut().request_focus = Some((input_key, FocusCause::Programmatic));
+    let _ = rt.dispatch(AppEvent::Custom {
+        id: 1,
+        payload: String::new(),
+    });
+    let _ = rt.text(r"\Data");
+    assert_eq!(rt.state().path, r"C:\Program Files\Demo App\Data");
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(browse_key));
+    assert_eq!(
+        rt.state().commits,
+        vec![
+            r"C:\Program Files\Demo App".to_owned(),
+            r"C:\Program Files\Demo App\Data".to_owned(),
+        ]
+    );
+
+    // 5. 普通 TextInput 粘贴带引号文本不应被去引号规则误伤。
+    rt.context_mut().request_focus = Some((60, FocusCause::Programmatic));
+    let _ = rt.dispatch(AppEvent::Custom {
+        id: 2,
+        payload: String::new(),
+    });
+    rt.context_mut().clipboard_set("\"quoted text\"");
+    let _ = rt.key(AppKey::Character('v'), true, ctrl);
+    assert_eq!(rt.state().plain, "\"quoted text\"");
+}
+
+#[test]
+fn managed_path_picker_reentrancy_cancel_append_subdir_focus_return_and_modes() {
+    struct ManagedState {
+        dir_path: String,
+        save_path: String,
+        dir_changes: Vec<String>,
+        dir_commits: Vec<String>,
+        save_commits: Vec<String>,
+        completed: Vec<(u64, Option<PathBuf>)>,
+    }
+
+    struct ManagedApp;
+    impl Application for ManagedApp {
+        type State = ManagedState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ManagedState {
+                dir_path: r"C:\Initial".to_owned(),
+                save_path: String::new(),
+                dir_changes: Vec::new(),
+                dir_commits: Vec::new(),
+                save_commits: Vec::new(),
+                completed: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::PathPickerDialogCompleted { key, path } = event {
+                state.completed.push((key, path));
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(440.0))
+                .gap(8.0);
+            ui.container(10, wrap, |col| {
+                let dir_opts = PathPickerDialogOptions::new()
+                    .with_title("Pick root folder")
+                    .with_append_subdir("Library");
+                col.path_picker_managed_with_commit::<ManagedState>(
+                    77,
+                    PathPickerDesc::directory(state.dir_path.clone()),
+                    dir_opts,
+                    |s, v| {
+                        s.dir_path = v.to_owned();
+                        s.dir_changes.push(v.to_owned());
+                    },
+                    |s, v| {
+                        s.dir_commits.push(v.to_owned());
+                    },
+                );
+
+                let save_opts = PathPickerDialogOptions::new()
+                    .with_title("Save export")
+                    .with_default_name("export.json")
+                    .with_filter("JSON", "*.json");
+                let save_desc = PathPickerDesc::new(state.save_path.clone())
+                    .with_mode(PathPickerMode::SaveFile)
+                    .with_allow_empty(true);
+                col.path_picker_managed_with_commit::<ManagedState>(
+                    88,
+                    save_desc,
+                    save_opts,
+                    |s, v| s.save_path = v.to_owned(),
+                    |s, v| s.save_commits.push(v.to_owned()),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ManagedApp, Vec2::new(600.0, 260.0));
+    let _ = rt.frame(0.0);
+
+    let dir_browse = PathPickerDesc::browse_key(77);
+    let save_browse = PathPickerDesc::browse_key(88);
+
+    // 阶段 A：通过平台模拟桩触发 Directory 模式 + append_subdir + 连点防重入。
+    set_mock_dialog_path(Some(PathBuf::from(r"C:\Users\Demo")));
+    let _ = rt.dispatch(AppEvent::Click {
+        node: dir_browse,
+        pos: Vec2::ZERO,
+        count: 1,
+    });
+    // 在首次请求尚未完成前连点第二次，应被防重入锁忽略。
+    let _ = rt.dispatch(AppEvent::Click {
+        node: dir_browse,
+        pos: Vec2::ZERO,
+        count: 1,
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rt.state().completed.is_empty() && Instant::now() < deadline {
+        let _ = rt.poll_async();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // 稍作等待并再次排空，确认连点不会冒出第二条完成事件。
+    std::thread::sleep(Duration::from_millis(30));
+    let _ = rt.poll_async();
+
+    assert_eq!(rt.state().completed.len(), 1);
+    assert_eq!(rt.state().dir_path, r"C:\Users\Demo\Library");
+    assert_eq!(
+        rt.state().dir_changes,
+        vec![r"C:\Users\Demo\Library".to_owned()]
+    );
+    assert_eq!(
+        rt.state().dir_commits,
+        vec![r"C:\Users\Demo\Library".to_owned()]
+    );
+    assert_eq!(rt.context().focused_raw(), Some(dir_browse));
+
+    // 阶段 B：取消对话框（path: None）解锁防重入、不改原值、不触发回调且归还焦点。
+    let _ = rt.dispatch(AppEvent::PathPickerDialogCompleted {
+        key: 77,
+        path: None,
+    });
+    assert_eq!(rt.state().dir_path, r"C:\Users\Demo\Library");
+    assert_eq!(rt.state().dir_changes.len(), 1);
+    assert_eq!(rt.state().dir_commits.len(), 1);
+    assert_eq!(rt.state().completed.len(), 2);
+    assert_eq!(rt.state().completed[1], (77, None));
+    assert_eq!(rt.context().focused_raw(), Some(dir_browse));
+
+    // 取消解锁后再次点击可正常发起新对话框并完成回填。
+    set_mock_dialog_path(Some(PathBuf::from(r"C:\Archive\Library")));
+    let _ = rt.dispatch(AppEvent::Click {
+        node: dir_browse,
+        pos: Vec2::ZERO,
+        count: 1,
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rt.state().completed.len() < 3 && Instant::now() < deadline {
+        let _ = rt.poll_async();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // 末尾已是 Library（大小写不敏感去重），不应重复追加。
+    assert_eq!(rt.state().dir_path, r"C:\Archive\Library");
+    assert_eq!(rt.state().dir_commits.len(), 2);
+
+    // 阶段 C：SaveFile 模式通过模拟桩异步回填并归还焦点。
+    set_mock_dialog_path(Some(PathBuf::from(r"C:\Exports\report.json")));
+    let _ = rt.dispatch(AppEvent::Click {
+        node: save_browse,
+        pos: Vec2::ZERO,
+        count: 1,
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rt.state().completed.len() < 4 && Instant::now() < deadline {
+        let _ = rt.poll_async();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(rt.state().save_path, r"C:\Exports\report.json");
+    assert_eq!(
+        rt.state().save_commits,
+        vec![r"C:\Exports\report.json".to_owned()]
+    );
+    assert_eq!(rt.context().focused_raw(), Some(save_browse));
+
+    set_mock_dialog_path(None);
+}

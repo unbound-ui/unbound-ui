@@ -151,6 +151,8 @@ pub enum TextInputEvent {
     },
     /// 取消输入法组合并丢弃组合区间。
     ImeCancel,
+    /// 按下 `Enter` 键提交当前单行输入内容。
+    Submit,
 }
 
 impl TextInputEvent {
@@ -182,6 +184,8 @@ pub struct TextInputOutcome {
     pub cut: Option<String>,
     /// 应用程序应读取剪贴板并发送 [`TextInputEvent::Paste`]。
     pub paste_requested: bool,
+    /// 用户按下 `Enter` 键请求提交当前文本。
+    pub submitted: bool,
 }
 
 impl TextInputOutcome {
@@ -431,6 +435,8 @@ pub struct TextEditState {
     coalescing: bool,
     /// 指针拖拽扩展选区所基于的锚点。
     drag_anchor: Option<usize>,
+    /// 经由 `Enter` 键产生的待消费提交标记。
+    pending_submit: bool,
 }
 
 impl TextEditState {
@@ -469,6 +475,17 @@ impl TextEditState {
     #[must_use]
     pub const fn anchor(&self) -> usize {
         self.anchor
+    }
+
+    /// 是否存在尚未被上层消费的 `Enter` 提交请求。
+    #[must_use]
+    pub const fn has_pending_submit(&self) -> bool {
+        self.pending_submit
+    }
+
+    /// 读取并清除待消费的 `Enter` 提交标记。
+    pub fn take_pending_submit(&mut self) -> bool {
+        core::mem::replace(&mut self.pending_submit, false)
     }
 
     /// 水平滚动偏移量（逻辑像素）。
@@ -1026,6 +1043,16 @@ pub fn reduce_text_input(
                 TextInputOutcome::changed()
             } else {
                 TextInputOutcome::default()
+            }
+        }
+        TextInputEvent::Submit => {
+            if !desc.editable() {
+                return TextInputOutcome::default();
+            }
+            edit.pending_submit = true;
+            TextInputOutcome {
+                submitted: true,
+                ..TextInputOutcome::default()
             }
         }
     }
@@ -2084,5 +2111,33 @@ mod tests {
         assert_eq!(out_borderless.primitives[2].opacity(), 0.0);
         let ring = out_borderless.primitives.last().expect("focus ring slot");
         assert_eq!(ring.opacity(), 0.0);
+    }
+
+    #[test]
+    fn paste_and_enter_submit_work_without_affecting_normal_input() {
+        let mut edit = TextEditState::with_text("hello");
+        let outcome = reduce(&mut edit, TextInputEvent::Paste(" world".to_owned()));
+        assert!(outcome.changed);
+        assert!(!outcome.submitted);
+        assert_eq!(edit.text(), "hello world");
+
+        let submit = reduce(&mut edit, TextInputEvent::Submit);
+        assert!(submit.submitted);
+        assert!(!submit.changed);
+        assert!(edit.has_pending_submit());
+        assert!(edit.take_pending_submit());
+        assert!(!edit.has_pending_submit());
+        // 既有单行文本内容不受提交事件影响。
+        assert_eq!(edit.text(), "hello world");
+
+        // 只读模式下粘贴与提交均不生效。
+        let mut ro_desc = desc();
+        ro_desc.read_only = true;
+        let ro_paste = reduce_text_input(&ro_desc, &mut edit, &TextInputEvent::Paste("!".into()));
+        assert!(!ro_paste.changed);
+        let ro_submit = reduce_text_input(&ro_desc, &mut edit, &TextInputEvent::Submit);
+        assert!(!ro_submit.submitted);
+        assert!(!edit.has_pending_submit());
+        assert_eq!(edit.text(), "hello world");
     }
 }

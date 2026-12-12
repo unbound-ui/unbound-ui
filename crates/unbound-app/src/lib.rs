@@ -109,6 +109,9 @@ pub mod local_hover;
 pub mod mcp_settings;
 pub mod multi_window;
 pub mod overlay_manager;
+pub mod path_picker_dialog;
+pub use i18n::path_picker_labels;
+pub use path_picker_dialog::PathPickerDialogOptions;
 
 pub use avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
@@ -1402,6 +1405,13 @@ pub enum AppEvent {
     },
     /// 托管系统托盘交互与生命周期事件。
     Tray(unbound_platform::TrayEvent),
+    /// 托管路径选择器的原生文件/目录对话框已完成（`path == None` 表示用户取消）。
+    PathPickerDialogCompleted {
+        /// 路径选择器的生效根键（与 `ViewBuilder::path_picker_managed` 的作用域解析根键一致）。
+        key: u64,
+        /// 用户选中的本地路径；取消对话框时为 `None`。
+        path: Option<std::path::PathBuf>,
+    },
 }
 
 impl AppEvent {
@@ -1415,6 +1425,7 @@ impl AppEvent {
             | AppEvent::DragStart { node, .. }
             | AppEvent::Drag { node, .. }
             | AppEvent::DragEnd { node, .. } => Some(*node),
+            AppEvent::PathPickerDialogCompleted { key, .. } => Some(*key),
             AppEvent::PointerDown { target, .. }
             | AppEvent::PointerUp { target, .. }
             | AppEvent::Wheel { target, .. } => *target,
@@ -6214,6 +6225,10 @@ pub struct ViewBuilder<'a> {
     form_bindings: &'a mut FormBindingStore,
     registered_selects: &'a mut Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: &'a mut Vec<ActiveSelectPopup>,
+    registered_path_pickers: &'a mut Vec<u64>,
+    path_picker_inputs: &'a mut FxHashMap<u64, u64>,
+    managed_path_pickers:
+        &'a mut FxHashMap<u64, crate::path_picker_dialog::ManagedPathPickerBinding>,
     overlays: &'a mut OverlayManager,
     focus: &'a mut FocusManager,
     declared_overlays: &'a mut FxHashSet<u64>,
@@ -7979,6 +7994,22 @@ impl<'a> ViewBuilder<'a> {
         self.form_bindings.insert_text::<S>(effective_key, setter);
     }
 
+    /// 注册文本框提交绑定（在 `Enter`、有变更失焦或托管对话框回填完成时触发）。
+    pub fn bind_text_commit<S: 'static>(
+        &mut self,
+        key: impl KeyDiscriminator,
+        on_commit: impl FnMut(&mut S, &str) + 'static,
+    ) {
+        let raw_key = key.into_u64();
+        let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
+            self.key_scope.key(raw_key)
+        } else {
+            raw_key
+        };
+        self.form_bindings
+            .insert_text_commit::<S>(effective_key, on_commit);
+    }
+
     /// 注册滑块变更的双向状态绑定。
     pub fn bind_slider<S: 'static>(
         &mut self,
@@ -8025,27 +8056,43 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式通用路径/文件夹选择输入组件（左侧可编辑输入框 + 右侧紧凑 `...` 浏览按钮 + 校验提示）。
-    ///
-    /// 内部输入框与浏览按钮分别使用确定性派生键 [`unbound_widgets::PathPickerDesc::input_key`]
-    /// 与 [`unbound_widgets::PathPickerDesc::browse_key`]，应用既可在 `reduce()` 中按派生键响应，
-    /// 也可直接使用 [`Self::path_picker_bound`] / [`Self::path_picker_action`] 进行强类型绑定。
-    #[track_caller]
-    pub fn path_picker(&mut self, key: u64, desc: unbound_widgets::PathPickerDesc) -> NodeId {
-        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
-        let browse_key = unbound_widgets::PathPickerDesc::browse_key(key);
-        let helper_key = unbound_widgets::PathPickerDesc::helper_key(key);
-        let effective_input_key = if !self.key_scope.is_root() && input_key != 0 {
-            self.key_scope.key(input_key)
+    /// 在当前作用域下解析 `PathPicker` 的生效根键。
+    #[inline]
+    fn resolve_path_picker_root(&self, key: u64) -> u64 {
+        if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
         } else {
-            input_key
-        };
+            key
+        }
+    }
+
+    /// 声明式通用路径/文件夹选择输入组件（单一统一组件，内置容器宽度响应式收敛与 `0×0px` 零布局偏移）。
+    ///
+    /// 入口先将 `key` 解析为 `effective_root`，再以 `unscoped` 方式派生并注册
+    /// [`unbound_widgets::PathPickerDesc::input_key`] / [`unbound_widgets::PathPickerDesc::browse_key`] /
+    /// [`unbound_widgets::PathPickerDesc::helper_key`]，保证任意嵌套 `KeyScope` 下
+    /// `AppContext::path_picker_value(scope.key(k))` 与点击事件键严格一致。
+    #[track_caller]
+    pub fn path_picker(&mut self, key: u64, mut desc: unbound_widgets::PathPickerDesc) -> NodeId {
+        let effective_root = self.resolve_path_picker_root(key);
+        let input_key = unbound_widgets::PathPickerDesc::input_key(effective_root);
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(effective_root);
+        let helper_key = unbound_widgets::PathPickerDesc::helper_key(effective_root);
+        let row_key = mix_key(effective_root, 1);
+
+        if !desc.has_custom_labels() {
+            desc = desc.with_labels(crate::i18n::path_picker_labels(self.ctx.locale));
+        }
+
+        self.registered_path_pickers.push(effective_root);
+        self.path_picker_inputs.insert(input_key, effective_root);
+
         let stored_text = self
             .widget_state
             .borrow()
-            .get::<unbound_widgets::TextEditState>(effective_input_key)
+            .get::<unbound_widgets::TextEditState>(input_key)
             .map(|st| st.text().to_owned());
-        let effective_text = if self.ctx.focused == Some(effective_input_key) {
+        let effective_text = if self.ctx.focused == Some(input_key) {
             stored_text.unwrap_or_else(|| desc.value.clone())
         } else if !desc.value.is_empty() {
             desc.value.clone()
@@ -8053,51 +8100,112 @@ impl<'a> ViewBuilder<'a> {
             stored_text.unwrap_or_default()
         };
 
+        let prev_rect_width = self.widget_rect(effective_root).map_or(0.0, |r| r.width());
+        let compact = {
+            let mut store = self.widget_state.borrow_mut();
+            let runtime_state = store
+                .use_state::<crate::path_picker_dialog::PathPickerRuntimeState>(effective_root);
+            if runtime_state.last_committed.is_none() {
+                runtime_state.last_committed =
+                    Some(unbound_widgets::normalize_path_input(&effective_text));
+            }
+            if runtime_state.layout_initialized {
+                runtime_state.compact
+            } else if prev_rect_width > 0.0 {
+                let resolved = unbound_widgets::resolve_path_picker_compact(prev_rect_width, false);
+                runtime_state.compact = resolved;
+                runtime_state.layout_initialized = true;
+                resolved
+            } else {
+                false
+            }
+        };
+
         let (validation, message) = desc.effective_validation(&effective_text);
         let input_desc = desc.text_input_desc(&effective_text);
-        let browse_desc = desc.browse_button_desc();
+        let browse_desc = desc.browse_button_desc_for_compact(compact);
         let row_gap = desc.gap;
         let browse_width = desc.browse_button_width;
+        let browse_tooltip = desc.effective_browse_tooltip().to_owned();
+        let show_helper_slot = desc.helper_text.is_some() || desc.reserve_helper_height;
         let input_height = unbound_theme::typography::geometry::INPUT_HEIGHT;
 
-        let col_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0))
-            .gap(4.0);
-        self.container(key, col_desc, |col| {
-            let row_desc = RawNodeDesc::container()
-                .row()
+        self.unscoped(|ui| {
+            let col_desc = RawNodeDesc::container()
+                .column()
                 .width(Dim::percent(100.0))
-                .align(unbound_abi::Align::Center)
-                .gap(row_gap);
-            col.container(mix_key(key, 1), row_desc, |row| {
-                let mut input_layout = RawNodeDesc::container()
-                    .height(Dim::px(input_height))
-                    .flex_grow(1.0);
-                input_layout.min_width = Dim::px(0.0);
-                row.add_with_layout(input_key, input_layout, input_desc);
+                .gap(if show_helper_slot { 4.0 } else { 0.0 });
+            let root_node = ui.container(effective_root, col_desc, |col| {
+                let row_desc = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .align(unbound_abi::Align::Center)
+                    .gap(row_gap);
+                col.container(row_key, row_desc, |row| {
+                    // Tab 顺序固定为「路径输入框 -> 浏览按钮」。
+                    let mut input_layout = RawNodeDesc::container()
+                        .height(Dim::px(input_height))
+                        .flex_grow(1.0);
+                    input_layout.min_width = Dim::px(0.0);
+                    row.add_with_layout(input_key, input_layout, input_desc);
 
-                let mut btn_layout = RawNodeDesc::container()
-                    .width(Dim::px(browse_width))
-                    .height(Dim::px(input_height));
-                btn_layout.flex_shrink = 0.0;
-                row.add_with_layout(browse_key, btn_layout, browse_desc);
+                    let mut btn_layout = if compact {
+                        RawNodeDesc::container()
+                            .width(Dim::px(browse_width))
+                            .height(Dim::px(input_height))
+                    } else {
+                        RawNodeDesc::container().height(Dim::px(input_height))
+                    };
+                    btn_layout.flex_shrink = 0.0;
+                    row.add_with_layout(browse_key, btn_layout, browse_desc);
+                });
+
+                if show_helper_slot {
+                    let helper_slot = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(16.0))
+                        .align(unbound_abi::Align::Center);
+                    col.container(mix_key(effective_root, 2), helper_slot, |slot| {
+                        if let Some(msg) = message.as_ref() {
+                            let tone = match validation {
+                                unbound_widgets::text_input::ValidationState::Error => {
+                                    unbound_theme::Token::ERROR
+                                }
+                                unbound_widgets::text_input::ValidationState::Warning => {
+                                    unbound_theme::Token::WARNING
+                                }
+                                unbound_widgets::text_input::ValidationState::None => {
+                                    unbound_theme::Token::TEXT_SECONDARY
+                                }
+                            };
+                            slot.text_inline(helper_key, msg.clone(), TextStyle::sized(12.0), tone);
+                        }
+                    });
+                }
             });
 
-            if let Some(msg) = message {
-                let tone = match validation {
-                    unbound_widgets::text_input::ValidationState::Error => {
-                        unbound_theme::Token::ERROR
-                    }
-                    unbound_widgets::text_input::ValidationState::Warning => {
-                        unbound_theme::Token::WARNING
-                    }
-                    unbound_widgets::text_input::ValidationState::None => {
-                        unbound_theme::Token::TEXT_SECONDARY
-                    }
-                };
-                col.text_inline(helper_key, msg, TextStyle::sized(12.0), tone);
+            // 窄形态浏览图标按钮绑定托管 Tooltip（同时已透传 accessible_name）。
+            if compact && !browse_tooltip.is_empty() {
+                let _ = ui.tooltip_for(
+                    browse_key,
+                    unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, browse_tooltip),
+                );
             }
+
+            // 无常驻 helper_text 且未开启 reserve_helper_height 时，校验错误仅通过边框色与托管 Tooltip 呈报，
+            // 保证合法态 <-> 校验错误态切换严格 `0×0px` 零布局偏移。
+            if !show_helper_slot
+                && validation != unbound_widgets::text_input::ValidationState::None
+                && let Some(err_msg) = message
+            {
+                let _ = ui.tooltip_for(
+                    input_key,
+                    unbound_widgets::TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, err_msg),
+                );
+            }
+
+            root_node
         })
     }
 
@@ -8109,12 +8217,30 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::PathPickerDesc,
         on_change: impl FnMut(&mut S, &str) + 'static,
     ) -> NodeId {
-        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
-        self.bind_text::<S>(input_key, on_change);
+        let effective_root = self.resolve_path_picker_root(key);
+        let input_key = unbound_widgets::PathPickerDesc::input_key(effective_root);
+        self.form_bindings.insert_text::<S>(input_key, on_change);
         self.path_picker(key, desc)
     }
 
-    /// 声明式路径选择器（双向文本绑定 + 右侧 `...` 浏览按钮强类型 Action 绑定）。
+    /// 声明式双向绑定路径选择器（同时注册实时 `on_change` 与提交 `on_commit` 回调）。
+    #[track_caller]
+    pub fn path_picker_bound_with_commit<S: 'static>(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::PathPickerDesc,
+        on_change: impl FnMut(&mut S, &str) + 'static,
+        on_commit: impl FnMut(&mut S, &str) + 'static,
+    ) -> NodeId {
+        let effective_root = self.resolve_path_picker_root(key);
+        let input_key = unbound_widgets::PathPickerDesc::input_key(effective_root);
+        self.form_bindings.insert_text::<S>(input_key, on_change);
+        self.form_bindings
+            .insert_text_commit::<S>(input_key, on_commit);
+        self.path_picker(key, desc)
+    }
+
+    /// 声明式路径选择器（双向文本绑定 + 右侧浏览按钮强类型 Action 绑定）。
     #[track_caller]
     pub fn path_picker_action<S: 'static, A: Clone + Send + Sync + 'static>(
         &mut self,
@@ -8123,11 +8249,63 @@ impl<'a> ViewBuilder<'a> {
         on_change: impl FnMut(&mut S, &str) + 'static,
         browse_action: A,
     ) -> NodeId {
-        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
-        let browse_key = unbound_widgets::PathPickerDesc::browse_key(key);
-        self.bind_text::<S>(input_key, on_change);
-        self.bind_action(browse_key, browse_action);
+        let effective_root = self.resolve_path_picker_root(key);
+        let input_key = unbound_widgets::PathPickerDesc::input_key(effective_root);
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(effective_root);
+        self.form_bindings.insert_text::<S>(input_key, on_change);
+        self.unscoped(|ui| {
+            ui.bind_action(browse_key, browse_action);
+        });
         self.path_picker(key, desc)
+    }
+
+    /// 声明式托管异步文件/目录对话框路径选择器：
+    ///
+    /// 点击浏览按钮（或聚焦后按 `Enter`/`Space`）时由运行时自动防重入、零 I/O 解析初始目录并派发至后台工作线程；
+    /// 选中后自动执行可选 `append_subdir_if_missing`、回填输入框、触发 `on_change` 与 `on_commit`、
+    /// 归还焦点至浏览按钮，并透传 [`AppEvent::PathPickerDialogCompleted`]。
+    #[track_caller]
+    pub fn path_picker_managed<S: 'static>(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::PathPickerDesc,
+        options: crate::path_picker_dialog::PathPickerDialogOptions,
+        on_change: impl FnMut(&mut S, &str) + 'static,
+    ) -> NodeId {
+        let effective_root = self.resolve_path_picker_root(key);
+        let input_key = unbound_widgets::PathPickerDesc::input_key(effective_root);
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(effective_root);
+        let mode = desc.mode;
+        let disabled = desc.disabled;
+        self.form_bindings.insert_text::<S>(input_key, on_change);
+        self.managed_path_pickers.insert(
+            browse_key,
+            crate::path_picker_dialog::ManagedPathPickerBinding {
+                root_key: effective_root,
+                input_key,
+                mode,
+                options,
+                disabled,
+            },
+        );
+        self.path_picker(key, desc)
+    }
+
+    /// [`Self::path_picker_managed`] 的提交回调重载：同时注册 `on_change` 与 `on_commit`。
+    #[track_caller]
+    pub fn path_picker_managed_with_commit<S: 'static>(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::PathPickerDesc,
+        options: crate::path_picker_dialog::PathPickerDialogOptions,
+        on_change: impl FnMut(&mut S, &str) + 'static,
+        on_commit: impl FnMut(&mut S, &str) + 'static,
+    ) -> NodeId {
+        let effective_root = self.resolve_path_picker_root(key);
+        let input_key = unbound_widgets::PathPickerDesc::input_key(effective_root);
+        self.form_bindings
+            .insert_text_commit::<S>(input_key, on_commit);
+        self.path_picker_managed(key, desc, options, on_change)
     }
 
     /// 声明式双向绑定滑块快捷方式。
@@ -14396,6 +14574,16 @@ pub struct AppRuntime<A: Application> {
     caret_blink: CaretBlinkController,
     /// 当前左键按下是否已被运行时托管的 `ScaleOsd` 胶囊捕获（用于配对消费释放事件）。
     scale_osd_captured_left: bool,
+    /// 本帧声明的响应式 `PathPicker` 生效根键列表（供 `convergence_pass == 0` 同帧收敛）。
+    registered_path_pickers: Vec<u64>,
+    /// 本帧声明的 `PathPicker` 输入框键到生效根键映射（用于粘贴去引号与 Enter/Blur 规范化提交）。
+    path_picker_inputs: FxHashMap<u64, u64>,
+    /// 本帧声明的托管异步对话框 `PathPicker` 浏览按钮键到编排绑定映射。
+    managed_path_pickers: FxHashMap<u64, crate::path_picker_dialog::ManagedPathPickerBinding>,
+    /// 正在打开原生文件/目录对话框的 `PathPicker` 生效根键防重入表（值为可选 `append_subdir`）。
+    in_flight_path_pickers: FxHashMap<u64, Option<String>>,
+    /// 普通单行文本框最近一次触发 `on_commit` 的值缓存（用于 Blur 判重）。
+    text_input_last_committed: FxHashMap<u64, String>,
 }
 
 impl<A: Application> AppRuntime<A> {
@@ -14595,6 +14783,11 @@ impl<A: Application> AppRuntime<A> {
             waker,
             caret_blink: CaretBlinkController::new(),
             scale_osd_captured_left: false,
+            registered_path_pickers: Vec::new(),
+            path_picker_inputs: FxHashMap::default(),
+            managed_path_pickers: FxHashMap::default(),
+            in_flight_path_pickers: FxHashMap::default(),
+            text_input_last_committed: FxHashMap::default(),
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队，并同步 `init` 期间入队的 3D 网格视口命令。
@@ -19944,6 +20137,9 @@ impl<A: Application> AppRuntime<A> {
             self.title_bar_slot_shields.clear();
             self.form_bindings.clear();
             self.registered_selects.clear();
+            self.registered_path_pickers.clear();
+            self.path_picker_inputs.clear();
+            self.managed_path_pickers.clear();
             let prev_select_popup_keys: Vec<u64> = self
                 .active_select_popups
                 .iter()
@@ -20033,6 +20229,9 @@ impl<A: Application> AppRuntime<A> {
                 form_bindings: &mut self.form_bindings,
                 registered_selects: &mut self.registered_selects,
                 active_select_popups: &mut self.active_select_popups,
+                registered_path_pickers: &mut self.registered_path_pickers,
+                path_picker_inputs: &mut self.path_picker_inputs,
+                managed_path_pickers: &mut self.managed_path_pickers,
                 overlays: &mut self.overlays,
                 focus: &mut self.focus,
                 declared_overlays: &mut declared_overlays,
@@ -20142,6 +20341,7 @@ impl<A: Application> AppRuntime<A> {
             layout_elapsed_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
             let focus_reconciled = self.reconcile_focus_tree();
             if convergence_pass == 0 {
+                let path_picker_repass = self.reconcile_adaptive_path_pickers();
                 let layout_query = LayoutQuery {
                     mounted_widgets: &self.mounted_widgets,
                     sub_widget_rects: &self.sub_widget_rects,
@@ -20153,8 +20353,12 @@ impl<A: Application> AppRuntime<A> {
                 let post_layout_dirty =
                     self.app
                         .on_after_layout(&mut self.state, &layout_query, &mut self.ctx);
-                if post_layout_dirty != DirtyFlags::NONE {
-                    pass_dirty = post_layout_dirty;
+                if path_picker_repass || post_layout_dirty != DirtyFlags::NONE {
+                    pass_dirty = if path_picker_repass {
+                        post_layout_dirty.merge(DirtyFlags::ALL)
+                    } else {
+                        post_layout_dirty
+                    };
                     continue;
                 }
                 if focus_reconciled {
@@ -24017,6 +24221,163 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 首趟布局完成后，按容器实测宽度对所有已声明 `PathPicker` 执行滞回收敛判定（ADR-0071）。
+    ///
+    /// 返回 `true` 表示至少有一个 `PathPicker` 发生宽/窄形态切换，需要同帧 `convergence_pass == 1` 重排。
+    fn reconcile_adaptive_path_pickers(&mut self) -> bool {
+        if self.registered_path_pickers.is_empty() {
+            return false;
+        }
+        let mut needs_repass = false;
+        let mut store = self.widget_state.borrow_mut();
+        for &root_key in &self.registered_path_pickers {
+            let Some(&node_id) = self.node_keys.get(&root_key) else {
+                continue;
+            };
+            let Some(data) = self.world.get(node_id) else {
+                continue;
+            };
+            let width = data.world_rect.width();
+            if !width.is_finite() || width <= 0.0 {
+                continue;
+            }
+            let st = store.entry::<crate::path_picker_dialog::PathPickerRuntimeState>(root_key);
+            let prev_compact = st.compact;
+            let next_compact = unbound_widgets::resolve_path_picker_compact(width, prev_compact);
+            st.layout_initialized = true;
+            if next_compact != prev_compact {
+                st.compact = next_compact;
+                needs_repass = true;
+            }
+        }
+        needs_repass
+    }
+
+    /// 执行单行输入框或 `PathPicker` 的提交规范化与 `on_commit` 回调派发。
+    ///
+    /// - `force == true`（如按下 `Enter`）：无论与上次提交是否相同均触发 `on_commit`；
+    /// - `force == false`（如失焦 Blur）：仅当规范化后的文本相对上次提交有变更时触发 `on_commit`。
+    fn commit_text_input(&mut self, input_key: u64, force: bool) -> bool {
+        let current = {
+            let store = self.widget_state.borrow();
+            store
+                .get::<unbound_widgets::TextEditState>(input_key)
+                .map(|st| st.text().to_owned())
+        };
+        let Some(current) = current else {
+            return false;
+        };
+
+        if let Some(&root_key) = self.path_picker_inputs.get(&input_key) {
+            let normalized = unbound_widgets::normalize_path_input(&current);
+            let mut mutated = false;
+            if normalized != current {
+                if let Some(st) = self
+                    .widget_state
+                    .borrow_mut()
+                    .get_mut::<unbound_widgets::TextEditState>(input_key)
+                {
+                    st.set_text(&normalized);
+                }
+                let _ = self.sync_form_binding(input_key);
+                mutated = true;
+            }
+            let should_commit = {
+                let mut store = self.widget_state.borrow_mut();
+                let runtime_state =
+                    store.entry::<crate::path_picker_dialog::PathPickerRuntimeState>(root_key);
+                let changed = runtime_state.last_committed.as_deref() != Some(normalized.as_str());
+                if force || changed {
+                    runtime_state.last_committed = Some(normalized.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_commit {
+                let val = WidgetValue::Text(normalized);
+                if self
+                    .form_bindings
+                    .apply_commit(input_key, &mut self.state as &mut dyn Any, &val)
+                {
+                    mutated = true;
+                }
+            }
+            return mutated;
+        }
+
+        if !self.form_bindings.contains_commit(input_key) {
+            return false;
+        }
+        let changed = self
+            .text_input_last_committed
+            .get(&input_key)
+            .is_none_or(|prev| prev != &current);
+        if !force && !changed {
+            return false;
+        }
+        self.text_input_last_committed
+            .insert(input_key, current.clone());
+        self.form_bindings.apply_commit(
+            input_key,
+            &mut self.state as &mut dyn Any,
+            &WidgetValue::Text(current),
+        )
+    }
+
+    /// 触发指定托管 `PathPicker` 浏览按钮的异步文件/目录对话框（内置防重入与零 I/O 初始目录解析）。
+    fn trigger_managed_path_picker_browse(&mut self, browse_key: u64) -> bool {
+        let Some(binding) = self.managed_path_pickers.get(&browse_key).cloned() else {
+            return false;
+        };
+        if binding.disabled {
+            return false;
+        }
+        if self.in_flight_path_pickers.contains_key(&binding.root_key) {
+            return true;
+        }
+        self.in_flight_path_pickers
+            .insert(binding.root_key, binding.options.append_subdir.clone());
+
+        let current_text = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::TextEditState>(binding.input_key)
+            .map(|st| st.text().to_owned())
+            .unwrap_or_default();
+        let mut config = binding.options.config.clone();
+        config.initial_dir = crate::path_picker_dialog::resolve_dialog_initial_dir(
+            binding.mode,
+            &current_text,
+            config.initial_dir.as_deref(),
+        );
+
+        let Some(sender) = self.ctx.event_sender() else {
+            self.in_flight_path_pickers.remove(&binding.root_key);
+            return false;
+        };
+        let root_key = binding.root_key;
+        let finish = move |path: Option<std::path::PathBuf>| {
+            let _ = sender.send(AppEvent::PathPickerDialogCompleted {
+                key: root_key,
+                path,
+            });
+        };
+
+        match binding.mode {
+            unbound_widgets::PathPickerMode::Directory => {
+                unbound_platform::pick_folder_async(config, finish);
+            }
+            unbound_widgets::PathPickerMode::File => {
+                unbound_platform::open_file_async(config, finish);
+            }
+            unbound_widgets::PathPickerMode::SaveFile => {
+                unbound_platform::save_file_async(config, finish);
+            }
+        }
+        true
+    }
+
     /// 将命中键反解为所属标签栏键与子热区类型（标签主体、关闭按钮或新建按钮）。
     fn resolve_tab_sub_hit(&self, node: u64) -> Option<(u64, TabSubHit)> {
         let owner = *self.hit_owners.get(&node)?;
@@ -24730,12 +25091,46 @@ impl<A: Application> AppRuntime<A> {
                 if self.handle_select_option_click(*node) {
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                     widget_consumed = true;
-                } else if self
-                    .resolve_mounted_widget_key(*node)
-                    .and_then(|owner| self.mounted_widgets.get(&owner))
-                    .is_some_and(|(_, widget)| widget.as_any().is::<unbound_widgets::SelectDesc>())
+                } else if self.trigger_managed_path_picker_browse(*node)
+                    || self
+                        .resolve_mounted_widget_key(*node)
+                        .and_then(|owner| self.mounted_widgets.get(&owner))
+                        .is_some_and(|(_, widget)| {
+                            widget.as_any().is::<unbound_widgets::SelectDesc>()
+                        })
                 {
                     widget_consumed = true;
+                }
+            }
+            AppEvent::PathPickerDialogCompleted { key, path } => {
+                let append_subdir = self.in_flight_path_pickers.remove(key).flatten();
+                let browse_key = unbound_widgets::PathPickerDesc::browse_key(*key);
+                let input_key = unbound_widgets::PathPickerDesc::input_key(*key);
+                // 对话框关闭后无论确认或取消均将焦点归还至触发源（浏览按钮）。
+                self.ctx.request_focus = Some((browse_key, FocusCause::Programmatic));
+                if let Some(selected) = path {
+                    let raw = selected.to_string_lossy();
+                    let mut final_path = unbound_widgets::normalize_path_input(&raw);
+                    if let Some(subdir) = append_subdir {
+                        final_path =
+                            unbound_widgets::append_subdir_if_missing(&final_path, &subdir);
+                    }
+                    self.ctx.set_text_input_value(input_key, final_path.clone());
+                    {
+                        let mut store = self.widget_state.borrow_mut();
+                        let runtime_state =
+                            store.entry::<crate::path_picker_dialog::PathPickerRuntimeState>(*key);
+                        runtime_state.last_committed = Some(final_path.clone());
+                    }
+                    let _ = self.sync_form_binding(input_key);
+                    let _ = self.form_bindings.apply_commit(
+                        input_key,
+                        &mut self.state as &mut dyn Any,
+                        &WidgetValue::Text(final_path),
+                    );
+                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                } else {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
             }
             AppEvent::PointerDown {
@@ -25115,6 +25510,105 @@ impl<A: Application> AppRuntime<A> {
                                 widget_consumed = true;
                                 clipboard_handled = true;
                             }
+                        } else if let Some(ti_desc) = widget
+                            .as_any()
+                            .downcast_ref::<unbound_widgets::TextInputDesc>()
+                        {
+                            let is_copy = *key == AppKey::Copy
+                                || (matches!(*key, AppKey::Character('c' | 'C'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            let is_cut = *key == AppKey::Cut
+                                || (matches!(*key, AppKey::Character('x' | 'X'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            let is_paste = *key == AppKey::Paste
+                                || (matches!(*key, AppKey::Character('v' | 'V'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            if is_copy {
+                                let copied = {
+                                    let mut store = self.widget_state.borrow_mut();
+                                    let st =
+                                        store.entry::<unbound_widgets::TextEditState>(target_key);
+                                    unbound_widgets::reduce_text_input(
+                                        ti_desc,
+                                        st,
+                                        &unbound_widgets::TextInputEvent::Copy,
+                                    )
+                                    .copied
+                                };
+                                if let Some(text) = copied {
+                                    self.ctx.clipboard_set(&text);
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
+                            } else if is_cut {
+                                let outcome = {
+                                    let mut store = self.widget_state.borrow_mut();
+                                    let st =
+                                        store.entry::<unbound_widgets::TextEditState>(target_key);
+                                    unbound_widgets::reduce_text_input(
+                                        ti_desc,
+                                        st,
+                                        &unbound_widgets::TextInputEvent::Cut,
+                                    )
+                                };
+                                if let Some(text) = outcome.cut {
+                                    self.ctx.clipboard_set(&text);
+                                }
+                                if outcome.changed {
+                                    if self.sync_form_binding(target_key) {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                    } else {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    }
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
+                            } else if is_paste {
+                                if !ti_desc.disabled
+                                    && !ti_desc.read_only
+                                    && let Some(clip) = self.ctx.clipboard_get()
+                                    && !clip.is_empty()
+                                {
+                                    let paste_text =
+                                        if self.path_picker_inputs.contains_key(&target_key) {
+                                            unbound_widgets::normalize_path_input(&clip)
+                                        } else {
+                                            clip
+                                        };
+                                    if !paste_text.is_empty() {
+                                        let w_evt =
+                                            unbound_widgets::WidgetInputEvent::Paste(paste_text);
+                                        let mut store = self.widget_state.borrow_mut();
+                                        let pasted = widget
+                                            .reduce_erased(target_key, rect, &w_evt, &mut store);
+                                        drop(store);
+                                        if pasted {
+                                            if self.sync_form_binding(target_key) {
+                                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                            } else {
+                                                widget_dirty =
+                                                    widget_dirty.merge(DirtyFlags::PAINT);
+                                            }
+                                        }
+                                    }
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
+                            }
+                        } else if matches!(*key, AppKey::Enter | AppKey::Character(' '))
+                            && !modifiers.ctrl
+                            && !modifiers.alt
+                            && !modifiers.meta
+                            && self.trigger_managed_path_picker_browse(target_key)
+                        {
+                            widget_consumed = true;
+                            clipboard_handled = true;
                         }
                         if !clipboard_handled {
                             let chord = key.chord(*modifiers);
@@ -25127,11 +25621,25 @@ impl<A: Application> AppRuntime<A> {
                                 target_key,
                                 &mut store,
                             );
+                            let pending_submit =
+                                widget.as_any().is::<unbound_widgets::TextInputDesc>()
+                                    && store
+                                        .get_mut::<unbound_widgets::TextEditState>(target_key)
+                                        .is_some_and(
+                                            unbound_widgets::TextEditState::take_pending_submit,
+                                        );
                             drop(store);
                             if let Some(copy_text) = pending_copy {
                                 self.ctx.clipboard_set(&copy_text);
                             }
-                            if changed {
+                            if pending_submit {
+                                if self.commit_text_input(target_key, true) {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                }
+                                widget_consumed = true;
+                            } else if changed {
                                 if self.sync_form_binding(target_key) {
                                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                                 } else {
@@ -25377,6 +25885,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn sync_focus_context(&mut self) {
+        let prev_focused = self.ctx.focused_id;
         let tree = self.collector.focus_tree();
         let focused = self.focus.focused();
         self.ctx.focused_id = focused;
@@ -25390,6 +25899,34 @@ impl<A: Application> AppRuntime<A> {
         self.collector
             .semantics
             .sync_focus(focused.map(FocusId::raw), self.focus.window_active());
+        if let Some(prev_fid) = prev_focused
+            && prev_focused != focused
+        {
+            let prev_key = prev_fid.raw();
+            if (self.path_picker_inputs.contains_key(&prev_key)
+                || self.form_bindings.contains_commit(prev_key))
+                && self.commit_text_input(prev_key, false)
+            {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::ALL);
+            }
+        }
+        if let Some(fid) = focused
+            && prev_focused != focused
+        {
+            let focused_key = fid.raw();
+            if !self.path_picker_inputs.contains_key(&focused_key)
+                && self.form_bindings.contains_commit(focused_key)
+            {
+                let baseline = self
+                    .widget_state
+                    .borrow()
+                    .get::<unbound_widgets::TextEditState>(focused_key)
+                    .map(|st| st.text().to_owned())
+                    .unwrap_or_default();
+                self.text_input_last_committed.insert(focused_key, baseline);
+            }
+        }
     }
 
     /// 判断指定 `UiWorld` 节点当前是否构成活跃的 Portal / 浮层边界。

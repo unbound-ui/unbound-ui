@@ -1,9 +1,10 @@
 //! 通用路径/文件夹选择输入组件（[`PathPickerDesc`]）与跨平台路径校验辅助函数。
 //!
-//! 适用于任何需要选择本地文件或目录的表单场景（安装目录、导出路径、工作区根目录等）：
-//! - 左侧为支持手动编辑的 [`TextInputDesc`]，内置路径有效性校验状态与错误/提示文案；
-//! - 右侧为紧凑的省略号（`...` / [`FluentIcon::MoreHorizontal`]）触发按钮，占用空间极小；
-//! - 提供零 I/O 纯函数 [`validate_path`]（跨平台路径合法性检查）与
+//! 适用于任何需要选择本地文件、保存目标或目录的表单场景（安装目录、导出路径、工作区根目录等）：
+//! - 左侧为支持手动编辑的 [`TextInputDesc`]，内置零 I/O 路径有效性校验状态与可本地化错误/提示文案；
+//! - 右侧浏览按钮支持按容器宽度在宽形态（文件夹图标 + 本地化浏览文案）与窄形态（`32×32px` 图标按钮 + 悬停提示/无障碍名称）间切换；
+//! - 提供零 I/O 纯函数 [`validate_path`]（跨平台路径合法性检查）、[`normalize_path_input`]（粘贴/提交路径规范化）、
+//!   [`resolve_path_picker_compact`]（带滞回区间的宽窄态判定）与
 //!   [`append_subdir_if_missing`]（选中目录末尾缺省子目录名时自动补全）。
 
 use unbound_icons::FluentIcon;
@@ -17,17 +18,27 @@ use crate::text_input::{TextInputDesc, ValidationState};
 /// 紧凑浏览按钮（`...`）的默认宽度（逻辑像素）。
 pub const PATH_PICKER_BROWSE_BUTTON_WIDTH: f32 = 32.0;
 
-/// 路径输入框与右侧 `...` 浏览按钮之间的默认水平间距（逻辑像素）。
+/// 路径输入框与右侧浏览按钮之间的默认水平间距（逻辑像素）。
 pub const PATH_PICKER_GAP: f32 = 6.0;
 
-/// 路径选择模式：选择目录或选择文件。
+/// 容器宽度低于该阈值时切换为窄形态（仅图标浏览按钮，逻辑像素）。
+pub const PATH_PICKER_COMPACT_BREAKPOINT: f32 = 340.0;
+
+/// 容器宽度达到或超过该阈值时切换为宽形态（图标 + 文案浏览按钮，逻辑像素）。
+///
+/// 与 [`PATH_PICKER_COMPACT_BREAKPOINT`] 之间形成 `20px` 滞回区间，防止临界宽度震荡。
+pub const PATH_PICKER_EXPANDED_BREAKPOINT: f32 = 360.0;
+
+/// 路径选择模式：选择目录、打开文件或保存文件。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PathPickerMode {
     /// 选择文件夹/目录路径。
     #[default]
     Directory,
-    /// 选择单个文件路径。
+    /// 选择单个已有文件路径。
     File,
+    /// 选择或输入要保存的目标文件路径。
+    SaveFile,
 }
 
 /// 跨平台路径静态校验错误分类（纯字符串检查，不执行任何磁盘 I/O）。
@@ -46,18 +57,92 @@ pub enum PathValidationError {
 }
 
 impl PathValidationError {
-    /// 返回面向用户的英文错误提示文案。
+    /// 返回面向用户的默认英文错误提示文案。
     #[must_use]
     pub fn message(&self) -> String {
-        match self {
-            Self::Empty => "Path cannot be empty".to_owned(),
-            Self::ControlCharacter => "Path contains control characters".to_owned(),
-            Self::InvalidCharacter(ch) => format!("Path contains invalid character '{ch}'"),
-            Self::TrailingDotOrSpace => "Path segment cannot end with a space or period".to_owned(),
-            Self::ReservedDeviceName(name) => {
-                format!("Path contains reserved device name '{name}'")
+        PathPickerLabels::default().format_validation_error(self)
+    }
+}
+
+/// 路径选择器的可本地化文案集合（零 I/O，默认英文）。
+///
+/// 上层应用（如 `unbound-app`）可依据当前区域设置注入对应语言的文案，
+/// 同时允许调用方覆盖单个占位符或提示文案。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathPickerLabels {
+    /// 目录模式默认占位文本（默认 `"Select a folder..."`）。
+    pub placeholder_directory: String,
+    /// 打开文件模式默认占位文本（默认 `"Select a file..."`）。
+    pub placeholder_file: String,
+    /// 保存文件模式默认占位文本（默认 `"Save file as..."`）。
+    pub placeholder_save_file: String,
+    /// 宽形态浏览按钮文案（默认 `"Browse..."`）。
+    pub browse_label: String,
+    /// 窄形态图标浏览按钮的悬停提示与无障碍名称（默认 `"Browse..."`）。
+    pub browse_tooltip: String,
+    /// 校验错误：路径为空（默认 `"Path cannot be empty"`）。
+    pub error_empty: String,
+    /// 校验错误：包含控制字符（默认 `"Path contains control characters"`）。
+    pub error_control_character: String,
+    /// 校验错误：包含非法字符，支持 `{ch}` 占位符（默认 `"Path contains invalid character '{ch}'"`）。
+    pub error_invalid_character: String,
+    /// 校验错误：分段以空格或点号结尾（默认 `"Path segment cannot end with a space or period"`）。
+    pub error_trailing_dot_or_space: String,
+    /// 校验错误：命中保留设备名，支持 `{name}` 占位符（默认 `"Path contains reserved device name '{name}'"`）。
+    pub error_reserved_device_name: String,
+}
+
+impl Default for PathPickerLabels {
+    fn default() -> Self {
+        Self {
+            placeholder_directory: "Select a folder...".to_owned(),
+            placeholder_file: "Select a file...".to_owned(),
+            placeholder_save_file: "Save file as...".to_owned(),
+            browse_label: "Browse...".to_owned(),
+            browse_tooltip: "Browse...".to_owned(),
+            error_empty: "Path cannot be empty".to_owned(),
+            error_control_character: "Path contains control characters".to_owned(),
+            error_invalid_character: "Path contains invalid character '{ch}'".to_owned(),
+            error_trailing_dot_or_space: "Path segment cannot end with a space or period"
+                .to_owned(),
+            error_reserved_device_name: "Path contains reserved device name '{name}'".to_owned(),
+        }
+    }
+}
+
+impl PathPickerLabels {
+    /// 返回指定 [`PathPickerMode`] 对应的默认占位文本。
+    #[must_use]
+    pub fn default_placeholder(&self, mode: PathPickerMode) -> &str {
+        match mode {
+            PathPickerMode::Directory => &self.placeholder_directory,
+            PathPickerMode::File => &self.placeholder_file,
+            PathPickerMode::SaveFile => &self.placeholder_save_file,
+        }
+    }
+
+    /// 将静态路径校验错误格式化为本地化提示文案（零磁盘 I/O）。
+    #[must_use]
+    pub fn format_validation_error(&self, error: &PathValidationError) -> String {
+        match error {
+            PathValidationError::Empty => self.error_empty.clone(),
+            PathValidationError::ControlCharacter => self.error_control_character.clone(),
+            PathValidationError::InvalidCharacter(ch) => self
+                .error_invalid_character
+                .replace("{ch}", &ch.to_string()),
+            PathValidationError::TrailingDotOrSpace => self.error_trailing_dot_or_space.clone(),
+            PathValidationError::ReservedDeviceName(name) => {
+                self.error_reserved_device_name.replace("{name}", name)
             }
         }
+    }
+
+    /// 判断给定占位符文本是否等于本文案集合中任意模式的默认占位符。
+    fn matches_any_default_placeholder(&self, text: &str) -> bool {
+        text.is_empty()
+            || text == self.placeholder_directory
+            || text == self.placeholder_file
+            || text == self.placeholder_save_file
     }
 }
 
@@ -88,13 +173,19 @@ impl PathValidationStatus {
         }
     }
 
-    /// 返回当前校验错误文案；有效时返回 `None`。
+    /// 返回当前校验错误文案（默认英文）；有效时返回 `None`。
     #[must_use]
     pub fn error_message(&self) -> Option<String> {
+        self.error_message_with_labels(&PathPickerLabels::default())
+    }
+
+    /// 使用指定 [`PathPickerLabels`] 返回本地化校验错误文案；有效时返回 `None`。
+    #[must_use]
+    pub fn error_message_with_labels(&self, labels: &PathPickerLabels) -> Option<String> {
         match self {
             Self::Valid => None,
-            Self::Empty => Some(PathValidationError::Empty.message()),
-            Self::Invalid(err) => Some(err.message()),
+            Self::Empty => Some(labels.format_validation_error(&PathValidationError::Empty)),
+            Self::Invalid(err) => Some(labels.format_validation_error(err)),
         }
     }
 }
@@ -193,6 +284,49 @@ pub fn evaluate_path_status(path: &str) -> PathValidationStatus {
     }
 }
 
+/// 规范化粘贴或提交的路径文本（零磁盘 I/O）。
+///
+/// 移除 `\r` 与 `\n`，剥离首尾空白以及成对的首尾双引号（`"..."`）或单引号（`'...'`），
+/// 兼容 Windows「复制文件地址」与 Shell 引用路径格式，同时完整保留路径内部空格与合法字符（如 `O'Brien`）。
+/// 不成对的单/双引号会原样保留，交由 [`validate_path`] 报错，避免误改用户输入。
+#[must_use]
+pub fn normalize_path_input(raw: &str) -> String {
+    let cleaned = if raw.contains(['\r', '\n']) {
+        raw.replace(['\r', '\n'], "")
+    } else {
+        raw.to_owned()
+    };
+    let trimmed = cleaned.trim();
+    let unquoted = if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    unquoted.trim().to_owned()
+}
+
+/// 按容器实测宽度与上一帧状态计算是否应采用窄形态（带 `20px` 滞回区间）。
+///
+/// - `container_width < PATH_PICKER_COMPACT_BREAKPOINT`（`340px`）：返回 `true`（窄形态）；
+/// - `container_width >= PATH_PICKER_EXPANDED_BREAKPOINT`（`360px`）：返回 `false`（宽形态）；
+/// - 处于 `340px..360px` 滞回区间或宽度未测量（`<= 0` / 非有限数）时保持 `was_compact`。
+#[must_use]
+pub fn resolve_path_picker_compact(container_width: f32, was_compact: bool) -> bool {
+    if !container_width.is_finite() || container_width <= 0.0 {
+        return was_compact;
+    }
+    if container_width < PATH_PICKER_COMPACT_BREAKPOINT {
+        true
+    } else if container_width >= PATH_PICKER_EXPANDED_BREAKPOINT {
+        false
+    } else {
+        was_compact
+    }
+}
+
 /// 若 `selected_dir` 末尾目录名不是 `subdir_name`（不区分大小写），则自动追加子目录名。
 ///
 /// 典型场景：用户在目录选择对话框中选中 `C:\Program Files` 后，自动补全为
@@ -238,7 +372,7 @@ pub fn append_subdir_if_missing(selected_dir: &str, subdir_name: &str) -> String
 
 /// 通用路径/文件夹选择输入组件描述符。
 ///
-/// 组合了可手动编辑的路径 [`TextInputDesc`]、内置路径校验提示文案与右侧紧凑 `...` 浏览按钮。
+/// 组合了可手动编辑的路径 [`TextInputDesc`]、内置路径校验提示文案与自适应浏览按钮。
 /// 宿主可通过 `ViewBuilder::path_picker` / `path_picker_bound` / `path_picker_action` 直接声明。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathPickerDesc {
@@ -248,7 +382,7 @@ pub struct PathPickerDesc {
     pub value: String,
     /// 路径为空时显示的占位提示文本。
     pub placeholder: String,
-    /// 选择模式（目录或文件）。
+    /// 选择模式（目录、打开文件或保存文件）。
     pub mode: PathPickerMode,
     /// 是否禁用整个路径选择器。
     pub disabled: bool,
@@ -256,13 +390,17 @@ pub struct PathPickerDesc {
     pub read_only: bool,
     /// 是否启用内置跨平台路径有效性自动校验（默认 `true`）。
     pub auto_validate: bool,
+    /// 是否允许空路径通过静态校验（默认 `false`，适用于可选路径字段）。
+    pub allow_empty: bool,
+    /// 是否始终为底部辅助/校验文案保留单行占位高度（默认 `false`）。
+    pub reserve_helper_height: bool,
     /// 外部显式指定的校验视觉态（为 [`ValidationState::None`] 且开启 `auto_validate` 时自动推导）。
     pub validation: ValidationState,
     /// 外部显式指定的错误提示文本（优先级高于内置校验错误文案）。
     pub error_text: Option<String>,
     /// 路径合法时展示的可选辅助说明文本。
     pub helper_text: Option<String>,
-    /// 浏览按钮的无障碍/提示文案（默认 `"Browse..."`）。
+    /// 浏览按钮的无障碍名称与悬停提示文案（默认 `"Browse..."`）。
     pub browse_tooltip: String,
     /// 右侧紧凑 `...` 浏览按钮的宽度（逻辑像素，默认 `32.0`）。
     pub browse_button_width: f32,
@@ -272,6 +410,8 @@ pub struct PathPickerDesc {
     pub radius: f32,
     /// 绘制深度键。
     pub z: u16,
+    /// 本地化文案集合（默认英文）。
+    pub labels: PathPickerLabels,
 }
 
 impl Default for PathPickerDesc {
@@ -284,22 +424,26 @@ impl PathPickerDesc {
     /// 以默认目录选择模式构造路径选择器描述符。
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self {
+        let labels = PathPickerLabels::default();
         Self {
             rect: Rect::ZERO,
             value: value.into(),
-            placeholder: "Select a folder...".to_owned(),
+            placeholder: labels.placeholder_directory.clone(),
             mode: PathPickerMode::Directory,
             disabled: false,
             read_only: false,
             auto_validate: true,
+            allow_empty: false,
+            reserve_helper_height: false,
             validation: ValidationState::None,
             error_text: None,
             helper_text: None,
-            browse_tooltip: "Browse...".to_owned(),
+            browse_tooltip: labels.browse_tooltip.clone(),
             browse_button_width: PATH_PICKER_BROWSE_BUTTON_WIDTH,
             gap: PATH_PICKER_GAP,
             radius: CornerRole::Control.base_radius(),
             z: 700,
+            labels,
         }
     }
 
@@ -311,12 +455,20 @@ impl PathPickerDesc {
             .with_placeholder("Select a folder...")
     }
 
-    /// 构造文件选择器快捷预设。
+    /// 构造打开文件选择器快捷预设。
     #[must_use]
     pub fn file(value: impl Into<String>) -> Self {
         Self::new(value)
             .with_mode(PathPickerMode::File)
             .with_placeholder("Select a file...")
+    }
+
+    /// 构造保存文件选择器快捷预设。
+    #[must_use]
+    pub fn save_file(value: impl Into<String>) -> Self {
+        Self::new(value)
+            .with_mode(PathPickerMode::SaveFile)
+            .with_placeholder("Save file as...")
     }
 
     /// 设置显式布局矩形。
@@ -333,7 +485,7 @@ impl PathPickerDesc {
         self
     }
 
-    /// 设置路径选择模式（目录或文件）。
+    /// 设置路径选择模式（目录、打开文件或保存文件）。
     #[must_use]
     pub const fn with_mode(mut self, mode: PathPickerMode) -> Self {
         self.mode = mode;
@@ -358,6 +510,20 @@ impl PathPickerDesc {
     #[must_use]
     pub const fn with_auto_validate(mut self, enabled: bool) -> Self {
         self.auto_validate = enabled;
+        self
+    }
+
+    /// 设置是否允许空路径通过静态校验（默认 `false`）。
+    #[must_use]
+    pub const fn with_allow_empty(mut self, allow_empty: bool) -> Self {
+        self.allow_empty = allow_empty;
+        self
+    }
+
+    /// 设置是否始终保留底部辅助/校验文案单行占位高度（默认 `false`）。
+    #[must_use]
+    pub const fn with_reserve_helper_height(mut self, reserve: bool) -> Self {
+        self.reserve_helper_height = reserve;
         self
     }
 
@@ -391,14 +557,39 @@ impl PathPickerDesc {
         self
     }
 
-    /// 设置浏览按钮提示文案。
+    /// 设置浏览按钮的无障碍名称与提示文案。
     #[must_use]
     pub fn with_browse_tooltip(mut self, tooltip: impl Into<String>) -> Self {
         self.browse_tooltip = tooltip.into();
         self
     }
 
-    /// 自定义右侧 `...` 浏览按钮宽度（最小钳制至 `24.0`）。
+    /// 注入本地化文案集合。
+    ///
+    /// 若 `placeholder` 或 `browse_tooltip` 仍保持旧文案集合的默认值（或为空），
+    /// 会同步切换为新文案集合中的对应值；调用方显式覆写的自定义文案会原样保留。
+    #[must_use]
+    pub fn with_labels(mut self, labels: PathPickerLabels) -> Self {
+        if self
+            .labels
+            .matches_any_default_placeholder(&self.placeholder)
+        {
+            self.placeholder = labels.default_placeholder(self.mode).to_owned();
+        }
+        if self.browse_tooltip.is_empty() || self.browse_tooltip == self.labels.browse_tooltip {
+            self.browse_tooltip = labels.browse_tooltip.clone();
+        }
+        self.labels = labels;
+        self
+    }
+
+    /// 判断当前描述符是否已注入非默认的自定义 [`PathPickerLabels`]。
+    #[must_use]
+    pub fn has_custom_labels(&self) -> bool {
+        self.labels != PathPickerLabels::default()
+    }
+
+    /// 自定义右侧紧凑 `...` 浏览按钮宽度（最小钳制至 `24.0`）。
     #[must_use]
     pub fn with_browse_button_width(mut self, width: f32) -> Self {
         self.browse_button_width = width.max(24.0);
@@ -432,7 +623,7 @@ impl PathPickerDesc {
         root_key ^ 0x5041_5448_494E
     }
 
-    /// 派生右侧 `...` 浏览按钮的确定性子节点键。
+    /// 派生右侧浏览按钮的确定性子节点键。
     #[must_use]
     pub const fn browse_key(root_key: u64) -> u64 {
         root_key ^ 0x5041_5448_4252
@@ -444,7 +635,27 @@ impl PathPickerDesc {
         root_key ^ 0x5041_5448_484C
     }
 
-    /// 结合当前文本与显式覆盖规则，解析最终生效的校验视觉态与提示文本。
+    /// 返回当前生效的浏览按钮悬停提示与无障碍名称。
+    #[must_use]
+    pub fn effective_browse_tooltip(&self) -> &str {
+        if self.browse_tooltip.is_empty() {
+            &self.labels.browse_tooltip
+        } else {
+            &self.browse_tooltip
+        }
+    }
+
+    /// 返回当前生效的宽形态浏览按钮文案。
+    #[must_use]
+    pub fn effective_browse_label(&self) -> &str {
+        if self.labels.browse_label.is_empty() {
+            self.effective_browse_tooltip()
+        } else {
+            &self.labels.browse_label
+        }
+    }
+
+    /// 结合当前文本与显式覆盖规则，解析最终生效的校验视觉态与本地化提示文本。
     #[must_use]
     pub fn effective_validation(&self, current_text: &str) -> (ValidationState, Option<String>) {
         if let Some(err) = self.error_text.as_ref().filter(|s| !s.is_empty()) {
@@ -461,8 +672,14 @@ impl PathPickerDesc {
 
         if self.auto_validate {
             let status = evaluate_path_status(current_text);
+            if matches!(status, PathValidationStatus::Empty) && self.allow_empty {
+                return (ValidationState::None, self.helper_text.clone());
+            }
             if !status.is_valid() {
-                return (status.validation_state(), status.error_message());
+                return (
+                    status.validation_state(),
+                    status.error_message_with_labels(&self.labels),
+                );
             }
         }
 
@@ -484,7 +701,7 @@ impl PathPickerDesc {
         input
     }
 
-    /// 构造右侧紧凑 `...` 省略号图标浏览按钮的 [`ButtonDesc`]。
+    /// 构造窄形态紧凑 `32×32px` 图标浏览按钮的 [`ButtonDesc`]，并透传可访问名称。
     #[must_use]
     pub fn browse_button_desc(&self) -> ButtonDesc {
         let mut btn = ButtonDesc::new(
@@ -494,16 +711,46 @@ impl PathPickerDesc {
         .with_variant(ButtonVariant::Secondary)
         .with_size(ButtonSize::Md)
         .with_shell_icon(FluentIcon::MoreHorizontal)
+        .with_accessible_name(self.effective_browse_tooltip())
         .with_radius(self.radius)
         .with_shadow(0.0);
         btn.z = self.z;
         btn
+    }
+
+    /// 构造宽形态展开浏览按钮的 [`ButtonDesc`]（文件夹图标 + 本地化浏览文案）。
+    #[must_use]
+    pub fn expanded_browse_button_desc(&self) -> ButtonDesc {
+        let mut btn = ButtonDesc::new(
+            Rect::new(0.0, 0.0, 0.0, INPUT_HEIGHT),
+            self.effective_browse_label(),
+        )
+        .with_variant(ButtonVariant::Secondary)
+        .with_size(ButtonSize::Md)
+        .with_shell_icon(FluentIcon::FolderOpen)
+        .with_accessible_name(self.effective_browse_tooltip())
+        .with_radius(self.radius)
+        .with_shadow(0.0);
+        btn.z = self.z;
+        btn
+    }
+
+    /// 按当前宽/窄展示形态构造对应的浏览按钮 [`ButtonDesc`]。
+    #[must_use]
+    pub fn browse_button_desc_for_compact(&self, compact: bool) -> ButtonDesc {
+        if compact {
+            self.browse_button_desc()
+        } else {
+            self.expanded_browse_button_desc()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ControlState;
+    use crate::button::emit_button;
 
     #[test]
     fn validate_path_accepts_valid_windows_and_posix_paths() {
@@ -611,7 +858,179 @@ mod tests {
         let btn = picker.browse_button_desc();
         assert_eq!(btn.shadow, 0.0);
         assert_eq!(btn.rect.width(), PATH_PICKER_BROWSE_BUTTON_WIDTH);
+        assert_eq!(btn.rect.height(), INPUT_HEIGHT);
         assert_eq!(btn.shell_icon, Some(FluentIcon::MoreHorizontal));
         assert!(btn.label.is_empty());
+        assert_eq!(btn.effective_accessible_name(), "Browse...");
+    }
+
+    #[test]
+    fn save_file_mode_allow_empty_and_reserve_helper_height_defaults_and_builders() {
+        let picker = PathPickerDesc::save_file("");
+        assert_eq!(picker.mode, PathPickerMode::SaveFile);
+        assert_eq!(picker.placeholder, "Save file as...");
+        assert!(!picker.allow_empty);
+        assert!(!picker.reserve_helper_height);
+        assert_eq!(
+            picker.effective_validation(""),
+            (
+                ValidationState::Error,
+                Some("Path cannot be empty".to_owned())
+            )
+        );
+
+        let optional = picker
+            .with_allow_empty(true)
+            .with_reserve_helper_height(true)
+            .with_helper_text("Optional export file");
+        assert!(optional.allow_empty);
+        assert!(optional.reserve_helper_height);
+        assert_eq!(
+            optional.effective_validation(""),
+            (
+                ValidationState::None,
+                Some("Optional export file".to_owned())
+            )
+        );
+        assert_eq!(
+            optional.effective_validation("   \t "),
+            (
+                ValidationState::None,
+                Some("Optional export file".to_owned())
+            )
+        );
+        // 即使允许空路径，非空但非法字符的路径仍应报错。
+        let (state, msg) = optional.effective_validation(r"C:\out<bad>.zip");
+        assert_eq!(state, ValidationState::Error);
+        assert_eq!(msg.as_deref(), Some("Path contains invalid character '<'"));
+    }
+
+    #[test]
+    fn labels_format_all_five_validation_errors_and_preserve_custom_overrides() {
+        let custom = PathPickerLabels {
+            placeholder_directory: "Choose directory".to_owned(),
+            placeholder_file: "Choose file".to_owned(),
+            placeholder_save_file: "Choose save target".to_owned(),
+            browse_label: "Locate...".to_owned(),
+            browse_tooltip: "Locate path".to_owned(),
+            error_empty: "Empty path".to_owned(),
+            error_control_character: "Control char found".to_owned(),
+            error_invalid_character: "Bad char [{ch}]".to_owned(),
+            error_trailing_dot_or_space: "Trailing dot/space".to_owned(),
+            error_reserved_device_name: "Reserved [{name}]".to_owned(),
+        };
+
+        assert_eq!(
+            custom.format_validation_error(&PathValidationError::Empty),
+            "Empty path"
+        );
+        assert_eq!(
+            custom.format_validation_error(&PathValidationError::ControlCharacter),
+            "Control char found"
+        );
+        assert_eq!(
+            custom.format_validation_error(&PathValidationError::InvalidCharacter('?')),
+            "Bad char [?]"
+        );
+        assert_eq!(
+            custom.format_validation_error(&PathValidationError::TrailingDotOrSpace),
+            "Trailing dot/space"
+        );
+        assert_eq!(
+            custom.format_validation_error(&PathValidationError::ReservedDeviceName(
+                "NUL".to_owned()
+            )),
+            "Reserved [NUL]"
+        );
+
+        // 未显式覆写占位符与 tooltip 时，注入 labels 应同步更新。
+        let localized = PathPickerDesc::save_file("").with_labels(custom.clone());
+        assert!(localized.has_custom_labels());
+        assert_eq!(localized.placeholder, "Choose save target");
+        assert_eq!(localized.browse_tooltip, "Locate path");
+        assert_eq!(
+            localized.effective_validation(""),
+            (ValidationState::Error, Some("Empty path".to_owned()))
+        );
+        assert_eq!(
+            localized.effective_validation(r"C:\Users\NUL\out.txt"),
+            (ValidationState::Error, Some("Reserved [NUL]".to_owned()))
+        );
+
+        // 显式覆写的占位符与 tooltip 应在注入 labels 后保持原样。
+        let kept = PathPickerDesc::file("")
+            .with_placeholder("Custom package path")
+            .with_browse_tooltip("Pick package")
+            .with_labels(custom);
+        assert_eq!(kept.placeholder, "Custom package path");
+        assert_eq!(kept.browse_tooltip, "Pick package");
+    }
+
+    #[test]
+    fn normalize_path_input_strips_quotes_whitespace_and_newlines_safely() {
+        assert_eq!(
+            normalize_path_input("  \"C:\\Program Files\\My App\\demo.exe\"  \r\n"),
+            r"C:\Program Files\My App\demo.exe"
+        );
+        assert_eq!(
+            normalize_path_input("  '/Users/alice/My Docs/report.pdf'\n"),
+            "/Users/alice/My Docs/report.pdf"
+        );
+        // 保留路径内部单引号与空格。
+        assert_eq!(
+            normalize_path_input(r"C:\Users\O'Brien\My Docs\file.txt"),
+            r"C:\Users\O'Brien\My Docs\file.txt"
+        );
+        // 不成对引号不剥离也不 panic。
+        assert_eq!(normalize_path_input("\""), "\"");
+        assert_eq!(normalize_path_input("'"), "'");
+        assert_eq!(normalize_path_input(r#""C:\unclosed"#), r#""C:\unclosed"#);
+        // 空引号与纯空白折叠为空串。
+        assert_eq!(normalize_path_input("\"\""), "");
+        assert_eq!(normalize_path_input("''"), "");
+        assert_eq!(normalize_path_input("  \r\n\t  "), "");
+        // 剥离引号内首尾空白。
+        assert_eq!(
+            normalize_path_input("  '  /opt/my app  ' \r\n"),
+            "/opt/my app"
+        );
+    }
+
+    #[test]
+    fn browse_button_compact_and_expanded_variants_and_hysteresis() {
+        let picker =
+            PathPickerDesc::directory(r"C:\Apps").with_browse_tooltip("Choose destination folder");
+
+        let compact = picker.browse_button_desc_for_compact(true);
+        assert_eq!(compact.rect.width(), PATH_PICKER_BROWSE_BUTTON_WIDTH);
+        assert_eq!(compact.rect.height(), INPUT_HEIGHT);
+        assert!(compact.label.is_empty());
+        assert_eq!(compact.shell_icon, Some(FluentIcon::MoreHorizontal));
+        assert_eq!(
+            compact.effective_accessible_name(),
+            "Choose destination folder"
+        );
+        let out = emit_button(1, &compact, ControlState::default(), &mut []);
+        assert_eq!(
+            out.a11y.as_ref().map(|node| node.label.as_str()),
+            Some("Choose destination folder")
+        );
+
+        let expanded = picker.browse_button_desc_for_compact(false);
+        assert_eq!(expanded.label, "Browse...");
+        assert_eq!(expanded.shell_icon, Some(FluentIcon::FolderOpen));
+        assert_eq!(expanded.rect.height(), INPUT_HEIGHT);
+        assert_eq!(
+            expanded.effective_accessible_name(),
+            "Choose destination folder"
+        );
+
+        // 宽窄滞回区间（340px..360px）保持上一态，防临界震荡。
+        assert!(resolve_path_picker_compact(339.0, false));
+        assert!(!resolve_path_picker_compact(360.0, true));
+        assert!(resolve_path_picker_compact(350.0, true));
+        assert!(!resolve_path_picker_compact(350.0, false));
+        assert!(resolve_path_picker_compact(0.0, true));
+        assert!(!resolve_path_picker_compact(f32::NAN, false));
     }
 }
