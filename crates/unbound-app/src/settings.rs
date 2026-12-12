@@ -376,7 +376,9 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                         title_weight,
                     );
                 });
-                row.row_start(mix_key(raw_key, 0x5E77_0005), 8.0, |right| control(right, raw_key));
+                row.row_start(mix_key(raw_key, 0x5E77_0005), 8.0, |right| {
+                    control(right, raw_key)
+                });
             } else {
                 row.row_space_between_safe(mix_key(raw_key, 0x5E77_0001), 12.0, |r| {
                     text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0002), 2.0, |left| {
@@ -389,7 +391,9 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                             title_weight,
                         );
                     });
-                    r.row_center(mix_key(raw_key, 0x5E77_0005), 8.0, |right| control(right, raw_key));
+                    r.row_center(mix_key(raw_key, 0x5E77_0005), 8.0, |right| {
+                        control(right, raw_key)
+                    });
                 });
             }
         })
@@ -502,43 +506,55 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
 
         self.view.container(raw_key, row_desc, |row| {
             if narrow {
-                row.row_start(mix_key(raw_key, 0x5E77_0001), geo::SETTINGS_ROW_ICON_GAP, |r| {
-                    r.add_with_layout(
-                        mix_key(raw_key, 0x5E77_0002),
-                        icon_layout,
-                        SettingsIconSlotWidget::new(icon_slot),
-                    );
-                    text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
-                        emit_wrapped_row_labels(
-                            left,
-                            mix_key(raw_key, 0x5E77_0004),
-                            mix_key(raw_key, 0x5E77_0005),
-                            title,
-                            subtitle,
-                            title_weight,
+                row.row_start(
+                    mix_key(raw_key, 0x5E77_0001),
+                    geo::SETTINGS_ROW_ICON_GAP,
+                    |r| {
+                        r.add_with_layout(
+                            mix_key(raw_key, 0x5E77_0002),
+                            icon_layout,
+                            SettingsIconSlotWidget::new(icon_slot),
                         );
-                    });
+                        text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
+                            emit_wrapped_row_labels(
+                                left,
+                                mix_key(raw_key, 0x5E77_0004),
+                                mix_key(raw_key, 0x5E77_0005),
+                                title,
+                                subtitle,
+                                title_weight,
+                            );
+                        });
+                    },
+                );
+                row.row_start(mix_key(raw_key, 0x5E77_0006), 8.0, |right| {
+                    control(right, raw_key)
                 });
-                row.row_start(mix_key(raw_key, 0x5E77_0006), 8.0, |right| control(right, raw_key));
             } else {
-                row.row_start(mix_key(raw_key, 0x5E77_0001), geo::SETTINGS_ROW_ICON_GAP, |r| {
-                    r.add_with_layout(
-                        mix_key(raw_key, 0x5E77_0002),
-                        icon_layout,
-                        SettingsIconSlotWidget::new(icon_slot),
-                    );
-                    text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
-                        emit_wrapped_row_labels(
-                            left,
-                            mix_key(raw_key, 0x5E77_0004),
-                            mix_key(raw_key, 0x5E77_0005),
-                            title,
-                            subtitle,
-                            title_weight,
+                row.row_start(
+                    mix_key(raw_key, 0x5E77_0001),
+                    geo::SETTINGS_ROW_ICON_GAP,
+                    |r| {
+                        r.add_with_layout(
+                            mix_key(raw_key, 0x5E77_0002),
+                            icon_layout,
+                            SettingsIconSlotWidget::new(icon_slot),
                         );
-                    });
-                    r.row_center(mix_key(raw_key, 0x5E77_0006), 8.0, |right| control(right, raw_key));
-                });
+                        text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
+                            emit_wrapped_row_labels(
+                                left,
+                                mix_key(raw_key, 0x5E77_0004),
+                                mix_key(raw_key, 0x5E77_0005),
+                                title,
+                                subtitle,
+                                title_weight,
+                            );
+                        });
+                        r.row_center(mix_key(raw_key, 0x5E77_0006), 8.0, |right| {
+                            control(right, raw_key)
+                        });
+                    },
+                );
             }
         })
     }
@@ -2832,7 +2848,12 @@ mod tests {
             }
         }
 
-        let mut rt = AppRuntime::new(TestApp { actions: Vec::new() }, Vec2::new(1000.0, 700.0));
+        let mut rt = AppRuntime::new(
+            TestApp {
+                actions: Vec::new(),
+            },
+            Vec2::new(1000.0, 700.0),
+        );
         rt.frame(0.0);
 
         let src_key = mix_key(mix_key(210, 0xca2d_0001), 2);

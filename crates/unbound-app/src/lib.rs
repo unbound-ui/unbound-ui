@@ -6949,7 +6949,9 @@ impl<'a> ViewBuilder<'a> {
         let node = self.button(raw_key, desc);
         // 必须在节点建树之后读取实际落盘键（若发生重键去重，确保动作绑定到真实命中键上）
         let actual_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
-        self.widget_state.borrow_mut().insert_state(actual_key, action);
+        self.widget_state
+            .borrow_mut()
+            .insert_state(actual_key, action);
         node
     }
 
@@ -6963,7 +6965,9 @@ impl<'a> ViewBuilder<'a> {
         let raw_key = key.into_u64();
         let node = self.icon_button(raw_key, desc);
         let actual_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
-        self.widget_state.borrow_mut().insert_state(actual_key, action);
+        self.widget_state
+            .borrow_mut()
+            .insert_state(actual_key, action);
         node
     }
 
@@ -6977,7 +6981,9 @@ impl<'a> ViewBuilder<'a> {
         let raw_key = key.into_u64();
         let node = self.color_swatch(raw_key, desc);
         let actual_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
-        self.widget_state.borrow_mut().insert_state(actual_key, action);
+        self.widget_state
+            .borrow_mut()
+            .insert_state(actual_key, action);
         node
     }
 
