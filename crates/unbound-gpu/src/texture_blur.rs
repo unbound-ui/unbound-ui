@@ -33,35 +33,69 @@ fn normalize_uv_bits(value: f32) -> u32 {
     cleaned.to_bits()
 }
 
-/// 零拷贝模糊源纹理缓存键：区分整张纹理槽位与图集页内的不同归一化 UV 子区域。
+/// 将模糊半径归一化并按 `0.01` 逻辑像素步进量化（`0..=12800`），避免浮点微抖导致缓存键抖动。
+#[must_use]
+pub fn quantize_blur_radius(radius: f32) -> u32 {
+    let clamped = if radius.is_finite() {
+        radius.clamp(0.0, DEFAULT_MAX_BLUR_RADIUS)
+    } else {
+        0.0
+    };
+    (clamped * 100.0).round() as u32
+}
+
+/// 零拷贝模糊源纹理缓存键：区分源纹理槽位、图集页内归一化 UV 子区域以及量化模糊半径。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureBlurSourceKey {
     /// 源纹理 Bindless 槽位索引。
     pub source_slot: u32,
     /// 归一化源区域 `[u, v, w, h]` 的 IEEE-754 位模式（`-0.0` 已归一化为 `0.0`）。
     pub uv_rect_bits: [u32; 4],
+    /// 归一化并按 `0.01` 逻辑像素量化后的模糊半径（`0` 表示未指定半径或直通）。
+    pub radius_centipx: u32,
 }
 
 impl TextureBlurSourceKey {
     /// 全幅归一化 UV 矩形常量 `[0.0, 0.0, 1.0, 1.0]`。
     pub const FULL_UV_RECT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
-    /// 构造整张纹理（全幅 `[0.0, 0.0, 1.0, 1.0]`）对应的模糊缓存键。
+    /// 构造整张纹理（全幅 `[0.0, 0.0, 1.0, 1.0]`）对应的默认模糊缓存键（`radius_centipx = 0`）。
     #[must_use]
     pub fn full(source_slot: u32) -> Self {
+        Self::full_with_radius(source_slot, 0.0)
+    }
+
+    /// 构造整张纹理（全幅 `[0.0, 0.0, 1.0, 1.0]`）及指定模糊半径对应的缓存键。
+    #[must_use]
+    pub fn full_with_radius(source_slot: u32, radius: f32) -> Self {
         Self {
             source_slot,
             uv_rect_bits: Self::FULL_UV_RECT.map(f32::to_bits),
+            radius_centipx: quantize_blur_radius(radius),
         }
     }
 
-    /// 构造指定图集子区域对应的模糊缓存键（自动将 `-0.0` 与非有限值归一化为 `0.0`）。
+    /// 构造指定图集子区域对应的默认模糊缓存键（自动将 `-0.0` 与非有限值归一化为 `0.0`）。
     #[must_use]
     pub fn sub_rect(source_slot: u32, uv_rect: [f32; 4]) -> Self {
+        Self::sub_rect_with_radius(source_slot, uv_rect, 0.0)
+    }
+
+    /// 构造指定图集子区域及模糊半径对应的缓存键（自动将 `-0.0` 与非有限值归一化为 `0.0`）。
+    #[must_use]
+    pub fn sub_rect_with_radius(source_slot: u32, uv_rect: [f32; 4], radius: f32) -> Self {
         Self {
             source_slot,
             uv_rect_bits: uv_rect.map(normalize_uv_bits),
+            radius_centipx: quantize_blur_radius(radius),
         }
+    }
+
+    /// 附带量化模糊半径返回新的缓存键。
+    #[must_use]
+    pub fn with_radius(mut self, radius: f32) -> Self {
+        self.radius_centipx = quantize_blur_radius(radius);
+        self
     }
 
     /// 当前键是否指向全幅 `[0.0, 0.0, 1.0, 1.0]` 源纹理。
@@ -74,6 +108,12 @@ impl TextureBlurSourceKey {
     #[must_use]
     pub fn uv_rect(&self) -> [f32; 4] {
         self.uv_rect_bits.map(f32::from_bits)
+    }
+
+    /// 还原量化后的逻辑像素模糊半径。
+    #[must_use]
+    pub fn radius(&self) -> f32 {
+        self.radius_centipx as f32 / 100.0
     }
 }
 
@@ -471,7 +511,7 @@ impl TextureBlurSlotTracker {
         params: TextureBlurParams,
     ) -> TextureBlurSyncDecision {
         self.evaluate_region(
-            TextureBlurSourceKey::full(source_slot),
+            TextureBlurSourceKey::full_with_radius(source_slot, params.radius),
             width,
             height,
             source_generation,
@@ -498,7 +538,10 @@ impl TextureBlurSlotTracker {
         }
         if let Some(entry) = self.entries.get(&key) {
             if entry.width == width && entry.height == height {
-                if entry.source_generation == source_generation && entry.params == norm {
+                if entry.source_generation == source_generation
+                    && quantize_blur_radius(entry.params.radius)
+                        == quantize_blur_radius(norm.radius)
+                {
                     return TextureBlurSyncDecision::Cached {
                         output_slot: entry.output_slot,
                     };
@@ -539,7 +582,7 @@ impl TextureBlurSlotTracker {
         params: TextureBlurParams,
     ) {
         let _ = self.commit_region(
-            TextureBlurSourceKey::full(source_slot),
+            TextureBlurSourceKey::full_with_radius(source_slot, params.radius),
             output_slot,
             width,
             height,
@@ -595,10 +638,20 @@ impl TextureBlurSlotTracker {
         evicted
     }
 
-    /// 查询全幅源槽位当前绑定的模糊输出槽位。
+    /// 查询全幅源槽位当前绑定的模糊输出槽位（存在多半径时返回最近使用的全幅条目）。
     #[must_use]
     pub fn output_slot_for(&self, source_slot: u32) -> Option<u32> {
-        self.output_slot_for_region(TextureBlurSourceKey::full(source_slot))
+        self.entries
+            .iter()
+            .filter(|(k, _)| k.source_slot == source_slot && k.is_full())
+            .max_by_key(|(_, entry)| entry.last_used_seq)
+            .map(|(_, entry)| entry.output_slot)
+    }
+
+    /// 按指定模糊半径查询全幅源槽位当前绑定的模糊输出槽位。
+    #[must_use]
+    pub fn output_slot_for_radius(&self, source_slot: u32, radius: f32) -> Option<u32> {
+        self.output_slot_for_region(TextureBlurSourceKey::full_with_radius(source_slot, radius))
     }
 
     /// 查询指定源子区域键当前绑定的模糊输出槽位。
@@ -607,11 +660,16 @@ impl TextureBlurSlotTracker {
         self.entries.get(&key).map(|entry| entry.output_slot)
     }
 
-    /// 移除指定全幅源槽位的映射并返回需要延迟销毁的模糊输出槽位。
+    /// 移除指定全幅源槽位的一条映射并返回需要延迟销毁的模糊输出槽位；
+    /// 若同一源槽位存在多半径或子区域缓存，请使用 [`Self::remove_all_for_source`]。
     pub fn remove_source(&mut self, source_slot: u32) -> Option<u32> {
-        self.entries
-            .remove(&TextureBlurSourceKey::full(source_slot))
-            .map(|entry| entry.output_slot)
+        let victim = self
+            .entries
+            .iter()
+            .filter(|(k, _)| k.source_slot == source_slot && k.is_full())
+            .max_by_key(|(_, entry)| entry.last_used_seq)
+            .map(|(k, _)| *k)?;
+        self.entries.remove(&victim).map(|entry| entry.output_slot)
     }
 
     /// 移除指定源槽位下的全部全幅及子区域映射，并返回全部待销毁的模糊输出槽位。
@@ -895,5 +953,71 @@ mod tests {
         removed.sort_unstable();
         assert_eq!(removed, vec![60, 62]);
         assert_eq!(tracker.output_slot_for(48), Some(59));
+    }
+
+    #[test]
+    fn source_key_isolates_different_radii_and_reuses_same_quantized_radius() {
+        let k_small = TextureBlurSourceKey::full_with_radius(50, 8.0);
+        let k_small_jitter = TextureBlurSourceKey::full_with_radius(50, 8.0004);
+        let k_large = TextureBlurSourceKey::full_with_radius(50, 56.0);
+        assert_eq!(k_small, k_small_jitter);
+        assert_ne!(k_small, k_large);
+        assert_eq!(k_small.radius_centipx, 800);
+        assert_eq!(k_large.radius_centipx, 5600);
+        assert!((k_large.radius() - 56.0).abs() < 1e-4);
+
+        // 非有限与负半径均归一化为 0，超上限半径钳位到 DEFAULT_MAX_BLUR_RADIUS。
+        assert_eq!(quantize_blur_radius(-4.0), 0);
+        assert_eq!(quantize_blur_radius(f32::NAN), 0);
+        assert_eq!(
+            quantize_blur_radius(DEFAULT_MAX_BLUR_RADIUS + 40.0),
+            quantize_blur_radius(DEFAULT_MAX_BLUR_RADIUS)
+        );
+
+        let mut tracker = TextureBlurSlotTracker::new();
+        let params_small = TextureBlurParams::new(8.0);
+        let params_large = TextureBlurParams::new(56.0);
+        let params_small_dark = TextureBlurParams::new(8.0002).with_darken_alpha(0.4);
+
+        assert!(matches!(
+            tracker.evaluate(50, 1280, 720, 1, params_small),
+            TextureBlurSyncDecision::AllocateAndBlur {
+                stale_output_slot: None,
+                ..
+            }
+        ));
+        tracker.commit(50, 70, 1280, 720, 1, params_small);
+
+        // 同源不同半径必须独立分配，不得覆写或复用 8.0 的槽位。
+        assert!(matches!(
+            tracker.evaluate(50, 1280, 720, 1, params_large),
+            TextureBlurSyncDecision::AllocateAndBlur {
+                stale_output_slot: None,
+                ..
+            }
+        ));
+        tracker.commit(50, 71, 1280, 720, 1, params_large);
+
+        // 两个半径各自 100% 命中缓存（含微小浮点抖动及不同暗化叠层）。
+        assert_eq!(
+            tracker.evaluate(50, 1280, 720, 1, params_small),
+            TextureBlurSyncDecision::Cached { output_slot: 70 }
+        );
+        assert_eq!(
+            tracker.evaluate(50, 1280, 720, 1, params_small_dark),
+            TextureBlurSyncDecision::Cached { output_slot: 70 }
+        );
+        assert_eq!(
+            tracker.evaluate(50, 1280, 720, 1, params_large),
+            TextureBlurSyncDecision::Cached { output_slot: 71 }
+        );
+        assert_eq!(tracker.output_slot_for_radius(50, 8.0), Some(70));
+        assert_eq!(tracker.output_slot_for_radius(50, 56.0), Some(71));
+
+        // 源槽位释放时一次性清理全部半径的输出槽位。
+        let mut removed = tracker.remove_all_for_source(50);
+        removed.sort_unstable();
+        assert_eq!(removed, vec![70, 71]);
+        assert!(tracker.is_empty());
     }
 }

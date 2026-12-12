@@ -178,10 +178,14 @@ pub struct TextureBlurRequest {
 }
 
 impl TextureBlurRequest {
-    /// 返回该模糊请求对应的归一化源缓存键。
+    /// 返回该模糊请求对应的归一化源缓存键（含源槽位、归一化 UV 子区域与量化半径）。
     #[must_use]
     pub fn source_key(&self) -> TextureBlurSourceKey {
-        TextureBlurSourceKey::sub_rect(self.source_slot, self.source_uv_rect)
+        TextureBlurSourceKey::sub_rect_with_radius(
+            self.source_slot,
+            self.source_uv_rect,
+            self.params.radius,
+        )
     }
 }
 
@@ -1366,13 +1370,27 @@ impl AssetHub {
             .retain(|key| key.source_slot != source_slot);
     }
 
-    /// 查询源纹理槽位（外部纹理或视频表面）当前绑定的零拷贝模糊输出槽位。
+    /// 清除指定源纹理槽位下全部（含多半径与子区域）零拷贝模糊输出槽位映射。
+    pub fn clear_blurred_texture_slots_for_source(&mut self, source_slot: u32) {
+        self.remove_blurred_slots_for_source(source_slot);
+    }
+
+    /// 查询源纹理槽位（外部纹理或视频表面）当前绑定的默认零拷贝模糊输出槽位。
     #[must_use]
     pub fn blurred_texture_slot(&self, source_slot: u32) -> Option<u32> {
         self.blurred_texture_region_slot(source_slot, TextureBlurSourceKey::FULL_UV_RECT)
     }
 
-    /// 查询指定源纹理槽位及归一化子区域当前绑定的零拷贝模糊输出槽位。
+    /// 按指定模糊半径查询全幅源纹理槽位当前绑定的零拷贝模糊输出槽位。
+    #[must_use]
+    pub fn blurred_texture_slot_with_radius(&self, source_slot: u32, radius: f32) -> Option<u32> {
+        self.blurred_texture_slot_for_key(TextureBlurSourceKey::full_with_radius(
+            source_slot,
+            radius,
+        ))
+    }
+
+    /// 查询指定源纹理槽位及归一化子区域当前绑定的默认零拷贝模糊输出槽位。
     #[must_use]
     pub fn blurred_texture_region_slot(
         &self,
@@ -1383,13 +1401,28 @@ impl AssetHub {
         self.blurred_slots.get(&key).copied()
     }
 
+    /// 按指定模糊半径查询源纹理槽位及归一化子区域当前绑定的零拷贝模糊输出槽位。
+    #[must_use]
+    pub fn blurred_texture_region_slot_with_radius(
+        &self,
+        source_slot: u32,
+        source_uv_rect: [f32; 4],
+        radius: f32,
+    ) -> Option<u32> {
+        self.blurred_texture_slot_for_key(TextureBlurSourceKey::sub_rect_with_radius(
+            source_slot,
+            source_uv_rect,
+            radius,
+        ))
+    }
+
     /// 按完整 [`TextureBlurSourceKey`] 查询当前绑定的零拷贝模糊输出槽位。
     #[must_use]
     pub fn blurred_texture_slot_for_key(&self, key: TextureBlurSourceKey) -> Option<u32> {
         self.blurred_slots.get(&key).copied()
     }
 
-    /// 由 GPU 渲染运行器回写或清除源纹理槽位对应的模糊输出槽位。
+    /// 由 GPU 渲染运行器回写或清除源纹理槽位对应的默认模糊输出槽位。
     pub fn commit_blurred_texture_slot(&mut self, source_slot: u32, output_slot: Option<u32>) {
         let _ = self.commit_blurred_texture_region_slot(
             source_slot,
@@ -1398,7 +1431,7 @@ impl AssetHub {
         );
     }
 
-    /// 由 GPU 渲染运行器回写或清除指定源纹理子区域对应的模糊输出槽位。
+    /// 由 GPU 渲染运行器回写或清除指定源纹理子区域对应的默认模糊输出槽位。
     ///
     /// 当子区域缓存超过 [`MAX_SUB_REGION_BLUR_SLOTS`] 时按 LRU 淘汰最久未使用条目，
     /// 并返回被淘汰的输出槽位供调用方释放。
@@ -1408,7 +1441,21 @@ impl AssetHub {
         source_uv_rect: [f32; 4],
         output_slot: Option<u32>,
     ) -> Option<u32> {
-        let key = TextureBlurSourceKey::sub_rect(source_slot, source_uv_rect);
+        self.commit_blurred_texture_slot_for_key(
+            TextureBlurSourceKey::sub_rect(source_slot, source_uv_rect),
+            output_slot,
+        )
+    }
+
+    /// 按完整 [`TextureBlurSourceKey`]（含源槽位、UV 子区域与量化半径）回写或清除模糊输出槽位。
+    ///
+    /// 当子区域缓存超过 [`MAX_SUB_REGION_BLUR_SLOTS`] 时按 LRU 淘汰最久未使用条目，
+    /// 并返回被淘汰的输出槽位供调用方释放。
+    pub fn commit_blurred_texture_slot_for_key(
+        &mut self,
+        key: TextureBlurSourceKey,
+        output_slot: Option<u32>,
+    ) -> Option<u32> {
         match output_slot {
             Some(out) => {
                 self.blurred_slots.insert(key, out);

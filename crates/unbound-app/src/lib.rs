@@ -5300,7 +5300,11 @@ fn prepare_image_blur_emission(
                 image.uv.size.x,
                 image.uv.size.y,
             ];
-            let blur_key = unbound_gpu::TextureBlurSourceKey::sub_rect(image.layer, source_uv_rect);
+            let blur_key = unbound_gpu::TextureBlurSourceKey::sub_rect_with_radius(
+                image.layer,
+                source_uv_rect,
+                desc.blur.radius,
+            );
             // 预旋转存储时图集内像素宽高与逻辑宽高互换，按存储尺寸规划模糊分辨率以保持长宽比。
             let (stored_w, stored_h) = if rotate_ccw90 {
                 (
@@ -5353,9 +5357,7 @@ fn prepare_image_blur_emission(
                 (mapped_sample.origin.y, mapped_sample.max().y)
             };
             plan.full_uv = ([u0, v0], [u1, v1]);
-            if let Some(blurred_slot) =
-                asset_hub.blurred_texture_region_slot(image.layer, source_uv_rect)
-            {
+            if let Some(blurred_slot) = asset_hub.blurred_texture_slot_for_key(blur_key) {
                 plan.pre_resolved_slot = Some(blurred_slot);
             } else {
                 plan.pending_key = Some(blur_key);
@@ -5468,7 +5470,11 @@ fn record_texture_region_blur_request(
     if norm.is_passthrough() || width == 0 || height == 0 {
         return;
     }
-    let key = unbound_gpu::TextureBlurSourceKey::sub_rect(source_slot, source_uv_rect);
+    let key = unbound_gpu::TextureBlurSourceKey::sub_rect_with_radius(
+        source_slot,
+        source_uv_rect,
+        norm.radius,
+    );
     if let Some(existing) = requests.iter_mut().find(|r| r.source_key() == key) {
         existing.width = width;
         existing.height = height;
@@ -5511,11 +5517,9 @@ pub(crate) fn process_texture_blurs(
             unbound_gpu::TextureBlurSyncDecision::Cached { output_slot } => {
                 blur_tracker.touch_region(key);
                 if asset_hub.blurred_texture_slot_for_key(key) != Some(output_slot) {
-                    if let Some(evicted) = asset_hub.commit_blurred_texture_region_slot(
-                        req.source_slot,
-                        req.source_uv_rect,
-                        Some(output_slot),
-                    ) && evicted != output_slot
+                    if let Some(evicted) =
+                        asset_hub.commit_blurred_texture_slot_for_key(key, Some(output_slot))
+                        && evicted != output_slot
                     {
                         let _ = renderer.destroy_external_texture(evicted);
                     }
@@ -5544,22 +5548,15 @@ pub(crate) fn process_texture_blurs(
                             req.params,
                         );
                         for (evicted_key, evicted_slot) in evicted {
-                            let _ = asset_hub.commit_blurred_texture_region_slot(
-                                evicted_key.source_slot,
-                                evicted_key.uv_rect(),
-                                None,
-                            );
+                            let _ =
+                                asset_hub.commit_blurred_texture_slot_for_key(evicted_key, None);
                             if evicted_slot != actual_slot {
                                 let _ = renderer.destroy_external_texture(evicted_slot);
                             }
                         }
                         if asset_hub.blurred_texture_slot_for_key(key) != Some(actual_slot) {
                             if let Some(evicted_slot) = asset_hub
-                                .commit_blurred_texture_region_slot(
-                                    req.source_slot,
-                                    req.source_uv_rect,
-                                    Some(actual_slot),
-                                )
+                                .commit_blurred_texture_slot_for_key(key, Some(actual_slot))
                                 && evicted_slot != actual_slot
                             {
                                 let _ = renderer.destroy_external_texture(evicted_slot);
@@ -5598,20 +5595,15 @@ pub(crate) fn process_texture_blurs(
                             req.params,
                         );
                         for (evicted_key, evicted_slot) in evicted {
-                            let _ = asset_hub.commit_blurred_texture_region_slot(
-                                evicted_key.source_slot,
-                                evicted_key.uv_rect(),
-                                None,
-                            );
+                            let _ =
+                                asset_hub.commit_blurred_texture_slot_for_key(evicted_key, None);
                             if evicted_slot != new_slot {
                                 let _ = renderer.destroy_external_texture(evicted_slot);
                             }
                         }
-                        if let Some(evicted_slot) = asset_hub.commit_blurred_texture_region_slot(
-                            req.source_slot,
-                            req.source_uv_rect,
-                            Some(new_slot),
-                        ) && evicted_slot != new_slot
+                        if let Some(evicted_slot) =
+                            asset_hub.commit_blurred_texture_slot_for_key(key, Some(new_slot))
+                            && evicted_slot != new_slot
                         {
                             let _ = renderer.destroy_external_texture(evicted_slot);
                         }
@@ -29785,8 +29777,14 @@ mod tests {
         );
 
         // 模拟 GPU 运行器完成零拷贝模糊并回写模糊输出槽位。
-        rt.asset_hub_mut().commit_blurred_texture_slot(54, Some(64));
-        rt.asset_hub_mut().commit_blurred_texture_slot(55, Some(65));
+        let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
+            unbound_gpu::TextureBlurSourceKey::full_with_radius(54, 16.0),
+            Some(64),
+        );
+        let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
+            unbound_gpu::TextureBlurSourceKey::full_with_radius(55, 16.0),
+            Some(65),
+        );
         rt.invalidate();
         let _ = rt.frame(0.0);
 
@@ -30693,7 +30691,10 @@ mod tests {
                 .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
         );
 
-        rt.asset_hub_mut().commit_blurred_texture_slot(48, Some(49));
+        let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
+            unbound_gpu::TextureBlurSourceKey::full_with_radius(48, 16.0),
+            Some(49),
+        );
         rt.backfill_blurred_texture_slots();
 
         assert!(
@@ -30801,9 +30802,9 @@ mod tests {
         }));
 
         // 模拟 GPU 模糊完成后回写子区域模糊槽位 60 并执行原地回填：槽位与独立 [0, 1] UV 同步更新。
-        let _ =
-            rt.asset_hub_mut()
-                .commit_blurred_texture_region_slot(52, req.source_uv_rect, Some(60));
+        let _ = rt
+            .asset_hub_mut()
+            .commit_blurred_texture_slot_for_key(req.source_key(), Some(60));
         rt.backfill_blurred_texture_slots();
 
         let updated_prim = rt.scene().primitives[img_idx];
@@ -30812,6 +30813,112 @@ mod tests {
         assert!(updated_payload.image_rotate_ccw90());
         assert_eq!(updated_payload.p0, [0.0, 0.0]);
         assert_eq!(updated_payload.p1, [1.0, 1.0]);
+    }
+
+    #[test]
+    fn same_source_different_blur_radii_keep_isolated_requests_and_backfilled_slots() {
+        struct DualRadiusBlurApp {
+            handle: ExternalTextureHandle,
+        }
+        impl Application for DualRadiusBlurApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                // 同一源纹理在同帧请求 8.0（两处复用）与 56.0（独立背景模糊）。
+                ui.image_external_with(
+                    0x5605_0001,
+                    ExternalTextureDesc::sharp(
+                        self.handle,
+                        Vec2::new(120.0, 80.0),
+                        unbound_widgets::ObjectFit::Contain,
+                    )
+                    .with_blur_radius(8.0),
+                );
+                ui.image_external_with(
+                    0x5605_0002,
+                    ExternalTextureDesc::sharp(
+                        self.handle,
+                        Vec2::new(320.0, 200.0),
+                        unbound_widgets::ObjectFit::Cover,
+                    )
+                    .with_blur_radius(56.0),
+                );
+                ui.image_external_with(
+                    0x5605_0003,
+                    ExternalTextureDesc::sharp(
+                        self.handle,
+                        Vec2::new(120.0, 80.0),
+                        unbound_widgets::ObjectFit::Contain,
+                    )
+                    .with_blur_radius(8.0002),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            DualRadiusBlurApp {
+                handle: ExternalTextureHandle(0),
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let handle =
+            rt.asset_hub_mut()
+                .upload_external_rgba8(64, 64, false, vec![255; 64 * 64 * 4]);
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(handle, Ok(48));
+        rt.application_mut().handle = handle;
+
+        // 同源双半径必须产生恰好 2 条独立模糊请求（8.0 与 8.0002 去重合并，56.0 独立保留）。
+        let report = rt.frame(0.0);
+        assert_eq!(report.texture_blurs.len(), 2);
+        let key_small = unbound_gpu::TextureBlurSourceKey::full_with_radius(48, 8.0);
+        let key_large = unbound_gpu::TextureBlurSourceKey::full_with_radius(48, 56.0);
+        assert!(
+            report
+                .texture_blurs
+                .iter()
+                .any(|r| r.source_key() == key_small)
+        );
+        assert!(
+            report
+                .texture_blurs
+                .iter()
+                .any(|r| r.source_key() == key_large)
+        );
+
+        // 模拟 GPU 分别输出槽位 60（r=8.0）与 61（r=56.0）并原地回填。
+        let _ = rt
+            .asset_hub_mut()
+            .commit_blurred_texture_slot_for_key(key_small, Some(60));
+        let _ = rt
+            .asset_hub_mut()
+            .commit_blurred_texture_slot_for_key(key_large, Some(61));
+        rt.backfill_blurred_texture_slots();
+
+        let image_slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert_eq!(image_slots.iter().filter(|&&s| s == 60).count(), 2);
+        assert_eq!(image_slots.iter().filter(|&&s| s == 61).count(), 1);
+        assert!(!image_slots.contains(&48));
+
+        // 清理源槽位时应同时移除全部半径对应的模糊槽位映射。
+        rt.asset_hub_mut()
+            .clear_blurred_texture_slots_for_source(48);
+        assert_eq!(rt.asset_hub().blurred_texture_slot_for_key(key_small), None);
+        assert_eq!(rt.asset_hub().blurred_texture_slot_for_key(key_large), None);
     }
 
     #[test]

@@ -806,12 +806,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                         }
                         needs_rebuild = true;
                     } else {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.destroy_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         let _ = renderer.destroy_external_texture(slot);
                         self.external_gpu_slots.remove(&handle);
                         let desc = ManagedExternalTextureDesc::new(width, height, srgb)
@@ -856,12 +856,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                 }
                 ExternalTextureOp::Release { handle } => {
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.destroy_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         let _ = renderer.destroy_external_texture(slot);
                     }
                 }
@@ -929,12 +929,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                         }
                         needs_rebuild = true;
                     } else {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.release_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         let _ = renderer.release_external_texture(slot);
                         self.external_gpu_slots.remove(&handle);
                         match renderer.upload_external_texture(desc, &data) {
@@ -1037,12 +1037,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                 }
                 ManagedExternalTextureOp::Release { handle } => {
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.release_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         let _ = renderer.release_external_texture(slot);
                     }
                 }
@@ -1074,12 +1074,12 @@ impl<A: Application> OffscreenTestHarness<A> {
                             result.vram_bytes,
                         );
                         if let Some(stale_slot) = old_slot {
-                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                            for blur_slot in self.blur_tracker.remove_all_for_source(stale_slot) {
                                 let _ = renderer.destroy_external_texture(blur_slot);
-                                self.runtime
-                                    .asset_hub_mut()
-                                    .commit_blurred_texture_slot(stale_slot, None);
                             }
+                            self.runtime
+                                .asset_hub_mut()
+                                .clear_blurred_texture_slots_for_source(stale_slot);
                             let _ = renderer.destroy_video_surface(stale_slot);
                         }
                         if target_slot != Some(result.slot) {
@@ -1097,35 +1097,35 @@ impl<A: Application> OffscreenTestHarness<A> {
                                 frame.format,
                             )
                         {
-                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                            for blur_slot in self.blur_tracker.remove_all_for_source(stale_slot) {
                                 let _ = renderer.destroy_external_texture(blur_slot);
-                                self.runtime
-                                    .asset_hub_mut()
-                                    .commit_blurred_texture_slot(stale_slot, None);
                             }
+                            self.runtime
+                                .asset_hub_mut()
+                                .clear_blurred_texture_slots_for_source(stale_slot);
                             let _ = renderer.destroy_video_surface(stale_slot);
                         }
                         needs_rebuild = true;
                     }
                 },
                 VideoSurfaceOp::Evict { slot, .. } => {
-                    if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                    for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                         let _ = renderer.destroy_external_texture(blur_slot);
-                        self.runtime
-                            .asset_hub_mut()
-                            .commit_blurred_texture_slot(slot, None);
                     }
+                    self.runtime
+                        .asset_hub_mut()
+                        .clear_blurred_texture_slots_for_source(slot);
                     let _ = renderer.destroy_video_surface(slot);
                     needs_rebuild = true;
                 }
                 VideoSurfaceOp::Release { slot, .. } => {
                     if let Some(slot) = slot {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.destroy_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         let _ = renderer.destroy_video_surface(slot);
                     }
                 }
