@@ -874,6 +874,20 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         self.merge_output(toast_out.output, z_base);
     }
 
+    /// 以调用方预塑形字形发射框架原生 `Toast` 并合流至 DevTools 输出。
+    pub fn emit_toast_with_glyphs(
+        &mut self,
+        node: u64,
+        entry: &ToastEntry,
+        rect: Rect,
+        glyphs: &[GlyphQuad],
+        control: ControlState,
+        z_base: u16,
+    ) {
+        let toast_out = emit_toast(node, entry, rect, glyphs, control);
+        self.merge_output(toast_out.output, z_base);
+    }
+
     /// 发射框架原生按需叠加 `ScrollBar`（[`emit_scrollbar`]）并合流至 DevTools 输出，
     /// 统一抬升图元 Z 至 `65_200..=65_535` 并将轨道/滑块命中热区抬升至 [`DEBUG_LAYER`]。
     pub fn emit_scrollbar(
@@ -939,12 +953,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
     }
 
     /// 以调用方预塑形字形发射框架原生 `Badge`（兼容 `TextCtx` 与测试 `shaper` 探针）。
-    pub fn emit_badge_with_glyphs(
-        &mut self,
-        desc: &BadgeDesc,
-        glyphs: &[GlyphQuad],
-        z_base: u16,
-    ) {
+    pub fn emit_badge_with_glyphs(&mut self, desc: &BadgeDesc, glyphs: &[GlyphQuad], z_base: u16) {
         let out = emit_badge(desc, glyphs);
         self.merge_output(out, z_base);
     }

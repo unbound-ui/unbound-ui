@@ -772,7 +772,7 @@ impl<A: Application> AppRuntime<A> {
             .and_then(|inv| inv.resources.iter().find(|r| r.id == resource_id))
             .is_some_and(|res| {
                 res.kind == unbound_gpu::vram_inventory::VramResourceKind::GlyphAtlasPage
-                    || is_single_channel_r8_format(&res.format)
+                    || unbound_gpu::vram_format_is_single_channel_r8(&res.format)
             });
         if is_r8 {
             self.inspector.devtools_mut().vram.channel = unbound_devtools::VramChannelFilter::Red;
@@ -3463,30 +3463,6 @@ fn update_text_selection_drag_state(
     true
 }
 
-/// 精确判断显存资源格式是否为单通道 R8（拒绝误判 `R8G8*`/`R8G8B8A8_*`；
-/// T4 合流 T1 后可直接切换至 `unbound_gpu::vram_format_is_single_channel_r8`）。
-#[must_use]
-pub(crate) fn is_single_channel_r8_format(format: &str) -> bool {
-    let upper = format.trim().to_ascii_uppercase();
-    let body = upper.strip_prefix("VK_FORMAT_").unwrap_or(&upper);
-    matches!(
-        body,
-        "R8_UNORM"
-            | "R8_SNORM"
-            | "R8_UINT"
-            | "R8_SINT"
-            | "R8_SRGB"
-            | "R8_USCALED"
-            | "R8_SSCALED"
-            | "R8UNORM"
-            | "R8SNORM"
-            | "R8UINT"
-            | "R8SINT"
-            | "R8SRGB"
-            | "R8"
-    )
-}
-
 /// 停靠与独立窗口合流 [`unbound_devtools::DevToolsPanelOutput`] 后提取的元数据与滚动区真源。
 pub(crate) struct MergedDevToolsPanel {
     pub(crate) vram_preview_primitive_index: Option<usize>,
@@ -3978,8 +3954,8 @@ mod tests {
 
     use super::{
         apply_devtools_wheel_to_state, apply_devtools_wheel_to_state_with_areas,
-        is_single_channel_r8_format, merge_devtools_panel_output,
-        translate_platform_key_for_devtools, update_text_selection_drag_state,
+        merge_devtools_panel_output, translate_platform_key_for_devtools,
+        update_text_selection_drag_state,
     };
     use crate::AppKey;
 
@@ -4182,14 +4158,23 @@ mod tests {
 
     #[test]
     fn single_channel_r8_format_rejects_rgba8_and_accepts_r8() {
-        assert!(is_single_channel_r8_format("R8_UNORM"));
-        assert!(is_single_channel_r8_format("VK_FORMAT_R8_UNORM"));
-        assert!(is_single_channel_r8_format("R8_SRGB"));
-        assert!(is_single_channel_r8_format("r8unorm"));
-        assert!(!is_single_channel_r8_format("R8G8B8A8_UNORM"));
-        assert!(!is_single_channel_r8_format("VK_FORMAT_R8G8B8A8_SRGB"));
-        assert!(!is_single_channel_r8_format("R8G8_UNORM"));
-        assert!(!is_single_channel_r8_format("B8G8R8A8_UNORM"));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8("R8_UNORM"));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8(
+            "VK_FORMAT_R8_UNORM"
+        ));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8("R8_SRGB"));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8("r8_unorm"));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8("R8"));
+        assert!(!unbound_gpu::vram_format_is_single_channel_r8(
+            "R8G8B8A8_UNORM"
+        ));
+        assert!(!unbound_gpu::vram_format_is_single_channel_r8(
+            "VK_FORMAT_R8G8B8A8_SRGB"
+        ));
+        assert!(!unbound_gpu::vram_format_is_single_channel_r8("R8G8_UNORM"));
+        assert!(!unbound_gpu::vram_format_is_single_channel_r8(
+            "B8G8R8A8_UNORM"
+        ));
     }
 
     #[test]

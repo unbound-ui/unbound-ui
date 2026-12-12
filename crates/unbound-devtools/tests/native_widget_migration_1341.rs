@@ -13,13 +13,13 @@
 
 use unbound_devtools::{
     DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsContextAction, DevToolsContextMenuItem,
-    DevToolsContextMenuState, DevToolsDockSide, DevToolsLocale, DevToolsPanel,
-    DevToolsPanelOutput, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsWidgetAdapter,
-    PerformanceSubView, devtools_console_clear_key,
-    devtools_console_copy_all_key, devtools_console_search_box_key, devtools_context_menu_item_key,
-    devtools_context_menu_key, devtools_dock_menu_key, devtools_pick_button_key,
+    DevToolsContextMenuState, DevToolsDockSide, DevToolsLocale, DevToolsPanel, DevToolsPanelOutput,
+    DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsWidgetAdapter, PerformanceSubView,
+    devtools_console_clear_key, devtools_console_copy_all_key, devtools_console_search_box_key,
+    devtools_context_menu_item_key, devtools_context_menu_key, devtools_dock_menu_key,
     devtools_panel_tab_key, devtools_perf_capture_frame_key, devtools_perf_record_key,
-    devtools_perf_refresh_tlsf_key, emit_devtools_panel, estimate_headless_text_width,
+    devtools_perf_refresh_tlsf_key, devtools_pick_button_key, emit_devtools_panel,
+    estimate_headless_text_width,
 };
 use unbound_gpu::{
     GpuMemoryLedger, GpuPrimitiveInstance, GpuVramInventorySnapshot, PrimFlags,
@@ -27,9 +27,9 @@ use unbound_gpu::{
 };
 use unbound_input::DEBUG_LAYER;
 use unbound_math::{Rect, Vec2};
-use unbound_widgets::performance_monitor::{TelemetryMode, VramLedgerSnapshot};
 use unbound_theme::Token;
 use unbound_widgets::WidgetOutput;
+use unbound_widgets::performance_monitor::{TelemetryMode, VramLedgerSnapshot};
 use unbound_widgets::tooltip::TOOLTIP_LINE_HEIGHT;
 
 fn find_hit_rect(emitted: &DevToolsPanelOutput, key: u64) -> Rect {
@@ -76,9 +76,11 @@ fn make_sw_vram_inventory() -> GpuVramInventorySnapshot {
 
 #[test]
 fn toolbar_height_is_constant_36px_across_all_four_panels_docked_and_undocked() {
-    let mut snapshot = DevToolsSnapshot::default();
-    snapshot.viewport = Vec2::new(1280.0, 800.0);
-    snapshot.vram_inventory = Some(make_sw_vram_inventory());
+    let snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        vram_inventory: Some(make_sw_vram_inventory()),
+        ..Default::default()
+    };
 
     let panels = [
         DevToolsPanel::Elements,
@@ -121,8 +123,10 @@ fn toolbar_height_is_constant_36px_across_all_four_panels_docked_and_undocked() 
 
 #[test]
 fn console_tab_unread_badge_never_overlaps_cjk_label() {
-    let mut snapshot = DevToolsSnapshot::default();
-    snapshot.viewport = Vec2::new(1280.0, 800.0);
+    let mut snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        ..Default::default()
+    };
     snapshot.console_stats.error_count = 12;
     snapshot.console_stats.unread_error_count = 12;
 
@@ -168,9 +172,11 @@ fn console_tab_unread_badge_never_overlaps_cjk_label() {
 
 #[test]
 fn performance_sub_toolbar_buttons_have_gap_no_overlap_no_right_clip_and_vertical_centering() {
-    let mut snapshot = DevToolsSnapshot::default();
-    snapshot.viewport = Vec2::new(1280.0, 800.0);
-    snapshot.telemetry_mode = TelemetryMode::Live;
+    let snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        telemetry_mode: TelemetryMode::Live,
+        ..Default::default()
+    };
 
     let cases = [
         (DevToolsDockSide::Right, 620.0),
@@ -243,9 +249,11 @@ fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
     let strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
 
     // 1. VRAM 面板「软件光栅化」徽标。
-    let mut vram_snapshot = DevToolsSnapshot::default();
-    vram_snapshot.viewport = Vec2::new(1280.0, 800.0);
-    vram_snapshot.vram_inventory = Some(make_sw_vram_inventory());
+    let vram_snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        vram_inventory: Some(make_sw_vram_inventory()),
+        ..Default::default()
+    };
 
     let mut vram_state = DevToolsState::new();
     vram_state.open = true;
@@ -273,12 +281,14 @@ fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
     );
 
     // 2. Performance 面板 Memory 子视图「软件光栅化」徽标。
-    let mut perf_snapshot = DevToolsSnapshot::default();
-    perf_snapshot.viewport = Vec2::new(1280.0, 800.0);
-    perf_snapshot.vram_ledger = Some(VramLedgerSnapshot {
-        is_software_rasterizer: true,
-        ..VramLedgerSnapshot::default()
-    });
+    let perf_snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        vram_ledger: Some(VramLedgerSnapshot {
+            is_software_rasterizer: true,
+            ..VramLedgerSnapshot::default()
+        }),
+        ..Default::default()
+    };
 
     let mut perf_state = DevToolsState::new();
     perf_state.open = true;
@@ -300,7 +310,8 @@ fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
         })
         .expect("Performance Memory view must emit native Warning Badge for software rasterizer");
     assert!(
-        perf_sw_pill.local_pos[0] + perf_sw_pill.size[0] <= perf_out.layout.panel_rect.max().x + 0.5,
+        perf_sw_pill.local_pos[0] + perf_sw_pill.size[0]
+            <= perf_out.layout.panel_rect.max().x + 0.5,
         "Performance software rasterizer badge must stay inside panel bounds"
     );
 }
@@ -311,7 +322,8 @@ fn native_tooltip_wraps_long_text_and_stays_within_panel_bounds() {
     let bounds = Rect::new(800.0, 0.0, 480.0, 600.0);
     // 锚点紧贴面板右边缘，测试防右越界钳制与长中文自动折行。
     let anchor = Rect::new(1240.0, 6.0, 28.0, 24.0);
-    let long_tip = "切换几何违规红框叠层显示并高亮所有越界、零尺寸或重叠的布局节点（快捷键 Ctrl+Shift+V）";
+    let long_tip =
+        "切换几何违规红框叠层显示并高亮所有越界、零尺寸或重叠的布局节点（快捷键 Ctrl+Shift+V）";
 
     let mut adapter = DevToolsWidgetAdapter::headless(&mut target);
     let (bubble_rect, _entry) = adapter
@@ -346,8 +358,10 @@ fn native_tooltip_wraps_long_text_and_stays_within_panel_bounds() {
 
 #[test]
 fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces() {
-    let mut snapshot = DevToolsSnapshot::default();
-    snapshot.viewport = Vec2::new(1280.0, 800.0);
+    let snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        ..Default::default()
+    };
 
     // 1. 停靠下拉菜单（Elements 面板）。
     let mut state = DevToolsState::new();
@@ -433,8 +447,10 @@ fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces()
 
 #[test]
 fn console_panel_emits_native_controls_in_docked_and_undocked_modes() {
-    let mut snapshot = DevToolsSnapshot::default();
-    snapshot.viewport = Vec2::new(1280.0, 800.0);
+    let snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        ..Default::default()
+    };
 
     for dock in [DevToolsDockSide::Bottom, DevToolsDockSide::Undocked] {
         let mut state = DevToolsState::new();

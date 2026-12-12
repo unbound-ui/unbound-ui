@@ -20,13 +20,13 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
+use unbound_widgets::badge::BadgeVariant;
+use unbound_widgets::button::{ButtonTokens, ButtonVariant};
 use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
+use unbound_widgets::menu::{MENU_PANEL_PADDING, MenuItem, MenuItemRenderRow};
 use unbound_widgets::primitive::{
     glyphs as emit_glyphs, glyphs_colored, instance, outlined, surface,
 };
-use unbound_widgets::badge::BadgeVariant;
-use unbound_widgets::button::{ButtonTokens, ButtonVariant};
-use unbound_widgets::menu::{MENU_PANEL_PADDING, MenuItem, MenuItemRenderRow};
 use unbound_widgets::scroll::{
     ScrollBarDesc, ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
 };
@@ -1777,7 +1777,6 @@ pub(super) fn emit_native_toggle_button(
 }
 
 /// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `Badge`（自动居中字形并按真实宽度渲染）。
-#[expect(clippy::too_many_arguments)]
 pub(super) fn emit_native_badge(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
@@ -1845,8 +1844,42 @@ pub(super) fn emit_native_text_input(
     );
 }
 
-/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生自动换行且不越框的 `Tooltip`。
+/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `Toast`（不透明浮层底板、严重级别状态条与预塑形字形）。
 #[expect(clippy::too_many_arguments)]
+pub(super) fn emit_native_toast(
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    node: u64,
+    entry: &unbound_widgets::ToastEntry,
+    rect: Rect,
+    text: &str,
+    font_size: f32,
+    weight: u16,
+    z_base: u16,
+) {
+    let text_rect = Rect::new(
+        rect.origin.x + 12.0,
+        rect.origin.y,
+        (rect.size.x - 40.0).max(0.0),
+        rect.size.y,
+    );
+    let glyphs = if text.is_empty() {
+        Vec::new()
+    } else {
+        emitter.shape_line(
+            text,
+            text_rect,
+            font_size,
+            weight,
+            AlignX::Left,
+            AlignY::Middle,
+        )
+    };
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    adapter.emit_toast_with_glyphs(node, entry, rect, &glyphs, ControlState::default(), z_base);
+}
+
+/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生自动换行且不越框的 `Tooltip`。
 pub(super) fn emit_native_tooltip(
     anchor_key: u64,
     anchor_rect: Rect,
@@ -1860,7 +1893,8 @@ pub(super) fn emit_native_tooltip(
         return;
     }
     let tooltip_node = anchor_key.wrapping_add(0x0000_0000_0090_0000);
-    let max_bubble_w = (bounds.size.x - 16.0).clamp(96.0, unbound_widgets::tooltip::TOOLTIP_MAX_WIDTH);
+    let max_bubble_w =
+        (bounds.size.x - 16.0).clamp(96.0, unbound_widgets::tooltip::TOOLTIP_MAX_WIDTH);
     let max_text_w = (max_bubble_w - 18.0).max(64.0);
     let lines = super::widget_adapter::wrap_text_lines(
         emitter.text_ctx_mut(),
@@ -1879,18 +1913,21 @@ pub(super) fn emit_native_tooltip(
     }
     let content_w = widest.ceil().clamp(24.0, max_text_w);
     let content_h = (lines.len() as f32) * unbound_widgets::tooltip::TOOLTIP_LINE_HEIGHT;
-    let desc = unbound_widgets::TooltipDesc::rich(
-        anchor_rect,
-        bounds,
-        Vec2::new(content_w, content_h),
-    )
-    .with_label(label)
-    .with_placement(unbound_widgets::overlay::Placement::Bottom)
-    .with_max_width(max_bubble_w);
+    let desc =
+        unbound_widgets::TooltipDesc::rich(anchor_rect, bounds, Vec2::new(content_w, content_h))
+            .with_label(label)
+            .with_placement(unbound_widgets::overlay::Placement::Bottom)
+            .with_max_width(max_bubble_w);
     let layout = desc.layout();
     {
         let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
-        let _ = adapter.emit_tooltip(tooltip_node, anchor_key, &desc, ControlState::default(), z_tip);
+        let _ = adapter.emit_tooltip(
+            tooltip_node,
+            anchor_key,
+            &desc,
+            ControlState::default(),
+            z_tip,
+        );
     }
     let text_z = z_tip
         .saturating_add(4)
@@ -1943,7 +1980,11 @@ fn emit_toolbar_icon_button(
         .with_icon_size(icon_size)
         .with_radius(4.0);
     let control = ControlState {
-        phase: if menu_open || hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+        phase: if menu_open || hovered {
+            PointerPhase::Hovered
+        } else {
+            PointerPhase::Idle
+        },
         ..ControlState::default()
     };
     if active {
@@ -2082,7 +2123,11 @@ fn emit_toolbar(
         dock_key,
         &dock_desc,
         ControlState {
-            phase: if state.dock_menu_open || dock_hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+            phase: if state.dock_menu_open || dock_hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
             ..ControlState::default()
         },
         dock_tokens,
@@ -2123,7 +2168,11 @@ fn emit_toolbar(
         );
         let target_desc = ButtonDesc::new(
             target_btn_rect,
-            if wide_target { target_label.as_str() } else { "" },
+            if wide_target {
+                target_label.as_str()
+            } else {
+                ""
+            },
         )
         .with_variant(ButtonVariant::Subtle)
         .with_shell_icon(FluentIcon::Window)
@@ -2142,11 +2191,19 @@ fn emit_toolbar(
             target_key,
             &target_desc,
             ControlState {
-                phase: if state.target_menu_open || target_hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if state.target_menu_open || target_hovered {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             target_tokens,
-            if wide_target { target_label.as_str() } else { "" },
+            if wide_target {
+                target_label.as_str()
+            } else {
+                ""
+            },
             11.0,
             500,
             z_bg + 2,
@@ -2376,7 +2433,11 @@ fn emit_toolbar(
             tab_key,
             &tab_btn_desc,
             ControlState {
-                phase: if hovered && !active { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if hovered && !active {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             "",
@@ -2388,8 +2449,7 @@ fn emit_toolbar(
 
         // 原生 Tabs 激活底边指示器。
         if active {
-            let strip_desc = TabsDesc::new(tab_rect, &[label])
-                .with_tab_width(tab_w);
+            let strip_desc = TabsDesc::new(tab_rect, &[label]).with_tab_width(tab_w);
             let mut strip_tokens = TabsTokens::standard();
             strip_tokens.strip = Token::NONE;
             strip_tokens.border = Token::NONE;
@@ -2421,9 +2481,8 @@ fn emit_toolbar(
 
         let has_console_pill =
             panel == DevToolsPanel::Console && console_badge_w > 0.0 && tab_w >= 54.0;
-        let has_console_dot = panel == DevToolsPanel::Console
-            && console_badge_count > 0
-            && !has_console_pill;
+        let has_console_dot =
+            panel == DevToolsPanel::Console && console_badge_count > 0 && !has_console_pill;
         let right_pad = if has_console_pill {
             console_badge_w + console_badge_gap + 6.0
         } else if has_console_dot {
@@ -2503,7 +2562,15 @@ fn emit_toolbar(
                 BadgeVariant::Warning
             };
             let badge_desc = BadgeDesc::new(badge_rect, &console_badge_text).variant(variant);
-            emit_native_badge(out, emitter, &badge_desc, &console_badge_text, 9.5, 700, z_text);
+            emit_native_badge(
+                out,
+                emitter,
+                &badge_desc,
+                &console_badge_text,
+                9.5,
+                700,
+                z_text,
+            );
         } else if has_console_dot {
             let dot_rect = Rect::new(
                 (tab_rect.max().x - 10.0).max(tab_rect.origin.x),
@@ -2608,12 +2675,42 @@ pub(super) fn emit_target_window_dropdown_menu(
 
 /// 通过原生不透明 `Menu` 发射工具栏下拉菜单（真实 `TextCtx` 测宽、实色底板零透底穿字、视口边界夹紧）。
 #[expect(clippy::too_many_arguments)]
-fn emit_toolbar_dropdown_list(
+pub(super) fn emit_toolbar_dropdown_list(
     bg_key: u64,
     items: &[(u64, String, bool, Option<FluentIcon>)],
     hovered_key: Option<u64>,
     anchor: Vec2,
     viewport: Vec2,
+    z_menu: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+) {
+    let full: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = items
+        .iter()
+        .map(|(k, l, active, icon)| (*k, l.clone(), *active, true, *icon))
+        .collect();
+    emit_toolbar_dropdown_list_with_enabled(
+        bg_key,
+        &full,
+        hovered_key,
+        anchor,
+        viewport,
+        184.0,
+        z_menu,
+        out,
+        emitter,
+    );
+}
+
+/// 通过原生不透明 `Menu` 发射支持禁用项与自定义最小宽度的下拉菜单（实色 `Token::OVERLAY_BG` 底板零透底）。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_toolbar_dropdown_list_with_enabled(
+    bg_key: u64,
+    items: &[(u64, String, bool, bool, Option<FluentIcon>)],
+    hovered_key: Option<u64>,
+    anchor: Vec2,
+    viewport: Vec2,
+    min_width: f32,
     z_menu: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
@@ -2633,12 +2730,12 @@ fn emit_toolbar_dropdown_list(
     };
     let max_label_w = items
         .iter()
-        .map(|(_, label, _, _)| emitter.measure_width(label, 12.0, 500))
+        .map(|(_, label, _, _, _)| emitter.measure_width(label, 12.0, 500))
         .fold(0.0_f32, f32::max);
     let menu_w = (max_label_w + 84.0)
         .ceil()
-        .clamp(184.0, 320.0)
-        .min((vw - 8.0).max(120.0));
+        .clamp(min_width.max(88.0), 320.0)
+        .min((vw - 8.0).max(88.0));
     let menu_h = MENU_PANEL_PADDING * 2.0 + (items.len() as f32) * DROPDOWN_ITEM_H;
     let max_x = (vw - menu_w - 4.0).max(4.0);
     let max_y = (vh - menu_h - 4.0).max(4.0);
@@ -2648,8 +2745,11 @@ fn emit_toolbar_dropdown_list(
 
     let menu_items: Vec<MenuItem> = items
         .iter()
-        .map(|(_, label, active, icon)| {
+        .map(|(_, label, active, enabled, icon)| {
             let mut mi = MenuItem::action(label.clone()).checked(*active);
+            if !*enabled {
+                mi = mi.disabled();
+            }
             if let Some(ic) = *icon {
                 mi = mi.with_icon(unbound_widgets::WidgetIcon::fluent(ic));
             }
@@ -2663,8 +2763,8 @@ fn emit_toolbar_dropdown_list(
     let mut state = MenuState::default();
     let mut row_glyphs: Vec<Vec<GlyphQuad>> = Vec::with_capacity(items.len());
     let mut item_keys: Vec<Option<u64>> = Vec::with_capacity(items.len());
-    for (idx, (item_key, label, active, _)) in items.iter().enumerate() {
-        if hovered_key == Some(*item_key) {
+    for (idx, (item_key, label, active, enabled, _)) in items.iter().enumerate() {
+        if *enabled && hovered_key == Some(*item_key) {
             state.highlighted = Some(idx);
         }
         let item_rect = desc.item_rect(idx);
@@ -2682,15 +2782,15 @@ fn emit_toolbar_dropdown_list(
             AlignX::Left,
             AlignY::Middle,
         ));
-        item_keys.push(Some(*item_key));
+        item_keys.push(if *enabled { Some(*item_key) } else { None });
     }
     let rows: Vec<MenuItemRenderRow<'_>> = items
         .iter()
         .enumerate()
-        .map(|(idx, (item_key, _, _, _))| MenuItemRenderRow {
+        .map(|(idx, (item_key, _, _, enabled, _))| MenuItemRenderRow {
             label_glyphs: &row_glyphs[idx],
             shortcut_glyphs: &[],
-            phase: if hovered_key == Some(*item_key) {
+            phase: if *enabled && hovered_key == Some(*item_key) {
                 PointerPhase::Hovered
             } else {
                 PointerPhase::Idle
@@ -2759,7 +2859,8 @@ fn emit_search_bar(
                 || k == devtools_search_next_key()
                 || k == devtools_search_clear_key()
     );
-    let search_desc = TextInputDesc::new(input_rect).with_placeholder(DevToolsStrings::for_locale(state.locale).search_placeholder);
+    let search_desc = TextInputDesc::new(input_rect)
+        .with_placeholder(DevToolsStrings::for_locale(state.locale).search_placeholder);
     let search_edit = TextEditState::with_text(state.search_query.clone());
     let search_visual = TextInputVisual::default();
     emit_native_text_input(
@@ -2768,7 +2869,11 @@ fn emit_search_bar(
         devtools_search_box_key(),
         &search_desc,
         ControlState {
-            phase: if input_hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+            phase: if input_hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
             focused: state.search_focused,
             ..ControlState::default()
         },
@@ -2848,7 +2953,11 @@ fn emit_search_bar(
                 btn_key,
                 &btn_desc,
                 ControlState {
-                    phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 tokens,
@@ -2921,8 +3030,6 @@ fn emit_search_bar(
         color,
         z_text,
     );
-
-
 }
 
 /// 发射 Elements 节点树区的虚拟化可见切片（所有行热区与展开箭头热区均带 `tree_rect` 裁剪）。
@@ -3292,7 +3399,7 @@ fn emit_tab_bar(
     let strip_desc = TabsDesc::new(*tab_bar_rect, &labels).with_tab_width(tab_w);
     let mut strip_tokens = TabsTokens::standard();
     strip_tokens.strip = Token::NONE;
-            strip_tokens.border = Token::NONE;
+    strip_tokens.border = Token::NONE;
     strip_tokens.tab_active = Token::PRIMARY_SOFT;
     strip_tokens.tab = Token::NONE;
     strip_tokens.indicator = Token::PRIMARY;
@@ -3333,7 +3440,11 @@ fn emit_tab_bar(
             devtools_tab_key(tab),
             &btn_desc,
             ControlState {
-                phase: if hovered && !active { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if hovered && !active {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             tokens,
@@ -3483,7 +3594,11 @@ fn emit_styles_tab(
                 devtools_clear_overrides_key(),
                 &reset_desc,
                 ControlState {
-                    phase: if state.hovered_key == Some(devtools_clear_overrides_key()) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if state.hovered_key == Some(devtools_clear_overrides_key()) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 soft_danger_button_tokens(),
@@ -3516,7 +3631,11 @@ fn emit_styles_tab(
             &hov_desc,
             hov_active,
             ControlState {
-                phase: if state.hovered_key == Some(devtools_force_state_toggle_key()) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if state.hovered_key == Some(devtools_force_state_toggle_key()) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             strings.force_state_btn,
@@ -3540,7 +3659,8 @@ fn emit_styles_tab(
             } else {
                 state.style_filter.as_str()
             };
-            let filter_desc = TextInputDesc::new(filter_rect).with_placeholder(strings.style_filter_placeholder);
+            let filter_desc =
+                TextInputDesc::new(filter_rect).with_placeholder(strings.style_filter_placeholder);
             let filter_edit = TextEditState::with_text(state.style_filter.clone());
             emit_native_text_input(
                 out,
@@ -3548,7 +3668,11 @@ fn emit_styles_tab(
                 devtools_style_filter_box_key(),
                 &filter_desc,
                 ControlState {
-                    phase: if state.hovered_key == Some(devtools_style_filter_box_key()) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if state.hovered_key == Some(devtools_style_filter_box_key()) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     focused: state.style_filter_focused,
                     ..ControlState::default()
                 },
@@ -3604,7 +3728,11 @@ fn emit_styles_tab(
                     &toggle_desc,
                     checked,
                     ControlState {
-                        phase: if state.hovered_key == Some(key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                        phase: if state.hovered_key == Some(key) {
+                            PointerPhase::Hovered
+                        } else {
+                            PointerPhase::Idle
+                        },
                         ..ControlState::default()
                     },
                     kind.label(),
@@ -3699,7 +3827,11 @@ fn emit_styles_tab(
             devtools_copy_source_key(),
             &copy_desc,
             ControlState {
-                phase: if state.hovered_key == Some(devtools_copy_source_key()) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if state.hovered_key == Some(devtools_copy_source_key()) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             copy_label,
@@ -3724,7 +3856,11 @@ fn emit_styles_tab(
             devtools_copy_summary_key(),
             &summary_desc,
             ControlState {
-                phase: if state.hovered_key == Some(devtools_copy_summary_key()) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if state.hovered_key == Some(devtools_copy_summary_key()) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             summary_label,
@@ -4279,7 +4415,11 @@ fn emit_events_and_health_tab(
             &pause_desc,
             state.events_paused,
             ControlState {
-                phase: if state.hovered_key == Some(devtools_events_pause_key()) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if state.hovered_key == Some(devtools_events_pause_key()) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             pause_label,
@@ -4304,7 +4444,11 @@ fn emit_events_and_health_tab(
                 devtools_events_clear_key(),
                 &clear_desc,
                 ControlState {
-                    phase: if state.hovered_key == Some(devtools_events_clear_key()) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if state.hovered_key == Some(devtools_events_clear_key()) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 strings.events_clear,
@@ -4343,7 +4487,11 @@ fn emit_events_and_health_tab(
                 &toggle_desc,
                 active,
                 ControlState {
-                    phase: if state.hovered_key == Some(key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if state.hovered_key == Some(key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 chip_label,
@@ -4855,7 +5003,11 @@ fn emit_breadcrumb_bar(
                 crumb_key,
                 &crumb_desc,
                 ControlState {
-                    phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 soft_primary_button_tokens(),
@@ -4872,7 +5024,11 @@ fn emit_breadcrumb_bar(
                 crumb_key,
                 &crumb_desc,
                 ControlState {
-                    phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 "",

@@ -42,10 +42,10 @@ pub use i18n::{DevToolsLocale, DevToolsStrings};
 pub use unbound_gpu::VramCategory as DevToolsVramCategory;
 pub use vram_emit::{
     VRAM_CATEGORY_COLORS, VRAM_MAX_OVERLAY_BOUNDS, VRAM_PAGE_SOFT_CAP, VRAM_ROW_HEIGHT,
-    VRAM_VIRTUAL_OVERSCAN, VramPreviewBinding, VramVisibleRowKind,
+    VRAM_VIRTUAL_OVERSCAN, VramPreviewBinding, VramVisibleRowKind, compute_vram_list_columns,
     format_vram_resource_display_name, format_vram_selected_props_summary,
     format_vram_summary_json, format_vram_summary_markdown, resolve_vram_visible_rows,
-    vram_category_label, vram_props_area_rect, vram_props_body_rect,
+    vram_category_label, vram_props_area_rect, vram_props_body_rect, vram_resource_icon,
 };
 
 pub use console_emit::{
@@ -54,10 +54,11 @@ pub use console_emit::{
 };
 pub use emit::{
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
-    DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsPanelLayout, DevToolsPanelOutput, compute_char_x_offsets,
-    compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
-    emit_devtools_highlight_overlay, emit_devtools_highlight_overlay_with_text_ctx,
-    emit_devtools_panel, emit_devtools_panel_with_text_ctx,
+    DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsPanelLayout, DevToolsPanelOutput,
+    compute_char_x_offsets, compute_detail_content_height, compute_panel_layout,
+    compute_tree_content_height, emit_devtools_highlight_overlay,
+    emit_devtools_highlight_overlay_with_text_ctx, emit_devtools_panel,
+    emit_devtools_panel_with_text_ctx,
 };
 pub use widget_adapter::{
     DevToolsWidgetAdapter, ellipsize_text_line, estimate_headless_text_width, is_cjk_wide_char,
@@ -196,6 +197,10 @@ const STATIC_VRAM_LIST_SCROLL: u64 = 0x0089;
 const STATIC_VRAM_PROPS_SCROLL: u64 = 0x008A;
 const STATIC_VRAM_PREVIEW_RESOLVE: u64 = 0x008B;
 const STATIC_VRAM_DELTA_INFO: u64 = 0x008C;
+const STATIC_VRAM_CAT_MENU: u64 = 0x008D;
+const STATIC_VRAM_SORT_MENU: u64 = 0x008E;
+const STATIC_VRAM_CH_MENU: u64 = 0x008F;
+const STATIC_VRAM_TOAST: u64 = 0x0090;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -2047,6 +2052,30 @@ pub const fn devtools_vram_stacked_segment_key(category: VramCategory) -> u64 {
 #[must_use]
 pub const fn devtools_vram_delta_info_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_DELTA_INFO
+}
+
+/// 构造 VRAM 分类下拉菜单背景热区键。
+#[must_use]
+pub const fn devtools_vram_category_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_CAT_MENU
+}
+
+/// 构造 VRAM 排序下拉菜单背景热区键。
+#[must_use]
+pub const fn devtools_vram_sort_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_SORT_MENU
+}
+
+/// 构造 VRAM 通道下拉菜单背景热区键。
+#[must_use]
+pub const fn devtools_vram_channel_menu_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_CH_MENU
+}
+
+/// 构造 VRAM 导出/复制反馈 Toast 节点键。
+#[must_use]
+pub const fn devtools_vram_toast_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_TOAST
 }
 
 /// 构造 VRAM 视图模式切换按钮热区键。

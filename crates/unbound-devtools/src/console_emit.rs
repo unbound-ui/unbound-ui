@@ -18,14 +18,14 @@ use unbound_text::ansi::AnsiSpan;
 use unbound_theme::Token;
 
 use unbound_widgets::button::{ButtonTokens, ButtonVariant};
-use unbound_widgets::{
-    ButtonDesc, ControlState, PointerPhase, TextEditState, TextInputDesc, TextInputVisual, ToggleButtonDesc,
-    WidgetOutput,
-};
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{surface, surface_colored};
 use unbound_widgets::rich_text_line::DIM_GLYPH_OPACITY;
 use unbound_widgets::terminal_view::TERMINAL_LINE_HEIGHT;
+use unbound_widgets::{
+    ButtonDesc, ControlState, PointerPhase, TextEditState, TextInputDesc, TextInputVisual,
+    ToggleButtonDesc, WidgetOutput,
+};
 
 use super::emit::{
     SpanTextEmitter, emit_native_button, emit_native_button_with_tokens, emit_native_text_input,
@@ -268,7 +268,11 @@ pub(super) fn emit_console_sub_toolbar(
             chip_key,
             &chip_desc,
             ControlState {
-                phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if hovered {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             tokens,
@@ -364,7 +368,11 @@ pub(super) fn emit_console_sub_toolbar(
             &toggle_desc,
             active,
             ControlState {
-                phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if hovered {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             label,
@@ -394,7 +402,8 @@ pub(super) fn emit_console_sub_toolbar(
         } else {
             strings.console_search_placeholder
         };
-        let search_desc = TextInputDesc::new(search_rect).with_placeholder(strings.console_search_placeholder);
+        let search_desc =
+            TextInputDesc::new(search_rect).with_placeholder(strings.console_search_placeholder);
         let search_edit = TextEditState::with_text(state.console_search_query.clone());
         emit_native_text_input(
             out,
@@ -402,7 +411,11 @@ pub(super) fn emit_console_sub_toolbar(
             search_key,
             &search_desc,
             ControlState {
-                phase: if state.hovered_key == Some(search_key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if state.hovered_key == Some(search_key) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 focused: state.console_search_focused,
                 ..ControlState::default()
             },
@@ -435,7 +448,11 @@ pub(super) fn emit_console_sub_toolbar(
                 clear_search_key,
                 &clear_desc,
                 ControlState {
-                    phase: if state.hovered_key == Some(clear_search_key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if state.hovered_key == Some(clear_search_key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 "",
@@ -1082,7 +1099,11 @@ fn emit_small_icon_btn(
         key,
         &desc,
         ControlState {
-            phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+            phase: if hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
             ..ControlState::default()
         },
         tokens,
@@ -1213,7 +1234,11 @@ where
         close_key,
         &close_desc,
         ControlState {
-            phase: if state.hovered_key == Some(close_key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+            phase: if state.hovered_key == Some(close_key) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
             ..ControlState::default()
         },
         "",

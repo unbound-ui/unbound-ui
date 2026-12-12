@@ -13,15 +13,16 @@ use unbound_theme::Token;
 
 use unbound_widgets::badge::BadgeVariant;
 use unbound_widgets::button::{ButtonTokens, ButtonVariant};
-use unbound_widgets::{
-    BadgeDesc, ButtonDesc, ControlState, PointerPhase, TabsDesc, TabsState, TabsTokens, WidgetOutput,
-};
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::performance_monitor::{
     DEFAULT_PERF_BUDGET_MS, FrameCaptureSnapshot, MetricAvailability, RamLedger, TelemetryMode,
     VramLedgerSnapshot,
 };
 use unbound_widgets::primitive::{outlined, surface};
+use unbound_widgets::{
+    BadgeDesc, ButtonDesc, ControlState, PointerPhase, TabsDesc, TabsState, TabsTokens,
+    WidgetOutput,
+};
 
 use super::emit::{
     SpanTextEmitter, emit_kv_row, emit_native_badge, emit_native_button,
@@ -189,7 +190,11 @@ pub(super) fn emit_perf_sub_toolbar(
             .with_icon_size(if icon_only { 13.0 } else { 12.5 })
             .with_radius(4.0);
         let control = ControlState {
-            phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+            phase: if hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
             ..ControlState::default()
         };
         let tokens = if recording {
@@ -277,7 +282,11 @@ pub(super) fn emit_perf_sub_toolbar(
             tab_key,
             &btn_desc,
             ControlState {
-                phase: if hovered && !active { PointerPhase::Hovered } else { PointerPhase::Idle },
+                phase: if hovered && !active {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
                 ..ControlState::default()
             },
             tokens,
@@ -288,7 +297,8 @@ pub(super) fn emit_perf_sub_toolbar(
             None,
         );
         if active {
-            let strip_desc = TabsDesc::new(tab_rect, &[rendered_label.as_str()]).with_tab_width(tab_w);
+            let strip_desc =
+                TabsDesc::new(tab_rect, &[rendered_label.as_str()]).with_tab_width(tab_w);
             let mut strip_tokens = TabsTokens::standard();
             strip_tokens.strip = Token::NONE;
             strip_tokens.border = Token::NONE;
@@ -1355,7 +1365,11 @@ fn emit_vram_card(
                 open_key,
                 &open_desc,
                 ControlState {
-                    phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 open_tokens,
@@ -1859,7 +1873,11 @@ fn emit_frame_capture_subview(
                 devtools_perf_capture_frame_key(),
                 &cta_desc,
                 ControlState {
-                    phase: if state.hovered_key == Some(devtools_perf_capture_frame_key()) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    phase: if state.hovered_key == Some(devtools_perf_capture_frame_key()) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
                     ..ControlState::default()
                 },
                 strings.perf_capture_frame,
@@ -2338,7 +2356,11 @@ fn emit_capture_primitives_card(
                         jump_key,
                         &jump_desc,
                         ControlState {
-                            phase: if state.hovered_key == Some(jump_key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                            phase: if state.hovered_key == Some(jump_key) {
+                                PointerPhase::Hovered
+                            } else {
+                                PointerPhase::Idle
+                            },
                             ..ControlState::default()
                         },
                         jump_tokens,

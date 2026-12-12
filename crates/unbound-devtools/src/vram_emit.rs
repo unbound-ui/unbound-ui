@@ -12,7 +12,7 @@ use unbound_gpu::data::{
 use unbound_gpu::device::VramBudgetAvailability;
 use unbound_gpu::{
     GpuVramInventorySnapshot, VramCategory, VramResourceKind, VramResourceSummary, VramSubItem,
-    VramUnsampleableReason,
+    VramUnsampleableReason, vram_format_is_single_channel_r8, vram_format_needs_linear_source,
 };
 use unbound_icons::FluentIcon;
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
@@ -20,34 +20,44 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use super::emit::{
-    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT, emit_native_badge,
-    emit_native_tooltip,
-    emit_dock_dropdown_menu, emit_kv_row, emit_target_window_dropdown_menu, push_fluent_icon,
-    push_rgba_rect, truncate_ascii_or_chars,
+    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT,
+    emit_dock_dropdown_menu, emit_kv_row, emit_native_badge, emit_native_button,
+    emit_native_button_with_tokens, emit_native_text_input, emit_native_toast,
+    emit_native_toggle_button, emit_native_tooltip, emit_target_window_dropdown_menu,
+    emit_toolbar_dropdown_list_with_enabled, push_fluent_icon, push_rgba_rect,
+    soft_primary_button_tokens,
 };
 use super::i18n::DevToolsStrings;
 use super::perf_emit::{emit_tlsf_block_map, format_bytes};
+use super::widget_adapter::ellipsize_text_line;
 use super::{
     DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsDockSide, DevToolsSpanSection,
     DevToolsState, VramChannelFilter, VramExportFormat, VramExportState, VramInspectorState,
     VramSelection, VramSortBy, VramSortOrder, VramViewMode, devtools_splitter_handle_key,
     devtools_vram_category_clear_key, devtools_vram_category_dropdown_key,
-    devtools_vram_category_option_key, devtools_vram_channel_dropdown_key,
-    devtools_vram_channel_key, devtools_vram_checkerboard_key, devtools_vram_copy_summary_key,
-    devtools_vram_delta_info_key, devtools_vram_export_png_key, devtools_vram_freeze_key,
-    devtools_vram_list_scroll_key, devtools_vram_overlay_bounds_key,
-    devtools_vram_preview_canvas_key, devtools_vram_preview_fit_key,
-    devtools_vram_preview_one_to_one_key, devtools_vram_preview_resolve_key,
-    devtools_vram_props_copy_key, devtools_vram_props_scroll_key, devtools_vram_refresh_key,
-    devtools_vram_row_key, devtools_vram_row_toggle_key, devtools_vram_search_box_key,
-    devtools_vram_search_clear_key, devtools_vram_sort_column_key, devtools_vram_sort_dropdown_key,
-    devtools_vram_stacked_segment_key, devtools_vram_subitem_overlay_key,
+    devtools_vram_category_menu_key, devtools_vram_category_option_key,
+    devtools_vram_channel_dropdown_key, devtools_vram_channel_key, devtools_vram_channel_menu_key,
+    devtools_vram_checkerboard_key, devtools_vram_copy_summary_key, devtools_vram_delta_info_key,
+    devtools_vram_export_png_key, devtools_vram_freeze_key, devtools_vram_list_scroll_key,
+    devtools_vram_overlay_bounds_key, devtools_vram_preview_canvas_key,
+    devtools_vram_preview_fit_key, devtools_vram_preview_one_to_one_key,
+    devtools_vram_preview_resolve_key, devtools_vram_props_copy_key,
+    devtools_vram_props_scroll_key, devtools_vram_refresh_key, devtools_vram_row_key,
+    devtools_vram_row_toggle_key, devtools_vram_search_box_key, devtools_vram_search_clear_key,
+    devtools_vram_sort_column_key, devtools_vram_sort_dropdown_key, devtools_vram_sort_menu_key,
+    devtools_vram_stacked_segment_key, devtools_vram_subitem_overlay_key, devtools_vram_toast_key,
     devtools_vram_view_mode_key,
 };
+use unbound_widgets::alert::Severity;
 use unbound_widgets::badge::BadgeVariant;
-use unbound_widgets::{BadgeDesc, WidgetOutput};
+use unbound_widgets::button::ButtonVariant;
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{instance, outlined, surface};
+use unbound_widgets::toast::ToastSpring;
+use unbound_widgets::{
+    BadgeDesc, ButtonDesc, ControlState, PointerPhase, TextEditState, TextInputDesc,
+    TextInputVisual, ToastEntry, ToggleButtonDesc, WidgetOutput,
+};
 
 /// 12 类显存资源标准调色板（按 [`VramCategory::ALL`] 索引顺序一一对应）。
 pub const VRAM_CATEGORY_COLORS: [[u8; 4]; 12] = [
@@ -98,9 +108,6 @@ const BUDGET_CRIT_RGBA: [u8; 4] = [239, 68, 68, 235];
 const BUDGET_OK_RGBA: [u8; 4] = [34, 197, 94, 235];
 const CHECKER_A_RGBA: [u8; 4] = [44, 46, 52, 255];
 const CHECKER_B_RGBA: [u8; 4] = [60, 63, 70, 255];
-const DROPDOWN_BG_RGBA: [u8; 4] = [32, 33, 36, 248];
-const DROPDOWN_BORDER_RGBA: [u8; 4] = [72, 75, 82, 255];
-const TOAST_BG_RGBA: [u8; 4] = [24, 28, 34, 235];
 
 /// VRAM 预览画布向宿主传递的零拷贝纹理绑定逻辑描述符。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -270,7 +277,25 @@ pub fn format_vram_resource_display_name(
     }
 }
 
-/// 导出当前筛选/排序后的显存账本摘要为 Markdown 表格（保持稳定英文键名）。
+/// 返回显存资源在树视图中的优先图标：先判 `VideoSurface` 返回 `Video`，再判可预览返回 `Image`，否则 `Cpu`。
+#[must_use]
+pub const fn vram_resource_icon(res: &VramResourceSummary) -> FluentIcon {
+    if matches!(res.category, VramCategory::VideoSurface) {
+        FluentIcon::Video
+    } else if res.previewable {
+        FluentIcon::Image
+    } else {
+        FluentIcon::Cpu
+    }
+}
+
+/// 生成分类过滤下拉「全部 (N)」标签（展示真实追踪资源总数）。
+#[must_use]
+fn format_vram_all_categories_label(strings: &DevToolsStrings, total_resources: usize) -> String {
+    format!("{} ({total_resources})", strings.vram_category_all)
+}
+
+/// 导出当前筛选/排序后的显存账本摘要为全量本地化 Markdown 表格（中文界面输出中文，英文界面输出英文）。
 #[must_use]
 pub fn format_vram_summary_markdown(
     snapshot: &GpuVramInventorySnapshot,
@@ -279,23 +304,28 @@ pub fn format_vram_summary_markdown(
 ) -> String {
     let mut out = String::new();
     let total = snapshot.budget.tracked_total_bytes;
-    out.push_str("# VRAM Inventory Summary\n\n");
+    out.push_str(&format!("# {}\n\n", strings.vram_md_title));
     out.push_str(&format!(
-        "- Tracked Total: {} ({} bytes)\n",
+        "- {}: {} ({} {})\n",
+        strings.vram_tracked_total,
         format_bytes(total),
-        total
+        total,
+        strings.vram_md_bytes_unit
     ));
     out.push_str(&format!(
-        "- Pipeline Internal: {} ({} bytes)\n",
+        "- {}: {} ({} {})\n",
+        strings.vram_md_pipeline_internal,
         format_bytes(snapshot.pipeline_internal_bytes),
-        snapshot.pipeline_internal_bytes
+        snapshot.pipeline_internal_bytes,
+        strings.vram_md_bytes_unit
     ));
     if let (Some(usage), Some(budget)) = (
         snapshot.budget.driver_usage_bytes,
         snapshot.budget.driver_budget_bytes,
     ) {
         out.push_str(&format!(
-            "- Driver Usage / Budget: {} / {}\n",
+            "- {}: {} / {}\n",
+            strings.vram_md_driver_usage_budget,
             format_bytes(usage),
             format_bytes(budget)
         ));
@@ -303,11 +333,18 @@ pub fn format_vram_summary_markdown(
     if let Some(delta) = snapshot.budget.uncategorized_delta_bytes
         && delta > 0
     {
-        out.push_str(&format!("- Uncategorized Delta: {}\n", format_bytes(delta)));
+        out.push_str(&format!(
+            "- {}: {}\n",
+            strings.vram_md_uncategorized_delta,
+            format_bytes(delta)
+        ));
     }
 
-    out.push_str("\n## Categories\n\n");
-    out.push_str("| Category | Bytes | Share |\n");
+    out.push_str(&format!("\n## {}\n\n", strings.vram_md_section_categories));
+    out.push_str(&format!(
+        "| {} | {} | {} |\n",
+        strings.vram_col_category, strings.vram_col_bytes, strings.vram_md_col_share
+    ));
     out.push_str("| --- | ---: | ---: |\n");
     for cat in VramCategory::ALL {
         let bytes = snapshot.bytes_for(cat);
@@ -318,15 +355,23 @@ pub fn format_vram_summary_markdown(
         };
         out.push_str(&format!(
             "| {} | {} | {:.1}% |\n",
-            vram_category_stable_key(cat),
+            vram_category_label(cat, strings),
             format_bytes(bytes),
             pct
         ));
     }
 
     let indices = filtered_sorted_resource_indices(snapshot, state, strings);
-    out.push_str("\n## Resources\n\n");
-    out.push_str("| Name | Category | Format | Size | Bytes | Previewable |\n");
+    out.push_str(&format!("\n## {}\n\n", strings.vram_md_section_resources));
+    out.push_str(&format!(
+        "| {} | {} | {} | {} | {} | {} |\n",
+        strings.vram_col_name,
+        strings.vram_col_category,
+        strings.vram_props_format,
+        strings.vram_md_col_size,
+        strings.vram_col_bytes,
+        strings.vram_md_col_previewable
+    ));
     out.push_str("| --- | --- | --- | --- | ---: | --- |\n");
     for idx in indices {
         let res = &snapshot.resources[idx];
@@ -339,11 +384,15 @@ pub fn format_vram_summary_markdown(
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
             name.replace('|', "\\|"),
-            vram_category_stable_key(res.category),
+            vram_category_label(res.category, strings),
             res.format,
             size_str,
             format_bytes(res.allocation_bytes),
-            if res.previewable { "yes" } else { "no" }
+            if res.previewable {
+                strings.vram_props_preview_yes
+            } else {
+                strings.vram_props_preview_no
+            }
         ));
     }
     out
@@ -883,7 +932,14 @@ fn build_visible_rows(
             )
         });
 
-        let total_bytes = snapshot.bytes_for(cat);
+        let total_bytes: u64 = if search_active {
+            cat_resources
+                .iter()
+                .map(|&idx| snapshot.resources[idx].allocation_bytes)
+                .sum()
+        } else {
+            snapshot.bytes_for(cat)
+        };
         let expanded = search_active
             || state.vram.expanded_categories.contains(&cat)
             || (total_bytes > 0 && !state.vram.initialized_categories.contains(&cat));
@@ -1054,7 +1110,14 @@ fn build_visible_rows_with_subs(
             )
         });
 
-        let total_bytes = ctx.snapshot.bytes_for(cat);
+        let total_bytes: u64 = if search_active {
+            cat_resources
+                .iter()
+                .map(|&idx| ctx.snapshot.resources[idx].allocation_bytes)
+                .sum()
+        } else {
+            ctx.snapshot.bytes_for(cat)
+        };
         let expanded = search_active
             || state.vram.expanded_categories.contains(&cat)
             || (total_bytes > 0 && !state.vram.initialized_categories.contains(&cat));
@@ -1206,8 +1269,13 @@ pub(super) fn emit_vram_panel(
         );
     }
 
+    let total_resource_count = snapshot
+        .vram_inventory
+        .as_ref()
+        .map_or(0, |inv| inv.resources.len());
     let (cat_btn_rect, sort_btn_rect) = emit_vram_controls_bar(
         controls_rect,
+        total_resource_count,
         state,
         strings,
         z_chrome,
@@ -1309,6 +1377,7 @@ pub(super) fn emit_vram_panel(
         props_content_height,
         props_start,
         ch_btn_rect,
+        preview_canvas_rect,
         preview_binding,
         preview_prim_idx,
     ) = emit_vram_right_pane(
@@ -1370,6 +1439,7 @@ pub(super) fn emit_vram_panel(
             anchor,
             snapshot.viewport,
             state.vram.category_filter,
+            total_resource_count,
             state.hovered_key,
             strings,
             z_handle + 14,
@@ -1390,10 +1460,13 @@ pub(super) fn emit_vram_panel(
         );
     } else if state.vram.channel_dropdown_open {
         let anchor = Vec2::new(ch_btn_rect.origin.x, ch_btn_rect.max().y + 2.0);
+        let selected_is_r8 = find_selected_resource(snapshot, state)
+            .is_some_and(|r| vram_format_is_single_channel_r8(&r.format));
         emit_vram_channel_dropdown(
             anchor,
             snapshot.viewport,
             state.vram.channel,
+            selected_is_r8,
             state.hovered_key,
             z_handle + 14,
             &mut out,
@@ -1401,14 +1474,13 @@ pub(super) fn emit_vram_panel(
         );
     }
 
-    // 6. 轻量 Toast（导出反馈或复制反馈）。
-    emit_vram_toast(
-        layout.panel_rect,
-        state,
-        z_handle + 28,
-        &mut out,
-        &mut emitter,
-    );
+    // 6. 轻量原生 Toast（导出反馈或复制反馈，严格锚定在右侧预览画布区内，绝不遮挡属性面板或越入左侧资源树）。
+    let toast_bounds = if preview_canvas_rect.size.x >= 80.0 && preview_canvas_rect.size.y >= 36.0 {
+        preview_canvas_rect
+    } else {
+        layout.detail_rect
+    };
+    emit_vram_toast(toast_bounds, state, z_handle + 28, &mut out, &mut emitter);
 
     // 7. 悬停 Tooltip（含堆叠条悬停分段 Tooltip）。
     if !state.dock_menu_open
@@ -1685,6 +1757,7 @@ fn emit_vram_overview_strip(
 #[expect(clippy::too_many_arguments)]
 fn emit_vram_controls_bar(
     rect: Rect,
+    total_resource_count: usize,
     state: &DevToolsState,
     strings: &DevToolsStrings,
     z_chrome: u16,
@@ -1716,7 +1789,7 @@ fn emit_vram_controls_bar(
     let btn_h = 22.0;
 
     let mut x = rect.origin.x + 8.0;
-    // Tree / List 切换按钮组。
+    // Tree / List 原生切换按钮组。
     for mode in VramViewMode::ALL {
         let label = match mode {
             VramViewMode::Tree => strings.vram_view_tree,
@@ -1725,68 +1798,79 @@ fn emit_vram_controls_bar(
         let active = state.vram.view_mode == mode;
         let key = devtools_vram_view_mode_key(mode);
         let hovered = state.hovered_key == Some(key);
-        let bw = (emitter.measure_width(label, 10.5, 500) + 16.0).clamp(44.0, 68.0);
+        let bw = (emitter.measure_width(label, 10.5, 500) + 16.0)
+            .ceil()
+            .clamp(44.0, 76.0);
         let b_rect = Rect::new(x, row1_y, bw, btn_h);
-        let bg = if active {
-            Token::PRIMARY_SOFT
-        } else if hovered {
-            Token::CONTROL_HOVER
-        } else {
-            Token::SURFACE_RAISED
-        };
-        out.primitives.push(outlined(
-            b_rect,
-            4.0,
-            bg,
-            if active {
-                Token::PRIMARY
-            } else {
-                Token::DIVIDER
-            },
-            1.0,
-            0.0,
-            z_chrome + 1,
-        ));
-        emitter.push_plain(
+        let mut toggle_desc = ToggleButtonDesc::new(b_rect, label, active);
+        toggle_desc.radius = 4.0;
+        emit_native_toggle_button(
             out,
+            emitter,
+            key,
+            &toggle_desc,
+            active,
+            ControlState {
+                phase: if hovered {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
             label,
-            b_rect,
             10.5,
             if active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            if active {
-                Token::TEXT_PRIMARY
-            } else {
-                Token::TEXT_SECONDARY
-            },
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z_chrome + 2), b_rect)
-                .with_cursor(CursorKind::Pointer),
+            z_chrome + 1,
+            None,
         );
         x += bw + 4.0;
     }
 
-    // 搜索框。
-    let right_reserve = if wrapped { 12.0 } else { 310.0 };
+    // 原生 TextInput 搜索框 + 搜索图标 + Subtle 清除按钮。
+    let right_reserve = if wrapped { 12.0 } else { 318.0 };
     let search_w = ((rect.max().x - right_reserve) - x).clamp(72.0, 200.0);
     let search_rect = Rect::new(x, row1_y, search_w, btn_h);
     let search_key = devtools_vram_search_box_key();
-    out.primitives.push(outlined(
-        search_rect,
-        4.0,
-        Token::SURFACE_SUNKEN,
-        if state.vram.search_focused {
-            Token::PRIMARY
-        } else {
-            Token::DIVIDER
+    let has_query = !state.vram.search_query.is_empty();
+    let clear_reserve = if has_query { 20.0 } else { 4.0 };
+    let search_text = if has_query {
+        state.vram.search_query.as_str()
+    } else {
+        strings.vram_search_placeholder
+    };
+    let search_text_rect = Rect::new(
+        search_rect.origin.x + 22.0,
+        row1_y,
+        (search_w - 22.0 - clear_reserve).max(0.0),
+        btn_h,
+    );
+    let search_desc =
+        TextInputDesc::new(search_rect).with_placeholder(strings.vram_search_placeholder);
+    let search_edit = TextEditState::with_text(state.vram.search_query.clone());
+    emit_native_text_input(
+        out,
+        emitter,
+        search_key,
+        &search_desc,
+        ControlState {
+            phase: if state.hovered_key == Some(search_key) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            focused: state.vram.search_focused,
+            ..ControlState::default()
         },
-        1.0,
-        0.0,
+        &search_edit,
+        &TextInputVisual::default(),
+        search_text,
+        search_text_rect,
+        10.5,
+        400,
         z_chrome + 1,
-    ));
+        None,
+    );
     let search_icon_rect = Rect::new(search_rect.origin.x + 4.0, row1_y + 3.0, 16.0, 16.0);
     push_fluent_icon(
         out,
@@ -1794,61 +1878,34 @@ fn emit_vram_controls_bar(
         search_icon_rect,
         12.0,
         Token::TEXT_SECONDARY,
-        z_text,
+        z_text + 1,
     );
-    let search_text = if state.vram.search_query.is_empty() {
-        strings.vram_search_placeholder
-    } else {
-        state.vram.search_query.as_str()
-    };
-    let text_color = if state.vram.search_query.is_empty() {
-        Token::TEXT_DISABLED
-    } else {
-        Token::TEXT_PRIMARY
-    };
-    emitter.push_plain(
-        out,
-        search_text,
-        Rect::new(
-            search_rect.origin.x + 22.0,
-            row1_y,
-            (search_w - 40.0).max(0.0),
-            btn_h,
-        ),
-        10.5,
-        400,
-        AlignX::Left,
-        AlignY::Middle,
-        text_color,
-        z_text,
-    );
-    out.sub_hits.push(
-        HitRegion::new(
-            search_key,
-            DEBUG_LAYER,
-            u32::from(z_chrome + 2),
-            search_rect,
-        )
-        .with_cursor(CursorKind::Text),
-    );
-    if !state.vram.search_query.is_empty() {
+    if has_query {
+        let clear_key = devtools_vram_search_clear_key();
         let clr_rect = Rect::new(search_rect.max().x - 20.0, row1_y + 2.0, 18.0, 18.0);
-        push_fluent_icon(
+        let clear_desc = ButtonDesc::new(clr_rect, "")
+            .with_variant(ButtonVariant::Subtle)
+            .with_shell_icon(FluentIcon::Close)
+            .with_icon_size(10.0)
+            .with_radius(3.0);
+        emit_native_button(
             out,
-            FluentIcon::Close,
-            clr_rect,
+            emitter,
+            clear_key,
+            &clear_desc,
+            ControlState {
+                phase: if state.hovered_key == Some(clear_key) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
+            "",
             10.0,
-            Token::TEXT_SECONDARY,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_vram_search_clear_key(),
-                DEBUG_LAYER,
-                u32::from(z_chrome + 3),
-                clr_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
+            500,
+            z_text + 2,
+            None,
         );
     }
 
@@ -1858,39 +1915,76 @@ fn emit_vram_controls_bar(
         search_rect.max().x + 6.0
     };
 
-    // 分类下拉按钮。
+    // 原生分类过滤下拉按钮（未筛选时显示「全部 (N)」真实资源总数）。
+    let all_cat_label = format_vram_all_categories_label(strings, total_resource_count);
     let cat_label = state
         .vram
         .category_filter
-        .map_or(strings.vram_category_all, |c| {
-            vram_category_label(c, strings)
-        });
-    let cat_w = (emitter.measure_width(cat_label, 10.0, 500) + 24.0).clamp(70.0, 128.0);
+        .map_or(all_cat_label.as_str(), |c| vram_category_label(c, strings));
+    let cat_w = (emitter.measure_width(cat_label, 10.0, 500) + 28.0)
+        .ceil()
+        .clamp(72.0, 144.0);
     let cat_btn_rect = Rect::new(x2, row2_y, cat_w, btn_h);
     let cat_key = devtools_vram_category_dropdown_key();
-    out.primitives.push(outlined(
-        cat_btn_rect,
-        4.0,
-        if state.vram.category_filter.is_some() {
-            Token::PRIMARY_SOFT
+    let cat_hovered = state.hovered_key == Some(cat_key);
+    let cat_display = ellipsize_text_line(
+        emitter.text_ctx_mut(),
+        cat_label,
+        10.0,
+        500,
+        (cat_w - 24.0).max(0.0),
+    );
+    let cat_desc = ButtonDesc::new(cat_btn_rect, &cat_display)
+        .with_variant(ButtonVariant::Secondary)
+        .with_radius(4.0);
+    let cat_ctrl = ControlState {
+        phase: if cat_hovered {
+            PointerPhase::Hovered
         } else {
-            Token::SURFACE_RAISED
+            PointerPhase::Idle
         },
-        Token::DIVIDER,
-        1.0,
-        0.0,
-        z_chrome + 1,
-    ));
+        ..ControlState::default()
+    };
+    if state.vram.category_filter.is_some() {
+        let mut tokens = soft_primary_button_tokens();
+        tokens.border = Token::PRIMARY;
+        emit_native_button_with_tokens(
+            out,
+            emitter,
+            cat_key,
+            &cat_desc,
+            cat_ctrl,
+            tokens,
+            "",
+            10.0,
+            500,
+            z_chrome + 1,
+            None,
+        );
+    } else {
+        emit_native_button(
+            out,
+            emitter,
+            cat_key,
+            &cat_desc,
+            cat_ctrl,
+            "",
+            10.0,
+            500,
+            z_chrome + 1,
+            None,
+        );
+    }
     emitter.push_plain(
         out,
-        &truncate_ascii_or_chars(cat_label, 14),
+        &cat_display,
         Rect::new(x2 + 6.0, row2_y, (cat_w - 22.0).max(0.0), btn_h),
         10.0,
         500,
         AlignX::Left,
         AlignY::Middle,
         Token::TEXT_PRIMARY,
-        z_text,
+        z_text + 1,
     );
     push_fluent_icon(
         out,
@@ -1898,37 +1992,41 @@ fn emit_vram_controls_bar(
         Rect::new(cat_btn_rect.max().x - 16.0, row2_y + 3.0, 14.0, 16.0),
         10.0,
         Token::TEXT_SECONDARY,
-        z_text,
-    );
-    out.sub_hits.push(
-        HitRegion::new(cat_key, DEBUG_LAYER, u32::from(z_chrome + 2), cat_btn_rect)
-            .with_cursor(CursorKind::Pointer),
+        z_text + 1,
     );
     x2 += cat_w + 4.0;
 
     if state.vram.category_filter.is_some() {
+        let clr_key = devtools_vram_category_clear_key();
         let clr_rect = Rect::new(x2, row2_y + 2.0, 18.0, 18.0);
-        push_fluent_icon(
+        let clr_desc = ButtonDesc::new(clr_rect, "")
+            .with_variant(ButtonVariant::Subtle)
+            .with_shell_icon(FluentIcon::Close)
+            .with_icon_size(10.0)
+            .with_radius(3.0);
+        emit_native_button(
             out,
-            FluentIcon::Close,
-            clr_rect,
+            emitter,
+            clr_key,
+            &clr_desc,
+            ControlState {
+                phase: if state.hovered_key == Some(clr_key) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
+            "",
             10.0,
-            Token::TEXT_SECONDARY,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_vram_category_clear_key(),
-                DEBUG_LAYER,
-                u32::from(z_chrome + 2),
-                clr_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
+            500,
+            z_chrome + 1,
+            None,
         );
         x2 += 20.0;
     }
 
-    // 排序下拉按钮。
+    // 原生排序下拉按钮。
     let sort_field = match state.vram.sort_by {
         VramSortBy::Bytes => strings.vram_sort_bytes,
         VramSortBy::Name => strings.vram_sort_name,
@@ -1936,28 +2034,50 @@ fn emit_vram_controls_bar(
         VramSortBy::Category => strings.vram_sort_category,
     };
     let sort_label = format!("{}{sort_field}", strings.vram_sort_prefix);
-    let sort_w = (emitter.measure_width(&sort_label, 10.0, 500) + 22.0).clamp(64.0, 118.0);
+    let sort_w = (emitter.measure_width(&sort_label, 10.0, 500) + 26.0)
+        .ceil()
+        .clamp(68.0, 128.0);
     let sort_btn_rect = Rect::new(x2, row2_y, sort_w, btn_h);
     let sort_key = devtools_vram_sort_dropdown_key();
-    out.primitives.push(outlined(
-        sort_btn_rect,
-        4.0,
-        Token::SURFACE_RAISED,
-        Token::DIVIDER,
-        1.0,
-        0.0,
+    let sort_display = ellipsize_text_line(
+        emitter.text_ctx_mut(),
+        &sort_label,
+        10.0,
+        500,
+        (sort_w - 22.0).max(0.0),
+    );
+    let sort_desc = ButtonDesc::new(sort_btn_rect, &sort_display)
+        .with_variant(ButtonVariant::Secondary)
+        .with_radius(4.0);
+    emit_native_button(
+        out,
+        emitter,
+        sort_key,
+        &sort_desc,
+        ControlState {
+            phase: if state.hovered_key == Some(sort_key) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            ..ControlState::default()
+        },
+        "",
+        10.0,
+        500,
         z_chrome + 1,
-    ));
+        None,
+    );
     emitter.push_plain(
         out,
-        &truncate_ascii_or_chars(&sort_label, 14),
+        &sort_display,
         Rect::new(x2 + 6.0, row2_y, (sort_w - 20.0).max(0.0), btn_h),
         10.0,
         500,
         AlignX::Left,
         AlignY::Middle,
         Token::TEXT_PRIMARY,
-        z_text,
+        z_text + 1,
     );
     push_fluent_icon(
         out,
@@ -1969,150 +2089,134 @@ fn emit_vram_controls_bar(
         Rect::new(sort_btn_rect.max().x - 16.0, row2_y + 3.0, 14.0, 16.0),
         11.0,
         Token::TEXT_SECONDARY,
-        z_text,
-    );
-    out.sub_hits.push(
-        HitRegion::new(
-            sort_key,
-            DEBUG_LAYER,
-            u32::from(z_chrome + 2),
-            sort_btn_rect,
-        )
-        .with_cursor(CursorKind::Pointer),
+        z_text + 1,
     );
     x2 += sort_w + 6.0;
 
-    // 刷新 + Live/Frozen + Copy MD / JSON。
+    // 原生刷新按钮。
     let refresh_rect = Rect::new(x2, row2_y, 24.0, btn_h);
     let refresh_key = devtools_vram_refresh_key();
-    out.primitives.push(outlined(
-        refresh_rect,
-        4.0,
-        if state.hovered_key == Some(refresh_key) {
-            Token::CONTROL_HOVER
-        } else {
-            Token::SURFACE_RAISED
-        },
-        Token::DIVIDER,
-        1.0,
-        0.0,
-        z_chrome + 1,
-    ));
-    push_fluent_icon(
+    let refresh_desc = ButtonDesc::new(refresh_rect, "")
+        .with_variant(ButtonVariant::Secondary)
+        .with_shell_icon(FluentIcon::Refresh)
+        .with_icon_size(12.0)
+        .with_radius(4.0);
+    emit_native_button(
         out,
-        FluentIcon::Refresh,
-        refresh_rect,
-        12.0,
-        Token::TEXT_PRIMARY,
-        z_text,
-    );
-    out.sub_hits.push(
-        HitRegion::new(
-            refresh_key,
-            DEBUG_LAYER,
-            u32::from(z_chrome + 2),
-            refresh_rect,
-        )
-        .with_cursor(CursorKind::Pointer),
+        emitter,
+        refresh_key,
+        &refresh_desc,
+        ControlState {
+            phase: if state.hovered_key == Some(refresh_key) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            ..ControlState::default()
+        },
+        "",
+        10.0,
+        500,
+        z_chrome + 1,
+        None,
     );
     tooltips.push((refresh_key, refresh_rect, strings.vram_refresh_tooltip));
     x2 += 28.0;
 
+    // 原生 Live/Frozen 切换按钮。
     let freeze_label = if state.vram.frozen {
         strings.vram_frozen
     } else {
         strings.vram_live
     };
-    let freeze_w = (emitter.measure_width(freeze_label, 10.0, 500) + 22.0).clamp(54.0, 82.0);
+    let freeze_w = (emitter.measure_width(freeze_label, 10.0, 600) + 28.0)
+        .ceil()
+        .clamp(56.0, 92.0);
     let freeze_rect = Rect::new(x2, row2_y, freeze_w, btn_h);
     let freeze_key = devtools_vram_freeze_key();
-    out.primitives.push(outlined(
-        freeze_rect,
-        4.0,
-        if state.vram.frozen {
-            Token::PRIMARY_SOFT
+    let freeze_icon = if state.vram.frozen {
+        FluentIcon::Play
+    } else {
+        FluentIcon::Pause
+    };
+    let freeze_desc = ButtonDesc::new(freeze_rect, freeze_label)
+        .with_variant(ButtonVariant::Secondary)
+        .with_shell_icon(freeze_icon)
+        .with_icon_size(10.5)
+        .with_radius(4.0);
+    let freeze_ctrl = ControlState {
+        phase: if state.hovered_key == Some(freeze_key) {
+            PointerPhase::Hovered
         } else {
-            Token::SURFACE_RAISED
+            PointerPhase::Idle
         },
-        if state.vram.frozen {
-            Token::PRIMARY
-        } else {
-            Token::DIVIDER
-        },
-        1.0,
-        0.0,
-        z_chrome + 1,
-    ));
-    push_fluent_icon(
-        out,
-        if state.vram.frozen {
-            FluentIcon::Play
-        } else {
-            FluentIcon::Pause
-        },
-        Rect::new(x2 + 4.0, row2_y + 3.0, 14.0, 16.0),
-        10.0,
-        Token::TEXT_PRIMARY,
-        z_text,
-    );
-    emitter.push_plain(
-        out,
-        freeze_label,
-        Rect::new(x2 + 18.0, row2_y, (freeze_w - 20.0).max(0.0), btn_h),
-        10.0,
-        600,
-        AlignX::Left,
-        AlignY::Middle,
-        Token::TEXT_PRIMARY,
-        z_text,
-    );
-    out.sub_hits.push(
-        HitRegion::new(
+        ..ControlState::default()
+    };
+    if state.vram.frozen {
+        let mut tokens = soft_primary_button_tokens();
+        tokens.border = Token::PRIMARY;
+        emit_native_button_with_tokens(
+            out,
+            emitter,
             freeze_key,
-            DEBUG_LAYER,
-            u32::from(z_chrome + 2),
-            freeze_rect,
-        )
-        .with_cursor(CursorKind::Pointer),
-    );
+            &freeze_desc,
+            freeze_ctrl,
+            tokens,
+            freeze_label,
+            10.0,
+            600,
+            z_chrome + 1,
+            None,
+        );
+    } else {
+        emit_native_button(
+            out,
+            emitter,
+            freeze_key,
+            &freeze_desc,
+            freeze_ctrl,
+            freeze_label,
+            10.0,
+            600,
+            z_chrome + 1,
+            None,
+        );
+    }
     tooltips.push((freeze_key, freeze_rect, strings.vram_freeze_tooltip));
     x2 += freeze_w + 4.0;
 
+    // 原生 Copy MD / JSON 按钮。
     for (fmt, label) in [
         (VramExportFormat::Markdown, strings.vram_copy_md),
         (VramExportFormat::Json, strings.vram_copy_json),
     ] {
-        let bw = (emitter.measure_width(label, 10.0, 500) + 12.0).clamp(48.0, 76.0);
+        let bw = (emitter.measure_width(label, 10.0, 500) + 16.0)
+            .ceil()
+            .clamp(48.0, 84.0);
         if x2 + bw <= rect.max().x - 4.0 {
             let b_rect = Rect::new(x2, row2_y, bw, btn_h);
             let key = devtools_vram_copy_summary_key(fmt);
-            out.primitives.push(outlined(
-                b_rect,
-                4.0,
-                if state.hovered_key == Some(key) {
-                    Token::CONTROL_HOVER
-                } else {
-                    Token::SURFACE_RAISED
-                },
-                Token::DIVIDER,
-                1.0,
-                0.0,
-                z_chrome + 1,
-            ));
-            emitter.push_plain(
+            let b_desc = ButtonDesc::new(b_rect, label)
+                .with_variant(ButtonVariant::Secondary)
+                .with_radius(4.0);
+            emit_native_button(
                 out,
+                emitter,
+                key,
+                &b_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
                 label,
-                b_rect,
                 9.5,
                 500,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::TEXT_SECONDARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(key, DEBUG_LAYER, u32::from(z_chrome + 2), b_rect)
-                    .with_cursor(CursorKind::Pointer),
+                z_chrome + 1,
+                None,
             );
             x2 += bw + 4.0;
         }
@@ -2362,13 +2466,7 @@ fn emit_vram_list_pane(
                             .with_cursor(CursorKind::Pointer),
                         );
                     }
-                    let icon = if res.previewable {
-                        FluentIcon::Image
-                    } else if res.category == VramCategory::VideoSurface {
-                        FluentIcon::Video
-                    } else {
-                        FluentIcon::Cpu
-                    };
+                    let icon = vram_resource_icon(res);
                     let icon_rect =
                         Rect::new(row_rect.origin.x + indent + 20.0, row_y + 4.0, 16.0, 16.0);
                     push_fluent_icon(
@@ -2527,34 +2625,31 @@ fn emit_vram_list_pane(
                     z_text,
                 );
                 let btn_rect = Rect::new(row_rect.max().x - btn_w - 8.0, row_y + 3.0, btn_w, 18.0);
-                out.primitives.push(outlined(
-                    btn_rect,
-                    3.0,
-                    Token::PRIMARY_SOFT,
-                    Token::PRIMARY,
-                    1.0,
-                    0.0,
-                    z_content + 1,
-                ));
-                emitter.push_plain(
+                let toggle_key = devtools_vram_row_toggle_key(vis_idx);
+                let btn_desc = ButtonDesc::new(btn_rect, strings.vram_show_all)
+                    .with_variant(ButtonVariant::Secondary)
+                    .with_radius(3.0);
+                let mut tokens = soft_primary_button_tokens();
+                tokens.border = Token::PRIMARY;
+                emit_native_button_with_tokens(
                     out,
+                    emitter,
+                    toggle_key,
+                    &btn_desc,
+                    ControlState {
+                        phase: if state.hovered_key == Some(toggle_key) {
+                            PointerPhase::Hovered
+                        } else {
+                            PointerPhase::Idle
+                        },
+                        ..ControlState::default()
+                    },
+                    tokens,
                     strings.vram_show_all,
-                    btn_rect,
                     9.5,
                     600,
-                    AlignX::Center,
-                    AlignY::Middle,
-                    Token::TEXT_PRIMARY,
-                    z_text,
-                );
-                out.sub_hits.push(
-                    HitRegion::new(
-                        devtools_vram_row_toggle_key(vis_idx),
-                        DEBUG_LAYER,
-                        u32::from(z_content + 2),
-                        btn_rect,
-                    )
-                    .with_cursor(CursorKind::Pointer),
+                    z_content + 1,
+                    None,
                 );
             }
             VramVisibleRow::EmptyCategory { depth } => {
@@ -2582,6 +2677,38 @@ fn emit_vram_list_pane(
     (content_height, list_viewport)
 }
 
+/// 按可用宽度自适应分配 VRAM 列表视图 4 列（名称 / 分类 / 格式与尺寸 / 显存占用），保证任意宽度下零重叠。
+#[must_use]
+pub fn compute_vram_list_columns(rect: Rect) -> [(f32, f32); 4] {
+    let pad_left = 6.0_f32;
+    let pad_right = 14.0_f32;
+    let gap = 6.0_f32;
+    let avail = (rect.size.x - pad_left - pad_right - gap * 3.0).max(0.0);
+    if avail <= 1.0 {
+        return [(rect.origin.x, 0.0); 4];
+    }
+
+    let mut bytes_w = (avail * 0.17).clamp(54.0, 92.0);
+    let mut cat_w = (avail * 0.22).clamp(60.0, 124.0);
+    let mut fmt_w = (avail * 0.27).clamp(72.0, 180.0);
+    let mut name_w = (avail - bytes_w - cat_w - fmt_w).max(avail * 0.34);
+
+    let sum = name_w + cat_w + fmt_w + bytes_w;
+    if sum > avail && sum > 0.0 {
+        let scale = avail / sum;
+        name_w *= scale;
+        cat_w *= scale;
+        fmt_w *= scale;
+        bytes_w *= scale;
+    }
+
+    let x0 = rect.origin.x + pad_left;
+    let x1 = x0 + name_w + gap;
+    let x2 = x1 + cat_w + gap;
+    let x3 = x2 + fmt_w + gap;
+    [(x0, name_w), (x1, cat_w), (x2, fmt_w), (x3, bytes_w)]
+}
+
 fn emit_vram_list_header(
     rect: Rect,
     state: &DevToolsState,
@@ -2603,27 +2730,36 @@ fn emit_vram_list_header(
         0.0,
         z_bg,
     ));
-    let w = rect.size.x;
-    let cols: [(&str, f32, Option<VramSortBy>); 6] = [
-        (strings.vram_col_name, 0.30, Some(VramSortBy::Name)),
-        (strings.vram_col_category, 0.20, Some(VramSortBy::Category)),
-        (strings.vram_col_format, 0.20, Some(VramSortBy::Format)),
-        (strings.vram_col_bytes, 0.14, Some(VramSortBy::Bytes)),
-        (strings.vram_col_percent, 0.08, None),
-        (strings.vram_col_preview, 0.08, None),
+    let col_bounds = compute_vram_list_columns(rect);
+    let cols: [(&str, VramSortBy, AlignX); 4] = [
+        (strings.vram_col_name, VramSortBy::Name, AlignX::Left),
+        (
+            strings.vram_col_category,
+            VramSortBy::Category,
+            AlignX::Left,
+        ),
+        (strings.vram_col_format, VramSortBy::Format, AlignX::Left),
+        (strings.vram_col_bytes, VramSortBy::Bytes, AlignX::Right),
     ];
-    let mut cx = rect.origin.x;
-    for (title, frac, sort_by) in cols {
-        let cw = (w * frac).max(0.0);
+    for (idx, ((title, sort_by, align_x), (cx, cw))) in cols.into_iter().zip(col_bounds).enumerate()
+    {
+        if cw <= 2.0 {
+            continue;
+        }
         let c_rect = Rect::new(cx, rect.origin.y, cw, rect.size.y);
-        let active = sort_by == Some(state.vram.sort_by);
+        let active = sort_by == state.vram.sort_by;
+        let weight = if active { 700 } else { 600 };
+        let sort_icon_reserve = if active && cw >= 32.0 { 14.0 } else { 0.0 };
+        let text_w = (cw - 4.0 - sort_icon_reserve).max(0.0);
+        let display = ellipsize_text_line(emitter.text_ctx_mut(), title, 9.5, weight, text_w);
+        let text_x = cx + 2.0;
         emitter.push_plain(
             out,
-            title,
-            Rect::new(cx + 4.0, rect.origin.y, (cw - 8.0).max(0.0), rect.size.y),
+            &display,
+            Rect::new(text_x, rect.origin.y, text_w, rect.size.y),
             9.5,
-            if active { 700 } else { 600 },
-            AlignX::Left,
+            weight,
+            align_x,
             AlignY::Middle,
             if active {
                 Token::PRIMARY
@@ -2632,32 +2768,55 @@ fn emit_vram_list_header(
             },
             z_text,
         );
-        if let Some(sb) = sort_by {
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_vram_sort_column_key(sb),
-                    DEBUG_LAYER,
-                    u32::from(z_bg + 1),
-                    c_rect,
-                )
-                .with_cursor(CursorKind::Pointer),
+        if active && sort_icon_reserve > 0.0 {
+            push_fluent_icon(
+                out,
+                if state.vram.sort_order == VramSortOrder::Desc {
+                    FluentIcon::SortDesc
+                } else {
+                    FluentIcon::SortAsc
+                },
+                Rect::new(cx + cw - 13.0, rect.origin.y + 4.0, 12.0, 16.0),
+                10.0,
+                Token::PRIMARY,
+                z_text,
             );
         }
-        cx += cw;
+        if idx > 0 {
+            out.primitives.push(surface(
+                Rect::new(
+                    cx - 3.0,
+                    rect.origin.y + 4.0,
+                    1.0,
+                    (rect.size.y - 8.0).max(0.0),
+                ),
+                0.0,
+                Token::DIVIDER,
+                z_bg + 1,
+            ));
+        }
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_vram_sort_column_key(sort_by),
+                DEBUG_LAYER,
+                u32::from(z_bg + 1),
+                c_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
+        );
     }
 }
 
 fn emit_vram_list_cells(
     rect: Rect,
     res: &VramResourceSummary,
-    total_bytes: u64,
+    _total_bytes: u64,
     strings: &DevToolsStrings,
     z_text: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let w = rect.size.x;
-    let fracs = [0.30, 0.20, 0.20, 0.14, 0.08, 0.08];
+    let col_bounds = compute_vram_list_columns(rect);
     let name = format_vram_resource_display_name(res, strings);
     let cat = vram_category_label(res.category, strings);
     let fmt_size = if res.width > 0 && res.height > 0 {
@@ -2666,39 +2825,30 @@ fn emit_vram_list_cells(
         res.format.clone()
     };
     let bytes_s = format_bytes(res.allocation_bytes);
-    let pct_s = format!(
-        "{:.1}%",
-        (res.allocation_bytes as f64 / total_bytes as f64) * 100.0
-    );
-    let prev_s = if res.previewable { "OK" } else { "-" };
 
-    let vals = [
-        name.as_str(),
-        cat,
-        fmt_size.as_str(),
-        bytes_s.as_str(),
-        pct_s.as_str(),
-        prev_s,
+    let vals: [(&str, AlignX, u16, Token); 4] = [
+        (name.as_str(), AlignX::Left, 500, Token::TEXT_PRIMARY),
+        (cat, AlignX::Left, 400, Token::TEXT_SECONDARY),
+        (fmt_size.as_str(), AlignX::Left, 400, Token::TEXT_SECONDARY),
+        (bytes_s.as_str(), AlignX::Right, 500, Token::TEXT_PRIMARY),
     ];
-    let mut cx = rect.origin.x;
-    for (idx, (val, frac)) in vals.iter().zip(fracs.iter()).enumerate() {
-        let cw = (w * frac).max(0.0);
+    for ((val, align_x, weight, token), (cx, cw)) in vals.into_iter().zip(col_bounds) {
+        if cw <= 2.0 {
+            continue;
+        }
+        let text_w = (cw - 4.0).max(0.0);
+        let display = ellipsize_text_line(emitter.text_ctx_mut(), val, 9.5, weight, text_w);
         emitter.push_plain(
             out,
-            val,
-            Rect::new(cx + 4.0, rect.origin.y, (cw - 8.0).max(0.0), rect.size.y),
+            &display,
+            Rect::new(cx + 2.0, rect.origin.y, text_w, rect.size.y),
             9.5,
-            if idx == 0 { 500 } else { 400 },
-            AlignX::Left,
+            weight,
+            align_x,
             AlignY::Middle,
-            if idx == 0 {
-                Token::TEXT_PRIMARY
-            } else {
-                Token::TEXT_SECONDARY
-            },
+            token,
             z_text,
         );
-        cx += cw;
     }
 }
 
@@ -2721,6 +2871,7 @@ fn emit_vram_right_pane(
     f32,
     usize,
     Rect,
+    Rect,
     Option<VramPreviewBinding>,
     Option<usize>,
 ) {
@@ -2729,6 +2880,7 @@ fn emit_vram_right_pane(
             Rect::ZERO,
             0.0,
             out.primitives.len(),
+            Rect::ZERO,
             Rect::ZERO,
             None,
             None,
@@ -2752,50 +2904,51 @@ fn emit_vram_right_pane(
     );
 
     let selected_res = find_selected_resource(snapshot, state);
-    let (ch_btn_rect, binding, preview_prim_idx) = if let Some(res) = selected_res {
-        if res.previewable {
-            emit_vram_preview_area(
-                preview_area,
-                res,
-                snapshot,
-                state,
-                strings,
-                z_content,
-                z_text,
-                z_chrome,
-                z_chrome_text,
-                out,
-                emitter,
-                tooltips,
-            )
+    let (ch_btn_rect, preview_canvas_rect, binding, preview_prim_idx) =
+        if let Some(res) = selected_res {
+            if res.previewable {
+                emit_vram_preview_area(
+                    preview_area,
+                    res,
+                    snapshot,
+                    state,
+                    strings,
+                    z_content,
+                    z_text,
+                    z_chrome,
+                    z_chrome_text,
+                    out,
+                    emitter,
+                    tooltips,
+                )
+            } else {
+                emit_vram_degraded_view(
+                    preview_area,
+                    res,
+                    snapshot,
+                    state,
+                    strings,
+                    z_content,
+                    z_text,
+                    out,
+                    emitter,
+                );
+                (Rect::ZERO, preview_area, None, None)
+            }
         } else {
-            emit_vram_degraded_view(
-                preview_area,
-                res,
-                snapshot,
-                state,
-                strings,
-                z_content,
-                z_text,
+            emitter.push_plain(
                 out,
-                emitter,
+                strings.vram_preview_select_hint,
+                preview_area,
+                11.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+                Token::TEXT_SECONDARY,
+                z_text,
             );
-            (Rect::ZERO, None, None)
-        }
-    } else {
-        emitter.push_plain(
-            out,
-            strings.vram_preview_select_hint,
-            preview_area,
-            11.0,
-            500,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_SECONDARY,
-            z_text,
-        );
-        (Rect::ZERO, None, None)
-    };
+            (Rect::ZERO, preview_area, None, None)
+        };
 
     let (props_viewport, props_content_h, props_start) = emit_vram_properties_card(
         props_area,
@@ -2814,6 +2967,7 @@ fn emit_vram_right_pane(
         props_content_h,
         props_start,
         ch_btn_rect,
+        preview_canvas_rect,
         binding,
         preview_prim_idx,
     )
@@ -2841,13 +2995,13 @@ fn emit_vram_preview_area(
     state: &DevToolsState,
     strings: &DevToolsStrings,
     z_content: u16,
-    z_text: u16,
+    _z_text: u16,
     z_chrome: u16,
     z_chrome_text: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
-) -> (Rect, Option<VramPreviewBinding>, Option<usize>) {
+) -> (Rect, Rect, Option<VramPreviewBinding>, Option<usize>) {
     let ctrl_h = VRAM_PREVIEW_CTRL_HEIGHT.min(area.size.y);
     let ctrl_rect = Rect::new(area.origin.x, area.origin.y, area.size.x, ctrl_h);
     let canvas_rect = Rect::new(
@@ -2889,7 +3043,7 @@ fn emit_vram_preview_area(
     );
 
     if canvas_rect.size.x <= 4.0 || canvas_rect.size.y <= 4.0 {
-        return (ch_btn_rect, None, None);
+        return (ch_btn_rect, canvas_rect, None, None);
     }
 
     out.primitives.push(outlined(
@@ -2925,7 +3079,7 @@ fn emit_vram_preview_area(
     let vis_w = (clip_x1 - clip_x0).max(0.0);
     let vis_h = (clip_y1 - clip_y0).max(0.0);
     if vis_w <= 1.0 || vis_h <= 1.0 {
-        return (ch_btn_rect, None, None);
+        return (ch_btn_rect, canvas_rect, None, None);
     }
     let vis_rect = Rect::new(clip_x0, clip_y0, vis_w, vis_h);
 
@@ -2972,7 +3126,7 @@ fn emit_vram_preview_area(
     } else {
         ExternalTextureFilter::Bilinear
     };
-    let linear_source = res.format.contains("UNORM") && !res.format.contains("SRGB");
+    let linear_source = vram_format_needs_linear_source(&res.format);
     let mut img_payload =
         GpuPayload::image_sampled(uv_min, uv_max, channel_mask, enable_alpha, filter, false);
     if linear_source {
@@ -3064,29 +3218,26 @@ fn emit_vram_preview_area(
         }
 
         if overflowed {
+            let badge_w = (emitter.measure_width(strings.vram_preview_bounds_capped, 9.0, 600)
+                + 16.0)
+                .ceil()
+                .max(64.0);
             let badge_rect = Rect::new(
-                canvas_rect.max().x - 86.0,
+                canvas_rect.max().x - badge_w - 6.0,
                 canvas_rect.origin.y + 6.0,
-                80.0,
+                badge_w,
                 18.0,
             );
-            push_rgba_rect(
-                &mut out.primitives,
-                badge_rect,
-                TOAST_BG_RGBA,
-                4.0,
-                z_content + 6,
-            );
-            emitter.push_plain(
+            let badge_desc = BadgeDesc::new(badge_rect, strings.vram_preview_bounds_capped)
+                .variant(BadgeVariant::Warning);
+            emit_native_badge(
                 out,
+                emitter,
+                &badge_desc,
                 strings.vram_preview_bounds_capped,
-                badge_rect,
                 9.0,
                 600,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::TEXT_PRIMARY,
-                z_text + 6,
+                z_content + 6,
             );
         }
     }
@@ -3103,7 +3254,12 @@ fn emit_vram_preview_area(
         filter,
         linear_source,
     };
-    (ch_btn_rect, Some(binding), Some(preview_prim_idx))
+    (
+        ch_btn_rect,
+        canvas_rect,
+        Some(binding),
+        Some(preview_prim_idx),
+    )
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -3137,7 +3293,7 @@ fn emit_vram_preview_controls(
     let h = 22.0;
     let mut x = rect.origin.x + 6.0;
 
-    // Fit 与 1:1 按钮。
+    // Fit 与 1:1 原生切换按钮。
     for (key, label, active) in [
         (
             devtools_vram_preview_fit_key(),
@@ -3150,39 +3306,31 @@ fn emit_vram_preview_controls(
             !state.vram.fit_mode && (zoom - 1.0).abs() < 0.01,
         ),
     ] {
-        let bw = (emitter.measure_width(label, 10.0, 500) + 12.0).clamp(32.0, 56.0);
+        let bw = (emitter.measure_width(label, 9.5, 600) + 14.0)
+            .ceil()
+            .clamp(32.0, 64.0);
         let br = Rect::new(x, y, bw, h);
-        out.primitives.push(outlined(
-            br,
-            3.0,
-            if active {
-                Token::PRIMARY_SOFT
-            } else {
-                Token::SURFACE_RAISED
-            },
-            if active {
-                Token::PRIMARY
-            } else {
-                Token::DIVIDER
-            },
-            1.0,
-            0.0,
-            z_chrome + 1,
-        ));
-        emitter.push_plain(
+        let mut toggle_desc = ToggleButtonDesc::new(br, label, active);
+        toggle_desc.radius = 3.0;
+        emit_native_toggle_button(
             out,
+            emitter,
+            key,
+            &toggle_desc,
+            active,
+            ControlState {
+                phase: if state.hovered_key == Some(key) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
             label,
-            br,
             9.5,
             600,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z_chrome + 2), br)
-                .with_cursor(CursorKind::Pointer),
+            z_chrome + 1,
+            None,
         );
         x += bw + 4.0;
     }
@@ -3192,7 +3340,9 @@ fn emit_vram_preview_controls(
     } else {
         format!("{:.0}%", zoom * 100.0)
     };
-    let zw = 62.0;
+    let zw = (emitter.measure_width(&zoom_txt, 9.5, 500) + 8.0)
+        .ceil()
+        .clamp(40.0, 68.0);
     emitter.push_plain(
         out,
         &zoom_txt,
@@ -3206,103 +3356,7 @@ fn emit_vram_preview_controls(
     );
     x += zw + 4.0;
 
-    // 7 态通道切换（宽屏展开 / < 420px 折叠为下拉）。
-    let is_r8 = res.format.starts_with("R8");
-    let mut ch_btn_rect = Rect::ZERO;
-    if rect.size.x >= 420.0 {
-        for ch in VramChannelFilter::ALL {
-            let disabled = is_r8
-                && matches!(
-                    ch,
-                    VramChannelFilter::Green | VramChannelFilter::Blue | VramChannelFilter::Alpha
-                );
-            let active = state.vram.channel == ch;
-            let label = ch.label();
-            let bw = (emitter.measure_width(label, 10.0, 600) + 10.0).clamp(22.0, 44.0);
-            if x + bw > rect.max().x - 130.0 {
-                break;
-            }
-            let br = Rect::new(x, y, bw, h);
-            out.primitives.push(outlined(
-                br,
-                3.0,
-                if active {
-                    Token::PRIMARY_SOFT
-                } else {
-                    Token::SURFACE_RAISED
-                },
-                if active {
-                    Token::PRIMARY
-                } else {
-                    Token::DIVIDER
-                },
-                1.0,
-                0.0,
-                z_chrome + 1,
-            ));
-            emitter.push_plain(
-                out,
-                label,
-                br,
-                9.5,
-                if active { 600 } else { 500 },
-                AlignX::Center,
-                AlignY::Middle,
-                if disabled {
-                    Token::TEXT_DISABLED
-                } else {
-                    Token::TEXT_PRIMARY
-                },
-                z_text,
-            );
-            if !disabled {
-                out.sub_hits.push(
-                    HitRegion::new(
-                        devtools_vram_channel_key(ch),
-                        DEBUG_LAYER,
-                        u32::from(z_chrome + 2),
-                        br,
-                    )
-                    .with_cursor(CursorKind::Pointer),
-                );
-            }
-            x += bw + 2.0;
-        }
-    } else {
-        let bw = 56.0;
-        ch_btn_rect = Rect::new(x, y, bw, h);
-        out.primitives.push(outlined(
-            ch_btn_rect,
-            3.0,
-            Token::SURFACE_RAISED,
-            Token::DIVIDER,
-            1.0,
-            0.0,
-            z_chrome + 1,
-        ));
-        emitter.push_plain(
-            out,
-            state.vram.channel.label(),
-            ch_btn_rect,
-            9.5,
-            600,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_vram_channel_dropdown_key(),
-                DEBUG_LAYER,
-                u32::from(z_chrome + 2),
-                ch_btn_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
-    }
-
-    // 右对齐操作组：棋盘格、Overlay Bounds、Export PNG。
+    // 先计算右侧原生操作组所需宽度，保证左侧通道组绝不与右侧按钮重叠。
     let mut rx = rect.max().x - 6.0;
     let exporting = matches!(
         state.vram.export_state,
@@ -3313,90 +3367,72 @@ fn emit_vram_preview_controls(
     } else {
         strings.vram_preview_export_png
     };
-    let exp_w = (emitter.measure_width(exp_label, 10.0, 500) + 18.0).clamp(64.0, 96.0);
+    let exp_w = (emitter.measure_width(exp_label, 9.5, 500) + 18.0)
+        .ceil()
+        .clamp(64.0, 108.0);
     rx -= exp_w;
     if rx >= rect.origin.x + 120.0 {
         let exp_rect = Rect::new(rx, y, exp_w, h);
-        out.primitives.push(outlined(
-            exp_rect,
-            3.0,
-            Token::SURFACE_RAISED,
-            Token::DIVIDER,
-            1.0,
-            0.0,
-            z_chrome + 1,
-        ));
-        emitter.push_plain(
+        let exp_key = devtools_vram_export_png_key();
+        let exp_desc = ButtonDesc::new(exp_rect, exp_label)
+            .with_variant(ButtonVariant::Secondary)
+            .with_radius(3.0);
+        emit_native_button(
             out,
+            emitter,
+            exp_key,
+            &exp_desc,
+            ControlState {
+                phase: if !exporting && state.hovered_key == Some(exp_key) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                disabled: exporting,
+                ..ControlState::default()
+            },
             exp_label,
-            exp_rect,
             9.5,
             500,
-            AlignX::Center,
-            AlignY::Middle,
-            if exporting {
-                Token::TEXT_DISABLED
-            } else {
-                Token::TEXT_PRIMARY
-            },
-            z_text,
+            z_chrome + 1,
+            None,
         );
-        if !exporting {
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_vram_export_png_key(),
-                    DEBUG_LAYER,
-                    u32::from(z_chrome + 2),
-                    exp_rect,
-                )
-                .with_cursor(CursorKind::Pointer),
-            );
-        }
         rx -= 4.0;
     }
 
     if res.sub_item_count > 0 {
-        let ov_w = (emitter.measure_width(strings.vram_preview_bounds, 10.0, 500) + 14.0)
-            .clamp(48.0, 74.0);
+        let ov_w = (emitter.measure_width(strings.vram_preview_bounds, 9.5, 500) + 16.0)
+            .ceil()
+            .clamp(48.0, 80.0);
         rx -= ov_w;
         if rx >= rect.origin.x + 100.0 {
             let ov_rect = Rect::new(rx, y, ov_w, h);
-            out.primitives.push(outlined(
+            let ov_key = devtools_vram_overlay_bounds_key();
+            let mut ov_desc = ToggleButtonDesc::new(
                 ov_rect,
-                3.0,
-                if state.vram.overlay_bounds {
-                    Token::PRIMARY_SOFT
-                } else {
-                    Token::SURFACE_RAISED
-                },
-                if state.vram.overlay_bounds {
-                    Token::PRIMARY
-                } else {
-                    Token::DIVIDER
-                },
-                1.0,
-                0.0,
-                z_chrome + 1,
-            ));
-            emitter.push_plain(
-                out,
                 strings.vram_preview_bounds,
-                ov_rect,
+                state.vram.overlay_bounds,
+            );
+            ov_desc.radius = 3.0;
+            emit_native_toggle_button(
+                out,
+                emitter,
+                ov_key,
+                &ov_desc,
+                state.vram.overlay_bounds,
+                ControlState {
+                    phase: if state.hovered_key == Some(ov_key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                strings.vram_preview_bounds,
                 9.5,
                 500,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::TEXT_PRIMARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_vram_overlay_bounds_key(),
-                    DEBUG_LAYER,
-                    u32::from(z_chrome + 2),
-                    ov_rect,
-                )
-                .with_cursor(CursorKind::Pointer),
+                z_chrome + 1,
+                None,
             );
             rx -= 4.0;
         }
@@ -3406,36 +3442,149 @@ fn emit_vram_preview_controls(
     if rx >= rect.origin.x + 90.0 {
         let cb_rect = Rect::new(rx, y, 22.0, h);
         let cb_key = devtools_vram_checkerboard_key();
-        out.primitives.push(outlined(
-            cb_rect,
-            3.0,
-            if state.vram.checkerboard {
-                Token::PRIMARY_SOFT
+        let cb_desc = ButtonDesc::new(cb_rect, "")
+            .with_variant(ButtonVariant::Secondary)
+            .with_shell_icon(FluentIcon::Grid)
+            .with_icon_size(11.0)
+            .with_radius(3.0);
+        let cb_ctrl = ControlState {
+            phase: if state.hovered_key == Some(cb_key) {
+                PointerPhase::Hovered
             } else {
-                Token::SURFACE_RAISED
+                PointerPhase::Idle
             },
-            if state.vram.checkerboard {
-                Token::PRIMARY
-            } else {
-                Token::DIVIDER
-            },
-            1.0,
-            0.0,
-            z_chrome + 1,
-        ));
-        push_fluent_icon(
-            out,
-            FluentIcon::Grid,
-            cb_rect,
-            11.0,
-            Token::TEXT_PRIMARY,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(cb_key, DEBUG_LAYER, u32::from(z_chrome + 2), cb_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
+            ..ControlState::default()
+        };
+        if state.vram.checkerboard {
+            let mut tokens = soft_primary_button_tokens();
+            tokens.border = Token::PRIMARY;
+            emit_native_button_with_tokens(
+                out,
+                emitter,
+                cb_key,
+                &cb_desc,
+                cb_ctrl,
+                tokens,
+                "",
+                9.5,
+                500,
+                z_chrome + 1,
+                None,
+            );
+        } else {
+            emit_native_button(
+                out,
+                emitter,
+                cb_key,
+                &cb_desc,
+                cb_ctrl,
+                "",
+                9.5,
+                500,
+                z_chrome + 1,
+                None,
+            );
+        }
         tooltips.push((cb_key, cb_rect, strings.vram_preview_checkerboard_tooltip));
+        rx -= 4.0;
+    }
+
+    // 7 态通道切换（消费 T1 单一真源 vram_format_is_single_channel_r8；宽屏展开 / < 420px 折叠为下拉）。
+    let is_r8 = vram_format_is_single_channel_r8(&res.format);
+    let mut ch_btn_rect = Rect::ZERO;
+    let ch_right_limit = rx.max(x);
+    if rect.size.x >= 420.0 {
+        for ch in VramChannelFilter::ALL {
+            let disabled = is_r8
+                && matches!(
+                    ch,
+                    VramChannelFilter::Green | VramChannelFilter::Blue | VramChannelFilter::Alpha
+                );
+            let active = state.vram.channel == ch;
+            let label = ch.label();
+            let bw = (emitter.measure_width(label, 9.5, 600) + 12.0)
+                .ceil()
+                .clamp(22.0, 48.0);
+            if x + bw > ch_right_limit {
+                break;
+            }
+            let br = Rect::new(x, y, bw, h);
+            let ch_key = devtools_vram_channel_key(ch);
+            let mut ch_desc = ToggleButtonDesc::new(br, label, active).disabled(disabled);
+            ch_desc.radius = 3.0;
+            emit_native_toggle_button(
+                out,
+                emitter,
+                ch_key,
+                &ch_desc,
+                active,
+                ControlState {
+                    phase: if !disabled && state.hovered_key == Some(ch_key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    disabled,
+                    ..ControlState::default()
+                },
+                label,
+                9.5,
+                if active { 600 } else { 500 },
+                z_chrome + 1,
+                None,
+            );
+            x += bw + 2.0;
+        }
+    } else {
+        let ch_label = state.vram.channel.label();
+        let bw = (emitter.measure_width(ch_label, 9.5, 600) + 24.0)
+            .ceil()
+            .clamp(52.0, 72.0);
+        if x + bw <= ch_right_limit + 12.0 {
+            ch_btn_rect = Rect::new(x, y, bw, h);
+            let ch_dd_key = devtools_vram_channel_dropdown_key();
+            let ch_dd_desc = ButtonDesc::new(ch_btn_rect, ch_label)
+                .with_variant(ButtonVariant::Secondary)
+                .with_radius(3.0);
+            emit_native_button(
+                out,
+                emitter,
+                ch_dd_key,
+                &ch_dd_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(ch_dd_key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                "",
+                9.5,
+                600,
+                z_chrome + 1,
+                None,
+            );
+            emitter.push_plain(
+                out,
+                ch_label,
+                Rect::new(x + 6.0, y, (bw - 20.0).max(0.0), h),
+                9.5,
+                600,
+                AlignX::Left,
+                AlignY::Middle,
+                Token::TEXT_PRIMARY,
+                z_text + 1,
+            );
+            push_fluent_icon(
+                out,
+                FluentIcon::ChevronDown,
+                Rect::new(ch_btn_rect.max().x - 15.0, y + 3.0, 12.0, 16.0),
+                10.0,
+                Token::TEXT_SECONDARY,
+                z_text + 1,
+            );
+        }
     }
 
     ch_btn_rect
@@ -3669,34 +3818,31 @@ fn emit_vram_degraded_view(
             let btn_w = (emitter.measure_width(strings.vram_preview_resolve_btn, 10.5, 600) + 24.0)
                 .clamp(120.0, inner_w.max(120.0));
             let btn_rect = Rect::new(inner_x, y, btn_w, 26.0);
-            out.primitives.push(outlined(
-                btn_rect,
-                4.0,
-                Token::PRIMARY_SOFT,
-                Token::PRIMARY,
-                1.0,
-                0.0,
-                z_content + 1,
-            ));
-            emitter.push_plain(
+            let res_key = devtools_vram_preview_resolve_key();
+            let res_desc = ButtonDesc::new(btn_rect, strings.vram_preview_resolve_btn)
+                .with_variant(ButtonVariant::Secondary)
+                .with_radius(4.0);
+            let mut tokens = soft_primary_button_tokens();
+            tokens.border = Token::PRIMARY;
+            emit_native_button_with_tokens(
                 out,
+                emitter,
+                res_key,
+                &res_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(res_key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                tokens,
                 strings.vram_preview_resolve_btn,
-                btn_rect,
                 10.5,
                 600,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::TEXT_PRIMARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_vram_preview_resolve_key(),
-                    DEBUG_LAYER,
-                    u32::from(z_content + 2),
-                    btn_rect,
-                )
-                .with_cursor(CursorKind::Pointer),
+                z_content + 1,
+                None,
             );
         }
         _ => {}
@@ -3730,43 +3876,73 @@ fn emit_vram_properties_card(
 
     let hdr_h = 24.0_f32.min(area.size.y);
     let hdr_rect = Rect::new(area.origin.x, area.origin.y, area.size.x, hdr_h);
+    out.primitives.push(outlined(
+        hdr_rect,
+        0.0,
+        Token::SURFACE_RAISED,
+        Token::DIVIDER,
+        1.0,
+        0.0,
+        z_content + 1,
+    ));
     let copy_w = (emitter.measure_width(strings.vram_props_copy_summary, 9.5, 500) + 18.0)
-        .clamp(72.0, 130.0);
-    if area.size.x > copy_w + 24.0 && hdr_h >= 18.0 {
+        .ceil()
+        .clamp(72.0, 136.0);
+    let title_max_w = (hdr_rect.size.x - copy_w - 24.0).max(0.0);
+    if title_max_w >= 24.0 && hdr_h >= 14.0 {
+        let title = ellipsize_text_line(
+            emitter.text_ctx_mut(),
+            strings.vram_props_title,
+            10.0,
+            600,
+            title_max_w,
+        );
+        emitter.push_plain(
+            out,
+            &title,
+            Rect::new(
+                hdr_rect.origin.x + 8.0,
+                hdr_rect.origin.y,
+                title_max_w,
+                hdr_h,
+            ),
+            10.0,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z_text,
+        );
+    }
+    if area.size.x > copy_w + 16.0 && hdr_h >= 18.0 {
         let copy_rect = Rect::new(
             hdr_rect.max().x - copy_w - 8.0,
-            hdr_rect.origin.y + 3.0,
+            hdr_rect.origin.y + (hdr_h - 18.0) * 0.5,
             copy_w,
             18.0,
         );
-        out.primitives.push(outlined(
-            copy_rect,
-            3.0,
-            Token::SURFACE_RAISED,
-            Token::DIVIDER,
-            1.0,
-            0.0,
-            z_content + 1,
-        ));
-        emitter.push_plain(
+        let copy_key = devtools_vram_props_copy_key();
+        let copy_desc = ButtonDesc::new(copy_rect, strings.vram_props_copy_summary)
+            .with_variant(ButtonVariant::Secondary)
+            .with_radius(3.0);
+        emit_native_button(
             out,
+            emitter,
+            copy_key,
+            &copy_desc,
+            ControlState {
+                phase: if state.hovered_key == Some(copy_key) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
             strings.vram_props_copy_summary,
-            copy_rect,
             9.5,
             500,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_vram_props_copy_key(),
-                DEBUG_LAYER,
-                u32::from(z_content + 2),
-                copy_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
+            z_content + 2,
+            None,
         );
     }
 
@@ -3893,72 +4069,42 @@ fn emit_vram_category_dropdown(
     anchor: Vec2,
     viewport: Vec2,
     current: Option<VramCategory>,
+    total_resource_count: usize,
     hovered_key: Option<u64>,
     strings: &DevToolsStrings,
     z: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let item_h = 22.0;
-    let menu_w = 188.0;
-    let count = 1 + VramCategory::ALL.len();
-    let menu_h = (count as f32) * item_h + 8.0;
-    let x = anchor.x.min((viewport.x - menu_w - 4.0).max(0.0)).max(0.0);
-    let y = anchor.y.min((viewport.y - menu_h - 4.0).max(0.0)).max(0.0);
-    let menu_rect = Rect::new(x, y, menu_w, menu_h);
-
-    push_rgba_rect(&mut out.primitives, menu_rect, DROPDOWN_BG_RGBA, 6.0, z);
-    emit_rgba_outline(
-        &mut out.primitives,
-        menu_rect,
-        DROPDOWN_BORDER_RGBA,
-        1.0,
-        z + 1,
-    );
-
-    let mut cy = y + 4.0;
-    for idx in 0..count {
-        let opt = if idx == 0 {
-            None
-        } else {
-            Some(VramCategory::ALL[idx - 1])
-        };
-        let label = opt.map_or(strings.vram_category_all, |c| {
-            vram_category_label(c, strings)
-        });
-        let key = devtools_vram_category_option_key(opt);
-        let item_rect = Rect::new(x + 4.0, cy, menu_w - 8.0, item_h);
-        if current == opt || hovered_key == Some(key) {
-            push_rgba_rect(
-                &mut out.primitives,
-                item_rect,
-                [56, 132, 255, if current == opt { 80 } else { 44 }],
-                4.0,
-                z + 1,
-            );
-        }
-        emitter.push_plain(
-            out,
-            label,
-            Rect::new(
-                item_rect.origin.x + 8.0,
-                cy,
-                item_rect.size.x - 16.0,
-                item_h,
-            ),
-            10.5,
-            500,
-            AlignX::Left,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z + 2,
-        );
-        out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z + 3), item_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
-        cy += item_h;
+    let mut items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> =
+        Vec::with_capacity(1 + VramCategory::ALL.len());
+    items.push((
+        devtools_vram_category_option_key(None),
+        format_vram_all_categories_label(strings, total_resource_count),
+        current.is_none(),
+        true,
+        None,
+    ));
+    for cat in VramCategory::ALL {
+        items.push((
+            devtools_vram_category_option_key(Some(cat)),
+            vram_category_label(cat, strings).to_owned(),
+            current == Some(cat),
+            true,
+            None,
+        ));
     }
+    emit_toolbar_dropdown_list_with_enabled(
+        devtools_vram_category_menu_key(),
+        &items,
+        hovered_key,
+        anchor,
+        viewport,
+        184.0,
+        z,
+        out,
+        emitter,
+    );
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -3972,175 +4118,145 @@ fn emit_vram_sort_dropdown(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let item_h = 22.0;
-    let menu_w = 140.0;
-    let menu_h = (VramSortBy::ALL.len() as f32) * item_h + 8.0;
-    let x = anchor.x.min((viewport.x - menu_w - 4.0).max(0.0)).max(0.0);
-    let y = anchor.y.min((viewport.y - menu_h - 4.0).max(0.0)).max(0.0);
-    let menu_rect = Rect::new(x, y, menu_w, menu_h);
-
-    push_rgba_rect(&mut out.primitives, menu_rect, DROPDOWN_BG_RGBA, 6.0, z);
-    emit_rgba_outline(
-        &mut out.primitives,
-        menu_rect,
-        DROPDOWN_BORDER_RGBA,
-        1.0,
-        z + 1,
+    let items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = VramSortBy::ALL
+        .iter()
+        .copied()
+        .map(|by| {
+            let label = match by {
+                VramSortBy::Bytes => strings.vram_sort_bytes,
+                VramSortBy::Name => strings.vram_sort_name,
+                VramSortBy::Format => strings.vram_sort_format,
+                VramSortBy::Category => strings.vram_sort_category,
+            };
+            (
+                devtools_vram_sort_column_key(by),
+                label.to_owned(),
+                current == by,
+                true,
+                None,
+            )
+        })
+        .collect();
+    emit_toolbar_dropdown_list_with_enabled(
+        devtools_vram_sort_menu_key(),
+        &items,
+        hovered_key,
+        anchor,
+        viewport,
+        140.0,
+        z,
+        out,
+        emitter,
     );
-
-    let mut cy = y + 4.0;
-    for by in VramSortBy::ALL {
-        let label = match by {
-            VramSortBy::Bytes => strings.vram_sort_bytes,
-            VramSortBy::Name => strings.vram_sort_name,
-            VramSortBy::Format => strings.vram_sort_format,
-            VramSortBy::Category => strings.vram_sort_category,
-        };
-        let key = devtools_vram_sort_column_key(by);
-        let item_rect = Rect::new(x + 4.0, cy, menu_w - 8.0, item_h);
-        if current == by || hovered_key == Some(key) {
-            push_rgba_rect(
-                &mut out.primitives,
-                item_rect,
-                [56, 132, 255, if current == by { 80 } else { 44 }],
-                4.0,
-                z + 1,
-            );
-        }
-        emitter.push_plain(
-            out,
-            label,
-            Rect::new(
-                item_rect.origin.x + 8.0,
-                cy,
-                item_rect.size.x - 16.0,
-                item_h,
-            ),
-            10.5,
-            500,
-            AlignX::Left,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z + 2,
-        );
-        out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z + 3), item_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
-        cy += item_h;
-    }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn emit_vram_channel_dropdown(
     anchor: Vec2,
     viewport: Vec2,
     current: VramChannelFilter,
+    is_r8: bool,
     hovered_key: Option<u64>,
     z: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let item_h = 22.0;
-    let menu_w = 88.0;
-    let menu_h = (VramChannelFilter::ALL.len() as f32) * item_h + 8.0;
-    let x = anchor.x.min((viewport.x - menu_w - 4.0).max(0.0)).max(0.0);
-    let y = anchor.y.min((viewport.y - menu_h - 4.0).max(0.0)).max(0.0);
-    let menu_rect = Rect::new(x, y, menu_w, menu_h);
-
-    push_rgba_rect(&mut out.primitives, menu_rect, DROPDOWN_BG_RGBA, 6.0, z);
-    emit_rgba_outline(
-        &mut out.primitives,
-        menu_rect,
-        DROPDOWN_BORDER_RGBA,
-        1.0,
-        z + 1,
+    let items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = VramChannelFilter::ALL
+        .iter()
+        .copied()
+        .map(|ch| {
+            let enabled = !(is_r8
+                && matches!(
+                    ch,
+                    VramChannelFilter::Green | VramChannelFilter::Blue | VramChannelFilter::Alpha
+                ));
+            (
+                devtools_vram_channel_key(ch),
+                ch.label().to_owned(),
+                current == ch,
+                enabled,
+                None,
+            )
+        })
+        .collect();
+    emit_toolbar_dropdown_list_with_enabled(
+        devtools_vram_channel_menu_key(),
+        &items,
+        hovered_key,
+        anchor,
+        viewport,
+        96.0,
+        z,
+        out,
+        emitter,
     );
-
-    let mut cy = y + 4.0;
-    for ch in VramChannelFilter::ALL {
-        let key = devtools_vram_channel_key(ch);
-        let item_rect = Rect::new(x + 4.0, cy, menu_w - 8.0, item_h);
-        if current == ch || hovered_key == Some(key) {
-            push_rgba_rect(
-                &mut out.primitives,
-                item_rect,
-                [56, 132, 255, if current == ch { 80 } else { 44 }],
-                4.0,
-                z + 1,
-            );
-        }
-        emitter.push_plain(
-            out,
-            ch.label(),
-            Rect::new(
-                item_rect.origin.x + 8.0,
-                cy,
-                item_rect.size.x - 16.0,
-                item_h,
-            ),
-            10.5,
-            500,
-            AlignX::Left,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z + 2,
-        );
-        out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z + 3), item_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
-        cy += item_h;
-    }
 }
 
 fn emit_vram_toast(
-    panel_rect: Rect,
+    preview_bounds: Rect,
     state: &DevToolsState,
     z: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let msg = match &state.vram.export_state {
+    let (msg, severity) = match &state.vram.export_state {
         VramExportState::Completed {
             message,
             frames_remaining,
-        }
-        | VramExportState::Failed {
+        } if *frames_remaining > 0 => (Some(message.as_str()), Severity::Success),
+        VramExportState::Failed {
             message,
             frames_remaining,
-        } if *frames_remaining > 0 => Some(message.as_str()),
-        _ => state
-            .copy_feedback
-            .as_ref()
-            .filter(|(_, rem)| *rem > 0)
-            .map(|(m, _)| m.as_str()),
+        } if *frames_remaining > 0 => (Some(message.as_str()), Severity::Error),
+        _ => (
+            state
+                .copy_feedback
+                .as_ref()
+                .filter(|(_, rem)| *rem > 0)
+                .map(|(m, _)| m.as_str()),
+            Severity::Info,
+        ),
     };
     let Some(text) = msg else {
         return;
     };
-    if text.is_empty() || panel_rect.size.x < 80.0 || panel_rect.size.y < 60.0 {
+    let margin = 8.0_f32;
+    let max_w = (preview_bounds.size.x - margin * 2.0).max(0.0);
+    let max_h = (preview_bounds.size.y - margin * 2.0).max(0.0);
+    if text.is_empty() || max_w < 64.0 || max_h < 22.0 {
         return;
     }
-    let w = (emitter.measure_width(text, 10.5, 500) + 24.0).clamp(80.0, panel_rect.size.x - 24.0);
-    let h = 26.0;
+    let w = (emitter.measure_width(text, 10.5, 500) + 52.0)
+        .ceil()
+        .clamp(64.0_f32.min(max_w), max_w);
+    let h = 28.0_f32.min(max_h);
     let rect = Rect::new(
-        panel_rect.max().x - w - 12.0,
-        panel_rect.max().y - h - 12.0,
+        (preview_bounds.max().x - w - margin).max(preview_bounds.origin.x + margin),
+        (preview_bounds.max().y - h - margin).max(preview_bounds.origin.y + margin),
         w,
         h,
     );
-    push_rgba_rect(&mut out.primitives, rect, TOAST_BG_RGBA, 6.0, z);
-    emit_rgba_outline(&mut out.primitives, rect, DROPDOWN_BORDER_RGBA, 1.0, z + 1);
-    emitter.push_plain(
-        out,
+    let display = ellipsize_text_line(
+        emitter.text_ctx_mut(),
         text,
-        rect,
         10.5,
         500,
-        AlignX::Center,
-        AlignY::Middle,
-        Token::TEXT_PRIMARY,
-        z + 2,
+        (rect.size.x - 40.0).max(0.0),
+    );
+    let mut entry = ToastEntry::new(devtools_vram_toast_key(), &display, severity);
+    entry.copyable = false;
+    entry.y_spring = ToastSpring::new(0.0);
+    entry.opacity_spring = ToastSpring::new(1.0);
+    emit_native_toast(
+        out,
+        emitter,
+        devtools_vram_toast_key(),
+        &entry,
+        rect,
+        &display,
+        10.5,
+        500,
+        z,
     );
 }
 
@@ -4457,12 +4573,96 @@ mod tests {
             assert_eq!(state.vram.category_filter, Some(VramCategory::ImageAtlas));
 
             let md = format_vram_summary_markdown(inv, &state.vram, strings);
-            assert!(md.contains("# VRAM Inventory Summary"));
-            assert!(md.contains("ImageAtlas"));
+            match locale {
+                DevToolsLocale::EnUs => {
+                    assert!(md.contains("# VRAM Inventory Summary"));
+                    assert!(md.contains("Image Atlas"));
+                }
+                DevToolsLocale::ZhCn => {
+                    assert!(!strings.vram_md_title.is_ascii());
+                    assert!(md.contains(&format!("# {}", strings.vram_md_title)));
+                    assert!(md.contains(vram_category_label(VramCategory::ImageAtlas, strings)));
+                    assert!(!md.contains("# VRAM Inventory Summary"));
+                    assert!(!md.contains("Tracked Total"));
+                    assert!(!md.contains("| Image Atlas |"));
+                }
+            }
 
             let json = format_vram_summary_json(inv, &state.vram, strings);
             assert!(json.contains("\"tracked_total_bytes\""));
             assert!(json.contains("\"ImageAtlas\""));
         }
+    }
+
+    #[test]
+    fn search_filter_recomputes_category_group_bytes_and_dropdown_shows_real_total() {
+        let mut snapshot = make_mock_snapshot(5);
+        // 资源 0（Main Image Atlas）为 4 MiB，资源 1（ImageAtlas）为 4 MiB，资源 2..5 为其他分类
+        let inv = snapshot.vram_inventory.as_mut().expect("vram inventory");
+        inv.resources[0].allocation_bytes = 2 * 1024 * 1024;
+        inv.resources[1].allocation_bytes = 6 * 1024 * 1024;
+        inv.category_bytes[VramCategory::ImageAtlas.index()] = 8 * 1024 * 1024;
+        let total_resources = inv.resources.len();
+        assert_eq!(total_resources, 2);
+
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.locale = DevToolsLocale::EnUs;
+        state.active_panel = DevToolsPanel::Vram;
+        state.vram.search_query = "Main Image Atlas".to_string();
+
+        let mut emitted_texts: Vec<String> = Vec::new();
+        let _ = crate::emit::emit_devtools_panel_with_shaper(
+            &snapshot,
+            &state,
+            |text, _rect, _fs, _w, _ax, _ay| {
+                emitted_texts.push(text.to_string());
+                Vec::new()
+            },
+        );
+
+        // S2 #11：搜索过滤后，ImageAtlas 分组标题右侧必须显示过滤后子项字节（2.00 MiB），
+        // 绝不能继续显示未过滤全量值（8.00 MiB）。
+        assert!(
+            emitted_texts.iter().any(|t| t == "2.00 MiB"),
+            "filtered category group must display recomputed 2.00 MiB, got: {emitted_texts:?}"
+        );
+        assert!(
+            !emitted_texts.iter().any(|t| t == "8.00 MiB"),
+            "filtered category group must not display unfiltered 8.00 MiB, got: {emitted_texts:?}"
+        );
+
+        // S2 #12：分类下拉按钮在未选过滤时必须显示真实追踪资源总数 `All (5)`，绝不是硬编码 `All (12)`。
+        assert!(
+            emitted_texts.iter().any(|t| t == "All (2)"),
+            "category filter button must show real tracked resource count All (2), got: {emitted_texts:?}"
+        );
+        assert!(
+            !emitted_texts.iter().any(|t| t.contains("(12)")),
+            "category filter button must never show hardcoded (12), got: {emitted_texts:?}"
+        );
+
+        // 中文模式下分类下拉菜单展开项同样显示真实资源总数而非 12。
+        state.locale = DevToolsLocale::ZhCn;
+        state.vram.category_dropdown_open = true;
+        let strings_zh = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let expected_zh = format!("{} ({total_resources})", strings_zh.vram_category_all);
+        let mut zh_texts: Vec<String> = Vec::new();
+        let _ = crate::emit::emit_devtools_panel_with_shaper(
+            &snapshot,
+            &state,
+            |text, _rect, _fs, _w, _ax, _ay| {
+                zh_texts.push(text.to_string());
+                Vec::new()
+            },
+        );
+        assert!(
+            zh_texts.iter().any(|t| t == &expected_zh),
+            "zh category filter must show `{expected_zh}`, got: {zh_texts:?}"
+        );
+        assert!(
+            !zh_texts.iter().any(|t| t.contains("(12)")),
+            "zh category filter must never show hardcoded (12), got: {zh_texts:?}"
+        );
     }
 }
