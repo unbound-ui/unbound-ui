@@ -413,10 +413,13 @@ pub(crate) mod win32 {
     use ::windows::Win32::Graphics::Dwm::{
         DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
-        DWMWCP_ROUNDSMALL, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+        DWMWCP_ROUNDSMALL, DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute,
     };
     use ::windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
+        HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN,
+        RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, ScreenToClient,
+        SelectObject,
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::UI::Controls::MARGINS;
@@ -424,7 +427,8 @@ pub(crate) mod win32 {
     use ::windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
         HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        IsIconic, IsZoomed, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        IsIconic, IsWindowVisible, IsZoomed, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE,
         SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_ERASEBKGND, WM_NCACTIVATE,
         WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_SETICON, WM_SETTEXT,
         WM_SHOWWINDOW, WS_CAPTION,
@@ -789,20 +793,33 @@ pub(crate) mod win32 {
                     }
                 }
                 WM_SHOWWINDOW => {
-                    // 首次显示时重刷已启用的 DWM 后景扩展边距，避免显示前下发未生效；
-                    // 软光栅等禁用 DWM 帧扩展的窗口跳过重刷，保持 MARGINS{0,0,0,0}。
-                    if wparam.0 != 0
-                        && !metrics.first_show_refreshed.swap(true, Ordering::AcqRel)
-                        && !is_dwm_frame_extension_disabled(hwnd.0 as isize)
-                        && metrics.backdrop_extended.load(Ordering::Acquire)
-                    {
-                        let cfg = borderless_dwm_config(hwnd.0 as isize);
-                        refresh_dwm_backdrop(
-                            hwnd,
-                            metrics.backdrop_material_raw.load(Ordering::Acquire),
-                            true,
-                            cfg.borderless_shadow,
-                        );
+                    if wparam.0 == 0 {
+                        // 窗口隐藏时复位首显刷新标记，确保下次隐藏→显示过渡重新同步 DWM 帧状态。
+                        metrics.first_show_refreshed.store(false, Ordering::Release);
+                    } else if !metrics.first_show_refreshed.swap(true, Ordering::AcqRel) {
+                        match super::resolve_first_show_dwm_action(
+                            is_dwm_frame_extension_disabled(hwnd.0 as isize),
+                            metrics.backdrop_extended.load(Ordering::Acquire),
+                        ) {
+                            super::FirstShowDwmAction::EnforceZeroMarginsAndCommit => {
+                                // 软光栅窗口此前在隐藏态调用的 MARGINS{0,0,0,0} 可能未触发可见重定向表面提交；
+                                // 首次显窗时显式重刷零边距并通知 DWM 更新非客户区帧。
+                                let none_val =
+                                    WindowBackdropMaterial::None.dwm_backdrop_type_raw();
+                                let _ = refresh_dwm_backdrop(hwnd, none_val, false, false);
+                                record_dwm_margins_state(hwnd.0 as isize, (0, 0, 0, 0));
+                            }
+                            super::FirstShowDwmAction::RestoreBackdrop => {
+                                let cfg = borderless_dwm_config(hwnd.0 as isize);
+                                refresh_dwm_backdrop(
+                                    hwnd,
+                                    metrics.backdrop_material_raw.load(Ordering::Acquire),
+                                    true,
+                                    cfg.borderless_shadow,
+                                );
+                            }
+                            super::FirstShowDwmAction::None => {}
+                        }
                     }
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
@@ -938,7 +955,81 @@ pub(crate) mod win32 {
             let none_val = WindowBackdropMaterial::None.dwm_backdrop_type_raw();
             let _ = unsafe { refresh_dwm_backdrop(hwnd_ptr, none_val, false, false) };
             record_dwm_margins_state(hwnd, (0, 0, 0, 0));
+            let visible = unsafe { IsWindowVisible(hwnd_ptr) }.as_bool();
+            if visible {
+                let _ = commit_software_present_surface(hwnd);
+            } else if let Some(metrics) = subclass_metrics(hwnd) {
+                // 隐藏态设置禁用时复位首显标记，保证随后的 ShowWindow 必定执行可见态零边距重刷。
+                metrics.first_show_refreshed.store(false, Ordering::Release);
+            }
         }
+    }
+
+    type PrintWindowFn = unsafe extern "system" fn(HWND, HDC, u32) -> BOOL;
+
+    /// `PrintWindow` 完整内容提交标志（Windows 8.1+）：促使 `win32kfull` / DWM 实现并提交窗口重定向表面。
+    const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
+
+    fn resolve_print_window() -> Option<PrintWindowFn> {
+        use ::windows::core::{s, w};
+
+        unsafe {
+            let module = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc = GetProcAddress(module, s!("PrintWindow"))?;
+            Some(core::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                PrintWindowFn,
+            >(proc))
+        }
+    }
+
+    /// 在 Windows 软光栅（如 Mesa Lavapipe GDI WSI）首次可见呈帧后，主动促使 DWM 实现并提交重定向位图。
+    ///
+    /// 无边框窗口拦截了 `WM_NCPAINT`/`WM_ERASEBKGND` 且类背景画刷为空；硬件 GPU 通过 DXGI 交换链直接绕过
+    /// GDI 重定向表面，而 Lavapipe 通过 `GetDC` + `StretchDIBits` 写入重定向位图，冷启动可见后 DWM 可能
+    /// 长期停留在未提交的全透明状态。此函数仅在禁用 DWM 帧扩展且窗口可见时执行一次：
+    /// 1. 再次确认 `DWMSBT_NONE`、`MARGINS{0,0,0,0}` 与 `SWP_FRAMECHANGED`；
+    /// 2. 触发 `RedrawWindow` 刷新帧态；
+    /// 3. 通过 1x1 兼容位图执行一次 `PrintWindow(..., PW_RENDERFULLCONTENT)` 并 `DwmFlush`，
+    ///    在不修改任何 DWM 视觉属性的前提下唤醒重定向表面合成。
+    pub fn commit_software_present_surface(hwnd: isize) -> bool {
+        if hwnd == 0 || !is_dwm_frame_extension_disabled(hwnd) {
+            return false;
+        }
+        let hwnd_ptr = hwnd_from_isize(hwnd);
+        if !unsafe { IsWindowVisible(hwnd_ptr) }.as_bool() {
+            return false;
+        }
+        let none_val = WindowBackdropMaterial::None.dwm_backdrop_type_raw();
+        let _ = unsafe { refresh_dwm_backdrop(hwnd_ptr, none_val, false, false) };
+        record_dwm_margins_state(hwnd, (0, 0, 0, 0));
+        unsafe {
+            let _ = RedrawWindow(
+                Some(hwnd_ptr),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN,
+            );
+            if let Some(print_window) = resolve_print_window() {
+                let screen_dc = GetDC(None);
+                if !screen_dc.0.is_null() {
+                    let mem_dc = CreateCompatibleDC(Some(screen_dc));
+                    if !mem_dc.0.is_null() {
+                        let bmp = CreateCompatibleBitmap(screen_dc, 1, 1);
+                        if !bmp.0.is_null() {
+                            let prev = SelectObject(mem_dc, HGDIOBJ(bmp.0));
+                            let _ = print_window(hwnd_ptr, mem_dc, PW_RENDERFULLCONTENT);
+                            let _ = SelectObject(mem_dc, prev);
+                            let _ = DeleteObject(HGDIOBJ(bmp.0));
+                        }
+                        let _ = DeleteDC(mem_dc);
+                    }
+                    let _ = ReleaseDC(None, screen_dc);
+                }
+            }
+            let _ = DwmFlush();
+        }
+        true
     }
 
     pub fn unregister_borderless_dwm_config(hwnd: isize) {
@@ -1557,6 +1648,32 @@ pub const fn resolve_borderless_dwm_margins_with_history(
 /// 会立即将 `DWMWA_SYSTEMBACKDROP_TYPE` 设为 `None` 并将帧边距重置为 `MARGINS{0,0,0,0}`，
 /// 同时阻止后续子类化、后景同步或 `WM_DWMCOMPOSITIONCHANGED` 重新写入非零玻璃边距。
 /// 非 Windows 平台或空句柄安全无操作。
+/// 窗口首次进入可见态（`WM_SHOWWINDOW`）时的 DWM 帧处理动作。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FirstShowDwmAction {
+    /// 无需额外 DWM 操作。
+    None,
+    /// 硬件 GPU 且启用了系统后景材质：重刷全客户区玻璃扩展边距。
+    RestoreBackdrop,
+    /// 软光栅禁用 DWM 帧扩展：在窗口变为可见后显式重刷 `DWMSBT_NONE` 与 `MARGINS{0,0,0,0}`。
+    EnforceZeroMarginsAndCommit,
+}
+
+/// 决策窗口首次显示（`WM_SHOWWINDOW`）时应执行的 DWM 帧同步策略。
+#[must_use]
+pub const fn resolve_first_show_dwm_action(
+    frame_ext_disabled: bool,
+    backdrop_extended: bool,
+) -> FirstShowDwmAction {
+    if frame_ext_disabled {
+        FirstShowDwmAction::EnforceZeroMarginsAndCommit
+    } else if backdrop_extended {
+        FirstShowDwmAction::RestoreBackdrop
+    } else {
+        FirstShowDwmAction::None
+    }
+}
+
 pub fn set_window_dwm_frame_extension_disabled(hwnd: isize, disabled: bool) {
     #[cfg(windows)]
     {
@@ -1565,6 +1682,21 @@ pub fn set_window_dwm_frame_extension_disabled(hwnd: isize, disabled: bool) {
     #[cfg(not(windows))]
     {
         let _ = (hwnd, disabled);
+    }
+}
+
+/// 在 Windows 软光栅首次可见呈帧后促使 DWM 提交 GDI 重定向表面。
+///
+/// 仅在已禁用 DWM 帧扩展且窗口处于可见态时生效；非 Windows 平台或空句柄安全返回 `false`。
+pub fn commit_software_present_surface(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    {
+        win32::commit_software_present_surface(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
     }
 }
 
@@ -2559,5 +2691,30 @@ mod tests {
             0,
             "GWL_STYLE must still retain WS_SYSMENU after region roundtrip"
         );
+    }
+
+    #[test]
+    fn resolve_first_show_dwm_action_enforces_zero_margins_for_software_rasterizer() {
+        assert_eq!(
+            resolve_first_show_dwm_action(true, false),
+            FirstShowDwmAction::EnforceZeroMarginsAndCommit
+        );
+        assert_eq!(
+            resolve_first_show_dwm_action(true, true),
+            FirstShowDwmAction::EnforceZeroMarginsAndCommit
+        );
+        assert_eq!(
+            resolve_first_show_dwm_action(false, true),
+            FirstShowDwmAction::RestoreBackdrop
+        );
+        assert_eq!(
+            resolve_first_show_dwm_action(false, false),
+            FirstShowDwmAction::None
+        );
+    }
+
+    #[test]
+    fn commit_software_present_surface_rejects_null_hwnd() {
+        assert!(!commit_software_present_surface(0));
     }
 }

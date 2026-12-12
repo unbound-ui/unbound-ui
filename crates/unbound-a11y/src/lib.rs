@@ -653,6 +653,7 @@ pub struct Semantics {
     dirty: FxHashSet<u64>,
     removed: FxHashSet<u64>,
     structural: FxHashSet<u64>,
+    published: FxHashSet<u64>,
     initialized: bool,
     updates: u64,
 }
@@ -677,6 +678,7 @@ impl Semantics {
             dirty: FxHashSet::default(),
             removed: FxHashSet::default(),
             structural: FxHashSet::default(),
+            published: FxHashSet::default(),
             initialized: false,
             updates: 0,
         }
@@ -738,6 +740,7 @@ impl Semantics {
         self.dirty.clear();
         self.removed.clear();
         self.structural.clear();
+        self.published.clear();
         self.root = root;
         self.focus = root;
         self.initialized = false;
@@ -790,6 +793,10 @@ impl Semantics {
     /// 与 [`Self::set_children`] 同样拒绝成环的挂载。
     pub fn reparent(&mut self, child: u64, parent: u64) {
         if self.would_create_cycle(child, parent) {
+            return;
+        }
+        // 目标父节点不存在时拒绝摘离，防止子节点从根节点脱钩后沦为不可达孤立节点。
+        if parent != self.root && !self.nodes.contains_key(&parent) {
             return;
         }
         if let Some(old) = self.parents.get(&child).copied() {
@@ -966,47 +973,123 @@ impl Semantics {
     ///
     /// 若无任何变更则返回 `None`，使调用方可完全跳过平台调用——
     /// “静止态 0% CPU”要求即由此起步。
+    /// 从 `self.root` 出发按广度优先收敛出严格合法的可达树：
+    /// - 剔除所有不可达的孤立节点；
+    /// - 剔除指向不存在节点、重复父级或成环的子引用；
+    /// - 返回自顶向下的可达节点顺序、可达集合、每个节点的洁净子列表以及树内父指针。
+    fn collect_reachable_snapshot(
+        &self,
+    ) -> (
+        Vec<u64>,
+        FxHashSet<u64>,
+        FxHashMap<u64, Vec<u64>>,
+        FxHashMap<u64, u64>,
+    ) {
+        let mut order = Vec::new();
+        let mut reachable = FxHashSet::default();
+        let mut clean_children: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        let mut parent_in_tree: FxHashMap<u64, u64> = FxHashMap::default();
+
+        if !self.nodes.contains_key(&self.root) {
+            return (order, reachable, clean_children, parent_in_tree);
+        }
+
+        let mut queue = std::collections::VecDeque::new();
+        reachable.insert(self.root);
+        queue.push_back(self.root);
+
+        while let Some(id) = queue.pop_front() {
+            order.push(id);
+            let raw_children = self.children_of(id);
+            let mut valid = Vec::with_capacity(raw_children.len());
+            for &child in raw_children {
+                if !self.nodes.contains_key(&child) {
+                    continue;
+                }
+                if !reachable.insert(child) {
+                    continue;
+                }
+                valid.push(child);
+                parent_in_tree.insert(child, id);
+                queue.push_back(child);
+            }
+            clean_children.insert(id, valid);
+        }
+
+        (order, reachable, clean_children, parent_in_tree)
+    }
+
     pub fn take_update(&mut self) -> Option<TreeUpdate> {
         if self.initialized && self.dirty.is_empty() && self.structural.is_empty() {
             return None;
         }
-        self.updates += 1;
-        let first = !self.initialized;
-        self.initialized = true;
+        // 缺少根节点时无法构造合法的 AccessKit 树，直接跳过避免消费者 panic。
+        if !self.nodes.contains_key(&self.root) {
+            self.dirty.clear();
+            self.structural.clear();
+            self.removed.clear();
+            return None;
+        }
 
-        // 焦点必须是读取方拿得到的节点。视口重建后旧焦点可能已随控件消失
-        // （菜单收起、页面切换），但调用方仍可能把上一帧的焦点键原样传回来；
-        // 若照原样回显，平台适配器的消费者树会因「焦点不在节点表里」直接 panic。
-        // 与 `remove` 的既有策略保持一致：回退到根。
-        if !self.nodes.contains_key(&self.focus) {
+        let (reachable_order, reachable_set, clean_children, parent_in_tree) =
+            self.collect_reachable_snapshot();
+
+        // 焦点必须落在从根可达的合法节点上；若焦点控件已消失或脱离根子树，回退到根。
+        if !reachable_set.contains(&self.focus) {
             self.focus = self.root;
         }
 
-        let mut ids: Vec<u64> = if first {
-            self.nodes.keys().copied().collect()
+        let first = !self.initialized;
+        let ids: Vec<u64> = if first {
+            reachable_order
         } else {
-            let mut ids: Vec<u64> = self.dirty.iter().copied().collect();
-            ids.extend(self.structural.iter().copied());
-            ids.sort_unstable();
-            ids.dedup();
-            ids
+            let mut emit_set: FxHashSet<u64> = FxHashSet::default();
+            for &id in &self.dirty {
+                if reachable_set.contains(&id) {
+                    emit_set.insert(id);
+                }
+            }
+            for &id in &self.structural {
+                if reachable_set.contains(&id) {
+                    emit_set.insert(id);
+                }
+            }
+            // 新进入可达子树的节点必须连同其父节点一并下发，确保 accesskit_consumer
+            // 在增量更新中总能从父节点 `children` 挂接新节点，绝不触发孤立节点 panic。
+            for &id in &reachable_order {
+                if !self.published.contains(&id) {
+                    emit_set.insert(id);
+                    if let Some(&parent) = parent_in_tree.get(&id) {
+                        emit_set.insert(parent);
+                    }
+                }
+            }
+            reachable_order
+                .into_iter()
+                .filter(|id| emit_set.contains(id))
+                .collect()
         };
-        // 已移除的子节点绝不能再次发送，即使残留了旧的脏标记：
-        // AccessKit 会拒绝针对已不存在节点的更新。
-        ids.retain(|id| self.nodes.contains_key(id));
-        // 若存在根节点则优先输出：读取方自顶向下构建树。
-        ids.sort_unstable_by_key(|id| (*id != self.root, *id));
+
+        self.dirty.clear();
+        self.structural.clear();
+        self.removed.clear();
+
+        if !first && ids.is_empty() {
+            self.published = reachable_set;
+            return None;
+        }
+
+        self.updates += 1;
+        self.initialized = true;
+        self.published = reachable_set;
 
         let mut nodes = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(node) = self.nodes.get(&id) {
-                let children = self.children_of(id);
+                let children = clean_children.get(&id).map_or(&[][..], Vec::as_slice);
                 nodes.push((NodeId(id), node.to_accesskit(children)));
             }
         }
-        self.dirty.clear();
-        self.structural.clear();
-        self.removed.clear();
 
         let tree = if first {
             let mut tree = TreeInfo::new(NodeId(self.root));
@@ -1462,5 +1545,114 @@ mod tests {
         );
         let node = region.to_a11y_node(region.bounds);
         assert_eq!(node.role, Role::GenericContainer);
+    }
+
+    struct NoopTreeChangeHandler;
+
+    impl accesskit_consumer::TreeChangeHandler for NoopTreeChangeHandler {
+        fn node_added(&mut self, _node: &accesskit_consumer::Node<'_>) {}
+        fn node_updated(
+            &mut self,
+            _old_node: &accesskit_consumer::Node<'_>,
+            _new_node: &accesskit_consumer::Node<'_>,
+        ) {
+        }
+        fn focus_moved(
+            &mut self,
+            _old_node: Option<&accesskit_consumer::Node<'_>>,
+            _new_node: Option<&accesskit_consumer::Node<'_>>,
+        ) {
+        }
+        fn node_removed(&mut self, _node: &accesskit_consumer::Node<'_>) {}
+    }
+
+    #[test]
+    fn take_update_filters_orphan_nodes_and_satisfies_accesskit_consumer() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Keep", rect(10.0, 10.0, 80.0, 30.0)),
+        );
+        // 模拟 13 个通过 set_children 从根节点摘离后仍残留在节点表里的孤立节点。
+        for orphan_id in 100..113 {
+            s.upsert(
+                orphan_id,
+                A11yNode::new(Role::Button, format!("Orphan {orphan_id}"), rect(0.0, 0.0, 20.0, 20.0)),
+            );
+        }
+        s.set_children(1, &[2]);
+        // 焦点指向孤立节点时应安全回退至根，绝不能让消费者树 panic。
+        s.set_focus(105);
+
+        let initial = s.take_update().expect("initial snapshot must be emitted");
+        assert_eq!(initial.nodes.len(), 2);
+        assert_eq!(initial.focus, NodeId(1));
+
+        let mut consumer = accesskit_consumer::Tree::new(initial, true);
+        assert_eq!(consumer.state().root().children().count(), 1);
+
+        // 增量更新：脏标记孤立节点不应下发；重新挂载其中节点时应连同父节点一起合法更新。
+        s.upsert(
+            100,
+            A11yNode::new(Role::Button, "Still Orphan", rect(0.0, 0.0, 20.0, 20.0)),
+        );
+        assert!(
+            s.take_update().is_none(),
+            "dirty orphan nodes must not be emitted in incremental updates"
+        );
+
+        s.reparent(101, 2);
+        let delta = s.take_update().expect("reattached node must emit delta");
+        let mut handler = NoopTreeChangeHandler;
+        consumer.update_and_process_changes(delta, &mut handler);
+        assert_eq!(
+            consumer
+                .state()
+                .node_by_id(NodeId(2))
+                .expect("parent node 2 must exist")
+                .children()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn reparent_to_missing_parent_does_not_orphan_child() {
+        let mut s = tree();
+        s.upsert(
+            10,
+            A11yNode::new(Role::Button, "SubItem", rect(0.0, 0.0, 40.0, 20.0)),
+        );
+        // 目标父节点 999 不存在于语义树中，reparent 应拒绝摘离以保持挂在根下可达。
+        s.reparent(10, 999);
+        assert_eq!(s.parent_of(10), Some(1));
+
+        let update = s.take_update().expect("initial snapshot");
+        let consumer = accesskit_consumer::Tree::new(update, true);
+        assert!(consumer.state().node_by_id(NodeId(10)).is_some());
+    }
+
+    #[test]
+    fn dangling_child_references_are_stripped_before_consumer_update() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(Role::Group, "Container", rect(0.0, 0.0, 100.0, 50.0)),
+        );
+        s.set_children(1, &[2, 9999]);
+        s.set_children(2, &[8888]);
+
+        let update = s.take_update().expect("initial snapshot");
+        let consumer = accesskit_consumer::Tree::new(update, true);
+        assert_eq!(consumer.state().root().children().count(), 1);
+        assert_eq!(
+            consumer
+                .state()
+                .node_by_id(NodeId(2))
+                .expect("group node")
+                .children()
+                .count(),
+            0
+        );
     }
 }
