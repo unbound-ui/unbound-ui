@@ -678,8 +678,14 @@ impl<A: Application> AppRuntime<A> {
         };
         let mut desc = desc.clone();
         desc.rect = rect;
+        let copy_state = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::NoticeCopyState>(entry.key)
+            .cloned()
+            .unwrap_or_default();
         let output = apply_z_base(
-            desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
+            desc.emit_laid_out(entry.key, rect, state, &copy_state, &mut text_ctx),
             entry.z_base,
         );
         push_resolved_widget_output(

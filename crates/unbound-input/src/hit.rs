@@ -16,7 +16,9 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-use unbound_math::{Affine2, Rect, Vec2};
+use unbound_math::{
+    Affine2, CORNER_N_ROUND, Rect, Vec2, canonicalize_corner_n, sd_superellipse_box,
+};
 use unbound_vector::{QuadSegment, hit_quad};
 
 use crate::cursor::CursorKind;
@@ -37,6 +39,8 @@ pub struct ClipRect {
     pub rect: Rect,
     /// 四角圆角半径，顺序为 `TL, TR, BR, BL`（左上、右上、右下、左下）。
     pub radii: [f32; 4],
+    /// 超椭圆圆角指数（默认 `2.0` 标准圆弧）。
+    pub corner_n: f32,
 }
 
 impl ClipRect {
@@ -45,6 +49,7 @@ impl ClipRect {
         Self {
             rect,
             radii: [0.0; 4],
+            corner_n: CORNER_N_ROUND,
         }
     }
 
@@ -53,7 +58,15 @@ impl ClipRect {
         Self {
             rect,
             radii: [radius; 4],
+            corner_n: CORNER_N_ROUND,
         }
+    }
+
+    /// 链式设置超椭圆圆角指数（经 6-bit 量化归一，与 GPU 严格一致）。
+    #[must_use]
+    pub fn with_corner_n(mut self, corner_n: f32) -> Self {
+        self.corner_n = canonicalize_corner_n(corner_n);
+        self
     }
 
     /// 当 `point` 通过该裁剪测试时返回 `true`。
@@ -65,7 +78,7 @@ impl ClipRect {
         if self.radii.iter().all(|r| *r <= 0.0) {
             return true;
         }
-        rounded_rect_sdf(self.rect, self.radii, point) <= 0.0
+        superellipse_rect_sdf(self.rect, self.radii, self.corner_n, point) <= 0.0
     }
 }
 
@@ -79,8 +92,8 @@ impl ClipRect {
 pub enum Shape {
     /// 普通矩形。
     Rect,
-    /// 带四角独立圆角半径（`TL, TR, BR, BL`）的矩形。
-    Rounded { radii: [f32; 4] },
+    /// 带四角独立圆角半径（`TL, TR, BR, BL`）与超椭圆指数 `corner_n` 的矩形。
+    Rounded { radii: [f32; 4], corner_n: f32 },
     /// 有向包围盒（OBB / 带仿射变换的矩形）。
     ///
     /// 精测阶段通过 `transform` 的逆矩阵将待测点映射回 `local_rect` 局部空间进行精确判定，
@@ -104,6 +117,24 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// 构造标准 $L_2$ 圆角矩形命中形状（`corner_n = 2.0`）。
+    #[must_use]
+    pub const fn rounded(radii: [f32; 4]) -> Self {
+        Self::Rounded {
+            radii,
+            corner_n: CORNER_N_ROUND,
+        }
+    }
+
+    /// 构造带自定义超椭圆指数 `corner_n` 的圆角矩形命中形状（经 6-bit 量化归一）。
+    #[must_use]
+    pub fn superellipse(radii: [f32; 4], corner_n: f32) -> Self {
+        Self::Rounded {
+            radii,
+            corner_n: canonicalize_corner_n(corner_n),
+        }
+    }
+
     /// 构造由局部矩形与 2D 仿射变换定义的原生 OBB 命中形状。
     #[must_use]
     pub const fn obb(local_rect: Rect, transform: Affine2) -> Self {
@@ -139,7 +170,9 @@ impl Shape {
     pub fn contains(&self, bounds: Rect, point: Vec2) -> bool {
         match self {
             Self::Rect => bounds.contains_point(point),
-            Self::Rounded { radii } => rounded_rect_sdf(bounds, *radii, point) <= 0.0,
+            Self::Rounded { radii, corner_n } => {
+                superellipse_rect_sdf(bounds, *radii, *corner_n, point) <= 0.0
+            }
             Self::Obb {
                 local_rect,
                 transform,
@@ -306,31 +339,26 @@ impl HitRegion {
     }
 }
 
-/// 到圆角矩形的有向距离；内部为负值。
+/// 到超椭圆圆角矩形的有向距离；内部为负值。
 ///
-/// 根据采样点所在象限选取对应圆角半径，这与超级着色器（uber-shader）
-/// 双槽位圆角掩码所用的近似一致：等半径时精确，不等半径时保守
-/// （绝不大于真实形状）。
-///
+/// 委托 [`unbound_math::sd_superellipse_box`] 求值，与 GPU `uber.frag` 及 `backdrop.frag`
+/// 保持像素级一致。
 #[must_use]
-pub fn rounded_rect_sdf(bounds: Rect, radii: [f32; 4], point: Vec2) -> f32 {
+pub fn superellipse_rect_sdf(bounds: Rect, radii: [f32; 4], corner_n: f32, point: Vec2) -> f32 {
     let half = Vec2::new(bounds.size.x * 0.5, bounds.size.y * 0.5);
-    if half.x < 0.0 || half.y < 0.0 || !bounds.is_finite() {
+    if half.x < 0.0 || half.y < 0.0 || !bounds.is_finite() || !point.is_finite() {
         return f32::INFINITY;
     }
     let local = point - bounds.center();
-    let radius = if local.x >= 0.0 {
-        if local.y >= 0.0 { radii[2] } else { radii[1] }
-    } else if local.y >= 0.0 {
-        radii[3]
-    } else {
-        radii[0]
-    };
-    let radius = radius.max(0.0).min(half.x.min(half.y));
-    let q = Vec2::new(local.x.abs(), local.y.abs()) - (half - Vec2::splat(radius));
-    let outside = Vec2::new(q.x.max(0.0), q.y.max(0.0)).length();
-    let inside = q.x.max(q.y).min(0.0);
-    outside + inside - radius
+    sd_superellipse_box([local.x, local.y], [half.x, half.y], radii, corner_n)
+}
+
+/// 到标准 $L_2$ 圆角矩形的有向距离；内部为负值。
+///
+/// 底层调用 [`unbound_math::sd_superellipse_box`]（`corner_n = 2.0`）。
+#[must_use]
+pub fn rounded_rect_sdf(bounds: Rect, radii: [f32; 4], point: Vec2) -> f32 {
+    superellipse_rect_sdf(bounds, radii, CORNER_N_ROUND, point)
 }
 
 /// 精确判定 `point` 是否落在由 `(local_rect, transform)` 定义的有向包围盒（OBB）内。
@@ -544,8 +572,10 @@ mod tests {
     #[test]
     fn rounded_corners_reject_the_corner_pixel() {
         let bounds = rect(0.0, 0.0, 100.0, 100.0);
-        let region =
-            HitRegion::new(1, 1, 0, bounds).with_shape(Shape::Rounded { radii: [20.0; 4] });
+        let region = HitRegion::new(1, 1, 0, bounds).with_shape(Shape::Rounded {
+            radii: [20.0; 4],
+            corner_n: CORNER_N_ROUND,
+        });
         assert!(region.hit(Vec2::new(50.0, 50.0)));
         assert!(!region.hit(Vec2::new(1.0, 1.0)), "corner must be cut away");
         assert!(region.hit(Vec2::new(20.0, 20.0)), "inside the arc");
@@ -772,5 +802,80 @@ mod tests {
             HitRegion::new(3, DEBUG_LAYER, 0, rect(0.0, 0.0, 100.0, 100.0)),
         ];
         assert_eq!(pick(&regions, Vec2::new(50.0, 50.0)).unwrap().node, 3);
+    }
+
+    #[test]
+    fn superellipse_hit_testing_distinguishes_sharp_bevel_round_xiaomi_and_ios() {
+        use unbound_math::{CORNER_N_BEVEL, CORNER_N_IOS_SQUIRCLE, CORNER_N_XIAOMI};
+
+        let bounds = rect(0.0, 0.0, 100.0, 100.0);
+        let r = 40.0;
+
+        // 对角线 `(x, x)` 上左上角的理论边界位置为 `x = r * (1 - 2^(-1/n))`：
+        // Sharp(r=0) -> 0.00, iOS(4.5) -> 5.71, Xiaomi(3.0) -> 8.25,
+        // Round(2.0) -> 11.72, Bevel(1.0) -> 20.00。
+        let sharp = HitRegion::new(1, 1, 0, bounds).with_shape(Shape::Rounded {
+            radii: [0.0; 4],
+            corner_n: CORNER_N_ROUND,
+        });
+        let ios = HitRegion::new(2, 1, 0, bounds)
+            .with_shape(Shape::superellipse([r; 4], CORNER_N_IOS_SQUIRCLE));
+        let xiaomi = HitRegion::new(3, 1, 0, bounds)
+            .with_shape(Shape::superellipse([r; 4], CORNER_N_XIAOMI));
+        let round = HitRegion::new(4, 1, 0, bounds).with_shape(Shape::rounded([r; 4]));
+        let bevel =
+            HitRegion::new(5, 1, 0, bounds).with_shape(Shape::superellipse([r; 4], CORNER_N_BEVEL));
+
+        // (2, 2)：仅 Sharp 命中。
+        let p_sharp_only = Vec2::new(2.0, 2.0);
+        assert!(sharp.hit(p_sharp_only));
+        assert!(!ios.hit(p_sharp_only));
+        assert!(!xiaomi.hit(p_sharp_only));
+        assert!(!round.hit(p_sharp_only));
+        assert!(!bevel.hit(p_sharp_only));
+
+        // (7, 7)：Sharp 与 iOS (n=4.5) 命中；Xiaomi/Round/Bevel 未命中。
+        let p_ios = Vec2::new(7.0, 7.0);
+        assert!(sharp.hit(p_ios));
+        assert!(ios.hit(p_ios));
+        assert!(!xiaomi.hit(p_ios));
+        assert!(!round.hit(p_ios));
+        assert!(!bevel.hit(p_ios));
+
+        // (10, 10)：Sharp、iOS 与 Xiaomi (n=3.0) 命中；Round/Bevel 未命中。
+        let p_xiaomi = Vec2::new(10.0, 10.0);
+        assert!(sharp.hit(p_xiaomi));
+        assert!(ios.hit(p_xiaomi));
+        assert!(xiaomi.hit(p_xiaomi));
+        assert!(!round.hit(p_xiaomi));
+        assert!(!bevel.hit(p_xiaomi));
+
+        // (15, 15)：Sharp、iOS、Xiaomi 与 Round (n=2.0) 命中；Bevel (n=1.0) 未命中。
+        let p_round = Vec2::new(15.0, 15.0);
+        assert!(sharp.hit(p_round));
+        assert!(ios.hit(p_round));
+        assert!(xiaomi.hit(p_round));
+        assert!(round.hit(p_round));
+        assert!(!bevel.hit(p_round));
+
+        // (22, 22)：全部五种形态均命中。
+        let p_all = Vec2::new(22.0, 22.0);
+        assert!(sharp.hit(p_all));
+        assert!(ios.hit(p_all));
+        assert!(xiaomi.hit(p_all));
+        assert!(round.hit(p_all));
+        assert!(bevel.hit(p_all));
+
+        // ClipRect 同样严格区分不同超椭圆指数。
+        let clip_bevel = ClipRect::rounded(bounds, r).with_corner_n(CORNER_N_BEVEL);
+        let clip_round = ClipRect::rounded(bounds, r);
+        let clip_xiaomi = ClipRect::rounded(bounds, r).with_corner_n(CORNER_N_XIAOMI);
+        let clip_ios = ClipRect::rounded(bounds, r).with_corner_n(CORNER_N_IOS_SQUIRCLE);
+        assert!(!clip_bevel.contains(p_round));
+        assert!(clip_round.contains(p_round));
+        assert!(!clip_round.contains(p_xiaomi));
+        assert!(clip_xiaomi.contains(p_xiaomi));
+        assert!(!clip_xiaomi.contains(p_ios));
+        assert!(clip_ios.contains(p_ios));
     }
 }

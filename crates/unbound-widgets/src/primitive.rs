@@ -118,6 +118,43 @@ pub fn concave_corner_with_opacity(
     prim
 }
 
+/// 带显式不透明度与超椭圆指数的外凹圆角图元。
+pub fn concave_corner_with_curve(
+    rect: Rect,
+    circle_center: [f32; 2],
+    radius: f32,
+    fill: Token,
+    opacity: f32,
+    corner_n: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    concave_corner_with_opacity(rect, circle_center, radius, fill, opacity, z)
+        .with_corner_n(corner_n)
+}
+
+/// 标记为 [`PrimFlags::CORNER_EXEMPT`] 的填充圆角矩形（用于圆形/胶囊原语，豁免全局圆角缩放与超椭圆曲率）。
+pub fn surface_exempt(rect: Rect, radius: f32, fill: Token, z: u16) -> GpuPrimitiveInstance {
+    surface(rect, radius, fill, z).with_corner_exempt()
+}
+
+/// 标记为 [`PrimFlags::CORNER_EXEMPT`] 的带边框圆角矩形（用于圆形/胶囊原语，豁免全局圆角缩放与超椭圆曲率）。
+pub fn outlined_exempt(
+    rect: Rect,
+    radius: f32,
+    fill: Token,
+    border: Token,
+    border_width: f32,
+    shadow: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    outlined(rect, radius, fill, border, border_width, shadow, z).with_corner_exempt()
+}
+
+/// 实心正圆/胶囊填充原语（自动标记 [`PrimFlags::CORNER_EXEMPT`]，在直角模式下仍保持圆润）。
+pub fn circle(rect: Rect, fill: Token, z: u16) -> GpuPrimitiveInstance {
+    surface_exempt(rect, rect.size.x.min(rect.size.y) * 0.5, fill, z)
+}
+
 /// 带细边框的圆角矩形。
 pub fn outlined(
     rect: Rect,

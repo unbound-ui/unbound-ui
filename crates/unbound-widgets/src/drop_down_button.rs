@@ -317,7 +317,7 @@ pub fn emit_drop_down_button(
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
-            .with_shape(Shape::Rounded { radii })
+            .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
 

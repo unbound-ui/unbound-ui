@@ -702,7 +702,7 @@ fn emit_image_inner(
 
     let hit = (desc.interactive && !state.disabled).then(|| {
         HitRegion::new(node, IMAGE_LAYER, u32::from(desc.z), desc.rect)
-            .with_shape(Shape::Rounded { radii: desc.radius })
+            .with_shape(Shape::Rounded { radii: desc.radius, corner_n: 2.0 })
     });
     let mut a11y = A11yNode::new(
         Role::Image,

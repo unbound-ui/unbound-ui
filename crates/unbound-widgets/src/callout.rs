@@ -9,6 +9,10 @@ use unbound_theme::Token;
 
 use crate::alert::Severity;
 use crate::button::BUTTON_LAYER;
+use crate::copy_button::{
+    NOTICE_COPY_BUTTON_SIZE, NoticeCopyState, emit_compact_copy_button,
+    format_copyable_notice_text,
+};
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
@@ -23,6 +27,20 @@ const CALLOUT_CLOSE_SIZE: f32 = 32.0;
 /// 关闭叉号半臂长。16px 字形（`TeachingTipAlternateCloseButtonGlyphSize = 16`）在 32px
 /// 按钮内取 8px 的叉号外接尺寸。
 const CALLOUT_CLOSE_ARM: f32 = 4.0;
+/// 左侧前置语义图标直径（逻辑像素）。
+pub const CALLOUT_ICON_SIZE: f32 = 16.0;
+
+/// 返回指定提示框节点对应的关闭按钮子命中节点键。
+#[must_use]
+pub const fn callout_close_node(node: u64) -> u64 {
+    node ^ 0xC105E
+}
+
+/// 返回指定提示框节点对应的内置复制按钮子命中节点键。
+#[must_use]
+pub const fn callout_copy_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xCA11
+}
 
 /// 提示框栏描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +50,10 @@ pub struct CalloutDesc {
     pub message: String,
     pub severity: Severity,
     pub closable: bool,
+    /// 是否默认显示内置一键复制按钮（默认开启）。
+    pub copyable: bool,
+    /// 内置复制按钮是否处于 1500ms 勾选反馈态。
+    pub copied: bool,
     pub radius: f32,
 }
 
@@ -44,6 +66,8 @@ impl CalloutDesc {
             message: String::new(),
             severity,
             closable: true,
+            copyable: true,
+            copied: false,
             radius: CALLOUT_RADIUS,
         }
     }
@@ -64,12 +88,96 @@ impl CalloutDesc {
         self.closable = closable;
         self
     }
+
+    /// 配置是否显示内置一键复制按钮（默认 `true`）。
+    #[must_use]
+    pub const fn copyable(mut self, copyable: bool) -> Self {
+        self.copyable = copyable;
+        self
+    }
+
+    /// 设置内置复制按钮是否处于已复制勾选反馈态。
+    #[must_use]
+    pub const fn with_copied(mut self, copied: bool) -> Self {
+        self.copied = copied;
+        self
+    }
+
+    /// 返回点击一键复制时应写入剪贴板的整条提示框文本。
+    #[must_use]
+    pub fn copy_text(&self) -> String {
+        format_copyable_notice_text(&self.title, &self.message)
+    }
+
+    /// 位于强调条内侧的前置语义图标矩形（按容器高度垂直居中）。
+    #[must_use]
+    pub fn icon_rect(&self) -> Rect {
+        Rect::new(
+            self.rect.origin.x + 14.0,
+            self.rect.origin.y + (self.rect.height() - CALLOUT_ICON_SIZE) * 0.5,
+            CALLOUT_ICON_SIZE,
+            CALLOUT_ICON_SIZE,
+        )
+    }
+
+    /// 可关闭时的关闭按钮矩形（按容器高度垂直居中）。
+    #[must_use]
+    pub fn close_rect(&self) -> Option<Rect> {
+        self.closable.then(|| {
+            let size = CALLOUT_CLOSE_SIZE.min(self.rect.height().max(16.0));
+            Rect::new(
+                self.rect.origin.x + (self.rect.width() - CALLOUT_PADDING - size).max(0.0),
+                self.rect.origin.y + (self.rect.height() - size) * 0.5,
+                size,
+                size,
+            )
+        })
+    }
+
+    /// 启用 `copyable` 时的内置紧凑一键复制按钮矩形（按容器高度垂直居中）。
+    #[must_use]
+    pub fn copy_rect(&self) -> Option<Rect> {
+        self.copyable.then(|| {
+            let size = NOTICE_COPY_BUTTON_SIZE.min(self.rect.height().max(16.0));
+            let right_edge = match self.close_rect() {
+                Some(close) => close.origin.x - 4.0,
+                None => self.rect.max().x - CALLOUT_PADDING,
+            };
+            Rect::new(
+                (right_edge - size).max(self.rect.origin.x),
+                self.rect.origin.y + (self.rect.height() - size) * 0.5,
+                size,
+                size,
+            )
+        })
+    }
+
+    /// 位于图标右侧、尾部操作按钮左侧的对称文本区域。
+    #[must_use]
+    pub fn content_rect(&self) -> Rect {
+        let left = self.icon_rect().max().x + 10.0;
+        let right = if let Some(copy) = self.copy_rect() {
+            copy.origin.x - 8.0
+        } else if let Some(close) = self.close_rect() {
+            close.origin.x - 8.0
+        } else {
+            self.rect.max().x - CALLOUT_PADDING
+        };
+        let pad_y = 12.0_f32.min((self.rect.height() * 0.25).max(0.0));
+        Rect::new(
+            left,
+            self.rect.origin.y + pad_y,
+            (right - left).max(0.0),
+            (self.rect.height() - pad_y * 2.0).max(0.0),
+        )
+    }
 }
 
 /// 提示框状态。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CalloutState {
     pub closed: bool,
+    copy: NoticeCopyState,
 }
 
 impl CalloutState {
@@ -80,6 +188,65 @@ impl CalloutState {
 
     pub fn dismiss(&mut self) {
         self.closed = true;
+    }
+
+    /// 访问内置复制按钮状态机。
+    #[must_use]
+    pub const fn copy_state(&self) -> &NoticeCopyState {
+        &self.copy
+    }
+
+    /// 可变访问内置复制与划词选区状态机。
+    pub fn copy_state_mut(&mut self) -> &mut NoticeCopyState {
+        &mut self.copy
+    }
+
+    /// 当前是否存在非空划词选区。
+    #[must_use]
+    pub const fn has_selection(&self) -> bool {
+        self.copy.has_selection()
+    }
+
+    /// 返回当前选中的文本切片；若无非空选区则返回 `None`。
+    #[must_use]
+    pub fn selected_text<'a>(&self, full_text: &'a str) -> Option<&'a str> {
+        self.copy.selected_text(full_text)
+    }
+
+    /// 选中整条提示框文本。
+    pub fn select_all(&mut self, full_text: &str) -> bool {
+        self.copy.select_all(full_text)
+    }
+
+    /// 清空当前划词选区。
+    pub fn clear_selection(&mut self) -> bool {
+        self.copy.clear_selection()
+    }
+
+    /// 将当前非空选区文本排入剪贴板写入队列；无选区时返回 `None`。
+    pub fn queue_copy_selection(&mut self, full_text: &str) -> Option<String> {
+        self.copy.queue_copy_selection(full_text)
+    }
+
+    /// 当前是否处于 1500ms 已复制勾选反馈期。
+    #[must_use]
+    pub const fn is_copied(&self) -> bool {
+        self.copy.is_copied()
+    }
+
+    /// 排队整条提示框文本复制并进入 1500ms 勾选反馈态。
+    pub fn queue_copy(&mut self, payload: impl Into<String>) -> String {
+        self.copy.queue_copy(payload)
+    }
+
+    /// 取出待写入系统剪贴板的挂起复制文本。
+    pub fn take_pending_clipboard_copy(&mut self) -> Option<String> {
+        self.copy.take_pending_clipboard_copy()
+    }
+
+    /// 推进 1500ms 勾选反馈倒计时；回落为常态时返回 `true`。
+    pub fn tick(&mut self, dt_ms: u32) -> bool {
+        self.copy.tick(dt_ms)
     }
 }
 
@@ -151,18 +318,120 @@ pub fn emit_callout_with_glyphs(
         out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
     }
 
-    // 5. 关闭按钮命中区域（32px 按钮按 16px 内边距贴在右上角）
-    let close_node = node ^ 0xC105E;
-    let close_rect = Rect::new(
-        rect.origin.x + (rect.width() - CALLOUT_PADDING - CALLOUT_CLOSE_SIZE).max(0.0),
-        rect.origin.y + CALLOUT_PADDING,
-        CALLOUT_CLOSE_SIZE,
-        CALLOUT_CLOSE_SIZE,
-    );
+    // 5. 左侧前置语义圆形图标（按容器高度垂直居中）
+    if !state.closed {
+        let icon_r = desc.icon_rect();
+        out.primitives
+            .push(surface(icon_r, icon_r.width() * 0.5, stripe_token, z + 2));
+        let bx = icon_r.center().x;
+        let by = icon_r.center().y;
+        let mark_color = if control.disabled {
+            Token::TEXT_DISABLED
+        } else {
+            Token::ON_PRIMARY
+        };
+        match desc.severity {
+            Severity::Info => {
+                out.primitives.push(surface(
+                    Rect::new(bx - 1.0, by - 4.2, 2.0, 2.0),
+                    1.0,
+                    mark_color,
+                    z + 3,
+                ));
+                curve_stroke(
+                    [bx, by - 1.0],
+                    [bx, by + 4.0],
+                    1.5,
+                    mark_color,
+                    z + 3,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+            }
+            Severity::Success => {
+                curve_stroke(
+                    [bx - 3.5, by + 0.2],
+                    [bx - 1.0, by + 2.8],
+                    1.5,
+                    mark_color,
+                    z + 3,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+                curve_stroke(
+                    [bx - 1.0, by + 2.8],
+                    [bx + 3.8, by - 2.6],
+                    1.5,
+                    mark_color,
+                    z + 3,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+            }
+            Severity::Warning => {
+                curve_stroke(
+                    [bx, by - 4.0],
+                    [bx, by + 1.0],
+                    1.5,
+                    mark_color,
+                    z + 3,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+                out.primitives.push(surface(
+                    Rect::new(bx - 1.0, by + 2.5, 2.0, 2.0),
+                    1.0,
+                    mark_color,
+                    z + 3,
+                ));
+            }
+            Severity::Error => {
+                curve_stroke(
+                    [bx - 3.0, by - 3.0],
+                    [bx + 3.0, by + 3.0],
+                    1.5,
+                    mark_color,
+                    z + 3,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+                curve_stroke(
+                    [bx + 3.0, by - 3.0],
+                    [bx - 3.0, by + 3.0],
+                    1.5,
+                    mark_color,
+                    z + 3,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+            }
+        }
+    }
 
-    if desc.closable && !state.closed {
-        let cx = close_rect.center().x;
-        let cy = close_rect.center().y;
+    // 6. 尾部复制按钮与关闭按钮（均按容器高度垂直居中）
+    let close_node = callout_close_node(node);
+    let close_rect = desc.close_rect();
+    let copy_rect = desc.copy_rect();
+
+    if let Some(copy_r) = copy_rect
+        && !state.closed
+    {
+        emit_compact_copy_button(
+            copy_r,
+            z + 3,
+            desc.copied || state.is_copied(),
+            control,
+            1.0,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    }
+
+    if let Some(close_r) = close_rect
+        && !state.closed
+    {
+        let cx = close_r.center().x;
+        let cy = close_r.center().y;
         curve_stroke(
             [cx - CALLOUT_CLOSE_ARM, cy - CALLOUT_CLOSE_ARM],
             [cx + CALLOUT_CLOSE_ARM, cy + CALLOUT_CLOSE_ARM],
@@ -192,15 +461,36 @@ pub fn emit_callout_with_glyphs(
         );
     }
 
-    if desc.closable && interactive {
+    if let Some(copy_r) = copy_rect
+        && interactive
+    {
+        let copy_id = callout_copy_node(node);
+        let btn_label = if desc.copied || state.is_copied() {
+            "Copied"
+        } else {
+            "Copy"
+        };
+        out.with_sub_control(
+            copy_id,
+            HitRegion::new(copy_id, BUTTON_LAYER, u32::from(z + 3), copy_r)
+                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+                .with_cursor(CursorKind::Pointer),
+            A11yNode::new(Role::Button, btn_label, copy_r).clickable(),
+            true,
+        );
+    }
+
+    if let Some(close_r) = close_rect
+        && interactive
+    {
         out.sub_hits.push(
-            HitRegion::new(close_node, BUTTON_LAYER, u32::from(z + 3), close_rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+            HitRegion::new(close_node, BUTTON_LAYER, u32::from(z + 3), close_r)
+                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer),
         );
         out.sub_a11y.push((
             close_node,
-            A11yNode::new(Role::Button, "Dismiss", close_rect).clickable(),
+            A11yNode::new(Role::Button, "Dismiss", close_r).clickable(),
         ));
     }
 
@@ -208,6 +498,7 @@ pub fn emit_callout_with_glyphs(
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
             .with_shape(Shape::Rounded {
                 radii: [desc.radius; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });
@@ -216,4 +507,81 @@ pub fn emit_callout_with_glyphs(
         Some(A11yNode::new(Role::Alert, desc.title.clone(), rect).disabled(control.disabled));
     out.focusable = interactive;
     out
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PointerPhase;
+
+    #[test]
+    fn icon_copy_and_close_are_vertically_centered_and_copyable_defaults_true() {
+        let desc = CalloutDesc::new(
+            Rect::new(16.0, 24.0, 420.0, 72.0),
+            "Heads up",
+            Severity::Warning,
+        )
+        .message("Restart to apply settings.");
+        assert!(desc.copyable);
+        assert_eq!(desc.copy_text(), "Heads up\nRestart to apply settings.");
+
+        let mid_y = desc.rect.origin.y + desc.rect.height() * 0.5;
+        let icon = desc.icon_rect();
+        let copy = desc.copy_rect().expect("default copyable");
+        let close = desc.close_rect().expect("closable");
+        let content = desc.content_rect();
+
+        assert!((icon.center().y - mid_y).abs() < 1e-3);
+        assert!((copy.center().y - mid_y).abs() < 1e-3);
+        assert!((close.center().y - mid_y).abs() < 1e-3);
+        assert!(content.origin.x > icon.max().x);
+        assert!(content.max().x <= copy.origin.x);
+        assert!(copy.max().x <= close.origin.x);
+        let top_pad = content.origin.y - desc.rect.origin.y;
+        let bot_pad = desc.rect.max().y - content.max().y;
+        assert!((top_pad - bot_pad).abs() < 1e-3);
+
+        let mut st = CalloutState::new();
+        let out = emit_callout(3, &desc, &st, ControlState::default());
+        assert!(out.sub_hits.iter().any(|h| h.node == callout_copy_node(3)));
+
+        let queued = st.queue_copy(desc.copy_text());
+        assert_eq!(queued, "Heads up\nRestart to apply settings.");
+        assert!(st.is_copied());
+        assert!(st.tick(1500));
+        assert!(!st.is_copied());
+
+        let no_copy = desc.copyable(false);
+        assert!(no_copy.copy_rect().is_none());
+        let out_no_copy = emit_callout(3, &no_copy, &st, ControlState::default());
+        assert!(!out_no_copy.sub_hits.iter().any(|h| h.node == callout_copy_node(3)));
+    }
+
+    #[test]
+    fn primitive_count_is_constant_across_24_states() {
+        let desc = CalloutDesc::new(Rect::new(0.0, 0.0, 360.0, 64.0), "Tip", Severity::Info);
+        let st = CalloutState::new();
+        let mut counts = Vec::with_capacity(24);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        counts.push(emit_callout(1, &desc, &st, control).primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
 }

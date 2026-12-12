@@ -20,8 +20,8 @@ use unbound_settings::{
     SettingsRenderHooks, SettingsState, SettingsViewBuilderExt, SettingsViewConfig, apply_event,
 };
 use unbound_theme::{
-    ReducedMotionMode, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
-    typography,
+    CornerRole, ReducedMotionMode, ThemeKind, ThemePreference, Token,
+    resolve_effective_backdrop_preference, typography,
 };
 use unbound_updater::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::SwitchDesc;
@@ -181,7 +181,7 @@ impl ShowcaseSettingsHooks {
             .width(Dim::percent(100.0))
             .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
             .gap(12.0)
-            .radius(typography::geometry::CARD_RADIUS)
+            .radius(CornerRole::Card.base_radius())
             .fill_token(u32::from(Token::CARD_BG.raw()))
             .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
         card_desc.align_items = Align::Center as u8;
@@ -271,7 +271,7 @@ impl SettingsRenderHooks for ShowcaseSettingsHooks {
             .width(Dim::percent(100.0))
             .padding(Edges::ltrb(16.0, 14.0, 16.0, 14.0))
             .gap(4.0)
-            .radius(typography::geometry::CARD_RADIUS)
+            .radius(CornerRole::Card.base_radius())
             .fill_token(u32::from(Token::CARD_BG.raw()))
             .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
         summary_card.flex_shrink = 0.0;
@@ -463,6 +463,7 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
     state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
 
     ctx.set_surface_style(state.settings_state.appearance.surface_style);
+    ctx.set_corner_settings(state.settings_state.appearance.corner);
     sync_effective_backdrop_to_showcase(state, ctx);
 
     let scale = state.settings_state.display.clamped_ui_scale();
@@ -511,6 +512,11 @@ pub fn apply_settings_event_to_showcase(
         SettingsEvent::SurfaceStyleChanged(style) => {
             ctx.set_surface_style(*style);
         }
+        SettingsEvent::CornerPresetChanged(_)
+        | SettingsEvent::CornerRadiusScaleChanged(_)
+        | SettingsEvent::CornerCustomNChanged(_) => {
+            ctx.set_corner_settings(state.settings_state.appearance.corner);
+        }
         SettingsEvent::AccentModeChanged(_) => {
             let accent = state
                 .settings_state
@@ -547,6 +553,7 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::UpdateSettingsChanged { .. }
         | SettingsEvent::UpdateReleaseNotesToggled(_)
         | SettingsEvent::UpdateManualDownloadToggled(_)
+        | SettingsEvent::UpdateLocalPackageToggled(_)
         | SettingsEvent::UpdateLocalPackagePathChanged(_)
         | SettingsEvent::UpdateLocalPackageSha256Changed(_)
         | SettingsEvent::UpdateCheckRequested

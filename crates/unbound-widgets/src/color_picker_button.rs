@@ -221,6 +221,7 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded {
                     radii: [BUTTON_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         }),

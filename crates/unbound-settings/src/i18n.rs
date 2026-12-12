@@ -113,6 +113,36 @@ pub struct SettingsStrings {
     pub backdrop_acrylic: &'static str,
     /// 后景材质：无。
     pub backdrop_none: &'static str,
+    /// 圆角系统折叠卡标题。
+    pub corner_label: &'static str,
+    /// 圆角系统折叠卡说明。
+    pub corner_description: &'static str,
+    /// 圆角预设：无圆角（直角）。
+    pub corner_preset_sharp: &'static str,
+    /// 圆角预设：标准圆角（CSS n=2）。
+    pub corner_preset_css_round: &'static str,
+    /// 圆角预设：小米超椭圆（n=3）。
+    pub corner_preset_xiaomi: &'static str,
+    /// 圆角预设：iOS 连续圆角（n=4.5）。
+    pub corner_preset_ios: &'static str,
+    /// 圆角预设：自定义。
+    pub corner_preset_custom: &'static str,
+    /// 圆角尺度行标题。
+    pub corner_radius_scale_label: &'static str,
+    /// 圆角尺度行说明。
+    pub corner_radius_scale_description: &'static str,
+    /// 圆角尺度：无。
+    pub corner_scale_none: &'static str,
+    /// 圆角尺度：紧凑。
+    pub corner_scale_compact: &'static str,
+    /// 圆角尺度：标准。
+    pub corner_scale_standard: &'static str,
+    /// 圆角尺度：宽松。
+    pub corner_scale_generous: &'static str,
+    /// 连续曲率滑块标题。
+    pub corner_curvature_label: &'static str,
+    /// 超椭圆与 OS 窗口 DWM 离散档位说明文案。
+    pub corner_curvature_note: &'static str,
 
     // ── 背景模块选项标签 ──
     /// 背景模式标题。
@@ -273,6 +303,22 @@ pub struct SettingsStrings {
     pub network_mirrors_restore_builtin: &'static str,
     /// 内置镜像规则徽标文案。
     pub network_mirror_builtin_badge: &'static str,
+    /// 自定义镜像规则徽标文案。
+    pub network_mirror_custom_badge: &'static str,
+    /// 镜像头卡精简状态徽标：不可达。
+    pub network_mirror_status_unreachable: &'static str,
+    /// 镜像头卡精简状态徽标：测速中。
+    pub network_mirror_status_probing: &'static str,
+    /// 镜像展开子行：规则概览标题。
+    pub network_mirror_overview_label: &'static str,
+    /// 镜像展开子行：未限定域名时的兜底描述。
+    pub network_mirror_hosts_any: &'static str,
+    /// 镜像展开子行：探测失败原因前缀。
+    pub network_mirror_probe_detail_failed: &'static str,
+    /// 镜像展开子行：重写模式标题。
+    pub network_mirror_mode_label: &'static str,
+    /// 镜像展开子行：排序与操作标题。
+    pub network_mirror_actions_label: &'static str,
 
     // ── 更新模块选项标签 ──
     /// 更新状态：初始空闲。
@@ -329,6 +375,8 @@ pub struct SettingsStrings {
     pub updates_uac_hint: &'static str,
     /// 只读/外部受管目录阻断提示。
     pub updates_readonly_hint: &'static str,
+    /// Win11 更新页「更多选项」分节标题。
+    pub updates_more_options_section: &'static str,
     /// 发布通道行标题。
     pub updates_channel_label: &'static str,
     /// 发布通道：稳定版。
@@ -500,6 +548,21 @@ impl SettingsStrings {
         backdrop_tabbed: "Mica Alt (Tabbed)",
         backdrop_acrylic: "Acrylic",
         backdrop_none: "None (Solid)",
+        corner_label: "Corner system",
+        corner_description: "Choose global corner curve preset, radius scale, or superellipse curvature",
+        corner_preset_sharp: "None (Sharp)",
+        corner_preset_css_round: "Standard (CSS n=2)",
+        corner_preset_xiaomi: "Xiaomi Superellipse (n=3)",
+        corner_preset_ios: "iOS Continuous (n=4.5)",
+        corner_preset_custom: "Custom",
+        corner_radius_scale_label: "Corner radius scale",
+        corner_radius_scale_description: "Scale corner radius across cards, controls, and overlays",
+        corner_scale_none: "None",
+        corner_scale_compact: "Compact",
+        corner_scale_standard: "Standard",
+        corner_scale_generous: "Generous",
+        corner_curvature_label: "Superellipse curvature (n)",
+        corner_curvature_note: "Rendered via superellipse |x|^n + |y|^n = 1. Native OS window frame corners remain bounded by discrete DWM tiers (sharp / small / round).",
 
         background_mode_label: "Personalize your background",
         background_follow_desktop: "Follow desktop",
@@ -580,6 +643,14 @@ impl SettingsStrings {
         network_mirror_remove: "Remove",
         network_mirrors_restore_builtin: "Restore built-in presets",
         network_mirror_builtin_badge: "Built-in",
+        network_mirror_custom_badge: "Custom",
+        network_mirror_status_unreachable: "Unreachable",
+        network_mirror_status_probing: "Probing...",
+        network_mirror_overview_label: "Rule overview",
+        network_mirror_hosts_any: "All matching hosts",
+        network_mirror_probe_detail_failed: "Probe failed",
+        network_mirror_mode_label: "Rewrite mode",
+        network_mirror_actions_label: "Order and actions",
 
         updates_status_idle: "Ready to check for updates",
         updates_status_checking: "Checking for updates...",
@@ -608,6 +679,7 @@ impl SettingsStrings {
         updates_release_notes_empty: "Includes stability improvements and bug fixes.",
         updates_uac_hint: "Administrator permission (UAC) will be requested when restarting.",
         updates_readonly_hint: "Installed in a read-only or externally managed directory. In-app updates are disabled.",
+        updates_more_options_section: "More options",
         updates_channel_label: "Release channel",
         updates_channel_stable: "Stable",
         updates_channel_beta: "Beta",
@@ -721,6 +793,21 @@ impl SettingsStrings {
         backdrop_tabbed: "云母替代 (Tabbed)",
         backdrop_acrylic: "亚克力 (Acrylic)",
         backdrop_none: "无（纯色）",
+        corner_label: "圆角系统",
+        corner_description: "调整全局圆角曲率预设、圆角尺度或超椭圆连续曲率",
+        corner_preset_sharp: "无圆角（直角）",
+        corner_preset_css_round: "标准圆角 (CSS n=2)",
+        corner_preset_xiaomi: "小米超椭圆 (n=3)",
+        corner_preset_ios: "iOS 连续圆角 (n=4.5)",
+        corner_preset_custom: "自定义",
+        corner_radius_scale_label: "圆角尺度",
+        corner_radius_scale_description: "缩放卡片、控件与浮层的全局圆角半径",
+        corner_scale_none: "无",
+        corner_scale_compact: "紧凑",
+        corner_scale_standard: "标准",
+        corner_scale_generous: "宽松",
+        corner_curvature_label: "连续曲率 (n)",
+        corner_curvature_note: "基于超椭圆方程 |x|^n + |y|^n = 1 渲染。OS 原生窗口边框受 DWM 离散档位（直角 / 小圆角 / 标准圆角）限制。",
 
         background_mode_label: "个性化设置背景",
         background_follow_desktop: "跟随桌面",
@@ -801,6 +888,14 @@ impl SettingsStrings {
         network_mirror_remove: "删除",
         network_mirrors_restore_builtin: "恢复内置镜像预设",
         network_mirror_builtin_badge: "内置",
+        network_mirror_custom_badge: "自定义",
+        network_mirror_status_unreachable: "不可达",
+        network_mirror_status_probing: "测速中",
+        network_mirror_overview_label: "规则概览",
+        network_mirror_hosts_any: "全部匹配域名",
+        network_mirror_probe_detail_failed: "测速失败",
+        network_mirror_mode_label: "重写模式",
+        network_mirror_actions_label: "排序与操作",
 
         updates_status_idle: "准备检查更新",
         updates_status_checking: "正在检查更新...",
@@ -829,6 +924,7 @@ impl SettingsStrings {
         updates_release_notes_empty: "包含稳定性改进与问题修复。",
         updates_uac_hint: "重启应用更新时将请求管理员权限（UAC）。",
         updates_readonly_hint: "当前安装在只读或外部受管目录中，已禁用应用内原地更新。",
+        updates_more_options_section: "更多选项",
         updates_channel_label: "发布通道",
         updates_channel_stable: "稳定版 (Stable)",
         updates_channel_beta: "测试版 (Beta)",

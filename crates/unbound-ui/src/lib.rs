@@ -54,8 +54,10 @@ pub use settings::{
     PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual, PromptActionOption, PromptDecisionError,
     PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor,
     PromptDisplayPlacement, PromptSuppressionScope, PromptsAndBehaviorSettings, ReducedMotionMode,
-    SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
-    SETTINGS_SELECT_WINDOW_CLOSE_KEY, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
+    SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY,
+    SETTINGS_SELECT_CORNER_PRESET_KEY, SETTINGS_SELECT_CORNER_SCALE_KEY,
+    SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
+    SETTINGS_SLIDER_CORNER_N_KEY, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
     SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
     SettingsExpandableListItem, SettingsExpanderBody, SettingsExtensionSlot, SettingsHeroHeader,
     SettingsIconSlot, SettingsIconSlotWidget, SettingsItemMeta, SettingsListItemCard,
@@ -105,7 +107,10 @@ pub use unbound_platform::{
     is_rect_contained_in_work_areas, maximal_work_area_rects, solve_window_topology,
 };
 pub use unbound_text::{SpanColor, ansi, syntax};
-pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
+pub use unbound_theme::{
+    CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
+    Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token, WindowCornerTier,
+};
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
     PathValidationError, PathValidationStatus, append_subdir_if_missing, evaluate_path_status,

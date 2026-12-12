@@ -187,6 +187,7 @@ pub fn emit_headered_content(
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
                     radii: [desc.radius; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         }),

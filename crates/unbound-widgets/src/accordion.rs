@@ -383,7 +383,7 @@ pub fn emit_accordion_header(
 
     let hit = (!disabled).then(|| {
         HitRegion::new(section.id, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4] })
+            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let mut a11y = A11yNode::new(Role::Button, section.title.clone(), rect)

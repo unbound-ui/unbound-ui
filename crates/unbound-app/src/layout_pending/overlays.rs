@@ -8,6 +8,7 @@ use crate::ActiveContextMenuQuickActionMeta;
 use crate::ActiveContextMenuSliderMeta;
 use crate::AppRuntime;
 use crate::Application;
+use crate::BUILTIN_TEXT_CONTEXT_MENU_KEY;
 use crate::PendingWidget;
 use crate::WidgetSpec;
 use crate::context_menu_quick_action_phases;
@@ -62,6 +63,55 @@ impl<A: Application> AppRuntime<A> {
             &mut text_ctx,
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+        );
+    }
+
+    /// 发射内置只读文本/提示家族右键菜单（「Copy」/「Select All」）。
+    #[inline(never)]
+    pub(super) fn emit_builtin_text_context_menu(&mut self, raster_scale: f32) {
+        let Some(menu) = self.builtin_text_context_menu else {
+            return;
+        };
+        let Some((text, _has_sel)) = self.selectable_widget_info(menu.target_key) else {
+            self.builtin_text_context_menu = None;
+            return;
+        };
+        if text.is_empty() {
+            self.builtin_text_context_menu = None;
+            return;
+        }
+        let mut ctx_state = unbound_widgets::ContextMenuState::new();
+        ctx_state.open_at(menu.anchor, menu.target_key, None);
+        let raw_desc = unbound_widgets::MenuDesc::new(
+            Rect::new(menu.anchor.x, menu.anchor.y, 180.0, 72.0),
+            vec![
+                unbound_widgets::MenuItem::action("Copy").with_shortcut("Ctrl+C"),
+                unbound_widgets::MenuItem::action("Select All").with_shortcut("Ctrl+A"),
+            ],
+        );
+        let viewport = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
+        let placed_desc = ctx_state.desc_at(raw_desc, viewport);
+        let menu_rect = placed_desc.rect;
+        let menu_key = mix_key(BUILTIN_TEXT_CONTEXT_MENU_KEY, 0x4354_584D);
+        let pending = PendingWidget {
+            key: menu_key,
+            node: crate::NodeId::default(),
+            z_base: (super::PORTAL_Z_BASE as u16).saturating_add(40),
+            spec: WidgetSpec::ContextMenu {
+                owner_key: BUILTIN_TEXT_CONTEXT_MENU_KEY,
+                anchor_key: menu.target_key,
+                session_token: ctx_state.session_token,
+                desc: placed_desc,
+                menu_state: ctx_state.menu,
+            },
+        };
+        self.emit_context_menu(
+            &pending,
+            EmitCtx {
+                rect: menu_rect,
+                state: unbound_widgets::ControlState::default(),
+                raster_scale,
+            },
         );
     }
 

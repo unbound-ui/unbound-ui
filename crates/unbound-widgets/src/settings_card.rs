@@ -28,7 +28,7 @@ use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, IconDrawCommand, PointerPhase, WidgetOutput};
 
 /// 对齐 WinUI `ControlCornerRadius` 的卡片圆角半径（`4px`）。
-pub const SETTINGS_CARD_RADIUS: f32 = theme_geo::CARD_RADIUS;
+pub const SETTINGS_CARD_RADIUS: f32 = unbound_theme::CornerRole::Card.base_radius();
 /// 水平内边距（不含 `1px` 描边为 `16px`，外框起算 `dx = 17px`）。
 pub const SETTINGS_CARD_PADDING_X: f32 = theme_geo::SETTINGS_ROW_ICON_INSET;
 /// 垂直内边距（上下各 `12px`）。
@@ -1070,6 +1070,7 @@ mod tests {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
+            corner: unbound_theme::CornerContext::default(),
         });
         acrylic.push(10, out.clone());
         assert!(acrylic.backdrops.is_empty());
@@ -1087,16 +1088,19 @@ mod tests {
                 theme: ThemeKind::Dark,
                 style: SurfaceStyle::Solid,
                 system_transparency_enabled: true,
+                corner: unbound_theme::CornerContext::default(),
             },
             SurfaceContext {
                 theme: ThemeKind::Dark,
                 style: SurfaceStyle::Flat,
                 system_transparency_enabled: true,
+                corner: unbound_theme::CornerContext::default(),
             },
             SurfaceContext {
                 theme: ThemeKind::HighContrast,
                 style: SurfaceStyle::Acrylic,
                 system_transparency_enabled: true,
+                corner: unbound_theme::CornerContext::default(),
             },
         ] {
             let mut collector = SceneCollector::new(0);

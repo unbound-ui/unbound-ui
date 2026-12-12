@@ -218,7 +218,7 @@ fn relax_and_normalize_clip(
             clip.aabb_clip[3] = source_bounds.max().y;
         }
 
-        let clear_if_inherited = |slot: &mut [f32; 4], radii: &mut [u16; 4]| {
+        let clear_if_inherited = |slot: &mut [f32; 4], radii: &mut [u16; 4], cn: &mut f32| {
             let matches_outer_0 = !is_noop_rounded_clip(outer.rounded_clip_0)
                 && *slot == outer.rounded_clip_0
                 && *radii == outer.radii_0;
@@ -228,10 +228,19 @@ fn relax_and_normalize_clip(
             if matches_outer_0 || matches_outer_1 {
                 *slot = [0.0, 0.0, 1.0e9, 1.0e9];
                 *radii = [0; 4];
+                *cn = unbound_math::CORNER_N_ROUND;
             }
         };
-        clear_if_inherited(&mut clip.rounded_clip_0, &mut clip.radii_0);
-        clear_if_inherited(&mut clip.rounded_clip_1, &mut clip.radii_1);
+        clear_if_inherited(
+            &mut clip.rounded_clip_0,
+            &mut clip.radii_0,
+            &mut clip.corner_n[0],
+        );
+        clear_if_inherited(
+            &mut clip.rounded_clip_1,
+            &mut clip.radii_1,
+            &mut clip.corner_n[1],
+        );
     }
 
     clip.aabb_clip[0] -= origin.x;

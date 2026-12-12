@@ -394,7 +394,8 @@ pub fn emit_switch(
         track_stroke,
         0.0,
         z,
-    ));
+    )
+    .with_corner_exempt());
 
     // 旋钮：Rest 12×12 -> Hover 14×14 -> Pressed 17×14（向内拉伸 +3px）。
     let knob_phase = if state.disabled {
@@ -418,7 +419,8 @@ pub fn emit_switch(
         0.0,
         2.0,
         z,
-    ));
+    )
+    .with_corner_exempt());
 
     // 标签。
     let label_color = if state.disabled {
@@ -437,6 +439,7 @@ pub fn emit_switch(
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
             .with_shape(Shape::Rounded {
                 radii: [desc.track_size.1 * 0.5; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });

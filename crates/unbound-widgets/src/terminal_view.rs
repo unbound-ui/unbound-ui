@@ -1540,6 +1540,7 @@ pub fn emit_terminal_view_with_colored_glyphs(
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
             .with_shape(Shape::Rounded {
                 radii: [radius; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Text)
     });

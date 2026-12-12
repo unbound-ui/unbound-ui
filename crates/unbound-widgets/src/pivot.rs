@@ -229,7 +229,7 @@ pub fn emit_pivot_item(
     // 调用方可直接使用 `emit_pivot_item` 的独立命中区域自行维护每项状态。
     primitives.push(outlined(
         item,
-        geometry::CONTROL_RADIUS,
+        unbound_theme::CornerRole::Control.base_radius(),
         Token::NONE,
         Token::NONE,
         0.0,
@@ -249,14 +249,14 @@ pub fn emit_pivot_item(
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
 
     let focus_visual = (state.focus_visible && active)
-        .then(|| crate::FocusVisualSpec::standard(item, geometry::CONTROL_RADIUS));
+        .then(|| crate::FocusVisualSpec::standard(item, unbound_theme::CornerRole::Control.base_radius()));
 
     // 指示器在图元池中始终存在：未选中时填充透明令牌。
     let indicator = desc.indicator_rect(index);
     primitives.push(outlined(
         indicator,
         // `SelectedPipe` 的圆角取控件自身 CornerRadius（`ControlCornerRadius = 4`）。
-        geometry::CONTROL_RADIUS,
+        unbound_theme::CornerRole::Control.base_radius(),
         if active { Token::PRIMARY } else { Token::NONE },
         Token::NONE,
         0.0,
@@ -267,7 +267,8 @@ pub fn emit_pivot_item(
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), item)
             .with_shape(Shape::Rounded {
-                radii: [geometry::CONTROL_RADIUS; 4],
+                radii: [unbound_theme::CornerRole::Control.base_radius(); 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });
@@ -398,7 +399,8 @@ impl UiWidget for PivotDesc {
         out.hit = (!control.disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
                 .with_shape(Shape::Rounded {
-                    radii: [geometry::CONTROL_RADIUS; 4],
+                    radii: [unbound_theme::CornerRole::Control.base_radius(); 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         });

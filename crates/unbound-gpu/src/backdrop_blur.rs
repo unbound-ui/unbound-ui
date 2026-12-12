@@ -95,6 +95,18 @@ pub struct BackdropRequest {
     pub noise_opacity: f32,
     /// 背景色彩饱和度增强系数（`<= 0.0` 视为 `1.0` 不变）。
     pub saturation: f32,
+    /// 超椭圆圆角指数（默认 `2.0`，经 `canonicalize_corner_n` 归一）。
+    pub corner_n: f32,
+}
+
+impl BackdropRequest {
+    /// 设置背板遮罩的超椭圆圆角指数（经 `canonicalize_corner_n` 归一）。
+    #[inline]
+    #[must_use]
+    pub fn with_corner_n(mut self, n: f32) -> Self {
+        self.corner_n = unbound_math::corner::canonicalize_corner_n(n);
+        self
+    }
 }
 
 impl Default for BackdropRequest {
@@ -109,6 +121,7 @@ impl Default for BackdropRequest {
             luminosity_opacity: 0.0,
             noise_opacity: 0.0,
             saturation: 0.0,
+            corner_n: unbound_math::corner::CORNER_N_ROUND,
         }
     }
 }
@@ -1790,6 +1803,11 @@ impl BackdropBlurPipeline {
                 }
                 // `request.radius` 表示 Dual-Kawase 模糊半径，`request.corner_radii` 才是四角圆角半径；
                 // 不再将全零圆角误回退为模糊半径，避免直角或小圆角背板被错误裁切。
+                let corner_n = if request.corner_n.is_finite() && request.corner_n > 0.0 {
+                    unbound_math::corner::canonicalize_corner_n(request.corner_n)
+                } else {
+                    unbound_math::corner::CORNER_N_ROUND
+                };
                 let push = BackdropCompositePush {
                     rect: request.rect,
                     radii: request.corner_radii,
@@ -1798,7 +1816,7 @@ impl BackdropBlurPipeline {
                         request.luminosity_opacity,
                         request.noise_opacity,
                         request.saturation,
-                        0.0,
+                        corner_n,
                     ],
                 };
                 device.cmd_push_constants(

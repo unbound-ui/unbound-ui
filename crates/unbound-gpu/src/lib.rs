@@ -35,6 +35,7 @@ pub mod frame;
 pub mod inspector;
 pub mod mesh_viewport;
 pub mod pipeline;
+pub mod pipeline_cache;
 pub mod pool;
 pub mod quarantine;
 pub mod ring;
@@ -99,8 +100,8 @@ pub use deferred_destroy::DeferredDestroyQueue;
 pub use device::{
     Buffer, CompressedTextureBackend, CompressedTextureCapabilities, DeviceExtensionResolution,
     Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry,
-    InstanceExtensionResolution, MemoryKind, PhysicalDeviceLuid, TestGpuMode, Timeline,
-    VramBudgetAvailability, Win32ExternalSyncCapabilities, build_gpu_vram_telemetry,
+    InstanceExtensionResolution, MemoryKind, PhysicalDeviceLuid, StartupUploadBatch, TestGpuMode,
+    Timeline, VramBudgetAvailability, Win32ExternalSyncCapabilities, build_gpu_vram_telemetry,
     build_gpu_vram_telemetry_with_device_kind, create_headless_gpu, explain_vk_result,
     filter_instance_extensions, is_13_backport_device_extension, is_l3_required_from_env,
     is_optional_device_extension, is_optional_instance_extension, last_init_diagnostics,
@@ -152,7 +153,11 @@ pub use inspector::{
 pub use pipeline::TextureAddressMode as ExternalTextureAddressMode;
 pub use pipeline::{
     EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureFilter, MAX_ATLAS_LAYERS,
-    MAX_RGBA_BINDLESS_SLOTS, TextureAddressMode,
+    MAX_RGBA_BINDLESS_SLOTS, TextureAddressMode, Tier1WarmupHandle,
+};
+pub use pipeline_cache::{
+    CACHE_HEADER_BYTES, CacheLoadOutcome, PipelineCacheKey, default_pipeline_cache_path,
+    load_pipeline_cache_blob, save_pipeline_cache_blob, spirv_fingerprint,
 };
 pub use texture_blur::{
     DEFAULT_MAX_BLUR_RADIUS, KawasePassKind, KawasePassStep, MAX_KAWASE_ROUNDS,

@@ -2,12 +2,13 @@
 //!
 //! 本 crate 与具体操作系统及渲染后端解耦，为上游平台宿主（如 Windows `WebView2Host`）
 //! 与下游桌面应用提供统一契约：
-//! - [`WebViewHost`] trait：导航、双模式热切、鼠标输入转发、静音控制、`CapturePreview` 与 `TrySuspend`；
+//! - [`WebViewHost`] trait：非阻塞异步状态机、导航与内存 HTML、虚拟主机映射、双模式热切、
+//!   鼠标与键盘输入转发、静音控制、事件化 `CapturePreview` 与 `TrySuspend`；
 //! - [`WebViewCapabilities`]：声明式能力集合；
 //! - [`WebViewRuntimeAvailability`] 与 [`detect_runtime_availability`]：运行时探测与优雅降级；
 //! - [`ProcessFailureBreaker`]：连续 3 次 `ProcessFailed` 自动熔断状态机；
 //! - [`MockWebViewHost`]（`mock` feature 默认开启）：零外部依赖、全平台确定性离线测试桩；
-//! - `WebView2Host`（Windows + `webview2` feature）：单 `CompositionController` + WGC + 零重载热切宿主。
+//! - `WebView2Host`（Windows + `webview2` feature）：单 `CompositionController` + WGC + 零重载热切非阻塞宿主。
 
 pub mod capture_policy;
 pub mod error;
@@ -21,9 +22,10 @@ pub mod types;
 pub mod webview2;
 
 pub use crate::capture_policy::{
-    CAPTURE_RECOVERY_SNAPSHOT_JS, CaptureTierDecision, DXGI_ERROR_DEVICE_REMOVED_HR,
-    DXGI_ERROR_DEVICE_RESET_HR, L1InteropEligibility, OffscreenCaptureTier, PageRecoverySnapshot,
-    SharedTextureExportInfo, is_device_removed_hresult, select_offscreen_capture_tier,
+    CAPTURE_RECOVERY_SNAPSHOT_JS, CaptureReadbackPolicy, CaptureTierDecision,
+    DXGI_ERROR_DEVICE_REMOVED_HR, DXGI_ERROR_DEVICE_RESET_HR, L1InteropEligibility,
+    OffscreenCaptureTier, PageRecoverySnapshot, SharedTextureExportInfo, is_device_removed_hresult,
+    select_offscreen_capture_tier,
 };
 pub use crate::error::{
     DEFAULT_PROCESS_FAILURE_THRESHOLD, ProcessFailureBreaker, ProcessFailureDecision, WebViewError,
@@ -34,8 +36,9 @@ pub use crate::host::WebViewHost;
 pub use crate::mock::{MockWebViewHost, ScriptedNavigationOutcome};
 pub use crate::types::{
     ProcessFailureKind, WebViewCapabilities, WebViewCreateOptions, WebViewEvent, WebViewFrame,
-    WebViewLifecycleState, WebViewModifiers, WebViewMouseButton, WebViewMouseEvent,
-    WebViewPreviewPng, WebViewRenderMode, WebViewRuntimeAvailability, WebViewViewport,
+    WebViewHostResourceAccessKind, WebViewKeyEvent, WebViewLifecycleState, WebViewModifiers,
+    WebViewMouseButton, WebViewMouseEvent, WebViewPreviewPng, WebViewRenderMode,
+    WebViewRuntimeAvailability, WebViewViewport, WebViewWakeCallback,
 };
 #[cfg(all(target_os = "windows", feature = "webview2"))]
 pub use crate::webview2::{

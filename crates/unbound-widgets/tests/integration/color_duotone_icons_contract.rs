@@ -871,18 +871,18 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut def_out);
         default_alert_counts.push(def_out.primitives.len());
-        assert_eq!(def_out.primitives.len(), 5);
+        assert_eq!(def_out.primitives.len(), 8);
 
         let mut ov_out = emit_alert(11, &override_alert, &[], control_state(disabled));
         assert_eq!(ov_out.icons.len(), 1);
         assert_eq!(ov_out.icons[0].options.disabled, disabled);
         let pre_len = ov_out.primitives.len();
-        assert_eq!(pre_len, 2);
+        assert_eq!(pre_len, 5);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut ov_out);
         override_alert_counts.push(ov_out.primitives.len());
-        assert_eq!(ov_out.primitives.len(), 3);
+        assert_eq!(ov_out.primitives.len(), 6);
 
         let icon_prim = &ov_out.primitives[pre_len];
         if high_contrast {
@@ -931,7 +931,7 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut def_res.output);
         default_toast_counts.push(def_res.output.primitives.len());
-        assert_eq!(def_res.output.primitives.len(), 6);
+        assert_eq!(def_res.output.primitives.len(), 9);
 
         let mut ov_res = emit_toast(
             21,
@@ -943,12 +943,12 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         assert_eq!(ov_res.output.icons.len(), 1);
         assert_eq!(ov_res.output.icons[0].options.disabled, disabled);
         let pre_len = ov_res.output.primitives.len();
-        assert_eq!(pre_len, 5);
+        assert_eq!(pre_len, 8);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut ov_res.output);
         override_toast_counts.push(ov_res.output.primitives.len());
-        assert_eq!(ov_res.output.primitives.len(), 6);
+        assert_eq!(ov_res.output.primitives.len(), 9);
 
         let icon_prim = &ov_res.output.primitives[pre_len];
         if high_contrast {

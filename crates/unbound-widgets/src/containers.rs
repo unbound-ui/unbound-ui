@@ -466,6 +466,7 @@ mod tests {
             theme: unbound_theme::ThemeKind::Dark,
             style: crate::SurfaceStyle::Solid,
             system_transparency_enabled: true,
+            corner: unbound_theme::CornerContext::default(),
         });
         collector.push(1, output);
         assert_eq!(collector.primitives.len(), 5);

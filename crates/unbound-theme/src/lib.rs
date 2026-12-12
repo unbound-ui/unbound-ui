@@ -12,6 +12,7 @@
 //! 两者均通过结构约束在此强制保证——[`ThemeState::switch`] 只会生成新的 LUT。
 //!
 
+pub mod corner;
 pub mod presets;
 pub mod settings_model;
 pub mod snapping;
@@ -21,6 +22,10 @@ pub mod typography;
 pub mod win11;
 pub mod zoom;
 
+pub use corner::{
+    CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
+    ResolvedCorner, WindowCornerTier,
+};
 pub use presets::{
     AccentBrand, CANONICAL_SCALE_STEPS, ProductPreset, snap_ui_scale, step_ui_scale,
 };

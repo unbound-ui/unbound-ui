@@ -37,17 +37,38 @@ layout(push_constant) uniform BackdropCompositePush {
     vec4 radii;
     // 亚克力色调叠层：rgb 为归一化 sRGB 色值，a 为 tint_opacity。
     vec4 tint_color;
-    // 物理材质参数：x = luminosity_opacity，y = noise_opacity，z = saturation，w = 保留。
+    // 物理材质参数：x = luminosity_opacity，y = noise_opacity，z = saturation，w = corner_n（<= 0 回退 2.0）。
     vec4 params;
 } pc;
 
-float sd_rounded_box(vec2 p, vec2 half_size, vec4 radii) {
-    float r = (p.x < 0.0)
-        ? ((p.y < 0.0) ? radii.x : radii.w)
-        : ((p.y < 0.0) ? radii.y : radii.z);
-    r = clamp(r, 0.0, min(half_size.x, half_size.y));
-    vec2 q = abs(p) - half_size + r;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+// 与 `common.glsl` / `unbound_math::sd_superellipse_box` 严格一致的超椭圆圆角矩形 SDF。
+float sd_superellipse_box(vec2 p, vec2 half_size, vec4 radii, float n) {
+    float r = (p.x > 0.0)
+        ? ((p.y > 0.0) ? radii.z : radii.y)   // 右下 / 右上
+        : ((p.y > 0.0) ? radii.w : radii.x);  // 左下 / 左上
+    r = clamp(r, 0.0, max(min(half_size.x, half_size.y), 0.0));
+    vec2 q = abs(p) - half_size + vec2(r);
+    if (r <= 1e-4 || n <= 0.0 || abs(n - 2.0) < 1e-3) {
+        return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
+    }
+    if (q.x > 0.0 && q.y > 0.0) {
+        float nc = clamp(n, 1.0, 10.0);
+        vec2 u = q / r;
+        float m = max(u.x, u.y);
+        if (m <= 1e-6) {
+            return -r;
+        }
+        vec2 t = u / m;
+        float sum_t = pow(max(t.x, 0.0), nc) + pow(max(t.y, 0.0), nc);
+        float norm_t = pow(max(sum_t, 1e-12), 1.0 / nc);
+        float l = m * norm_t;
+        vec2 grad = (nc <= 1.0001)
+            ? vec2(1.0)
+            : pow(max(t / max(norm_t, 1e-6), vec2(1e-6)), vec2(nc - 1.0));
+        float g = length(grad);
+        return r * (l - 1.0) / max(g, 1e-4);
+    }
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
 }
 
 vec3 linear_to_srgb(vec3 c) {
@@ -91,7 +112,8 @@ float interleaved_gradient_noise(vec2 pixel) {
 
 void main() {
     vec2 center = pc.rect.xy + pc.rect.zw * 0.5;
-    float sd = sd_rounded_box(gl_FragCoord.xy - center, pc.rect.zw * 0.5, pc.radii);
+    float corner_n = (pc.params.w > 0.0) ? pc.params.w : 2.0;
+    float sd = sd_superellipse_box(gl_FragCoord.xy - center, pc.rect.zw * 0.5, pc.radii, corner_n);
     float cov = clamp(0.5 - sd, 0.0, 1.0);
     if (cov <= 0.0) {
         discard;

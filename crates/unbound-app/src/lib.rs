@@ -141,6 +141,7 @@ pub mod settings;
 pub mod settings_archetypes;
 pub(crate) mod shell_context_menu;
 pub mod splash;
+pub mod startup_trace;
 pub mod state_store;
 pub mod telemetry;
 pub mod testing;
@@ -296,6 +297,14 @@ pub use settings::{
     SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
     SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
     overflow_menu_popup_key, select_option_key, select_popup_key,
+};
+pub use startup_trace::{
+    ARG_EXIT_AFTER_FIRST_PRESENT, ARG_STARTUP_TRACE, ENV_EXIT_AFTER_FIRST_PRESENT,
+    ENV_STARTUP_TRACE, StartupClock, StartupMilestone, StartupTrace, StartupTraceConfig,
+    StartupTraceReport, SystemStartupClock, linux_process_elapsed_duration,
+    parse_linux_proc_stat_starttime_ticks, parse_linux_proc_uptime_secs,
+    parse_startup_trace_config_from, query_os_process_start_offset, strip_startup_trace_args,
+    windows_filetime_elapsed_duration,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
@@ -1919,6 +1928,10 @@ pub struct AppContext {
     pub transparency_enabled: bool,
     /// 全局表面材质风格（默认 [`unbound_theme::SurfaceStyle::Acrylic`]，ADR-0085）。
     pub surface_style: unbound_theme::SurfaceStyle,
+    /// 全局圆角系统偏好设置（曲率预设、全局半径尺度与自定义超椭圆指数）。
+    pub corner_settings: unbound_theme::CornerSettings,
+    /// 应用通过 [`Self::set_corner_settings`] 或 [`Self::set_corner_preference`] 排队的原生窗口圆角偏好变更。
+    pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
     pub active_title_bar_height: f32,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
@@ -2169,6 +2182,8 @@ impl AppContext {
             backdrop_active: false,
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
+            corner_settings: unbound_theme::CornerSettings::default(),
+            pending_corner_preference: None,
             active_title_bar_height: 0.0,
             window_fullscreen: false,
             window_occluded: false,
@@ -3360,13 +3375,57 @@ impl AppContext {
         self.surface_style
     }
 
-    /// 构造当前帧的表面材质解析上下文（ADR-0085）。
+    /// 设置全局圆角系统偏好；当设置发生变化时自动映射 [`unbound_theme::WindowCornerTier`] 并入队原生窗口圆角偏好。
+    pub fn set_corner_settings(&mut self, settings: unbound_theme::CornerSettings) {
+        if self.corner_settings != settings {
+            self.corner_settings = settings;
+            let pref = match settings.window_corner_tier() {
+                unbound_theme::WindowCornerTier::DoNotRound => {
+                    unbound_platform::WindowCornerPreference::DoNotRound
+                }
+                unbound_theme::WindowCornerTier::RoundSmall => {
+                    unbound_platform::WindowCornerPreference::RoundSmall
+                }
+                unbound_theme::WindowCornerTier::Round => {
+                    unbound_platform::WindowCornerPreference::Round
+                }
+            };
+            self.pending_corner_preference = Some(pref);
+        }
+    }
+
+    /// 读取当前全局圆角系统偏好设置。
+    #[must_use]
+    pub const fn corner_settings(&self) -> unbound_theme::CornerSettings {
+        self.corner_settings
+    }
+
+    /// 构造当前帧的全局圆角解析上下文。
+    #[must_use]
+    pub const fn corner_context(&self) -> unbound_theme::CornerContext {
+        unbound_theme::CornerContext::new(self.corner_settings)
+    }
+
+    /// 显式入队原生窗口圆角偏好（由窗口运行器同步至 `NativeWindow::set_corner_preference`）。
+    pub fn set_corner_preference(&mut self, preference: unbound_platform::WindowCornerPreference) {
+        self.pending_corner_preference = Some(preference);
+    }
+
+    /// 取出待同步至原生窗口的圆角偏好变更。
+    pub fn take_pending_corner_preference(
+        &mut self,
+    ) -> Option<unbound_platform::WindowCornerPreference> {
+        self.pending_corner_preference.take()
+    }
+
+    /// 构造当前帧的表面材质解析上下文（ADR-0085，同步携带当前 [`unbound_theme::CornerContext`]）。
     #[must_use]
     pub const fn surface_context(&self) -> unbound_widgets::SurfaceContext {
         unbound_widgets::SurfaceContext {
             theme: self.theme,
             style: self.surface_style,
             system_transparency_enabled: self.transparency_enabled,
+            corner: self.corner_context(),
         }
     }
 
@@ -8076,6 +8135,16 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
+    /// 声明式通用只读划词可选文本控件（供自定义通知卡片等直接复用拖选、双击选词、三击全选、`Ctrl+C` 与右键复制/全选）。
+    #[track_caller]
+    pub fn selectable_text(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::SelectableTextDesc,
+    ) -> NodeId {
+        self.add(key, desc)
+    }
+
     /// 注册文本框变更的双向状态绑定。
     pub fn bind_text<S: 'static>(
         &mut self,
@@ -8469,6 +8538,30 @@ impl<'a> ViewBuilder<'a> {
     #[track_caller]
     pub fn alert(&mut self, key: u64, desc: AlertDesc) -> NodeId {
         self.add(key, desc)
+    }
+
+    /// 声明式顶部全宽状态横幅快捷方式。
+    #[track_caller]
+    pub fn banner(&mut self, key: u64, desc: unbound_widgets::BannerDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式提示框快捷方式。
+    #[track_caller]
+    pub fn callout(&mut self, key: u64, desc: unbound_widgets::CalloutDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式角落堆叠通知卡片快捷方式。
+    #[track_caller]
+    pub fn growl(&mut self, key: u64, desc: unbound_widgets::GrowlDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式瞬态通知 Toast 卡片快捷方式。
+    #[track_caller]
+    pub fn toast(&mut self, key: u64, entry: unbound_widgets::ToastEntry) -> NodeId {
+        self.add(key, entry)
     }
 
     /// 声明式进度指示器快捷方式。
@@ -10475,7 +10568,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(padding))
             .gap(gap)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::SURFACE_SUNKEN.raw()))
             .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 1.0);
         desc.flex_shrink = 0.0;
@@ -10499,7 +10592,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(20.0))
             .gap(14.0)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
         card_desc.flex_shrink = 0.0;
@@ -10942,7 +11035,7 @@ impl<'a> ViewBuilder<'a> {
         };
         let radius = desc
             .radius
-            .max(unbound_theme::typography::geometry::CARD_RADIUS);
+            .max(unbound_theme::CornerRole::Card.base_radius());
         let mut node_desc = RawNodeDesc::container()
             .column()
             .width(width_dim)
@@ -11014,7 +11107,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(padding))
             .gap(gap)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
         desc.flex_shrink = 0.0;
@@ -11035,7 +11128,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(padding))
             .gap(gap)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::SURFACE_SUNKEN.raw()))
             .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 1.0);
         desc.flex_shrink = 0.0;
@@ -11060,7 +11153,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(0.0))
             .gap(0.0)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
         desc.flex_shrink = 0.0;
@@ -11330,7 +11423,7 @@ impl<'a> ViewBuilder<'a> {
                         .row()
                         .align(unbound_abi::Align::Center)
                         .padding(unbound_abi::Edges::ltrb(4.0, 2.0, 4.0, 2.0))
-                        .radius(unbound_theme::typography::geometry::CONTROL_RADIUS)
+                        .radius(unbound_theme::CornerRole::Control.base_radius())
                         .flags(NodeFlags::INTERACTIVE);
                     seg_desc.flex_shrink = 0.0;
                     if is_pressed {
@@ -11396,7 +11489,7 @@ impl<'a> ViewBuilder<'a> {
             .align(unbound_abi::Align::Center)
             .padding(unbound_abi::Edges::ltrb(0.0, 0.0, 12.0, 0.0))
             .gap(9.0)
-            .radius(unbound_theme::typography::geometry::NAV_RADIUS)
+            .radius(unbound_theme::CornerRole::Nav.base_radius())
             .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE | NodeFlags::CLIP);
         item_desc.min_width = Dim::px(0.0);
         item_desc.flex_shrink = 0.0;
@@ -11520,7 +11613,7 @@ impl<'a> ViewBuilder<'a> {
             .align(unbound_abi::Align::Center)
             .padding(unbound_abi::Edges::ltrb(16.0, 12.0, 16.0, 12.0))
             .gap(16.0)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(bg_token.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0)
             .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE | NodeFlags::CLIP);
@@ -14115,6 +14208,16 @@ struct ActiveContextMenuLevel {
 }
 
 /// 单帧已挂载上下文菜单（含级联子菜单链）的交互与点击反解条目。
+/// 运行时为只读可选文本与提示家族内置的右键菜单保留键。
+const BUILTIN_TEXT_CONTEXT_MENU_KEY: u64 = 0x5E1E_C7ED_C097_E470;
+
+/// 运行时托管的只读文本右键上下文菜单（「Copy」/「Select All」）打开状态。
+#[derive(Clone, Copy, Debug)]
+struct BuiltinTextContextMenu {
+    target_key: u64,
+    anchor: Vec2,
+}
+
 struct ActiveContextMenu {
     /// 调用 `ViewBuilder::context_menu` 时传入的有效键（经 `scoped_key` 作用域混合）。
     owner_key: u64,
@@ -14438,6 +14541,8 @@ pub struct AppRuntime<A: Application> {
     dismissed_select_popups: FxHashSet<u64>,
     /// 本帧已挂载的上下文菜单项与级联子菜单面板表，用于悬停展开与点击反解。
     active_context_menus: Vec<ActiveContextMenu>,
+    /// 运行时为 `SelectableTextDesc` 及 5 类提示组件内置的右键复制/全选上下文菜单状态。
+    builtin_text_context_menu: Option<BuiltinTextContextMenu>,
     /// 本帧由上下文菜单托管工具提示管线挂载的 `OverlayKind::Tooltip` 浮层键。
     active_context_menu_tooltip_overlay: Option<u64>,
     /// 跨帧持久化的上下文菜单级联子菜单展开路径（按 `owner_key` 索引）。
@@ -14722,6 +14827,7 @@ impl<A: Application> AppRuntime<A> {
             search_box_hover_popovers: FxHashMap::default(),
             dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
+            builtin_text_context_menu: None,
             active_context_menu_tooltip_overlay: None,
             context_menu_submenu_paths: FxHashMap::default(),
             active_context_menu_slider_drag: None,
@@ -16980,21 +17086,42 @@ impl<A: Application> AppRuntime<A> {
         let mut readonly_tick_dirty = DirtyFlags::NONE;
         let dt_ms = (clock_dt.max(0.0) * 1000.0).round() as u32;
         if dt_ms > 0 {
-            let mounted_keys: Vec<u64> = self
+            let copy_feedback_targets: Vec<(u64, u8)> = self
                 .mounted_widgets
                 .iter()
                 .filter_map(|(&k, (_, w))| {
-                    w.as_any()
-                        .is::<unbound_widgets::ReadOnlyInputDesc>()
-                        .then_some(k)
+                    let any = w.as_any();
+                    if any.is::<unbound_widgets::ReadOnlyInputDesc>() {
+                        Some((k, 0))
+                    } else if any.is::<unbound_widgets::AlertDesc>()
+                        || any.is::<unbound_widgets::ToastEntry>()
+                        || any.is::<unbound_widgets::BannerDesc>()
+                        || any.is::<unbound_widgets::GrowlDesc>()
+                    {
+                        Some((k, 1))
+                    } else if any.is::<unbound_widgets::CalloutDesc>() {
+                        Some((k, 2))
+                    } else {
+                        None
+                    }
                 })
                 .collect();
-            if !mounted_keys.is_empty() {
+            if !copy_feedback_targets.is_empty() {
                 let mut store = self.widget_state.borrow_mut();
-                for k in mounted_keys {
-                    if let Some(st) = store.get_mut::<unbound_widgets::ReadOnlyInputState>(k)
-                        && st.tick(dt_ms)
-                    {
+                for (k, kind) in copy_feedback_targets {
+                    let changed = match kind {
+                        0 => store
+                            .get_mut::<unbound_widgets::ReadOnlyInputState>(k)
+                            .is_some_and(|st| st.tick(dt_ms)),
+                        1 => store
+                            .get_mut::<unbound_widgets::NoticeCopyState>(k)
+                            .is_some_and(|st| st.tick(dt_ms)),
+                        2 => store
+                            .get_mut::<unbound_widgets::CalloutState>(k)
+                            .is_some_and(|st| st.tick(dt_ms)),
+                        _ => false,
+                    };
+                    if changed {
                         readonly_tick_dirty = readonly_tick_dirty.merge(DirtyFlags::PAINT);
                     }
                 }
@@ -18177,6 +18304,21 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.begin_scale_osd_fade_out();
             self.force_rebuild = true;
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        if self.builtin_text_context_menu.is_some() {
+            let host_pos = self.to_host_pointer(pos);
+            let inside_builtin_menu = self.active_context_menus.iter().any(|menu| {
+                menu.owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY
+                    && menu
+                        .levels
+                        .iter()
+                        .any(|lvl| lvl.rect.contains_point(host_pos))
+            });
+            if !inside_builtin_menu {
+                self.builtin_text_context_menu = None;
+                self.force_rebuild = true;
+                flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
         }
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -23987,6 +24129,7 @@ impl<A: Application> AppRuntime<A> {
                             {
                                 self.ctx.record_tab_context_target(tabs_key, hit_target);
                             }
+                            let overlays_before = self.overlays.stack().len();
                             flags = flags.merge(self.dispatch_bubbling(
                                 "ContextMenu",
                                 node,
@@ -23995,6 +24138,19 @@ impl<A: Application> AppRuntime<A> {
                                     pos: position,
                                 },
                             ));
+                            if self.overlays.stack().len() == overlays_before
+                                && let Some(owner_key) = self.resolve_mounted_widget_key(node)
+                                && self
+                                    .selectable_widget_info(owner_key)
+                                    .is_some_and(|(text, _)| !text.is_empty())
+                            {
+                                self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                                    target_key: owner_key,
+                                    anchor: position,
+                                });
+                                self.force_rebuild = true;
+                                flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                            }
                         }
                     }
                 }
@@ -24091,6 +24247,23 @@ impl<A: Application> AppRuntime<A> {
                 )) = self.resolve_context_menu_item_path(target)
                 {
                     self.suppress_next_double_click = true;
+                    if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY && item_path.len() == 1 {
+                        if let Some(menu) = self.builtin_text_context_menu.take() {
+                            match item_path[0] {
+                                0 => {
+                                    let _ = self.selectable_widget_copy(menu.target_key);
+                                }
+                                1 => {
+                                    let _ = self.selectable_widget_select_all(menu.target_key);
+                                }
+                                _ => {}
+                            }
+                            self.force_rebuild = true;
+                            let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                            self.mark(dirty);
+                            return dirty;
+                        }
+                    }
                     if item_path.len() == 1 {
                         let inspect_origin = self.active_context_menus.iter().rev().find_map(|m| {
                             if m.owner_key == menu_owner_key
@@ -25105,6 +25278,249 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
+    /// 统一拦截已挂载只读输入、通用可选文本与 5 类提示组件的挂起剪贴板复制请求。
+    fn take_widget_pending_clipboard_copy(
+        widget: &dyn ErasedUiWidget,
+        owner_key: u64,
+        store: &mut WidgetStateStore,
+    ) -> Option<String> {
+        let any = widget.as_any();
+        if any.is::<unbound_widgets::ReadOnlyInputDesc>() {
+            store
+                .get_mut::<unbound_widgets::ReadOnlyInputState>(owner_key)
+                .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
+        } else if any.is::<unbound_widgets::SelectableTextDesc>() {
+            store
+                .get_mut::<unbound_widgets::SelectableTextState>(owner_key)
+                .and_then(unbound_widgets::SelectableTextState::take_pending_clipboard_copy)
+        } else if any.is::<unbound_widgets::AlertDesc>()
+            || any.is::<unbound_widgets::ToastEntry>()
+            || any.is::<unbound_widgets::BannerDesc>()
+            || any.is::<unbound_widgets::GrowlDesc>()
+        {
+            store
+                .get_mut::<unbound_widgets::NoticeCopyState>(owner_key)
+                .and_then(unbound_widgets::NoticeCopyState::take_pending_clipboard_copy)
+        } else if any.is::<unbound_widgets::CalloutDesc>() {
+            store
+                .get_mut::<unbound_widgets::CalloutState>(owner_key)
+                .and_then(unbound_widgets::CalloutState::take_pending_clipboard_copy)
+        } else {
+            None
+        }
+    }
+
+    /// 返回已挂载只读可选文本或提示家族控件的完整文本及是否存在非空选区。
+    pub(crate) fn selectable_widget_info(&self, owner_key: u64) -> Option<(String, bool)> {
+        let (_, widget) = self.mounted_widgets.get(&owner_key)?;
+        let any = widget.as_any();
+        let store = self.widget_state.borrow();
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::SelectableTextDesc>() {
+            let has_sel = store
+                .get::<unbound_widgets::SelectableTextState>(owner_key)
+                .is_some_and(unbound_widgets::SelectableTextState::has_selection);
+            Some((desc.text.clone(), has_sel))
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::AlertDesc>() {
+            let has_sel = store
+                .get::<unbound_widgets::NoticeCopyState>(owner_key)
+                .is_some_and(unbound_widgets::NoticeCopyState::has_selection);
+            Some((desc.copy_text(), has_sel))
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::ToastEntry>() {
+            let has_sel = store
+                .get::<unbound_widgets::NoticeCopyState>(owner_key)
+                .is_some_and(unbound_widgets::NoticeCopyState::has_selection);
+            Some((desc.copy_text(), has_sel))
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::BannerDesc>() {
+            let has_sel = store
+                .get::<unbound_widgets::NoticeCopyState>(owner_key)
+                .is_some_and(unbound_widgets::NoticeCopyState::has_selection);
+            Some((desc.copy_text(), has_sel))
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::GrowlDesc>() {
+            let has_sel = store
+                .get::<unbound_widgets::NoticeCopyState>(owner_key)
+                .is_some_and(unbound_widgets::NoticeCopyState::has_selection);
+            Some((desc.copy_text(), has_sel))
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CalloutDesc>() {
+            let st = store.get::<unbound_widgets::CalloutState>(owner_key);
+            if st.is_some_and(|s| s.closed) {
+                return None;
+            }
+            let has_sel = st.is_some_and(unbound_widgets::CalloutState::has_selection);
+            Some((desc.copy_text(), has_sel))
+        } else {
+            None
+        }
+    }
+
+    /// 执行内置右键菜单「Copy」：优先复制非空选区，无选区时回退复制整段提示/文本。
+    fn selectable_widget_copy(&mut self, owner_key: u64) -> Option<String> {
+        let (_, widget) = self.mounted_widgets.get(&owner_key).cloned()?;
+        let any = widget.as_any();
+        let store = self.widget_state.borrow();
+        let payload = if let Some(desc) = any.downcast_ref::<unbound_widgets::SelectableTextDesc>()
+        {
+            store
+                .get::<unbound_widgets::SelectableTextState>(owner_key)
+                .and_then(|st| st.selection().selected_text(&desc.text))
+                .map(str::to_owned)
+                .unwrap_or_else(|| desc.text.clone())
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::AlertDesc>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::NoticeCopyState>(owner_key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+                .unwrap_or(full)
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::ToastEntry>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::NoticeCopyState>(owner_key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+                .unwrap_or(full)
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::BannerDesc>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::NoticeCopyState>(owner_key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+                .unwrap_or(full)
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::GrowlDesc>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::NoticeCopyState>(owner_key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+                .unwrap_or(full)
+        } else {
+            let desc = any.downcast_ref::<unbound_widgets::CalloutDesc>()?;
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::CalloutState>(owner_key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+                .unwrap_or(full)
+        };
+        drop(store);
+        if payload.is_empty() {
+            return None;
+        }
+        self.ctx.clipboard_set(&payload);
+        Some(payload)
+    }
+
+    /// 执行内置右键菜单「Select All」并同步焦点到目标控件。
+    fn selectable_widget_select_all(&mut self, owner_key: u64) -> bool {
+        let Some((_, widget)) = self.mounted_widgets.get(&owner_key).cloned() else {
+            return false;
+        };
+        let any = widget.as_any();
+        let mut store = self.widget_state.borrow_mut();
+        let changed = if let Some(desc) = any.downcast_ref::<unbound_widgets::SelectableTextDesc>()
+        {
+            let st = store.entry::<unbound_widgets::SelectableTextState>(owner_key);
+            st.sync_text(&desc.text);
+            st.select_all()
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::AlertDesc>() {
+            store
+                .entry::<unbound_widgets::NoticeCopyState>(owner_key)
+                .select_all(&desc.copy_text())
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::ToastEntry>() {
+            store
+                .entry::<unbound_widgets::NoticeCopyState>(owner_key)
+                .select_all(&desc.copy_text())
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::BannerDesc>() {
+            store
+                .entry::<unbound_widgets::NoticeCopyState>(owner_key)
+                .select_all(&desc.copy_text())
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::GrowlDesc>() {
+            store
+                .entry::<unbound_widgets::NoticeCopyState>(owner_key)
+                .select_all(&desc.copy_text())
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CalloutDesc>() {
+            store
+                .entry::<unbound_widgets::CalloutState>(owner_key)
+                .select_all(&desc.copy_text())
+        } else {
+            false
+        };
+        drop(store);
+        let focus_fid = FocusId::new(owner_key);
+        let tree = self.collector.focus_tree();
+        if tree.is_focusable(focus_fid) {
+            let _ = self
+                .focus
+                .request_focus_in_tree(tree, focus_fid, FocusCause::Pointer);
+            self.sync_focus_context();
+        }
+        changed
+    }
+
+    /// 查询指定已挂载控件当前是否存在非空文本选区（便于 Toast 堆栈同步暂停自动过期）。
+    #[must_use]
+    pub fn widget_has_active_text_selection(&self, key: u64) -> bool {
+        self.selectable_widget_info(key)
+            .is_some_and(|(_, has_sel)| has_sel)
+    }
+
+    /// 查询指定已挂载控件当前选中的文本子串。
+    #[must_use]
+    pub fn widget_selected_text(&self, key: u64) -> Option<String> {
+        let (_, widget) = self.mounted_widgets.get(&key)?;
+        let any = widget.as_any();
+        let store = self.widget_state.borrow();
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::SelectableTextDesc>() {
+            store
+                .get::<unbound_widgets::SelectableTextState>(key)
+                .and_then(|st| st.selection().selected_text(&desc.text))
+                .map(str::to_owned)
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::AlertDesc>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::NoticeCopyState>(key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::ToastEntry>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::NoticeCopyState>(key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::BannerDesc>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::NoticeCopyState>(key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::GrowlDesc>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::NoticeCopyState>(key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+        } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CalloutDesc>() {
+            let full = desc.copy_text();
+            store
+                .get::<unbound_widgets::CalloutState>(key)
+                .and_then(|st| st.selected_text(&full))
+                .map(str::to_owned)
+        } else {
+            None
+        }
+    }
+
+    /// 若当前打开了内置只读文本右键菜单，返回第 `index` 项的屏幕矩形（`0` = `"Copy"`，`1` = `"Select All"`）。
+    #[must_use]
+    pub fn builtin_text_context_menu_item_rect(&self, index: usize) -> Option<Rect> {
+        self.active_context_menus
+            .iter()
+            .rev()
+            .find(|menu| menu.owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY)
+            .and_then(|menu| menu.levels.first())
+            .and_then(|lvl| lvl.items.get(index))
+            .map(|item| item.rect)
+    }
+
     /// 将命中的主热区键或 `sub_hits` 合成键解析为已挂载的 `UiWidget` 宿主键。
     fn resolve_mounted_widget_key(&self, key: u64) -> Option<u64> {
         if self.mounted_widgets.contains_key(&key) {
@@ -25304,6 +25720,12 @@ impl<A: Application> AppRuntime<A> {
                                         .is::<unbound_widgets::ThemeModeToggleDesc>()
                                     || widget.as_any().is::<unbound_widgets::TextInputDesc>()
                                     || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
+                                    || widget.as_any().is::<unbound_widgets::SelectableTextDesc>()
+                                    || widget.as_any().is::<unbound_widgets::AlertDesc>()
+                                    || widget.as_any().is::<unbound_widgets::ToastEntry>()
+                                    || widget.as_any().is::<unbound_widgets::BannerDesc>()
+                                    || widget.as_any().is::<unbound_widgets::CalloutDesc>()
+                                    || widget.as_any().is::<unbound_widgets::GrowlDesc>()
                                     || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
                                     || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
                             if !skip_non_left_widget {
@@ -25315,18 +25737,13 @@ impl<A: Application> AppRuntime<A> {
                                 let mut store = self.widget_state.borrow_mut();
                                 let changed =
                                     widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
-                                let pending_ro_copy = if widget
-                                    .as_any()
-                                    .is::<unbound_widgets::ReadOnlyInputDesc>()
-                                {
-                                    store
-                                    .get_mut::<unbound_widgets::ReadOnlyInputState>(owner_key)
-                                    .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
-                                } else {
-                                    None
-                                };
+                                let pending_copy = Self::take_widget_pending_clipboard_copy(
+                                    widget.as_ref(),
+                                    owner_key,
+                                    &mut store,
+                                );
                                 drop(store);
-                                if let Some(copy_text) = pending_ro_copy {
+                                if let Some(copy_text) = pending_copy {
                                     self.ctx.clipboard_set(&copy_text);
                                 }
                                 if changed {
@@ -25373,6 +25790,12 @@ impl<A: Application> AppRuntime<A> {
                         if widget.as_any().is::<SliderDesc>()
                             || widget.as_any().is::<unbound_widgets::CodeEditorDesc>()
                             || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
+                            || widget.as_any().is::<unbound_widgets::SelectableTextDesc>()
+                            || widget.as_any().is::<unbound_widgets::AlertDesc>()
+                            || widget.as_any().is::<unbound_widgets::ToastEntry>()
+                            || widget.as_any().is::<unbound_widgets::BannerDesc>()
+                            || widget.as_any().is::<unbound_widgets::CalloutDesc>()
+                            || widget.as_any().is::<unbound_widgets::GrowlDesc>()
                         {
                             let w_evt =
                                 unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
@@ -25492,6 +25915,12 @@ impl<A: Application> AppRuntime<A> {
             } => {
                 // 兼容直接调用 `runtime.dispatch(AppEvent::Key(Escape))` 的路径：
                 // 正常键盘入口已由 `OverlayManager::handle_escape` 统一退栈并短路。
+                if *key == AppKey::Escape && self.builtin_text_context_menu.is_some() {
+                    self.builtin_text_context_menu = None;
+                    self.force_rebuild = true;
+                    widget_dirty = widget_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    widget_consumed = true;
+                }
                 if *key == AppKey::Escape && !self.active_select_popups.is_empty() {
                     let mut store = self.widget_state.borrow_mut();
                     for popup in &self.active_select_popups {
@@ -25606,18 +26035,13 @@ impl<A: Application> AppRuntime<A> {
                             let mut store = self.widget_state.borrow_mut();
                             let changed =
                                 widget.reduce_erased(target_key, rect, &w_evt, &mut store);
-                            let pending_ro_copy = if widget
-                                .as_any()
-                                .is::<unbound_widgets::ReadOnlyInputDesc>()
-                            {
-                                store
-                                    .get_mut::<unbound_widgets::ReadOnlyInputState>(target_key)
-                                    .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
-                            } else {
-                                None
-                            };
+                            let pending_copy = Self::take_widget_pending_clipboard_copy(
+                                widget.as_ref(),
+                                target_key,
+                                &mut store,
+                            );
                             drop(store);
-                            if let Some(copy_text) = pending_ro_copy {
+                            if let Some(copy_text) = pending_copy {
                                 self.ctx.clipboard_set(&copy_text);
                             }
                             if changed {

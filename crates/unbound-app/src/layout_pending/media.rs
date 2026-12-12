@@ -560,7 +560,10 @@ impl<A: Application> AppRuntime<A> {
                     u32::from(z),
                     rect,
                 )
-                .with_shape(unbound_input::Shape::Rounded { radii: desc.radius })
+                .with_shape(unbound_input::Shape::Rounded {
+                    radii: desc.radius,
+                    corner_n: 2.0,
+                })
             });
             let mut a11y = A11yNode::new(Role::Image, desc.alt.clone().unwrap_or_default(), rect)
                 .disabled(state.disabled);

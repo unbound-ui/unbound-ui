@@ -65,7 +65,7 @@ impl SdfPipeline {
             let pipeline = gpu
                 .device
                 .create_compute_pipelines(
-                    vk::PipelineCache::null(),
+                    gpu.pipeline_cache(),
                     &[vk::ComputePipelineCreateInfo::default()
                         .stage(stage)
                         .layout(pipelines.compute_layout)],
@@ -91,7 +91,7 @@ impl SdfPipeline {
             )?;
             Ok(Self {
                 pipeline,
-                pack_pipeline: pipelines.compute[crate::pipeline::ComputeStage::MtsdfPack as usize],
+                pack_pipeline: pipelines.ensure_mtsdf_pack_pipeline(gpu)?,
                 layout: pipelines.compute_layout,
                 coverage,
                 temp,

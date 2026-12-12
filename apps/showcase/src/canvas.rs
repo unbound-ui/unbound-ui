@@ -94,6 +94,8 @@ pub struct RangeZone {
 struct RoundedSlot {
     rect: Rect,
     radii: [f32; 4],
+    corner_n: f32,
+    corner_exempt: bool,
 }
 
 /// 场景绘制器。
@@ -351,10 +353,20 @@ impl<'a> Canvas<'a> {
     /// 而不会退化为普通裁剪矩形。
     ///
     pub fn begin_clip_rounded(&mut self, rect: Rect, radius: f32) {
-        self.push_clip(rect, Some(radius));
+        self.push_clip(rect, Some((radius, unbound_math::CORNER_N_ROUND, false)));
     }
 
-    fn push_clip(&mut self, rect: Rect, radius: Option<f32>) {
+    /// 开启一个显式指定超椭圆指数 `corner_n` 的圆角矩形裁剪区域。
+    ///
+    /// 供展厅对比实验室在同一帧内展示不同超椭圆曲率的圆角裁剪边界。
+    pub fn begin_clip_rounded_with_corner_n(&mut self, rect: Rect, radius: f32, corner_n: f32) {
+        self.push_clip(
+            rect,
+            Some((radius, unbound_math::canonicalize_corner_n(corner_n), true)),
+        );
+    }
+
+    fn push_clip(&mut self, rect: Rect, rounded: Option<(f32, f32, bool)>) {
         let inherited = self.clip_rects.last().copied();
         let combined = match inherited {
             Some(existing) => existing.rect.intersect(&rect),
@@ -372,20 +384,17 @@ impl<'a> Canvas<'a> {
         // 旧代码通过 `ClipRect` 继承父级圆角半径，中间插入普通轴对齐裁剪会将其重置为零——
         // 导致第三层完全丢失第一层的圆角形状。GPU 随后回退为裁剪矩形，圆角卡片便长出了直角。
         //
-        //
-        //
-        //
-        //
         // 槽位 0 为最内层圆角祖先，槽位 1 为其上一层：
         // 与着色器的双槽位遮罩评估完全一致，也与 `unbound-world` 使用的顺序相同。
-        //
         let mut slots = self.rounded_stack.last().copied().unwrap_or([None, None]);
-        if let Some(value) = radius {
+        if let Some((value, corner_n, corner_exempt)) = rounded {
             if value > 0.0 {
                 slots = [
                     Some(RoundedSlot {
                         rect,
                         radii: [value.max(0.0); 4],
+                        corner_n,
+                        corner_exempt,
                     }),
                     slots[0],
                 ];
@@ -398,6 +407,10 @@ impl<'a> Canvas<'a> {
                 slot.rect,
                 slot.radii,
             );
+            node.set_corner_n(0, slot.corner_n);
+            if slot.corner_exempt {
+                node.set_corner_exempt(true);
+            }
         }
         if let Some(slot) = slots[1] {
             Self::write_rounded_slot(
@@ -406,10 +419,14 @@ impl<'a> Canvas<'a> {
                 slot.rect,
                 slot.radii,
             );
+            node.set_corner_n(1, slot.corner_n);
+            if slot.corner_exempt {
+                node.set_corner_exempt(true);
+            }
         }
 
-        let radii = match radius {
-            Some(value) => [value.max(0.0); 4],
+        let radii = match rounded {
+            Some((value, _, _)) => [value.max(0.0); 4],
             None => slots[0]
                 .filter(|slot| slot.rect == combined)
                 .map_or([0.0; 4], |slot| slot.radii),
@@ -420,6 +437,7 @@ impl<'a> Canvas<'a> {
         self.clip_rects.push(ClipRect {
             rect: combined,
             radii,
+            corner_n: node.corner_n[0],
         });
         self.rounded_stack.push(slots);
     }
@@ -589,6 +607,66 @@ impl<'a> Canvas<'a> {
             prim.border_width = unbound_math::f16::f32_to_f16(width);
         }
         self.apply_clip(start);
+        z
+    }
+
+    /// 显式指定超椭圆曲率指数 `corner_n` 并标记 `CORNER_EXEMPT` 绘制圆角矩形。
+    ///
+    /// 用于展厅同帧并排对比多种超椭圆曲率，豁免全局圆角设置覆写。
+    #[allow(clippy::too_many_arguments)]
+    pub fn rect_with_corner_n(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        corner_n: f32,
+        fill: u16,
+        border: u16,
+        border_width: f32,
+        shadow_blur: f32,
+    ) -> u16 {
+        let start = self.scene.primitives.len();
+        let z = self.rect(rect, radius, fill, border, border_width, shadow_blur);
+        if let Some(prim) = self.scene.primitives.get_mut(start) {
+            *prim = prim.with_corner_n(corner_n).with_corner_exempt();
+        }
+        z
+    }
+
+    /// 显式指定超椭圆曲率指数 `corner_n` 并标记 `CORNER_EXEMPT` 绘制空心圆角矩形描边。
+    ///
+    /// 用于展厅同帧叠加标准 CSS $n = 2$ 参考线或放大检视粗描边，豁免全局圆角设置覆写。
+    pub fn stroke_with_corner_n(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        corner_n: f32,
+        border: u16,
+        border_width: f32,
+    ) -> u16 {
+        let start = self.scene.primitives.len();
+        let z = self.stroke(rect, radius, border, border_width);
+        if let Some(prim) = self.scene.primitives.get_mut(start) {
+            *prim = prim.with_corner_n(corner_n).with_corner_exempt();
+        }
+        z
+    }
+
+    /// 绘制豁免全局圆角覆写（`CORNER_EXEMPT`）的圆角矩形，供圆形单选点与胶囊滑块样本使用。
+    #[allow(clippy::too_many_arguments)]
+    pub fn rect_exempt(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        fill: u16,
+        border: u16,
+        border_width: f32,
+        shadow_blur: f32,
+    ) -> u16 {
+        let start = self.scene.primitives.len();
+        let z = self.rect(rect, radius, fill, border, border_width, shadow_blur);
+        if let Some(prim) = self.scene.primitives.get_mut(start) {
+            *prim = prim.with_corner_exempt();
+        }
         z
     }
 
@@ -857,6 +935,11 @@ impl<'a> Canvas<'a> {
                             existing.radii[2].max(clip.radii[2]),
                             existing.radii[3].max(clip.radii[3]),
                         ],
+                        corner_n: if existing.radii.iter().any(|r| *r > 0.0) {
+                            existing.corner_n
+                        } else {
+                            clip.corner_n
+                        },
                     },
                     None => clip,
                 };
@@ -899,6 +982,11 @@ impl<'a> Canvas<'a> {
                             existing.radii[2].max(clip.radii[2]),
                             existing.radii[3].max(clip.radii[3]),
                         ],
+                        corner_n: if existing.radii.iter().any(|r| *r > 0.0) {
+                            existing.corner_n
+                        } else {
+                            clip.corner_n
+                        },
                     },
                     None => clip,
                 };

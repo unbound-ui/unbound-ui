@@ -323,6 +323,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             recent_accent_colors: vec![0x00_78D4, 0xE8_1123],
             backdrop: BackdropPreferenceKind::Tabbed,
             show_accent_on_title_bar: true,
+            corner: unbound_theme::CornerSettings::default(),
         },
         background: BackgroundSettings {
             mode: BackgroundMode::Picture,
@@ -1124,7 +1125,18 @@ fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction
     };
     assert!(state.updates.download_links.has_any());
 
-    // 3. 本地离线安装包路径与可选 SHA-256 归约，以及未校验标记。
+    // 3. 本地离线安装包折叠态默认折叠，支持事件归约；路径与可选 SHA-256 归约，以及未校验标记。
+    assert!(!state.updates.local_package_expanded);
+    apply_event(&mut state, &SettingsEvent::UpdateLocalPackageToggled(true));
+    assert!(state.updates.local_package_expanded);
+    apply_event(&mut state, &SettingsEvent::UpdateLocalPackageToggled(false));
+    assert!(!state.updates.local_package_expanded);
+    assert_eq!(
+        SettingsStrings::EN.updates_more_options_section,
+        "More options"
+    );
+    assert_eq!(SettingsStrings::ZH.updates_more_options_section, "更多选项");
+
     apply_event(
         &mut state,
         &SettingsEvent::UpdateLocalPackagePathChanged("/tmp/app-v2.1.0.zip".to_owned()),
@@ -1170,8 +1182,9 @@ fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction
 #[test]
 fn settings_action_decoder_covers_new_updates_and_network_actions() {
     use super::view::{
-        SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
-        SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SettingsActionDecoder, encode_action_key,
+        SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY, SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+        SettingsActionDecoder, encode_action_key,
     };
     use super::{UpdateDownloadLinks, UpdatePhaseState};
     use unbound_widgets::PathPickerDesc;
@@ -1286,6 +1299,27 @@ fn settings_action_decoder_covers_new_updates_and_network_actions() {
         ))
     );
 
+    // 本地安装包折叠卡切换解码（默认折叠 -> true；展开后 -> false）。
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateLocalPackageToggled(true))
+    );
+    state.updates.local_package_expanded = true;
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateLocalPackageToggled(false))
+    );
+
     // 本地安装包浏览、输入编辑与校验安装解码。
     assert_eq!(
         SettingsActionDecoder::decode(
@@ -1368,6 +1402,32 @@ fn bilingual_strings_and_search_cover_new_updates_and_mirror_restore_entries() {
         (
             en.network_mirror_builtin_badge,
             zh.network_mirror_builtin_badge,
+        ),
+        (
+            en.network_mirror_custom_badge,
+            zh.network_mirror_custom_badge,
+        ),
+        (
+            en.network_mirror_status_unreachable,
+            zh.network_mirror_status_unreachable,
+        ),
+        (
+            en.network_mirror_status_probing,
+            zh.network_mirror_status_probing,
+        ),
+        (
+            en.network_mirror_overview_label,
+            zh.network_mirror_overview_label,
+        ),
+        (en.network_mirror_hosts_any, zh.network_mirror_hosts_any),
+        (
+            en.network_mirror_probe_detail_failed,
+            zh.network_mirror_probe_detail_failed,
+        ),
+        (en.network_mirror_mode_label, zh.network_mirror_mode_label),
+        (
+            en.network_mirror_actions_label,
+            zh.network_mirror_actions_label,
         ),
         (en.updates_status_paused, zh.updates_status_paused),
         (en.updates_btn_pause, zh.updates_btn_pause),
@@ -2608,4 +2668,269 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
         initial_expanded,
         "Space on focused SettingsExpander must toggle expanded state back"
     );
+}
+
+#[test]
+fn standalone_theme_preview_card_selector_renders_four_cards_and_binds_actions() {
+    use unbound_app::prelude::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    struct StandaloneThemeSelectorApp;
+
+    impl Application for StandaloneThemeSelectorApp {
+        type State = SettingsState;
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            SettingsState::default()
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let config = crate::SettingsViewConfig::default();
+            ui.col_stretch(1, 0.0, |col| {
+                crate::render_theme_preview_card_selector(col, 100, &config, state, false);
+            });
+        }
+    }
+
+    let mut runtime = AppRuntime::new(StandaloneThemeSelectorApp, Vec2::new(1024.0, 640.0));
+    let _ = runtime.frame(0.0);
+
+    for card_key in [
+        crate::SETTINGS_THEME_CARD_DARK_KEY,
+        crate::SETTINGS_THEME_CARD_LIGHT_KEY,
+        crate::SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
+        crate::SETTINGS_THEME_CARD_SYSTEM_KEY,
+    ] {
+        let rect = runtime
+            .widget_rect(card_key)
+            .expect("standalone theme preview card selector must render all four cards");
+        assert!(rect.size.x > 0.0 && rect.size.y > 0.0);
+    }
+}
+
+#[test]
+fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
+    use super::state::{MirrorRewriteMode, MirrorRuleView};
+    use super::view::{
+        SettingsActionDecoder, encode_action_key, mirror_rule_section_key,
+        settings_mirror_rule_expander_key,
+    };
+
+    let mut state = SettingsState::default();
+    state.network.mirror_rules = vec![
+        MirrorRuleView {
+            id: "rule-alpha".to_owned(),
+            name: "Alpha".to_owned(),
+            enabled: true,
+            source_hosts: vec!["github.com".to_owned()],
+            mode: MirrorRewriteMode::PrefixWrap,
+            target: "https://mirror-a.example.invalid/".to_owned(),
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            builtin: true,
+            ..MirrorRuleView::default()
+        },
+        MirrorRuleView {
+            id: "rule-beta".to_owned(),
+            name: "Beta".to_owned(),
+            enabled: true,
+            source_hosts: vec!["github.com".to_owned()],
+            mode: MirrorRewriteMode::HostReplace,
+            target: "https://mirror-b.example.invalid".to_owned(),
+            priority: 20,
+            bypass_proxy: false,
+            fallback_to_origin: false,
+            builtin: false,
+            ..MirrorRuleView::default()
+        },
+    ];
+    let mut view_state = SettingsViewState::new();
+    let registry = SettingsRegistry::with_default_modules();
+
+    let sec_key = mirror_rule_section_key("rule-alpha", 0);
+    assert!(!view_state.is_section_expanded(&sec_key));
+
+    // 第一次点击头卡展开
+    let ev = SettingsActionDecoder::decode(
+        settings_mirror_rule_expander_key(0),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert!(ev.is_none());
+    assert!(view_state.is_section_expanded(&sec_key));
+
+    // 第二次点击头卡收起
+    let ev2 = SettingsActionDecoder::decode(
+        settings_mirror_rule_expander_key(0),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert!(ev2.is_none());
+    assert!(!view_state.is_section_expanded(&sec_key));
+
+    // 模式切换、绕过代理、失败回退、测速、上移/下移、删除均正常解码
+    assert!(matches!(
+        SettingsActionDecoder::decode(encode_action_key(0x00A1, 0), &state, &mut view_state, &registry),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules[0].mode == MirrorRewriteMode::HostReplace
+    ));
+    assert!(matches!(
+        SettingsActionDecoder::decode(encode_action_key(0x00A4, 0), &state, &mut view_state, &registry),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if !draft.mirror_rules[0].bypass_proxy
+    ));
+    assert!(matches!(
+        SettingsActionDecoder::decode(encode_action_key(0x00A5, 0), &state, &mut view_state, &registry),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if !draft.mirror_rules[0].fallback_to_origin
+    ));
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x00A6, 0),
+            &state,
+            &mut view_state,
+            &registry
+        ),
+        Some(SettingsEvent::NetworkProbeSingleMirrorRequested(
+            "rule-alpha".to_owned()
+        ))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x00A3, 0),
+            &state,
+            &mut view_state,
+            &registry
+        ),
+        Some(SettingsEvent::MirrorRuleReordered { from: 0, to: 1 })
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x00A2, 1),
+            &state,
+            &mut view_state,
+            &registry
+        ),
+        Some(SettingsEvent::MirrorRuleReordered { from: 1, to: 0 })
+    );
+    assert!(matches!(
+        SettingsActionDecoder::decode(encode_action_key(0x00A7, 1), &state, &mut view_state, &registry),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules.len() == 1
+    ));
+}
+
+#[test]
+fn corner_settings_legacy_json_deserializes_with_default() {
+    use unbound_theme::CornerSettings;
+
+    // 旧版 AppearanceSettings JSON 不含 corner 字段时必须平滑缺省回退至默认值。
+    let legacy_json = r#"{
+        "theme": "Dark",
+        "surface_style": "Acrylic",
+        "accent_mode": "System",
+        "recent_accent_colors": [],
+        "show_accent_on_title_bar": true,
+        "backdrop": "Mica"
+    }"#;
+    let parsed: AppearanceSettings = serde_json::from_str(legacy_json)
+        .expect("legacy AppearanceSettings JSON without corner must deserialize");
+    assert_eq!(parsed.corner, CornerSettings::default());
+}
+
+#[test]
+fn corner_events_reduce_preset_scale_and_custom_clamping() {
+    use unbound_theme::{CornerPreset, CornerRadiusScale};
+
+    let mut state = SettingsState::default();
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::CornerPresetChanged(CornerPreset::IosSquircle),
+    );
+    assert_eq!(state.appearance.corner.preset, CornerPreset::IosSquircle);
+    assert!((state.appearance.corner.effective_n() - 4.5).abs() < 1e-4);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::CornerRadiusScaleChanged(CornerRadiusScale::Compact),
+    );
+    assert_eq!(
+        state.appearance.corner.radius_scale,
+        CornerRadiusScale::Compact
+    );
+
+    // 拖动自定义曲率滑块自动切到 Custom 且钳制到 [1.0, 10.0]。
+    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(3.6));
+    assert_eq!(state.appearance.corner.preset, CornerPreset::Custom);
+    assert!((state.appearance.corner.custom_n - 3.6).abs() < 1e-4);
+
+    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(99.0));
+    assert!((state.appearance.corner.custom_n - 10.0).abs() < 1e-4);
+
+    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(0.2));
+    assert!((state.appearance.corner.custom_n - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn apply_settings_to_context_syncs_corner_and_window_preference() {
+    use unbound_platform::WindowCornerPreference;
+    use unbound_theme::{CornerPreset, CornerRadiusScale};
+
+    let mut state = SettingsState::default();
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+
+    // 直角模式 -> DoNotRound。
+    state.appearance.corner.preset = CornerPreset::Sharp;
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert!(ctx.surface_context().corner.settings.is_sharp());
+    assert_eq!(
+        ctx.take_pending_corner_preference(),
+        Some(WindowCornerPreference::DoNotRound)
+    );
+
+    // 紧凑尺度 + iOS 连续圆角 -> RoundSmall。
+    state.appearance.corner.preset = CornerPreset::IosSquircle;
+    state.appearance.corner.radius_scale = CornerRadiusScale::Compact;
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert_eq!(
+        ctx.take_pending_corner_preference(),
+        Some(WindowCornerPreference::RoundSmall)
+    );
+
+    // 标准尺度 + 小米超椭圆 -> Round。
+    state.appearance.corner.preset = CornerPreset::XiaomiAlive;
+    state.appearance.corner.radius_scale = CornerRadiusScale::Standard;
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert_eq!(
+        ctx.take_pending_corner_preference(),
+        Some(WindowCornerPreference::Round)
+    );
+}
+
+#[test]
+fn bilingual_search_hits_corner_system_for_squircle_and_chinese() {
+    let registry = SettingsRegistry::with_default_modules();
+    for (query, locale) in [
+        ("squircle", Locale::EnUs),
+        ("superellipse", Locale::EnUs),
+        ("xiaomi", Locale::EnUs),
+        ("圆角", Locale::ZhCn),
+        ("超椭圆", Locale::ZhCn),
+    ] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 8);
+        assert!(
+            hits.iter().any(|h| h.item_id == "appearance.corner_system"
+                && h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)),
+            "query '{query}' ({locale:?}) must hit 'appearance.corner_system', got: {hits:?}"
+        );
+    }
 }

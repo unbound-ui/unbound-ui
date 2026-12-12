@@ -158,6 +158,7 @@ pub fn emit_animated_icon(
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded {
                     radii: [ICON_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         }),

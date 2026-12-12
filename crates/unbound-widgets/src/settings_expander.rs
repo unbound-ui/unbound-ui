@@ -1030,6 +1030,7 @@ mod tests {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
+            corner: unbound_theme::CornerContext::default(),
         });
         collector.push(20, out);
         assert!(collector.backdrops.is_empty());

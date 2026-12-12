@@ -20,6 +20,9 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::alert::Severity;
+use crate::copy_button::{
+    NOTICE_COPY_BUTTON_SIZE, emit_compact_copy_button, format_copyable_notice_text,
+};
 use crate::primitive::{instance, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
 use crate::{ControlState, WidgetOutput};
@@ -106,6 +109,10 @@ pub struct ToastEntry {
     /// 剩余生命周期。
     pub action_label: Option<String>,
     /// 可选的操作按钮标签。
+    pub copyable: bool,
+    /// 是否默认显示内置一键复制按钮（默认开启）。
+    pub copied: bool,
+    /// 内置复制按钮是否处于 1500ms 勾选反馈态。
     pub y_spring: ToastSpring,
     /// 滑入偏移量。
     pub opacity_spring: ToastSpring,
@@ -124,6 +131,8 @@ impl ToastEntry {
             duration_ms: TOAST_DURATION_MS,
             remaining_ms: TOAST_DURATION_MS,
             action_label: None,
+            copyable: true,
+            copied: false,
             y_spring: ToastSpring {
                 value: TOAST_SLIDE_IN,
                 velocity: 0.0,
@@ -198,18 +207,54 @@ impl ToastEntry {
         self.remaining_ms <= 0.0
     }
 
-    /// 推进倒计时；返回 Toast 是否已过期。
+    /// 配置是否显示内置一键复制按钮（默认 `true`）。
+    #[must_use]
+    pub const fn copyable(mut self, copyable: bool) -> Self {
+        self.copyable = copyable;
+        self
+    }
+
+    /// 设置内置复制按钮是否处于已复制勾选反馈态。
+    #[must_use]
+    pub const fn with_copied(mut self, copied: bool) -> Self {
+        self.copied = copied;
+        self
+    }
+
+    /// 返回点击一键复制时应写入剪贴板的整条通知文本。
+    #[must_use]
+    pub fn copy_text(&self) -> String {
+        format_copyable_notice_text(&self.title, &self.message)
+    }
+
+    /// 关闭按钮矩形（按容器高度垂直居中）。
     #[must_use]
     pub fn close_rect(&self, rect: Rect) -> Rect {
+        let size = TOAST_CLOSE_SIZE.min(rect.height().max(16.0));
         Rect::new(
-            rect.max().x - 8.0 - TOAST_CLOSE_SIZE,
-            rect.origin.y + 8.0,
-            TOAST_CLOSE_SIZE,
-            TOAST_CLOSE_SIZE,
+            rect.max().x - 8.0 - size,
+            rect.origin.y + (rect.height() - size) * 0.5,
+            size,
+            size,
         )
     }
 
-    /// 关闭按钮矩形。
+    /// 启用 `copyable` 时的内置紧凑一键复制按钮矩形（按容器高度垂直居中）。
+    #[must_use]
+    pub fn copy_rect(&self, rect: Rect) -> Option<Rect> {
+        self.copyable.then(|| {
+            let size = NOTICE_COPY_BUTTON_SIZE.min(rect.height().max(16.0));
+            let close = self.close_rect(rect);
+            Rect::new(
+                (close.origin.x - 4.0 - size).max(rect.origin.x),
+                rect.origin.y + (rect.height() - size) * 0.5,
+                size,
+                size,
+            )
+        })
+    }
+
+    /// 操作按钮矩形（当 Toast 带有操作标签时）。
     #[must_use]
     pub fn action_rect(&self, rect: Rect) -> Option<Rect> {
         self.action_label.as_ref().map(|_| {
@@ -222,18 +267,18 @@ impl ToastEntry {
         })
     }
 
-    /// 自定义图标正方形区域（位于卡片左侧内边距处）。
+    /// 自定义图标正方形区域（位于卡片左侧内边距处，按容器高度垂直居中）。
     #[must_use]
     pub fn icon_rect(&self, rect: Rect) -> Rect {
         Rect::new(
             rect.origin.x + 16.0,
-            rect.origin.y + 16.0,
+            rect.origin.y + (rect.height() - TOAST_ICON_SIZE) * 0.5,
             TOAST_ICON_SIZE,
             TOAST_ICON_SIZE,
         )
     }
 
-    /// 操作按钮矩形（当 Toast 带有操作标签时）。
+    /// 文本区域矩形（位于强调条/图标右侧且避开尾部操作按钮，上下内边距对称）。
     #[must_use]
     pub fn content_rect(&self, rect: Rect) -> Rect {
         let left = if self.icon != WidgetIcon::None {
@@ -241,13 +286,16 @@ impl ToastEntry {
         } else {
             rect.origin.x + 16.0
         };
-        let right = self.close_rect(rect).origin.x - 6.0;
-        // 垂直内边距对齐 WinUI `InfoBarIconMargin = 0,16,14,16` 的上下 16。
+        let right = match self.copy_rect(rect) {
+            Some(copy) => copy.origin.x - 8.0,
+            None => self.close_rect(rect).origin.x - 6.0,
+        };
+        let pad_y = 12.0_f32.min((rect.height() * 0.25).max(0.0));
         Rect::new(
             left,
-            rect.origin.y + 16.0,
+            rect.origin.y + pad_y,
             (right - left).max(0.0),
-            (rect.size.y - 32.0).max(0.0),
+            (rect.size.y - pad_y * 2.0).max(0.0),
         )
     }
 }
@@ -266,6 +314,7 @@ pub struct ToastTick {
 pub struct ToastStack {
     entries: Vec<ToastEntry>,
     hovered: bool,
+    selection_active: bool,
 }
 
 impl ToastStack {
@@ -313,20 +362,39 @@ impl ToastStack {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    /// 按 ID 查找条目。
+    /// 倒计时是否处于暂停状态（指针悬停或存在活跃非空文本选区时暂停自动过期）。
     #[must_use]
     pub fn paused(&self) -> bool {
+        self.hovered || self.selection_active
+    }
+
+    /// 当前指针是否悬停在堆栈上。
+    #[must_use]
+    pub const fn hovered(&self) -> bool {
         self.hovered
     }
 
-    /// 倒计时是否处于暂停状态。
+    /// 当前是否存在活跃非空文本选区。
+    #[must_use]
+    pub const fn selection_active(&self) -> bool {
+        self.selection_active
+    }
+
+    /// 更新指针悬停状态；返回标志位是否变化。
     pub fn set_hovered(&mut self, hovered: bool) -> bool {
         let changed = self.hovered != hovered;
         self.hovered = hovered;
         changed
     }
 
-    /// 暂停或恢复倒计时；返回标志位是否变化。
+    /// 更新活跃文本选区状态（存在非空选区时暂停自动过期，清空且离开悬停后恢复）；返回标志位是否变化。
+    pub fn set_selection_active(&mut self, active: bool) -> bool {
+        let changed = self.selection_active != active;
+        self.selection_active = active;
+        changed
+    }
+
+    /// 将所有时钟推进 `dt_ms` 毫秒，并在未暂停时丢弃过期的 Toast。
     pub fn tick(&mut self, dt_ms: f32) -> ToastTick {
         let dt = dt_ms.max(0.0);
         let dt_s = dt / 1000.0;
@@ -343,7 +411,7 @@ impl ToastStack {
             }
         }
         let mut expired = Vec::new();
-        if !self.hovered {
+        if !self.paused() {
             for entry in &mut self.entries {
                 if entry.tick(dt) {
                     expired.push(entry.id);
@@ -431,6 +499,12 @@ pub const fn toast_action_node(node: u64) -> u64 {
     node ^ (1 << 61)
 }
 
+/// 返回指定 Toast 节点对应的内置复制按钮子命中节点键。
+#[must_use]
+pub const fn toast_copy_node(node: u64) -> u64 {
+    node ^ (1 << 60)
+}
+
 /// 单条 Toast 的输出结果。
 #[derive(Clone, Debug)]
 pub struct ToastOutput {
@@ -440,6 +514,8 @@ pub struct ToastOutput {
     pub close: HitRegion,
     /// 操作按钮（若有）。
     pub action: Option<HitRegion>,
+    /// 内置复制按钮（当 `copyable == true` 时存在）。
+    pub copy: Option<HitRegion>,
 }
 
 /// 输出 Toast 卡片及其命中区域。
@@ -546,6 +622,19 @@ pub fn emit_toast(
         );
     }
 
+    let copy = entry.copy_rect(rect);
+    if let Some(copy_r) = copy {
+        emit_compact_copy_button(
+            copy_r,
+            562,
+            entry.copied,
+            control,
+            1.0,
+            &mut primitives_raw,
+            &mut payloads,
+        );
+    }
+
     let action = entry.action_rect(rect);
     if let Some(action) = action {
         // 操作按钮圆角对齐 WinUI `ControlCornerRadius = 4`。
@@ -587,10 +676,23 @@ pub fn emit_toast(
         HitRegion::new(toast_action_node(node), PORTAL_LAYER, 562, action)
             .with_cursor(CursorKind::Pointer)
     });
+    let copy_hit = copy.map(|copy_r| {
+        HitRegion::new(toast_copy_node(node), PORTAL_LAYER, 562, copy_r)
+            .with_cursor(CursorKind::Pointer)
+    });
     let mut sub_hits = smallvec::SmallVec::new();
+    let mut sub_a11y = smallvec::SmallVec::new();
     sub_hits.push(close_hit.clone());
     if let Some(ref action_hit) = action_hit {
         sub_hits.push(action_hit.clone());
+    }
+    if let Some(ref copy_hit) = copy_hit {
+        sub_hits.push(copy_hit.clone());
+        let btn_label = if entry.copied { "Copied" } else { "Copy" };
+        sub_a11y.push((
+            toast_copy_node(node),
+            A11yNode::new(Role::Button, btn_label, copy_hit.bounds).clickable(),
+        ));
     }
 
     ToastOutput {
@@ -605,11 +707,13 @@ pub fn emit_toast(
             ),
             sub_hits,
             a11y: Some(a11y),
+            sub_a11y,
             focusable: false,
             ..Default::default()
         },
         close: close_hit,
         action: action_hit,
+        copy: copy_hit,
     }
 }
 
@@ -775,7 +879,7 @@ mod tests {
         let without_action = emit_toast(11, &toast, rect, &[], ControlState::default());
         let body_hit = without_action.output.hit.as_ref().expect("body hit");
         assert_eq!(body_hit.layer, PORTAL_LAYER);
-        assert_eq!(without_action.output.sub_hits.len(), 1);
+        assert_eq!(without_action.output.sub_hits.len(), 2);
         let close_sub = &without_action.output.sub_hits[0];
         assert_eq!(close_sub, &without_action.close);
         assert_eq!(close_sub.node, toast_close_node(11));
@@ -792,9 +896,13 @@ mod tests {
             ControlState::default(),
         );
         let action_hit = with_action.action.as_ref().expect("action hit");
-        assert_eq!(with_action.output.sub_hits.len(), 2);
+        assert_eq!(with_action.output.sub_hits.len(), 3);
         assert_eq!(&with_action.output.sub_hits[0], &with_action.close);
         assert_eq!(&with_action.output.sub_hits[1], action_hit);
+        assert_eq!(
+            &with_action.output.sub_hits[2],
+            with_action.copy.as_ref().expect("copy hit")
+        );
         assert_eq!(action_hit.node, toast_action_node(11));
         assert_eq!(action_hit.layer, PORTAL_LAYER);
         assert!(action_hit.z > body_hit.z);
@@ -828,7 +936,7 @@ mod tests {
                 .y,
             expected_card_y
         );
-        assert_eq!(output.close.bounds.origin.y, expected_card_y + 8.0);
+        assert_eq!(output.close.bounds.origin.y, expected_card_y + (rect.height() - TOAST_CLOSE_SIZE) * 0.5);
         let glyph_prim = output
             .output
             .primitives
@@ -850,8 +958,8 @@ mod tests {
         default_toast.opacity_spring.value = 1.0;
         let default_out = emit_toast(11, &default_toast, rect, &[], ControlState::default());
         assert!(default_out.output.icons.is_empty());
-        // 默认：阴影 + 背景 + 边框 + 左侧 4px 严重级别条 + 2 条关闭线 = 6。
-        assert_eq!(default_out.output.primitives.len(), 6);
+        // 默认：阴影 + 背景 + 边框 + 左侧 4px 严重级别条 + 2 条关闭线 + 3 个复制按钮图元 = 9。
+        assert_eq!(default_out.output.primitives.len(), 9);
 
         let custom_toast = default_toast.with_icon(FluentColorIcon::TaskCenter);
         assert!(custom_toast.content_rect(rect).origin.x > custom_toast.icon_rect(rect).max().x);
@@ -874,8 +982,8 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_toast(11, &custom_toast, rect, &[], control);
-                        // 显式图标替代默认左侧严重级别条：阴影 + 背景 + 边框 + 2 条关闭线 = 5。
-                        assert_eq!(out.output.primitives.len(), 5);
+                        // 显式图标替代默认左侧严重级别条：阴影 + 背景 + 边框 + 2 条关闭线 + 3 个复制按钮图元 = 8。
+                        assert_eq!(out.output.primitives.len(), 8);
                         assert_eq!(out.output.icons.len(), 1);
                         assert_eq!(out.output.icons[0].rect, custom_toast.icon_rect(rect));
                         assert_eq!(out.output.icons[0].options.disabled, disabled);
@@ -890,6 +998,64 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "Toast custom icon 24-state primitive counts diverged: {counts:?}"
         );
-        assert_eq!(counts[0], 6);
+        assert_eq!(counts[0], 9);
+    }
+
+    #[test]
+    fn icon_copy_and_close_are_vertically_centered_and_copyable_defaults_true() {
+        let mut toast = entry(99);
+        toast.y_spring.value = 0.0;
+        let rect = Rect::new(880.0, 560.0, 340.0, 72.0);
+        assert!(toast.copyable);
+        assert_eq!(toast.copy_text(), "Saved\nAll changes stored.");
+
+        let mid_y = rect.origin.y + rect.height() * 0.5;
+        let icon = toast.icon_rect(rect);
+        let copy = toast.copy_rect(rect).expect("default copyable");
+        let close = toast.close_rect(rect);
+        let content = toast.content_rect(rect);
+
+        assert!((icon.center().y - mid_y).abs() < 1e-3);
+        assert!((copy.center().y - mid_y).abs() < 1e-3);
+        assert!((close.center().y - mid_y).abs() < 1e-3);
+        assert!(content.max().x <= copy.origin.x);
+        assert!(copy.max().x <= close.origin.x);
+        let top_pad = content.origin.y - rect.origin.y;
+        let bot_pad = rect.max().y - content.max().y;
+        assert!((top_pad - bot_pad).abs() < 1e-3);
+
+        let no_copy = toast.clone().copyable(false);
+        assert!(no_copy.copy_rect(rect).is_none());
+        let out = emit_toast(11, &no_copy, rect, &[], ControlState::default());
+        assert!(out.copy.is_none());
+    }
+
+    #[test]
+    fn active_selection_pauses_and_resumes_toast_expiration() {
+        let mut stack = ToastStack::new();
+        stack.push(ToastEntry::new(7, "Build failed", Severity::Error).with_duration(1000.0));
+        assert!(!stack.paused());
+        assert!(!stack.selection_active());
+
+        // 存在活跃非空文本选区时暂停自动过期。
+        assert!(stack.set_selection_active(true));
+        assert!(stack.paused());
+        let tick = stack.tick(2500.0);
+        assert!(tick.expired.is_empty());
+        assert_eq!(stack.entry(7).unwrap().remaining_ms, 1000.0);
+
+        // 同时叠加悬停并退出悬停，只要选区仍在则保持暂停。
+        assert!(stack.set_hovered(true));
+        assert!(stack.set_hovered(false));
+        assert!(stack.paused());
+        let tick = stack.tick(2500.0);
+        assert!(tick.expired.is_empty());
+
+        // 选区清空且未悬停后恢复正常倒计时并过期移除。
+        assert!(stack.set_selection_active(false));
+        assert!(!stack.paused());
+        let tick = stack.tick(1000.0);
+        assert_eq!(tick.expired, vec![7]);
+        assert!(stack.is_empty());
     }
 }

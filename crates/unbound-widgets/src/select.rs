@@ -83,7 +83,7 @@ impl SelectDesc {
             initial_selection: None,
             // Win11 的控件圆角是 4px（`ControlCornerRadius`），不是 8px：
             // 8px 那套圆角属于菜单与对话框，输入框/下拉框一律 4px。
-            radius: unbound_theme::typography::geometry::CONTROL_RADIUS,
+            radius: unbound_theme::CornerRole::Control.base_radius(),
             searchable: false,
             z: 730,
         }
@@ -683,7 +683,7 @@ pub fn emit_select_with_glyphs(
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, SELECT_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii })
+            .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let display = desc.display_text(state);

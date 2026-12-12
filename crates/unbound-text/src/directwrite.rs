@@ -130,20 +130,38 @@ pub struct DirectWriteRasterizer {
 /// DirectWrite 字形光栅化引擎（别名）。
 pub type DirectWriteEngine = DirectWriteRasterizer;
 
+/// 进程级共享的 DirectWrite 工厂与系统字体集合，避免多窗口或多次初始化重复创建 COM 实例。
+fn shared_dwrite_factory_and_collection() -> Option<(IDWriteFactory2, IDWriteFontCollection)> {
+    use std::sync::{Mutex, OnceLock};
+
+    static SHARED: OnceLock<Mutex<Option<(IDWriteFactory2, IDWriteFontCollection)>>> =
+        OnceLock::new();
+    let cell = SHARED.get_or_init(|| {
+        let state = (|| {
+            let factory: IDWriteFactory =
+                unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()?;
+            let factory2: IDWriteFactory2 = factory.cast().ok()?;
+            let mut collection = None;
+            unsafe { factory.GetSystemFontCollection(&mut collection, false) }.ok()?;
+            Some((factory2, collection?))
+        })();
+        Mutex::new(state)
+    });
+    let guard = cell.lock().ok()?;
+    guard.as_ref().map(|(f, c)| (f.clone(), c.clone()))
+}
+
 impl DirectWriteRasterizer {
     /// 创建共享 DirectWrite 工厂与系统字体集合。
     ///
+    /// 复用进程级共享的 `IDWriteFactory2` 与系统字体集合，避免重复 COM 初始化开销。
     /// 返回 `None` 表示当前环境不可用（缺少 DirectWrite 或系统字体集合），
     /// 调用方应回退到 `swash`。
     pub fn new() -> Option<Self> {
-        let factory: IDWriteFactory =
-            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()?;
-        let factory2: IDWriteFactory2 = factory.cast().ok()?;
-        let mut collection = None;
-        unsafe { factory.GetSystemFontCollection(&mut collection, false) }.ok()?;
+        let (factory, collection) = shared_dwrite_factory_and_collection()?;
         Some(Self {
-            factory: factory2,
-            collection: collection?,
+            factory,
+            collection,
             faces: FxHashMap::default(),
             color_faces: FxHashMap::default(),
         })
@@ -686,23 +704,12 @@ fn with_text_layout<R>(
 
     static CACHE: OnceLock<Mutex<Option<MeasureCache>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| {
-        let factory: Option<IDWriteFactory> =
-            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok();
-        let mut state = None;
-        if let Some(factory) = factory {
-            if let Ok(factory2) = factory.cast::<IDWriteFactory2>() {
-                let mut collection = None;
-                if unsafe { factory.GetSystemFontCollection(&mut collection, false) }.is_ok() {
-                    if let Some(collection) = collection {
-                        state = Some(MeasureCache {
-                            factory: factory2,
-                            collection,
-                            formats: FxHashMap::default(),
-                        });
-                    }
-                }
-            }
-        }
+        let state =
+            shared_dwrite_factory_and_collection().map(|(factory, collection)| MeasureCache {
+                factory,
+                collection,
+                formats: FxHashMap::default(),
+            });
         Mutex::new(state)
     });
     let mut guard = cache.lock().ok()?;

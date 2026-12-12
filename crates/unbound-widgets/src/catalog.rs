@@ -5188,6 +5188,15 @@ pub fn probe_workbench_widgets(state: ControlState) -> Vec<WidgetOutput> {
     outputs.push(crate::copy_button::emit_read_only_input(
         9005, &ro_desc, state, &glyphs,
     ));
+    let sel_text_desc =
+        crate::selectable_text::SelectableTextDesc::new(rect, "Selectable notification text");
+    outputs.push(crate::selectable_text::emit_selectable_text(
+        90_051,
+        &sel_text_desc,
+        state,
+        &glyphs,
+        &[],
+    ));
     let dur_desc = crate::duration_input::DurationInputDesc::new(rect, 1500);
     outputs.push(crate::duration_input::emit_duration_input(
         9006, &dur_desc, state, &glyphs,

@@ -1340,3 +1340,41 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 **净帧隐藏（`HideAfterCleanPresent`）**：
 请求窗口在真正隐藏前先保持可见并完成 1 帧无模态弹窗干净画面的交换链呈现（`present`），再执行真实隐藏的延迟隐藏机制，用于根治隐藏到托盘后再次唤醒时短暂闪现旧确认框残影的问题。
 *避免使用*：关闭模态框后立刻裸调隐藏窗口、用固定睡眠延时掩盖交换链残影
+
+**非阻塞 WebView 宿主内核（`WebViewLifecycleState::Creating`）**：
+`unbound-webview` 的纯异步事件驱动宿主状态机：创建宿主立即返回 `Creating` 态句柄并彻底移除生产路径中的嵌套 Win32 消息泵（`pump_messages_until`），期间收到的导航、虚拟主机映射、缩放与可见性命令入队暂存并在 `HostReady` 后按序幂等冲刷，同时通过零耦合 `on_wake` 回调唤醒主循环。
+*避免使用*：在主 UI 线程内用嵌套 `PeekMessageW` 循环同步等待 WebView2 COM 回调、让 `unbound-webview` 反向依赖 `unbound-app`
+
+**离屏捕获回读策略（`CaptureReadbackPolicy`）**：
+控制 WGC 离屏捕获在 L1 共享纹理激活时是否仍同步产出 CPU 可消费 RGBA8 帧的显式策略；默认 `AlwaysRgba8` 确保 `take_latest_frame()` 稳定输出有效帧而不会因 L1 激活导致静默白屏，仅在调用方完整接入 Vulkan 外部显存导入时按需切至 `L1ZeroCopyPreferred`。
+*避免使用*：L1 激活后无条件跳过 CPU 回读导致上层纹理合成静默白屏
+
+## 圆角系统（ADR-0094）
+
+**Corner System（圆角系统）**：
+跨 `unbound-math`、`unbound-theme`、`unbound-gpu`、`unbound-input`、`unbound-widgets`、`unbound-app` 与 `unbound-platform` 的统一超椭圆圆角治理体系，将曲率预设、全局圆角尺度、语义角色与 Win11 DWM 离散窗口圆角正交解耦，在维持 64B 图元体积的前提下同步驱动 GPU 着色器、80B 裁剪节点、背板模糊与 CPU 命中测试。
+*避免使用*：硬编码像素圆角常量、仅在着色器层单独修改圆角曲率
+
+**`CornerPreset`**：
+五档全局圆角曲率预设枚举：`Sharp`（纯直角，非豁免半径归零）、`CssRound`（标准 CSS $n = 2.0$ 圆弧）、`XiaomiAlive`（小米原研哉 Alive $n = 3.0$ 连续曲率）、`IosSquircle`（iOS Squircle $n = 4.5$ 连续曲率）与 `Custom`（读取用户自定义超椭圆指数 `custom_n`）。它描述“角部曲率形态”，与圆角半径缩放尺度正交。
+*避免使用*：用布尔开关区分直角与圆角、把曲率与半径大小耦合为单一枚举
+
+**`CornerRadiusScale`**：
+四档全局圆角半径缩放尺度枚举：`None`（`0.0x`）、`Compact`（`0.75x`）、`Standard`（`1.0x`）与 `Generous`（`1.5x`），按比例统一缩放所有非豁免语义角色的基准逻辑半径，并映射至平台原生窗口圆角档位 `WindowCornerTier`。
+*避免使用*：逐控件手写倍乘因子、用绝对像素值覆盖不同语义角色的层级比例
+
+**`CornerRole`**：
+替代散落像素圆角常量的十类语义圆角角色枚举（`Control` / `Card` / `Nav` / `Capsule` / `ItemSelected` / `Overlay` / `Dialog` / `Badge` / `Tooltip` / `Pill`），每类角色声明 100% 标准尺度下的基准逻辑半径，其中 `Pill`（基准 `9999px`）默认豁免全局缩放与超椭圆覆写。
+*避免使用*：`CARD_RADIUS`、`CONTROL_RADIUS`、`OVERLAY_RADIUS` 等已废弃的硬编码常量
+
+**`CornerContext`**：
+持有当前帧 `CornerSettings` 的确定性圆角解析上下文，负责将语义角色（`resolve_role`）、局部覆写逃生舱（`resolve_override`）或原始四角半径（`resolve_radii`）解析为经 6-bit 量化归一后的 `ResolvedCorner`，供控件发射器、`SceneCollector` 与命中测试共用。
+*避免使用*：在控件内部直接读取全局设置并各自做浮点计算
+
+**`PrimFlags::CORNER_EXEMPT`**：
+位于 `GpuPrimitiveInstance::prim_type_and_flags` 全局第 31 位的显式圆角豁免标志。置位后，`SceneCollector` 与画布全局覆写逻辑将跳过该图元的半径缩放与 `corner_n` 改写，用于保护单选圆点、开关胶囊滑块、圆形头像等结构性正圆控件（即使在 `Sharp` 模式下仍保持正圆）以及展厅同帧多曲率对比样本。
+*避免使用*：按半径与尺寸比值启发式猜测圆形并隐式豁免
+
+**6-bit Superellipse Codec（6-bit 超椭圆编解码器）**：
+打包在 `GpuPrimitiveInstance::prim_type_and_flags` 第 `10..=15` 位（`0..=63`）的零扩容超椭圆指数编解码契约：码值 `0..=3` 精确映射 `CSS n=2.0`、`Bevel n=1.0`、`Xiaomi Alive n=3.0` 与 `iOS Squircle n=4.5`，码值 `4..=63` 为 $K = \log_2 n \in [0, \log_2 10]$ 上的 60 档对数刻度；CPU 通过 `canonicalize_corner_n` 与 GLSL `decode_corner_n_u6` 严格逐比特对齐。
+*避免使用*：将 `GpuPrimitiveInstance` 扩容至 80B 存储 `f32`、CPU 与 GPU 使用不同精度量化

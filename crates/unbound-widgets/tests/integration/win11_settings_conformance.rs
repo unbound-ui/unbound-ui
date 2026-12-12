@@ -48,7 +48,7 @@ fn phase1_measured_settings_geometry_constants_are_locked() {
     assert_eq!(geo::SETTINGS_SECTION_HEADER_GAP, 8.0);
     assert_eq!(geo::SETTINGS_CARD_MIN_HEIGHT, 69.0);
     assert_eq!(geo::SETTINGS_CARD_TOGGLE_MIN_HEIGHT, 70.0);
-    assert_eq!(geo::CARD_RADIUS, 4.0);
+    assert_eq!(unbound_theme::CornerRole::Card.base_radius(), 4.0);
     assert_eq!(geo::SETTINGS_EXPANDER_HEADER_HEIGHT, 68.0);
     assert_eq!(geo::SETTINGS_EXPANDER_DIVIDER_THICKNESS, 1.0);
     assert_eq!(geo::SETTINGS_EXPANDER_ITEM_HEIGHT, 50.0);

@@ -23,26 +23,25 @@ use unbound_input::{
 };
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
-    MotionSettings, ReducedMotionMode, SurfaceStyle, ThemeKind, ThemePreference, Token,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale, typography,
+    AccentBrand, BackgroundFit, BackgroundMode, CornerPreset, CornerRadiusScale, CornerRole,
+    FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, ReducedMotionMode, SurfaceStyle,
+    ThemeKind, ThemePreference, Token, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    step_ui_scale, typography,
 };
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
     AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat,
     ColorPickerDesc, ColorPickerState, ControlState, FocusVisualSpec, PathPickerDesc, PointerPhase,
     PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc,
-    Severity, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget,
-    WidgetIcon, WidgetInputEvent, WidgetOutput,
+    Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc,
+    UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput,
 };
 
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{
     PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
 };
-use unbound_app::settings::{
-    SettingsIconSlot, SettingsListItemCard, SettingsUpdateHero, select_option_key,
-};
+use unbound_app::settings::{SettingsIconSlot, SettingsUpdateHero, select_option_key};
 use unbound_app::{AppContext, DevToolsPolicy, ViewBuilder, mix_key};
 use unbound_world::NodeId;
 
@@ -130,6 +129,7 @@ const KIND_MIRROR_TOGGLE_BYPASS: u16 = 0x00A4;
 const KIND_MIRROR_TOGGLE_FALLBACK: u16 = 0x00A5;
 const KIND_MIRROR_PROBE_ONE: u16 = 0x00A6;
 const KIND_MIRROR_REMOVE: u16 = 0x00A7;
+const KIND_MIRROR_TOGGLE_EXPANDED: u16 = 0x00A8;
 const KIND_PROMPT_DECISION_CLEAR_ONE: u16 = 0x00B0;
 const KIND_PROMPT_DECISION_CLEAR_ALL: u16 = 0x00B1;
 const KIND_DEVTOOLS_OPEN: u16 = 0x00B2;
@@ -152,6 +152,8 @@ pub const SETTINGS_ACCENT_COLOR_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_F
 pub const SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 8);
 /// 本地离线安装包可选 SHA-256 输入框确定性节点键。
 pub const SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 9);
+/// 圆角系统自定义连续曲率滑块（`1.0..=10.0`）确定性节点键。
+pub const SETTINGS_SLIDER_CORNER_N_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 10);
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
@@ -221,6 +223,11 @@ pub const SETTINGS_SELECT_WINDOW_CLOSE_KEY: u64 = encode_action_key(KIND_SELECT_
 /// UI 调试工具（DevTools）策略下拉选择框确定性键。
 pub const SETTINGS_SELECT_DEVTOOLS_POLICY_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 25 << 16);
+/// 圆角系统曲率预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_CORNER_PRESET_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 26 << 16);
+/// 圆角系统尺度下拉选择框确定性键。
+pub const SETTINGS_SELECT_CORNER_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 27 << 16);
 /// 清空全部通用弹窗决策按钮确定性键（所见即所清，不含 `DedicatedControl` 项）。
 pub const SETTINGS_PROMPT_CLEAR_ALL_KEY: u64 = encode_action_key(KIND_PROMPT_DECISION_CLEAR_ALL, 0);
 /// UI 调试工具「打开 (F12)」按钮确定性键。
@@ -248,6 +255,27 @@ pub const SETTINGS_NAV_DRAWER_SCRIM_KEY: u64 = encode_action_key(KIND_NAV_DRAWER
 pub const SETTINGS_EXPANDER_RELEASE_NOTES_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 2);
 /// 更新手动下载引导折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 3);
+/// 更新「从本地安装包更新」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 4);
+/// 圆角系统折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 5);
+
+/// 计算指定索引 URL 镜像重写规则折叠卡的确定性节点键。
+#[must_use]
+pub const fn settings_mirror_rule_expander_key(idx: usize) -> u64 {
+    encode_action_key(KIND_MIRROR_TOGGLE_EXPANDED, idx as u32)
+}
+
+/// 生成指定镜像规则在 [`SettingsViewState::expanded_sections`] 中的折叠态标识键。
+#[must_use]
+pub fn mirror_rule_section_key(rule_id: &str, idx: usize) -> String {
+    let trimmed = rule_id.trim();
+    if trimmed.is_empty() {
+        format!("network.mirror.idx-{idx}")
+    } else {
+        format!("network.mirror.{trimmed}")
+    }
+}
 /// 常用网络请求超时预设（秒）。
 pub const NETWORK_TIMEOUT_PRESETS: [u16; 5] = [10, 30, 60, 120, 300];
 
@@ -612,6 +640,9 @@ impl SettingsActionDecoder {
                         }
                     }
                 }
+                if let Some(n) = ctx.slider_value(SETTINGS_SLIDER_CORNER_N_KEY) {
+                    view_state.corner_custom_n_input = n;
+                }
             }
         }
         if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Network) {
@@ -687,6 +718,27 @@ impl SettingsActionDecoder {
                 _ => return None,
             };
             return Some(SettingsEvent::SurfaceStyleChanged(style));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_CORNER_PRESET_KEY, 5) {
+            let preset = match idx {
+                0 => CornerPreset::Sharp,
+                1 => CornerPreset::CssRound,
+                2 => CornerPreset::XiaomiAlive,
+                3 => CornerPreset::IosSquircle,
+                4 => CornerPreset::Custom,
+                _ => return None,
+            };
+            return Some(SettingsEvent::CornerPresetChanged(preset));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_CORNER_SCALE_KEY, 4) {
+            let scale = match idx {
+                0 => CornerRadiusScale::None,
+                1 => CornerRadiusScale::Compact,
+                2 => CornerRadiusScale::Standard,
+                3 => CornerRadiusScale::Generous,
+                _ => return None,
+            };
+            return Some(SettingsEvent::CornerRadiusScaleChanged(scale));
         }
         if let Some(idx) = match_idx(SETTINGS_SELECT_BACKDROP_KEY, 4) {
             let kind = match idx {
@@ -926,6 +978,15 @@ impl SettingsActionDecoder {
             view_state.toggle_section("appearance.accent");
             return None;
         }
+        if action_key == SETTINGS_EXPANDER_CORNER_KEY {
+            view_state.toggle_section("appearance.corner_system");
+            return None;
+        }
+        if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
+            return Some(SettingsEvent::CornerCustomNChanged(
+                view_state.corner_custom_n_input,
+            ));
+        }
         if action_key == SETTINGS_ACCENT_COLOR_PICKER_KEY {
             let rgb = parse_hex_rgb(&view_state.hex_input)?;
             view_state.hex_input = format_hex_rgb(rgb);
@@ -946,6 +1007,10 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY {
             let next = !state.updates.effective_manual_download_expanded();
             return Some(SettingsEvent::UpdateManualDownloadToggled(next));
+        }
+        if action_key == SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY {
+            let next = !state.updates.local_package_expanded;
+            return Some(SettingsEvent::UpdateLocalPackageToggled(next));
         }
         if action_key == PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
             return Some(SettingsEvent::UpdateBrowseLocalPackageRequested);
@@ -1377,6 +1442,13 @@ impl SettingsActionDecoder {
                 draft.is_dirty = true;
                 Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
             }
+            KIND_MIRROR_TOGGLE_EXPANDED => {
+                let idx = payload as usize;
+                let rule = state.network.mirror_rules.get(idx)?;
+                let section_key = mirror_rule_section_key(&rule.id, idx);
+                view_state.toggle_section(section_key);
+                None
+            }
             KIND_PROMPT_DECISION_CLEAR_ONE => {
                 let prompt_reg = registry.prompt_decisions();
                 let entries = state
@@ -1531,7 +1603,10 @@ impl UiWidget for HexColorSwatchWidget {
 
         let hit = (!control.disabled).then(|| {
             HitRegion::new(node, 1, u32::from(z), rect)
-                .with_shape(Shape::Rounded { radii: [radius; 4] })
+                .with_shape(Shape::Rounded {
+                    radii: [radius; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
         });
         let mut a11y = A11yNode::new(Role::Button, self.label.clone(), rect)
@@ -1710,7 +1785,7 @@ fn render_sidebar(
                             .width(Dim::percent(100.0))
                             .padding(Edges::all(6.0))
                             .gap(4.0)
-                            .radius(typography::geometry::CARD_RADIUS)
+                            .radius(CornerRole::Card.base_radius())
                             .fill_token(u32::from(Token::CARD_BG.raw()))
                             .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
                         res_desc.flex_shrink = 0.0;
@@ -2193,14 +2268,16 @@ pub fn render_builtin_module_cards_with_hooks(
 }
 
 /// 渲染外观模块 4 卡片横向单选主题预览选择器（严格顺序：深色 / 浅色 / 高对比 / 跟随系统，窄屏自动折行）。
-fn render_theme_preview_card_selector(
+///
+/// 供内置外观模块（[`BuiltinSettingsModule::Appearance`]）与需要独立挂载主题预览选择器的下游设置页直接复用。
+pub fn render_theme_preview_card_selector(
     col: &mut ViewBuilder<'_>,
     mod_key: u64,
     config: &SettingsViewConfig<'_>,
     state: &SettingsState,
-    strings: &SettingsStrings,
     highlighted: bool,
 ) {
+    let strings = SettingsStrings::for_locale(config.locale);
     let selector_key = mix_key(mod_key, 0x100);
     let (border_token, border_width) = if highlighted {
         (Token::PRIMARY, 2.0)
@@ -2212,7 +2289,7 @@ fn render_theme_preview_card_selector(
         .width(Dim::percent(100.0))
         .padding(Edges::ltrb(16.0, 14.0, 16.0, 16.0))
         .gap(12.0)
-        .radius(typography::geometry::CARD_RADIUS)
+        .radius(CornerRole::Card.base_radius())
         .fill_token(u32::from(Token::CARD_BG.raw()))
         .border(u32::from(border_token.raw()), border_width);
     container_desc.flex_shrink = 0.0;
@@ -2384,14 +2461,7 @@ fn render_appearance_module(
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    render_theme_preview_card_selector(
-        col,
-        mod_key,
-        config,
-        state,
-        strings,
-        hl("appearance.theme"),
-    );
+    render_theme_preview_card_selector(col, mod_key, config, state, hl("appearance.theme"));
 
     // 表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
     col.settings_card_group(mix_key(mod_key, 0x10), |group| {
@@ -2614,6 +2684,122 @@ fn render_appearance_module(
                         });
                     },
                 );
+            },
+        );
+    });
+
+    // 圆角系统可动画折叠卡片（Win11 规范：折叠头内置曲率预设下拉框，展开体提供尺度、超椭圆曲率滑块与 DWM 档位说明）。
+    let corner_settings = state.appearance.corner;
+    let corner_expanded = view_state.is_section_expanded("appearance.corner_system")
+        || hl("appearance.corner_system");
+    let effective_n = corner_settings.effective_n();
+    let css_k = corner_settings.css_k();
+    col.unscoped(|ui| {
+        ui.settings_expander_with_header_control_and_icon_slot(
+            SETTINGS_EXPANDER_CORNER_KEY,
+            SettingsIconSlot::fluent(FluentIcon::Square),
+            strings.corner_label,
+            strings.corner_description,
+            corner_expanded,
+            |header_right| {
+                let options = vec![
+                    strings.corner_preset_sharp.to_owned(),
+                    strings.corner_preset_css_round.to_owned(),
+                    strings.corner_preset_xiaomi.to_owned(),
+                    strings.corner_preset_ios.to_owned(),
+                    strings.corner_preset_custom.to_owned(),
+                ];
+                let selected = match corner_settings.preset {
+                    CornerPreset::Sharp => 0,
+                    CornerPreset::CssRound => 1,
+                    CornerPreset::XiaomiAlive => 2,
+                    CornerPreset::IosSquircle => 3,
+                    CornerPreset::Custom => 4,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                header_right.unscoped(|u| {
+                    u.select_action(SETTINGS_SELECT_CORNER_PRESET_KEY, desc, |idx| {
+                        let preset = match idx {
+                            0 => CornerPreset::Sharp,
+                            2 => CornerPreset::XiaomiAlive,
+                            3 => CornerPreset::IosSquircle,
+                            4 => CornerPreset::Custom,
+                            _ => CornerPreset::CssRound,
+                        };
+                        SettingsEvent::CornerPresetChanged(preset)
+                    });
+                });
+            },
+            |card| {
+                // 圆角尺度选择行（无 / 紧凑 / 标准 / 宽松）。
+                card.row(
+                    mix_key(mod_key, 0x31),
+                    strings.corner_radius_scale_label,
+                    strings.corner_radius_scale_description,
+                    |right, _| {
+                        let options = vec![
+                            strings.corner_scale_none.to_owned(),
+                            strings.corner_scale_compact.to_owned(),
+                            strings.corner_scale_standard.to_owned(),
+                            strings.corner_scale_generous.to_owned(),
+                        ];
+                        let selected = match corner_settings.radius_scale {
+                            CornerRadiusScale::None => 0,
+                            CornerRadiusScale::Compact => 1,
+                            CornerRadiusScale::Standard => 2,
+                            CornerRadiusScale::Generous => 3,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|u| {
+                            u.select_action(SETTINGS_SELECT_CORNER_SCALE_KEY, desc, |idx| {
+                                let scale = match idx {
+                                    0 => CornerRadiusScale::None,
+                                    1 => CornerRadiusScale::Compact,
+                                    3 => CornerRadiusScale::Generous,
+                                    _ => CornerRadiusScale::Standard,
+                                };
+                                SettingsEvent::CornerRadiusScaleChanged(scale)
+                            });
+                        });
+                    },
+                );
+
+                // 连续曲率滑块（1.0..=10.0，步进 0.1，实时展示 n 与 CSS superellipse(K)）。
+                card.custom_row(mix_key(mod_key, 0x32), |row| {
+                    row.col_stretch(mix_key(mod_key, 0x320), 6.0, |inner| {
+                        let readout = format!(
+                            "{} — n = {:.2} · CSS superellipse({:.2})",
+                            strings.corner_curvature_label, effective_n, css_k
+                        );
+                        inner.text_muted(
+                            mix_key(mod_key, 0x321),
+                            readout,
+                            typography::font_size::CAPTION,
+                        );
+                        inner.unscoped(|u| {
+                            let slider = SliderDesc::new(
+                                Rect::ZERO,
+                                strings.corner_curvature_label,
+                                effective_n,
+                                1.0,
+                                10.0,
+                            )
+                            .with_step(0.1);
+                            u.slider(SETTINGS_SLIDER_CORNER_N_KEY, slider);
+                        });
+                    });
+                });
+
+                // 超椭圆方程与 OS 窗口 DWM 离散档位说明文案。
+                card.custom_row(mix_key(mod_key, 0x33), |row| {
+                    row.text_muted(
+                        mix_key(mod_key, 0x330),
+                        strings.corner_curvature_note,
+                        typography::font_size::CAPTION,
+                    );
+                });
             },
         );
     });
@@ -3553,7 +3739,7 @@ fn render_network_module(
             .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
             .gap(12.0)
             .align(Align::Center)
-            .radius(typography::geometry::CARD_RADIUS)
+            .radius(CornerRole::Card.base_radius())
             .fill_token(u32::from(Token::CARD_BG.raw()))
             .border(u32::from(Token::PRIMARY.raw()), 1.0);
         dirty_desc.flex_shrink = 0.0;
@@ -3839,104 +4025,123 @@ fn render_network_module(
         );
     });
 
-    // 3. URL 镜像重写规则列表（严守零硬编码域名，支持常见源骨架添加、手动测速与按延迟排序）。
-    col.settings_card(mix_key(mod_key, 0x30), |card| {
-        card.row_with_icon_highlighted(
-            mix_key(mod_key, 0x31),
-            FluentIcon::Link,
-            strings.network_mirrors_section,
-            "",
-            hl("network.mirrors"),
-            |right, _| {
-                right.row_start(mix_key(mod_key, 0x32), 6.0, |btns| {
-                    btns.unscoped(|ui| {
-                        let mut next_draft = net.clone();
-                        next_draft.add_common_source_skeleton(
-                            format!("Mirror Rule #{}", next_draft.mirror_rules.len() + 1),
-                            vec![
-                                "github.com".to_owned(),
-                                "objects.githubusercontent.com".to_owned(),
-                            ],
-                        );
-                        next_draft.is_dirty = true;
-                        ui.button_action(
-                            encode_action_key(KIND_NETWORK_ADD_SKELETON, 0),
-                            ButtonDesc::label(strings.network_mirrors_add_skeleton)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .shell_icon(FluentIcon::Plus),
-                            SettingsEvent::NetworkSettingsDraftChanged(next_draft),
-                        );
-                        ui.button_action(
-                            encode_action_key(KIND_NETWORK_PROBE_ALL, 0),
-                            ButtonDesc::label(strings.network_mirrors_probe_all)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .with_loading(net.probing_all),
-                            SettingsEvent::NetworkProbeMirrorsRequested,
-                        );
-                        ui.button_action(
-                            encode_action_key(KIND_NETWORK_SORT_LATENCY, 0),
-                            ButtonDesc::label(strings.network_mirrors_sort_latency)
-                                .variant(ButtonVariant::Subtle)
-                                .size(ButtonSize::Sm)
-                                .shell_icon(FluentIcon::Sort),
-                            SettingsEvent::MirrorRulesSortedByLatency,
-                        );
-                        ui.button_action(
-                            encode_action_key(KIND_NETWORK_RESTORE_BUILTIN_MIRRORS, 0),
-                            ButtonDesc::label(strings.network_mirrors_restore_builtin)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .shell_icon(FluentIcon::Restore),
-                            SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
-                        );
+    // 3. URL 镜像重写规则列表（Win11 标准复合 SettingsExpander 折叠卡组，相邻卡距 3px）。
+    col.settings_card_group(mix_key(mod_key, 0x30), |group| {
+        group.card_surface(mix_key(mod_key, 0x300), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x31),
+                FluentIcon::Link,
+                strings.network_mirrors_section,
+                "",
+                hl("network.mirrors"),
+                |right, _| {
+                    right.row_start(mix_key(mod_key, 0x32), 6.0, |btns| {
+                        btns.unscoped(|ui| {
+                            let mut next_draft = net.clone();
+                            next_draft.add_common_source_skeleton(
+                                format!("Mirror Rule #{}", next_draft.mirror_rules.len() + 1),
+                                vec![
+                                    "github.com".to_owned(),
+                                    "objects.githubusercontent.com".to_owned(),
+                                ],
+                            );
+                            next_draft.is_dirty = true;
+                            ui.button_action(
+                                encode_action_key(KIND_NETWORK_ADD_SKELETON, 0),
+                                ButtonDesc::label(strings.network_mirrors_add_skeleton)
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .shell_icon(FluentIcon::Plus),
+                                SettingsEvent::NetworkSettingsDraftChanged(next_draft),
+                            );
+                            ui.button_action(
+                                encode_action_key(KIND_NETWORK_PROBE_ALL, 0),
+                                ButtonDesc::label(strings.network_mirrors_probe_all)
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .with_loading(net.probing_all),
+                                SettingsEvent::NetworkProbeMirrorsRequested,
+                            );
+                            ui.button_action(
+                                encode_action_key(KIND_NETWORK_SORT_LATENCY, 0),
+                                ButtonDesc::label(strings.network_mirrors_sort_latency)
+                                    .variant(ButtonVariant::Subtle)
+                                    .size(ButtonSize::Sm)
+                                    .shell_icon(FluentIcon::Sort),
+                                SettingsEvent::MirrorRulesSortedByLatency,
+                            );
+                            ui.button_action(
+                                encode_action_key(KIND_NETWORK_RESTORE_BUILTIN_MIRRORS, 0),
+                                ButtonDesc::label(strings.network_mirrors_restore_builtin)
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .shell_icon(FluentIcon::Restore),
+                                SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
+                            );
+                        });
                     });
-                });
-            },
-        );
+                },
+            );
 
-        if net.mirror_rules.is_empty() {
-            card.custom_row(mix_key(mod_key, 0x33), |row| {
-                row.text_muted(
-                    mix_key(mod_key, 0x34),
-                    strings.network_mirrors_empty,
-                    typography::font_size::CAPTION,
-                );
-            });
-        } else {
-            let total = net.mirror_rules.len();
-            for (idx, rule) in net.mirror_rules.iter().enumerate() {
-                let row_key = mix_key(mod_key, 0x400 + idx as u64);
-                let target_summary = if rule.target.trim().is_empty() {
-                    strings.network_mirror_target_empty.to_owned()
-                } else {
-                    rule.target.clone()
-                };
-                let meta_items = vec![
-                    format!("#{}", rule.priority),
-                    rule.source_hosts.join(", "),
-                    target_summary,
-                ];
-                let list_desc = SettingsListItemCard::new(
+            if net.mirror_rules.is_empty() {
+                card.custom_row(mix_key(mod_key, 0x33), |row| {
+                    row.text_muted(
+                        mix_key(mod_key, 0x34),
+                        strings.network_mirrors_empty,
+                        typography::font_size::CAPTION,
+                    );
+                });
+            }
+        });
+
+        let total = net.mirror_rules.len();
+        for (idx, rule) in net.mirror_rules.iter().enumerate() {
+            let row_key = mix_key(mod_key, 0x400 + idx as u64);
+            let expander_key = settings_mirror_rule_expander_key(idx);
+            let section_key = mirror_rule_section_key(&rule.id, idx);
+            let expanded = view_state.is_section_expanded(&section_key);
+
+            let target_summary = if rule.target.trim().is_empty() {
+                strings.network_mirror_target_empty
+            } else {
+                rule.target.trim()
+            };
+            let header_subtitle = format!("#{} · {target_summary}", rule.priority);
+
+            let hosts_summary = if rule.source_hosts.is_empty() {
+                strings.network_mirror_hosts_any.to_owned()
+            } else {
+                rule.source_hosts.join(", ")
+            };
+            let overview_subtitle = match &rule.probe_status {
+                MirrorProbeStatus::Reachable { latency_ms } => {
+                    format!("{hosts_summary} · {latency_ms} ms")
+                }
+                MirrorProbeStatus::Failed { reason } => {
+                    format!(
+                        "{hosts_summary} · {}: {reason}",
+                        strings.network_mirror_probe_detail_failed
+                    )
+                }
+                MirrorProbeStatus::Probing => {
+                    format!(
+                        "{hosts_summary} · {}",
+                        strings.network_mirror_status_probing
+                    )
+                }
+                MirrorProbeStatus::Idle => hosts_summary,
+            };
+
+            group.unscoped(|ui| {
+                ui.settings_expander_with_header_control_and_icon_slot(
+                    expander_key,
                     SettingsIconSlot::fluent(FluentIcon::Link),
                     rule.name.as_str(),
-                    meta_items,
-                );
-                card.custom_row(mix_key(row_key, 0x700), |wrap| {
-                    wrap.settings_list_item_card(row_key, list_desc, |right| {
-                        right.row_start(mix_key(row_key, 0x1), 6.0, |ctrls| {
-                            if rule.builtin {
-                                ctrls.badge(
-                                    mix_key(row_key, 0x1B),
-                                    BadgeDesc::new(
-                                        Rect::ZERO,
-                                        strings.network_mirror_builtin_badge,
-                                    )
-                                    .variant(BadgeVariant::Primary),
-                                );
-                            }
-                            // 延迟颜色分层徽标：<300ms 绿 / 300..1000ms 黄 / >=1000ms 或失败红。
+                    header_subtitle,
+                    expanded,
+                    |header_right| {
+                        // 头卡右侧内联区仅保留最多 3 个核心控件：精简状态徽标 + 测速按钮 + 启用开关。
+                        header_right.row_start(mix_key(row_key, 0x1), 8.0, |ctrls| {
                             match &rule.probe_status {
                                 MirrorProbeStatus::Reachable { latency_ms } => {
                                     let variant = if *latency_ms < 300 {
@@ -3952,106 +4157,31 @@ fn render_network_module(
                                             .variant(variant),
                                     );
                                 }
-                                MirrorProbeStatus::Failed { reason } => {
+                                MirrorProbeStatus::Failed { .. } => {
                                     ctrls.badge(
                                         mix_key(row_key, 0x2),
-                                        BadgeDesc::new(Rect::ZERO, reason.clone())
-                                            .variant(BadgeVariant::Error),
+                                        BadgeDesc::new(
+                                            Rect::ZERO,
+                                            strings.network_mirror_status_unreachable,
+                                        )
+                                        .variant(BadgeVariant::Error),
                                     );
                                 }
                                 MirrorProbeStatus::Probing => {
                                     ctrls.badge(
                                         mix_key(row_key, 0x2),
-                                        BadgeDesc::new(Rect::ZERO, "...")
-                                            .variant(BadgeVariant::Neutral),
+                                        BadgeDesc::new(
+                                            Rect::ZERO,
+                                            strings.network_mirror_status_probing,
+                                        )
+                                        .variant(BadgeVariant::Neutral),
                                     );
                                 }
                                 MirrorProbeStatus::Idle => {}
                             }
 
-                            ctrls.unscoped(|ui| {
-                                let mode_label = match rule.mode {
-                                    MirrorRewriteMode::PrefixWrap => {
-                                        strings.network_mirror_mode_prefix
-                                    }
-                                    MirrorRewriteMode::HostReplace => {
-                                        strings.network_mirror_mode_host
-                                    }
-                                };
-                                let mut toggled_mode = net.clone();
-                                if let Some(r) = toggled_mode.mirror_rules.get_mut(idx) {
-                                    r.mode = match r.mode {
-                                        MirrorRewriteMode::PrefixWrap => {
-                                            MirrorRewriteMode::HostReplace
-                                        }
-                                        MirrorRewriteMode::HostReplace => {
-                                            MirrorRewriteMode::PrefixWrap
-                                        }
-                                    };
-                                    toggled_mode.is_dirty = true;
-                                }
-                                ui.button_action(
-                                    encode_action_key(KIND_MIRROR_TOGGLE_MODE, idx as u32),
-                                    ButtonDesc::label(mode_label)
-                                        .variant(ButtonVariant::Subtle)
-                                        .size(ButtonSize::Sm),
-                                    SettingsEvent::NetworkSettingsDraftChanged(toggled_mode),
-                                );
-
-                                let mut toggled_bypass = net.clone();
-                                if let Some(r) = toggled_bypass.mirror_rules.get_mut(idx) {
-                                    r.bypass_proxy = !r.bypass_proxy;
-                                    toggled_bypass.is_dirty = true;
-                                }
-                                ui.button_action(
-                                    encode_action_key(KIND_MIRROR_TOGGLE_BYPASS, idx as u32),
-                                    segment_button(
-                                        strings.network_mirror_bypass_proxy,
-                                        rule.bypass_proxy,
-                                    ),
-                                    SettingsEvent::NetworkSettingsDraftChanged(toggled_bypass),
-                                );
-
-                                let mut toggled_fb = net.clone();
-                                if let Some(r) = toggled_fb.mirror_rules.get_mut(idx) {
-                                    r.fallback_to_origin = !r.fallback_to_origin;
-                                    toggled_fb.is_dirty = true;
-                                }
-                                ui.button_action(
-                                    encode_action_key(KIND_MIRROR_TOGGLE_FALLBACK, idx as u32),
-                                    segment_button(
-                                        strings.network_mirror_fallback,
-                                        rule.fallback_to_origin,
-                                    ),
-                                    SettingsEvent::NetworkSettingsDraftChanged(toggled_fb),
-                                );
-
-                                if idx > 0 {
-                                    ui.button_action(
-                                        encode_action_key(KIND_MIRROR_MOVE_UP, idx as u32),
-                                        ButtonDesc::label(strings.network_mirror_move_up)
-                                            .variant(ButtonVariant::Subtle)
-                                            .size(ButtonSize::Sm),
-                                        SettingsEvent::MirrorRuleReordered {
-                                            from: idx,
-                                            to: idx - 1,
-                                        },
-                                    );
-                                }
-                                if idx + 1 < total {
-                                    ui.button_action(
-                                        encode_action_key(KIND_MIRROR_MOVE_DOWN, idx as u32),
-                                        ButtonDesc::label(strings.network_mirror_move_down)
-                                            .variant(ButtonVariant::Subtle)
-                                            .size(ButtonSize::Sm),
-                                        SettingsEvent::MirrorRuleReordered {
-                                            from: idx,
-                                            to: idx + 1,
-                                        },
-                                    );
-                                }
-
-                                ui.button_action(
+                            ctrls.unscoped(|ctrl_ui| {
+                                ctrl_ui.button_action(
                                     encode_action_key(KIND_MIRROR_PROBE_ONE, idx as u32),
                                     ButtonDesc::label(strings.network_mirror_probe_one)
                                         .variant(ButtonVariant::Subtle)
@@ -4068,30 +4198,164 @@ fn render_network_module(
                                 }
                                 let en_key =
                                     encode_action_key(KIND_MIRROR_TOGGLE_ENABLED, idx as u32);
-                                ui.bind_action(
+                                ctrl_ui.bind_action(
                                     en_key,
                                     SettingsEvent::NetworkSettingsDraftChanged(toggled_en),
                                 );
-                                ui.switch(en_key, SwitchDesc::on(rule.enabled));
-
-                                let mut removed = net.clone();
-                                if idx < removed.mirror_rules.len() {
-                                    removed.mirror_rules.remove(idx);
-                                    removed.is_dirty = true;
-                                }
-                                ui.button_action(
-                                    encode_action_key(KIND_MIRROR_REMOVE, idx as u32),
-                                    ButtonDesc::label(strings.network_mirror_remove)
-                                        .variant(ButtonVariant::Subtle)
-                                        .size(ButtonSize::Sm)
-                                        .shell_icon(FluentIcon::Delete),
-                                    SettingsEvent::NetworkSettingsDraftChanged(removed),
-                                );
+                                ctrl_ui.switch(en_key, SwitchDesc::on(rule.enabled));
                             });
                         });
-                    });
-                });
-            }
+                    },
+                    |body| {
+                        // 子行 1：规则概览（内置/自定义来源徽标 + 完整匹配域名 + 详细测速/失败原因）。
+                        body.row(
+                            mix_key(row_key, 0x10),
+                            strings.network_mirror_overview_label,
+                            overview_subtitle,
+                            |right, _| {
+                                let (badge_label, badge_variant) = if rule.builtin {
+                                    (strings.network_mirror_builtin_badge, BadgeVariant::Primary)
+                                } else {
+                                    (strings.network_mirror_custom_badge, BadgeVariant::Neutral)
+                                };
+                                right.badge(
+                                    mix_key(row_key, 0x1B),
+                                    BadgeDesc::new(Rect::ZERO, badge_label).variant(badge_variant),
+                                );
+                            },
+                        );
+
+                        // 子行 2：重写模式（前缀包裹 / 域名替换）。
+                        let mode_label = match rule.mode {
+                            MirrorRewriteMode::PrefixWrap => strings.network_mirror_mode_prefix,
+                            MirrorRewriteMode::HostReplace => strings.network_mirror_mode_host,
+                        };
+                        let mut toggled_mode = net.clone();
+                        if let Some(r) = toggled_mode.mirror_rules.get_mut(idx) {
+                            r.mode = match r.mode {
+                                MirrorRewriteMode::PrefixWrap => MirrorRewriteMode::HostReplace,
+                                MirrorRewriteMode::HostReplace => MirrorRewriteMode::PrefixWrap,
+                            };
+                            toggled_mode.is_dirty = true;
+                        }
+                        body.row(
+                            mix_key(row_key, 0x11),
+                            strings.network_mirror_mode_label,
+                            "",
+                            |right, _| {
+                                right.unscoped(|u| {
+                                    u.button_action(
+                                        encode_action_key(KIND_MIRROR_TOGGLE_MODE, idx as u32),
+                                        ButtonDesc::label(mode_label)
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm),
+                                        SettingsEvent::NetworkSettingsDraftChanged(toggled_mode),
+                                    );
+                                });
+                            },
+                        );
+
+                        // 子行 3：镜像绕过代理开关。
+                        let mut toggled_bypass = net.clone();
+                        if let Some(r) = toggled_bypass.mirror_rules.get_mut(idx) {
+                            r.bypass_proxy = !r.bypass_proxy;
+                            toggled_bypass.is_dirty = true;
+                        }
+                        body.row(
+                            mix_key(row_key, 0x12),
+                            strings.network_mirror_bypass_proxy,
+                            "",
+                            |right, _| {
+                                right.unscoped(|u| {
+                                    let bypass_key =
+                                        encode_action_key(KIND_MIRROR_TOGGLE_BYPASS, idx as u32);
+                                    u.bind_action(
+                                        bypass_key,
+                                        SettingsEvent::NetworkSettingsDraftChanged(toggled_bypass),
+                                    );
+                                    u.switch(bypass_key, SwitchDesc::on(rule.bypass_proxy));
+                                });
+                            },
+                        );
+
+                        // 子行 4：失败回退原站开关。
+                        let mut toggled_fb = net.clone();
+                        if let Some(r) = toggled_fb.mirror_rules.get_mut(idx) {
+                            r.fallback_to_origin = !r.fallback_to_origin;
+                            toggled_fb.is_dirty = true;
+                        }
+                        body.row(
+                            mix_key(row_key, 0x13),
+                            strings.network_mirror_fallback,
+                            "",
+                            |right, _| {
+                                right.unscoped(|u| {
+                                    let fb_key =
+                                        encode_action_key(KIND_MIRROR_TOGGLE_FALLBACK, idx as u32);
+                                    u.bind_action(
+                                        fb_key,
+                                        SettingsEvent::NetworkSettingsDraftChanged(toggled_fb),
+                                    );
+                                    u.switch(fb_key, SwitchDesc::on(rule.fallback_to_origin));
+                                });
+                            },
+                        );
+
+                        // 子行 5：优先级排序与删除操作。
+                        let mut removed = net.clone();
+                        if idx < removed.mirror_rules.len() {
+                            removed.mirror_rules.remove(idx);
+                            removed.is_dirty = true;
+                        }
+                        body.row(
+                            mix_key(row_key, 0x14),
+                            strings.network_mirror_actions_label,
+                            "",
+                            |right, _| {
+                                right.row_start(mix_key(row_key, 0x15), 6.0, |btns| {
+                                    btns.unscoped(|u| {
+                                        if idx > 0 {
+                                            u.button_action(
+                                                encode_action_key(KIND_MIRROR_MOVE_UP, idx as u32),
+                                                ButtonDesc::label(strings.network_mirror_move_up)
+                                                    .variant(ButtonVariant::Subtle)
+                                                    .size(ButtonSize::Sm),
+                                                SettingsEvent::MirrorRuleReordered {
+                                                    from: idx,
+                                                    to: idx - 1,
+                                                },
+                                            );
+                                        }
+                                        if idx + 1 < total {
+                                            u.button_action(
+                                                encode_action_key(
+                                                    KIND_MIRROR_MOVE_DOWN,
+                                                    idx as u32,
+                                                ),
+                                                ButtonDesc::label(strings.network_mirror_move_down)
+                                                    .variant(ButtonVariant::Subtle)
+                                                    .size(ButtonSize::Sm),
+                                                SettingsEvent::MirrorRuleReordered {
+                                                    from: idx,
+                                                    to: idx + 1,
+                                                },
+                                            );
+                                        }
+                                        u.button_action(
+                                            encode_action_key(KIND_MIRROR_REMOVE, idx as u32),
+                                            ButtonDesc::label(strings.network_mirror_remove)
+                                                .variant(ButtonVariant::Subtle)
+                                                .size(ButtonSize::Sm)
+                                                .shell_icon(FluentIcon::Delete),
+                                            SettingsEvent::NetworkSettingsDraftChanged(removed),
+                                        );
+                                    });
+                                });
+                            },
+                        );
+                    },
+                );
+            });
         }
     });
 
@@ -4201,7 +4465,165 @@ fn render_update_progress_card(
     });
 }
 
-/// 渲染「更新（Updates）」内置模块（Win11 Hero 状态区、断点进度卡、失败 InfoBar、手动下载、本地包与扩展插槽）。
+/// 将真实禁用态透传给 [`ButtonDesc`] 的轻量包装器（避免误用加载转圈态或强行降级变体）。
+#[derive(Clone, Debug)]
+struct DisabledButtonWidget {
+    inner: ButtonDesc,
+    disabled: bool,
+}
+
+impl DisabledButtonWidget {
+    fn new(inner: ButtonDesc, disabled: bool) -> Self {
+        Self { inner, disabled }
+    }
+}
+
+impl UiWidget for DisabledButtonWidget {
+    type State = <ButtonDesc as UiWidget>::State;
+
+    fn initial_state(&self) -> Self::State {
+        self.inner.initial_state()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        self.inner.sync_state(state);
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.inner.intrinsic_size(text_ctx)
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
+        self.inner.reduce(state, rect, event)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let effective = ControlState {
+            disabled: control.disabled || self.disabled,
+            ..control
+        };
+        self.inner
+            .emit_laid_out(node, rect, effective, state, text_ctx)
+    }
+}
+
+/// 渲染更新页 Win11「更多选项（More options）」分节（`8px` 标题下距 + `3px` 同节卡距 + 扩展插槽）。
+fn render_updates_more_options_section(
+    parent: &mut ViewBuilder<'_>,
+    mod_key: u64,
+    state: &SettingsState,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let upd = &state.updates;
+    parent.settings_section(
+        mix_key(mod_key, 0x40),
+        strings.updates_more_options_section,
+        |sec| {
+            sec.card_highlighted(
+                mix_key(mod_key, 0x41),
+                SettingsIconSlot::fluent(FluentIcon::Tag),
+                strings.updates_channel_label,
+                "",
+                hl("updates.channel"),
+                |right, _| {
+                    let options = vec![
+                        strings.updates_channel_stable.to_owned(),
+                        strings.updates_channel_beta.to_owned(),
+                        strings.updates_channel_nightly.to_owned(),
+                    ];
+                    let selected = match upd.channel {
+                        UpdateChannel::Stable => 0,
+                        UpdateChannel::Beta => 1,
+                        UpdateChannel::Nightly => 2,
+                        UpdateChannel::Custom(_) => 0,
+                    };
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let auto_check = upd.auto_check;
+                    let apply_on_exit = upd.apply_on_exit;
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, desc, move |idx| {
+                            let channel = match idx {
+                                1 => UpdateChannel::Beta,
+                                2 => UpdateChannel::Nightly,
+                                _ => UpdateChannel::Stable,
+                            };
+                            SettingsEvent::UpdateSettingsChanged {
+                                channel,
+                                auto_check,
+                                apply_on_exit,
+                            }
+                        });
+                    });
+                },
+            );
+
+            sec.toggle_card_highlighted(
+                mix_key(mod_key, 0x42),
+                SettingsIconSlot::fluent(FluentIcon::Refresh),
+                strings.updates_auto_check_label,
+                "",
+                hl("updates.auto_check"),
+                |right, _| {
+                    let k = encode_action_key(KIND_UPDATE_AUTO_CHECK, 0);
+                    let ev = SettingsEvent::UpdateSettingsChanged {
+                        channel: upd.channel.clone(),
+                        auto_check: !upd.auto_check,
+                        apply_on_exit: upd.apply_on_exit,
+                    };
+                    right.unscoped(|ui| {
+                        ui.bind_action(k, ev);
+                        ui.switch(
+                            k,
+                            SwitchDesc::labeled("", upd.auto_check)
+                                .with_state_labels(strings.toggle_on, strings.toggle_off),
+                        );
+                    });
+                },
+            );
+
+            sec.toggle_card(
+                mix_key(mod_key, 0x43),
+                SettingsIconSlot::fluent(FluentIcon::Rocket),
+                strings.updates_apply_on_exit_label,
+                "",
+                |right, _| {
+                    let k = encode_action_key(KIND_UPDATE_APPLY_ON_EXIT, 0);
+                    let ev = SettingsEvent::UpdateSettingsChanged {
+                        channel: upd.channel.clone(),
+                        auto_check: upd.auto_check,
+                        apply_on_exit: !upd.apply_on_exit,
+                    };
+                    right.unscoped(|ui| {
+                        ui.bind_action(k, ev);
+                        ui.switch(
+                            k,
+                            SwitchDesc::labeled("", upd.apply_on_exit)
+                                .with_state_labels(strings.toggle_on, strings.toggle_off),
+                        );
+                    });
+                },
+            );
+
+            hooks.render_slot(sec, SettingsExtensionSlot::UpdatesExtraOptions);
+        },
+    );
+}
+
+/// 渲染「更新（Updates）」内置模块（Win11 无框 `96px` Hero → 条件态详情块 → 「更多选项」分节 → 默认折叠本地包与手动下载 → 页脚插槽）。
 fn render_updates_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -4217,7 +4639,7 @@ fn render_updates_module(
     let is_read_only = upd.install_capability == UpdateInstallCapability::ManagedReadOnly
         || matches!(upd.phase, UpdatePhaseState::ExternallyManaged { .. });
 
-    // 1. 顶部 Win11 更新页无框 Hero 状态横幅（96×96px 状态大图标 + 18px/14px 居中状态 + 全状态主副按钮矩阵 + 零跳动）。
+    // 1. 顶部 Win11 更新页无框 Hero 状态横幅（96×96px 状态大图标 + 18px/14px 居中状态 + 全状态纯文案强调色 Md 主按钮 + 零跳动）。
     let (hero_icon_slot, hero_title) = match &upd.phase {
         UpdatePhaseState::Idle => (
             SettingsIconSlot::fluent(FluentIcon::Sync),
@@ -4286,79 +4708,69 @@ fn render_updates_module(
         checked_text
     );
 
-    let (primary_key, primary_label, primary_icon, primary_event, primary_disabled) =
-        match &upd.phase {
-            UpdatePhaseState::ReadyToRestart { .. } if !is_read_only => (
-                encode_action_key(KIND_UPDATE_RESTART, 0),
-                strings.updates_btn_restart_now,
-                Some(FluentIcon::Rocket),
-                Some(SettingsEvent::UpdateRestartNowRequested),
-                false,
-            ),
-            UpdatePhaseState::Available { .. } if !is_read_only => (
-                encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
-                strings.updates_btn_download,
-                Some(FluentIcon::Download),
-                Some(SettingsEvent::UpdateDownloadRequested),
-                false,
-            ),
-            UpdatePhaseState::Downloading { .. } => (
-                encode_action_key(KIND_UPDATE_PAUSE, 0),
-                strings.updates_btn_pause,
-                Some(FluentIcon::Pause),
-                Some(SettingsEvent::UpdatePauseRequested),
-                false,
-            ),
-            UpdatePhaseState::Paused { .. } if !is_read_only => (
-                encode_action_key(KIND_UPDATE_RESUME, 0),
-                strings.updates_btn_resume,
-                Some(FluentIcon::Play),
-                Some(SettingsEvent::UpdateResumeRequested),
-                false,
-            ),
-            UpdatePhaseState::Checking
-            | UpdatePhaseState::Verifying { .. }
-            | UpdatePhaseState::Staging { .. } => (
-                encode_action_key(KIND_UPDATE_CHECK, 0),
-                strings.updates_btn_check,
-                None,
-                None,
-                true,
-            ),
-            UpdatePhaseState::Failed { can_resume, .. } if !is_read_only => {
-                if *can_resume {
-                    (
-                        encode_action_key(KIND_UPDATE_RESUME, 0),
-                        strings.updates_btn_retry_download,
-                        Some(FluentIcon::Refresh),
-                        Some(SettingsEvent::UpdateResumeRequested),
-                        false,
-                    )
-                } else {
-                    (
-                        encode_action_key(KIND_UPDATE_CHECK, 0),
-                        strings.updates_btn_retry_check,
-                        Some(FluentIcon::Refresh),
-                        Some(SettingsEvent::UpdateCheckRequested),
-                        false,
-                    )
-                }
+    let (primary_key, primary_label, primary_event, primary_disabled) = match &upd.phase {
+        UpdatePhaseState::ReadyToRestart { .. } if !is_read_only => (
+            encode_action_key(KIND_UPDATE_RESTART, 0),
+            strings.updates_btn_restart_now,
+            Some(SettingsEvent::UpdateRestartNowRequested),
+            false,
+        ),
+        UpdatePhaseState::Available { .. } if !is_read_only => (
+            encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
+            strings.updates_btn_download,
+            Some(SettingsEvent::UpdateDownloadRequested),
+            false,
+        ),
+        UpdatePhaseState::Downloading { .. } => (
+            encode_action_key(KIND_UPDATE_PAUSE, 0),
+            strings.updates_btn_pause,
+            Some(SettingsEvent::UpdatePauseRequested),
+            false,
+        ),
+        UpdatePhaseState::Paused { .. } if !is_read_only => (
+            encode_action_key(KIND_UPDATE_RESUME, 0),
+            strings.updates_btn_resume,
+            Some(SettingsEvent::UpdateResumeRequested),
+            false,
+        ),
+        UpdatePhaseState::Checking
+        | UpdatePhaseState::Verifying { .. }
+        | UpdatePhaseState::Staging { .. } => (
+            encode_action_key(KIND_UPDATE_CHECK, 0),
+            strings.updates_btn_check,
+            None,
+            true,
+        ),
+        UpdatePhaseState::Failed { can_resume, .. } if !is_read_only => {
+            if *can_resume {
+                (
+                    encode_action_key(KIND_UPDATE_RESUME, 0),
+                    strings.updates_btn_retry_download,
+                    Some(SettingsEvent::UpdateResumeRequested),
+                    false,
+                )
+            } else {
+                (
+                    encode_action_key(KIND_UPDATE_CHECK, 0),
+                    strings.updates_btn_retry_check,
+                    Some(SettingsEvent::UpdateCheckRequested),
+                    false,
+                )
             }
-            _ if is_read_only => (
-                encode_action_key(KIND_UPDATE_CHECK, 0),
-                strings.updates_status_managed,
-                None,
-                None,
-                true,
-            ),
-            _ => (
-                encode_action_key(KIND_UPDATE_CHECK, 0),
-                strings.updates_btn_check,
-                None,
-                (!is_busy).then_some(SettingsEvent::UpdateCheckRequested),
-                is_busy,
-            ),
-        };
+        }
+        _ if is_read_only => (
+            encode_action_key(KIND_UPDATE_CHECK, 0),
+            strings.updates_status_managed,
+            None,
+            true,
+        ),
+        _ => (
+            encode_action_key(KIND_UPDATE_CHECK, 0),
+            strings.updates_btn_check,
+            (!is_busy).then_some(SettingsEvent::UpdateCheckRequested),
+            is_busy,
+        ),
+    };
 
     if let Some(ev) = primary_event {
         col.unscoped(|ui| {
@@ -4393,568 +4805,598 @@ fn render_updates_module(
     ))
     .with_progress(hero_progress)
     .with_primary_disabled(primary_disabled)
-    .with_primary_icon(primary_icon)
     .with_highlighted(hl("updates.check"));
 
-    col.settings_update_hero_with_extras(
-        mix_key(mod_key, 0x10),
-        hero_desc,
-        |secondary| match &upd.phase {
-            UpdatePhaseState::Downloading { .. } | UpdatePhaseState::Paused { .. } => {
-                secondary.unscoped(|ui| {
-                    ui.button_action(
-                        encode_action_key(KIND_UPDATE_CANCEL, 0),
-                        ButtonDesc::label(strings.updates_btn_cancel)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Md),
-                        SettingsEvent::UpdateCancelRequested,
-                    );
-                });
-            }
-            UpdatePhaseState::Failed {
-                can_resume: true, ..
-            } if !is_read_only => {
-                secondary.unscoped(|ui| {
-                    ui.button_action(
-                        encode_action_key(KIND_UPDATE_CHECK, 0),
-                        ButtonDesc::label(strings.updates_btn_retry_check)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Md),
-                        SettingsEvent::UpdateCheckRequested,
-                    );
-                });
-            }
-            _ => {}
-        },
-        |extras| {
-            // 只读 / 外部受管权限提示。
-            if is_read_only {
-                let hint = match &upd.phase {
-                    UpdatePhaseState::ExternallyManaged { manager_hint }
-                        if !manager_hint.trim().is_empty() =>
-                    {
-                        manager_hint.as_str()
-                    }
-                    _ => strings.updates_readonly_hint,
-                };
-                extras.text_muted(mix_key(mod_key, 0x1A), hint, typography::font_size::CAPTION);
-            }
-
-            // ReadyToRestart UAC 提权提示。
-            if let UpdatePhaseState::ReadyToRestart {
-                target_version,
-                requires_elevation,
-            } = &upd.phase
-            {
-                let ready_line = if *requires_elevation
-                    || upd.install_capability == UpdateInstallCapability::RequiresElevationUac
-                {
-                    format!("{target_version} — {}", strings.updates_uac_hint)
-                } else {
-                    target_version.clone()
-                };
-                extras.text_muted(
-                    mix_key(mod_key, 0x1B),
-                    ready_line,
-                    typography::font_size::CAPTION,
-                );
-            }
-        },
-    );
-
-    // 1.1 本地手动导入未校验远端哈希提示横幅（AlertDesc Warning InfoBar）。
-    if matches!(upd.phase, UpdatePhaseState::ReadyToRestart { .. })
-        && upd.staged_verification_level == UpdateVerificationLevel::LocalUnverified
-    {
-        let mut alert_layout = RawNodeDesc::container()
-            .width(Dim::percent(100.0))
-            .height(Dim::px(68.0));
-        alert_layout.flex_shrink = 0.0;
-        col.add_with_layout(
-            mix_key(mod_key, 0x17),
-            alert_layout,
-            AlertDesc::new(
-                Rect::ZERO,
-                Severity::Warning,
-                strings.updates_local_unverified_title,
-            )
-            .with_message(strings.updates_local_unverified_desc),
+    let has_local_unverified_warning = matches!(upd.phase, UpdatePhaseState::ReadyToRestart { .. })
+        && upd.staged_verification_level == UpdateVerificationLevel::LocalUnverified;
+    let has_conditional_detail = has_local_unverified_warning
+        || matches!(
+            upd.phase,
+            UpdatePhaseState::Downloading { .. }
+                | UpdatePhaseState::Paused { .. }
+                | UpdatePhaseState::Failed { .. }
+                | UpdatePhaseState::Available { .. }
         );
-    }
 
-    // 1.2 独立下载进度状态卡（Downloading / Paused：ProgressDesc + 字节/速率/ETA + 镜像与增量节省徽章）。
-    match &upd.phase {
-        UpdatePhaseState::Downloading {
-            target_version,
-            downloaded_bytes,
-            total_bytes,
-            bytes_per_sec,
-            progress_percent,
-            stage_detail,
-            active_mirror_name,
-        } => {
-            render_update_progress_card(
-                col,
-                mix_key(mod_key, 0x18),
-                strings,
-                FluentIcon::Download,
-                &format!("{} {target_version}", strings.updates_progress_title),
-                stage_detail.as_str(),
-                *downloaded_bytes,
-                *total_bytes,
-                Some(*bytes_per_sec),
-                *progress_percent,
-                active_mirror_name.as_deref(),
-                upd.active_delta.as_ref(),
-                false,
-            );
-        }
-        UpdatePhaseState::Paused {
-            target_version,
-            downloaded_bytes,
-            total_bytes,
-            progress_percent,
-            active_mirror_name,
-        } => {
-            render_update_progress_card(
-                col,
-                mix_key(mod_key, 0x18),
-                strings,
-                FluentIcon::Pause,
-                &format!("{} {target_version}", strings.updates_progress_paused_title),
-                strings.updates_status_paused_hint,
-                *downloaded_bytes,
-                *total_bytes,
-                None,
-                *progress_percent,
-                active_mirror_name.as_deref(),
-                upd.active_delta.as_ref(),
-                true,
-            );
-        }
-        _ => {}
-    }
-
-    // 1.3 失败态 AlertDesc InfoBar（4px 左侧强调条 + 诊断/重试/镜像上下文 + 直达「前往网络设置」按钮）。
-    if let UpdatePhaseState::Failed {
-        summary,
-        diagnostic_detail,
-        is_network_related,
-        can_resume,
-        retry_count,
-        active_mirror_name,
-    } = &upd.phase
-    {
-        let mut msg_parts: Vec<String> = Vec::new();
-        if let Some(detail) = diagnostic_detail
-            .as_deref()
-            .filter(|d| !d.trim().is_empty())
-        {
-            msg_parts.push(detail.trim().to_owned());
-        }
-        if *retry_count > 0 {
-            msg_parts.push(format!(
-                "{}: {}",
-                strings.updates_failed_retry_count, retry_count
-            ));
-        }
-        if let Some(mirror) = active_mirror_name
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-        {
-            msg_parts.push(format!(
-                "{}: {}",
-                strings.updates_metric_mirror,
-                mirror.trim()
-            ));
-        }
-        if *can_resume {
-            msg_parts.push(strings.updates_failed_can_resume_hint.to_owned());
-        }
-        let message = msg_parts.join(" | ");
-        let alert_h = if message.is_empty() { 48.0 } else { 68.0 };
-        let mut alert_layout = RawNodeDesc::container()
-            .width(Dim::percent(100.0))
-            .height(Dim::px(alert_h));
-        alert_layout.flex_shrink = 0.0;
-        let mut alert_desc = AlertDesc::new(Rect::ZERO, Severity::Error, summary.as_str());
-        if !message.is_empty() {
-            alert_desc = alert_desc.with_message(message);
-        }
-        col.add_with_layout(mix_key(mod_key, 0x1C), alert_layout, alert_desc);
-
-        if *is_network_related || active_mirror_name.is_some() || *retry_count > 0 {
-            col.row_start(mix_key(mod_key, 0x1E), 8.0, |row| {
-                row.unscoped(|ui| {
-                    ui.button_action(
-                        encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
-                        ButtonDesc::label(strings.updates_btn_open_network)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .shell_icon(FluentIcon::Cloud),
-                        SettingsEvent::ModuleNavigated {
-                            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
-                            subpage_id: None,
-                        },
-                    );
-                });
-            });
-        }
-    }
-
-    // 2. 发现新版本时的增量收益展示 + 默认折叠的脱敏 Release Notes。
-    if let UpdatePhaseState::Available {
-        target_version,
-        published_date,
-        delta,
-        release_notes,
-        raw_release_notes,
-    } = &upd.phase
-    {
-        let delta_title = if delta.is_incremental {
-            strings.updates_delta_title
-        } else {
-            strings.updates_delta_full_title
-        };
-        let date_suffix = published_date
-            .as_deref()
-            .map(|d| format!(" ({d})"))
-            .unwrap_or_default();
-        let delta_summary = if delta.is_incremental && delta.full_package_bytes > 0 {
-            format!(
-                "{target_version}{date_suffix} | {} / {} (-{}%, {} skipped)",
-                format_bytes_human(delta.download_bytes),
-                format_bytes_human(delta.full_package_bytes),
-                delta.saved_percent(),
-                delta.skipped_components
-            )
-        } else {
-            format!(
-                "{target_version}{date_suffix} | {}",
-                format_bytes_human(delta.download_bytes)
-            )
-        };
-
-        // 渲染前二次防呆净化器（纯内存确定性过滤）。
-        let allowed_repo = upd.allowed_release_repo.as_deref();
-        let sanitized_groups = if !release_notes.is_empty() {
-            sanitize_release_notes_groups(release_notes, allowed_repo)
-        } else if let Some(raw_md) = raw_release_notes.as_deref() {
-            sanitize_release_notes_markdown(raw_md, allowed_repo)
-        } else {
-            Vec::new()
-        };
-
-        col.settings_card_group(mix_key(mod_key, 0x20), |group| {
-            group.card(
-                mix_key(mod_key, 0x21),
-                SettingsIconSlot::fluent(FluentIcon::Package),
-                delta_title,
-                delta_summary,
-                |right, _| {
-                    if delta.is_incremental && delta.saved_percent() > 0 {
-                        right.badge(
-                            mix_key(mod_key, 0x22),
-                            BadgeDesc::new(Rect::ZERO, format!("-{}%", delta.saved_percent()))
-                                .variant(BadgeVariant::Success),
-                        );
-                    }
-                },
-            );
-
-            group.unscoped(|ui| {
-                ui.bind_action(
-                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
-                    SettingsEvent::UpdateReleaseNotesToggled(!upd.release_notes_expanded),
-                );
-                ui.settings_expander_with_icon_slot(
-                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
-                    SettingsIconSlot::fluent(FluentIcon::FileText),
-                    strings.updates_release_notes_title,
-                    strings.updates_release_notes_subtitle,
-                    upd.release_notes_expanded,
-                    |body| {
-                        body.custom_row(mix_key(mod_key, 0x25), |notes_col| {
-                            if sanitized_groups.is_empty() {
-                                notes_col.text_muted(
-                                    mix_key(mod_key, 0x26),
-                                    strings.updates_release_notes_empty,
-                                    typography::font_size::BODY,
+    // 统一按 Win11 跨节节奏（32px）组织模块顶层分节；Hero 通过自身 14px 底距紧接首个内容块。
+    col.col_stretch(
+        mix_key(mod_key, 0x01),
+        typography::geometry::SETTINGS_SECTION_GAP,
+        |root| {
+            // 区块 1：无框 96px Hero + 14px 底距直连条件态详情块（或在无条件详情块时直连「更多选项」分节）。
+            root.col_stretch(mix_key(mod_key, 0x05), 0.0, |top_band| {
+                top_band.settings_update_hero_with_extras(
+                    mix_key(mod_key, 0x10),
+                    hero_desc,
+                    |secondary| match &upd.phase {
+                        UpdatePhaseState::Downloading { .. } | UpdatePhaseState::Paused { .. } => {
+                            secondary.unscoped(|ui| {
+                                ui.button_action(
+                                    encode_action_key(KIND_UPDATE_CANCEL, 0),
+                                    ButtonDesc::label(strings.updates_btn_cancel)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Md),
+                                    SettingsEvent::UpdateCancelRequested,
                                 );
+                            });
+                        }
+                        UpdatePhaseState::Failed {
+                            can_resume: true, ..
+                        } if !is_read_only => {
+                            secondary.unscoped(|ui| {
+                                ui.button_action(
+                                    encode_action_key(KIND_UPDATE_CHECK, 0),
+                                    ButtonDesc::label(strings.updates_btn_retry_check)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Md),
+                                    SettingsEvent::UpdateCheckRequested,
+                                );
+                            });
+                        }
+                        _ => {}
+                    },
+                    |extras| {
+                        // 只读 / 外部受管权限提示。
+                        if is_read_only {
+                            let hint = match &upd.phase {
+                                UpdatePhaseState::ExternallyManaged { manager_hint }
+                                    if !manager_hint.trim().is_empty() =>
+                                {
+                                    manager_hint.as_str()
+                                }
+                                _ => strings.updates_readonly_hint,
+                            };
+                            extras.text_muted(
+                                mix_key(mod_key, 0x1A),
+                                hint,
+                                typography::font_size::CAPTION,
+                            );
+                        }
+
+                        // ReadyToRestart UAC 提权提示。
+                        if let UpdatePhaseState::ReadyToRestart {
+                            target_version,
+                            requires_elevation,
+                        } = &upd.phase
+                        {
+                            let ready_line = if *requires_elevation
+                                || upd.install_capability
+                                    == UpdateInstallCapability::RequiresElevationUac
+                            {
+                                format!("{target_version} — {}", strings.updates_uac_hint)
                             } else {
-                                notes_col.col_stretch(mix_key(mod_key, 0x27), 8.0, |list| {
-                                    for (g_idx, group) in sanitized_groups.iter().enumerate() {
-                                        let g_key = mix_key(mod_key, 0x300 + g_idx as u64);
-                                        if !group.heading.is_empty() {
-                                            list.text_primary(
-                                                mix_key(g_key, 0x1),
-                                                group.heading.as_str(),
-                                                typography::font_size::BODY,
-                                                typography::weight::SEMIBOLD,
-                                            );
-                                        }
-                                        for (i_idx, item) in group.items.iter().enumerate() {
-                                            list.text_muted(
-                                                mix_key(g_key, 0x10 + i_idx as u64),
-                                                format!("- {item}"),
-                                                typography::font_size::CAPTION,
-                                            );
-                                        }
-                                    }
-                                });
-                            }
-                        });
+                                target_version.clone()
+                            };
+                            extras.text_muted(
+                                mix_key(mod_key, 0x1B),
+                                ready_line,
+                                typography::font_size::CAPTION,
+                            );
+                        }
                     },
                 );
-            });
-        });
-    }
 
-    // 2.1 手动下载引导 SettingsExpander（默认折叠、失败态自动展开，支持复制与浏览器打开）。
-    if upd.download_links.has_any() || matches!(upd.phase, UpdatePhaseState::Failed { .. }) {
-        let manual_expanded = upd.effective_manual_download_expanded();
-        col.settings_card_group(mix_key(mod_key, 0x28), |group| {
-            group.unscoped(|ui| {
-                ui.bind_action(
-                    SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
-                    SettingsEvent::UpdateManualDownloadToggled(!manual_expanded),
-                );
-                ui.settings_expander_with_icon_slot(
-                    SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
-                    SettingsIconSlot::fluent(FluentIcon::Link),
-                    strings.updates_manual_download_title,
-                    strings.updates_manual_download_subtitle,
-                    manual_expanded,
-                    |body| {
-                        let slots: [(u32, &str, Option<&str>); 3] = [
-                            (
-                                0,
-                                strings.updates_link_mirror_label,
-                                upd.download_links.mirror_url.as_deref(),
-                            ),
-                            (
-                                1,
-                                strings.updates_link_direct_label,
-                                upd.download_links.direct_url.as_deref(),
-                            ),
-                            (
-                                2,
-                                strings.updates_link_release_page_label,
-                                upd.download_links.release_page_url.as_deref(),
-                            ),
-                        ];
-                        let mut rendered_any = false;
-                        for (slot_idx, label, maybe_url) in slots {
-                            let Some(url) = maybe_url.map(str::trim).filter(|u| !u.is_empty())
-                            else {
-                                continue;
-                            };
-                            rendered_any = true;
-                            let url_owned = url.to_owned();
-                            let row_key = mix_key(mod_key, 0x290 + u64::from(slot_idx));
-                            body.row(row_key, label, url, |right, _| {
-                                right.row_start(mix_key(row_key, 0x1), 6.0, |btns| {
-                                    btns.unscoped(|btn_ui| {
-                                        btn_ui.button_action(
-                                            encode_action_key(KIND_UPDATE_COPY_LINK, slot_idx),
-                                            ButtonDesc::label(strings.updates_btn_copy_link)
-                                                .variant(ButtonVariant::Secondary)
-                                                .size(ButtonSize::Sm)
-                                                .shell_icon(FluentIcon::Copy),
-                                            SettingsEvent::UpdateCopyDownloadLinkRequested(
-                                                url_owned.clone(),
-                                            ),
+                if has_conditional_detail {
+                    // 1.1 本地手动导入未校验远端哈希提示横幅（AlertDesc Warning InfoBar）。
+                    if has_local_unverified_warning {
+                        let mut alert_layout = RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(68.0));
+                        alert_layout.flex_shrink = 0.0;
+                        top_band.add_with_layout(
+                            mix_key(mod_key, 0x17),
+                            alert_layout,
+                            AlertDesc::new(
+                                Rect::ZERO,
+                                Severity::Warning,
+                                strings.updates_local_unverified_title,
+                            )
+                            .with_message(strings.updates_local_unverified_desc),
+                        );
+                    }
+
+                    // 1.2 独立下载进度状态卡（Downloading / Paused）。
+                    match &upd.phase {
+                        UpdatePhaseState::Downloading {
+                            target_version,
+                            downloaded_bytes,
+                            total_bytes,
+                            bytes_per_sec,
+                            progress_percent,
+                            stage_detail,
+                            active_mirror_name,
+                        } => {
+                            render_update_progress_card(
+                                top_band,
+                                mix_key(mod_key, 0x18),
+                                strings,
+                                FluentIcon::Download,
+                                &format!("{} {target_version}", strings.updates_progress_title),
+                                stage_detail.as_str(),
+                                *downloaded_bytes,
+                                *total_bytes,
+                                Some(*bytes_per_sec),
+                                *progress_percent,
+                                active_mirror_name.as_deref(),
+                                upd.active_delta.as_ref(),
+                                false,
+                            );
+                        }
+                        UpdatePhaseState::Paused {
+                            target_version,
+                            downloaded_bytes,
+                            total_bytes,
+                            progress_percent,
+                            active_mirror_name,
+                        } => {
+                            render_update_progress_card(
+                                top_band,
+                                mix_key(mod_key, 0x18),
+                                strings,
+                                FluentIcon::Pause,
+                                &format!(
+                                    "{} {target_version}",
+                                    strings.updates_progress_paused_title
+                                ),
+                                strings.updates_status_paused_hint,
+                                *downloaded_bytes,
+                                *total_bytes,
+                                None,
+                                *progress_percent,
+                                active_mirror_name.as_deref(),
+                                upd.active_delta.as_ref(),
+                                true,
+                            );
+                        }
+                        _ => {}
+                    }
+
+                    // 1.3 失败态错误卡组（AlertDesc InfoBar + 规范收编的网络设置标准设置卡操作位，消除裸飘小按钮）。
+                    if let UpdatePhaseState::Failed {
+                        summary,
+                        diagnostic_detail,
+                        is_network_related,
+                        can_resume,
+                        retry_count,
+                        active_mirror_name,
+                    } = &upd.phase
+                    {
+                        let mut msg_parts: Vec<String> = Vec::new();
+                        if let Some(detail) = diagnostic_detail
+                            .as_deref()
+                            .filter(|d| !d.trim().is_empty())
+                        {
+                            msg_parts.push(detail.trim().to_owned());
+                        }
+                        if *retry_count > 0 {
+                            msg_parts.push(format!(
+                                "{}: {}",
+                                strings.updates_failed_retry_count, retry_count
+                            ));
+                        }
+                        if let Some(mirror) = active_mirror_name
+                            .as_deref()
+                            .filter(|m| !m.trim().is_empty())
+                        {
+                            msg_parts.push(format!(
+                                "{}: {}",
+                                strings.updates_metric_mirror,
+                                mirror.trim()
+                            ));
+                        }
+                        if *can_resume {
+                            msg_parts.push(strings.updates_failed_can_resume_hint.to_owned());
+                        }
+                        let message = msg_parts.join(" | ");
+                        let alert_h = if message.is_empty() { 48.0 } else { 68.0 };
+
+                        top_band.settings_card_group(mix_key(mod_key, 0x1B0), |group| {
+                            let mut alert_layout = RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(alert_h));
+                            alert_layout.flex_shrink = 0.0;
+                            let mut alert_desc =
+                                AlertDesc::new(Rect::ZERO, Severity::Error, summary.as_str());
+                            if !message.is_empty() {
+                                alert_desc = alert_desc.with_message(message);
+                            }
+                            group.unscoped(|ui| {
+                                ui.add_with_layout(
+                                    mix_key(mod_key, 0x1C),
+                                    alert_layout,
+                                    alert_desc,
+                                );
+                            });
+
+                            if *is_network_related
+                                || active_mirror_name.is_some()
+                                || *retry_count > 0
+                            {
+                                group.card(
+                                    mix_key(mod_key, 0x1E),
+                                    SettingsIconSlot::fluent(FluentIcon::Globe),
+                                    strings.network_title,
+                                    strings.network_description,
+                                    |right, _| {
+                                        right.unscoped(|ui| {
+                                            ui.button_action(
+                                                encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
+                                                ButtonDesc::label(strings.updates_btn_open_network)
+                                                    .variant(ButtonVariant::Secondary)
+                                                    .size(ButtonSize::Md),
+                                                SettingsEvent::ModuleNavigated {
+                                                    module_id: SettingsModuleId::Builtin(
+                                                        BuiltinSettingsModule::Network,
+                                                    ),
+                                                    subpage_id: None,
+                                                },
+                                            );
+                                        });
+                                    },
+                                );
+                            }
+                        });
+                    }
+
+                    // 1.4 发现新版本时的增量收益展示 + 默认折叠的脱敏 Release Notes。
+                    if let UpdatePhaseState::Available {
+                        target_version,
+                        published_date,
+                        delta,
+                        release_notes,
+                        raw_release_notes,
+                    } = &upd.phase
+                    {
+                        let delta_title = if delta.is_incremental {
+                            strings.updates_delta_title
+                        } else {
+                            strings.updates_delta_full_title
+                        };
+                        let date_suffix = published_date
+                            .as_deref()
+                            .map(|d| format!(" ({d})"))
+                            .unwrap_or_default();
+                        let delta_summary = if delta.is_incremental && delta.full_package_bytes > 0
+                        {
+                            format!(
+                                "{target_version}{date_suffix} | {} / {} (-{}%, {} skipped)",
+                                format_bytes_human(delta.download_bytes),
+                                format_bytes_human(delta.full_package_bytes),
+                                delta.saved_percent(),
+                                delta.skipped_components
+                            )
+                        } else {
+                            format!(
+                                "{target_version}{date_suffix} | {}",
+                                format_bytes_human(delta.download_bytes)
+                            )
+                        };
+
+                        // 渲染前二次防呆净化器（纯内存确定性过滤）。
+                        let allowed_repo = upd.allowed_release_repo.as_deref();
+                        let sanitized_groups = if !release_notes.is_empty() {
+                            sanitize_release_notes_groups(release_notes, allowed_repo)
+                        } else if let Some(raw_md) = raw_release_notes.as_deref() {
+                            sanitize_release_notes_markdown(raw_md, allowed_repo)
+                        } else {
+                            Vec::new()
+                        };
+
+                        top_band.settings_card_group(mix_key(mod_key, 0x20), |group| {
+                            group.card(
+                                mix_key(mod_key, 0x21),
+                                SettingsIconSlot::fluent(FluentIcon::Package),
+                                delta_title,
+                                delta_summary,
+                                |right, _| {
+                                    if delta.is_incremental && delta.saved_percent() > 0 {
+                                        right.badge(
+                                            mix_key(mod_key, 0x22),
+                                            BadgeDesc::new(
+                                                Rect::ZERO,
+                                                format!("-{}%", delta.saved_percent()),
+                                            )
+                                            .variant(BadgeVariant::Success),
                                         );
-                                        btn_ui.button_action(
-                                            encode_action_key(KIND_UPDATE_OPEN_LINK, slot_idx),
-                                            ButtonDesc::label(strings.updates_btn_open_link)
-                                                .variant(ButtonVariant::Subtle)
-                                                .size(ButtonSize::Sm)
-                                                .shell_icon(FluentIcon::ExternalLink),
-                                            SettingsEvent::UpdateOpenDownloadLinkRequested(
-                                                url_owned,
+                                    }
+                                },
+                            );
+
+                            group.unscoped(|ui| {
+                                ui.bind_action(
+                                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+                                    SettingsEvent::UpdateReleaseNotesToggled(
+                                        !upd.release_notes_expanded,
+                                    ),
+                                );
+                                ui.settings_expander_with_icon_slot(
+                                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+                                    SettingsIconSlot::fluent(FluentIcon::FileText),
+                                    strings.updates_release_notes_title,
+                                    strings.updates_release_notes_subtitle,
+                                    upd.release_notes_expanded,
+                                    |body| {
+                                        body.custom_row(mix_key(mod_key, 0x25), |notes_col| {
+                                            if sanitized_groups.is_empty() {
+                                                notes_col.text_muted(
+                                                    mix_key(mod_key, 0x26),
+                                                    strings.updates_release_notes_empty,
+                                                    typography::font_size::BODY,
+                                                );
+                                            } else {
+                                                notes_col.col_stretch(
+                                                    mix_key(mod_key, 0x27),
+                                                    8.0,
+                                                    |list| {
+                                                        for (g_idx, group) in
+                                                            sanitized_groups.iter().enumerate()
+                                                        {
+                                                            let g_key = mix_key(
+                                                                mod_key,
+                                                                0x300 + g_idx as u64,
+                                                            );
+                                                            if !group.heading.is_empty() {
+                                                                list.text_primary(
+                                                                    mix_key(g_key, 0x1),
+                                                                    group.heading.as_str(),
+                                                                    typography::font_size::BODY,
+                                                                    typography::weight::SEMIBOLD,
+                                                                );
+                                                            }
+                                                            for (i_idx, item) in
+                                                                group.items.iter().enumerate()
+                                                            {
+                                                                list.text_muted(
+                                                                    mix_key(
+                                                                        g_key,
+                                                                        0x10 + i_idx as u64,
+                                                                    ),
+                                                                    format!("- {item}"),
+                                                                    typography::font_size::CAPTION,
+                                                                );
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    },
+                                );
+                            });
+                        });
+                    }
+                } else {
+                    // 无条件态详情块时，Hero（14px 底距）直接衔接「更多选项（More options）」分节。
+                    render_updates_more_options_section(
+                        top_band, mod_key, state, view_state, strings, hooks,
+                    );
+                }
+            });
+
+            // 区块 2（当存在条件态详情块时，以 32px 跨节距衔接）：Win11「更多选项（More options）」分节。
+            if has_conditional_detail {
+                render_updates_more_options_section(
+                    root, mod_key, state, view_state, strings, hooks,
+                );
+            }
+
+            // 区块 3（32px 跨节距）：「手动下载链接」与默认折叠的「从本地安装包更新」同级 SettingsExpander 卡片组（3px 同节卡距）。
+            let (effective_path, expected_sha256) = resolve_local_package_inputs(state, view_state);
+            let install_disabled = is_busy || is_read_only || effective_path.is_empty();
+            let show_manual_download = upd.download_links.has_any()
+                || matches!(upd.phase, UpdatePhaseState::Failed { .. });
+            let manual_expanded = upd.effective_manual_download_expanded();
+
+            root.settings_card_group(mix_key(mod_key, 0x28), |group| {
+                if show_manual_download {
+                    group.unscoped(|ui| {
+                        ui.bind_action(
+                            SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+                            SettingsEvent::UpdateManualDownloadToggled(!manual_expanded),
+                        );
+                        ui.settings_expander_with_icon_slot(
+                            SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+                            SettingsIconSlot::fluent(FluentIcon::Link),
+                            strings.updates_manual_download_title,
+                            strings.updates_manual_download_subtitle,
+                            manual_expanded,
+                            |body| {
+                                let slots: [(u32, &str, Option<&str>); 3] = [
+                                    (
+                                        0,
+                                        strings.updates_link_mirror_label,
+                                        upd.download_links.mirror_url.as_deref(),
+                                    ),
+                                    (
+                                        1,
+                                        strings.updates_link_direct_label,
+                                        upd.download_links.direct_url.as_deref(),
+                                    ),
+                                    (
+                                        2,
+                                        strings.updates_link_release_page_label,
+                                        upd.download_links.release_page_url.as_deref(),
+                                    ),
+                                ];
+                                let mut rendered_any = false;
+                                for (slot_idx, label, maybe_url) in slots {
+                                    let Some(url) =
+                                        maybe_url.map(str::trim).filter(|u| !u.is_empty())
+                                    else {
+                                        continue;
+                                    };
+                                    rendered_any = true;
+                                    let url_owned = url.to_owned();
+                                    let row_key = mix_key(mod_key, 0x290 + u64::from(slot_idx));
+                                    body.row(row_key, label, url, |right, _| {
+                                        right.row_start(mix_key(row_key, 0x1), 6.0, |btns| {
+                                            btns.unscoped(|btn_ui| {
+                                                btn_ui.button_action(
+                                                    encode_action_key(
+                                                        KIND_UPDATE_COPY_LINK,
+                                                        slot_idx,
+                                                    ),
+                                                    ButtonDesc::label(
+                                                        strings.updates_btn_copy_link,
+                                                    )
+                                                    .variant(ButtonVariant::Secondary)
+                                                    .size(ButtonSize::Sm)
+                                                    .shell_icon(FluentIcon::Copy),
+                                                    SettingsEvent::UpdateCopyDownloadLinkRequested(
+                                                        url_owned.clone(),
+                                                    ),
+                                                );
+                                                btn_ui.button_action(
+                                                    encode_action_key(
+                                                        KIND_UPDATE_OPEN_LINK,
+                                                        slot_idx,
+                                                    ),
+                                                    ButtonDesc::label(
+                                                        strings.updates_btn_open_link,
+                                                    )
+                                                    .variant(ButtonVariant::Subtle)
+                                                    .size(ButtonSize::Sm)
+                                                    .shell_icon(FluentIcon::ExternalLink),
+                                                    SettingsEvent::UpdateOpenDownloadLinkRequested(
+                                                        url_owned,
+                                                    ),
+                                                );
+                                            });
+                                        });
+                                    });
+                                }
+                                if !rendered_any {
+                                    body.custom_row(mix_key(mod_key, 0x29F), |empty_col| {
+                                        empty_col.text_muted(
+                                            mix_key(mod_key, 0x2A0),
+                                            strings.updates_manual_download_empty,
+                                            typography::font_size::CAPTION,
+                                        );
+                                    });
+                                }
+                            },
+                        );
+                    });
+                }
+
+                // 默认折叠的「从本地安装包更新」SettingsExpander（合规 FolderOpen 图标、59px/45px 标准边距、ButtonSize::Md）。
+                group.unscoped(|ui| {
+                    ui.bind_action(
+                        SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
+                        SettingsEvent::UpdateLocalPackageToggled(!upd.local_package_expanded),
+                    );
+                    ui.settings_expander_with_icon_slot(
+                        SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
+                        SettingsIconSlot::fluent(FluentIcon::FolderOpen),
+                        strings.updates_local_package_title,
+                        strings.updates_local_package_subtitle,
+                        upd.local_package_expanded,
+                        |body| {
+                            body.custom_row(mix_key(mod_key, 0x32), |row| {
+                                let mut picker_desc = PathPickerDesc::file(effective_path.clone())
+                                    .with_placeholder(
+                                        strings.updates_local_package_path_placeholder,
+                                    )
+                                    .with_browse_tooltip(
+                                        strings.updates_local_package_browse_tooltip,
+                                    )
+                                    .with_disabled(is_busy || is_read_only);
+                                picker_desc.auto_validate = !effective_path.is_empty();
+                                row.unscoped(|picker_ui| {
+                                    picker_ui.bind_action(
+                                        PathPickerDesc::browse_key(
+                                            SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+                                        ),
+                                        SettingsEvent::UpdateBrowseLocalPackageRequested,
+                                    );
+                                    picker_ui.path_picker(
+                                        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+                                        picker_desc,
+                                    );
+                                });
+                            });
+                            body.custom_row(mix_key(mod_key, 0x33), |row| {
+                                let mut row_desc = RawNodeDesc::container()
+                                    .row()
+                                    .width(Dim::percent(100.0))
+                                    .align(Align::Center)
+                                    .gap(8.0);
+                                row_desc.flex_shrink = 0.0;
+                                row.container(mix_key(mod_key, 0x34), row_desc, |ctrls| {
+                                    ctrls.unscoped(|ctrl_ui| {
+                                        let mut sha_layout = RawNodeDesc::container()
+                                            .height(Dim::px(typography::geometry::INPUT_HEIGHT))
+                                            .flex_grow(1.0);
+                                        sha_layout.min_width = Dim::px(0.0);
+                                        let mut sha_desc = TextInputDesc::new(Rect::ZERO)
+                                            .placeholder(
+                                                strings.updates_local_package_sha256_placeholder,
+                                            );
+                                        sha_desc.disabled = is_busy || is_read_only;
+                                        ctrl_ui.add_with_layout(
+                                            SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+                                            sha_layout,
+                                            sha_desc,
+                                        );
+
+                                        let install_key =
+                                            encode_action_key(KIND_UPDATE_INSTALL_LOCAL_PACKAGE, 0);
+                                        let install_btn =
+                                            ButtonDesc::label(strings.updates_btn_verify_install)
+                                                .variant(ButtonVariant::Primary)
+                                                .size(ButtonSize::Md);
+                                        let mut btn_layout = RawNodeDesc::container()
+                                            .height(Dim::px(ButtonSize::Md.height()));
+                                        btn_layout.flex_shrink = 0.0;
+                                        if !install_disabled {
+                                            ctrl_ui.bind_action(
+                                                install_key,
+                                                SettingsEvent::UpdateInstallLocalPackageRequested {
+                                                    path: effective_path.clone(),
+                                                    expected_sha256: expected_sha256.clone(),
+                                                },
+                                            );
+                                        }
+                                        ctrl_ui.add_with_layout(
+                                            install_key,
+                                            btn_layout,
+                                            DisabledButtonWidget::new(
+                                                install_btn,
+                                                install_disabled,
                                             ),
                                         );
                                     });
                                 });
                             });
-                        }
-                        if !rendered_any {
-                            body.custom_row(mix_key(mod_key, 0x29F), |empty_col| {
-                                empty_col.text_muted(
-                                    mix_key(mod_key, 0x2A0),
-                                    strings.updates_manual_download_empty,
-                                    typography::font_size::CAPTION,
-                                );
-                            });
-                        }
-                    },
-                );
-            });
-        });
-    }
-
-    // 2.2 内联「从本地安装包更新」卡片（PathPickerDesc + 可选 SHA-256 + 校验并安装，零磁盘 I/O）。
-    {
-        let (effective_path, expected_sha256) = resolve_local_package_inputs(state, view_state);
-        let install_disabled = is_busy || is_read_only || effective_path.is_empty();
-        col.settings_card(mix_key(mod_key, 0x30), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x31),
-                FluentIcon::Archive,
-                strings.updates_local_package_title,
-                strings.updates_local_package_subtitle,
-                hl("updates.local_package"),
-                |_, _| {},
-            );
-            card.custom_row(mix_key(mod_key, 0x32), |row| {
-                let mut picker_desc = PathPickerDesc::file(effective_path.clone())
-                    .with_placeholder(strings.updates_local_package_path_placeholder)
-                    .with_browse_tooltip(strings.updates_local_package_browse_tooltip)
-                    .with_disabled(is_busy || is_read_only);
-                picker_desc.auto_validate = !effective_path.is_empty();
-                row.unscoped(|ui| {
-                    ui.bind_action(
-                        PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY),
-                        SettingsEvent::UpdateBrowseLocalPackageRequested,
-                    );
-                    ui.path_picker(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, picker_desc);
-                });
-            });
-            card.custom_row(mix_key(mod_key, 0x33), |row| {
-                row.row_start(mix_key(mod_key, 0x34), 8.0, |ctrls| {
-                    ctrls.unscoped(|ui| {
-                        let mut sha_layout = RawNodeDesc::container()
-                            .height(Dim::px(typography::geometry::INPUT_HEIGHT))
-                            .flex_grow(1.0);
-                        sha_layout.min_width = Dim::px(0.0);
-                        let mut sha_desc = TextInputDesc::new(Rect::ZERO)
-                            .placeholder(strings.updates_local_package_sha256_placeholder);
-                        sha_desc.disabled = is_busy || is_read_only;
-                        ui.add_with_layout(
-                            SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
-                            sha_layout,
-                            sha_desc,
-                        );
-                        let install_key = encode_action_key(KIND_UPDATE_INSTALL_LOCAL_PACKAGE, 0);
-                        let install_btn = ButtonDesc::label(strings.updates_btn_verify_install)
-                            .variant(if install_disabled {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Primary
-                            })
-                            .size(ButtonSize::Sm)
-                            .shell_icon(FluentIcon::Shield);
-                        if install_disabled {
-                            ui.button(install_key, install_btn);
-                        } else {
-                            ui.button_action(
-                                install_key,
-                                install_btn,
-                                SettingsEvent::UpdateInstallLocalPackageRequested {
-                                    path: effective_path.clone(),
-                                    expected_sha256: expected_sha256.clone(),
-                                },
-                            );
-                        }
-                    });
-                });
-            });
-        });
-    }
-
-    // 3. 更新偏好设置卡片组（发布通道 + 自动检查开关卡 + 退出时自动应用开关卡，显式图标齐备）。
-    col.settings_card_group(mix_key(mod_key, 0x40), |group| {
-        group.card_highlighted(
-            mix_key(mod_key, 0x41),
-            SettingsIconSlot::fluent(FluentIcon::Tag),
-            strings.updates_channel_label,
-            "",
-            hl("updates.channel"),
-            |right, _| {
-                let options = vec![
-                    strings.updates_channel_stable.to_owned(),
-                    strings.updates_channel_beta.to_owned(),
-                    strings.updates_channel_nightly.to_owned(),
-                ];
-                let selected = match upd.channel {
-                    UpdateChannel::Stable => 0,
-                    UpdateChannel::Beta => 1,
-                    UpdateChannel::Nightly => 2,
-                    UpdateChannel::Custom(_) => 0,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let auto_check = upd.auto_check;
-                let apply_on_exit = upd.apply_on_exit;
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, desc, move |idx| {
-                        let channel = match idx {
-                            1 => UpdateChannel::Beta,
-                            2 => UpdateChannel::Nightly,
-                            _ => UpdateChannel::Stable,
-                        };
-                        SettingsEvent::UpdateSettingsChanged {
-                            channel,
-                            auto_check,
-                            apply_on_exit,
-                        }
-                    });
-                });
-            },
-        );
-
-        group.toggle_card_highlighted(
-            mix_key(mod_key, 0x42),
-            SettingsIconSlot::fluent(FluentIcon::Refresh),
-            strings.updates_auto_check_label,
-            "",
-            hl("updates.auto_check"),
-            |right, _| {
-                let k = encode_action_key(KIND_UPDATE_AUTO_CHECK, 0);
-                let ev = SettingsEvent::UpdateSettingsChanged {
-                    channel: upd.channel.clone(),
-                    auto_check: !upd.auto_check,
-                    apply_on_exit: upd.apply_on_exit,
-                };
-                right.unscoped(|ui| {
-                    ui.bind_action(k, ev);
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", upd.auto_check)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                        },
                     );
                 });
-            },
-        );
+            });
 
-        group.toggle_card(
-            mix_key(mod_key, 0x43),
-            SettingsIconSlot::fluent(FluentIcon::Rocket),
-            strings.updates_apply_on_exit_label,
-            "",
-            |right, _| {
-                let k = encode_action_key(KIND_UPDATE_APPLY_ON_EXIT, 0);
-                let ev = SettingsEvent::UpdateSettingsChanged {
-                    channel: upd.channel.clone(),
-                    auto_check: upd.auto_check,
-                    apply_on_exit: !upd.apply_on_exit,
-                };
-                right.unscoped(|ui| {
-                    ui.bind_action(k, ev);
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", upd.apply_on_exit)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
-                    );
-                });
-            },
-        );
-    });
-
-    // 4. 宿主扩展插槽（额外选项与底部区块）。
-    hooks.render_slot(col, SettingsExtensionSlot::UpdatesExtraOptions);
-    hooks.render_slot(col, SettingsExtensionSlot::UpdatesFooterSections);
+            // 区块 4：宿主底部扩展插槽。
+            hooks.render_slot(root, SettingsExtensionSlot::UpdatesFooterSections);
+        },
+    );
 }
 
 /// 将禁用状态透传给内部 [`UiWidget`] 的轻量包装器（用于空态「清空全部决策」等禁用按钮）。
@@ -5719,6 +6161,29 @@ mod tests {
         assert_eq!(idle_hero_rect.size, checking_hero_rect.size);
         assert_eq!(idle_btn_rect, checking_btn_rect);
 
+        // Win11 更新页节奏：Hero 底距 14px → 「更多选项」分节标题（8px 下距 + 3px 同节卡距）→ 32px 跨节距 → 本地包折叠卡。
+        let hero_row_rect = rt_upd
+            .widget_rect(unbound_app::mix_key(hero_key, 0x4e20_0001))
+            .unwrap();
+        let more_sec_key = unbound_app::mix_key(upd_mod, 0x40);
+        let more_sec_rect = rt_upd.widget_rect(more_sec_key).unwrap();
+        assert!(
+            (more_sec_rect.origin.y - hero_row_rect.max().y - 14.0).abs() < 0.5,
+            "Hero row bottom to More options section top must be 14px: hero_row={hero_row_rect:?}, more_sec={more_sec_rect:?}"
+        );
+        let more_sec_node = rt_upd
+            .world()
+            .get(rt_upd.world().find_key(more_sec_key).unwrap())
+            .unwrap();
+        assert_eq!(more_sec_node.desc.gap_row, 8.0);
+        let offline_group_rect = rt_upd
+            .widget_rect(unbound_app::mix_key(upd_mod, 0x28))
+            .unwrap();
+        assert!(
+            (offline_group_rect.origin.y - more_sec_rect.max().y - 32.0).abs() < 0.5,
+            "More options section bottom to offline/manual expander group top must be 32px: more_sec={more_sec_rect:?}, offline={offline_group_rect:?}"
+        );
+
         // 更新偏好自动检查开关卡最小高 70px
         let auto_check_row = rt_upd
             .world()
@@ -5815,6 +6280,20 @@ mod tests {
             rt.widget_rect(unbound_app::mix_key(upd_mod, 0x18))
                 .is_some()
         );
+        // 「从本地安装包更新」默认折叠：仅显示 SettingsExpander 头卡，内部控件隐藏。
+        assert!(
+            rt.widget_rect(super::SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY)
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(super::SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY)
+                .is_none()
+        );
+
+        // 展开「从本地安装包更新」后渲染路径选择器、SHA-256 输入框与 ButtonSize::Md（32px）主按钮。
+        rt.state_mut().0.updates.local_package_expanded = true;
+        rt.request_full_rebuild();
+        let _ = rt.frame(0.008);
         assert!(
             rt.widget_rect(super::SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY)
                 .is_some()
@@ -5823,12 +6302,15 @@ mod tests {
             rt.widget_rect(super::SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY)
                 .is_some()
         );
-        assert!(
-            rt.widget_rect(encode_action_key(
+        let install_btn_rect = rt
+            .widget_rect(encode_action_key(
                 super::KIND_UPDATE_INSTALL_LOCAL_PACKAGE,
-                0
+                0,
             ))
-            .is_some()
+            .expect("local package verify & install button rect");
+        assert_eq!(
+            install_btn_rect.size.y,
+            unbound_widgets::ButtonSize::Md.height()
         );
 
         // 2. Paused: Resume primary + Cancel secondary + standalone progress card.
@@ -5884,9 +6366,22 @@ mod tests {
             rt.widget_rect(unbound_app::mix_key(upd_mod, 0x1C))
                 .is_some()
         );
+        let open_net_rect = rt
+            .widget_rect(encode_action_key(super::KIND_UPDATE_OPEN_NETWORK, 0))
+            .expect("failed network settings button rect");
+        assert_eq!(
+            open_net_rect.size.y,
+            unbound_widgets::ButtonSize::Md.height()
+        );
+        let failed_alert_rect = rt
+            .widget_rect(unbound_app::mix_key(upd_mod, 0x1C))
+            .expect("failed alert rect");
+        let failed_net_card_rect = rt
+            .widget_rect(unbound_app::mix_key(upd_mod, 0x1E))
+            .expect("failed network settings card rect");
         assert!(
-            rt.widget_rect(encode_action_key(super::KIND_UPDATE_OPEN_NETWORK, 0))
-                .is_some()
+            (failed_net_card_rect.origin.y - failed_alert_rect.max().y - 3.0).abs() < 0.5,
+            "Failed AlertDesc and network settings card must be stacked with 3px gap"
         );
         assert!(
             rt.widget_rect(super::SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY)
@@ -5951,5 +6446,195 @@ mod tests {
         let media_desc = super::build_preview_card(&config, &state);
         assert_eq!(media_desc.background_mode, BackgroundMode::Slideshow);
         assert!((media_desc.blur_strength - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_viewports() {
+        use crate::state::{MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView};
+        use unbound_abi::Dim;
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        };
+        use unbound_math::Vec2;
+
+        struct NetworkMirrorTestApp;
+        impl Application for NetworkMirrorTestApp {
+            type State = (SettingsState, SettingsViewState, SettingsRegistry);
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                let mut state = SettingsState::default();
+                state.network.mirror_rules = vec![
+                    MirrorRuleView {
+                        id: "builtin-gh-proxy".to_owned(),
+                        name: "GitHub Public Mirror Acceleration Rule With Very Long Title For Narrow Layout Verification".to_owned(),
+                        enabled: true,
+                        source_hosts: vec![
+                            "github.com".to_owned(),
+                            "raw.githubusercontent.com".to_owned(),
+                            "objects.githubusercontent.com".to_owned(),
+                        ],
+                        mode: MirrorRewriteMode::PrefixWrap,
+                        target: "https://mirror-primary.example.invalid/proxy/".to_owned(),
+                        priority: 10,
+                        bypass_proxy: true,
+                        fallback_to_origin: true,
+                        builtin: true,
+                        probe_status: MirrorProbeStatus::Failed {
+                            reason: "HTTP 502 Bad Gateway upstream timeout after 15000ms".to_owned(),
+                        },
+                    },
+                    MirrorRuleView {
+                        id: "custom-mirror-2".to_owned(),
+                        name: "Secondary Mirror".to_owned(),
+                        enabled: false,
+                        source_hosts: vec!["github.com".to_owned()],
+                        mode: MirrorRewriteMode::HostReplace,
+                        target: "https://mirror-secondary.example.invalid".to_owned(),
+                        priority: 20,
+                        bypass_proxy: false,
+                        fallback_to_origin: true,
+                        builtin: false,
+                        probe_status: MirrorProbeStatus::Reachable { latency_ms: 145 },
+                    },
+                ];
+                let mut view_state = SettingsViewState::new();
+                view_state.active_module =
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+                let registry = SettingsRegistry::with_default_modules();
+                (state, view_state, registry)
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut hooks = super::NoopSettingsHooks;
+                let mut vs = state.1.clone();
+                super::render_settings_view(
+                    ui,
+                    0x9500_0001,
+                    &super::SettingsViewConfig::default(),
+                    &state.0,
+                    &mut vs,
+                    &state.2,
+                    &mut hooks,
+                );
+            }
+        }
+
+        let mod_key = unbound_app::mix_key(0x9500_0001, 0x0e70_0100);
+        let row0_key = unbound_app::mix_key(mod_key, 0x400);
+        let exp0_key = super::settings_mirror_rule_expander_key(0);
+        let exp1_key = super::settings_mirror_rule_expander_key(1);
+
+        for viewport in [Vec2::new(900.0, 720.0), Vec2::new(1920.0, 1080.0)] {
+            let mut rt = AppRuntime::new(NetworkMirrorTestApp, viewport);
+            let _ = rt.frame(0.0);
+
+            // 1. 折叠态：头卡存在、核心内联控件（徽标 + 测速 + 启用开关）存在且与文本列零重叠，子行未渲染。
+            let hdr0_node = rt
+                .world()
+                .get(rt.world().find_key(exp0_key).unwrap())
+                .unwrap();
+            assert_eq!(hdr0_node.desc.min_height, Dim::px(68.0));
+            let text_col_rect = rt
+                .widget_rect(unbound_app::mix_key(exp0_key, 0x5E77_0003))
+                .unwrap();
+            let right_box_rect = rt
+                .widget_rect(unbound_app::mix_key(exp0_key, 0x5E77_0006))
+                .unwrap();
+            assert!(
+                text_col_rect.origin.x + text_col_rect.size.x <= right_box_rect.origin.x + 0.5,
+                "viewport {:?}: expander header text_col right ({}) must not overlap right controls left ({})",
+                viewport,
+                text_col_rect.origin.x + text_col_rect.size.x,
+                right_box_rect.origin.x
+            );
+            assert!(
+                rt.widget_rect(unbound_app::mix_key(row0_key, 0x2))
+                    .is_some()
+            );
+            assert!(
+                rt.widget_rect(encode_action_key(super::KIND_MIRROR_PROBE_ONE, 0))
+                    .is_some()
+            );
+            assert!(
+                rt.widget_rect(encode_action_key(super::KIND_MIRROR_TOGGLE_ENABLED, 0))
+                    .is_some()
+            );
+            // 折叠态不渲染展开子行与子行内控件。
+            assert!(
+                rt.widget_rect(unbound_app::mix_key(row0_key, 0x10))
+                    .is_none()
+            );
+            assert!(
+                rt.widget_rect(encode_action_key(super::KIND_MIRROR_TOGGLE_MODE, 0))
+                    .is_none()
+            );
+
+            // 相邻两条规则折叠卡组间距为 3px（SETTINGS_CARD_STACK_GAP）。
+            let group_node = rt
+                .world()
+                .get(
+                    rt.world()
+                        .find_key(unbound_app::mix_key(mod_key, 0x30))
+                        .unwrap(),
+                )
+                .unwrap();
+            assert_eq!(group_node.desc.gap_row, 3.0);
+            assert!(rt.widget_rect(exp1_key).is_some());
+
+            // 2. 通过解码器切换规则 0 展开态并重绘，验证 5 条标准 50px / dx=59px / right=45px 子行。
+            let (state, view_state, registry) = rt.state_mut();
+            let decoded =
+                super::SettingsActionDecoder::decode(exp0_key, state, view_state, registry);
+            assert!(decoded.is_none());
+            assert!(
+                view_state
+                    .is_section_expanded(&super::mirror_rule_section_key("builtin-gh-proxy", 0))
+            );
+
+            rt.request_full_rebuild();
+            let _ = rt.frame(0.016);
+
+            for sub_offset in [0x10u64, 0x11, 0x12, 0x13, 0x14] {
+                let sub_key = unbound_app::mix_key(row0_key, sub_offset);
+                let sub_node = rt
+                    .world()
+                    .get(
+                        rt.world()
+                            .find_key(sub_key)
+                            .expect("expanded subrow must exist"),
+                    )
+                    .unwrap();
+                assert_eq!(sub_node.desc.min_height, Dim::px(50.0));
+                assert_eq!(sub_node.desc.padding.left, 59.0);
+                assert_eq!(sub_node.desc.padding.right, 45.0);
+            }
+
+            assert!(
+                rt.widget_rect(encode_action_key(super::KIND_MIRROR_TOGGLE_MODE, 0))
+                    .is_some()
+            );
+            assert!(
+                rt.widget_rect(encode_action_key(super::KIND_MIRROR_TOGGLE_BYPASS, 0))
+                    .is_some()
+            );
+            assert!(
+                rt.widget_rect(encode_action_key(super::KIND_MIRROR_TOGGLE_FALLBACK, 0))
+                    .is_some()
+            );
+            assert!(
+                rt.widget_rect(encode_action_key(super::KIND_MIRROR_MOVE_DOWN, 0))
+                    .is_some()
+            );
+            assert!(
+                rt.widget_rect(encode_action_key(super::KIND_MIRROR_REMOVE, 0))
+                    .is_some()
+            );
+        }
     }
 }

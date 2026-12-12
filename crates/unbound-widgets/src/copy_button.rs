@@ -9,7 +9,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -17,6 +17,7 @@ use unbound_theme::Token;
 
 use crate::elided_text::{ElideMode, ElideResult, elide_text_with_measure};
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
+use crate::selectable_text::ReadOnlyTextSelection;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TEXT_INPUT_RADIUS, TextEditState};
 use crate::tooltip::TooltipDesc;
@@ -24,6 +25,203 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 复制成功瞬态反馈的默认持续时长（毫秒）。
 pub const COPY_FEEDBACK_DURATION_MS: u32 = 1500;
+
+/// 提示家族内置紧凑复制按钮正方形边长（逻辑像素）。
+pub const NOTICE_COPY_BUTTON_SIZE: f32 = 24.0;
+
+/// 按提示家族统一规范拼接可复制全文：
+/// 同时存在非空标题与正文时以换行符拼接（`title + "\n" + message`），否则返回非空单段。
+#[must_use]
+pub fn format_copyable_notice_text(title: &str, message: &str) -> String {
+    match (title.is_empty(), message.is_empty()) {
+        (false, false) => format!("{title}\n{message}"),
+        (false, true) => title.to_owned(),
+        (true, false) => message.to_owned(),
+        (true, true) => String::new(),
+    }
+}
+
+/// 提示家族通用内置复制按钮与划词选区状态机（复用 [`CopyButtonState`] 的 1500ms 勾选反馈与 [`ReadOnlyTextSelection`]）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NoticeCopyState {
+    copy_button: CopyButtonState,
+    pending_clipboard_copy: Option<String>,
+    selection: ReadOnlyTextSelection,
+}
+
+impl NoticeCopyState {
+    /// 创建默认提示复制与选区状态机。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            copy_button: CopyButtonState::new(),
+            pending_clipboard_copy: None,
+            selection: ReadOnlyTextSelection::new(),
+        }
+    }
+
+    /// 访问内部 [`CopyButtonState`] 状态机。
+    #[must_use]
+    pub const fn copy_button(&self) -> &CopyButtonState {
+        &self.copy_button
+    }
+
+    /// 访问只读文本划词选区状态机。
+    #[must_use]
+    pub const fn selection(&self) -> &ReadOnlyTextSelection {
+        &self.selection
+    }
+
+    /// 可变访问只读文本划词选区状态机。
+    pub fn selection_mut(&mut self) -> &mut ReadOnlyTextSelection {
+        &mut self.selection
+    }
+
+    /// 当前是否存在非空划词选区。
+    #[must_use]
+    pub const fn has_selection(&self) -> bool {
+        self.selection.has_selection()
+    }
+
+    /// 返回当前选中的文本切片；若无非空选区则返回 `None`。
+    #[must_use]
+    pub fn selected_text<'a>(&self, full_text: &'a str) -> Option<&'a str> {
+        self.selection.selected_text(full_text)
+    }
+
+    /// 选中整条提示文本。
+    pub fn select_all(&mut self, full_text: &str) -> bool {
+        self.selection.select_all(full_text)
+    }
+
+    /// 清空当前划词选区。
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection.clear()
+    }
+
+    /// 将当前非空选区文本排入系统剪贴板写入队列；无选区时返回 `None`。
+    pub fn queue_copy_selection(&mut self, full_text: &str) -> Option<String> {
+        let selected = self.selection.selected_text(full_text)?.to_owned();
+        self.pending_clipboard_copy = Some(selected.clone());
+        Some(selected)
+    }
+
+    /// 当前是否处于 1500ms 已复制勾选反馈期。
+    #[must_use]
+    pub const fn is_copied(&self) -> bool {
+        self.copy_button.is_copied()
+    }
+
+    /// 排队一次整条提示文本复制请求并立即进入 1500ms 勾选反馈态。
+    pub fn queue_copy(&mut self, payload: impl Into<String>) -> String {
+        let text = payload.into();
+        self.pending_clipboard_copy = Some(text.clone());
+        self.copy_button.mark_copied();
+        text
+    }
+
+    /// 取出待写入系统剪贴板的挂起文本（由应用运行时消费）。
+    pub fn take_pending_clipboard_copy(&mut self) -> Option<String> {
+        self.pending_clipboard_copy.take()
+    }
+
+    /// 推进勾选反馈倒计时 `dt_ms` 毫秒；状态从已复制回落为常态时返回 `true`。
+    pub fn tick(&mut self, dt_ms: u32) -> bool {
+        self.copy_button.tick(dt_ms)
+    }
+
+    /// 立即重置为未复制常态并清空挂起队列与文本选区。
+    pub fn reset(&mut self) {
+        self.copy_button.reset();
+        self.pending_clipboard_copy = None;
+        let _ = self.selection.clear();
+    }
+}
+
+/// 为提示家族发射紧凑型一键复制按钮（固定 3 个图元：1 个底板 + 2 条图标线段，24 态与反馈态图元数恒定）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_compact_copy_button(
+    rect: Rect,
+    z: u16,
+    copied: bool,
+    control: ControlState,
+    opacity: f32,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let (fill, border, icon_color) = if control.disabled {
+        (Token::NONE, Token::NONE, Token::TEXT_DISABLED)
+    } else if copied {
+        (Token::SUCCESS_SOFT, Token::SUCCESS, Token::SUCCESS)
+    } else if control.phase == PointerPhase::Pressed {
+        (Token::PRESSED, Token::NONE, Token::TEXT_PRIMARY)
+    } else if control.phase == PointerPhase::Hovered {
+        (Token::CONTROL_HOVER, Token::NONE, Token::TEXT_PRIMARY)
+    } else {
+        (Token::NONE, Token::NONE, Token::TEXT_SECONDARY)
+    };
+
+    let start = primitives.len();
+    primitives.push(outlined(
+        rect,
+        COPY_CONTROL_RADIUS,
+        fill,
+        border,
+        1.0,
+        0.0,
+        z,
+    ));
+
+    let cx = rect.origin.x + rect.width() * 0.5;
+    let cy = rect.origin.y + rect.height() * 0.5;
+    let icon_z = z.saturating_add(1);
+    if copied {
+        curve_stroke(
+            [cx - 3.5, cy],
+            [cx - 1.0, cy + 2.5],
+            1.5,
+            icon_color,
+            icon_z,
+            primitives,
+            payloads,
+        );
+        curve_stroke(
+            [cx - 1.0, cy + 2.5],
+            [cx + 4.0, cy - 2.5],
+            1.5,
+            icon_color,
+            icon_z,
+            primitives,
+            payloads,
+        );
+    } else {
+        curve_stroke(
+            [cx - 3.0, cy - 2.5],
+            [cx + 3.0, cy - 2.5],
+            1.4,
+            icon_color,
+            icon_z,
+            primitives,
+            payloads,
+        );
+        curve_stroke(
+            [cx - 3.0, cy + 2.5],
+            [cx + 3.0, cy + 2.5],
+            1.4,
+            icon_color,
+            icon_z,
+            primitives,
+            payloads,
+        );
+    }
+
+    if opacity < 1.0 {
+        for prim in &mut primitives[start..] {
+            prim.z_and_opacity =
+                GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), opacity.clamp(0.0, 1.0));
+        }
+    }
+}
 
 /// 控件标准圆角半径（对齐 WinUI `ControlCornerRadius = 4`）。
 const COPY_CONTROL_RADIUS: f32 = 4.0;
@@ -295,6 +493,7 @@ pub fn emit_copy_button(
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), r)
             .with_shape(Shape::Rounded {
                 radii: [COPY_CONTROL_RADIUS; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });
@@ -732,6 +931,7 @@ pub fn emit_read_only_input(
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), r)
             .with_shape(Shape::Rounded {
                 radii: [TEXT_INPUT_RADIUS; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Text)
     });
@@ -790,6 +990,41 @@ mod tests {
         assert!(st.tick(500));
         assert!(!st.is_copied());
         assert_eq!(st.status_label(), "Copy");
+    }
+
+    #[test]
+    fn format_copyable_notice_text_joins_title_and_message_cleanly() {
+        assert_eq!(
+            format_copyable_notice_text("Warning", "Disk almost full"),
+            "Warning\nDisk almost full"
+        );
+        assert_eq!(format_copyable_notice_text("Only title", ""), "Only title");
+        assert_eq!(
+            format_copyable_notice_text("", "Only message"),
+            "Only message"
+        );
+        assert_eq!(format_copyable_notice_text("", ""), "");
+    }
+
+    #[test]
+    fn notice_copy_state_queues_payload_and_resets_after_1500ms() {
+        let mut st = NoticeCopyState::new();
+        assert!(!st.is_copied());
+        assert_eq!(st.take_pending_clipboard_copy(), None);
+
+        let queued = st.queue_copy("Title\nBody");
+        assert_eq!(queued, "Title\nBody");
+        assert!(st.is_copied());
+        assert_eq!(
+            st.take_pending_clipboard_copy().as_deref(),
+            Some("Title\nBody")
+        );
+        assert_eq!(st.take_pending_clipboard_copy(), None);
+
+        assert!(!st.tick(1499));
+        assert!(st.is_copied());
+        assert!(st.tick(1));
+        assert!(!st.is_copied());
     }
 
     #[test]

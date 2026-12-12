@@ -187,6 +187,7 @@ pub fn emit_ink_presenter(
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded {
                     radii: [LAYER_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Crosshair)
         }),

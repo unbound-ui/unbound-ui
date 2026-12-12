@@ -192,6 +192,19 @@ impl ComputeStage {
         ]
     }
 
+    /// 首帧 2D UI 渲染必需的最小 Tier 0 计算阶段集合（不含按需懒编译的 `MtsdfPack`）。
+    #[must_use]
+    pub const fn tier0() -> [Self; 6] {
+        [
+            Self::Cull,
+            Self::Scatter,
+            Self::SortHist,
+            Self::SortScan,
+            Self::SortScatter,
+            Self::Indirect,
+        ]
+    }
+
     #[must_use]
     pub fn module(self) -> shader::ShaderModule {
         match self {
@@ -260,16 +273,29 @@ impl<T: Copy> FormatPipelineCache<T> {
         }
     }
 
+    pub(crate) const fn empty() -> Self {
+        Self {
+            default_format: vk::Format::UNDEFINED,
+            default_set: None,
+            variants: Vec::new(),
+        }
+    }
+
     /// 查找或按需构建指定颜色附件格式对应的管线集合。
     pub(crate) fn get_or_try_insert_with<E>(
         &mut self,
         format: vk::Format,
         build: impl FnOnce(vk::Format) -> Result<T, E>,
     ) -> Result<T, E> {
-        if format == self.default_format {
-            if let Some(default_set) = self.default_set {
+        if let Some(default_set) = self.default_set {
+            if format == self.default_format {
                 return Ok(default_set);
             }
+        } else {
+            let created = build(format)?;
+            self.default_format = format;
+            self.default_set = Some(created);
+            return Ok(created);
         }
         if let Some((_, cached)) = self.variants.iter().find(|(f, _)| *f == format) {
             return Ok(*cached);
@@ -277,6 +303,16 @@ impl<T: Copy> FormatPipelineCache<T> {
         let created = build(format)?;
         self.variants.push((format, created));
         Ok(created)
+    }
+
+    #[must_use]
+    pub(crate) const fn default_format(&self) -> vk::Format {
+        self.default_format
+    }
+
+    #[must_use]
+    pub(crate) const fn default_set(&self) -> Option<T> {
+        self.default_set
     }
 
     /// 已懒缓存的非默认格式变体数量。
@@ -291,7 +327,24 @@ impl<T: Copy> FormatPipelineCache<T> {
     }
 }
 
+/// 首帧必需的最小 Tier 0 图形管线集合（仅 2 条：`uber_normal` + `opaque_core`）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Tier0GraphicsPipelines {
+    uber_normal: vk::Pipeline,
+    opaque_core: vk::Pipeline,
+}
+
+/// 按需懒编译的 Tier 1 图形管线集合（非首帧混合模式与后景双 Pass 合成）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Tier1GraphicsPipelines {
+    uber_additive: vk::Pipeline,
+    uber_alpha_erase: vk::Pipeline,
+    backdrop_erase: vk::Pipeline,
+    backdrop: vk::Pipeline,
+}
+
 /// 供按格式懒构建图形管线变体复用的 6 个图形着色器模块。
+#[derive(Copy, Clone)]
 struct GraphicsShaderModules {
     uber_vert: vk::ShaderModule,
     uber_frag: vk::ShaderModule,
@@ -299,6 +352,337 @@ struct GraphicsShaderModules {
     opaque_core_frag: vk::ShaderModule,
     backdrop_vert: vk::ShaderModule,
     backdrop_frag: vk::ShaderModule,
+}
+
+struct Tier1Slot<T> {
+    destroyed: bool,
+    value: Option<T>,
+}
+
+impl<T> Default for Tier1Slot<T> {
+    fn default() -> Self {
+        Self {
+            destroyed: false,
+            value: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tier1GraphicsMap {
+    destroyed: bool,
+    by_format: std::collections::HashMap<vk::Format, Tier1GraphicsPipelines>,
+}
+
+/// 线程安全的 Tier 1 管线懒编译注册表。
+///
+/// 按功能组拆分独立互斥锁：主线程按需懒编译与后台 `warmup_tier1_pipelines` 预热
+/// 共享同一 `VkPipelineCache` 与注册表，确保绝不重复编译且销毁期零竞态。
+struct Tier1PipelineRegistry {
+    graphics_layout: vk::PipelineLayout,
+    compute_layout: vk::PipelineLayout,
+    blur_layout: vk::PipelineLayout,
+    video_layout: vk::PipelineLayout,
+    graphics_shaders: GraphicsShaderModules,
+    blur: std::sync::Mutex<Tier1Slot<[vk::Pipeline; 4]>>,
+    video_convert: std::sync::Mutex<Tier1Slot<vk::Pipeline>>,
+    mtsdf_pack: std::sync::Mutex<Tier1Slot<vk::Pipeline>>,
+    graphics: std::sync::Mutex<Tier1GraphicsMap>,
+    compile_count: std::sync::atomic::AtomicU32,
+}
+
+// SAFETY: 内部仅持有不可变 Vulkan 句柄（`u64`）与受 `Mutex`/`AtomicU32` 保护的管线槽位，
+// 且 Vulkan 规范保证 `vkCreate*Pipelines` 在不同线程共享 `VkDevice` 与 `VkPipelineCache` 时线程安全。
+unsafe impl Send for Tier1PipelineRegistry {}
+unsafe impl Sync for Tier1PipelineRegistry {}
+
+impl Tier1PipelineRegistry {
+    fn new(
+        graphics_layout: vk::PipelineLayout,
+        compute_layout: vk::PipelineLayout,
+        blur_layout: vk::PipelineLayout,
+        video_layout: vk::PipelineLayout,
+        graphics_shaders: GraphicsShaderModules,
+    ) -> Self {
+        Self {
+            graphics_layout,
+            compute_layout,
+            blur_layout,
+            video_layout,
+            graphics_shaders,
+            blur: std::sync::Mutex::new(Tier1Slot::default()),
+            video_convert: std::sync::Mutex::new(Tier1Slot::default()),
+            mtsdf_pack: std::sync::Mutex::new(Tier1Slot::default()),
+            graphics: std::sync::Mutex::new(Tier1GraphicsMap::default()),
+            compile_count: std::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    fn ensure_blur(&self, gpu: &Gpu) -> Result<[vk::Pipeline; 4], GpuError> {
+        let mut guard = self.blur.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.destroyed {
+            return Ok([vk::Pipeline::null(); 4]);
+        }
+        if let Some(cached) = guard.value {
+            return Ok(cached);
+        }
+        let modules = [
+            shader_module(gpu, shader::blur_down())?,
+            shader_module(gpu, shader::blur_up())?,
+            shader_module(gpu, shader::backdrop_blur_down())?,
+            shader_module(gpu, shader::backdrop_blur_up())?,
+        ];
+        let infos = [
+            vk::ComputePipelineCreateInfo::default()
+                .stage(
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::COMPUTE)
+                        .module(modules[0])
+                        .name(c"main"),
+                )
+                .layout(self.blur_layout),
+            vk::ComputePipelineCreateInfo::default()
+                .stage(
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::COMPUTE)
+                        .module(modules[1])
+                        .name(c"main"),
+                )
+                .layout(self.blur_layout),
+            vk::ComputePipelineCreateInfo::default()
+                .stage(
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::COMPUTE)
+                        .module(modules[2])
+                        .name(c"main"),
+                )
+                .layout(self.blur_layout),
+            vk::ComputePipelineCreateInfo::default()
+                .stage(
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::COMPUTE)
+                        .module(modules[3])
+                        .name(c"main"),
+                )
+                .layout(self.blur_layout),
+        ];
+        // SAFETY: 着色器模块、布局与管线缓存均存活，且持锁期间未销毁。
+        let res = unsafe {
+            let built = gpu
+                .device
+                .create_compute_pipelines(gpu.pipeline_cache(), &infos, None)
+                .map_err(|(_, e)| GpuError::from(e));
+            for m in modules {
+                gpu.device.destroy_shader_module(m, None);
+            }
+            built
+        }?;
+        let arr = [res[0], res[1], res[2], res[3]];
+        guard.value = Some(arr);
+        self.compile_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(arr)
+    }
+
+    fn ensure_video_convert(&self, gpu: &Gpu) -> Result<vk::Pipeline, GpuError> {
+        let mut guard = self.video_convert.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.destroyed {
+            return Ok(vk::Pipeline::null());
+        }
+        if let Some(cached) = guard.value {
+            return Ok(cached);
+        }
+        let module = shader_module(gpu, shader::VIDEO_CONVERT_COMP)?;
+        let stage_info = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::COMPUTE)
+            .module(module)
+            .name(c"main");
+        // SAFETY: 着色器模块、布局与管线缓存均存活，且持锁期间未销毁。
+        let res = unsafe {
+            let built = gpu
+                .device
+                .create_compute_pipelines(
+                    gpu.pipeline_cache(),
+                    &[vk::ComputePipelineCreateInfo::default()
+                        .stage(stage_info)
+                        .layout(self.video_layout)],
+                    None,
+                )
+                .map_err(|(_, e)| GpuError::from(e));
+            gpu.device.destroy_shader_module(module, None);
+            built
+        }?;
+        let pipeline = res[0];
+        guard.value = Some(pipeline);
+        self.compile_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(pipeline)
+    }
+
+    fn ensure_mtsdf_pack(&self, gpu: &Gpu) -> Result<vk::Pipeline, GpuError> {
+        let mut guard = self.mtsdf_pack.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.destroyed {
+            return Ok(vk::Pipeline::null());
+        }
+        if let Some(cached) = guard.value {
+            return Ok(cached);
+        }
+        let module = shader_module(gpu, ComputeStage::MtsdfPack.module())?;
+        let stage_info = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::COMPUTE)
+            .module(module)
+            .name(c"main");
+        // SAFETY: 着色器模块、布局与管线缓存均存活，且持锁期间未销毁。
+        let res = unsafe {
+            let built = gpu
+                .device
+                .create_compute_pipelines(
+                    gpu.pipeline_cache(),
+                    &[vk::ComputePipelineCreateInfo::default()
+                        .stage(stage_info)
+                        .layout(self.compute_layout)],
+                    None,
+                )
+                .map_err(|(_, e)| GpuError::from(e));
+            gpu.device.destroy_shader_module(module, None);
+            built
+        }?;
+        let pipeline = res[0];
+        guard.value = Some(pipeline);
+        self.compile_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(pipeline)
+    }
+
+    fn get_tier1_graphics(&self, format: vk::Format) -> Option<Tier1GraphicsPipelines> {
+        let guard = self.graphics.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.destroyed {
+            return None;
+        }
+        guard.by_format.get(&format).copied()
+    }
+
+    fn ensure_tier1_graphics(
+        &self,
+        gpu: &Gpu,
+        format: vk::Format,
+    ) -> Result<Tier1GraphicsPipelines, GpuError> {
+        let mut guard = self.graphics.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.destroyed {
+            return Ok(Tier1GraphicsPipelines {
+                uber_additive: vk::Pipeline::null(),
+                uber_alpha_erase: vk::Pipeline::null(),
+                backdrop_erase: vk::Pipeline::null(),
+                backdrop: vk::Pipeline::null(),
+            });
+        }
+        if let Some(&cached) = guard.by_format.get(&format) {
+            return Ok(cached);
+        }
+        // SAFETY: 布局、着色器模块与管线缓存均存活，且持锁期间未销毁。
+        let built = unsafe {
+            build_tier1_graphics_pipelines(
+                &gpu.device,
+                gpu.pipeline_cache(),
+                self.graphics_layout,
+                self.blur_layout,
+                &self.graphics_shaders,
+                format,
+            )?
+        };
+        guard.by_format.insert(format, built);
+        self.compile_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(built)
+    }
+
+    fn warmup_all(&self, gpu: &Gpu, color_format: vk::Format) -> Result<(), GpuError> {
+        let _ = self.ensure_blur(gpu)?;
+        let _ = self.ensure_video_convert(gpu)?;
+        let _ = self.ensure_mtsdf_pack(gpu)?;
+        if color_format != vk::Format::UNDEFINED {
+            let _ = self.ensure_tier1_graphics(gpu, color_format)?;
+        }
+        let _ = gpu.flush_pipeline_cache();
+        Ok(())
+    }
+
+    unsafe fn destroy(&self, device: &ash::Device) {
+        {
+            let mut guard = self.blur.lock().unwrap_or_else(|e| e.into_inner());
+            guard.destroyed = true;
+            if let Some(pipes) = guard.value.take() {
+                for pipe in pipes {
+                    if pipe != vk::Pipeline::null() {
+                        device.destroy_pipeline(pipe, None);
+                    }
+                }
+            }
+        }
+        {
+            let mut guard = self.video_convert.lock().unwrap_or_else(|e| e.into_inner());
+            guard.destroyed = true;
+            if let Some(pipe) = guard.value.take()
+                && pipe != vk::Pipeline::null()
+            {
+                device.destroy_pipeline(pipe, None);
+            }
+        }
+        {
+            let mut guard = self.mtsdf_pack.lock().unwrap_or_else(|e| e.into_inner());
+            guard.destroyed = true;
+            if let Some(pipe) = guard.value.take()
+                && pipe != vk::Pipeline::null()
+            {
+                device.destroy_pipeline(pipe, None);
+            }
+        }
+        {
+            let mut guard = self.graphics.lock().unwrap_or_else(|e| e.into_inner());
+            guard.destroyed = true;
+            for (_, set) in guard.by_format.drain() {
+                for pipe in [
+                    set.uber_additive,
+                    set.uber_alpha_erase,
+                    set.backdrop_erase,
+                    set.backdrop,
+                ] {
+                    if pipe != vk::Pipeline::null() {
+                        device.destroy_pipeline(pipe, None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 可跨线程发送的 Tier 1 管线后台空闲预热句柄。
+///
+/// 供首帧呈现（First Present）完成后在后台低优先级线程中调用 [`Self::run`]，
+/// 与主线程按需懒编译共享同一 [`vk::PipelineCache`] 且保证零重复编译。
+#[derive(Clone)]
+pub struct Tier1WarmupHandle {
+    gpu: std::sync::Arc<Gpu>,
+    registry: std::sync::Arc<Tier1PipelineRegistry>,
+    color_format: vk::Format,
+}
+
+impl core::fmt::Debug for Tier1WarmupHandle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Tier1WarmupHandle")
+            .field("color_format", &self.color_format)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Tier1WarmupHandle {
+    /// 在当前线程执行 Tier 1 管线预热并持久化更新后的管线缓存。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn run(self) -> Result<(), GpuError> {
+        self.registry.warmup_all(&self.gpu, self.color_format)
+    }
 }
 
 /// 所有图形/计算管线以及按在飞帧槽位分配的 Bindless 描述符集。
@@ -340,10 +724,12 @@ pub struct Pipelines {
     pub video_layout: vk::PipelineLayout,
     /// 视频 YUV/HDR 转换计算管线（`video_convert.comp`）。
     pub video_convert: vk::Pipeline,
-    /// 供按窗口表面格式懒编译 4 条图形管线变体复用的着色器模块。
+    /// 供按窗口表面格式懒编译图形管线变体复用的着色器模块。
     graphics_shaders: GraphicsShaderModules,
-    /// 按颜色附件格式懒缓存的 4 条窗口图形管线变体。
-    format_cache: FormatPipelineCache<GraphicsPipelineSet>,
+    /// 按颜色附件格式懒缓存的 Tier 0 窗口图形管线变体（仅 2 条：`uber_normal` + `opaque_core`）。
+    format_cache: FormatPipelineCache<Tier0GraphicsPipelines>,
+    /// 线程安全的 Tier 1 管线懒编译与后台预热注册表。
+    tier1: std::sync::Arc<Tier1PipelineRegistry>,
     /// 默认线性过滤 + 边缘钳制采样器（`LINEAR` + `CLAMP_TO_EDGE`）。
     pub sampler: vk::Sampler,
     /// 最近邻过滤 + 边缘钳制采样器（`NEAREST` + `CLAMP_TO_EDGE`，高倍像素检视用）。
@@ -387,16 +773,44 @@ fn shader_module(gpu: &Gpu, module: shader::ShaderModule) -> Result<vk::ShaderMo
 }
 
 impl Pipelines {
-    /// 针对给定的颜色附件格式构建所有管线。
+    /// 针对默认颜色附件格式（[`COLOR_FORMAT`]）仅构建首帧必需的 Tier 0 最小管线集。
     ///
     /// # Errors
     /// 透传 Vulkan 调用错误。
     pub fn new(gpu: &Gpu) -> Result<Self, GpuError> {
-        // SAFETY: 仅创建资源；所有对象均归返回的结构体所有，并由 `destroy` 统一销毁。
-        unsafe { Self::new_inner(gpu) }
+        Self::new_for_format(gpu, Some(COLOR_FORMAT))
     }
 
-    unsafe fn new_inner(gpu: &Gpu) -> Result<Self, GpuError> {
+    /// 按实际交换链表面格式构建首帧必需的 Tier 0 最小管线集。
+    ///
+    /// 传入 `None` 时跳过构造期图形管线编译，留待首帧依据真实交换链格式按需编译 Tier 0，
+    /// 避免为未使用的默认格式多编冗余管线。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 调用错误。
+    pub fn new_for_format(gpu: &Gpu, initial_format: Option<vk::Format>) -> Result<Self, GpuError> {
+        // SAFETY: 仅创建资源；所有对象均归返回的结构体所有，并由 `destroy` 统一销毁。
+        unsafe { Self::new_inner(gpu, initial_format, None) }
+    }
+
+    /// 按指定格式构建 Tier 0 管线集，并将占位纹理初始化录制到外部启动合并批次中（零额外 `queue_wait_idle`）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 调用错误。
+    pub fn new_for_format_with_batch(
+        gpu: &Gpu,
+        initial_format: Option<vk::Format>,
+        batch: &mut crate::device::StartupUploadBatch<'_>,
+    ) -> Result<Self, GpuError> {
+        // SAFETY: 仅创建资源；所有对象均归返回的结构体所有，并由 `destroy` 统一销毁。
+        unsafe { Self::new_inner(gpu, initial_format, Some(batch)) }
+    }
+
+    unsafe fn new_inner(
+        gpu: &Gpu,
+        initial_format: Option<vk::Format>,
+        batch: Option<&mut crate::device::StartupUploadBatch<'_>>,
+    ) -> Result<Self, GpuError> {
         let device = &gpu.device;
         let empty = vk::DescriptorSetLayoutBinding::default();
 
@@ -479,29 +893,38 @@ impl Pipelines {
             backdrop_frag: shader_module(gpu, shader::backdrop_frag())?,
         };
 
-        // 计算管线
+        // Tier 0 计算管线：单次批量编译首帧必需的 6 条 2D 驱动管线（`MtsdfPack` 延后至 Tier 1）。
         let mut compute = [vk::Pipeline::null(); ComputeStage::COUNT];
-        for stage in ComputeStage::all() {
-            let module = shader_module(gpu, stage.module())?;
-            let stage_info = vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::COMPUTE)
-                .module(module)
-                .name(c"main");
-            let pipeline = device
-                .create_compute_pipelines(
-                    vk::PipelineCache::null(),
-                    &[vk::ComputePipelineCreateInfo::default()
-                        .stage(stage_info)
-                        .layout(compute_layout)],
-                    None,
-                )
-                .map_err(|(_, e)| GpuError::from(e))?[0];
+        let tier0_stages = ComputeStage::tier0();
+        let mut tier0_modules = [vk::ShaderModule::null(); 6];
+        for (idx, stage) in tier0_stages.iter().enumerate() {
+            tier0_modules[idx] = shader_module(gpu, stage.module())?;
+        }
+        let tier0_infos: Vec<vk::ComputePipelineCreateInfo> = tier0_modules
+            .iter()
+            .map(|&module| {
+                vk::ComputePipelineCreateInfo::default()
+                    .stage(
+                        vk::PipelineShaderStageCreateInfo::default()
+                            .stage(vk::ShaderStageFlags::COMPUTE)
+                            .module(module)
+                            .name(c"main"),
+                    )
+                    .layout(compute_layout)
+            })
+            .collect();
+        let tier0_compute_res = device
+            .create_compute_pipelines(gpu.pipeline_cache(), &tier0_infos, None)
+            .map_err(|(_, e)| GpuError::from(e));
+        for module in tier0_modules {
             device.destroy_shader_module(module, None);
-            compute[stage as usize] = pipeline;
+        }
+        let tier0_compute_pipes = tier0_compute_res?;
+        for (stage, pipe) in tier0_stages.iter().zip(tier0_compute_pipes) {
+            compute[*stage as usize] = pipe;
         }
 
-        // 背景模糊
-        // 一个源纹理采样器，一个目标存储图像。合成 Pass 复用同一布局（仅使用其中采样器）。
+        // 背景模糊布局（Tier 1 模糊计算管线与后景合成管线均延迟至首次使用或空闲预热再编译）。
         let blur_bindings = [
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
@@ -539,30 +962,7 @@ impl Pipelines {
             )
             .map_err(GpuError::from)?;
 
-        let make_compute = |module: shader::ShaderModule| -> Result<vk::Pipeline, GpuError> {
-            let module = shader_module(gpu, module)?;
-            let stage_info = vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::COMPUTE)
-                .module(module)
-                .name(c"main");
-            let pipeline = device
-                .create_compute_pipelines(
-                    vk::PipelineCache::null(),
-                    &[vk::ComputePipelineCreateInfo::default()
-                        .stage(stage_info)
-                        .layout(blur_layout)],
-                    None,
-                )
-                .map_err(|(_, e)| GpuError::from(e))?[0];
-            device.destroy_shader_module(module, None);
-            Ok(pipeline)
-        };
-        let blur_down = make_compute(shader::blur_down())?;
-        let blur_up = make_compute(shader::blur_up())?;
-        let backdrop_blur_down = make_compute(shader::backdrop_blur_down())?;
-        let backdrop_blur_up = make_compute(shader::backdrop_blur_up())?;
-
-        // 视频 YUV/HDR 至 RGBA8 计算转换管线（3 个只读采样平面 + 1 个只写存储图像）。
+        // 视频 YUV/HDR 至 RGBA8 计算转换布局（管线本体延后至 Tier 1 按需编译）。
         let video_bindings = [
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
@@ -604,42 +1004,44 @@ impl Pipelines {
                 None,
             )
             .map_err(GpuError::from)?;
-        let video_convert = {
-            let module = shader_module(gpu, shader::VIDEO_CONVERT_COMP)?;
-            let stage_info = vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::COMPUTE)
-                .module(module)
-                .name(c"main");
-            let pipeline = device
-                .create_compute_pipelines(
-                    vk::PipelineCache::null(),
-                    &[vk::ComputePipelineCreateInfo::default()
-                        .stage(stage_info)
-                        .layout(video_layout)],
-                    None,
-                )
-                .map_err(|(_, e)| GpuError::from(e))?[0];
-            device.destroy_shader_module(module, None);
-            pipeline
-        };
 
-        // 为默认离屏颜色格式（`B8G8R8A8_SRGB`）构建首组 4 条图形管线。
-        let default_graphics = build_graphics_pipeline_set(
-            device,
+        // Tier 0 图形管线：仅按实际颜色附件格式批量编译首帧必需的 2 条管线（`uber_normal` + `opaque_core`）。
+        let (uber_normal, opaque_core, format_cache) = if let Some(fmt) = initial_format {
+            let tier0 = build_tier0_graphics_pipelines(
+                device,
+                gpu.pipeline_cache(),
+                graphics_layout,
+                &graphics_shaders,
+                fmt,
+            )?;
+            (
+                tier0.uber_normal,
+                tier0.opaque_core,
+                FormatPipelineCache::new(fmt, tier0),
+            )
+        } else {
+            (
+                vk::Pipeline::null(),
+                vk::Pipeline::null(),
+                FormatPipelineCache::empty(),
+            )
+        };
+        let tier1 = std::sync::Arc::new(Tier1PipelineRegistry::new(
             graphics_layout,
+            compute_layout,
             blur_layout,
-            &graphics_shaders,
-            COLOR_FORMAT,
-        )?;
-        let GraphicsPipelineSet {
-            uber_normal,
-            uber_additive,
-            uber_alpha_erase,
-            opaque_core,
-            backdrop_erase,
-            backdrop,
-        } = default_graphics;
-        let format_cache = FormatPipelineCache::new(COLOR_FORMAT, default_graphics);
+            video_layout,
+            graphics_shaders,
+        ));
+        let uber_additive = vk::Pipeline::null();
+        let uber_alpha_erase = vk::Pipeline::null();
+        let backdrop_erase = vk::Pipeline::null();
+        let backdrop = vk::Pipeline::null();
+        let blur_down = vk::Pipeline::null();
+        let blur_up = vk::Pipeline::null();
+        let backdrop_blur_down = vk::Pipeline::null();
+        let backdrop_blur_up = vk::Pipeline::null();
+        let video_convert = vk::Pipeline::null();
 
         let frame_count_for_blur = gpu.frames_in_flight().max(1);
         let initial_blur_sets_per_slot = 16usize;
@@ -746,8 +1148,7 @@ impl Pipelines {
             TextureAddressMode::MirroredRepeat,
         )?;
 
-        let dummy_r8 = create_dummy_texture(gpu, vk::Format::R8_UNORM)?;
-        let dummy_rgba = create_dummy_texture(gpu, vk::Format::R8G8B8A8_UNORM)?;
+        let (dummy_r8, dummy_rgba) = create_dummy_textures_batched(gpu, batch)?;
 
         let pipelines = Self {
             graphics_layout,
@@ -777,6 +1178,7 @@ impl Pipelines {
             video_convert,
             graphics_shaders,
             format_cache,
+            tier1,
             sampler,
             sampler_nearest,
             sampler_linear_repeat,
@@ -1142,10 +1544,103 @@ impl Pipelines {
         gpu.device.update_descriptor_sets(&writes, &[]);
     }
 
-    /// 返回指定颜色附件格式对应的 4 条图形管线集合。
+    /// 按需懒编译 4 条模糊计算管线（`blur_down`、`blur_up`、`backdrop_blur_down`、`backdrop_blur_up`）
+    /// 并同步更新对应公开字段句柄。
     ///
-    /// 默认格式（[`COLOR_FORMAT`]）零开销直返；遇到 `R8G8B8A8_SRGB` 等替代窗口表面格式时，
-    /// 复用共享 `PipelineLayout` 与着色器模块懒构建并缓存一份变体。
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn ensure_blur_pipelines(&mut self, gpu: &Gpu) -> Result<[vk::Pipeline; 4], GpuError> {
+        let pipes = self.tier1.ensure_blur(gpu)?;
+        self.blur_down = pipes[0];
+        self.blur_up = pipes[1];
+        self.backdrop_blur_down = pipes[2];
+        self.backdrop_blur_up = pipes[3];
+        Ok(pipes)
+    }
+
+    /// 按需懒编译视频转换计算管线（`video_convert.comp`）并同步更新公开字段句柄。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn ensure_video_pipeline(&mut self, gpu: &Gpu) -> Result<vk::Pipeline, GpuError> {
+        let pipe = self.tier1.ensure_video_convert(gpu)?;
+        self.video_convert = pipe;
+        Ok(pipe)
+    }
+
+    /// 线程安全按需懒编译 `MtsdfPack` 计算管线（供 [`crate::sdf::SdfPipeline`] 复用）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn ensure_mtsdf_pack_pipeline(&self, gpu: &Gpu) -> Result<vk::Pipeline, GpuError> {
+        self.tier1.ensure_mtsdf_pack(gpu)
+    }
+
+    /// 仅确保指定颜色附件格式的 Tier 0 最小图形管线集（`uber_normal` + `opaque_core`）已编译。
+    ///
+    /// 若该格式的 Tier 1 管线此前已预热，则一并填入返回结构；否则 Tier 1 字段保持 `vk::Pipeline::null()`，
+    /// 避免首帧为未使用的混合模式或后景合成付出编译开销。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn graphics_tier0_for_format(
+        &mut self,
+        gpu: &Gpu,
+        format: vk::Format,
+    ) -> Result<GraphicsPipelineSet, GpuError> {
+        let graphics_layout = self.graphics_layout;
+        let shaders = &self.graphics_shaders;
+        let cache = gpu.pipeline_cache();
+        let was_empty = self.format_cache.default_set().is_none();
+        let tier0 = self.format_cache.get_or_try_insert_with(format, |fmt| {
+            // SAFETY: 布局、着色器模块与管线缓存均存活且在 `destroy` 前有效。
+            unsafe {
+                build_tier0_graphics_pipelines(&gpu.device, cache, graphics_layout, shaders, fmt)
+            }
+        })?;
+        if was_empty {
+            self.uber_normal = tier0.uber_normal;
+            self.opaque_core = tier0.opaque_core;
+        }
+        let tier1 = self.tier1.get_tier1_graphics(format);
+        Ok(GraphicsPipelineSet {
+            uber_normal: tier0.uber_normal,
+            uber_additive: tier1.map_or(vk::Pipeline::null(), |t| t.uber_additive),
+            uber_alpha_erase: tier1.map_or(vk::Pipeline::null(), |t| t.uber_alpha_erase),
+            opaque_core: tier0.opaque_core,
+            backdrop_erase: tier1.map_or(vk::Pipeline::null(), |t| t.backdrop_erase),
+            backdrop: tier1.map_or(vk::Pipeline::null(), |t| t.backdrop),
+        })
+    }
+
+    /// 确保指定颜色附件格式的完整 6 条图形管线（Tier 0 + Tier 1）均已编译。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn ensure_tier1_graphics_for_format(
+        &mut self,
+        gpu: &Gpu,
+        format: vk::Format,
+    ) -> Result<GraphicsPipelineSet, GpuError> {
+        let mut set = self.graphics_tier0_for_format(gpu, format)?;
+        let tier1 = self.tier1.ensure_tier1_graphics(gpu, format)?;
+        set.uber_additive = tier1.uber_additive;
+        set.uber_alpha_erase = tier1.uber_alpha_erase;
+        set.backdrop_erase = tier1.backdrop_erase;
+        set.backdrop = tier1.backdrop;
+        if format == self.format_cache.default_format() {
+            self.uber_additive = tier1.uber_additive;
+            self.uber_alpha_erase = tier1.uber_alpha_erase;
+            self.backdrop_erase = tier1.backdrop_erase;
+            self.backdrop = tier1.backdrop;
+        }
+        Ok(set)
+    }
+
+    /// 返回指定颜色附件格式对应的完整 6 条图形管线集合（Tier 0 + Tier 1）。
+    ///
+    /// 首帧常规渲染请优先调用 [`Self::graphics_tier0_for_format`] 以跳过未使用的 Tier 1 编译；
+    /// 本方法保留完整契约以兼容外部调用方与后景/边缘擦除路径。
     ///
     /// # Errors
     /// 透传 Vulkan 管线编译错误。
@@ -1154,15 +1649,83 @@ impl Pipelines {
         gpu: &Gpu,
         format: vk::Format,
     ) -> Result<GraphicsPipelineSet, GpuError> {
-        let graphics_layout = self.graphics_layout;
-        let blur_layout = self.blur_layout;
-        let shaders = &self.graphics_shaders;
-        self.format_cache.get_or_try_insert_with(format, |fmt| {
-            // SAFETY: 布局与着色器模块均归 `self` 所有且在 `destroy` 前保持存活。
-            unsafe {
-                build_graphics_pipeline_set(&gpu.device, graphics_layout, blur_layout, shaders, fmt)
-            }
-        })
+        self.ensure_tier1_graphics_for_format(gpu, format)
+    }
+
+    /// 线程安全的 Tier 1 管线空闲预热入口（供 First Present 之后触发）。
+    ///
+    /// 使用共享 `VkPipelineCache` 预热模糊（4 条）、视频转换、`MtsdfPack` 与指定格式的
+    /// 非首帧图形管线，与主线程按需编译并发执行时绝不重复编译，并在完成后原子持久化管线缓存。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn warmup_tier1_pipelines(
+        &self,
+        gpu: &Gpu,
+        color_format: vk::Format,
+    ) -> Result<(), GpuError> {
+        self.tier1.warmup_all(gpu, color_format)
+    }
+
+    /// 构造可跨线程发送到后台空闲线程执行的 [`Tier1WarmupHandle`]。
+    #[must_use]
+    pub fn tier1_warmup_handle(
+        &self,
+        gpu: std::sync::Arc<Gpu>,
+        color_format: vk::Format,
+    ) -> Tier1WarmupHandle {
+        Tier1WarmupHandle {
+            gpu,
+            registry: std::sync::Arc::clone(&self.tier1),
+            color_format,
+        }
+    }
+
+    /// 返回 4 条模糊计算管线是否已编译。
+    #[must_use]
+    pub fn is_tier1_blur_compiled(&self) -> bool {
+        self.tier1
+            .blur
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .value
+            .is_some()
+    }
+
+    /// 返回视频转换计算管线是否已编译。
+    #[must_use]
+    pub fn is_tier1_video_compiled(&self) -> bool {
+        self.tier1
+            .video_convert
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .value
+            .is_some()
+    }
+
+    /// 返回 `MtsdfPack` 计算管线是否已编译。
+    #[must_use]
+    pub fn is_tier1_mtsdf_pack_compiled(&self) -> bool {
+        self.tier1
+            .mtsdf_pack
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .value
+            .is_some()
+    }
+
+    /// 返回指定格式的 Tier 1 图形管线组是否已编译。
+    #[must_use]
+    pub fn is_tier1_graphics_compiled(&self, format: vk::Format) -> bool {
+        self.tier1.get_tier1_graphics(format).is_some()
+    }
+
+    /// 返回累计执行的 Tier 1 管线组实际编译次数（用于并发去重测试断言）。
+    #[must_use]
+    pub fn tier1_compile_count(&self) -> u32 {
+        self.tier1
+            .compile_count
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// 已懒缓存的非默认颜色格式管线变体数量。
@@ -1175,30 +1738,29 @@ impl Pipelines {
     /// 设备必须处于空闲状态。
     pub unsafe fn destroy(&self, gpu: &Gpu) {
         let device = &gpu.device;
-        device.destroy_pipeline(self.uber_normal, None);
-        device.destroy_pipeline(self.uber_additive, None);
-        device.destroy_pipeline(self.uber_alpha_erase, None);
-        device.destroy_pipeline(self.opaque_core, None);
+        // 先持锁关闭并销毁所有 Tier 1 管线，保证任何并发预热线程不会触碰即将销毁的布局与着色器模块。
+        self.tier1.destroy(device);
+        if let Some(default_set) = self.format_cache.default_set() {
+            if default_set.uber_normal != vk::Pipeline::null() {
+                device.destroy_pipeline(default_set.uber_normal, None);
+            }
+            if default_set.opaque_core != vk::Pipeline::null() {
+                device.destroy_pipeline(default_set.opaque_core, None);
+            }
+        }
         for (_, variant) in self.format_cache.variants() {
-            device.destroy_pipeline(variant.uber_normal, None);
-            device.destroy_pipeline(variant.uber_additive, None);
-            device.destroy_pipeline(variant.uber_alpha_erase, None);
-            device.destroy_pipeline(variant.opaque_core, None);
-            device.destroy_pipeline(variant.backdrop_erase, None);
-            device.destroy_pipeline(variant.backdrop, None);
+            if variant.uber_normal != vk::Pipeline::null() {
+                device.destroy_pipeline(variant.uber_normal, None);
+            }
+            if variant.opaque_core != vk::Pipeline::null() {
+                device.destroy_pipeline(variant.opaque_core, None);
+            }
         }
         for p in self.compute {
             if p != vk::Pipeline::null() {
                 device.destroy_pipeline(p, None);
             }
         }
-        device.destroy_pipeline(self.blur_down, None);
-        device.destroy_pipeline(self.blur_up, None);
-        device.destroy_pipeline(self.backdrop_blur_down, None);
-        device.destroy_pipeline(self.backdrop_blur_up, None);
-        device.destroy_pipeline(self.backdrop_erase, None);
-        device.destroy_pipeline(self.backdrop, None);
-        device.destroy_pipeline(self.video_convert, None);
         device.destroy_pipeline_layout(self.video_layout, None);
         device.destroy_descriptor_set_layout(self.video_set_layout, None);
         device.destroy_shader_module(self.graphics_shaders.uber_vert, None);
@@ -1231,30 +1793,34 @@ impl Pipelines {
     }
 }
 
-/// 针对指定颜色附件格式，复用共享布局与着色器模块构建 4 条图形管线。
-unsafe fn build_graphics_pipeline_set(
+/// 针对指定颜色附件格式，单次批量构建首帧必需的 2 条 Tier 0 图形管线（`uber_normal` + `opaque_core`）。
+unsafe fn build_tier0_graphics_pipelines(
     device: &ash::Device,
+    cache: vk::PipelineCache,
     graphics_layout: vk::PipelineLayout,
-    blur_layout: vk::PipelineLayout,
     shaders: &GraphicsShaderModules,
     color_format: vk::Format,
-) -> Result<GraphicsPipelineSet, GpuError> {
-    let vert_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::VERTEX)
-        .module(shaders.uber_vert)
-        .name(c"main");
-    let frag_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::FRAGMENT)
-        .module(shaders.uber_frag)
-        .name(c"main");
-    let opaque_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::FRAGMENT)
-        .module(shaders.opaque_core_frag)
-        .name(c"main");
-    let opaque_vert_stage = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::VERTEX)
-        .module(shaders.opaque_core_vert)
-        .name(c"main");
+) -> Result<Tier0GraphicsPipelines, GpuError> {
+    let uber_stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(shaders.uber_vert)
+            .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(shaders.uber_frag)
+            .name(c"main"),
+    ];
+    let opaque_stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(shaders.opaque_core_vert)
+            .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(shaders.opaque_core_frag)
+            .name(c"main"),
+    ];
 
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
     let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
@@ -1291,12 +1857,14 @@ unsafe fn build_graphics_pipeline_set(
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
     let color_formats = [color_format];
-    let mut rendering = vk::PipelineRenderingCreateInfo::default()
+    let mut uber_rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&color_formats)
+        .depth_attachment_format(DEPTH_FORMAT);
+    let mut depth_only_rendering = vk::PipelineRenderingCreateInfo::default()
         .color_attachment_formats(&color_formats)
         .depth_attachment_format(DEPTH_FORMAT);
 
-    // 混合状态
-    let alpha_blend = vk::PipelineColorBlendAttachmentState::default()
+    let alpha_blend = [vk::PipelineColorBlendAttachmentState::default()
         .blend_enable(true)
         .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
         .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
@@ -1304,8 +1872,118 @@ unsafe fn build_graphics_pipeline_set(
         .src_alpha_blend_factor(vk::BlendFactor::ONE)
         .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
         .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::RGBA);
-    let additive_blend = vk::PipelineColorBlendAttachmentState::default()
+        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let color_blend = vk::PipelineColorBlendStateCreateInfo::default()
+        .logic_op_enable(false)
+        .attachments(&alpha_blend);
+
+    // 不透明预 Pass 仍须声明与所属动态渲染 Pass 相同的附件格式，屏蔽颜色写入掩码以纯深度写入。
+    let masked_attachment = [vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(false)
+        .color_write_mask(vk::ColorComponentFlags::empty())];
+    let no_blend = vk::PipelineColorBlendStateCreateInfo::default()
+        .logic_op_enable(false)
+        .attachments(&masked_attachment);
+
+    let pipelines = device
+        .create_graphics_pipelines(
+            cache,
+            &[
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&uber_stages)
+                    .vertex_input_state(&vertex_input)
+                    .input_assembly_state(&input_assembly)
+                    .viewport_state(&viewport_state)
+                    .rasterization_state(&raster)
+                    .multisample_state(&multisample)
+                    .depth_stencil_state(&depth_test_no_write)
+                    .color_blend_state(&color_blend)
+                    .dynamic_state(&dynamic)
+                    .layout(graphics_layout)
+                    .push_next(&mut uber_rendering),
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&opaque_stages)
+                    .vertex_input_state(&vertex_input)
+                    .input_assembly_state(&input_assembly)
+                    .viewport_state(&viewport_state)
+                    .rasterization_state(&raster)
+                    .multisample_state(&multisample)
+                    .depth_stencil_state(&depth_write)
+                    .color_blend_state(&no_blend)
+                    .dynamic_state(&dynamic)
+                    .layout(graphics_layout)
+                    .push_next(&mut depth_only_rendering),
+            ],
+            None,
+        )
+        .map_err(|(_, e)| GpuError::from(e))?;
+
+    Ok(Tier0GraphicsPipelines {
+        uber_normal: pipelines[0],
+        opaque_core: pipelines[1],
+    })
+}
+
+/// 针对指定颜色附件格式，单次批量构建 4 条 Tier 1 图形管线（加色混合、边缘擦除与两 Pass 后景合成）。
+unsafe fn build_tier1_graphics_pipelines(
+    device: &ash::Device,
+    cache: vk::PipelineCache,
+    graphics_layout: vk::PipelineLayout,
+    blur_layout: vk::PipelineLayout,
+    shaders: &GraphicsShaderModules,
+    color_format: vk::Format,
+) -> Result<Tier1GraphicsPipelines, GpuError> {
+    let uber_stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(shaders.uber_vert)
+            .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(shaders.uber_frag)
+            .name(c"main"),
+    ];
+
+    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+    let strip_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+        .topology(vk::PrimitiveTopology::TRIANGLE_STRIP)
+        .primitive_restart_enable(false);
+    let tri_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+        .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+    let viewport_state = vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1);
+    let raster = vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .depth_bias_enable(false)
+        .line_width(1.0);
+    let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let depth_test_no_write = vk::PipelineDepthStencilStateCreateInfo::default()
+        .depth_test_enable(true)
+        .depth_write_enable(false)
+        .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL)
+        .depth_bounds_test_enable(false)
+        .stencil_test_enable(false);
+    let no_depth = vk::PipelineDepthStencilStateCreateInfo::default();
+    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+
+    let color_formats = [color_format];
+    let mut additive_rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&color_formats)
+        .depth_attachment_format(DEPTH_FORMAT);
+    let mut alpha_erase_rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&color_formats)
+        .depth_attachment_format(DEPTH_FORMAT);
+    let mut backdrop_erase_rendering =
+        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+    let mut backdrop_composite_rendering =
+        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+
+    let additive_blends = [vk::PipelineColorBlendAttachmentState::default()
         .blend_enable(true)
         .src_color_blend_factor(vk::BlendFactor::ONE)
         .dst_color_blend_factor(vk::BlendFactor::ONE)
@@ -1313,17 +1991,13 @@ unsafe fn build_graphics_pipeline_set(
         .src_alpha_blend_factor(vk::BlendFactor::ONE)
         .dst_alpha_blend_factor(vk::BlendFactor::ONE)
         .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::RGBA);
-    let blends = [alpha_blend];
-    let additive_blends = [additive_blend];
-    let color_blend = vk::PipelineColorBlendStateCreateInfo::default()
-        .logic_op_enable(false)
-        .attachments(&blends);
+        .color_write_mask(vk::ColorComponentFlags::RGBA)];
     let color_blend_additive = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
         .attachments(&additive_blends);
-    // Alpha-erase blend: preserves destination RGB and multiplies destination alpha by (1 - src_alpha).
-    let alpha_erase_blend = vk::PipelineColorBlendAttachmentState::default()
+
+    // 边缘羽化擦除混合：保留目标 RGB，仅将目标 Alpha 乘以 (1 - src_alpha)。
+    let alpha_erase_blends = [vk::PipelineColorBlendAttachmentState::default()
         .blend_enable(true)
         .src_color_blend_factor(vk::BlendFactor::ZERO)
         .dst_color_blend_factor(vk::BlendFactor::ONE)
@@ -1331,81 +2005,11 @@ unsafe fn build_graphics_pipeline_set(
         .src_alpha_blend_factor(vk::BlendFactor::ZERO)
         .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
         .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::A);
-    let alpha_erase_blends = [alpha_erase_blend];
+        .color_write_mask(vk::ColorComponentFlags::A)];
     let color_blend_alpha_erase = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
         .attachments(&alpha_erase_blends);
 
-    let create_graphics = |stages: &[vk::PipelineShaderStageCreateInfo],
-                           depth: &vk::PipelineDepthStencilStateCreateInfo,
-                           blend: &vk::PipelineColorBlendStateCreateInfo,
-                           rendering: &mut vk::PipelineRenderingCreateInfo|
-     -> Result<vk::Pipeline, GpuError> {
-        device
-            .create_graphics_pipelines(
-                vk::PipelineCache::null(),
-                &[vk::GraphicsPipelineCreateInfo::default()
-                    .stages(stages)
-                    .vertex_input_state(&vertex_input)
-                    .input_assembly_state(&input_assembly)
-                    .viewport_state(&viewport_state)
-                    .rasterization_state(&raster)
-                    .multisample_state(&multisample)
-                    .depth_stencil_state(depth)
-                    .color_blend_state(blend)
-                    .dynamic_state(&dynamic)
-                    .layout(graphics_layout)
-                    .push_next(rendering)],
-                None,
-            )
-            .map_err(|(_, e)| GpuError::from(e))
-            .map(|p| p[0])
-    };
-
-    let uber_normal = create_graphics(
-        &[vert_stage, frag_stage],
-        &depth_test_no_write,
-        &color_blend,
-        &mut rendering,
-    )?;
-    let uber_additive = create_graphics(
-        &[vert_stage, frag_stage],
-        &depth_test_no_write,
-        &color_blend_additive,
-        &mut rendering,
-    )?;
-    let uber_alpha_erase = create_graphics(
-        &[vert_stage, frag_stage],
-        &depth_test_no_write,
-        &color_blend_alpha_erase,
-        &mut rendering,
-    )?;
-
-    // 不透明预 Pass 仍须声明与所属动态渲染 Pass 相同的附件格式——在其中声明零颜色
-    // 附件是非法的。此处改为屏蔽颜色写入掩码，零额外开销且保持纯深度写入。
-    let mut depth_only = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
-        .depth_attachment_format(DEPTH_FORMAT);
-    let masked_attachment = [vk::PipelineColorBlendAttachmentState::default()
-        .blend_enable(false)
-        .color_write_mask(vk::ColorComponentFlags::empty())];
-    let no_blend = vk::PipelineColorBlendStateCreateInfo::default()
-        .logic_op_enable(false)
-        .attachments(&masked_attachment);
-    let opaque_core = create_graphics(
-        &[opaque_vert_stage, opaque_stage],
-        &depth_write,
-        &no_blend,
-        &mut depth_only,
-    )?;
-
-    // 两 Pass 后景精确预乘合成管线（ADR-0069，零 `dualSrcBlend` 特性依赖）：
-    // - Pass 1 (`backdrop_erase`, `BACKDROP_PASS_MODE = 1`)：输出 `(0, 0, 0, cov)`，
-    //   RGBA 混合为 `ZERO / ONE_MINUS_SRC_ALPHA`，将圆角内原始未模糊像素擦除为 `dst * (1 - cov)`；
-    // - Pass 2 (`backdrop`, `BACKDROP_PASS_MODE = 0`)：输出预乘 `(final_linear * eff_a * cov, eff_a * cov)`
-    //   （纯模糊回退分支输出 `texel * cov`），RGBA 混合为 `ONE / ONE`，合成结果为
-    //   `dst * (1 - cov) + src_premul * cov`。
     const BACKDROP_PASS_COMPOSITE: u32 = 0;
     const BACKDROP_PASS_ERASE: u32 = 1;
     let backdrop_spec_entries = [vk::SpecializationMapEntry {
@@ -1422,7 +2026,7 @@ unsafe fn build_graphics_pipeline_set(
         .map_entries(&backdrop_spec_entries)
         .data(&composite_spec_data);
 
-    let backdrop_erase_blend = vk::PipelineColorBlendAttachmentState::default()
+    let backdrop_erase_blends = [vk::PipelineColorBlendAttachmentState::default()
         .blend_enable(true)
         .src_color_blend_factor(vk::BlendFactor::ZERO)
         .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
@@ -1430,8 +2034,7 @@ unsafe fn build_graphics_pipeline_set(
         .src_alpha_blend_factor(vk::BlendFactor::ZERO)
         .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
         .alpha_blend_op(vk::BlendOp::ADD)
-        .color_write_mask(vk::ColorComponentFlags::RGBA);
-    let backdrop_erase_blends = [backdrop_erase_blend];
+        .color_write_mask(vk::ColorComponentFlags::RGBA)];
     let color_blend_backdrop_erase = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
         .attachments(&backdrop_erase_blends);
@@ -1458,21 +2061,39 @@ unsafe fn build_graphics_pipeline_set(
             .name(c"main")
             .specialization_info(&composite_spec_info),
     ];
-    let tri = vk::PipelineInputAssemblyStateCreateInfo::default()
-        .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
-    let no_depth = vk::PipelineDepthStencilStateCreateInfo::default();
-    let mut backdrop_erase_rendering =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
-    let mut backdrop_composite_rendering =
-        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
-    let backdrop_pipelines = device
+
+    let pipelines = device
         .create_graphics_pipelines(
-            vk::PipelineCache::null(),
+            cache,
             &[
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&uber_stages)
+                    .vertex_input_state(&vertex_input)
+                    .input_assembly_state(&strip_assembly)
+                    .viewport_state(&viewport_state)
+                    .rasterization_state(&raster)
+                    .multisample_state(&multisample)
+                    .depth_stencil_state(&depth_test_no_write)
+                    .color_blend_state(&color_blend_additive)
+                    .dynamic_state(&dynamic)
+                    .layout(graphics_layout)
+                    .push_next(&mut additive_rendering),
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&uber_stages)
+                    .vertex_input_state(&vertex_input)
+                    .input_assembly_state(&strip_assembly)
+                    .viewport_state(&viewport_state)
+                    .rasterization_state(&raster)
+                    .multisample_state(&multisample)
+                    .depth_stencil_state(&depth_test_no_write)
+                    .color_blend_state(&color_blend_alpha_erase)
+                    .dynamic_state(&dynamic)
+                    .layout(graphics_layout)
+                    .push_next(&mut alpha_erase_rendering),
                 vk::GraphicsPipelineCreateInfo::default()
                     .stages(&backdrop_erase_stages)
                     .vertex_input_state(&vertex_input)
-                    .input_assembly_state(&tri)
+                    .input_assembly_state(&tri_assembly)
                     .viewport_state(&viewport_state)
                     .rasterization_state(&raster)
                     .multisample_state(&multisample)
@@ -1484,7 +2105,7 @@ unsafe fn build_graphics_pipeline_set(
                 vk::GraphicsPipelineCreateInfo::default()
                     .stages(&backdrop_composite_stages)
                     .vertex_input_state(&vertex_input)
-                    .input_assembly_state(&tri)
+                    .input_assembly_state(&tri_assembly)
                     .viewport_state(&viewport_state)
                     .rasterization_state(&raster)
                     .multisample_state(&multisample)
@@ -1497,20 +2118,16 @@ unsafe fn build_graphics_pipeline_set(
             None,
         )
         .map_err(|(_, e)| GpuError::from(e))?;
-    let backdrop_erase = backdrop_pipelines[0];
-    let backdrop = backdrop_pipelines[1];
 
-    Ok(GraphicsPipelineSet {
-        uber_normal,
-        uber_additive,
-        uber_alpha_erase,
-        opaque_core,
-        backdrop_erase,
-        backdrop,
+    Ok(Tier1GraphicsPipelines {
+        uber_additive: pipelines[0],
+        uber_alpha_erase: pipelines[1],
+        backdrop_erase: pipelines[2],
+        backdrop: pipelines[3],
     })
 }
 
-unsafe fn create_dummy_texture(gpu: &Gpu, format: vk::Format) -> Result<DummyTexture, GpuError> {
+unsafe fn allocate_dummy_image(gpu: &Gpu, format: vk::Format) -> Result<DummyTexture, GpuError> {
     let device = &gpu.device;
     let image = device.create_image(
         &vk::ImageCreateInfo::default()
@@ -1543,61 +2160,6 @@ unsafe fn create_dummy_texture(gpu: &Gpu, format: vk::Format) -> Result<DummyTex
         None,
     )?;
     device.bind_image_memory(image, memory, 0)?;
-
-    // 转换到着色器可读布局并清除为纯白，使未绑定槽位采样结果为不透明白色而非未定义垃圾数据。
-    let cmd = gpu.begin_single_time()?;
-    let barrier = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::NONE)
-        .src_access_mask(vk::AccessFlags2::NONE)
-        .dst_stage_mask(vk::PipelineStageFlags2::CLEAR)
-        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .old_layout(vk::ImageLayout::UNDEFINED)
-        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-        .image(image)
-        .subresource_range(
-            vk::ImageSubresourceRange::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .level_count(1)
-                .layer_count(1),
-        );
-    let barriers = [barrier];
-    device.cmd_pipeline_barrier2(
-        *cmd,
-        &vk::DependencyInfo::default().image_memory_barriers(&barriers),
-    );
-    device.cmd_clear_color_image(
-        *cmd,
-        image,
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-        &vk::ClearColorValue {
-            float32: [1.0, 1.0, 1.0, 1.0],
-        },
-        &[vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .level_count(1)
-            .layer_count(1)],
-    );
-    let to_read = vk::ImageMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
-        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
-        .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
-        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-        .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-        .image(image)
-        .subresource_range(
-            vk::ImageSubresourceRange::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .level_count(1)
-                .layer_count(1),
-        );
-    let read_barriers = [to_read];
-    device.cmd_pipeline_barrier2(
-        *cmd,
-        &vk::DependencyInfo::default().image_memory_barriers(&read_barriers),
-    );
-    gpu.end_single_time(cmd)?;
-
     let view = device.create_image_view(
         &vk::ImageViewCreateInfo::default()
             .image(image)
@@ -1616,6 +2178,77 @@ unsafe fn create_dummy_texture(gpu: &Gpu, format: vk::Format) -> Result<DummyTex
         memory,
         view,
     })
+}
+
+unsafe fn record_dummy_clears(
+    device: &ash::Device,
+    cmd: vk::CommandBuffer,
+    images: [vk::Image; 2],
+) {
+    let subresource = vk::ImageSubresourceRange::default()
+        .aspect_mask(vk::ImageAspectFlags::COLOR)
+        .level_count(1)
+        .layer_count(1);
+    let to_clear = images.map(|image| {
+        vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::NONE)
+            .src_access_mask(vk::AccessFlags2::NONE)
+            .dst_stage_mask(vk::PipelineStageFlags2::CLEAR)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .image(image)
+            .subresource_range(subresource)
+    });
+    device.cmd_pipeline_barrier2(
+        cmd,
+        &vk::DependencyInfo::default().image_memory_barriers(&to_clear),
+    );
+    for image in images {
+        device.cmd_clear_color_image(
+            cmd,
+            image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &vk::ClearColorValue {
+                float32: [1.0, 1.0, 1.0, 1.0],
+            },
+            &[subresource],
+        );
+    }
+    let to_read = images.map(|image| {
+        vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+            .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .image(image)
+            .subresource_range(subresource)
+    });
+    device.cmd_pipeline_barrier2(
+        cmd,
+        &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+    );
+}
+
+/// 合并初始化 `dummy_r8` 与 `dummy_rgba`：单次命令缓冲提交或直接录制进外部启动合并批次。
+unsafe fn create_dummy_textures_batched(
+    gpu: &Gpu,
+    batch: Option<&mut crate::device::StartupUploadBatch<'_>>,
+) -> Result<(DummyTexture, DummyTexture), GpuError> {
+    let dummy_r8 = allocate_dummy_image(gpu, vk::Format::R8_UNORM)?;
+    let dummy_rgba = allocate_dummy_image(gpu, vk::Format::R8G8B8A8_UNORM)?;
+    let images = [dummy_r8.image, dummy_rgba.image];
+    if let Some(batch) = batch {
+        record_dummy_clears(&gpu.device, batch.cmd(), images);
+        batch.mark_recorded();
+    } else {
+        let cmd = gpu.begin_single_time()?;
+        record_dummy_clears(&gpu.device, *cmd, images);
+        gpu.end_single_time(cmd)?;
+    }
+    Ok((dummy_r8, dummy_rgba))
 }
 
 #[cfg(test)]

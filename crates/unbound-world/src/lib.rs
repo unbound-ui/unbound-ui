@@ -28,7 +28,7 @@ use std::borrow::Cow;
 use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::{Key, SlotMap, new_key_type};
 use unbound_abi::{NodeFlags, NodeTag, RawAction, RawNodeDesc, bitflags_like};
-use unbound_math::{Rect, Vec2, project_rounded_radii};
+use unbound_math::{CORNER_N_ROUND, Rect, Vec2, canonicalize_corner_n, project_rounded_radii};
 
 pub mod virtualize;
 
@@ -202,10 +202,34 @@ impl NodeData {
 
 /// 从祖先节点继承的圆角裁剪。
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct RoundedClip {
     pub rect: Rect,
     pub radii: [f32; 4],
+    /// 超椭圆圆角指数（经 `canonicalize_corner_n` 归一，默认 `2.0`）。
+    pub corner_n: f32,
+}
+
+impl Default for RoundedClip {
+    fn default() -> Self {
+        Self {
+            rect: Rect::ZERO,
+            radii: [0.0; 4],
+            corner_n: CORNER_N_ROUND,
+        }
+    }
+}
+
+impl RoundedClip {
+    /// 构造经 6-bit 量化归一的圆角裁剪槽位。
+    #[must_use]
+    pub fn new(rect: Rect, radii: [f32; 4], corner_n: f32) -> Self {
+        Self {
+            rect,
+            radii,
+            corner_n: canonicalize_corner_n(corner_n),
+        }
+    }
 }
 
 /// 零内存分配的扁平化子节点迭代器。
@@ -1100,10 +1124,7 @@ impl UiWorld {
                 //
                 //
                 if node.desc.radius.iter().any(|r| *r > 0.0) {
-                    let own = RoundedClip {
-                        rect: world,
-                        radii: node.desc.radius,
-                    };
+                    let own = RoundedClip::new(world, node.desc.radius, CORNER_N_ROUND);
                     rounded = match (rounded[0], rounded[1]) {
                         (Some(mut kept), Some(dropped)) => {
                             kept.radii = project_rounded_radii(
@@ -1967,5 +1988,17 @@ mod tests {
             w.stats().layout_dirty > 0,
             "border_width change must mark layout_dirty"
         );
+    }
+
+    #[test]
+    fn rounded_clip_canonicalizes_and_preserves_corner_n() {
+        let default_clip = RoundedClip::default();
+        assert!((default_clip.corner_n - CORNER_N_ROUND).abs() < 1e-6);
+
+        let ios_clip = RoundedClip::new(Rect::new(0.0, 0.0, 100.0, 100.0), [12.0; 4], 4.5);
+        assert!((ios_clip.corner_n - 4.5).abs() < 1e-6);
+
+        let nan_clip = RoundedClip::new(Rect::new(0.0, 0.0, 100.0, 100.0), [12.0; 4], f32::NAN);
+        assert!((nan_clip.corner_n - CORNER_N_ROUND).abs() < 1e-6);
     }
 }

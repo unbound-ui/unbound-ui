@@ -244,6 +244,7 @@ pub fn emit_token_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded {
                     radii: [CONTAINER_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         }),

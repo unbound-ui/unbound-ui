@@ -1935,6 +1935,7 @@ where
             HitRegion::new(clear_key, CONTROL_LAYER, u32::from(desc.z) + 2, clear_rect)
                 .with_shape(Shape::Rounded {
                     radii: [SEARCH_BOX_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer),
             A11yNode::new(Role::Button, "Clear search", clear_rect).clickable(),
@@ -2218,6 +2219,7 @@ fn emit_dropdown_overlay<F>(
             HitRegion::new(row_key, CONTROL_LAYER, 1, row_rect)
                 .with_shape(Shape::Rounded {
                     radii: [SEARCH_BOX_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(if entry.item.disabled {
                     CursorKind::Default
@@ -2247,6 +2249,7 @@ fn emit_dropdown_overlay<F>(
                 HitRegion::new(del_key, CONTROL_LAYER, 3, del_rect)
                     .with_shape(Shape::Rounded {
                         radii: [SEARCH_BOX_RADIUS; 4],
+                        corner_n: 2.0,
                     })
                     .with_cursor(CursorKind::Pointer),
                 A11yNode::new(Role::Button, "Delete history item", del_rect).clickable(),

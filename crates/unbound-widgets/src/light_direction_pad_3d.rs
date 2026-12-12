@@ -900,7 +900,10 @@ where
                 u32::from(fg_z),
                 pad_rect,
             )
-            .with_shape(Shape::Rounded { radii: [radius; 4] })
+            .with_shape(Shape::Rounded {
+                radii: [radius; 4],
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Grab),
         );
     }
@@ -1071,6 +1074,7 @@ where
                     HitRegion::new(part.hit_node(node), CONTROL_LAYER, u32::from(fg_z), sw_rect)
                         .with_shape(Shape::Rounded {
                             radii: [CONTROL_RADIUS; 4],
+                            corner_n: 2.0,
                         })
                         .with_cursor(CursorKind::Pointer),
                 );
@@ -1151,6 +1155,7 @@ where
                     )
                     .with_shape(Shape::Rounded {
                         radii: [CONTROL_RADIUS; 4],
+                        corner_n: 2.0,
                     })
                     .with_cursor(CursorKind::Pointer),
                 );

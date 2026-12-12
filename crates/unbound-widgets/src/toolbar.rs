@@ -898,7 +898,7 @@ pub fn emit_toolbar_item(
                     u32::from(desc.z.saturating_add(1)),
                     rect,
                 )
-                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
             });
             let mut a11y = A11yNode::new(Role::Button, item.label.clone(), rect)
@@ -950,7 +950,7 @@ pub fn emit_toolbar_overflow(
     ));
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z.saturating_add(1)), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4] })
+            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     WidgetOutput {
@@ -1039,7 +1039,7 @@ pub fn emit_toolbar_overflow_menu(
         overlay.with_sub_control(
             item.id,
             HitRegion::new(item.id, CONTROL_LAYER, 1, entry.rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer),
             a11y,
             false,

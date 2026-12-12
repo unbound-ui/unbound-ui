@@ -10,6 +10,9 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use unbound_math::corner::{
+    CORNER_N_ROUND, canonicalize_corner_n, decode_corner_n_u6, encode_corner_n_u6,
+};
 use unbound_math::{f16_to_f32, f32_to_f16};
 
 /// 单个 [`GpuPrimitiveInstance`] 的字节数——亦为全引擎调优所依据的缓存行大小。
@@ -72,7 +75,7 @@ impl PrimType {
     }
 }
 
-/// 混合模式，打包存储在 `prim_type_and_flags` 的第 8..16 位。
+/// 混合模式，打包存储在 `prim_type_and_flags` 的第 8..=9 位（2-bit，第 10..=15 位存储 6-bit 超椭圆圆角编码）。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BlendMode {
@@ -206,7 +209,7 @@ pub struct GpuPrimitiveInstance {
     pub fill_token_or_uv: u32,
     /// 边框颜色令牌或 Bindless 纹理/图集图层索引。
     pub border_token_or_tex: u32,
-    /// `[8 位类型 | 8 位混合模式 | 16 位标志]`。
+    /// `[8 位类型 (0..=7) | 2 位混合模式 (8..=9) | 6 位超椭圆圆角编码 (10..=15) | 16 位标志 (16..=31)]`。
     pub prim_type_and_flags: u32,
     /// `[16 位归一化深度 | 16 位 UNORM 不透明度]`。
     pub z_and_opacity: u32,
@@ -219,19 +222,24 @@ pub const TRANSFORM_ANIMATED_BIT: u32 = 1 << 31;
 /// 剥离动画标志位以提取真实变换表索引的掩码。
 pub const TRANSFORM_INDEX_MASK: u32 = !TRANSFORM_ANIMATED_BIT;
 
+/// `prim_type_and_flags` 中 6-bit 超椭圆圆角指数编码的位偏移（bits `10..=15`）。
+const CORNER_CURVE_SHIFT: u32 = 10;
+/// `prim_type_and_flags` 中 6-bit 超椭圆圆角指数编码的未移位掩码。
+const CORNER_CURVE_MASK: u32 = 0x3F;
+
 impl GpuPrimitiveInstance {
-    /// 打包 `prim_type_and_flags` 字。
+    /// 打包 `prim_type_and_flags` 字（`corner_curve_u6` 默认为 `0`，即标准圆弧 $n = 2.0$）。
     #[must_use]
     pub const fn pack_type(prim: PrimType, blend: BlendMode, flags: u16) -> u32 {
-        (prim as u32) | ((blend as u32) << 8) | ((flags as u32) << 16)
+        (prim as u32) | (((blend as u32) & 0x03) << 8) | ((flags as u32) << 16)
     }
 
-    /// 解包为 `[type, blend, flags]`。
+    /// 解包为 `(type, blend, flags)`（忽略 bits `10..=15` 的超椭圆圆角编码）。
     #[must_use]
     pub const fn unpack_type(word: u32) -> (PrimType, BlendMode, u16) {
         (
             PrimType::from_u8((word & 0xff) as u8),
-            BlendMode::from_u8(((word >> 8) & 0xff) as u8),
+            BlendMode::from_u8(((word >> 8) & 0x03) as u8),
             (word >> 16) as u16,
         )
     }
@@ -245,7 +253,53 @@ impl GpuPrimitiveInstance {
     #[inline]
     #[must_use]
     pub const fn blend_mode(&self) -> BlendMode {
-        BlendMode::from_u8(((self.prim_type_and_flags >> 8) & 0xff) as u8)
+        BlendMode::from_u8(((self.prim_type_and_flags >> 8) & 0x03) as u8)
+    }
+
+    /// 读取 `prim_type_and_flags` 第 `10..=15` 位打包的 6-bit 超椭圆圆角编码（`0..=63`）。
+    #[inline]
+    #[must_use]
+    pub const fn corner_curve_code(&self) -> u8 {
+        ((self.prim_type_and_flags >> CORNER_CURVE_SHIFT) & CORNER_CURVE_MASK) as u8
+    }
+
+    /// 解码图元携带的超椭圆圆角指数 $n \in [1.0, 10.0]$（默认编码 `0` 解码为 `2.0`）。
+    #[inline]
+    #[must_use]
+    pub fn corner_n(&self) -> f32 {
+        decode_corner_n_u6(self.corner_curve_code())
+    }
+
+    /// 写入图元的超椭圆圆角指数 $n$（经 6-bit 量化后写入 `prim_type_and_flags` 第 `10..=15` 位）。
+    #[inline]
+    pub fn set_corner_n(&mut self, n: f32) {
+        let code = u32::from(encode_corner_n_u6(n)) & CORNER_CURVE_MASK;
+        self.prim_type_and_flags = (self.prim_type_and_flags
+            & !(CORNER_CURVE_MASK << CORNER_CURVE_SHIFT))
+            | (code << CORNER_CURVE_SHIFT);
+    }
+
+    /// 以链式风格设置超椭圆圆角指数 $n$ 并返回自身。
+    #[inline]
+    #[must_use]
+    pub fn with_corner_n(mut self, n: f32) -> Self {
+        self.set_corner_n(n);
+        self
+    }
+
+    /// 判断图元是否标记了 [`PrimFlags::CORNER_EXEMPT`]（豁免全局圆角风格覆盖）。
+    #[inline]
+    #[must_use]
+    pub const fn is_corner_exempt(&self) -> bool {
+        (((self.prim_type_and_flags >> 16) as u16) & PrimFlags::CORNER_EXEMPT.bits()) != 0
+    }
+
+    /// 置位 [`PrimFlags::CORNER_EXEMPT`]（对应 `prim_type_and_flags` 全局第 31 位）并返回自身。
+    #[inline]
+    #[must_use]
+    pub const fn with_corner_exempt(mut self) -> Self {
+        self.prim_type_and_flags |= (PrimFlags::CORNER_EXEMPT.bits() as u32) << 16;
+        self
     }
 
     /// 判断图元是否为使用指定非空主题色令牌的可见实心填充图元。
@@ -382,14 +436,13 @@ impl GpuPrimitiveInstance {
     }
 }
 
-/// 64B 裁剪节点：一个折叠后的硬裁剪 AABB 外加**两个**圆角父级槽位。
+/// 80B 裁剪节点：一个折叠后的硬裁剪 AABB 外加**两个**超椭圆圆角父级槽位。
 ///
 /// 字段顺序与 `common.glsl` 中的 `ClipNode` **完全一致**。宽成员须置于前方，
-/// 因为 std430 要求 `vec4` 按 16 字节对齐：若交错排布 `vec4` 与 `uvec2`，
-/// 着色器侧步长会变成 80 字节而本 `repr(C)` 结构体仍为 64 字节，
-/// 导致索引大于 0 的所有裁剪节点均读取错位。
+/// 因为 std430 要求 `vec4` 按 16 字节对齐；尾部追加 `corner_n: [f32; 2]` 与 `_pad: [u32; 2]`
+/// 锁定总长 80B 且无隐式填充（`Pod` 契约）。
 #[repr(C, align(16))]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct GpuClipNode {
     /// 折叠后的硬裁剪矩形 `(min_x, min_y, max_x, max_y)`。
     pub aabb_clip: [f32; 4],
@@ -401,10 +454,31 @@ pub struct GpuClipNode {
     pub radii_0: [u16; 4],
     /// 第二个圆角父级的四个圆角半径（f16）。
     pub radii_1: [u16; 4],
+    /// 两个圆角父级槽位的超椭圆圆角指数 `[slot0_n, slot1_n]`（默认 `[2.0, 2.0]`）。
+    pub corner_n: [f32; 2],
+    /// 显式尾部填充，保持 16 字节对齐与总长 80B。
+    pub _pad: [u32; 2],
+}
+
+impl Default for GpuClipNode {
+    fn default() -> Self {
+        Self {
+            aabb_clip: [0.0; 4],
+            rounded_clip_0: [0.0; 4],
+            rounded_clip_1: [0.0; 4],
+            radii_0: [0; 4],
+            radii_1: [0; 4],
+            corner_n: [CORNER_N_ROUND, CORNER_N_ROUND],
+            _pad: [0, 0],
+        }
+    }
 }
 
 /// 表示“无裁剪”的哨兵裁剪索引。
 pub const CLIP_NONE: u32 = u32::MAX;
+
+/// 裁剪节点显式圆角豁免标志（复用 `GpuClipNode._pad[0]` 位 0，不改变 80B 布局与着色器）。
+pub const CLIP_FLAG_CORNER_EXEMPT: u32 = 1 << 0;
 
 impl GpuClipNode {
     /// 仅按 `aabb` 裁剪、无圆角父级的裁剪节点。
@@ -417,7 +491,64 @@ impl GpuClipNode {
             radii_0: [0; 4],
             rounded_clip_1: [0.0, 0.0, 1.0e9, 1.0e9],
             radii_1: [0; 4],
+            corner_n: [CORNER_N_ROUND, CORNER_N_ROUND],
+            _pad: [0, 0],
         }
+    }
+
+    /// 设置指定槽位（`0` 或 `1`）的超椭圆圆角指数（经 `canonicalize_corner_n` 归一）。
+    #[inline]
+    pub fn set_corner_n(&mut self, slot: usize, n: f32) {
+        if let Some(target) = self.corner_n.get_mut(slot) {
+            *target = canonicalize_corner_n(n);
+        }
+    }
+
+    /// 以链式风格设置指定槽位（`0` 或 `1`）的超椭圆圆角指数。
+    #[inline]
+    #[must_use]
+    pub fn with_corner_n(mut self, slot: usize, n: f32) -> Self {
+        self.set_corner_n(slot, n);
+        self
+    }
+
+    /// 同时设置两个圆角槽位的超椭圆圆角指数（均经 `canonicalize_corner_n` 归一）。
+    #[inline]
+    pub fn set_corner_n_pair(&mut self, n0: f32, n1: f32) {
+        self.corner_n = [canonicalize_corner_n(n0), canonicalize_corner_n(n1)];
+    }
+
+    /// 以链式风格同时设置两个圆角槽位的超椭圆圆角指数。
+    #[inline]
+    #[must_use]
+    pub fn with_corner_n_pair(mut self, n0: f32, n1: f32) -> Self {
+        self.set_corner_n_pair(n0, n1);
+        self
+    }
+
+    /// 该裁剪节点是否显式豁免全局圆角上下文覆盖。
+    #[inline]
+    #[must_use]
+    pub const fn is_corner_exempt(&self) -> bool {
+        (self._pad[0] & CLIP_FLAG_CORNER_EXEMPT) != 0
+    }
+
+    /// 设置该裁剪节点的全局圆角豁免标志（复用 `_pad[0]`，不影响 GPU 着色器布局）。
+    #[inline]
+    pub fn set_corner_exempt(&mut self, exempt: bool) {
+        if exempt {
+            self._pad[0] |= CLIP_FLAG_CORNER_EXEMPT;
+        } else {
+            self._pad[0] &= !CLIP_FLAG_CORNER_EXEMPT;
+        }
+    }
+
+    /// 以链式风格标记该裁剪节点豁免全局圆角上下文覆盖。
+    #[inline]
+    #[must_use]
+    pub fn with_corner_exempt(mut self) -> Self {
+        self.set_corner_exempt(true);
+        self
     }
 
     /// 当折叠后的 AABB 为空（全部被剔除）时返回 true。
@@ -1353,6 +1484,8 @@ impl PrimFlags {
     pub const DIRECT_RGBA_BORDER: Self = Self(1 << 13);
     /// 使用 `extra_payload_idx` 中的程序化像素正方形棋盘格载荷填充。
     pub const CHECKERBOARD: Self = Self(1 << 14);
+    /// 豁免全局圆角风格覆写（对应 `prim_type_and_flags` 全局第 31 位，用于头像/胶囊/语义圆等）。
+    pub const CORNER_EXEMPT: Self = Self(1 << 15);
 
     /// 任意渐变标记掩码。
     pub const GRADIENT_ANY: Self = Self(Self::GRADIENT_LINEAR.0 | Self::GRADIENT_RADIAL.0);
@@ -1470,7 +1603,7 @@ pub struct BackdropCompositePush {
     pub radii: [f32; 4],
     /// 亚克力色调叠层：`(r, g, b, tint_opacity)`（归一化 sRGB）；全零时仅输出纯模糊。
     pub tint_color: [f32; 4],
-    /// 物理材质参数：`(luminosity_opacity, noise_opacity, saturation, reserved)`。
+    /// 物理材质参数：`(luminosity_opacity, noise_opacity, saturation, corner_n)`。
     pub params: [f32; 4],
 }
 
@@ -1567,6 +1700,38 @@ mod tests {
             GpuPrimitiveInstance::unpack_type(w),
             (PrimType::Curve, BlendMode::Additive, 0xbeef)
         );
+
+        // 2-bit BlendMode、6-bit corner_curve_u6 与 CORNER_EXEMPT（bit 31）互不串扰。
+        let p = GpuPrimitiveInstance {
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::RoundedRect,
+                BlendMode::Replace,
+                PrimFlags::DIRECT_RGBA_FILL.bits(),
+            ),
+            ..Default::default()
+        }
+        .with_corner_n(unbound_math::CORNER_N_IOS_SQUIRCLE)
+        .with_corner_exempt();
+        assert_eq!(p.prim_type(), PrimType::RoundedRect);
+        assert_eq!(p.blend_mode(), BlendMode::Replace);
+        assert_eq!(p.corner_curve_code(), 3);
+        assert!((p.corner_n() - unbound_math::CORNER_N_IOS_SQUIRCLE).abs() < 1e-6);
+        assert!(p.is_corner_exempt());
+        assert_eq!(
+            GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags),
+            (
+                PrimType::RoundedRect,
+                BlendMode::Replace,
+                PrimFlags::DIRECT_RGBA_FILL.bits() | PrimFlags::CORNER_EXEMPT.bits(),
+            )
+        );
+        assert_eq!(p.prim_type_and_flags & (1u32 << 31), 1u32 << 31);
+
+        // 默认实例的 corner_n 应解码为标准圆弧 2.0，且非豁免。
+        let def = GpuPrimitiveInstance::default();
+        assert_eq!(def.corner_curve_code(), 0);
+        assert!((def.corner_n() - CORNER_N_ROUND).abs() < 1e-6);
+        assert!(!def.is_corner_exempt());
     }
 
     #[test]
@@ -1614,18 +1779,24 @@ mod tests {
     }
 
     #[test]
-    fn clip_node_is_16_byte_aligned_and_64_bytes() {
-        assert_eq!(size_of::<GpuClipNode>(), 64);
+    fn clip_node_is_16_byte_aligned_and_80_bytes() {
+        assert_eq!(size_of::<GpuClipNode>(), 80);
         assert_eq!(align_of::<GpuClipNode>(), 16);
         let c = GpuClipNode::from_aabb([0.0, 0.0, 10.0, 10.0]);
+        assert_eq!(c.corner_n, [CORNER_N_ROUND, CORNER_N_ROUND]);
+        assert_eq!(c._pad, [0, 0]);
         assert!(!c.is_empty());
         assert!(GpuClipNode::from_aabb([10.0, 0.0, 0.0, 10.0]).is_empty());
+
+        let custom = c.with_corner_n(0, 3.0).with_corner_n(1, f32::NAN);
+        assert!((custom.corner_n[0] - 3.0).abs() < 1e-6);
+        assert!((custom.corner_n[1] - CORNER_N_ROUND).abs() < 1e-6);
     }
 
     /// `ClipNode` 布局必须与 `common.glsl` 中的 `struct ClipNode` 严格一致。
     ///
-    /// 两侧通过物理设备地址绑定，无反射检查机制。std430 强制 `vec4` 16 字节对齐，
-    /// 故宽成员须前置，避免着色器步长膨胀至 80 字节而 Rust 侧仍为 64 字节。
+    /// 两侧通过物理设备地址绑定，无反射检查机制。std430 强制 `vec4` 16 字节对齐、
+    /// `vec2`/`uvec2` 8 字节对齐，尾部 `_pad` 锁定总长 80 字节。
     #[test]
     fn clip_node_layout_matches_the_shader_struct() {
         assert_eq!(offset_of!(GpuClipNode, aabb_clip), 0);
@@ -1633,6 +1804,8 @@ mod tests {
         assert_eq!(offset_of!(GpuClipNode, rounded_clip_1), 32);
         assert_eq!(offset_of!(GpuClipNode, radii_0), 48);
         assert_eq!(offset_of!(GpuClipNode, radii_1), 56);
+        assert_eq!(offset_of!(GpuClipNode, corner_n), 64);
+        assert_eq!(offset_of!(GpuClipNode, _pad), 72);
         // 圆角半径数组等价于两个打包 f16 的 `u32`，与着色器中的 `uvec2` 成员完全对应。
         assert_eq!(size_of::<[u16; 4]>(), 8);
     }
@@ -1666,25 +1839,25 @@ mod tests {
             .collect();
         assert_eq!(
             members,
-            vec!["vec4", "vec4", "vec4", "uvec2", "uvec2"],
+            vec!["vec4", "vec4", "vec4", "uvec2", "uvec2", "vec2", "uvec2"],
             "the shader's ClipNode member order changed; mirror it in `GpuClipNode`"
         );
 
-        // std430 规则：`vec4` 为 16 字节对齐，`uvec2` 为 8 字节对齐。
+        // std430 规则：`vec4` 为 16 字节对齐，`vec2`/`uvec2` 为 8 字节对齐。
         let mut offset = 0usize;
         let mut offsets = Vec::new();
         for ty in &members {
             let (align, size) = match *ty {
                 "vec4" => (16usize, 16usize),
-                "uvec2" => (8, 8),
+                "vec2" | "uvec2" => (8, 8),
                 other => panic!("unhandled GLSL type `{other}` in ClipNode"),
             };
             offset = (offset + align - 1) & !(align - 1);
             offsets.push(offset);
             offset += size;
         }
-        assert_eq!(offsets, vec![0, 16, 32, 48, 56]);
-        assert_eq!(offset, 64, "the shader's ClipNode must stay 64 bytes");
+        assert_eq!(offsets, vec![0, 16, 32, 48, 56, 64, 72]);
+        assert_eq!(offset, 80, "the shader's ClipNode must stay 80 bytes");
     }
 
     #[test]
@@ -2303,5 +2476,27 @@ mod tests {
             let p = make_prim(PrimType::RoundedRect, Token::ACCENT, Token::NONE, flag, 1.0);
             assert!(!p.is_filled_with(Token::ACCENT));
         }
+    }
+
+    #[test]
+    fn gpu_clip_node_corner_exempt_flag_round_trips_and_preserves_80b_layout() {
+        assert_eq!(core::mem::size_of::<GpuClipNode>(), 80);
+        assert_eq!(core::mem::align_of::<GpuClipNode>(), 16);
+
+        let mut clip = GpuClipNode::from_aabb([0.0, 0.0, 100.0, 100.0]);
+        assert!(!clip.is_corner_exempt());
+
+        clip.set_corner_exempt(true);
+        assert!(clip.is_corner_exempt());
+        assert_eq!(
+            clip._pad[0] & CLIP_FLAG_CORNER_EXEMPT,
+            CLIP_FLAG_CORNER_EXEMPT
+        );
+
+        clip.set_corner_exempt(false);
+        assert!(!clip.is_corner_exempt());
+
+        let exempt = GpuClipNode::from_aabb([0.0, 0.0, 50.0, 50.0]).with_corner_exempt();
+        assert!(exempt.is_corner_exempt());
     }
 }

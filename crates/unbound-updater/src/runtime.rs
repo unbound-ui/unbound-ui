@@ -348,6 +348,13 @@ pub enum UpdateStatusBadgeSnapshot {
 /// 将 [`UpdateSettingsState`] 纯函数投影为 [`UpdateBannerSnapshot`]。
 #[must_use]
 pub fn project_banner_snapshot(updates: &UpdateSettingsState) -> UpdateBannerSnapshot {
+    project_banner_snapshot_with_suppression(updates, false)
+}
+
+fn project_banner_snapshot_with_suppression(
+    updates: &UpdateSettingsState,
+    suppress_failure_alert: bool,
+) -> UpdateBannerSnapshot {
     match &updates.phase {
         UpdatePhaseState::Idle
         | UpdatePhaseState::Checking
@@ -425,17 +432,30 @@ pub fn project_banner_snapshot(updates: &UpdateSettingsState) -> UpdateBannerSna
             is_network_related,
             can_resume,
             ..
-        } => UpdateBannerSnapshot::Failed {
-            summary: summary.clone(),
-            is_network_related: *is_network_related,
-            can_resume: *can_resume,
-        },
+        } => {
+            if suppress_failure_alert {
+                UpdateBannerSnapshot::Hidden
+            } else {
+                UpdateBannerSnapshot::Failed {
+                    summary: summary.clone(),
+                    is_network_related: *is_network_related,
+                    can_resume: *can_resume,
+                }
+            }
+        }
     }
 }
 
 /// 将 [`UpdateSettingsState`] 纯函数投影为 [`UpdateStatusBadgeSnapshot`]。
 #[must_use]
 pub fn project_badge_snapshot(updates: &UpdateSettingsState) -> UpdateStatusBadgeSnapshot {
+    project_badge_snapshot_with_suppression(updates, false)
+}
+
+fn project_badge_snapshot_with_suppression(
+    updates: &UpdateSettingsState,
+    suppress_failure_alert: bool,
+) -> UpdateStatusBadgeSnapshot {
     match &updates.phase {
         UpdatePhaseState::Idle
         | UpdatePhaseState::Checking
@@ -478,7 +498,13 @@ pub fn project_badge_snapshot(updates: &UpdateSettingsState) -> UpdateStatusBadg
         } => UpdateStatusBadgeSnapshot::ReadyToRestart {
             requires_elevation: *requires_elevation,
         },
-        UpdatePhaseState::Failed { .. } => UpdateStatusBadgeSnapshot::Error,
+        UpdatePhaseState::Failed { .. } => {
+            if suppress_failure_alert {
+                UpdateStatusBadgeSnapshot::None
+            } else {
+                UpdateStatusBadgeSnapshot::Error
+            }
+        }
     }
 }
 
@@ -687,6 +713,19 @@ pub trait UpdaterBackend: Send + Sync {
         rule: &UrlMirrorRule,
     ) -> MirrorProbeResult;
 
+    /// 对单条镜像规则执行带指定原始探针 URL 的主动测速。
+    ///
+    /// 默认实现委托至 [`Self::probe_mirror`]，确保仅实现旧接口的下游替身零破坏兼容。
+    fn probe_mirror_with_origin(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        rule: &UrlMirrorRule,
+        _probe_origin_url: Option<&str>,
+    ) -> MirrorProbeResult {
+        self.probe_mirror(profile, user_agent, rule)
+    }
+
     /// 使用当前网络档案执行连通性自检，返回面向用户的脱敏摘要。
     fn test_connectivity(
         &self,
@@ -730,8 +769,18 @@ impl UpdaterBackend for DefaultUpdaterBackend {
         user_agent: &str,
         rule: &UrlMirrorRule,
     ) -> MirrorProbeResult {
+        self.probe_mirror_with_origin(profile, user_agent, rule, None)
+    }
+
+    fn probe_mirror_with_origin(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        rule: &UrlMirrorRule,
+        probe_origin_url: Option<&str>,
+    ) -> MirrorProbeResult {
         match MirrorHttpClient::new(profile.clone(), user_agent) {
-            Ok(client) => client.probe_mirror_rule(rule, None),
+            Ok(client) => client.probe_mirror_rule(rule, probe_origin_url),
             Err(err) => MirrorProbeResult {
                 rule_id: rule.id.clone(),
                 probed_url: rule.target.clone(),
@@ -796,6 +845,7 @@ struct RuntimeSharedState {
     last_check: Option<UpdateCheckSummary>,
     auto_check_triggered: bool,
     active_target_version: Option<String>,
+    suppress_failure_alert: bool,
 }
 
 /// 统一应用级更新与网络设置运行时。
@@ -881,6 +931,7 @@ impl AppUpdaterRuntime {
             last_check: None,
             auto_check_triggered: false,
             active_target_version: None,
+            suppress_failure_alert: false,
         }));
 
         let shared_for_progress = Arc::clone(&shared);
@@ -946,7 +997,7 @@ impl AppUpdaterRuntime {
             }
         };
         if should_run {
-            self.check_for_updates()
+            self.check_for_updates_with_mode(true)
         } else {
             false
         }
@@ -954,6 +1005,10 @@ impl AppUpdaterRuntime {
 
     /// 在后台线程中检查远端增量更新清单（只读预检，不写入安装目录）。
     pub fn check_for_updates(&self) -> bool {
+        self.check_for_updates_with_mode(false)
+    }
+
+    fn check_for_updates_with_mode(&self, is_background_check: bool) -> bool {
         if self.coordinator.is_busy() {
             return false;
         }
@@ -975,6 +1030,7 @@ impl AppUpdaterRuntime {
         {
             let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.updates.phase = UpdatePhaseState::Checking;
+            guard.suppress_failure_alert = false;
         }
         notify_wake(&wake);
 
@@ -983,7 +1039,7 @@ impl AppUpdaterRuntime {
             let fetcher = match backend.build_fetcher(&profile, &user_agent) {
                 Ok(f) => f,
                 Err(err) => {
-                    record_runtime_failure(&shared, &err, false);
+                    record_runtime_failure(&shared, &err, false, is_background_check);
                     notify_wake(&wake);
                     return;
                 }
@@ -992,6 +1048,7 @@ impl AppUpdaterRuntime {
             match coordinator.check_incremental_update(fetcher.as_ref(), &req, None) {
                 Ok(summary) => {
                     let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.suppress_failure_alert = false;
                     let delta = map_delta_metrics(&summary.delta);
                     guard.updates.download_links = map_download_links(&summary.download_links);
                     guard.updates.active_delta = Some(delta);
@@ -1023,7 +1080,7 @@ impl AppUpdaterRuntime {
                     guard.last_check = Some(summary);
                 }
                 Err(err) => {
-                    record_runtime_failure(&shared, &err, false);
+                    record_runtime_failure(&shared, &err, false, is_background_check);
                 }
             }
             notify_wake(&wake);
@@ -1067,7 +1124,7 @@ impl AppUpdaterRuntime {
             let fetcher = match backend.build_fetcher(&profile, &user_agent) {
                 Ok(f) => f,
                 Err(err) => {
-                    record_runtime_failure(&shared, &err, false);
+                    record_runtime_failure(&shared, &err, false, false);
                     notify_wake(&wake);
                     return;
                 }
@@ -1076,6 +1133,7 @@ impl AppUpdaterRuntime {
             match coordinator.stage_incremental_update(fetcher.as_ref(), &req, None) {
                 Ok(report) => {
                     let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.suppress_failure_alert = false;
                     guard.updates.active_delta = Some(map_delta_metrics(&report.delta));
                     guard.updates.staged_verification_level = UpdateVerificationLevel::Verified;
                     guard.active_target_version = Some(report.target_version.clone());
@@ -1090,6 +1148,7 @@ impl AppUpdaterRuntime {
                 }
                 Err(UpdaterError::Cancelled) => {
                     let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.suppress_failure_alert = false;
                     guard.updates.phase = UpdatePhaseState::Cancelled;
                 }
                 Err(err) => {
@@ -1101,7 +1160,7 @@ impl AppUpdaterRuntime {
                             ..
                         }
                     );
-                    record_runtime_failure(&shared, &err, can_resume);
+                    record_runtime_failure(&shared, &err, can_resume, false);
                 }
             }
             notify_wake(&wake);
@@ -1173,6 +1232,7 @@ impl AppUpdaterRuntime {
             match coordinator.stage_local_package(&req, None) {
                 Ok(report) => {
                     let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.suppress_failure_alert = false;
                     guard.updates.staged_verification_level = match report.verification_level {
                         LocalPackageVerificationLevel::SignedManifest
                         | LocalPackageVerificationLevel::HashVerified => {
@@ -1190,7 +1250,7 @@ impl AppUpdaterRuntime {
                     };
                 }
                 Err(err) => {
-                    record_runtime_failure(&shared, &err, false);
+                    record_runtime_failure(&shared, &err, false, false);
                 }
             }
             notify_wake(&wake);
@@ -1388,6 +1448,7 @@ impl AppUpdaterRuntime {
         let shared = Arc::clone(&self.shared);
         let profile = self.active_profile();
         let user_agent = self.config.user_agent();
+        let manifest_url = self.build_incremental_request().manifest_url();
         let wake = self.config.on_wake.clone();
         let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
 
@@ -1414,7 +1475,9 @@ impl AppUpdaterRuntime {
         thread::spawn(move || {
             let _guard = worker_guard;
             for rule in &rules {
-                let result = backend.probe_mirror(&profile, &user_agent, rule);
+                let probe_origin = resolve_probe_origin_for_rule(rule, &manifest_url);
+                let result =
+                    backend.probe_mirror_with_origin(&profile, &user_agent, rule, probe_origin);
                 let status = map_probe_result(&result);
                 let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.probe_overrides.insert(rule.id.clone(), status);
@@ -1437,6 +1500,7 @@ impl AppUpdaterRuntime {
         let shared = Arc::clone(&self.shared);
         let profile = self.active_profile();
         let user_agent = self.config.user_agent();
+        let manifest_url = self.build_incremental_request().manifest_url();
         let wake = self.config.on_wake.clone();
 
         let Some(rule) = profile
@@ -1461,7 +1525,9 @@ impl AppUpdaterRuntime {
 
         thread::spawn(move || {
             let _guard = worker_guard;
-            let result = backend.probe_mirror(&profile, &user_agent, &rule);
+            let probe_origin = resolve_probe_origin_for_rule(&rule, &manifest_url);
+            let result =
+                backend.probe_mirror_with_origin(&profile, &user_agent, &rule, probe_origin);
             let status = map_probe_result(&result);
             {
                 let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1655,14 +1721,14 @@ impl AppUpdaterRuntime {
     #[must_use]
     pub fn banner_snapshot(&self) -> UpdateBannerSnapshot {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        project_banner_snapshot(&guard.updates)
+        project_banner_snapshot_with_suppression(&guard.updates, guard.suppress_failure_alert)
     }
 
     /// 获取当前面向 `UpdateStatusBadge` 的纯数据状态快照。
     #[must_use]
     pub fn badge_snapshot(&self) -> UpdateStatusBadgeSnapshot {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        project_badge_snapshot(&guard.updates)
+        project_badge_snapshot_with_suppression(&guard.updates, guard.suppress_failure_alert)
     }
 
     /// 等待所有后台工作线程完成（主要用于集成测试确定性同步）。
@@ -1834,7 +1900,7 @@ impl UpdateSettingsBridge {
                     BridgeHostAction::RequestAppExitAfterHandoff(plan),
                 ),
                 Err(err) => {
-                    record_runtime_failure(&self.runtime.shared, &err, false);
+                    record_runtime_failure(&self.runtime.shared, &err, false, false);
                     self.runtime.sync_to_settings(settings);
                     BridgeEventOutcome::Handled
                 }
@@ -1859,6 +1925,7 @@ impl UpdateSettingsBridge {
                         &UpdaterError::InvalidConfig(String::from(
                             "local package path must not be empty",
                         )),
+                        false,
                         false,
                     );
                 } else {
@@ -1994,9 +2061,11 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
 
     match snap.phase {
         UpdateProgressPhase::Checking => {
+            guard.suppress_failure_alert = false;
             guard.updates.phase = UpdatePhaseState::Checking;
         }
         UpdateProgressPhase::Downloading => {
+            guard.suppress_failure_alert = false;
             guard.updates.phase = UpdatePhaseState::Downloading {
                 target_version,
                 downloaded_bytes: snap.downloaded_bytes,
@@ -2008,6 +2077,7 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
             };
         }
         UpdateProgressPhase::Paused => {
+            guard.suppress_failure_alert = false;
             guard.updates.phase = UpdatePhaseState::Paused {
                 target_version,
                 downloaded_bytes: snap.downloaded_bytes,
@@ -2017,9 +2087,11 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
             };
         }
         UpdateProgressPhase::Verifying => {
+            guard.suppress_failure_alert = false;
             guard.updates.phase = UpdatePhaseState::Verifying { target_version };
         }
         UpdateProgressPhase::Staging => {
+            guard.suppress_failure_alert = false;
             guard.updates.phase = UpdatePhaseState::Staging { target_version };
         }
         UpdateProgressPhase::UpToDate
@@ -2046,6 +2118,7 @@ fn sync_phase_from_coordinator(
     {
         let progress_percent = UpdateProgressSnapshot::compute_ratio(downloaded_bytes, total_bytes)
             .map(|r| (r.clamp(0.0, 1.0) * 100.0).round() as u8);
+        guard.suppress_failure_alert = false;
         guard.updates.phase = UpdatePhaseState::Paused {
             target_version,
             downloaded_bytes,
@@ -2060,9 +2133,11 @@ fn record_runtime_failure(
     shared: &Arc<Mutex<RuntimeSharedState>>,
     err: &UpdaterError,
     can_resume: bool,
+    suppress_global_alert: bool,
 ) {
     let is_network_related = err.is_network_related();
     let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.suppress_failure_alert = suppress_global_alert;
     guard.updates.phase = UpdatePhaseState::Failed {
         summary: err.to_string(),
         diagnostic_detail: Some(format!("{err:?}")),
@@ -2071,6 +2146,14 @@ fn record_runtime_failure(
         retry_count: 0,
         active_mirror_name: None,
     };
+}
+
+fn resolve_probe_origin_for_rule<'a>(
+    rule: &UrlMirrorRule,
+    manifest_url: &'a str,
+) -> Option<&'a str> {
+    let parsed = url::Url::parse(manifest_url).ok()?;
+    rule.matches_url(&parsed).then_some(manifest_url)
 }
 
 fn map_probe_result(result: &MirrorProbeResult) -> MirrorProbeStatus {

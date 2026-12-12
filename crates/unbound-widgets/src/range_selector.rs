@@ -229,7 +229,7 @@ pub fn emit_range_selector(
         payloads,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(

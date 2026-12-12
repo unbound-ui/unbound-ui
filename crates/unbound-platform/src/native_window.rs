@@ -15,14 +15,14 @@ use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea
 use crate::win32_frame::{
     FrameHitMetrics, WindowBackdropMaterial, clear_window_accent_tint,
     commit_software_present_surface, install_custom_frame, set_window_accent_tint,
-    set_window_backdrop, set_window_dark_mode, set_window_dwm_frame_extension_disabled,
-    set_window_icon,
+    set_window_backdrop, set_window_corner_preference, set_window_dark_mode,
+    set_window_dwm_frame_extension_disabled, set_window_icon,
 };
 use crate::win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window as Win32Window,
     WindowId as NativeWindowId,
 };
-use crate::window::{PlatformError, ScreenRect, WindowIcon, WindowRegion};
+use crate::window::{PlatformError, ScreenRect, WindowCornerPreference, WindowIcon, WindowRegion};
 
 /// 跨平台原生窗口内部后端分派枚举。
 pub(crate) enum NativeWindowInner {
@@ -747,6 +747,22 @@ impl NativeWindow {
         }
     }
 
+    /// 运行时动态下发原生窗口圆角偏好（Windows 11 映射至 `DWMWA_WINDOW_CORNER_PREFERENCE`；
+    /// 非 Windows 平台安全返回 `false`）。
+    ///
+    /// 若窗口当前处于 [`WindowBackdropMaterial::Transparent`] 模式，会更新每窗偏好配置以便退出
+    /// 透明模式后恢复，但实际写入 DWM 的策略仍维持强制 `DoNotRound`。
+    pub fn set_corner_preference(&self, preference: WindowCornerPreference) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => set_window_corner_preference(w.hwnd(), preference),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = preference;
+                false
+            }
+        }
+    }
+
     /// 下发系统亚克力自定义色调（不支持的平台安全返回 `false`）。
     pub fn set_accent_tint(&self, argb: u32) -> bool {
         match &self.inner {
@@ -849,5 +865,9 @@ mod tests {
         win.set_max_size(Some((1600, 900)));
         win.set_max_size(None);
         win.set_min_size(None);
+        assert!(!win.set_corner_preference(WindowCornerPreference::DoNotRound));
+        assert!(!win.set_corner_preference(WindowCornerPreference::RoundSmall));
+        assert!(!win.set_corner_preference(WindowCornerPreference::Round));
+        assert!(!win.set_corner_preference(WindowCornerPreference::Default));
     }
 }

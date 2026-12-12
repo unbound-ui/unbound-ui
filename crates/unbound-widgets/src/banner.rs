@@ -8,9 +8,18 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::alert::Severity;
+use crate::copy_button::{
+    NOTICE_COPY_BUTTON_SIZE, emit_compact_copy_button, format_copyable_notice_text,
+};
 use crate::primitive::{curve_stroke, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+
+/// 返回指定全局横幅节点对应的内置复制按钮子命中节点键。
+#[must_use]
+pub const fn banner_copy_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xBA4E
+}
 
 /// 顶部全宽 [`Banner`] 描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +30,10 @@ pub struct BannerDesc {
     pub message: String,
     /// 严重级别色调。
     pub severity: Severity,
+    /// 是否默认显示内置一键复制按钮（默认开启）。
+    pub copyable: bool,
+    /// 内置复制按钮是否处于 1500ms 勾选反馈态。
+    pub copied: bool,
     /// 基础 z-index。
     pub z: u16,
 }
@@ -33,8 +46,86 @@ impl BannerDesc {
             rect,
             message: message.into(),
             severity,
+            copyable: true,
+            copied: false,
             z: 700,
         }
+    }
+
+    /// 配置是否显示内置一键复制按钮（默认 `true`）。
+    #[must_use]
+    pub const fn copyable(mut self, copyable: bool) -> Self {
+        self.copyable = copyable;
+        self
+    }
+
+    /// 设置内置复制按钮是否处于已复制勾选反馈态。
+    #[must_use]
+    pub const fn with_copied(mut self, copied: bool) -> Self {
+        self.copied = copied;
+        self
+    }
+
+    /// 返回点击一键复制时应写入剪贴板的整条横幅文本。
+    #[must_use]
+    pub fn copy_text(&self) -> String {
+        format_copyable_notice_text("", &self.message)
+    }
+
+    /// 左侧 16×16 圆形语义状态徽章矩形（按容器高度垂直居中）。
+    #[must_use]
+    pub fn icon_rect(&self) -> Rect {
+        let size = 16.0;
+        Rect::new(
+            self.rect.origin.x + 14.0,
+            self.rect.origin.y + (self.rect.height() - size) * 0.5,
+            size,
+            size,
+        )
+    }
+
+    /// 右侧关闭按钮矩形（按容器高度垂直居中）。
+    #[must_use]
+    pub fn close_rect(&self) -> Rect {
+        let size = 24.0_f32.min(self.rect.height().max(16.0));
+        Rect::new(
+            self.rect.max().x - size - 8.0,
+            self.rect.origin.y + (self.rect.height() - size) * 0.5,
+            size,
+            size,
+        )
+    }
+
+    /// 启用 `copyable` 时的内置紧凑一键复制按钮矩形（按容器高度垂直居中）。
+    #[must_use]
+    pub fn copy_rect(&self) -> Option<Rect> {
+        self.copyable.then(|| {
+            let size = NOTICE_COPY_BUTTON_SIZE.min(self.rect.height().max(16.0));
+            let close = self.close_rect();
+            Rect::new(
+                (close.origin.x - 4.0 - size).max(self.rect.origin.x),
+                self.rect.origin.y + (self.rect.height() - size) * 0.5,
+                size,
+                size,
+            )
+        })
+    }
+
+    /// 位于状态徽章右侧、尾部操作按钮左侧的对称文本区域。
+    #[must_use]
+    pub fn content_rect(&self) -> Rect {
+        let left = self.icon_rect().max().x + 10.0;
+        let right = match self.copy_rect() {
+            Some(copy) => copy.origin.x - 8.0,
+            None => self.close_rect().origin.x - 8.0,
+        };
+        let pad_y = 8.0_f32.min((self.rect.height() * 0.2).max(0.0));
+        Rect::new(
+            left,
+            self.rect.origin.y + pad_y,
+            (right - left).max(0.0),
+            (self.rect.height() - pad_y * 2.0).max(0.0),
+        )
     }
 }
 
@@ -68,15 +159,9 @@ pub fn emit_banner(
         desc.z,
     ));
 
-    // 左侧 16×16 圆形语义状态徽章（替代旧版 4px 粗竖条）。
-    let badge_size = 16.0;
-    let badge_r = Rect::new(
-        desc.rect.origin.x + 14.0,
-        desc.rect.origin.y + (desc.rect.height() - badge_size) * 0.5,
-        badge_size,
-        badge_size,
-    );
-    primitives.push(surface(badge_r, badge_size * 0.5, accent, desc.z + 1));
+    // 左侧 16×16 圆形语义状态徽章（替代旧版 4px 粗竖条），按容器高度垂直居中。
+    let badge_r = desc.icon_rect();
+    primitives.push(surface(badge_r, badge_r.width() * 0.5, accent, desc.z + 1));
 
     // 圆形徽章内部语义符号（固定图元数，跨 24 态保持结构恒定）。
     let bx = badge_r.center().x;
@@ -158,14 +243,8 @@ pub fn emit_banner(
         }
     }
 
-    // 右侧关闭按钮采用透明 Subtle 风格（悬停/按下呈现淡薄纱，去掉实心亮色方块）。
-    let close_size = 24.0_f32.min(desc.rect.height().max(16.0));
-    let close_r = Rect::new(
-        desc.rect.max().x - close_size - 8.0,
-        desc.rect.origin.y + (desc.rect.height() - close_size) * 0.5,
-        close_size,
-        close_size,
-    );
+    // 右侧关闭按钮采用透明 Subtle 风格（悬停/按下呈现淡薄纱，去掉实心亮色方块），按容器高度垂直居中。
+    let close_r = desc.close_rect();
     let close_fill = if state.disabled {
         Token::NONE
     } else if pressed {
@@ -204,6 +283,19 @@ pub fn emit_banner(
         &mut payloads,
     );
 
+    let copy_rect = desc.copy_rect();
+    if let Some(copy_r) = copy_rect {
+        emit_compact_copy_button(
+            copy_r,
+            desc.z + 1,
+            desc.copied,
+            state,
+            1.0,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+
     let focus_visual = (state.focus_visible)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
@@ -223,7 +315,7 @@ pub fn emit_banner(
     });
     let a11y = A11yNode::new(Role::Alert, desc.message.clone(), desc.rect).disabled(state.disabled);
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -231,5 +323,59 @@ pub fn emit_banner(
         focusable: !state.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if let Some(copy_r) = copy_rect
+        && !state.disabled
+    {
+        let copy_id = banner_copy_node(node);
+        let btn_label = if desc.copied { "Copied" } else { "Copy" };
+        out.with_sub_control(
+            copy_id,
+            HitRegion::new(copy_id, CONTROL_LAYER, u32::from(desc.z + 2), copy_r)
+                .with_cursor(CursorKind::Pointer),
+            A11yNode::new(Role::Button, btn_label, copy_r).clickable(),
+            true,
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_copy_and_close_are_vertically_centered_and_copyable_defaults_true() {
+        let desc = BannerDesc::new(
+            Rect::new(0.0, 12.0, 600.0, 48.0),
+            "Hot reload complete",
+            Severity::Info,
+        );
+        assert!(desc.copyable);
+        assert_eq!(desc.copy_text(), "Hot reload complete");
+
+        let mid_y = desc.rect.origin.y + desc.rect.height() * 0.5;
+        let icon = desc.icon_rect();
+        let copy = desc.copy_rect().expect("default copyable");
+        let close = desc.close_rect();
+        let content = desc.content_rect();
+
+        assert!((icon.center().y - mid_y).abs() < 1e-3);
+        assert!((copy.center().y - mid_y).abs() < 1e-3);
+        assert!((close.center().y - mid_y).abs() < 1e-3);
+        assert!(content.max().x <= copy.origin.x);
+        assert!(copy.max().x <= close.origin.x);
+        let top_pad = content.origin.y - desc.rect.origin.y;
+        let bot_pad = desc.rect.max().y - content.max().y;
+        assert!((top_pad - bot_pad).abs() < 1e-3);
+
+        let out = emit_banner(7, &desc, ControlState::default(), &[]);
+        assert_eq!(out.sub_hits.len(), 1);
+        assert_eq!(out.sub_hits[0].node, banner_copy_node(7));
+
+        let no_copy = desc.copyable(false);
+        assert!(no_copy.copy_rect().is_none());
+        let out_no_copy = emit_banner(7, &no_copy, ControlState::default(), &[]);
+        assert!(out_no_copy.sub_hits.is_empty());
     }
 }

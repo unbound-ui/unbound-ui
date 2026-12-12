@@ -1341,7 +1341,7 @@ pub fn emit_text_input(
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, TEXT_INPUT_LAYER, u32::from(z), rect)
-            .with_shape(Shape::Rounded { radii })
+            .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Text)
     });
     let mut a11y = A11yNode::new(Role::TextInput, desc.accessible_label(), rect)

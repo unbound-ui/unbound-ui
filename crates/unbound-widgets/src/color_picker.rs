@@ -663,6 +663,7 @@ pub fn emit_color_picker(
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
             .with_shape(Shape::Rounded {
                 radii: [PICKER_RADIUS; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Crosshair)
     });

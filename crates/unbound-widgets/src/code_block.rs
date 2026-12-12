@@ -1464,6 +1464,7 @@ pub fn emit_code_block(
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
                 .with_shape(Shape::Rounded {
                     radii: [radius; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Text),
         ),
@@ -1682,6 +1683,7 @@ pub fn emit_code_block_colored(
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
                 .with_shape(Shape::Rounded {
                     radii: [radius; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Text),
         ),

@@ -12,14 +12,15 @@
 //!   `69px` 非导航列表卡片 `24×24px` 图标槽 + `57px` 左缩进 + `|` 分隔元信息 + `40×40px` 三点更多触发器，
 //!   以及基于 `SettingsExpander` 的可展开列表项）。
 
-use unbound_abi::{Align, Dim, Edges, Justify, RawNodeDesc};
+use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_theme::typography::{self, geometry as geo};
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonVariant, ProgressDesc, SettingsIconSlot, SettingsIconSlotWidget,
-    ShellIconDesc, TextInputDesc,
+    ButtonDesc, ButtonSize, ButtonVariant, ControlState, ProgressDesc, SettingsIconSlot,
+    SettingsIconSlotWidget, ShellIconDesc, TextCtx, TextInputDesc, UiWidget, WidgetInputEvent,
+    WidgetOutput,
 };
 
 use crate::settings::{SettingsCardGroup, SettingsExpanderBody, SettingsPage, SettingsSection};
@@ -59,8 +60,6 @@ pub struct SettingsUpdateHero {
     pub primary_button_label: String,
     /// 是否显式禁用主按钮（`checking == true` 时会自动置为禁用）。
     pub primary_button_disabled: bool,
-    /// 可选主按钮前置图标。
-    pub primary_button_icon: Option<FluentIcon>,
     /// 是否处于检查中 / 忙碌态（隐藏状态徽章与副文案，在按钮左侧显示 `293×3px` 进度条，主按钮原位禁用）。
     pub checking: bool,
     /// 可选进度值（`None` 表示不定长进度条，`Some(0.0..=1.0)` 表示确定进度）。
@@ -89,7 +88,6 @@ impl SettingsUpdateHero {
             primary_button_key: primary_button_key.into_u64(),
             primary_button_label: primary_button_label.into(),
             primary_button_disabled: false,
-            primary_button_icon: None,
             checking: false,
             progress: None,
             bottom_gap: geo::SETTINGS_UPDATE_HERO_BOTTOM_GAP,
@@ -122,13 +120,6 @@ impl SettingsUpdateHero {
     #[must_use]
     pub const fn with_primary_disabled(mut self, disabled: bool) -> Self {
         self.primary_button_disabled = disabled;
-        self
-    }
-
-    /// 设置右侧主按钮前置图标。
-    #[must_use]
-    pub const fn with_primary_icon(mut self, icon: Option<FluentIcon>) -> Self {
-        self.primary_button_icon = icon;
         self
     }
 
@@ -367,6 +358,73 @@ impl SettingsExpandableListItem {
     }
 }
 
+/// Win11 更新页 Hero 主按钮包装器：透传真实禁用态（无加载转圈）并执行 `12px` 水平内边距与 `136×32px` 基准尺寸。
+#[derive(Clone, Debug)]
+struct HeroPrimaryButtonWidget {
+    inner: ButtonDesc,
+    disabled: bool,
+}
+
+impl HeroPrimaryButtonWidget {
+    /// Win11 更新页主按钮左右水平内边距（`12px`）。
+    const HORIZONTAL_PADDING: f32 = 12.0;
+
+    fn new(inner: ButtonDesc) -> Self {
+        Self {
+            inner,
+            disabled: false,
+        }
+    }
+
+    const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl UiWidget for HeroPrimaryButtonWidget {
+    type State = <ButtonDesc as UiWidget>::State;
+
+    fn initial_state(&self) -> Self::State {
+        self.inner.initial_state()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        self.inner.sync_state(state);
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let measured = text_ctx.measure_line(&self.inner.label, self.inner.font_size, 400);
+        let width = (measured.x + Self::HORIZONTAL_PADDING * 2.0)
+            .ceil()
+            .max(geo::SETTINGS_UPDATE_HERO_BUTTON_WIDTH);
+        Vec2::new(width, geo::SETTINGS_UPDATE_HERO_BUTTON_HEIGHT)
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
+        self.inner.reduce(state, rect, event)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let effective = ControlState {
+            disabled: control.disabled || self.disabled,
+            ..control
+        };
+        self.inner
+            .emit_laid_out(node, rect, effective, state, text_ctx)
+    }
+}
+
 impl<'a> ViewBuilder<'a> {
     /// 声明式挂载 Win11 更新页无框 Hero 状态横幅（`96×96px` 图标、`136×32px` 主按钮、Checking 态 `293×3px` 进度条零跳动）。
     pub fn settings_update_hero(
@@ -393,7 +451,7 @@ impl<'a> ViewBuilder<'a> {
             .gap(10.0);
         if desc.highlighted {
             outer_desc = outer_desc
-                .radius(geo::CARD_RADIUS)
+                .radius(unbound_theme::CornerRole::Card.base_radius())
                 .border(u32::from(Token::PRIMARY.raw()), 1.5);
         }
         outer_desc.flex_shrink = 0.0;
@@ -497,15 +555,13 @@ impl<'a> ViewBuilder<'a> {
                     btn_box.min_width = Dim::px(geo::SETTINGS_UPDATE_HERO_BUTTON_WIDTH);
                     btn_box.flex_shrink = 0.0;
                     actions.container(mix_key(raw_key, 0x4e20_0009), btn_box, |bw| {
-                        let mut btn = ButtonDesc::label(desc.primary_button_label)
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Md)
-                            .loading(desc.checking || desc.primary_button_disabled);
-                        if let Some(icon) = desc.primary_button_icon {
-                            btn = btn.shell_icon(icon);
-                        }
+                        let btn = HeroPrimaryButtonWidget::new(
+                            ButtonDesc::label(desc.primary_button_label)
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Md),
+                        )
+                        .disabled(desc.checking || desc.primary_button_disabled);
                         let mut btn_layout = RawNodeDesc::container()
-                            .width(Dim::percent(100.0))
                             .height(Dim::px(geo::SETTINGS_UPDATE_HERO_BUTTON_HEIGHT));
                         btn_layout.min_width = Dim::px(geo::SETTINGS_UPDATE_HERO_BUTTON_WIDTH);
                         btn_layout.flex_shrink = 0.0;
@@ -571,7 +627,7 @@ impl<'a> ViewBuilder<'a> {
                 .height(Dim::px(desc.media_height))
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .radius(geo::CARD_RADIUS)
+                .radius(unbound_theme::CornerRole::Card.base_radius())
                 .fill_token(u32::from(Token::CARD_BG.raw()))
                 .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
             media_desc.flex_shrink = 0.0;
@@ -715,7 +771,7 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 12.0
             })
-            .radius(geo::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(Token::CARD_BG.raw()))
             .border(
                 u32::from(if desc.highlighted {
@@ -746,21 +802,29 @@ impl<'a> ViewBuilder<'a> {
             let mut text_col = RawNodeDesc::container()
                 .column()
                 .justify(Justify::Center)
-                .gap(2.0);
+                .gap(2.0)
+                .flags(NodeFlags::CLIP);
             text_col.flex_grow = 1.0;
+            text_col.flex_shrink = 1.0;
+            text_col.flex_basis = Dim::px(0.0);
             text_col.min_width = Dim::px(0.0);
             row.container(mix_key(raw_key, 0x1157_1002), text_col, |meta| {
-                meta.text_primary(
+                let mut title_style = unbound_text::TextStyle::sized(typography::font_size::BODY);
+                title_style.weight = typography::weight::REGULAR;
+                meta.text_elided(
                     mix_key(raw_key, 0x1157_1003),
                     desc.title,
-                    typography::font_size::BODY,
-                    typography::weight::REGULAR,
+                    title_style,
+                    Token::TEXT_PRIMARY,
                 );
                 if !subtitle.is_empty() {
-                    meta.text_muted(
+                    let subtitle_style =
+                        unbound_text::TextStyle::sized(typography::font_size::CAPTION);
+                    meta.text_elided(
                         mix_key(raw_key, 0x1157_1004),
                         subtitle,
-                        typography::font_size::CAPTION,
+                        subtitle_style,
+                        Token::TEXT_SECONDARY,
                     );
                 }
             });
@@ -1030,6 +1094,21 @@ mod tests {
             idle_btn_rect, checking_btn_rect,
             "Primary action button must stay at exact same rect in checking state (zero layout shift)"
         );
+
+        // Checking 态 293×3px 进度条与禁用主按钮垂直居中对齐。
+        let prog_rect = rt.widget_rect(mix_key(HERO_KEY, 0x4e20_0007)).unwrap();
+        assert!(
+            (prog_rect.center().y - checking_btn_rect.center().y).abs() < 0.5,
+            "Checking progress bar must be vertically centered with disabled primary button: prog={prog_rect:?}, btn={checking_btn_rect:?}"
+        );
+
+        // Checking 态主按钮真实禁用（不可悬停，无命中区，禁止走 loading 亮蓝转圈）。
+        rt.pointer_move(checking_btn_rect.center());
+        let _ = rt.frame(0.032);
+        assert!(
+            !rt.context().is_hovered(BTN_KEY),
+            "Primary action button must be truly disabled (non-hoverable) in Checking state"
+        );
     }
 
     #[test]
@@ -1176,5 +1255,111 @@ mod tests {
         assert_eq!(exp_child.desc.padding.left, 59.0);
         assert_eq!(exp_child.desc.padding.right, 45.0);
         assert_eq!(exp_child.desc.min_height, Dim::px(50.0));
+    }
+
+    #[test]
+    fn list_item_card_elides_long_title_and_subtitle_without_invading_trailing_box() {
+        const ITEM_KEY: u64 = 0x9102_0010;
+        const MORE_KEY: u64 = 0x9102_0011;
+        const ACTION_KEY: u64 = 0x9102_0012;
+
+        struct OverflowListItemApp;
+        impl Application for OverflowListItemApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_page(0x9102_0000, |page| {
+                    page.card_group(0x9102_0001u64, |group| {
+                        group.list_item_card(
+                            ITEM_KEY,
+                            SettingsListItemCard::new(
+                                SettingsIconSlot::fluent(FluentIcon::Link),
+                                "Extremely Long Mirror Rewrite Rule Name That Must Truncate With Ellipsis In Narrow Layouts Without Overflowing",
+                                [
+                                    "#10",
+                                    "github.com, raw.githubusercontent.com, objects.githubusercontent.com, release-assets.githubusercontent.com",
+                                    "https://mirror.example.invalid/very/long/prefix/path/for/overflow/regression/testing/",
+                                ],
+                            )
+                            .with_trailing_summary("128 ms")
+                            .with_more_button(MORE_KEY),
+                            |right| {
+                                right.button(
+                                    ACTION_KEY,
+                                    ButtonDesc::label("Probe")
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm),
+                                );
+                            },
+                        );
+                    });
+                });
+            }
+        }
+
+        for viewport in [Vec2::new(560.0, 480.0), Vec2::new(900.0, 600.0)] {
+            let mut rt = AppRuntime::new(OverflowListItemApp, viewport);
+            let _ = rt.frame(0.0);
+
+            let title_key = mix_key(ITEM_KEY, 0x1157_1003);
+            let subtitle_key = mix_key(ITEM_KEY, 0x1157_1004);
+            let text_col_key = mix_key(ITEM_KEY, 0x1157_1002);
+            let trailing_key = mix_key(ITEM_KEY, 0x1157_1005);
+
+            let title_node = rt.world.get(rt.world.find_key(title_key).unwrap()).unwrap();
+            assert_eq!(title_node.desc.flex_shrink, 1.0);
+            assert_eq!(title_node.desc.min_width, Dim::px(0.0));
+
+            let subtitle_node = rt
+                .world
+                .get(rt.world.find_key(subtitle_key).unwrap())
+                .unwrap();
+            assert_eq!(subtitle_node.desc.flex_shrink, 1.0);
+            assert_eq!(subtitle_node.desc.min_width, Dim::px(0.0));
+
+            let card_rect = rt.widget_rect(ITEM_KEY).unwrap();
+            let text_col_rect = rt.widget_rect(text_col_key).unwrap();
+            let title_rect = rt.widget_rect(title_key).unwrap();
+            let subtitle_rect = rt.widget_rect(subtitle_key).unwrap();
+            let trailing_rect = rt.widget_rect(trailing_key).unwrap();
+
+            assert!(
+                text_col_rect.origin.x + text_col_rect.size.x <= trailing_rect.origin.x + 0.5,
+                "viewport {:?}: text_col right ({}) must not invade trailing_box left ({})",
+                viewport,
+                text_col_rect.origin.x + text_col_rect.size.x,
+                trailing_rect.origin.x
+            );
+            assert!(
+                title_rect.origin.x + title_rect.size.x <= trailing_rect.origin.x + 0.5,
+                "viewport {:?}: title right ({}) must not invade trailing_box left ({})",
+                viewport,
+                title_rect.origin.x + title_rect.size.x,
+                trailing_rect.origin.x
+            );
+            assert!(
+                subtitle_rect.origin.x + subtitle_rect.size.x <= trailing_rect.origin.x + 0.5,
+                "viewport {:?}: subtitle right ({}) must not invade trailing_box left ({})",
+                viewport,
+                subtitle_rect.origin.x + subtitle_rect.size.x,
+                trailing_rect.origin.x
+            );
+            assert!(
+                trailing_rect.origin.x + trailing_rect.size.x
+                    <= card_rect.origin.x + card_rect.size.x + 0.5,
+                "viewport {:?}: trailing_box right ({}) must remain inside card right ({})",
+                viewport,
+                trailing_rect.origin.x + trailing_rect.size.x,
+                card_rect.origin.x + card_rect.size.x
+            );
+        }
     }
 }

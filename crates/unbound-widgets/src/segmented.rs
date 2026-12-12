@@ -374,7 +374,7 @@ pub fn emit_segmented_segment(
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), segment)
-            .with_shape(Shape::Rounded { radii: [4.0; 4] })
+            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let label_text = desc.labels.get(index).cloned().unwrap_or_default();
@@ -526,7 +526,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         payloads,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
@@ -689,7 +689,7 @@ pub fn shape_and_emit_segmented(
         payloads,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
@@ -857,7 +857,7 @@ pub fn shape_and_emit_segmented_with_state(
             out.with_sub_control(
                 sub_key,
                 HitRegion::new(sub_key, CONTROL_LAYER, u32::from(slot_z), seg_rect)
-                    .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                    .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                     .with_cursor(CursorKind::Pointer),
                 a11y,
                 true,

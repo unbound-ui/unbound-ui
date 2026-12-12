@@ -305,6 +305,7 @@ pub fn emit_tabbed_command_bar_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded {
                     radii: [CONTROL_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         }),

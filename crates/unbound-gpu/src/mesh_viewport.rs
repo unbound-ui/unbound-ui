@@ -34,6 +34,12 @@ const MESH_VIEWPORT_VERT_SPV: &[u8] =
 const MESH_VIEWPORT_FRAG_SPV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/spv/mesh_viewport.frag.spv"));
 
+/// 返回网格视口内嵌的顶点与片元 SPIR-V 字节流，供编译期管线缓存指纹聚合使用。
+#[must_use]
+pub(crate) const fn mesh_viewport_spirv_blobs() -> [&'static [u8]; 2] {
+    [MESH_VIEWPORT_VERT_SPV, MESH_VIEWPORT_FRAG_SPV]
+}
+
 /// Standard 3D mesh vertex format (48 bytes tightly packed).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -1098,7 +1104,7 @@ impl MeshViewportRenderer {
         // SAFETY: shader modules, pipeline layout, and Dynamic Rendering formats are valid.
         let pipelines = unsafe {
             gpu.device
-                .create_graphics_pipelines(vk::PipelineCache::null(), &[create_info], None)
+                .create_graphics_pipelines(gpu.pipeline_cache(), &[create_info], None)
                 .map_err(|(_, err)| GpuError::from(err))?
         };
         let pipeline = pipelines[0];

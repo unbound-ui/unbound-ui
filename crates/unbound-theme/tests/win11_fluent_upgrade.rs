@@ -170,6 +170,7 @@ fn standard_dark_switch_thumb_off_is_visible_on_dark_surface() {
 }
 
 #[test]
+#[expect(deprecated)]
 fn win11_typography_geometry_and_font_size_constants_match_spec() {
     assert!(
         (typography::geometry::SETTINGS_CARD_STACK_GAP - 3.0).abs() < f32::EPSILON,

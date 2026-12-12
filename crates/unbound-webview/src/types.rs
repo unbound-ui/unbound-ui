@@ -2,6 +2,16 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::capture_policy::CaptureReadbackPolicy;
+use crate::error::WebViewError;
+
+/// 宿主产生事件、状态迁跃或新离屏帧时触发的零耦合唤醒回调。
+///
+/// 调用方可传入帧节拍器唤醒闭包（如 `move || wake_handle.wake()`），
+/// 保持 `unbound-webview` 对应用循环 crate 零依赖。
+pub type WebViewWakeCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// WebView 渲染模式。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -154,8 +164,20 @@ impl Default for WebViewViewport {
     }
 }
 
+/// 虚拟主机目录映射的跨源资源访问策略（对齐 `COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND`）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WebViewHostResourceAccessKind {
+    /// 拒绝跨源访问。
+    Deny,
+    /// 允许跨源访问（适合本地 HTML 加载同目录 CSS、图片或脚本资源）。
+    #[default]
+    Allow,
+    /// 仅拒绝 CORS 请求。
+    DenyCors,
+}
+
 /// 创建 WebView 宿主实例时的初始化参数。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct WebViewCreateOptions {
     /// 可选初始导航 URL。
     pub initial_url: Option<String>,
@@ -169,6 +191,38 @@ pub struct WebViewCreateOptions {
     pub profile_dir: Option<PathBuf>,
     /// 是否默认静音启动（默认 `true`，避免快速预览时突兀发声）。
     pub default_muted: bool,
+    /// 离屏捕获 RGBA8 回读策略（默认保障 `take_latest_frame()` 稳定产出有效帧）。
+    pub capture_readback_policy: CaptureReadbackPolicy,
+    /// 可选零耦合唤醒回调；事件、状态迁跃或新离屏帧到达时触发。
+    pub on_wake: Option<WebViewWakeCallback>,
+}
+
+impl fmt::Debug for WebViewCreateOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebViewCreateOptions")
+            .field("initial_url", &self.initial_url)
+            .field("initial_mode", &self.initial_mode)
+            .field("viewport", &self.viewport)
+            .field("is_private", &self.is_private)
+            .field("profile_dir", &self.profile_dir)
+            .field("default_muted", &self.default_muted)
+            .field("capture_readback_policy", &self.capture_readback_policy)
+            .field("on_wake", &self.on_wake.as_ref().map(|_| "<callback>"))
+            .finish()
+    }
+}
+
+impl PartialEq for WebViewCreateOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.initial_url == other.initial_url
+            && self.initial_mode == other.initial_mode
+            && self.viewport == other.viewport
+            && self.is_private == other.is_private
+            && self.profile_dir == other.profile_dir
+            && self.default_muted == other.default_muted
+            && self.capture_readback_policy == other.capture_readback_policy
+            && self.on_wake.is_some() == other.on_wake.is_some()
+    }
 }
 
 impl Default for WebViewCreateOptions {
@@ -180,6 +234,8 @@ impl Default for WebViewCreateOptions {
             is_private: false,
             profile_dir: None,
             default_muted: true,
+            capture_readback_policy: CaptureReadbackPolicy::AlwaysRgba8,
+            on_wake: None,
         }
     }
 }
@@ -226,11 +282,30 @@ impl WebViewCreateOptions {
         self.default_muted = muted;
         self
     }
+
+    /// 设置离屏捕获 RGBA8 回读策略。
+    #[must_use]
+    pub const fn with_capture_readback_policy(mut self, policy: CaptureReadbackPolicy) -> Self {
+        self.capture_readback_policy = policy;
+        self
+    }
+
+    /// 设置事件与新帧唤醒回调。
+    #[must_use]
+    pub fn with_on_wake<F>(mut self, on_wake: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.on_wake = Some(Arc::new(on_wake));
+        self
+    }
 }
 
 /// WebView 宿主生命周期状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WebViewLifecycleState {
+    /// 宿主正在异步创建底层环境与控制器；期间的控制命令会入队并在就绪后按序冲刷。
+    Creating,
     /// 正常运行，可响应导航、输入与帧捕获。
     Active,
     /// 已通过 `TrySuspend` 进入休眠挂起态，暂停离屏抓帧以释放资源。
@@ -256,7 +331,7 @@ pub enum WebViewMouseButton {
     XButton2,
 }
 
-/// 鼠标事件附带的修饰键状态。
+/// 鼠标与键盘事件附带的修饰键状态。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WebViewModifiers {
     /// Shift 键是否按下。
@@ -318,6 +393,38 @@ pub enum WebViewMouseEvent {
     },
     /// 光标离开 WebView 视口区域。
     Leave,
+}
+
+/// 转发给离屏 WebView 的键盘输入事件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WebViewKeyEvent {
+    /// 按键按下。
+    KeyDown {
+        /// 平台虚拟键码（Windows 对应 `VK_*`）。
+        virtual_key: u16,
+        /// 可选硬件扫描码。
+        scan_code: u16,
+        /// 是否为长按自动重复事件。
+        is_repeat: bool,
+        /// 修饰键状态。
+        modifiers: WebViewModifiers,
+    },
+    /// 按键抬起。
+    KeyUp {
+        /// 平台虚拟键码（Windows 对应 `VK_*`）。
+        virtual_key: u16,
+        /// 可选硬件扫描码。
+        scan_code: u16,
+        /// 修饰键状态。
+        modifiers: WebViewModifiers,
+    },
+    /// 文本字符输入（对应 `WM_CHAR` 或 IME 字符提交）。
+    Char {
+        /// 输入的 Unicode 字符。
+        character: char,
+        /// 修饰键状态。
+        modifiers: WebViewModifiers,
+    },
 }
 
 /// 离屏捕获产出的 RGBA8 纹理帧。
@@ -401,9 +508,16 @@ impl fmt::Display for ProcessFailureKind {
     }
 }
 
-/// WebView 宿主向上层发出的导航、模式热切与生命周期事件。
+/// WebView 宿主向上层发出的导航、模式热切、异步结果与生命周期事件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebViewEvent {
+    /// 宿主异步创建完成并进入 `Active` 态。
+    HostReady,
+    /// 宿主异步创建失败。
+    HostCreationFailed {
+        /// 失败诊断原因。
+        reason: String,
+    },
     /// 页面开始导航。
     NavigationStarted {
         /// 目标 URL。
@@ -417,11 +531,18 @@ pub enum WebViewEvent {
         is_success: bool,
         /// 可选 HTTP 状态码。
         http_status: Option<u16>,
+        /// 可选底层 Web 错误状态码（成功时为 `None`）。
+        web_error_status: Option<u32>,
     },
     /// 文档标题变化。
     TitleChanged {
         /// 最新页面标题。
         title: String,
+    },
+    /// 页面请求打开新窗口或弹窗（已被宿主拦截，交由上层决策）。
+    NewWindowRequested {
+        /// 目标窗口 URL。
+        url: String,
     },
     /// 渲染模式热切成功。
     RenderModeChanged {
@@ -445,6 +566,21 @@ pub enum WebViewEvent {
     SuspendStateChanged {
         /// `true` 表示进入休眠，`false` 表示恢复活跃。
         suspended: bool,
+    },
+    /// 异步 `TrySuspend` 请求完成结果。
+    SuspendCompleted {
+        /// `Ok(true)` 表示已进入休眠，`Ok(false)` 表示被页面拒绝，`Err` 表示底层失败。
+        result: Result<bool, WebViewError>,
+    },
+    /// 异步 `CapturePreview(PNG)` 静态截屏完成结果。
+    PreviewPngCaptured {
+        /// 成功时包含合法 PNG 字节流，失败时包含具体诊断错误。
+        result: Result<WebViewPreviewPng, WebViewError>,
+    },
+    /// 离屏捕获能力不可用或发生降级。
+    CaptureDegraded {
+        /// 降级或不可用诊断原因。
+        reason: String,
     },
     /// 静音状态发生变化。
     AudioMuteChanged {
