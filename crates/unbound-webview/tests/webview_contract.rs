@@ -1,9 +1,9 @@
 //! `unbound-webview` 跨平台宿主抽象、能力声明与 `MockWebViewHost` 契约无头测试。
 
 use unbound_webview::{
-    DEFAULT_PROCESS_FAILURE_THRESHOLD, ProcessFailureBreaker, ProcessFailureDecision,
-    ProcessFailureKind, WebViewCapabilities, WebViewRenderMode, WebViewRuntimeAvailability,
-    detect_runtime_availability,
+    CaptureReadbackPolicy, DEFAULT_PROCESS_FAILURE_THRESHOLD, ProcessFailureBreaker,
+    ProcessFailureDecision, ProcessFailureKind, WebViewCapabilities, WebViewRenderMode,
+    WebViewRuntimeAvailability, detect_runtime_availability,
 };
 
 #[cfg(not(target_os = "windows"))]
@@ -40,6 +40,18 @@ fn capabilities_declare_supported_modes_accurately() {
     };
     assert!(!child_only.supports_mode(WebViewRenderMode::EmbeddedTexture));
     assert!(child_only.supports_mode(WebViewRenderMode::ChildWindow));
+}
+
+#[test]
+fn capture_readback_policy_defaults_to_always_rgba8() {
+    assert_eq!(
+        CaptureReadbackPolicy::default(),
+        CaptureReadbackPolicy::AlwaysRgba8
+    );
+    assert!(CaptureReadbackPolicy::AlwaysRgba8.should_readback_rgba8(true));
+    assert!(CaptureReadbackPolicy::AlwaysRgba8.should_readback_rgba8(false));
+    assert!(!CaptureReadbackPolicy::L1ZeroCopyPreferred.should_readback_rgba8(true));
+    assert!(CaptureReadbackPolicy::L1ZeroCopyPreferred.should_readback_rgba8(false));
 }
 
 #[test]
@@ -96,12 +108,15 @@ fn process_failure_breaker_trips_at_threshold_and_stays_terminal() {
 #[cfg(feature = "mock")]
 mod mock_contract_tests {
     use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use unbound_webview::{
-        MockWebViewHost, ProcessFailureKind, ScriptedNavigationOutcome, WebViewCapabilities,
-        WebViewCreateOptions, WebViewError, WebViewEvent, WebViewHost, WebViewLifecycleState,
-        WebViewModifiers, WebViewMouseButton, WebViewMouseEvent, WebViewPreviewPng,
-        WebViewRenderMode, WebViewViewport,
+        CaptureReadbackPolicy, MockWebViewHost, ProcessFailureKind, ScriptedNavigationOutcome,
+        WebViewCapabilities, WebViewCreateOptions, WebViewError, WebViewEvent, WebViewHost,
+        WebViewHostResourceAccessKind, WebViewKeyEvent, WebViewLifecycleState, WebViewModifiers,
+        WebViewMouseButton, WebViewMouseEvent, WebViewPreviewPng, WebViewRenderMode,
+        WebViewViewport,
     };
 
     /// 独立验算 PNG chunk 的 IEEE CRC-32，避免同义反复依赖被测内部实现。
@@ -120,17 +135,34 @@ mod mock_contract_tests {
         !crc
     }
 
+    fn take_preview_png_from_events(
+        events: Vec<WebViewEvent>,
+    ) -> Result<WebViewPreviewPng, WebViewError> {
+        events
+            .into_iter()
+            .find_map(|ev| match ev {
+                WebViewEvent::PreviewPngCaptured { result } => Some(result),
+                _ => None,
+            })
+            .expect("expected PreviewPngCaptured event")
+    }
+
     #[test]
     fn privacy_mode_ignores_profile_dir_and_defaults_muted() {
         let options = WebViewCreateOptions::default()
             .with_private(true)
             .with_profile_dir("/tmp/should-not-be-used")
-            .with_viewport(WebViewViewport::new(320, 180, 1.5));
+            .with_viewport(WebViewViewport::new(320, 180, 1.5))
+            .with_capture_readback_policy(CaptureReadbackPolicy::L1ZeroCopyPreferred);
 
         let host = MockWebViewHost::new(options).expect("mock host creation should succeed");
         assert!(host.is_private());
         assert_eq!(host.profile_dir(), None);
         assert!(host.is_muted());
+        assert_eq!(
+            host.capture_readback_policy(),
+            CaptureReadbackPolicy::L1ZeroCopyPreferred
+        );
         assert_eq!(host.render_mode(), WebViewRenderMode::EmbeddedTexture);
         assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Active);
 
@@ -145,10 +177,113 @@ mod mock_contract_tests {
             regular.profile_dir(),
             Some(Path::new("/tmp/webview2-profile"))
         );
+        assert_eq!(
+            regular.capture_readback_policy(),
+            CaptureReadbackPolicy::AlwaysRgba8
+        );
     }
 
     #[test]
-    fn navigation_and_scripted_outcomes_emit_expected_events() {
+    fn creating_state_queues_commands_flushes_on_ready_and_fires_on_wake() {
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        let wake_clone = Arc::clone(&wake_count);
+
+        let options = WebViewCreateOptions::default()
+            .with_viewport(WebViewViewport::new(320, 200, 1.0))
+            .with_on_wake(move || {
+                wake_clone.fetch_add(1, Ordering::Relaxed);
+            });
+
+        let mut host =
+            MockWebViewHost::new_creating(options).expect("creating mock host should succeed");
+        assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Creating);
+        assert!(!host.is_frame_capture_active());
+        assert_eq!(host.take_latest_frame(), None);
+
+        // Creating 态拒绝输入事件转发，但允许控制命令入队暂存。
+        assert!(matches!(
+            host.send_mouse_input(WebViewMouseEvent::Leave),
+            Err(WebViewError::InputRejected { .. })
+        ));
+        assert!(matches!(
+            host.send_key_input(WebViewKeyEvent::Char {
+                character: 'a',
+                modifiers: WebViewModifiers::default(),
+            }),
+            Err(WebViewError::InputRejected { .. })
+        ));
+
+        host.set_virtual_host_mapping(
+            "assets.local",
+            Path::new("/tmp/local-site"),
+            WebViewHostResourceAccessKind::Allow,
+        )
+        .expect("queue virtual host mapping");
+        host.resize(WebViewViewport::new(640, 360, 1.25))
+            .expect("queue resize");
+        host.set_muted(false).expect("queue unmute");
+        host.navigate("https://assets.local/index.html")
+            .expect("queue navigate");
+        host.capture_preview_png().expect("queue preview capture");
+
+        assert_eq!(host.pending_command_count(), 5);
+        assert_eq!(host.current_url(), None);
+        assert_eq!(wake_count.load(Ordering::Relaxed), 0);
+
+        // 推进就绪：应先发射 HostReady，再按序冲刷所有暂存命令并唤醒主循环。
+        host.complete_creation();
+        assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Active);
+        assert_eq!(host.pending_command_count(), 0);
+        assert_eq!(host.viewport(), WebViewViewport::new(640, 360, 1.25));
+        assert!(!host.is_muted());
+        assert_eq!(host.current_url(), Some("https://assets.local/index.html"));
+        assert!(host.virtual_host_mappings().contains_key("assets.local"));
+        assert!(wake_count.load(Ordering::Relaxed) >= 4);
+
+        let events = host.drain_events();
+        assert_eq!(events.first(), Some(&WebViewEvent::HostReady));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            WebViewEvent::NavigationCompleted {
+                is_success: true,
+                http_status: Some(200),
+                web_error_status: None,
+                ..
+            }
+        )));
+        let preview = take_preview_png_from_events(events).expect("queued preview should succeed");
+        assert!(preview.has_png_signature());
+        assert_eq!(preview.width, 640);
+        assert_eq!(preview.height, 360);
+    }
+
+    #[test]
+    fn creating_failure_transitions_to_closed_and_emits_creation_failed() {
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        let wake_clone = Arc::clone(&wake_count);
+        let mut host = MockWebViewHost::new_creating(WebViewCreateOptions::default().with_on_wake(
+            move || {
+                wake_clone.fetch_add(1, Ordering::Relaxed);
+            },
+        ))
+        .expect("creating mock host should succeed");
+        host.navigate("https://example.com")
+            .expect("queue navigate during creating");
+
+        host.fail_creation("environment creation returned E_ACCESSDENIED");
+        assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Closed);
+        assert_eq!(host.pending_command_count(), 0);
+        assert_eq!(wake_count.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            host.drain_events(),
+            vec![WebViewEvent::HostCreationFailed {
+                reason: String::from("environment creation returned E_ACCESSDENIED"),
+            }]
+        );
+    }
+
+    #[test]
+    fn navigation_and_scripted_outcomes_emit_expected_events_with_error_status() {
         let mut host = MockWebViewHost::new(
             WebViewCreateOptions::default().with_viewport(WebViewViewport::new(64, 32, 1.0)),
         )
@@ -172,6 +307,7 @@ mod mock_contract_tests {
                     url: String::from("https://example.com/docs"),
                     is_success: true,
                     http_status: Some(200),
+                    web_error_status: None,
                 },
                 WebViewEvent::TitleChanged {
                     title: String::from("Example Docs"),
@@ -179,11 +315,146 @@ mod mock_contract_tests {
             ]
         );
 
+        // 透传失败导航的真实 http_status 与 web_error_status。
+        host.enqueue_navigation_outcome(ScriptedNavigationOutcome::failure_with_error(
+            Some(502),
+            Some(14),
+        ));
+        host.navigate("https://example.com/bad-gateway")
+            .expect("failed navigation still dispatches event");
+        let fail_events = host.drain_events();
+        assert!(fail_events.contains(&WebViewEvent::NavigationCompleted {
+            url: String::from("https://example.com/bad-gateway"),
+            is_success: false,
+            http_status: Some(502),
+            web_error_status: Some(14),
+        }));
+
         // 非法 URL 应被拒绝。
         let err = host
             .navigate("ftp://unsupported.example")
             .expect_err("unsupported scheme should fail");
         assert!(matches!(err, WebViewError::InvalidUrl { .. }));
+    }
+
+    #[test]
+    fn history_navigation_html_virtual_hosts_keyboard_and_popup_events_work() {
+        let mut host = MockWebViewHost::new(
+            WebViewCreateOptions::default().with_viewport(WebViewViewport::new(128, 96, 1.0)),
+        )
+        .expect("mock host creation should succeed");
+
+        // 虚拟主机映射与校验
+        assert!(matches!(
+            host.set_virtual_host_mapping(
+                "https://bad.host/path",
+                Path::new("/tmp"),
+                WebViewHostResourceAccessKind::Allow,
+            ),
+            Err(WebViewError::InvalidVirtualHost { .. })
+        ));
+        host.set_virtual_host_mapping(
+            "Local.Assets",
+            Path::new("/tmp/site-assets"),
+            WebViewHostResourceAccessKind::DenyCors,
+        )
+        .expect("virtual host mapping should succeed");
+        assert_eq!(
+            host.virtual_host_mappings().get("local.assets"),
+            Some(&(
+                Path::new("/tmp/site-assets").to_path_buf(),
+                WebViewHostResourceAccessKind::DenyCors,
+            ))
+        );
+        host.clear_virtual_host_mapping("local.assets")
+            .expect("clear virtual host mapping should succeed");
+        assert!(host.virtual_host_mappings().is_empty());
+
+        // 内存 HTML 加载与历史前进/后退/停止
+        host.navigate_to_html("<html><body>Hello</body></html>")
+            .expect("navigate_to_html should succeed");
+        assert_eq!(
+            host.last_loaded_html(),
+            Some("<html><body>Hello</body></html>")
+        );
+        host.navigate("https://example.com/page-1")
+            .expect("navigate page 1");
+        host.navigate("https://example.com/page-2")
+            .expect("navigate page 2");
+        assert_eq!(host.current_url(), Some("https://example.com/page-2"));
+
+        host.go_back().expect("go back");
+        assert_eq!(host.current_url(), Some("https://example.com/page-1"));
+        host.go_forward().expect("go forward");
+        assert_eq!(host.current_url(), Some("https://example.com/page-2"));
+        host.stop().expect("stop navigation");
+        assert_eq!(host.stop_count(), 1);
+
+        // 键盘输入转发
+        let key_down = WebViewKeyEvent::KeyDown {
+            virtual_key: 0x41,
+            scan_code: 0x1E,
+            is_repeat: false,
+            modifiers: WebViewModifiers {
+                ctrl: true,
+                ..WebViewModifiers::default()
+            },
+        };
+        let char_ev = WebViewKeyEvent::Char {
+            character: 'A',
+            modifiers: WebViewModifiers::default(),
+        };
+        let key_up = WebViewKeyEvent::KeyUp {
+            virtual_key: 0x41,
+            scan_code: 0x1E,
+            modifiers: WebViewModifiers::default(),
+        };
+        host.send_key_input(key_down).expect("key down");
+        host.send_key_input(char_ev).expect("char input");
+        host.send_key_input(key_up).expect("key up");
+        assert_eq!(host.recorded_key_inputs(), &[key_down, char_ev, key_up]);
+
+        // 弹窗拦截与捕获降级事件
+        let _ = host.drain_events();
+        host.inject_new_window_request("https://external.example/popup");
+        host.inject_capture_degraded("wgc_unsupported");
+        assert_eq!(
+            host.drain_events(),
+            vec![
+                WebViewEvent::NewWindowRequested {
+                    url: String::from("https://external.example/popup"),
+                },
+                WebViewEvent::CaptureDegraded {
+                    reason: String::from("wgc_unsupported"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn resize_short_circuits_idempotently_when_viewport_unchanged() {
+        let mut host = MockWebViewHost::new(
+            WebViewCreateOptions::default().with_viewport(WebViewViewport::new(320, 240, 1.0)),
+        )
+        .expect("mock host creation should succeed");
+        let _ = host.take_latest_frame();
+
+        // 重复相同视口与缩放因子不应触发重绘或递增应用次数。
+        host.resize(WebViewViewport::new(320, 240, 1.0))
+            .expect("idempotent resize");
+        assert_eq!(host.resize_apply_count(), 0);
+        assert_eq!(host.take_latest_frame(), None);
+
+        // 仅 scale_factor 变化应触发更新。
+        host.resize(WebViewViewport::new(320, 240, 1.5))
+            .expect("scale factor resize");
+        assert_eq!(host.resize_apply_count(), 1);
+        assert!(host.take_latest_frame().is_some());
+
+        // 再次以相同 1.5 缩放因子调用仍短路。
+        host.resize(WebViewViewport::new(320, 240, 1.5))
+            .expect("second idempotent resize");
+        assert_eq!(host.resize_apply_count(), 1);
     }
 
     #[test]
@@ -375,7 +646,7 @@ mod mock_contract_tests {
     }
 
     #[test]
-    fn try_suspend_and_resume_lifecycle_transitions() {
+    fn try_suspend_and_resume_emit_non_blocking_lifecycle_events() {
         let mut host = MockWebViewHost::new(
             WebViewCreateOptions::default()
                 .with_viewport(WebViewViewport::new(64, 32, 1.0))
@@ -384,19 +655,32 @@ mod mock_contract_tests {
         .expect("mock host creation should succeed");
         let _ = host.drain_events();
 
-        // 脚本化拒绝挂起时保持 Active。
+        // 脚本化拒绝挂起时保持 Active，并通过事件回传 Ok(false)。
         host.enqueue_suspend_outcome(Ok(false));
-        assert_eq!(host.try_suspend(), Ok(false));
+        host.try_suspend()
+            .expect("try_suspend request should dispatch");
         assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Active);
         assert!(host.is_frame_capture_active());
+        assert_eq!(
+            host.drain_events(),
+            vec![WebViewEvent::SuspendCompleted { result: Ok(false) }]
+        );
 
-        // 正常挂起后进入 Suspended 并同步停止离屏抓帧，拒绝鼠标输入转发。
-        assert_eq!(host.try_suspend(), Ok(true));
+        // 正常挂起后进入 Suspended 并同步停止离屏抓帧，拒绝鼠标与键盘输入转发。
+        host.try_suspend()
+            .expect("try_suspend request should dispatch");
         assert_eq!(host.lifecycle_state(), WebViewLifecycleState::Suspended);
         assert!(!host.is_frame_capture_active());
         assert_eq!(host.take_latest_frame(), None);
         assert!(matches!(
             host.send_mouse_input(WebViewMouseEvent::Leave),
+            Err(WebViewError::InputRejected { .. })
+        ));
+        assert!(matches!(
+            host.send_key_input(WebViewKeyEvent::Char {
+                character: 'x',
+                modifiers: WebViewModifiers::default(),
+            }),
             Err(WebViewError::InputRejected { .. })
         ));
 
@@ -411,6 +695,7 @@ mod mock_contract_tests {
             events,
             vec![
                 WebViewEvent::SuspendStateChanged { suspended: true },
+                WebViewEvent::SuspendCompleted { result: Ok(true) },
                 WebViewEvent::SuspendStateChanged { suspended: false },
             ]
         );
@@ -456,7 +741,7 @@ mod mock_contract_tests {
     }
 
     #[test]
-    fn deterministic_rgba8_frame_and_valid_png_preview_bytes() {
+    fn deterministic_rgba8_frame_and_valid_async_png_preview_bytes() {
         let options = WebViewCreateOptions::default()
             .with_viewport(WebViewViewport::new(32, 24, 1.0))
             .with_initial_url("https://example.com/deterministic");
@@ -479,11 +764,17 @@ mod mock_contract_tests {
         assert!(frame_a.pixels_rgba8.iter().any(|&channel| channel != 0));
         assert_eq!(frame_a, frame_b);
 
-        let png_a = host_a
+        let _ = host_a.drain_events();
+        let _ = host_b.drain_events();
+        host_a
             .capture_preview_png()
+            .expect("preview capture request a should dispatch");
+        host_b
+            .capture_preview_png()
+            .expect("preview capture request b should dispatch");
+        let png_a = take_preview_png_from_events(host_a.drain_events())
             .expect("preview capture a should succeed");
-        let png_b = host_b
-            .capture_preview_png()
+        let png_b = take_preview_png_from_events(host_b.drain_events())
             .expect("preview capture b should succeed");
         assert_eq!(png_a, png_b);
         assert!(png_a.has_png_signature());
