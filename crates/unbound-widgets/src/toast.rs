@@ -314,6 +314,7 @@ pub struct ToastTick {
 pub struct ToastStack {
     entries: Vec<ToastEntry>,
     hovered: bool,
+    selection_active: bool,
 }
 
 impl ToastStack {
@@ -361,20 +362,39 @@ impl ToastStack {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    /// 按 ID 查找条目。
+    /// 倒计时是否处于暂停状态（指针悬停或存在活跃非空文本选区时暂停自动过期）。
     #[must_use]
     pub fn paused(&self) -> bool {
+        self.hovered || self.selection_active
+    }
+
+    /// 当前指针是否悬停在堆栈上。
+    #[must_use]
+    pub const fn hovered(&self) -> bool {
         self.hovered
     }
 
-    /// 倒计时是否处于暂停状态。
+    /// 当前是否存在活跃非空文本选区。
+    #[must_use]
+    pub const fn selection_active(&self) -> bool {
+        self.selection_active
+    }
+
+    /// 更新指针悬停状态；返回标志位是否变化。
     pub fn set_hovered(&mut self, hovered: bool) -> bool {
         let changed = self.hovered != hovered;
         self.hovered = hovered;
         changed
     }
 
-    /// 暂停或恢复倒计时；返回标志位是否变化。
+    /// 更新活跃文本选区状态（存在非空选区时暂停自动过期，清空且离开悬停后恢复）；返回标志位是否变化。
+    pub fn set_selection_active(&mut self, active: bool) -> bool {
+        let changed = self.selection_active != active;
+        self.selection_active = active;
+        changed
+    }
+
+    /// 将所有时钟推进 `dt_ms` 毫秒，并在未暂停时丢弃过期的 Toast。
     pub fn tick(&mut self, dt_ms: f32) -> ToastTick {
         let dt = dt_ms.max(0.0);
         let dt_s = dt / 1000.0;
@@ -391,7 +411,7 @@ impl ToastStack {
             }
         }
         let mut expired = Vec::new();
-        if !self.hovered {
+        if !self.paused() {
             for entry in &mut self.entries {
                 if entry.tick(dt) {
                     expired.push(entry.id);
@@ -1007,5 +1027,34 @@ mod tests {
         assert!(no_copy.copy_rect(rect).is_none());
         let out = emit_toast(11, &no_copy, rect, &[], ControlState::default());
         assert!(out.copy.is_none());
+    }
+
+    #[test]
+    fn active_selection_pauses_and_resumes_toast_expiration() {
+        let mut stack = ToastStack::new();
+        stack.push(ToastEntry::new(7, "Build failed", Severity::Error).with_duration(1000.0));
+        assert!(!stack.paused());
+        assert!(!stack.selection_active());
+
+        // 存在活跃非空文本选区时暂停自动过期。
+        assert!(stack.set_selection_active(true));
+        assert!(stack.paused());
+        let tick = stack.tick(2500.0);
+        assert!(tick.expired.is_empty());
+        assert_eq!(stack.entry(7).unwrap().remaining_ms, 1000.0);
+
+        // 同时叠加悬停并退出悬停，只要选区仍在则保持暂停。
+        assert!(stack.set_hovered(true));
+        assert!(stack.set_hovered(false));
+        assert!(stack.paused());
+        let tick = stack.tick(2500.0);
+        assert!(tick.expired.is_empty());
+
+        // 选区清空且未悬停后恢复正常倒计时并过期移除。
+        assert!(stack.set_selection_active(false));
+        assert!(!stack.paused());
+        let tick = stack.tick(1000.0);
+        assert_eq!(tick.expired, vec![7]);
+        assert!(stack.is_empty());
     }
 }

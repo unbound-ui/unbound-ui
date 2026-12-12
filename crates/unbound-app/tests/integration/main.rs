@@ -59,6 +59,7 @@ mod runtime_headless;
 mod runtime_subsystems;
 mod scale_osd_runtime;
 mod scroll_persistence;
+mod selectable_notice_text;
 mod settings_and_select;
 mod shortcut_command_system;
 mod shortcut_manager_l3;

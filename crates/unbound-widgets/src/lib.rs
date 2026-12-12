@@ -442,6 +442,7 @@ define_widget_catalog! {
         inline_editable_text,
         elided_text,
         copy_button,
+        selectable_text,
         duration_input,
         preset_number_input,
         kbd,
@@ -848,6 +849,12 @@ pub use elided_text::{
 pub use generic_data_table::{
     DataColumnSpec, DataTableEvent, DataTableKey, GenericDataTableDesc, GenericDataTableState,
     SortDirection, emit_generic_data_table,
+};
+pub use selectable_text::{
+    ReadOnlyTextSelection, SELECTABLE_TEXT_HIGHLIGHT_RADIUS, SelectableTextDesc,
+    SelectableTextLine, SelectableTextState, build_selection_highlights, clamp_char_boundary,
+    emit_selectable_text, hit_test_selectable_lines, inject_selection_highlights,
+    notice_selectable_lines, render_selectable_text, selection_line_rects, word_range_at,
 };
 /// [`GenericDataTableDesc`] 的通用虚拟化数据表别名。
 pub type DataTableDesc = GenericDataTableDesc;

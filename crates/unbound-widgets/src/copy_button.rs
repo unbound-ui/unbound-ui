@@ -16,6 +16,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::elided_text::{ElideMode, ElideResult, elide_text_with_measure};
+use crate::selectable_text::ReadOnlyTextSelection;
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TEXT_INPUT_RADIUS, TextEditState};
@@ -40,20 +41,22 @@ pub fn format_copyable_notice_text(title: &str, message: &str) -> String {
     }
 }
 
-/// 提示家族通用内置复制按钮状态机（复用 [`CopyButtonState`] 的 1500ms 勾选反馈并支持运行时剪贴板拦截）。
+/// 提示家族通用内置复制按钮与划词选区状态机（复用 [`CopyButtonState`] 的 1500ms 勾选反馈与 [`ReadOnlyTextSelection`]）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NoticeCopyState {
     copy_button: CopyButtonState,
     pending_clipboard_copy: Option<String>,
+    selection: ReadOnlyTextSelection,
 }
 
 impl NoticeCopyState {
-    /// 创建默认提示复制状态机。
+    /// 创建默认提示复制与选区状态机。
     #[must_use]
     pub const fn new() -> Self {
         Self {
             copy_button: CopyButtonState::new(),
             pending_clipboard_copy: None,
+            selection: ReadOnlyTextSelection::new(),
         }
     }
 
@@ -61,6 +64,46 @@ impl NoticeCopyState {
     #[must_use]
     pub const fn copy_button(&self) -> &CopyButtonState {
         &self.copy_button
+    }
+
+    /// 访问只读文本划词选区状态机。
+    #[must_use]
+    pub const fn selection(&self) -> &ReadOnlyTextSelection {
+        &self.selection
+    }
+
+    /// 可变访问只读文本划词选区状态机。
+    pub fn selection_mut(&mut self) -> &mut ReadOnlyTextSelection {
+        &mut self.selection
+    }
+
+    /// 当前是否存在非空划词选区。
+    #[must_use]
+    pub const fn has_selection(&self) -> bool {
+        self.selection.has_selection()
+    }
+
+    /// 返回当前选中的文本切片；若无非空选区则返回 `None`。
+    #[must_use]
+    pub fn selected_text<'a>(&self, full_text: &'a str) -> Option<&'a str> {
+        self.selection.selected_text(full_text)
+    }
+
+    /// 选中整条提示文本。
+    pub fn select_all(&mut self, full_text: &str) -> bool {
+        self.selection.select_all(full_text)
+    }
+
+    /// 清空当前划词选区。
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection.clear()
+    }
+
+    /// 将当前非空选区文本排入系统剪贴板写入队列；无选区时返回 `None`。
+    pub fn queue_copy_selection(&mut self, full_text: &str) -> Option<String> {
+        let selected = self.selection.selected_text(full_text)?.to_owned();
+        self.pending_clipboard_copy = Some(selected.clone());
+        Some(selected)
     }
 
     /// 当前是否处于 1500ms 已复制勾选反馈期。
@@ -87,10 +130,11 @@ impl NoticeCopyState {
         self.copy_button.tick(dt_ms)
     }
 
-    /// 立即重置为未复制常态并清空挂起队列。
+    /// 立即重置为未复制常态并清空挂起队列与文本选区。
     pub fn reset(&mut self) {
         self.copy_button.reset();
         self.pending_clipboard_copy = None;
+        let _ = self.selection.clear();
     }
 }
 

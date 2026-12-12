@@ -196,6 +196,38 @@ impl CalloutState {
         &self.copy
     }
 
+    /// 可变访问内置复制与划词选区状态机。
+    pub fn copy_state_mut(&mut self) -> &mut NoticeCopyState {
+        &mut self.copy
+    }
+
+    /// 当前是否存在非空划词选区。
+    #[must_use]
+    pub const fn has_selection(&self) -> bool {
+        self.copy.has_selection()
+    }
+
+    /// 返回当前选中的文本切片；若无非空选区则返回 `None`。
+    #[must_use]
+    pub fn selected_text<'a>(&self, full_text: &'a str) -> Option<&'a str> {
+        self.copy.selected_text(full_text)
+    }
+
+    /// 选中整条提示框文本。
+    pub fn select_all(&mut self, full_text: &str) -> bool {
+        self.copy.select_all(full_text)
+    }
+
+    /// 清空当前划词选区。
+    pub fn clear_selection(&mut self) -> bool {
+        self.copy.clear_selection()
+    }
+
+    /// 将当前非空选区文本排入剪贴板写入队列；无选区时返回 `None`。
+    pub fn queue_copy_selection(&mut self, full_text: &str) -> Option<String> {
+        self.copy.queue_copy_selection(full_text)
+    }
+
     /// 当前是否处于 1500ms 已复制勾选反馈期。
     #[must_use]
     pub const fn is_copied(&self) -> bool {
