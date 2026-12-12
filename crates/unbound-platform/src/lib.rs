@@ -35,6 +35,7 @@ pub mod linux_backend;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub mod linux_dbus;
 pub mod linux_dnd;
+pub mod monitor_topology;
 pub mod native_window;
 pub mod ole_drag;
 pub mod overlay_host;
@@ -144,6 +145,12 @@ pub use linux_dnd::{
     UNBOUND_TAB_TEAR_MIME, URI_LIST_MIME, XdndSourceAction, XdndSourceState,
     active_drag_icon_bitmap, decode_uri_list, dispatch_linux_outbound_file_drag, encode_uri_list,
     register_linux_outbound_drag, set_active_drag_icon_bitmap,
+};
+pub use monitor_topology::{
+    TopologyAnchorKind, TopologySolveRequest, TopologySolveResult, X11StrutPartial,
+    compute_x11_monitor_work_area, is_rect_contained_in_work_areas, maximal_work_area_rects,
+    parse_xft_dpi_from_resource_manager, rect_intersection, resolve_x11_scale_factor,
+    solve_window_topology,
 };
 pub use native_window::NativeWindow;
 pub use ole_drag::{
