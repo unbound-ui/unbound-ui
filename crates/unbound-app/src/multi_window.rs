@@ -11907,4 +11907,280 @@ mod tests {
         assert!(coord.active_drag_proxy_shared_snapshot.is_none());
         assert!(coord.active_drag_proxy_source_snapshot.is_none());
     }
+    #[test]
+    fn drag_proxy_shared_snapshot_registers_reuses_across_frames_and_releases_on_close() {
+        struct NoopApp;
+        impl Application for NoopApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let Ok(gpu) = Gpu::new(GpuConfig::default()) else {
+            eprintln!(
+                "[skip] no Vulkan device available for DragProxy SharedSnapshotTexture closed-loop test"
+            );
+            return;
+        };
+        let shared_gpu = Arc::new(gpu);
+        let Ok(source_renderer) = Renderer::new_shared(Arc::clone(&shared_gpu), 320, 200) else {
+            eprintln!("[skip] failed to initialize source Renderer");
+            return;
+        };
+        let Ok(proxy_renderer) = Renderer::new_shared(Arc::clone(&shared_gpu), 320, 200) else {
+            eprintln!("[skip] failed to initialize proxy Renderer");
+            return;
+        };
+
+        let primary_cfg = WindowConfig {
+            title: "Primary".to_owned(),
+            width: 320,
+            height: 200,
+            ..WindowConfig::default()
+        };
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |_: WindowId, _: &WindowConfig| {
+                NoopApp
+            })
+            .with_window_acquire_strategy(WindowAcquireStrategy::OnDemand);
+        coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
+        coord.shared_gpu = Some(Arc::clone(&shared_gpu));
+
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, primary_cfg);
+        coord.registry_mut().get_mut(main_id).unwrap().renderer = Some(source_renderer);
+
+        // 构造源窗原始图元快照，并在源窗 Renderer 上离屏光栅化为共享纹理。
+        let composite_a = Arc::new(unbound_widgets::DragSnapshotComposite {
+            primitives: vec![unbound_widgets::primitive::surface(
+                unbound_math::Rect::new(0.0, 0.0, 128.0, 72.0),
+                6.0,
+                unbound_theme::Token::PRIMARY,
+                1,
+            )],
+            transforms: vec![unbound_gpu::GpuTransform::IDENTITY],
+            clips: Vec::new(),
+            payloads: Vec::new(),
+            content_size: Vec2::new(128.0, 72.0),
+            envelope_size: Vec2::new(128.0, 72.0),
+            feather: unbound_gpu::SnapshotFeather::NONE,
+            sampled_count: 2,
+            synthesized_backplate_count: 1,
+        });
+        let shared_a = Arc::new(
+            crate::rasterize_drag_snapshot_composite(
+                coord
+                    .registry_mut()
+                    .get_mut(main_id)
+                    .unwrap()
+                    .renderer
+                    .as_mut()
+                    .unwrap(),
+                &composite_a,
+                1.0,
+            )
+            .expect("offscreen rasterization for shared_a must succeed"),
+        );
+        let shared_b = Arc::new(
+            crate::rasterize_drag_snapshot_composite(
+                coord
+                    .registry_mut()
+                    .get_mut(main_id)
+                    .unwrap()
+                    .renderer
+                    .as_mut()
+                    .unwrap(),
+                &composite_a,
+                1.0,
+            )
+            .expect("offscreen rasterization for shared_b must succeed"),
+        );
+
+        let hud_move = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+            effect: unbound_workspace::DropEffect::Move,
+            item_count: 4,
+            target_label: Some("FolderA".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let hud_copy = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+            effect: unbound_workspace::DropEffect::Copy,
+            item_count: 4,
+            target_label: Some("FolderA".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+
+        // 1. 通过 DragProxyContent::with_shared_snapshot 构造并验证 Arc::ptr_eq 语义与逻辑尺寸。
+        let content_a1 = crate::DragProxyContent::with_shared_snapshot(
+            hud_move.clone(),
+            Arc::clone(&shared_a),
+            4,
+        );
+        let content_a1_same = crate::DragProxyContent::with_shared_snapshot(
+            hud_move.clone(),
+            Arc::clone(&shared_a),
+            4,
+        );
+        let content_b_diff =
+            crate::DragProxyContent::with_shared_snapshot(hud_move, Arc::clone(&shared_b), 4);
+        assert_eq!(content_a1, content_a1_same);
+        assert_ne!(content_a1, content_b_diff);
+        assert_eq!(content_a1.preview_size, Vec2::new(128.0, 72.0));
+        assert!(content_a1.preview_snapshot.is_none());
+
+        // 2. 启动 DragProxy 并绑定独立代理窗 Renderer，验证本地外部纹理槽位注册。
+        coord.sync_drag_proxy_composite_state(
+            main_id,
+            "Move 4 items",
+            ScreenRect::new(100, 100, 280, 160),
+            true,
+            content_a1,
+        );
+        let proxy_cfg = coord
+            .take_window_request()
+            .expect("DragProxy window request expected");
+        let proxy_id = WindowId(2);
+        coord.register_headless_window(proxy_id, proxy_cfg);
+        coord.registry_mut().get_mut(proxy_id).unwrap().renderer = Some(proxy_renderer);
+        coord.push_drag_proxy_content_to_window(proxy_id);
+
+        let slot_frame_1 = {
+            let proxy_ctx = coord.registry().get(proxy_id).unwrap();
+            let (bound_tex, slot) = proxy_ctx
+                .drag_proxy_bound_snapshot
+                .as_ref()
+                .expect("proxy window must bind local external texture slot");
+            assert!(Arc::ptr_eq(bound_tex, &shared_a));
+            let runtime_content = proxy_ctx
+                .runtime
+                .drag_proxy_content()
+                .expect("proxy runtime must hold resolved DragProxyContent");
+            assert_eq!(runtime_content.preview_texture_slot, Some(*slot));
+            assert!(runtime_content.preview_snapshot.is_none());
+            *slot
+        };
+
+        // 3. 跨帧更新 HUD（按 Ctrl 切为 Copy），但继续复用同一 Arc<SharedSnapshotTexture>：槽位 ID 必须零变动。
+        let content_a2 = crate::DragProxyContent::with_shared_snapshot(
+            hud_copy.clone(),
+            Arc::clone(&shared_a),
+            4,
+        );
+        coord.sync_drag_proxy_composite_state(
+            main_id,
+            "Copy 4 items",
+            ScreenRect::new(124, 118, 280, 160),
+            true,
+            content_a2,
+        );
+        let slot_frame_2 = {
+            let proxy_ctx = coord.registry().get(proxy_id).unwrap();
+            let (bound_tex, slot) = proxy_ctx
+                .drag_proxy_bound_snapshot
+                .as_ref()
+                .expect("proxy slot must remain bound across frames");
+            assert!(Arc::ptr_eq(bound_tex, &shared_a));
+            *slot
+        };
+        assert_eq!(
+            slot_frame_2, slot_frame_1,
+            "reusing the same SharedSnapshotTexture across frames must keep the same local slot"
+        );
+
+        // 4. 切换为新的 SharedSnapshotTexture 后，绑定对象切换至 shared_b。
+        let content_b = crate::DragProxyContent::with_shared_snapshot(
+            hud_copy.clone(),
+            Arc::clone(&shared_b),
+            4,
+        );
+        coord.sync_drag_proxy_composite_state(
+            main_id,
+            "Copy 4 items",
+            ScreenRect::new(132, 126, 280, 160),
+            true,
+            content_b,
+        );
+        {
+            let proxy_ctx = coord.registry().get(proxy_id).unwrap();
+            let (bound_tex, slot) = proxy_ctx
+                .drag_proxy_bound_snapshot
+                .as_ref()
+                .expect("proxy slot must rebind to shared_b");
+            assert!(Arc::ptr_eq(bound_tex, &shared_b));
+            assert_eq!(
+                proxy_ctx
+                    .runtime
+                    .drag_proxy_content()
+                    .and_then(|c| c.preview_texture_slot),
+                Some(*slot)
+            );
+        }
+
+        // 5. 验证源窗原始 preview_snapshot 自动离屏光栅化 + 同指针跨帧缓存复用 + 代理窗剥离原始图元。
+        let raw_snap_content =
+            crate::DragProxyContent::with_snapshot(hud_copy.clone(), Arc::clone(&composite_a), 2);
+        coord.sync_drag_proxy_composite_state(
+            main_id,
+            "Auto rasterize",
+            ScreenRect::new(140, 130, 280, 160),
+            true,
+            raw_snap_content.clone(),
+        );
+        let cached_tex_1 = coord
+            .active_drag_proxy_shared_snapshot
+            .as_ref()
+            .expect(
+                "source Renderer must rasterize raw preview_snapshot into SharedSnapshotTexture",
+            )
+            .clone();
+        coord.sync_drag_proxy_composite_state(
+            main_id,
+            "Auto rasterize frame 2",
+            ScreenRect::new(148, 134, 280, 160),
+            true,
+            raw_snap_content,
+        );
+        let cached_tex_2 = coord
+            .active_drag_proxy_shared_snapshot
+            .as_ref()
+            .expect("cached SharedSnapshotTexture must persist across frames")
+            .clone();
+        assert!(
+            Arc::ptr_eq(&cached_tex_1, &cached_tex_2),
+            "identical Arc<DragSnapshotComposite> at same DPI must reuse cached SharedSnapshotTexture"
+        );
+        assert!(
+            coord
+                .registry()
+                .get(proxy_id)
+                .unwrap()
+                .runtime
+                .drag_proxy_content()
+                .is_some_and(|c| c.preview_texture_slot.is_some() && c.preview_snapshot.is_none()),
+            "proxy window must strip raw preview_snapshot once local texture slot is bound"
+        );
+
+        // 6. 关闭 DragProxy 后释放本地槽位并清空全部协调器快照缓存（且重复关闭幂等）。
+        coord.close_drag_proxy_ghost_window();
+        assert!(!coord.is_drag_proxy_active());
+        assert!(coord.active_drag_proxy_shared_snapshot.is_none());
+        assert!(coord.active_drag_proxy_source_snapshot.is_none());
+        {
+            let proxy_ctx = coord.registry().get(proxy_id).unwrap();
+            assert!(proxy_ctx.drag_proxy_bound_snapshot.is_none());
+            assert!(proxy_ctx.runtime.drag_proxy_content().is_none());
+        }
+        coord.close_drag_proxy_ghost_window();
+
+        // 显式清理测试用双 Renderer。
+        for wid in [proxy_id, main_id] {
+            if let Some(ctx) = coord.registry_mut().get_mut(wid) {
+                ctx.destroy_vulkan();
+            }
+        }
+    }
 }
