@@ -89,8 +89,16 @@ pub struct SplashConfig {
 
 impl Default for SplashConfig {
     fn default() -> Self {
+        Self::disabled()
+    }
+}
+
+impl SplashConfig {
+    /// 构造禁用启动画面的默认配置（ADR-0070 演进：零白屏延迟显窗，首帧直出真实主壳）。
+    #[must_use]
+    pub fn disabled() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             icon_size: 128.0,
             min_duration: Duration::from_millis(180),
             max_timeout: Duration::from_secs(5),
@@ -100,15 +108,13 @@ impl Default for SplashConfig {
             background: SplashBackground::InheritBackdrop,
         }
     }
-}
 
-impl SplashConfig {
-    /// 构造禁用启动画面的配置（窗口首帧直接渲染应用主界面）。
+    /// 显式开启启动画面（保留 opt-in 能力，供需要长耗时异步启动初始化的应用使用）。
     #[must_use]
-    pub fn disabled() -> Self {
+    pub fn enabled() -> Self {
         Self {
-            enabled: false,
-            ..Self::default()
+            enabled: true,
+            ..Self::disabled()
         }
     }
 }
@@ -249,6 +255,12 @@ impl SplashController {
     /// 是否处于纯启动等待阶段（尚未进入淡出）。
     #[must_use]
     pub const fn is_showing(&self) -> bool {
+        matches!(self.phase, SplashPhase::Showing)
+    }
+
+    /// 当不透明启动画面（`SplashPhase::Showing`）完整覆盖屏幕时，跳过底层主界面帧构建与排版。
+    #[must_use]
+    pub const fn should_skip_underlying_frame(&self) -> bool {
         matches!(self.phase, SplashPhase::Showing)
     }
 
@@ -558,7 +570,7 @@ mod tests {
         let cfg = SplashConfig {
             min_duration: Duration::from_millis(180),
             fade_duration: Duration::from_millis(180),
-            ..SplashConfig::default()
+            ..SplashConfig::enabled()
         };
         let mut ctrl = SplashController::new(cfg, t0, false);
         assert_eq!(ctrl.phase(), SplashPhase::Showing);
@@ -585,7 +597,7 @@ mod tests {
         let cfg = SplashConfig {
             min_duration: Duration::from_millis(200),
             fade_duration: Duration::from_millis(180),
-            ..SplashConfig::default()
+            ..SplashConfig::enabled()
         };
         let mut ctrl = SplashController::new(cfg, t0, false);
         let t_reveal = t0 + Duration::from_millis(350);
@@ -754,5 +766,25 @@ mod tests {
         assert_eq!(payloads.len(), 1);
         assert_eq!(prims[1].border_token_or_tex, 7);
         assert_eq!(prims[1].size, [128.0, 128.0]);
+    }
+
+    #[test]
+    fn default_splash_is_disabled_and_opt_in_skips_underlying_frame_while_showing() {
+        let t0 = Instant::now();
+        let default_cfg = SplashConfig::default();
+        assert!(!default_cfg.enabled);
+        let default_ctrl = SplashController::new(default_cfg, t0, false);
+        assert_eq!(default_ctrl.phase(), SplashPhase::Done);
+        assert!(!default_ctrl.should_skip_underlying_frame());
+
+        let opt_in_cfg = SplashConfig::enabled();
+        assert!(opt_in_cfg.enabled);
+        let mut opt_in_ctrl = SplashController::new(opt_in_cfg, t0, false);
+        assert_eq!(opt_in_ctrl.phase(), SplashPhase::Showing);
+        assert!(opt_in_ctrl.should_skip_underlying_frame());
+
+        let _ = opt_in_ctrl.tick(t0 + Duration::from_millis(180), true, false);
+        assert_eq!(opt_in_ctrl.phase(), SplashPhase::FadingOut);
+        assert!(!opt_in_ctrl.should_skip_underlying_frame());
     }
 }

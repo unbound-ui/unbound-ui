@@ -484,6 +484,55 @@ pub fn raw_window_handle(window: &NativeWindow) -> Option<raw_window_handle::Raw
 }
 
 /// 排空入站无障碍动作并发布出站增量。
+/// 判定窗口是否应将 OLE Drop 与 AccessKit A11y 等重型宿主集成延迟至首帧呈现并显窗后挂载。
+///
+/// 显式开启 `defer_post_present_integrations` 或以隐藏态（`visible == false`，ADR-0070 零白屏延迟显窗）
+/// 创建的窗口均走首帧后延迟挂载路径，将它们移出启动关键路径。
+#[must_use]
+pub const fn should_defer_post_present_integrations(config: &WindowConfig) -> bool {
+    config.defer_post_present_integrations || !config.visible
+}
+
+/// 首帧后延迟能力挂载状态机（纯状态抽象，便于跨平台 L1 单测覆盖）。
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeferredWindowIntegrations {
+    accept_file_drops: bool,
+    attached: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl DeferredWindowIntegrations {
+    /// 根据窗口配置初始化延迟挂载状态。
+    #[must_use]
+    pub(crate) const fn new(accept_file_drops: bool, deferred: bool) -> Self {
+        Self {
+            accept_file_drops,
+            attached: !deferred,
+        }
+    }
+
+    /// 当窗口已完成首帧呈现并转为可见态时，触发一次性延迟挂载决策。
+    ///
+    /// 返回 `Some(should_attach_drop)` 表示本帧应立即挂载 A11y（以及按需挂载 OLE Drop），
+    /// 后续再次调用返回 `None` 保证幂等。
+    #[must_use]
+    pub(crate) fn poll_attach_after_reveal(&mut self, window_visible: bool) -> Option<bool> {
+        if self.attached || !window_visible {
+            return None;
+        }
+        self.attached = true;
+        Some(self.accept_file_drops)
+    }
+
+    /// 返回重型宿主集成是否已完成挂载。
+    #[must_use]
+    #[cfg(test)]
+    pub(crate) const fn is_attached(&self) -> bool {
+        self.attached
+    }
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn pump_a11y<A: PlatformApp>(
     app: &mut A,
@@ -2672,7 +2721,8 @@ mod win32 {
     struct WindowEntry {
         window: NativeWindow,
         state: PlatformState,
-        a11y: PlatformA11y,
+        a11y: Option<PlatformA11y>,
+        deferred_integrations: super::DeferredWindowIntegrations,
         user_data: Rc<WindowUserData>,
         hwnd: HWND,
     }
@@ -2817,8 +2867,10 @@ mod win32 {
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&user_data) as isize);
         }
-        // 幽灵覆盖窗不作为跨程序拖放目标，避免干扰下层真实窗口。
-        if should_accept_file_drops(config.role) {
+        let accept_file_drops = should_accept_file_drops(config.role);
+        let defer_integrations = super::should_defer_post_present_integrations(config);
+        // 幽灵覆盖窗不作为跨程序拖放目标；隐藏态延迟显窗则将 OLE Drop 推迟至首帧呈现后挂载。
+        if accept_file_drops && !defer_integrations {
             let elevation = crate::drag_bridge::current_process_elevation();
             let reg = crate::drag_bridge::install_inbound_drop_bridge(
                 hwnd.0 as isize,
@@ -2959,7 +3011,7 @@ mod win32 {
             redraw_requested,
             destroyed,
         ));
-        let a11y = PlatformA11y::for_win32(hwnd.0 as isize);
+        let a11y = (!defer_integrations).then(|| PlatformA11y::for_win32(hwnd.0 as isize));
         let show_no_activate = should_show_no_activate(config);
         if config.visible {
             if !show_no_activate && config.initial_maximized {
@@ -3065,6 +3117,10 @@ mod win32 {
             window,
             state,
             a11y,
+            deferred_integrations: super::DeferredWindowIntegrations::new(
+                accept_file_drops,
+                defer_integrations,
+            ),
             user_data,
             hwnd,
         })
@@ -3196,7 +3252,7 @@ mod win32 {
             )
             .with_popup_id(popup_id),
         );
-        let a11y = PlatformA11y::for_win32(hwnd.0 as isize);
+        let a11y = Some(PlatformA11y::for_win32(hwnd.0 as isize));
         let popup_win_cfg = WindowConfig {
             title: String::new(),
             width: rect.width.max(1),
@@ -3221,6 +3277,7 @@ mod win32 {
             window,
             state,
             a11y,
+            deferred_integrations: super::DeferredWindowIntegrations::new(false, false),
             user_data,
             hwnd,
         })
@@ -3644,10 +3701,37 @@ mod win32 {
                 if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                     break 'main_loop;
                 }
-                if pump_a11y(&mut app, &mut entry.a11y, &mut entry.state, &entry.window)
-                    == Flow::Exit
+                // 首帧呈现并显窗后，再挂载延迟的 Win32 OLE Drop 与 AccessKit A11y 树。
+                let window_revealed =
+                    entry.state.visible || entry.window.is_visible() == Some(true);
+                if let Some(attach_drop) = entry
+                    .deferred_integrations
+                    .poll_attach_after_reveal(window_revealed)
                 {
-                    break 'main_loop;
+                    if attach_drop {
+                        let existing_drop = entry.user_data.inbound_drop_reg.take();
+                        if existing_drop.is_some() {
+                            entry.user_data.inbound_drop_reg.set(existing_drop);
+                        } else {
+                            let elevation = crate::drag_bridge::current_process_elevation();
+                            let reg = crate::drag_bridge::install_inbound_drop_bridge(
+                                entry.hwnd.0 as isize,
+                                elevation,
+                                WindowDropSink {
+                                    user_data: Rc::downgrade(&entry.user_data),
+                                },
+                            );
+                            entry.user_data.inbound_drop_reg.set(Some(reg));
+                        }
+                    }
+                    if entry.a11y.is_none() {
+                        entry.a11y = Some(PlatformA11y::for_win32(entry.hwnd.0 as isize));
+                    }
+                }
+                if let Some(a11y) = entry.a11y.as_mut() {
+                    if pump_a11y(&mut app, a11y, &mut entry.state, &entry.window) == Flow::Exit {
+                        break 'main_loop;
+                    }
                 }
             }
 
@@ -4502,5 +4586,40 @@ mod style_tests {
             false,
             is_outbound_drag_capture_isolated(),
         ));
+    }
+}
+
+#[cfg(test)]
+mod deferred_integration_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_window_defers_post_present_integrations_until_reveal() {
+        let hidden_cfg = WindowConfig {
+            visible: false,
+            ..WindowConfig::default()
+        };
+        assert!(should_defer_post_present_integrations(&hidden_cfg));
+
+        let mut state = DeferredWindowIntegrations::new(true, true);
+        assert!(!state.is_attached());
+        // 首帧尚未显窗前不触发挂载。
+        assert_eq!(state.poll_attach_after_reveal(false), None);
+        assert!(!state.is_attached());
+        // 首帧呈现并显窗后触发一次性挂载（含 OLE Drop + A11y）。
+        assert_eq!(state.poll_attach_after_reveal(true), Some(true));
+        assert!(state.is_attached());
+        // 后续帧严格幂等，不重复注册。
+        assert_eq!(state.poll_attach_after_reveal(true), None);
+    }
+
+    #[test]
+    fn explicit_defer_flag_defers_even_when_visible_and_respects_ghost_drop_policy() {
+        let cfg = WindowConfig::default().with_defer_post_present_integrations(true);
+        assert!(should_defer_post_present_integrations(&cfg));
+
+        let mut ghost_state = DeferredWindowIntegrations::new(false, true);
+        assert_eq!(ghost_state.poll_attach_after_reveal(true), Some(false));
+        assert_eq!(ghost_state.poll_attach_after_reveal(true), None);
     }
 }

@@ -508,7 +508,7 @@ impl Labels {
             cache: GlyphCache::new(),
             icon_atlas: unbound_icons::IconAtlas::new(),
             icon_frame: 0,
-            engine: TextEngine::new(),
+            engine: TextEngine::with_shared_font_db(unbound_text::global_shared_font_db()),
             raster_scale: 1.0,
             prewarmed: None,
         }

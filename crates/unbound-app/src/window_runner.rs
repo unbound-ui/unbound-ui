@@ -580,6 +580,18 @@ pub struct WindowedRunner<A: Application> {
     pending_devtools_close: Option<WindowId>,
     /// 单窗 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
+    /// 启动期里程碑追踪器（未启用时零运行时开销）。
+    startup_trace: crate::startup_trace::StartupTrace,
+    /// 首帧是否已成功提交呈现。
+    first_frame_presented: bool,
+    /// 是否启用 ADR-0070 零白屏延迟显窗（首帧呈现成功后再显窗）。
+    deferred_show_on_first_frame: bool,
+    /// 与原生建窗并发重叠的后台 `Gpu::new` 预热线程句柄（仅 Windows）。
+    preloaded_gpu: Option<std::thread::JoinHandle<Result<Gpu, unbound_gpu::GpuError>>>,
+    /// 与原生建窗并发重叠的后台 `SharedFontDb` 核心字体预热线程句柄。
+    preloaded_font_db: Option<std::thread::JoinHandle<()>>,
+    /// 首帧呈现后一次性后台能力（Tier 1 管线预热与全量系统字体扫描）是否已触发。
+    post_present_warmup_triggered: bool,
 }
 
 impl<A: Application> WindowedRunner<A> {
@@ -697,6 +709,12 @@ impl<A: Application> WindowedRunner<A> {
             devtools_window_pending: false,
             pending_devtools_close: None,
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
+            startup_trace: crate::startup_trace::StartupTrace::disabled(),
+            first_frame_presented: false,
+            deferred_show_on_first_frame: false,
+            preloaded_gpu: None,
+            preloaded_font_db: None,
+            post_present_warmup_triggered: false,
         }
     }
 
@@ -2242,6 +2260,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if self.resolve_popup_id(window).is_some() || self.surface.is_some() {
             return;
         }
+        self.startup_trace
+            .mark(crate::startup_trace::StartupMilestone::WindowCreated);
+        if self.deferred_show_on_first_frame {
+            let now = Instant::now();
+            state.pacer.set_visible(true);
+            state.pacer.request_immediate(now);
+            window.request_redraw();
+        }
         self.sync_live_window_geometry(window);
         let os_scale = self.sync_os_scale(window);
         let size = window.inner_size();
@@ -2250,40 +2276,52 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.runtime
             .sync_physical_viewport(Vec2::new(width as f32, height as f32), os_scale);
 
-        let instance_extensions = match window_instance_extensions(window) {
-            Ok(extensions) => extensions,
-            Err(error) => {
-                eprintln!("[unbound-app] Window display handle initialization failed: {error}");
-                window.request_close();
-                return;
+        let preloaded = self
+            .preloaded_gpu
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .and_then(Result::ok);
+        let gpu = if let Some(gpu) = preloaded {
+            gpu
+        } else {
+            let instance_extensions = match window_instance_extensions(window) {
+                Ok(extensions) => extensions,
+                Err(error) => {
+                    eprintln!("[unbound-app] Window display handle initialization failed: {error}");
+                    window.request_close();
+                    return;
+                }
+            };
+            let config = GpuConfig {
+                app_name: "Unbound App".to_string(),
+                instance_extensions,
+                device_extensions: vec![
+                    "VK_KHR_swapchain".to_string(),
+                    "VK_EXT_swapchain_maintenance1".to_string(),
+                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+                    "VK_KHR_present_wait".to_string(),
+                    "VK_KHR_dynamic_rendering".to_string(),
+                    "VK_KHR_synchronization2".to_string(),
+                ],
+                ..Default::default()
+            };
+            match Gpu::new(config) {
+                Ok(gpu) => gpu,
+                Err(error) => {
+                    eprintln!(
+                        "[unbound-app] Vulkan device initialization failed:\n{}",
+                        error.diagnostic_report()
+                    );
+                    window.request_close();
+                    return;
+                }
             }
         };
-        let config = GpuConfig {
-            app_name: "Unbound App".to_string(),
-            instance_extensions,
-            device_extensions: vec![
-                "VK_KHR_swapchain".to_string(),
-                "VK_EXT_swapchain_maintenance1".to_string(),
-                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                "VK_KHR_present_wait".to_string(),
-                "VK_KHR_dynamic_rendering".to_string(),
-                "VK_KHR_synchronization2".to_string(),
-            ],
-            ..Default::default()
-        };
-
-        let gpu = match Gpu::new(config) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                eprintln!(
-                    "[unbound-app] Vulkan device initialization failed:\n{}",
-                    error.diagnostic_report()
-                );
-                window.request_close();
-                return;
-            }
-        };
+        self.startup_trace
+            .set_pipeline_cache_hit(gpu.pipeline_cache_hit());
+        self.startup_trace
+            .mark(crate::startup_trace::StartupMilestone::GpuReady);
 
         let surface = match window.create_vulkan_surface(&gpu) {
             Ok(surface) => surface,
@@ -2323,7 +2361,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         };
 
         let device_extensions = gpu.enabled_device_extensions.clone();
-        let mut renderer = match Renderer::new(gpu, width, height) {
+        let swapchain_format = swapchain.format();
+        let mut renderer = match Renderer::new_shared_with_format(
+            Arc::new(gpu),
+            width,
+            height,
+            Some(swapchain_format),
+        ) {
             Ok(renderer) => renderer,
             Err(error) => {
                 eprintln!(
@@ -2350,6 +2394,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
         };
 
+        if let Ok(mut batch) = renderer.gpu.begin_startup_upload_batch() {
+            atlases.record_init_first_pages(&renderer.gpu, &mut batch);
+            let _ = batch.finish();
+        }
         if let Err(error) = renderer.install_atlases(atlases.clone()) {
             eprintln!(
                 "[unbound-app] Could not install atlases:\n{}",
@@ -3164,8 +3212,20 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             callback(&mut self.runtime);
         }
 
+        let mut should_exit_after_first_present = false;
+        if !self.first_frame_presented {
+            if let Some(handle) = self.preloaded_font_db.take() {
+                let _ = handle.join();
+            }
+            self.startup_trace
+                .mark(crate::startup_trace::StartupMilestone::TextReady);
+        }
         let _ = self.runtime.tick_with_clock(dt, raw_dt);
         let report = self.runtime.frame(0.0);
+        if !self.first_frame_presented {
+            self.startup_trace
+                .mark(crate::startup_trace::StartupMilestone::FirstFrameCpu);
+        }
         if self.drain_runtime_commands(state, window) == Flow::Exit {
             return Flow::Exit;
         }
@@ -3430,6 +3490,33 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         };
                         if present_ok {
                             frame_presented = true;
+                            if !self.first_frame_presented {
+                                self.first_frame_presented = true;
+                                if self.deferred_show_on_first_frame {
+                                    self.deferred_show_on_first_frame = false;
+                                    window.set_visible(true);
+                                    state.visible = true;
+                                    state.pacer.set_visible(true);
+                                    self.residency.set_visible(true);
+                                }
+                                self.startup_trace
+                                    .mark(crate::startup_trace::StartupMilestone::FirstPresent);
+                                if !self.post_present_warmup_triggered
+                                    && !self.startup_trace.exit_after_first_present()
+                                {
+                                    self.post_present_warmup_triggered = true;
+                                    let _ = unbound_text::trigger_background_font_scan();
+                                    if let Some(r) = self.renderer.as_ref() {
+                                        let _ = r.spawn_tier1_warmup();
+                                    }
+                                }
+                                self.startup_trace
+                                    .mark(crate::startup_trace::StartupMilestone::InteractiveReady);
+                                let _ = self.startup_trace.emit_to(&mut std::io::stderr());
+                                if self.startup_trace.exit_after_first_present() {
+                                    should_exit_after_first_present = true;
+                                }
+                            }
                             if !self.software_surface_committed
                                 && self
                                     .renderer
@@ -3517,6 +3604,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             );
         }
 
+        if should_exit_after_first_present {
+            self.destroy_vulkan();
+            return Flow::Exit;
+        }
         Flow::Continue
     }
 
@@ -3568,6 +3659,50 @@ impl<A: Application> Drop for WindowedRunner<A> {
 }
 
 /// 单行窗口化应用入口函数（无头模式下自动分流至无头宿主，ADR-0082）。
+fn prepare_windowed_startup<A: Application>(
+    mut config: WindowConfig,
+    mut runner: WindowedRunner<A>,
+) -> (WindowConfig, WindowedRunner<A>) {
+    let mut startup_trace = crate::startup_trace::StartupTrace::from_env_and_args();
+    startup_trace.mark(crate::startup_trace::StartupMilestone::MainEntry);
+    let preloaded_font_db = Some(std::thread::spawn(|| {
+        let _ = unbound_text::global_shared_font_db();
+    }));
+    #[cfg(windows)]
+    let preloaded_gpu = Some(std::thread::spawn(|| {
+        let gpu_config = GpuConfig {
+            app_name: "Unbound App".to_string(),
+            instance_extensions: vec![
+                "VK_KHR_surface".to_string(),
+                "VK_KHR_win32_surface".to_string(),
+            ],
+            device_extensions: vec![
+                "VK_KHR_swapchain".to_string(),
+                "VK_EXT_swapchain_maintenance1".to_string(),
+                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+                "VK_KHR_present_wait".to_string(),
+                "VK_KHR_dynamic_rendering".to_string(),
+                "VK_KHR_synchronization2".to_string(),
+            ],
+            ..Default::default()
+        };
+        Gpu::new(gpu_config)
+    }));
+    #[cfg(not(windows))]
+    let preloaded_gpu = None;
+
+    let deferred_show = config.visible;
+    if deferred_show {
+        config.visible = false;
+    }
+    runner.startup_trace = startup_trace;
+    runner.deferred_show_on_first_frame = deferred_show;
+    runner.preloaded_gpu = preloaded_gpu;
+    runner.preloaded_font_db = preloaded_font_db;
+    (config, runner)
+}
+
 pub fn run_windowed<A: Application + 'static>(
     app: A,
     mut config: WindowConfig,
@@ -3581,8 +3716,11 @@ pub fn run_windowed<A: Application + 'static>(
     // `decorations = true`，样式上仍带 `WS_CAPTION`，只是被子类事后把非客户区
     // 削成 0；配置与外观不一致，且子类安装前可能露出系统原生标题栏。
     config.decorations = false;
-    let config = crate::icon::AppIcon::framework_default().apply_to_window_config(config);
+    let initial_dark = unbound_platform::system_prefers_dark_mode().unwrap_or(false);
+    let config = crate::icon::AppIcon::framework_default()
+        .apply_to_window_config_for_theme(config, initial_dark);
     let runner = WindowedRunner::new(app, &config);
+    let (config, runner) = prepare_windowed_startup(config, runner);
     PlatformWindow::new(&config)?.run(runner)
 }
 

@@ -489,13 +489,34 @@ impl GalleryApp {
         state.text_render.report = labels.cache.report();
         let mut updater = crate::updater::ShowcaseUpdater::new_default();
         let _ = updater.sync_to_settings(&mut state.settings_state);
+        // 保留默认桌面视口用于初始化 NavigationView 展开态，但跳过构造期冗余 1280×800 Taffy 预布局；
+        // 首帧按真实窗口视口执行一次 Taffy 求值即可。
         let init_viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
         let init_nav_desc = build_navigation_view_desc(&state, init_viewport, None, true);
         let nav_view = NavigationViewState::from_desc(&init_nav_desc);
         // 10 个控件分类默认折叠，首屏导航树保持简洁直观（ADR 0036）。
         let nav_layout = init_nav_desc.compute_layout(&nav_view);
-        let mut tree = ShellTree::new();
-        let layout = tree.solve(&state, init_viewport, nav_layout.pane_rect.width());
+        let tree = ShellTree::new();
+        let layout = ShellLayout {
+            viewport: Rect::ZERO,
+            top_bar: Rect::ZERO,
+            nav: Rect::ZERO,
+            content: Rect::ZERO,
+            nav_width: nav_layout.pane_rect.width(),
+            nav_toggle: Rect::ZERO,
+            search: Rect::ZERO,
+            lang: Rect::ZERO,
+            theme: Rect::ZERO,
+            zoom: Rect::ZERO,
+            snap: Rect::ZERO,
+            hud: Rect::ZERO,
+            devtools: Rect::ZERO,
+            window_minimize: Rect::ZERO,
+            window_maximize: Rect::ZERO,
+            window_close: Rect::ZERO,
+            compact: false,
+            wide: false,
+        };
         Self {
             state,
             mica: unbound_app::MicaBackdrop::new(),

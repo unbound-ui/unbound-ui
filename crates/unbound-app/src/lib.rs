@@ -14110,6 +14110,42 @@ impl FrameReport {
     pub fn custom_viewports(&self) -> &[CustomViewportFrameEntry] {
         &self.custom_viewports
     }
+
+    /// 构造空帧报告（当不透明启动画面覆盖屏幕跳过底层 `runtime.frame(0.0)` 时使用）。
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            diff: SceneDiff::Identical,
+            dirty: DirtyFlags::NONE,
+            primitives: 0,
+            bytes: 0,
+            aux_changed: false,
+            backdrops: Vec::new(),
+            atlas_uploads: Vec::new(),
+            external_texture_ops: Vec::new(),
+            managed_external_texture_ops: Vec::new(),
+            video_surface_ops: Vec::new(),
+            texture_blurs: Vec::new(),
+            video_frame_upload_count: 0,
+            video_frame_dropped_count: 0,
+            active_video_surfaces: 0,
+            video_vram_bytes: 0,
+            video_eviction_count: 0,
+            video_upload_tier: VideoUploadTier::HeadlessStub,
+            custom_viewports: Vec::new(),
+            active_custom_viewports: 0,
+            viewport_pass_dispatches: 0,
+            viewport_resize_count: 0,
+            bc7_active_pages: 0,
+            bc7_vram_bytes: 0,
+            bc7_uploads_this_frame: 0,
+            bc7_pending_uploads: 0,
+            bc7_eviction_count: 0,
+            bc7_fallback_active: false,
+            bc7_ops: Vec::new(),
+            tile_atlas_ops: Vec::new(),
+        }
+    }
 }
 
 /// 上下文菜单嵌入式滑块条目的实时轨道几何与规格快照。
