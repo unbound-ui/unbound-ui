@@ -71,10 +71,11 @@ use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongW,
-    PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowLongW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
-    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW,
+    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GWL_STYLE,
+    GetClassNameW, GetWindowLongW, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
+    WM_CHAR, WM_KEYDOWN, WM_KEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows_core::{BOOL, HSTRING, IUnknown, Interface, PCWSTR, PWSTR};
 
@@ -225,16 +226,27 @@ struct CallbackState {
 }
 
 impl CallbackState {
-    fn notify_wake(&self) {
-        if let Some(ref on_wake) = self.on_wake {
-            on_wake();
-        }
+    fn wake_callback(&self) -> Option<WebViewWakeCallback> {
+        self.on_wake.clone()
     }
 
-    fn push_event(&mut self, event: WebViewEvent) {
+    fn push_event_deferred(&mut self, event: WebViewEvent) -> Option<WebViewWakeCallback> {
         self.events.push(event);
-        self.notify_wake();
+        self.on_wake.clone()
     }
+}
+
+/// 在 `RefMut<CallbackState>` 守卫释放后安全触发自定义唤醒回调，杜绝回调重入借用 panic。
+fn invoke_wake(wake: Option<WebViewWakeCallback>) {
+    if let Some(on_wake) = wake {
+        on_wake();
+    }
+}
+
+/// 向共享回调状态追加单条事件，并在释放 `RefMut` 后触发 `on_wake`。
+fn push_event_and_wake(callback_state: &RefCell<CallbackState>, event: WebViewEvent) {
+    let wake = callback_state.borrow_mut().push_event_deferred(event);
+    invoke_wake(wake);
 }
 
 /// 已注册到 `ICoreWebView2` 的 5 个 COM 事件令牌，销毁旧 Controller 前必须逐一注销。
@@ -522,26 +534,56 @@ impl WebView2Host {
         let (env_outcome, ephemeral_private_dir) = acquire_shared_environment_async(
             config.options.profile_dir.as_deref(),
             is_private,
-            move |env_res| match env_res {
-                Ok(env) => {
-                    env_cb_state.borrow_mut().pending_environment = Some(env.clone());
-                    if let Err(err) = start_create_composition_controller_async(
-                        &env,
-                        initial_hwnd,
-                        is_private,
-                        Rc::clone(&env_cb_state),
-                    ) {
-                        let mut st = env_cb_state.borrow_mut();
-                        st.lifecycle_state = WebViewLifecycleState::Closed;
-                        st.push_event(WebViewEvent::HostCreationFailed {
-                            reason: err.to_string(),
-                        });
-                    }
+            move |env_res| {
+                if matches!(
+                    env_cb_state.borrow().lifecycle_state,
+                    WebViewLifecycleState::Closed | WebViewLifecycleState::CircuitBroken
+                ) {
+                    return;
                 }
-                Err(reason) => {
-                    let mut st = env_cb_state.borrow_mut();
-                    st.lifecycle_state = WebViewLifecycleState::Closed;
-                    st.push_event(WebViewEvent::HostCreationFailed { reason });
+                match env_res {
+                    Ok(env) => {
+                        env_cb_state.borrow_mut().pending_environment = Some(env.clone());
+                        if let Err(err) = start_create_composition_controller_async(
+                            &env,
+                            initial_hwnd,
+                            is_private,
+                            Rc::clone(&env_cb_state),
+                        ) {
+                            let wake = {
+                                let mut st = env_cb_state.borrow_mut();
+                                if matches!(
+                                    st.lifecycle_state,
+                                    WebViewLifecycleState::Closed
+                                        | WebViewLifecycleState::CircuitBroken
+                                ) {
+                                    None
+                                } else {
+                                    st.lifecycle_state = WebViewLifecycleState::Closed;
+                                    st.push_event_deferred(WebViewEvent::HostCreationFailed {
+                                        reason: err.to_string(),
+                                    })
+                                }
+                            };
+                            invoke_wake(wake);
+                        }
+                    }
+                    Err(reason) => {
+                        let wake = {
+                            let mut st = env_cb_state.borrow_mut();
+                            if matches!(
+                                st.lifecycle_state,
+                                WebViewLifecycleState::Closed
+                                    | WebViewLifecycleState::CircuitBroken
+                            ) {
+                                None
+                            } else {
+                                st.lifecycle_state = WebViewLifecycleState::Closed;
+                                st.push_event_deferred(WebViewEvent::HostCreationFailed { reason })
+                            }
+                        };
+                        invoke_wake(wake);
+                    }
                 }
             },
         )?;
@@ -775,7 +817,7 @@ impl WebView2Host {
 
     /// 模拟注入一次 `ProcessFailed` 裁决（供无头自动化验证 3 次熔断终态）。
     pub fn handle_process_failure(&mut self, kind: ProcessFailureKind) -> WebViewLifecycleState {
-        let decision = {
+        let (decision, wake) = {
             let mut state = self.callback_state.borrow_mut();
             if state.lifecycle_state == WebViewLifecycleState::Closed {
                 return WebViewLifecycleState::Closed;
@@ -785,7 +827,7 @@ impl WebView2Host {
                 ProcessFailureDecision::Recover {
                     consecutive_failures,
                 } => {
-                    state.push_event(WebViewEvent::ProcessFailed {
+                    state.events.push(WebViewEvent::ProcessFailed {
                         kind,
                         consecutive_failures,
                         recovered: true,
@@ -801,19 +843,20 @@ impl WebView2Host {
                 } => {
                     state.lifecycle_state = WebViewLifecycleState::CircuitBroken;
                     state.circuit_break_requested = true;
-                    state.push_event(WebViewEvent::ProcessFailed {
+                    state.events.push(WebViewEvent::ProcessFailed {
                         kind,
                         consecutive_failures,
                         recovered: false,
                     });
-                    state.push_event(WebViewEvent::CircuitBreakerTripped {
+                    state.events.push(WebViewEvent::CircuitBreakerTripped {
                         kind,
                         consecutive_failures,
                     });
                 }
             }
-            decision
+            (decision, state.wake_callback())
         };
+        invoke_wake(wake);
 
         self.sync_callback_state();
         match decision {
@@ -907,11 +950,12 @@ impl WebView2Host {
             old.unregister_events_and_close();
         }
         self.active = Some(ready_ctrl);
-        {
+        let wake = {
             let mut state = self.callback_state.borrow_mut();
             state.lifecycle_state = WebViewLifecycleState::Active;
-            state.push_event(WebViewEvent::HostReady);
-        }
+            state.push_event_deferred(WebViewEvent::HostReady)
+        };
+        invoke_wake(wake);
 
         let _ = self.bind_visual_for_mode(self.render_mode);
         self.apply_rasterization_scale(self.viewport.scale_factor);
@@ -920,11 +964,12 @@ impl WebView2Host {
             && self.capabilities.supports_embedded_texture
             && let Err(err) = self.start_wgc_if_needed()
         {
-            self.callback_state
-                .borrow_mut()
-                .push_event(WebViewEvent::CaptureDegraded {
+            push_event_and_wake(
+                &self.callback_state,
+                WebViewEvent::CaptureDegraded {
                     reason: err.to_string(),
-                });
+                },
+            );
         }
 
         let queued = std::mem::take(&mut self.pending_commands);
@@ -966,16 +1011,19 @@ impl WebView2Host {
         let controller_opt = self.active.as_ref().map(|a| a.controller.clone());
         match outcome {
             Ok(true) => {
-                {
+                let wake = {
                     let mut state = self.callback_state.borrow_mut();
                     state.lifecycle_state = WebViewLifecycleState::Suspended;
-                    state.push_event(WebViewEvent::SuspendStateChanged { suspended: true });
-                    state.push_event(WebViewEvent::SuspendCompleted { result: Ok(true) });
-                }
+                    state
+                        .events
+                        .push(WebViewEvent::SuspendStateChanged { suspended: true });
+                    state.push_event_deferred(WebViewEvent::SuspendCompleted { result: Ok(true) })
+                };
                 if let Ok(mut mb) = self.capture_mailbox.lock() {
                     mb.latest_rgba_frame = None;
                     mb.latest_shared_lease = None;
                 }
+                invoke_wake(wake);
             }
             Ok(false) => {
                 if let Some(controller) = controller_opt {
@@ -984,9 +1032,10 @@ impl WebView2Host {
                     }
                 }
                 let _ = self.start_wgc_if_needed();
-                self.callback_state
-                    .borrow_mut()
-                    .push_event(WebViewEvent::SuspendCompleted { result: Ok(false) });
+                push_event_and_wake(
+                    &self.callback_state,
+                    WebViewEvent::SuspendCompleted { result: Ok(false) },
+                );
             }
             Err(reason) => {
                 if let Some(controller) = controller_opt {
@@ -995,11 +1044,12 @@ impl WebView2Host {
                     }
                 }
                 let _ = self.start_wgc_if_needed();
-                self.callback_state
-                    .borrow_mut()
-                    .push_event(WebViewEvent::SuspendCompleted {
+                push_event_and_wake(
+                    &self.callback_state,
+                    WebViewEvent::SuspendCompleted {
                         result: Err(WebViewError::SuspendFailed { reason }),
-                    });
+                    },
+                );
             }
         }
     }
@@ -1141,11 +1191,12 @@ impl WebView2Host {
             return Ok(());
         }
         if !self.capabilities.supports_embedded_texture {
-            self.callback_state
-                .borrow_mut()
-                .push_event(WebViewEvent::CaptureDegraded {
+            push_event_and_wake(
+                &self.callback_state,
+                WebViewEvent::CaptureDegraded {
                     reason: String::from("windows_graphics_capture_unsupported"),
-                });
+                },
+            );
             return Err(WebViewError::GraphicsCaptureUnavailable {
                 reason: String::from("windows_graphics_capture_unsupported"),
             });
@@ -1188,14 +1239,22 @@ impl WebView2Host {
     }
 
     /// 以纯非阻塞方式重建 `CompositionController`（用于 `BrowserProcessExited` 或 `DXGI_ERROR_DEVICE_REMOVED`）。
+    /// 若重建发起失败则回退至 `Closed` 并派发 `HostCreationFailed`，避免永久滞留 `Creating`。
     fn begin_async_controller_rebuild(
         &mut self,
         target_mode: WebViewRenderMode,
     ) -> WebViewResult<()> {
         let Some(env) = self.environment.clone() else {
-            return Err(WebViewError::BackendFailure {
-                reason: String::from("cannot rebuild controller before environment is ready"),
-            });
+            let reason = String::from("cannot rebuild controller before environment is ready");
+            let wake = {
+                let mut state = self.callback_state.borrow_mut();
+                state.lifecycle_state = WebViewLifecycleState::Closed;
+                state.push_event_deferred(WebViewEvent::HostCreationFailed {
+                    reason: reason.clone(),
+                })
+            };
+            invoke_wake(wake);
+            return Err(WebViewError::BackendFailure { reason });
         };
 
         self.stop_wgc();
@@ -1213,12 +1272,23 @@ impl WebView2Host {
             WebViewRenderMode::EmbeddedTexture => self.parent_hwnd.raw(),
             WebViewRenderMode::ChildWindow => self.child_hwnd.raw(),
         };
-        start_create_composition_controller_async(
+        if let Err(err) = start_create_composition_controller_async(
             &env,
             target_hwnd,
             self.is_private,
             Rc::clone(&self.callback_state),
-        )
+        ) {
+            let wake = {
+                let mut state = self.callback_state.borrow_mut();
+                state.lifecycle_state = WebViewLifecycleState::Closed;
+                state.push_event_deferred(WebViewEvent::HostCreationFailed {
+                    reason: err.to_string(),
+                })
+            };
+            invoke_wake(wake);
+            return Err(err);
+        }
+        Ok(())
     }
 }
 
@@ -1511,7 +1581,8 @@ impl WebViewHost for WebView2Host {
                     let _ = self.bind_visual_for_mode(previous);
                     self.render_mode = previous;
                     let reason = wgc_err.to_string();
-                    self.callback_state.borrow_mut().push_event(
+                    push_event_and_wake(
+                        &self.callback_state,
                         WebViewEvent::RenderModeSwitchRolledBack {
                             from: previous,
                             attempted: mode,
@@ -1525,13 +1596,14 @@ impl WebViewHost for WebView2Host {
                         reason,
                     });
                 }
-                self.callback_state
-                    .borrow_mut()
-                    .push_event(WebViewEvent::RenderModeChanged {
+                push_event_and_wake(
+                    &self.callback_state,
+                    WebViewEvent::RenderModeChanged {
                         from: previous,
                         to: mode,
                         preserved_state: true,
-                    });
+                    },
+                );
                 Ok(())
             }
             Err(com_err) => {
@@ -1546,7 +1618,8 @@ impl WebViewHost for WebView2Host {
 
                 if rollback_ok {
                     self.render_mode = previous;
-                    self.callback_state.borrow_mut().push_event(
+                    push_event_and_wake(
+                        &self.callback_state,
                         WebViewEvent::RenderModeSwitchRolledBack {
                             from: previous,
                             attempted: mode,
@@ -1563,13 +1636,14 @@ impl WebViewHost for WebView2Host {
 
                 // 严重 COM 异常或 DXGI_ERROR_DEVICE_REMOVED：触发非阻塞重建。
                 self.begin_async_controller_rebuild(mode)?;
-                self.callback_state
-                    .borrow_mut()
-                    .push_event(WebViewEvent::RenderModeChanged {
+                push_event_and_wake(
+                    &self.callback_state,
+                    WebViewEvent::RenderModeChanged {
                         from: previous,
                         to: mode,
                         preserved_state: false,
-                    });
+                    },
+                );
                 Ok(())
             }
         }
@@ -1774,10 +1848,14 @@ impl WebViewHost for WebView2Host {
                 reason: String::from("cannot forward key input while webview is not active"),
             });
         }
-        let target_hwnd = match self.render_mode {
+        let host_root_hwnd = match self.render_mode {
             WebViewRenderMode::EmbeddedTexture => self.parent_hwnd.raw(),
             WebViewRenderMode::ChildWindow => self.child_hwnd.raw(),
         };
+        let target_hwnd = find_webview_input_hwnd(host_root_hwnd, self.parent_hwnd.raw())
+            .ok_or_else(|| WebViewError::InputRejected {
+                reason: String::from("no WebView2 Chromium child input HWND found"),
+            })?;
 
         let (msg, wparam, lparam) = match event {
             WebViewKeyEvent::KeyDown {
@@ -1851,9 +1929,10 @@ impl WebViewHost for WebView2Host {
         self.apply_muted_to_webview(muted);
         if self.muted != muted {
             self.muted = muted;
-            self.callback_state
-                .borrow_mut()
-                .push_event(WebViewEvent::AudioMuteChanged { muted });
+            push_event_and_wake(
+                &self.callback_state,
+                WebViewEvent::AudioMuteChanged { muted },
+            );
         }
         Ok(())
     }
@@ -1875,9 +1954,10 @@ impl WebViewHost for WebView2Host {
             return Ok(());
         }
         if self.lifecycle_state() == WebViewLifecycleState::Suspended {
-            self.callback_state
-                .borrow_mut()
-                .push_event(WebViewEvent::SuspendCompleted { result: Ok(true) });
+            push_event_and_wake(
+                &self.callback_state,
+                WebViewEvent::SuspendCompleted { result: Ok(true) },
+            );
             return Ok(());
         }
 
@@ -1906,9 +1986,12 @@ impl WebViewHost for WebView2Host {
                 Ok(()) => Ok(is_successful),
                 Err(err) => Err(format!("TrySuspend hr error: {err}")),
             };
-            let mut st = cb_state.borrow_mut();
-            st.pending_suspend_result = Some(outcome);
-            st.notify_wake();
+            let wake = {
+                let mut st = cb_state.borrow_mut();
+                st.pending_suspend_result = Some(outcome);
+                st.wake_callback()
+            };
+            invoke_wake(wake);
             Ok(())
         }));
 
@@ -1946,11 +2029,12 @@ impl WebViewHost for WebView2Host {
         unsafe {
             let _ = active.controller.SetIsVisible(self.visible);
         }
-        {
+        let wake = {
             let mut state = self.callback_state.borrow_mut();
             state.lifecycle_state = WebViewLifecycleState::Active;
-            state.push_event(WebViewEvent::SuspendStateChanged { suspended: false });
-        }
+            state.push_event_deferred(WebViewEvent::SuspendStateChanged { suspended: false })
+        };
+        invoke_wake(wake);
         let _ = self.start_wgc_if_needed();
         Ok(())
     }
@@ -2001,9 +2085,7 @@ impl WebViewHost for WebView2Host {
                     reason: format!("CapturePreview hr error: {err}"),
                 }),
             };
-            cb_state
-                .borrow_mut()
-                .push_event(WebViewEvent::PreviewPngCaptured { result });
+            push_event_and_wake(&cb_state, WebViewEvent::PreviewPngCaptured { result });
             Ok(())
         }));
 
@@ -2029,17 +2111,18 @@ impl WebViewHost for WebView2Host {
     }
 
     fn close(&mut self) {
+        self.callback_state.borrow_mut().lifecycle_state = WebViewLifecycleState::Closed;
         self.stop_wgc();
         self.pending_commands.clear();
         if let Some(active) = self.active.take() {
             active.unregister_events_and_close();
         }
-        if let Some(pending) = self
+        let pending = self
             .callback_state
             .borrow_mut()
             .pending_ready_controller
-            .take()
-        {
+            .take();
+        if let Some(pending) = pending {
             pending.unregister_events_and_close();
         }
         // SAFETY: child_hwnd 在宿主存活期间有效。
@@ -2047,7 +2130,6 @@ impl WebViewHost for WebView2Host {
             let _ = ShowWindow(self.child_hwnd.raw(), SW_HIDE);
         }
         self.visible = false;
-        self.callback_state.borrow_mut().lifecycle_state = WebViewLifecycleState::Closed;
     }
 }
 
@@ -2056,6 +2138,56 @@ impl Drop for WebView2Host {
         // 先停 WGC 并关闭 Controller，再由字段 RAII 守卫按声明顺序释放 child_hwnd、parent_hwnd 与临时目录。
         self.close();
     }
+}
+
+#[derive(Default)]
+struct InputHwndSearchState {
+    forbidden_parent: HWND,
+    render_widget_hwnd: Option<HWND>,
+    widget_win_hwnd: Option<HWND>,
+}
+
+unsafe extern "system" fn enum_webview_child_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let state = unsafe { &mut *(lparam.0 as *mut InputHwndSearchState) };
+    if hwnd == state.forbidden_parent || hwnd.0.is_null() {
+        return BOOL(1);
+    }
+    let mut class_buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+    if len <= 0 {
+        return BOOL(1);
+    }
+    let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+    if class_name == "Chrome_RenderWidgetHostHWND" {
+        state.render_widget_hwnd = Some(hwnd);
+        return BOOL(0);
+    }
+    if state.widget_win_hwnd.is_none()
+        && (class_name == "Chrome_WidgetWin_0" || class_name == "Chrome_WidgetWin_1")
+    {
+        state.widget_win_hwnd = Some(hwnd);
+    }
+    BOOL(1)
+}
+
+/// 在当前宿主窗口子树内递归查找 WebView2 实际承载键盘输入的 Chromium 子窗口句柄，
+/// 严格排除 `forbidden_parent` 以防键盘消息回投主窗口导致死循环。
+fn find_webview_input_hwnd(host_root: HWND, forbidden_parent: HWND) -> Option<HWND> {
+    let mut search = InputHwndSearchState {
+        forbidden_parent,
+        render_widget_hwnd: None,
+        widget_win_hwnd: None,
+    };
+    let lparam = LPARAM((&mut search as *mut InputHwndSearchState) as isize);
+    // SAFETY: `search` 在整个同步 `EnumChildWindows` 调用期间存活且仅在当前 STA 线程访问。
+    unsafe {
+        let _ = EnumChildWindows(Some(host_root), Some(enum_webview_child_proc), lparam);
+    }
+    let target = search.render_widget_hwnd.or(search.widget_win_hwnd)?;
+    if target == forbidden_parent || target.0.is_null() {
+        return None;
+    }
+    Some(target)
 }
 
 unsafe extern "system" fn internal_host_wnd_proc(
@@ -2196,22 +2328,36 @@ fn start_create_composition_controller_async(
 
             match outcome {
                 Ok(active) => {
-                    let mut st = cb_state.borrow_mut();
-                    if matches!(
-                        st.lifecycle_state,
-                        WebViewLifecycleState::Closed | WebViewLifecycleState::CircuitBroken
-                    ) {
-                        drop(st);
-                        active.unregister_events_and_close();
-                    } else {
-                        st.pending_ready_controller = Some(active);
-                        st.notify_wake();
-                    }
+                    let wake = {
+                        let mut st = cb_state.borrow_mut();
+                        if matches!(
+                            st.lifecycle_state,
+                            WebViewLifecycleState::Closed | WebViewLifecycleState::CircuitBroken
+                        ) {
+                            drop(st);
+                            active.unregister_events_and_close();
+                            None
+                        } else {
+                            st.pending_ready_controller = Some(active);
+                            st.wake_callback()
+                        }
+                    };
+                    invoke_wake(wake);
                 }
                 Err(reason) => {
-                    let mut st = cb_state.borrow_mut();
-                    st.lifecycle_state = WebViewLifecycleState::Closed;
-                    st.push_event(WebViewEvent::HostCreationFailed { reason });
+                    let wake = {
+                        let mut st = cb_state.borrow_mut();
+                        if matches!(
+                            st.lifecycle_state,
+                            WebViewLifecycleState::Closed | WebViewLifecycleState::CircuitBroken
+                        ) {
+                            None
+                        } else {
+                            st.lifecycle_state = WebViewLifecycleState::Closed;
+                            st.push_event_deferred(WebViewEvent::HostCreationFailed { reason })
+                        }
+                    };
+                    invoke_wake(wake);
                 }
             }
             Ok(())
@@ -2279,9 +2425,12 @@ fn subscribe_webview_events(
                     unsafe {
                         windows::Win32::System::Com::CoTaskMemFree(Some(uri_pwstr.0.cast()));
                     }
-                    let mut state = nav_start_state.borrow_mut();
-                    state.current_url = Some(url.clone());
-                    state.push_event(WebViewEvent::NavigationStarted { url });
+                    let wake = {
+                        let mut state = nav_start_state.borrow_mut();
+                        state.current_url = Some(url.clone());
+                        state.push_event_deferred(WebViewEvent::NavigationStarted { url })
+                    };
+                    invoke_wake(wake);
                 }
             }
             Ok(())
@@ -2333,18 +2482,22 @@ fn subscribe_webview_events(
                         .unwrap_or_default()
                 });
 
-            let mut state = nav_done_state.borrow_mut();
-            state.navigation_completed_count = state.navigation_completed_count.saturating_add(1);
-            state.current_url = Some(url.clone());
-            if is_success {
-                state.breaker.record_healthy_activity();
-            }
-            state.push_event(WebViewEvent::NavigationCompleted {
-                url,
-                is_success,
-                http_status,
-                web_error_status,
-            });
+            let wake = {
+                let mut state = nav_done_state.borrow_mut();
+                state.navigation_completed_count =
+                    state.navigation_completed_count.saturating_add(1);
+                state.current_url = Some(url.clone());
+                if is_success {
+                    state.breaker.record_healthy_activity();
+                }
+                state.push_event_deferred(WebViewEvent::NavigationCompleted {
+                    url,
+                    is_success,
+                    http_status,
+                    web_error_status,
+                })
+            };
+            invoke_wake(wake);
             Ok(())
         }));
 
@@ -2358,9 +2511,12 @@ fn subscribe_webview_events(
                 unsafe {
                     windows::Win32::System::Com::CoTaskMemFree(Some(title_pwstr.0.cast()));
                 }
-                let mut state = title_state.borrow_mut();
-                state.current_title = Some(title.clone());
-                state.push_event(WebViewEvent::TitleChanged { title });
+                let wake = {
+                    let mut state = title_state.borrow_mut();
+                    state.current_title = Some(title.clone());
+                    state.push_event_deferred(WebViewEvent::TitleChanged { title })
+                };
+                invoke_wake(wake);
             }
         }
         Ok(())
@@ -2382,9 +2538,7 @@ fn subscribe_webview_events(
             };
             // 明确拦截底层自动弹出独立窗口，交由上层决定处理方式。
             let _ = unsafe { args.SetHandled(true) };
-            new_win_state
-                .borrow_mut()
-                .push_event(WebViewEvent::NewWindowRequested { url });
+            push_event_and_wake(&new_win_state, WebViewEvent::NewWindowRequested { url });
         }
         Ok(())
     }));
@@ -2397,38 +2551,41 @@ fn subscribe_webview_events(
             let _ = unsafe { args.ProcessFailedKind(&mut raw_kind) };
         }
         let kind = map_process_failed_kind(raw_kind);
-        let mut state = fail_state.borrow_mut();
-        match state.breaker.record_failure(kind) {
-            ProcessFailureDecision::Recover {
-                consecutive_failures,
-            } => {
-                if kind == ProcessFailureKind::BrowserProcessExited {
-                    state.auto_rebuild_requested = true;
-                } else {
-                    state.auto_reload_requested = true;
+        let wake = {
+            let mut state = fail_state.borrow_mut();
+            match state.breaker.record_failure(kind) {
+                ProcessFailureDecision::Recover {
+                    consecutive_failures,
+                } => {
+                    if kind == ProcessFailureKind::BrowserProcessExited {
+                        state.auto_rebuild_requested = true;
+                    } else {
+                        state.auto_reload_requested = true;
+                    }
+                    state.push_event_deferred(WebViewEvent::ProcessFailed {
+                        kind,
+                        consecutive_failures,
+                        recovered: true,
+                    })
                 }
-                state.push_event(WebViewEvent::ProcessFailed {
-                    kind,
+                ProcessFailureDecision::TripCircuitBreaker {
                     consecutive_failures,
-                    recovered: true,
-                });
+                } => {
+                    state.lifecycle_state = WebViewLifecycleState::CircuitBroken;
+                    state.circuit_break_requested = true;
+                    state.events.push(WebViewEvent::ProcessFailed {
+                        kind,
+                        consecutive_failures,
+                        recovered: false,
+                    });
+                    state.push_event_deferred(WebViewEvent::CircuitBreakerTripped {
+                        kind,
+                        consecutive_failures,
+                    })
+                }
             }
-            ProcessFailureDecision::TripCircuitBreaker {
-                consecutive_failures,
-            } => {
-                state.lifecycle_state = WebViewLifecycleState::CircuitBroken;
-                state.circuit_break_requested = true;
-                state.push_event(WebViewEvent::ProcessFailed {
-                    kind,
-                    consecutive_failures,
-                    recovered: false,
-                });
-                state.push_event(WebViewEvent::CircuitBreakerTripped {
-                    kind,
-                    consecutive_failures,
-                });
-            }
-        }
+        };
+        invoke_wake(wake);
         Ok(())
     }));
 

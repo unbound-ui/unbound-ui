@@ -34,7 +34,9 @@ const VIRTUAL_HOST_INDEX_HTML: &str = r#"<!doctype html>
   <script>
     window.__sessionId = 'sess-' + Math.random().toString(36).slice(2, 10);
     window.__moveCount = 0;
+    window.__keyDownCount = 0;
     window.addEventListener('mousemove', () => { window.__moveCount += 1; });
+    window.addEventListener('keydown', () => { window.__keyDownCount += 1; });
   </script>
 </body>
 </html>"#;
@@ -334,13 +336,28 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
         .expect("repeated 1.25 resize should short-circuit");
     assert_eq!(host.resize_apply_count(), count_before + 1);
 
-    // 5. 验证鼠标与键盘输入转发以及 NewWindowRequested 弹窗拦截。
+    // 5. 验证鼠标与键盘输入端到端真实送达 DOM，以及 NewWindowRequested 弹窗拦截。
     host.send_mouse_input(WebViewMouseEvent::Move {
         x: 120.0,
         y: 80.0,
         modifiers: WebViewModifiers::default(),
     })
     .expect("SendMouseInput Move should succeed");
+    host.send_mouse_input(WebViewMouseEvent::ButtonDown {
+        x: 120.0,
+        y: 80.0,
+        button: unbound_webview::WebViewMouseButton::Left,
+        modifiers: WebViewModifiers::default(),
+    })
+    .expect("SendMouseInput ButtonDown should succeed");
+    host.send_mouse_input(WebViewMouseEvent::ButtonUp {
+        x: 120.0,
+        y: 80.0,
+        button: unbound_webview::WebViewMouseButton::Left,
+        modifiers: WebViewModifiers::default(),
+    })
+    .expect("SendMouseInput ButtonUp should succeed");
+    host.pump_messages(Duration::from_millis(60));
     host.send_key_input(WebViewKeyEvent::KeyDown {
         virtual_key: 0x41,
         scan_code: 0x1E,
@@ -353,6 +370,38 @@ fn windows_webview2_e2e_async_kernel_anti_false_green_virtual_host_and_controls(
         modifiers: WebViewModifiers::default(),
     })
     .expect("send_key_input Char should succeed");
+    host.send_key_input(WebViewKeyEvent::KeyUp {
+        virtual_key: 0x41,
+        scan_code: 0x1E,
+        modifiers: WebViewModifiers::default(),
+    })
+    .expect("send_key_input KeyUp should succeed");
+
+    let input_deadline = Instant::now() + Duration::from_secs(5);
+    let mut move_count = 0u64;
+    let mut keydown_count = 0u64;
+    while Instant::now() < input_deadline {
+        host.pump_messages(Duration::from_millis(30));
+        move_count = eval_js(&mut host, "window.__moveCount", Duration::from_secs(3))
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        keydown_count = eval_js(&mut host, "window.__keyDownCount", Duration::from_secs(3))
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        if move_count > 0 && keydown_count > 0 {
+            break;
+        }
+    }
+    assert!(
+        move_count > 0,
+        "expected DOM mousemove to receive forwarded mouse input, got __moveCount={move_count}"
+    );
+    assert!(
+        keydown_count > 0,
+        "expected DOM keydown to receive forwarded key input, got __keyDownCount={keydown_count}"
+    );
 
     let _ = host.drain_events();
     let _ = eval_js(
