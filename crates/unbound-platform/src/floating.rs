@@ -1074,10 +1074,80 @@ mod linux_monitors {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
     use x11rb::xcb_ffi::XCBConnection;
 
+    fn query_x11_struts(
+        conn: &XCBConnection,
+        root: u32,
+        root_w: u32,
+        root_h: u32,
+    ) -> Vec<crate::monitor_topology::X11StrutPartial> {
+        let Some(client_list_atom) = conn
+            .intern_atom(false, b"_NET_CLIENT_LIST")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+        else {
+            return Vec::new();
+        };
+        let strut_partial_atom = conn
+            .intern_atom(false, b"_NET_WM_STRUT_PARTIAL")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom);
+        let strut_atom = conn
+            .intern_atom(false, b"_NET_WM_STRUT")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom);
+
+        let clients: Vec<u32> = conn
+            .get_property(false, root, client_list_atom, AtomEnum::WINDOW, 0, 1024)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(Iterator::collect))
+            .unwrap_or_default();
+
+        let mut struts = Vec::new();
+        for win in clients {
+            let mut parsed = None;
+            if let Some(atom) = strut_partial_atom {
+                if let Some(vals) = conn
+                    .get_property(false, win, atom, AtomEnum::CARDINAL, 0, 12)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .and_then(|r| r.value32().map(Iterator::collect::<Vec<u32>>))
+                {
+                    parsed = crate::monitor_topology::X11StrutPartial::from_cardinals(
+                        &vals, root_w, root_h,
+                    );
+                }
+            }
+            if parsed.is_none() {
+                if let Some(atom) = strut_atom {
+                    if let Some(vals) = conn
+                        .get_property(false, win, atom, AtomEnum::CARDINAL, 0, 4)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .and_then(|r| r.value32().map(Iterator::collect::<Vec<u32>>))
+                    {
+                        parsed = crate::monitor_topology::X11StrutPartial::from_cardinals(
+                            &vals, root_w, root_h,
+                        );
+                    }
+                }
+            }
+            if let Some(strut) = parsed {
+                struts.push(strut);
+            }
+        }
+        struts
+    }
+
     fn query_x11_monitors() -> Option<Vec<MonitorWorkArea>> {
         let (conn, screen_num) = XCBConnection::connect(None).ok()?;
         let screen = conn.setup().roots.get(screen_num)?;
         let root = screen.root;
+        let root_w = u32::from(screen.width_in_pixels.max(1));
+        let root_h = u32::from(screen.height_in_pixels.max(1));
 
         let net_workarea_atom = conn
             .intern_atom(false, b"_NET_WORKAREA")
@@ -1098,6 +1168,23 @@ mod linux_monitors {
                 (w > 0 && h > 0).then_some(ScreenRect::new(x, y, w, h))
             });
 
+        let xresources = conn
+            .get_property(
+                false,
+                root,
+                AtomEnum::RESOURCE_MANAGER,
+                AtomEnum::STRING,
+                0,
+                16_384,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|reply| String::from_utf8(reply.value).ok());
+        let env_scale = std::env::var("GDK_SCALE")
+            .ok()
+            .or_else(|| std::env::var("QT_SCALE_FACTOR").ok());
+        let struts = query_x11_struts(&conn, root, root_w, root_h);
+
         if let Ok(cookie) = conn.randr_get_monitors(root, true) {
             if let Ok(reply) = cookie.reply() {
                 if !reply.monitors.is_empty() {
@@ -1111,15 +1198,26 @@ mod linux_monitors {
                                 u32::from(mon.width.max(1)),
                                 u32::from(mon.height.max(1)),
                             );
-                            let work_area = if mon.primary {
-                                global_work_area.unwrap_or(bounds)
-                            } else {
-                                bounds
-                            };
+                            let work_area = crate::monitor_topology::compute_x11_monitor_work_area(
+                                bounds,
+                                mon.primary,
+                                global_work_area,
+                                &struts,
+                                root_w,
+                                root_h,
+                            );
+                            let scale_factor = crate::monitor_topology::resolve_x11_scale_factor(
+                                xresources.as_deref(),
+                                env_scale.as_deref(),
+                                bounds.width,
+                                bounds.height,
+                                mon.width_in_millimeters,
+                                mon.height_in_millimeters,
+                            );
                             MonitorWorkArea {
                                 monitor_bounds: bounds,
                                 work_area,
-                                scale_factor: 1.0,
+                                scale_factor,
                                 is_primary: mon.primary,
                             }
                         })
@@ -1129,18 +1227,27 @@ mod linux_monitors {
             }
         }
 
-        let fallback = global_work_area.unwrap_or_else(|| {
-            ScreenRect::new(
-                0,
-                0,
-                u32::from(screen.width_in_pixels.max(1)),
-                u32::from(screen.height_in_pixels.max(1)),
-            )
-        });
+        let bounds = ScreenRect::new(0, 0, root_w, root_h);
+        let work_area = crate::monitor_topology::compute_x11_monitor_work_area(
+            bounds,
+            true,
+            global_work_area,
+            &struts,
+            root_w,
+            root_h,
+        );
+        let scale_factor = crate::monitor_topology::resolve_x11_scale_factor(
+            xresources.as_deref(),
+            env_scale.as_deref(),
+            root_w,
+            root_h,
+            u32::from(screen.width_in_millimeters),
+            u32::from(screen.height_in_millimeters),
+        );
         Some(vec![MonitorWorkArea {
-            monitor_bounds: fallback,
-            work_area: fallback,
-            scale_factor: 1.0,
+            monitor_bounds: bounds,
+            work_area,
+            scale_factor,
             is_primary: true,
         }])
     }

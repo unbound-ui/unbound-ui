@@ -91,7 +91,11 @@ pub use unbound_icons::{
 };
 pub use unbound_math::{Rect, RectAnchor, Vec2};
 pub use unbound_platform::window::{Modifiers, PlatformKey};
-pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
+pub use unbound_platform::{
+    MonitorBounds, ScreenRect, TopologyAnchorKind, TopologySolveRequest, TopologySolveResult,
+    WindowCornerPreference, WindowIcon, WindowIconFrame, enumerate_monitors,
+    is_rect_contained_in_work_areas, maximal_work_area_rects, solve_window_topology,
+};
 pub use unbound_text::{SpanColor, ansi, syntax};
 pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
 pub use unbound_widgets::path_picker::{
@@ -219,5 +223,22 @@ mod reexport_tests {
         let _filter = ExternalTextureFilter::Linear;
         let _addr: ExternalTextureAddressMode = TextureAddressMode::ClampToEdge;
         let _desc = ManagedExternalTextureDesc::new(1, 1, false);
+    }
+
+    #[test]
+    fn facade_reexports_monitor_topology_solver() {
+        let monitors = [super::MonitorBounds {
+            monitor_rect: super::ScreenRect::new(0, 0, 1920, 1080),
+            work_area: super::ScreenRect::new(0, 0, 1920, 1040),
+            scale_factor: 1.5,
+            is_primary: true,
+        }];
+        let req = super::TopologySolveRequest::centered(1200, 800, 960, 520);
+        let res = super::solve_window_topology(&monitors, req).expect("facade topology solve");
+        assert!(super::is_rect_contained_in_work_areas(
+            res.outer_rect,
+            &monitors
+        ));
+        assert!((res.scale_factor - 1.5).abs() < 1e-6);
     }
 }
