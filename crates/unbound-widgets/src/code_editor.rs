@@ -20,7 +20,10 @@ use crate::code_block::{
 };
 use crate::primitive::{focus_ring, glyphs, glyphs_colored, outlined, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
-use crate::soft_wrap::SoftWrapLayout;
+use crate::soft_wrap::{
+    SoftWrapLayout, VisualSubLine, compute_soft_wrap_max_cols, grapheme_display_cols,
+    subline_visual_cols_up_to,
+};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
 
@@ -812,6 +815,8 @@ impl CodeEditorState {
         let max_col = self.line_str(clamped_line).map_or(0, Self::line_char_len);
         self.cursor_line = clamped_line;
         self.cursor_col = col.min(max_col);
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
         self.update_selection(prev, extend_selection);
     }
 
@@ -905,6 +910,8 @@ impl CodeEditorState {
         } else if self.cursor_col > 0 {
             self.cursor_col -= 1;
         }
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
         self.update_selection(prev, extend_selection);
     }
 
@@ -921,6 +928,8 @@ impl CodeEditorState {
             self.cursor_line += 1;
             self.cursor_col = 0;
         }
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
         self.update_selection(prev, extend_selection);
     }
 
@@ -951,6 +960,8 @@ impl CodeEditorState {
     pub fn move_line_start(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         self.cursor_col = 0;
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
         self.update_selection(prev, extend_selection);
     }
 
@@ -960,6 +971,8 @@ impl CodeEditorState {
         self.cursor_col = self
             .line_str(self.cursor_line)
             .map_or(0, Self::line_char_len);
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
         self.update_selection(prev, extend_selection);
     }
 
@@ -1069,6 +1082,393 @@ impl CodeEditorState {
             self.scroll_x = cursor_x;
         } else if cursor_x + col_w > self.scroll_x + view_w {
             self.scroll_x = (cursor_x + col_w - view_w).max(0.0);
+        }
+    }
+
+    /// 软换行模式下按视觉行命中测试屏幕坐标，返回 `(logical_line, char_col, trailing_affinity)`。
+    #[must_use]
+    pub fn hit_test_wrapped_with_gutter(
+        &mut self,
+        rect: Rect,
+        pos: Vec2,
+        gutter_w: f32,
+        max_cols: usize,
+    ) -> (usize, usize, bool) {
+        self.ensure_wrap_layout(max_cols);
+        let Some(layout) = self.wrap_layout.as_ref() else {
+            let (l, c) = self.hit_test_line_col_with_gutter(rect, pos, gutter_w);
+            return (l, c, false);
+        };
+        let total_v = layout.total_visual_lines().max(1);
+        let line_h = self.effective_line_height_for_rect(rect.height());
+        let pad_y = self.effective_padding_y();
+        let text_gap_x = self.effective_text_gap_x();
+        let sy = if self.scroll_y.is_finite() {
+            self.scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        let rel_y = (pos.y - (rect.origin.y + pad_y) + sy).max(0.0);
+        let raw_vrow = if rel_y.is_finite() {
+            (rel_y / line_h).floor() as usize
+        } else {
+            0
+        };
+        let vrow = raw_vrow.min(total_v.saturating_sub(1));
+        let Some((logical_line, sub_idx)) = layout.visual_to_logical(vrow) else {
+            return (0, 0, false);
+        };
+        let subs = layout.sub_lines(logical_line);
+        let Some(sub) = subs.get(sub_idx) else {
+            return (logical_line, 0, false);
+        };
+        let is_last_sub = sub_idx + 1 >= subs.len();
+        let line_text = self.line_str(logical_line).unwrap_or("");
+        let sub_slice = line_text.get(sub.byte_start..sub.byte_end).unwrap_or("");
+        let text_origin_x = rect.origin.x + gutter_w + text_gap_x;
+        let rel_x = (pos.x - text_origin_x).max(0.0);
+        let col_w = monospace_col_advance(self.effective_font_size());
+        let tab_width = layout.tab_width();
+
+        let mut visual_col = 0usize;
+        let mut local_chars = 0usize;
+        for grapheme in unicode_segmentation::UnicodeSegmentation::graphemes(sub_slice, true) {
+            let g_cols = grapheme_display_cols(grapheme, visual_col, tab_width);
+            let char_start_x = visual_col as f32 * col_w;
+            let char_mid_x = char_start_x + (g_cols as f32 * col_w) * 0.5;
+            if rel_x < char_mid_x {
+                return (logical_line, sub.char_start + local_chars, false);
+            }
+            visual_col += g_cols;
+            local_chars += grapheme.chars().count();
+        }
+        (logical_line, sub.char_end, !is_last_sub)
+    }
+
+    /// 软换行模式下按视觉行向上移动一行，并保持 `preferred_visual_col`。
+    pub fn move_up_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
+        let prev = (self.cursor_line, self.cursor_col);
+        self.ensure_wrap_layout(max_cols);
+        let cur_line_owned = self.line_str(self.cursor_line).unwrap_or("").to_owned();
+        let Some(pos) = self.wrap_layout.as_ref().and_then(|layout| {
+            layout.logical_col_to_visual_pos(
+                self.cursor_line,
+                &cur_line_owned,
+                self.cursor_col,
+                self.cursor_wrap_end,
+            )
+        }) else {
+            self.move_up(extend_selection);
+            return;
+        };
+        let target_vis_col = self.preferred_visual_col.unwrap_or(pos.visual_col);
+        self.preferred_visual_col = Some(target_vis_col);
+        if pos.visual_row > 0 {
+            let target_vrow = pos.visual_row - 1;
+            if let Some((target_line, target_sub)) = self
+                .wrap_layout
+                .as_ref()
+                .and_then(|l| l.visual_to_logical(target_vrow))
+            {
+                let target_line_owned = self.line_str(target_line).unwrap_or("").to_owned();
+                if let Some((new_col, trailing)) = self.wrap_layout.as_ref().and_then(|l| {
+                    l.visual_col_to_logical_col(
+                        target_line,
+                        target_sub,
+                        &target_line_owned,
+                        target_vis_col,
+                    )
+                }) {
+                    self.cursor_line = target_line;
+                    self.cursor_col = new_col;
+                    self.cursor_wrap_end = trailing;
+                }
+            }
+        }
+        self.update_selection(prev, extend_selection);
+    }
+
+    /// 软换行模式下按视觉行向下移动一行，并保持 `preferred_visual_col`。
+    pub fn move_down_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
+        let prev = (self.cursor_line, self.cursor_col);
+        self.ensure_wrap_layout(max_cols);
+        let cur_line_owned = self.line_str(self.cursor_line).unwrap_or("").to_owned();
+        let Some((pos, total_v)) = self.wrap_layout.as_ref().and_then(|layout| {
+            let p = layout.logical_col_to_visual_pos(
+                self.cursor_line,
+                &cur_line_owned,
+                self.cursor_col,
+                self.cursor_wrap_end,
+            )?;
+            Some((p, layout.total_visual_lines()))
+        }) else {
+            self.move_down(extend_selection);
+            return;
+        };
+        let target_vis_col = self.preferred_visual_col.unwrap_or(pos.visual_col);
+        self.preferred_visual_col = Some(target_vis_col);
+        if pos.visual_row + 1 < total_v {
+            let target_vrow = pos.visual_row + 1;
+            if let Some((target_line, target_sub)) = self
+                .wrap_layout
+                .as_ref()
+                .and_then(|l| l.visual_to_logical(target_vrow))
+            {
+                let target_line_owned = self.line_str(target_line).unwrap_or("").to_owned();
+                if let Some((new_col, trailing)) = self.wrap_layout.as_ref().and_then(|l| {
+                    l.visual_col_to_logical_col(
+                        target_line,
+                        target_sub,
+                        &target_line_owned,
+                        target_vis_col,
+                    )
+                }) {
+                    self.cursor_line = target_line;
+                    self.cursor_col = new_col;
+                    self.cursor_wrap_end = trailing;
+                }
+            }
+        }
+        self.update_selection(prev, extend_selection);
+    }
+
+    /// 软换行模式两段式 `Home`：首次跳当前视觉子行首，已在子行首时跳逻辑行首。
+    pub fn move_line_start_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
+        let prev = (self.cursor_line, self.cursor_col);
+        self.ensure_wrap_layout(max_cols);
+        if let Some(sub) = self.wrap_layout.as_ref().and_then(|layout| {
+            let (_, sub_idx) = layout.logical_col_to_sub_line(
+                self.cursor_line,
+                self.cursor_col,
+                self.cursor_wrap_end,
+            )?;
+            layout.sub_lines(self.cursor_line).get(sub_idx).copied()
+        }) {
+            if self.cursor_col != sub.char_start || self.cursor_wrap_end {
+                self.cursor_col = sub.char_start;
+            } else {
+                self.cursor_col = 0;
+            }
+        } else {
+            self.cursor_col = 0;
+        }
+        self.cursor_wrap_end = false;
+        self.preferred_visual_col = None;
+        self.update_selection(prev, extend_selection);
+    }
+
+    /// 软换行模式两段式 `End`：首次跳当前视觉子行尾，已在子行尾时跳逻辑行尾。
+    pub fn move_line_end_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
+        let prev = (self.cursor_line, self.cursor_col);
+        self.ensure_wrap_layout(max_cols);
+        if let Some((sub, is_last_sub, logical_end)) = self.wrap_layout.as_ref().and_then(|layout| {
+            let (_, sub_idx) = layout.logical_col_to_sub_line(
+                self.cursor_line,
+                self.cursor_col,
+                self.cursor_wrap_end,
+            )?;
+            let subs = layout.sub_lines(self.cursor_line);
+            let sub = *subs.get(sub_idx)?;
+            let is_last_sub = sub_idx + 1 >= subs.len();
+            let logical_end = subs.last().map_or(0, |s| s.char_end);
+            Some((sub, is_last_sub, logical_end))
+        }) {
+            let already_at_sub_end =
+                self.cursor_col == sub.char_end && (is_last_sub || self.cursor_wrap_end);
+            if !already_at_sub_end {
+                self.cursor_col = sub.char_end;
+                self.cursor_wrap_end = !is_last_sub;
+            } else {
+                self.cursor_col = logical_end;
+                self.cursor_wrap_end = false;
+            }
+        } else {
+            self.cursor_col = self
+                .line_str(self.cursor_line)
+                .map_or(0, Self::line_char_len);
+            self.cursor_wrap_end = false;
+        }
+        self.preferred_visual_col = None;
+        self.update_selection(prev, extend_selection);
+    }
+
+    /// 软换行模式下按视觉行向上翻页并同步滚动视口（保持 `preferred_visual_col`）。
+    pub fn page_up_wrapped(
+        &mut self,
+        viewport_height: f32,
+        max_cols: usize,
+        extend_selection: bool,
+    ) {
+        let prev = (self.cursor_line, self.cursor_col);
+        self.ensure_wrap_layout(max_cols);
+        let line_h = self.effective_line_height_for_rect(viewport_height);
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport_height - pad_y * 2.0).max(line_h);
+        let page_lines = (view_h / line_h).floor().max(1.0) as usize;
+        let cur_line_owned = self.line_str(self.cursor_line).unwrap_or("").to_owned();
+        if let Some(pos) = self.wrap_layout.as_ref().and_then(|layout| {
+            layout.logical_col_to_visual_pos(
+                self.cursor_line,
+                &cur_line_owned,
+                self.cursor_col,
+                self.cursor_wrap_end,
+            )
+        }) {
+            let target_vis_col = self.preferred_visual_col.unwrap_or(pos.visual_col);
+            self.preferred_visual_col = Some(target_vis_col);
+            let target_vrow = pos.visual_row.saturating_sub(page_lines);
+            if let Some((target_line, target_sub)) = self
+                .wrap_layout
+                .as_ref()
+                .and_then(|l| l.visual_to_logical(target_vrow))
+            {
+                let target_line_owned = self.line_str(target_line).unwrap_or("").to_owned();
+                if let Some((new_col, trailing)) = self.wrap_layout.as_ref().and_then(|l| {
+                    l.visual_col_to_logical_col(
+                        target_line,
+                        target_sub,
+                        &target_line_owned,
+                        target_vis_col,
+                    )
+                }) {
+                    self.cursor_line = target_line;
+                    self.cursor_col = new_col;
+                    self.cursor_wrap_end = trailing;
+                }
+            }
+            self.update_selection(prev, extend_selection);
+        }
+        let base_sy = if self.scroll_y.is_finite() {
+            self.scroll_y
+        } else {
+            0.0
+        };
+        self.scroll_y = (base_sy - page_lines as f32 * line_h).max(0.0);
+        self.scroll_x = 0.0;
+    }
+
+    /// 软换行模式下按视觉行向下翻页并同步滚动视口（保持 `preferred_visual_col`）。
+    pub fn page_down_wrapped(
+        &mut self,
+        viewport_height: f32,
+        max_cols: usize,
+        extend_selection: bool,
+    ) {
+        let prev = (self.cursor_line, self.cursor_col);
+        self.ensure_wrap_layout(max_cols);
+        let line_h = self.effective_line_height_for_rect(viewport_height);
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport_height - pad_y * 2.0).max(line_h);
+        let page_lines = (view_h / line_h).floor().max(1.0) as usize;
+        let total_v = self
+            .wrap_layout
+            .as_ref()
+            .map_or(self.line_count(), SoftWrapLayout::total_visual_lines)
+            .max(1);
+        let cur_line_owned = self.line_str(self.cursor_line).unwrap_or("").to_owned();
+        if let Some(pos) = self.wrap_layout.as_ref().and_then(|layout| {
+            layout.logical_col_to_visual_pos(
+                self.cursor_line,
+                &cur_line_owned,
+                self.cursor_col,
+                self.cursor_wrap_end,
+            )
+        }) {
+            let target_vis_col = self.preferred_visual_col.unwrap_or(pos.visual_col);
+            self.preferred_visual_col = Some(target_vis_col);
+            let target_vrow = pos
+                .visual_row
+                .saturating_add(page_lines)
+                .min(total_v.saturating_sub(1));
+            if let Some((target_line, target_sub)) = self
+                .wrap_layout
+                .as_ref()
+                .and_then(|l| l.visual_to_logical(target_vrow))
+            {
+                let target_line_owned = self.line_str(target_line).unwrap_or("").to_owned();
+                if let Some((new_col, trailing)) = self.wrap_layout.as_ref().and_then(|l| {
+                    l.visual_col_to_logical_col(
+                        target_line,
+                        target_sub,
+                        &target_line_owned,
+                        target_vis_col,
+                    )
+                }) {
+                    self.cursor_line = target_line;
+                    self.cursor_col = new_col;
+                    self.cursor_wrap_end = trailing;
+                }
+            }
+            self.update_selection(prev, extend_selection);
+        }
+        let max_scroll = (total_v as f32 * line_h - view_h).max(0.0);
+        let base_sy = if self.scroll_y.is_finite() {
+            self.scroll_y
+        } else {
+            0.0
+        };
+        self.scroll_y = (base_sy + page_lines as f32 * line_h).clamp(0.0, max_scroll);
+        self.scroll_x = 0.0;
+    }
+
+    /// 软换行模式下按视觉行增量垂直滚动视口并锁定水平滚动为 0。
+    pub fn scroll_by_lines_wrapped(
+        &mut self,
+        delta_lines: f32,
+        viewport_height: f32,
+        max_cols: usize,
+    ) {
+        self.scroll_x = 0.0;
+        if !delta_lines.is_finite() {
+            return;
+        }
+        self.ensure_wrap_layout(max_cols);
+        let total_v = self
+            .wrap_layout
+            .as_ref()
+            .map_or(self.line_count(), SoftWrapLayout::total_visual_lines)
+            .max(1);
+        let line_h = self.effective_line_height_for_rect(viewport_height);
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport_height - pad_y * 2.0).max(line_h);
+        let max_scroll = (total_v as f32 * line_h - view_h).max(0.0);
+        let base = if self.scroll_y.is_finite() {
+            self.scroll_y
+        } else {
+            0.0
+        };
+        self.scroll_y = (base + delta_lines * line_h).clamp(0.0, max_scroll);
+    }
+
+    /// 软换行模式下基于光标所在视觉行纵坐标调整垂直滚动偏移，并锁定 `scroll_x = 0.0`。
+    pub fn ensure_cursor_visible_wrapped(&mut self, viewport: Rect, max_cols: usize) {
+        self.scroll_x = 0.0;
+        self.ensure_wrap_layout(max_cols);
+        let line_h = self.effective_line_height_for_rect(viewport.height());
+        let pad_y = self.effective_padding_y();
+        let view_h = (viewport.height() - pad_y * 2.0).max(line_h);
+        let cursor_vrow = self
+            .wrap_layout
+            .as_ref()
+            .and_then(|layout| {
+                layout
+                    .logical_col_to_sub_line(
+                        self.cursor_line,
+                        self.cursor_col,
+                        self.cursor_wrap_end,
+                    )
+                    .map(|(vrow, _)| vrow)
+            })
+            .unwrap_or(self.cursor_line);
+        let cursor_top = cursor_vrow as f32 * line_h;
+        let cursor_bottom = cursor_top + line_h;
+        if !self.scroll_y.is_finite() {
+            self.scroll_y = 0.0;
+        }
+        if cursor_top < self.scroll_y {
+            self.scroll_y = cursor_top;
+        } else if cursor_bottom > self.scroll_y + view_h {
+            self.scroll_y = (cursor_bottom - view_h).max(0.0);
         }
     }
 
@@ -1941,6 +2341,23 @@ impl CodeEditorDesc {
         num_digits.max(self.min_gutter_digits.max(1))
     }
 
+    /// 返回当前是否应显示水平滚动条（软换行开启时强制隐藏水平滚动条）。
+    #[must_use]
+    pub const fn shows_horizontal_scrollbar(&self) -> bool {
+        !self.word_wrap
+    }
+
+    /// 计算当前视口在软换行模式下可用的最大等宽列数（严格预留 2 列防右溢边距，保底 1 列）。
+    #[must_use]
+    pub fn effective_wrap_max_cols(&self, rect_width: f32, total_lines: usize) -> usize {
+        let gutter_w = self.effective_gutter_width(rect_width, total_lines);
+        let text_gap_x = self.effective_text_gap_x();
+        let clip_inset = self.effective_clip_inset();
+        let view_w = (rect_width - gutter_w - text_gap_x - clip_inset).max(0.0);
+        let col_w = monospace_col_advance(self.effective_font_size());
+        compute_soft_wrap_max_cols(view_w, col_w)
+    }
+
     /// 按当前描述符的行号规则与局部缩放倍率计算钳制后的有效行号槽宽度。
     #[must_use]
     pub fn effective_gutter_width(&self, rect_width: f32, total_lines: usize) -> f32 {
@@ -2008,6 +2425,7 @@ pub fn render_code_editor_with_blink(
         label_glyphs.len(),
         |idx| desc.lines.get(idx).map(String::as_str),
         |_| None,
+        None,
     );
     if !label_glyphs.is_empty() {
         glyphs(
@@ -2061,6 +2479,18 @@ pub(crate) fn render_code_editor_with_line_lookup<'a>(
     )
 }
 
+/// 软换行渲染投影视图：将逻辑坐标覆盖层精确映射至可见视觉子行。
+pub(crate) struct SoftWrapRenderView<'a> {
+    pub layout: &'a SoftWrapLayout,
+    pub first_vrow: usize,
+    pub end_vrow: usize,
+    pub cursor_wrap_end: bool,
+    /// 可见视觉子行文本切片（按 `vrow - first_vrow` 索引）。
+    pub visible_sublines: &'a [&'a str],
+    /// 可见视觉子行实测塑形坐标表（按 `vrow - first_vrow` 索引）。
+    pub shaped_sublines: &'a [Option<ShapedLineLayout>],
+}
+
 /// 内部共享渲染入口：在视口行切片之外接入每行真实等宽塑形坐标查找表，供覆盖层真值对齐。
 #[must_use]
 pub(crate) fn render_code_editor_with_shaped_lines<'a>(
@@ -2081,6 +2511,42 @@ pub(crate) fn render_code_editor_with_shaped_lines<'a>(
         total_glyphs,
         line_lookup,
         shaped_lookup,
+        None,
+    );
+    for (token, quads) in colored_glyphs {
+        if !quads.is_empty() {
+            glyphs(
+                quads,
+                *token,
+                desc.z + 4,
+                &mut output.primitives,
+                &mut output.payloads,
+            );
+        }
+    }
+    output
+}
+
+/// 内部共享渲染入口（软换行模式）：按视觉子行渲染背景、选区、括号、光标、查找命中与 IME 覆盖层。
+#[must_use]
+pub(crate) fn render_code_editor_with_soft_wrap<'a>(
+    node: u64,
+    desc: &CodeEditorDesc,
+    state: ControlState,
+    colored_glyphs: &[(Token, Vec<GlyphQuad>)],
+    caret_blink_visible: bool,
+    wrap_view: &SoftWrapRenderView<'a>,
+) -> WidgetOutput {
+    let total_glyphs: usize = colored_glyphs.iter().map(|(_, q)| q.len()).sum();
+    let mut output = render_code_editor_chrome(
+        node,
+        desc,
+        state,
+        caret_blink_visible,
+        total_glyphs,
+        |_| None,
+        |_| None,
+        Some(wrap_view),
     );
     for (token, quads) in colored_glyphs {
         if !quads.is_empty() {
@@ -2112,6 +2578,7 @@ fn clip_horizontal_strip(x0: f32, x1: f32, clip_left: f32, clip_right: f32) -> O
     (hi > lo).then_some((lo, hi - lo))
 }
 
+#[expect(clippy::too_many_arguments)]
 fn render_code_editor_chrome<'a>(
     node: u64,
     desc: &CodeEditorDesc,
@@ -2120,6 +2587,7 @@ fn render_code_editor_chrome<'a>(
     glyph_capacity: usize,
     line_lookup: impl Fn(usize) -> Option<&'a str>,
     shaped_lookup: impl Fn(usize) -> Option<&'a ShapedLineLayout>,
+    wrap_view: Option<&SoftWrapRenderView<'a>>,
 ) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(7 + glyph_capacity);
     let payloads = Vec::with_capacity(glyph_capacity);
@@ -2137,18 +2605,24 @@ fn render_code_editor_chrome<'a>(
     } else {
         0.0
     };
-    let scroll_x = if desc.scroll.x.is_finite() {
+    let scroll_x = if desc.word_wrap || wrap_view.is_some() {
+        0.0
+    } else if desc.scroll.x.is_finite() {
         desc.scroll.x.max(0.0)
     } else {
         0.0
     };
-    let (first_line, end_line) = visible_line_range_with_padding(
-        desc.rect.height(),
-        scroll_y,
-        desc.effective_line_height_unclamped(),
-        pad_y,
-        line_count,
-    );
+    let (first_line, end_line) = if let Some(wv) = wrap_view {
+        (wv.first_vrow, wv.end_vrow)
+    } else {
+        visible_line_range_with_padding(
+            desc.rect.height(),
+            scroll_y,
+            desc.effective_line_height_unclamped(),
+            pad_y,
+            line_count,
+        )
+    };
 
     let text_origin_x = desc.rect.origin.x + gutter_w + text_gap_x;
     let text_clip_left = desc.rect.origin.x + gutter_w + clip_inset;
@@ -2159,6 +2633,27 @@ fn render_code_editor_chrome<'a>(
         } else {
             text_origin_x + col_to_visual(line_opt, col) as f32 * col_w - scroll_x
         }
+    };
+    let x_for_vrow_col = |wv: &SoftWrapRenderView<'a>, vrow: usize, local_col: usize| -> f32 {
+        let off = vrow.checked_sub(wv.first_vrow);
+        if let Some(layout) = off
+            .and_then(|o| wv.shaped_sublines.get(o))
+            .and_then(Option::as_ref)
+        {
+            text_origin_x + layout.x_for_col(local_col)
+        } else if let Some(sub_str) = off.and_then(|o| wv.visible_sublines.get(o)).copied() {
+            text_origin_x
+                + subline_visual_cols_up_to(sub_str, local_col, wv.layout.tab_width()) as f32
+                    * col_w
+        } else {
+            text_origin_x + local_col as f32 * col_w
+        }
+    };
+    let vrow_col_advance = |wv: &SoftWrapRenderView<'a>, vrow: usize| -> f32 {
+        vrow.checked_sub(wv.first_vrow)
+            .and_then(|o| wv.shaped_sublines.get(o))
+            .and_then(Option::as_ref)
+            .map_or(col_w, |l| l.col_advance)
     };
     let line_y_for = |line_idx: usize| -> f32 {
         desc.rect.origin.y + pad_y + line_idx as f32 * line_h - scroll_y
@@ -2203,8 +2698,27 @@ fn render_code_editor_chrome<'a>(
     ));
 
     // 槽位 2：当前行高亮（光标行滚出视口时置透明，严格避免 `% 16` 回绕并维持固定形状）。
-    let cursor_visible = is_line_visible(desc.cursor_line);
-    let cursor_line_y = line_y_for(desc.cursor_line);
+    let (cursor_vrow, cursor_sub_local_col) = if let Some(wv) = wrap_view {
+        let (vrow, sub_idx) = wv
+            .layout
+            .logical_col_to_sub_line(desc.cursor_line, desc.cursor_col, wv.cursor_wrap_end)
+            .unwrap_or((0, 0));
+        let sub = wv
+            .layout
+            .sub_lines(desc.cursor_line)
+            .get(sub_idx)
+            .copied()
+            .unwrap_or(VisualSubLine::EMPTY);
+        let local = desc
+            .cursor_col
+            .saturating_sub(sub.char_start)
+            .min(sub.char_len());
+        (vrow, local)
+    } else {
+        (desc.cursor_line, desc.cursor_col)
+    };
+    let cursor_visible = is_line_visible(cursor_vrow);
+    let cursor_line_y = line_y_for(cursor_vrow);
     let mut cur_line_prim = surface(
         Rect::new(
             text_clip_left,
@@ -2244,6 +2758,51 @@ fn render_code_editor_chrome<'a>(
 
     let mut sel_strips: Vec<Rect> = Vec::new();
     if let Some(((s_line, s_col), (e_line, e_col))) = normalized_selection {
+        if let Some(wv) = wrap_view {
+            for vrow in wv.first_vrow..wv.end_vrow {
+                if !is_line_visible(vrow) {
+                    continue;
+                }
+                let Some((li, sub_idx)) = wv.layout.visual_to_logical(vrow) else {
+                    continue;
+                };
+                if li < s_line || li > e_line {
+                    continue;
+                }
+                let subs = wv.layout.sub_lines(li);
+                let Some(sub) = subs.get(sub_idx) else {
+                    continue;
+                };
+                let is_last_sub = sub_idx + 1 >= subs.len();
+                let line_sel_start = if li == s_line { s_col } else { 0 };
+                let logical_end = subs.last().map_or(0, |s| s.char_end);
+                let line_sel_end = if li == e_line { e_col } else { logical_end + 1 };
+                let sub_limit = if is_last_sub && li < e_line {
+                    sub.char_end + 1
+                } else {
+                    sub.char_end
+                };
+                let seg_start = line_sel_start.max(sub.char_start);
+                let seg_end = line_sel_end.min(sub_limit);
+                if seg_start >= seg_end {
+                    continue;
+                }
+                let local_s = seg_start.saturating_sub(sub.char_start);
+                let x0 = x_for_vrow_col(wv, vrow, local_s);
+                let x1 = if is_last_sub && li < e_line && seg_end > sub.char_end {
+                    x_for_vrow_col(wv, vrow, sub.char_len()) + vrow_col_advance(wv, vrow)
+                } else {
+                    let local_e = seg_end.saturating_sub(sub.char_start);
+                    x_for_vrow_col(wv, vrow, local_e)
+                };
+                if let Some((sx, sw)) =
+                    clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right)
+                {
+                    let y = line_y_for(vrow);
+                    sel_strips.push(Rect::new(sx, y + 1.0, sw.max(2.0), (line_h - 2.0).max(4.0)));
+                }
+            }
+        } else {
         let vis_start = s_line.max(first_line);
         let vis_end = e_line.min(end_line.saturating_sub(1));
         if vis_start <= vis_end && s_line <= e_line {
@@ -2282,6 +2841,7 @@ fn render_code_editor_chrome<'a>(
                 }
             }
         }
+        }
     }
 
     // 槽位 3：主选区条带（无可见选区时保持透明以维持 7 槽位固定形状）。
@@ -2307,19 +2867,38 @@ fn render_code_editor_chrome<'a>(
     let (brk_rect, brk_alpha) = if !desc.read_only
         && let Some((bl, bc)) = desc.matching_bracket
     {
-        if is_line_visible(bl) {
-            let line_opt = line_lookup(bl);
-            let bx = x_for_line_col(bl, line_opt, bc);
-            let bx_end = if let Some(layout) = shaped_lookup(bl) {
-                (text_origin_x + layout.x_for_col(bc.saturating_add(1)) - scroll_x)
-                    .max(bx + layout.col_advance.min(2.0))
+        let (target_vrow, bx, bx_end) = if let Some(wv) = wrap_view {
+            if let Some((bvrow, bsub_idx)) = wv.layout.logical_col_to_sub_line(bl, bc, false) {
+                let sub = wv
+                    .layout
+                    .sub_lines(bl)
+                    .get(bsub_idx)
+                    .copied()
+                    .unwrap_or(VisualSubLine::EMPTY);
+                let local_bc = bc.saturating_sub(sub.char_start);
+                let start_x = x_for_vrow_col(wv, bvrow, local_bc);
+                let end_x = x_for_vrow_col(wv, bvrow, local_bc.saturating_add(1))
+                    .max(start_x + vrow_col_advance(wv, bvrow).min(2.0));
+                (bvrow, start_x, end_x)
             } else {
-                bx + col_w
+                (usize::MAX, 0.0, 0.0)
+            }
+        } else {
+            let line_opt = line_lookup(bl);
+            let start_x = x_for_line_col(bl, line_opt, bc);
+            let end_x = if let Some(layout) = shaped_lookup(bl) {
+                (text_origin_x + layout.x_for_col(bc.saturating_add(1)) - scroll_x)
+                    .max(start_x + layout.col_advance.min(2.0))
+            } else {
+                start_x + col_w
             };
+            (bl, start_x, end_x)
+        };
+        if is_line_visible(target_vrow) {
             if let Some((cx, cw)) =
                 clip_horizontal_strip(bx, bx_end, text_clip_left, text_clip_right)
             {
-                let by = line_y_for(bl);
+                let by = line_y_for(target_vrow);
                 (Rect::new(cx, by + 1.0, cw, (line_h - 2.0).max(4.0)), 1.0)
             } else {
                 (
@@ -2365,7 +2944,22 @@ fn render_code_editor_chrome<'a>(
             line_visual_cols_up_to(preedit, usize::MAX)
         }
     });
-    let raw_caret_x = if let Some(layout) = shaped_lookup(desc.cursor_line) {
+    let raw_caret_x = if let Some(wv) = wrap_view {
+        let off = cursor_vrow.checked_sub(wv.first_vrow);
+        if let Some(layout) = off
+            .and_then(|o| wv.shaped_sublines.get(o))
+            .and_then(Option::as_ref)
+        {
+            if let Some((_, ime_caret_x, _)) = layout.ime_x {
+                text_origin_x + ime_caret_x
+            } else {
+                text_origin_x + layout.x_for_col(cursor_sub_local_col)
+            }
+        } else {
+            x_for_vrow_col(wv, cursor_vrow, cursor_sub_local_col)
+                + ime_offset_vis as f32 * col_w
+        }
+    } else if let Some(layout) = shaped_lookup(desc.cursor_line) {
         if let Some((_, ime_caret_x, _)) = layout.ime_x {
             text_origin_x + ime_caret_x - scroll_x
         } else {
@@ -2417,21 +3011,29 @@ fn render_code_editor_chrome<'a>(
 
     // 诊断/指令高亮行条带。
     for &hl_line in &desc.highlight_lines {
-        if !is_line_visible(hl_line) {
-            continue;
+        let (v_start, v_end) = if let Some(wv) = wrap_view {
+            let start = wv.layout.visual_row_start(hl_line);
+            (start, start + wv.layout.visual_row_count(hl_line))
+        } else {
+            (hl_line, hl_line + 1)
+        };
+        for vrow in v_start..v_end {
+            if !is_line_visible(vrow) {
+                continue;
+            }
+            let hy = line_y_for(vrow);
+            primitives.push(surface(
+                Rect::new(
+                    text_clip_left,
+                    hy,
+                    (text_clip_right - text_clip_left).max(0.0),
+                    line_h,
+                ),
+                2.0,
+                Token::WARNING_SOFT,
+                desc.z + 1,
+            ));
         }
-        let hy = line_y_for(hl_line);
-        primitives.push(surface(
-            Rect::new(
-                text_clip_left,
-                hy,
-                (text_clip_right - text_clip_left).max(0.0),
-                line_h,
-            ),
-            2.0,
-            Token::WARNING_SOFT,
-            desc.z + 1,
-        ));
     }
 
     // 跨行选区的额外条带（第 2 条起）。
@@ -2439,32 +3041,71 @@ fn render_code_editor_chrome<'a>(
         primitives.push(surface(extra_rect, 2.0, Token::SELECTION, desc.z + 1));
     }
 
-    // 行内查找命中高亮（仅发射可见行内的命中）。
+    // 行内查找命中高亮（软换行下按受影响视觉子行分段发射，含 `active_match` 区分）。
     for (idx, &(m_line, m_start, m_end)) in desc.search_matches.iter().enumerate() {
-        if m_start >= m_end || !is_line_visible(m_line) {
+        if m_start >= m_end {
             continue;
         }
-        let line_opt = line_lookup(m_line);
-        let x0 = x_for_line_col(m_line, line_opt, m_start);
-        let x1 = x_for_line_col(m_line, line_opt, m_end);
-        if let Some((mx, mw)) = clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right) {
-            let my = line_y_for(m_line);
-            let is_active = desc.active_match == Some(idx);
-            let token = if is_active {
-                Token::WARNING
-            } else {
-                Token::SELECTION
-            };
-            let mut match_prim = surface(
-                Rect::new(mx, my + 1.0, mw.max(2.0), (line_h - 2.0).max(4.0)),
-                2.0,
-                token,
-                desc.z + 1,
-            );
-            let alpha = if is_active { 0.45 } else { 0.35 };
-            match_prim.z_and_opacity =
-                unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, alpha);
-            primitives.push(match_prim);
+        let is_active = desc.active_match == Some(idx);
+        let token = if is_active {
+            Token::WARNING
+        } else {
+            Token::SELECTION
+        };
+        let alpha = if is_active { 0.45 } else { 0.35 };
+        if let Some(wv) = wrap_view {
+            let subs = wv.layout.sub_lines(m_line);
+            let v_start = wv.layout.visual_row_start(m_line);
+            for (sub_idx, sub) in subs.iter().enumerate() {
+                let vrow = v_start + sub_idx;
+                if !is_line_visible(vrow) {
+                    continue;
+                }
+                let seg_s = m_start.max(sub.char_start);
+                let seg_e = m_end.min(sub.char_end);
+                if seg_s >= seg_e {
+                    continue;
+                }
+                let local_s = seg_s.saturating_sub(sub.char_start);
+                let local_e = seg_e.saturating_sub(sub.char_start);
+                let x0 = x_for_vrow_col(wv, vrow, local_s);
+                let x1 = x_for_vrow_col(wv, vrow, local_e);
+                if let Some((mx, mw)) =
+                    clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right)
+                {
+                    let my = line_y_for(vrow);
+                    let mut match_prim = surface(
+                        Rect::new(mx, my + 1.0, mw.max(2.0), (line_h - 2.0).max(4.0)),
+                        2.0,
+                        token,
+                        desc.z + 1,
+                    );
+                    match_prim.z_and_opacity =
+                        unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, alpha);
+                    primitives.push(match_prim);
+                }
+            }
+        } else {
+            if !is_line_visible(m_line) {
+                continue;
+            }
+            let line_opt = line_lookup(m_line);
+            let x0 = x_for_line_col(m_line, line_opt, m_start);
+            let x1 = x_for_line_col(m_line, line_opt, m_end);
+            if let Some((mx, mw)) =
+                clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right)
+            {
+                let my = line_y_for(m_line);
+                let mut match_prim = surface(
+                    Rect::new(mx, my + 1.0, mw.max(2.0), (line_h - 2.0).max(4.0)),
+                    2.0,
+                    token,
+                    desc.z + 1,
+                );
+                match_prim.z_and_opacity =
+                    unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, alpha);
+                primitives.push(match_prim);
+            }
         }
     }
 
@@ -2510,7 +3151,13 @@ fn render_code_editor_chrome<'a>(
     // 仅截取视口内可见文本并约束至 2048 字节，避免大文件每帧整文档拼接。
     let mut bounded_value = String::new();
     for li in first_line..end_line {
-        let Some(line) = line_lookup(li) else {
+        let line_opt = if let Some(wv) = wrap_view {
+            li.checked_sub(wv.first_vrow)
+                .and_then(|o| wv.visible_sublines.get(o).copied())
+        } else {
+            line_lookup(li)
+        };
+        let Some(line) = line_opt else {
             break;
         };
         if !bounded_value.is_empty() {
@@ -2592,6 +3239,7 @@ pub fn emit_code_editor_colored(
         decorations.len() + colored_glyphs.len(),
         |idx| desc.lines.get(idx).map(String::as_str),
         |_| None,
+        None,
     );
     output.clips.push(clip_node);
     let clip_idx = (output.clips.len() - 1) as u32;

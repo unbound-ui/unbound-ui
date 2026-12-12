@@ -1204,3 +1204,315 @@ fn prehighlighted_spans_fall_back_when_editable_or_absent() {
         "read-only mode without prehighlighted_spans must keep invoking CodeHighlightProvider"
     );
 }
+
+#[test]
+fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scroll() {
+    let rect = Rect::new(0.0, 0.0, 180.0, 220.0);
+    let long_line = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let doc: Arc<str> = Arc::from(format!("{long_line}\nshort"));
+    let wrap_desc = CodeEditorDesc::new(rect, 2, 0)
+        .with_source_epoch(10)
+        .with_initial_source(Arc::clone(&doc))
+        .with_word_wrap(true)
+        .with_scroll(Vec2::new(64.0, 0.0));
+    assert!(!wrap_desc.shows_horizontal_scrollbar());
+
+    let mut state = wrap_desc.initial_state();
+    assert_eq!(state.scroll_x, 0.0);
+
+    // 软换行模式下横向滚轮被忽略且 scroll_x 恒锁为 0.0。
+    let wheel_changed = wrap_desc.reduce(
+        &mut state,
+        rect,
+        &unbound_widgets::ergonomics::WidgetInputEvent::Wheel {
+            delta: Vec2::new(-3.0, 0.0),
+        },
+    );
+    assert!(!wheel_changed);
+    assert_eq!(state.scroll_x, 0.0);
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+    let out = wrap_desc.emit_laid_out(
+        501,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+
+    // 检查行号槽字形（Token::TEXT_SECONDARY）仅出现在逻辑行首条子行，续行行号槽留空。
+    let gutter_w = wrap_desc.effective_gutter_width(rect.width(), 2);
+    let gutter_ys: BTreeSet<i32> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::Glyph
+                && p.fill_token_or_uv == Token::TEXT_SECONDARY.index() as u32
+                && p.local_pos[0] < rect.origin.x + gutter_w
+        })
+        .map(|p| (p.local_pos[1] / 2.0).round() as i32)
+        .collect();
+    // 2 个逻辑行（首行被折成多条视觉子行），但行号槽只有 2 个不同 Y 行带。
+    assert_eq!(gutter_ys.len(), 2, "expected only 2 gutter row bands for 2 logical lines, got {gutter_ys:?}");
+
+    // 文本字形应分布在 >= 3 条不同 Y 行带上（证明长行已折成多条视觉子行）。
+    let text_ys: BTreeSet<i32> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::Glyph && p.local_pos[0] >= rect.origin.x + gutter_w
+        })
+        .map(|p| (p.local_pos[1] / 10.0).round() as i32)
+        .collect();
+    assert!(
+        text_ys.len() >= 3,
+        "expected wrapped text across >= 3 visual rows, got {text_ys:?}"
+    );
+
+    // 关闭软换行后恢复水平滚动条可见性与横向滚轮滚动能力。
+    let unwrap_desc = wrap_desc.clone().with_word_wrap(false);
+    assert!(unwrap_desc.shows_horizontal_scrollbar());
+    unwrap_desc.sync_state(&mut state);
+    assert!(unwrap_desc.reduce(
+        &mut state,
+        rect,
+        &unbound_widgets::ergonomics::WidgetInputEvent::Wheel {
+            delta: Vec2::new(-2.0, 0.0),
+        },
+    ));
+    assert!(state.scroll_x > 0.0);
+}
+
+#[test]
+fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_horizontal_or_edit() {
+    use unbound_input::{KeyChord, KeyName};
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 120.0);
+    // 构造长行 + 短行 + 长行，测试纵向穿行时目标视觉列保持。
+    let doc: Arc<str> = Arc::from(format!(
+        "{}\nab\n{}",
+        "0123456789abcdefghij0123456789", "ABCDEFGHIJ0123456789ABCDEFGHIJ"
+    ));
+    let desc = CodeEditorDesc::new(rect, 3, 0)
+        .with_source_epoch(20)
+        .with_initial_source(doc)
+        .with_word_wrap(true);
+    let mut state = desc.initial_state();
+    let max_cols = desc.effective_wrap_max_cols(rect.width(), state.line_count());
+    assert!((6..20).contains(&max_cols), "unexpected max_cols={max_cols}");
+
+    // 将光标放到第 0 行第 5 列（视觉子行 0，视觉列 5）。
+    state.move_cursor_to(0, 5, false);
+    let key = |name: &'static str| {
+        WidgetInputEvent::KeyDown(KeyChord {
+            key: KeyName::Named(name),
+            ctrl: false,
+            shift: false,
+            alt: false,
+            meta: false,
+        })
+    };
+
+    // 首次 ArrowDown 应留在逻辑行 0 的第 2 条视觉子行，列偏移 = max_cols + 5，且记住 preferred_visual_col = 5。
+    assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+    assert_eq!(state.cursor_line, 0);
+    assert_eq!(state.cursor_col, max_cols + 5);
+    assert_eq!(state.preferred_visual_col, Some(5));
+
+    // 连续向下穿过短行 "ab"（逻辑行 1）到达逻辑行 2 首子行时，仍恢复到列 5。
+    let subs_line0 = state.ensure_wrap_layout(max_cols).visual_row_count(0);
+    for _ in 1..subs_line0 {
+        assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+    }
+    // 现在落在逻辑行 1 ("ab")，列被钳制为 2，但 preferred_visual_col 依然保持 Some(5)。
+    assert_eq!(state.cursor_line, 1);
+    assert_eq!(state.cursor_col, 2);
+    assert_eq!(state.preferred_visual_col, Some(5));
+
+    // 再按一次 ArrowDown 进入逻辑行 2，应恢复至列 5！
+    assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+    assert_eq!(state.cursor_line, 2);
+    assert_eq!(state.cursor_col, 5);
+    assert_eq!(state.preferred_visual_col, Some(5));
+
+    // PageUp / PageDown 同样按视觉行步进并保持 preferred_visual_col。
+    assert!(desc.reduce(&mut state, rect, &key("PageUp")));
+    assert_eq!(state.preferred_visual_col, Some(5));
+    assert!(desc.reduce(&mut state, rect, &key("PageDown")));
+    assert_eq!(state.preferred_visual_col, Some(5));
+
+    // 横向移动清空 preferred_visual_col。
+    assert!(desc.reduce(&mut state, rect, &key("ArrowRight")));
+    assert_eq!(state.preferred_visual_col, None);
+
+    // 再次建立 preferred_visual_col 后输入文本编辑也应清空。
+    assert!(desc.reduce(&mut state, rect, &key("ArrowUp")));
+    assert!(state.preferred_visual_col.is_some());
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::TextInput("X".to_owned())
+    ));
+    assert_eq!(state.preferred_visual_col, None);
+}
+
+#[test]
+fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
+    use unbound_input::{KeyChord, KeyName};
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 140.0);
+    let long_line = "0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+    let wrap_desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_source_epoch(30)
+        .with_initial_source(Arc::from(long_line))
+        .with_word_wrap(true);
+    let mut state = wrap_desc.initial_state();
+    let max_cols = wrap_desc.effective_wrap_max_cols(rect.width(), 1);
+    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    assert!(subs.len() >= 3, "need at least 3 wrapped sublines, got {}", subs.len());
+
+    let key = |name: &'static str| {
+        WidgetInputEvent::KeyDown(KeyChord {
+            key: KeyName::Named(name),
+            ctrl: false,
+            shift: false,
+            alt: false,
+            meta: false,
+        })
+    };
+
+    // 光标位于第 1 条续行中间。
+    let mid_col = subs[1].char_start + 2;
+    state.move_cursor_to(0, mid_col, false);
+
+    // 首次 Home -> 跳当前视觉子行首；再按 Home -> 跳逻辑行首 0。
+    assert!(wrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert_eq!(state.cursor_col, subs[1].char_start);
+    assert!(wrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert_eq!(state.cursor_col, 0);
+
+    // 回到第 1 条续行中间：首次 End -> 跳当前视觉子行尾；再按 End -> 跳逻辑行尾。
+    state.move_cursor_to(0, mid_col, false);
+    assert!(wrap_desc.reduce(&mut state, rect, &key("End")));
+    assert_eq!(state.cursor_col, subs[1].char_end);
+    assert!(wrap_desc.reduce(&mut state, rect, &key("End")));
+    assert_eq!(state.cursor_col, long_line.chars().count());
+
+    // 关闭软换行时，Home / End 直跳逻辑行首 / 尾。
+    let unwrap_desc = wrap_desc.clone().with_word_wrap(false);
+    state.move_cursor_to(0, mid_col, false);
+    assert!(unwrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert_eq!(state.cursor_col, 0);
+    state.move_cursor_to(0, mid_col, false);
+    assert!(unwrap_desc.reduce(&mut state, rect, &key("End")));
+    assert_eq!(state.cursor_col, long_line.chars().count());
+}
+
+#[test]
+fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() {
+    use unbound_widgets::code_editor::monospace_col_advance;
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 220.0);
+    let long_line = "aaaaaabbbbbbccccccddddddeeeeeeffffff";
+    let desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_source_epoch(40)
+        .with_initial_source(Arc::from(long_line))
+        .with_word_wrap(true);
+    let mut state = desc.initial_state();
+    let max_cols = desc.effective_wrap_max_cols(rect.width(), 1);
+    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    assert!(subs.len() >= 3);
+
+    let gutter_w = desc.effective_gutter_width(rect.width(), 1);
+    let text_x = rect.origin.x + gutter_w + desc.effective_text_gap_x();
+    let col_w = monospace_col_advance(desc.effective_font_size());
+    let line_h = desc.effective_line_height_for_rect(rect.height());
+    let pad_y = desc.effective_padding_y();
+
+    // 点击第 1 条续行（视觉行 1）第 3 列，验证命中落点为 (0, subs[1].char_start + 3)。
+    let p_start = Vec2::new(text_x + col_w * 3.1, rect.origin.y + pad_y + line_h + 4.0);
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDown {
+            pos: p_start,
+            click_count: 1,
+            shift: false,
+        }
+    ));
+    assert_eq!(state.cursor_line, 0);
+    assert_eq!(state.cursor_col, subs[1].char_start + 3);
+
+    // 拖拽到第 2 条续行（视觉行 2）第 4 列，验证跨子行选区与多条 SELECTION 渲染条带。
+    let p_end = Vec2::new(
+        text_x + col_w * 4.1,
+        rect.origin.y + pad_y + line_h * 2.0 + 4.0,
+    );
+    assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::PointerDrag { pos: p_end }));
+    assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::PointerUp { pos: p_end }));
+    assert_eq!(
+        state.selection,
+        Some(((0, subs[1].char_start + 3), (0, subs[2].char_start + 4)))
+    );
+
+    // 注入跨越 sub0->sub1 的 active_match 与 sub1->sub2 的普通 search_match。
+    let m0_start = subs[0].char_end.saturating_sub(2);
+    let m0_end = subs[1].char_start + 2;
+    let m1_start = subs[1].char_end.saturating_sub(2);
+    let m1_end = subs[2].char_start + 2;
+    state.search_matches = vec![(0, m0_start, m0_end), (0, m1_start, m1_end)];
+    state.active_match = Some(0);
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+    let out = desc.emit_laid_out(
+        502,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+
+    // active_match 跨 2 条视觉子行 -> 应发射 2 条 Token::WARNING 条带。
+    let active_match_strips: Vec<_> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::WARNING.index() as u32
+        })
+        .collect();
+    assert_eq!(
+        active_match_strips.len(),
+        2,
+        "active search match spanning 2 wrapped sublines should emit 2 WARNING strips"
+    );
+
+    // 跨子行选区（2 条子行）+ 普通查找命中（2 条子行）-> Token::SELECTION 非透明条带至少 4 条。
+    let selection_strips: Vec<_> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::SELECTION.index() as u32
+                && p.size[0] > 0.0
+        })
+        .collect();
+    assert!(
+        selection_strips.len() >= 4,
+        "expected >= 4 SELECTION strips (2 drag selection + 2 non-active match), got {}",
+        selection_strips.len()
+    );
+}
