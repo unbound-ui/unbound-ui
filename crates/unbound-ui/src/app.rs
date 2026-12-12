@@ -3391,12 +3391,13 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         state.pacer.on_present(Instant::now());
 
-        if matches!(self.splash.phase(), SplashPhase::FadingOut)
+        let keep_animating = matches!(self.splash.phase(), SplashPhase::FadingOut)
             || (matches!(self.splash.phase(), SplashPhase::Showing)
                 && self.splash.config().show_progress_ring)
             || self.ctx.is_scale_osd_animating()
-            || self.ctx.animation_requested
-        {
+            || self.ctx.animation_requested;
+        state.pacer.set_animating(keep_animating);
+        if keep_animating {
             self.ctx.animation_requested = false;
             self.ctx.dirty = true;
             state.pacer.request_immediate(Instant::now());

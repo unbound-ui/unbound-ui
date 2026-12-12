@@ -1963,6 +1963,29 @@ const fn is_internal_drag_kind(kind: unbound_workspace::ActiveDragKind) -> bool 
 }
 
 impl<A: Application> PlatformApp for WindowedRunner<A> {
+    fn accessibility_update(&mut self) -> Option<accesskit::TreeUpdate> {
+        self.runtime.take_accessibility_update()
+    }
+
+    fn accessibility_update_for_window(
+        &mut self,
+        window: &NativeWindow,
+    ) -> Option<accesskit::TreeUpdate> {
+        if self.resolve_popup_id(window).is_some() {
+            return None;
+        }
+        let win_id = WindowId(window.id().0 as u64);
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+            || self.tray_menu_host.is_prewarmed_window(win_id)
+        {
+            return None;
+        }
+        self.runtime.take_accessibility_update()
+    }
+
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         #[cfg(feature = "control-plane")]
         self.ensure_control_gateway_started(Some(Arc::clone(&waker)));
@@ -2809,6 +2832,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
     fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         if self.resolve_popup_id(window).is_some() {
+            state.pacer.set_animating(false);
             return Flow::Continue;
         }
         let win_id = WindowId(window.id().0 as u64);
@@ -2817,6 +2841,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             .as_ref()
             .is_some_and(|surf| surf.window_id() == win_id)
         {
+            state.pacer.set_animating(false);
             if !self.runtime.devtools_wants_undocked_window() {
                 self.sync_devtools_window_lifecycle();
                 return Flow::Continue;
@@ -2862,6 +2887,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         }
         let tray_win_id = win_id;
         if self.tray_menu_host.is_prewarmed_window(tray_win_id) {
+            state.pacer.set_animating(false);
             if !self.tray_menu_host.is_open() {
                 if self.tray_menu_shown {
                     self.hide_tray_menu_window(state, window);
