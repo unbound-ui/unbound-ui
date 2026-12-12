@@ -48,11 +48,12 @@ pub use unbound_settings::{
     render_settings_view,
 };
 pub use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CustomBackdropFusionParams,
-    FontSettings, MotionSettings, ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole,
-    SurfaceStyle, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings,
+    DEFAULT_BACKGROUND_BLUR_STRENGTH, FontSettings, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings,
+    ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
+    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius,
     compute_readability_scrim, compute_readability_scrim_for_surface,
-    resolve_custom_backdrop_fusion,
+    resolve_effective_backdrop_preference,
 };
 pub use unbound_widgets::{
     SettingsPreviewCardDesc, ThemeModeToggleDesc, emit_settings_preview_card,

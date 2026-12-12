@@ -334,6 +334,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             fit: BackgroundFit::Fit,
             opacity: 0.9,
             scrim_strength: 0.65,
+            blur_strength: 0.25,
         },
         display: DisplaySettings {
             ui_scale: 1.25,

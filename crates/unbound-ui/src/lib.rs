@@ -47,19 +47,19 @@ pub use navigation::{
 };
 pub use settings::{
     AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
-    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, CustomBackdropFusionParams,
+    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DEFAULT_BACKGROUND_BLUR_STRENGTH,
     DisplaySettings, FontSettings, JsonSettingsStore, LanguageSettings, Locale, LocaleOption,
-    MotionSettings, NoopSettingsHooks, PreviewBackdropVisual, ReducedMotionMode,
-    SettingsActionDecoder, SettingsCanvasView, SettingsCard, SettingsCardDensity,
-    SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent, SettingsExpandableListItem,
-    SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot, SettingsIconSlotWidget,
-    SettingsItemMeta, SettingsListItemCard, SettingsListToolbar, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsPage, SettingsPreviewCardDesc, SettingsRegistry, SettingsRenderHooks,
-    SettingsSearchHit, SettingsSearchIndex, SettingsSection, SettingsState, SettingsStrings,
-    SettingsUpdateHero, SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, apply_event, compute_readability_scrim,
-    compute_readability_scrim_for_surface, format_settings_metadata,
-    resolve_custom_backdrop_fusion,
+    MAX_BACKGROUND_BLUR_RADIUS, MotionSettings, NoopSettingsHooks, PreviewBackdropVisual,
+    ReducedMotionMode, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
+    SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
+    SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
+    SettingsIconSlotWidget, SettingsItemMeta, SettingsListItemCard, SettingsListToolbar,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsPage, SettingsPreviewCardDesc,
+    SettingsRegistry, SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsSection,
+    SettingsState, SettingsStrings, SettingsUpdateHero, SettingsViewConfig, SettingsViewState,
+    ThemeModeToggleDesc, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, apply_event,
+    background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,
+    format_settings_metadata, resolve_effective_backdrop_preference,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;

@@ -18,9 +18,9 @@ use unbound_gpu::data::{
 use unbound_math::color::linear_to_srgb;
 use unbound_math::{Color, Rect, Vec2, f16};
 use unbound_theme::{
-    BackdropPreferenceKind, BackgroundFit, BackgroundMode, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
-    DEFAULT_SOLID_BACKGROUND_COLOR, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemeKind, Token,
-    compute_readability_scrim_for_surface, resolve_custom_backdrop_fusion,
+    BackdropPreferenceKind, BackgroundFit, BackgroundMode, DEFAULT_BACKGROUND_BLUR_STRENGTH,
+    DEFAULT_BACKGROUND_SCRIM_STRENGTH, DEFAULT_SOLID_BACKGROUND_COLOR, SurfaceRecipe, SurfaceRole,
+    SurfaceStyle, ThemeKind, Token, background_blur_radius, compute_readability_scrim_for_surface,
 };
 
 use crate::ergonomics::{TextCtx, UiWidget};
@@ -116,8 +116,10 @@ pub struct SettingsPreviewCardDesc {
     pub backdrop_visual: PreviewBackdropVisual,
     /// 可选预模糊底板图像资源（用于静态图/壁纸的微型窗口后景透出）。
     pub blurred_backdrop_asset: Option<AssetId>,
-    /// 前景可读性保护薄纱强度（`0.0..=1.0`，默认 [`DEFAULT_BACKGROUND_SCRIM_STRENGTH`]）。
+    /// 前景可读性保护薄纱强度（`0.0..=1.0`，默认 [`DEFAULT_BACKGROUND_SCRIM_STRENGTH`]；仅作用于自定义媒体模式）。
     pub scrim_strength: f32,
+    /// 自定义媒体背景独立模糊强度（`0.0..=1.0`，默认 [`DEFAULT_BACKGROUND_BLUR_STRENGTH`] 即 `0.0` 清晰直出）。
+    pub blur_strength: f32,
     /// 可选无障碍与后景标签描述（为空时使用默认英文标签）。
     pub backdrop_label: Option<String>,
     /// 预览卡固有宽度（默认 `264.0`）。
@@ -145,6 +147,7 @@ impl Default for SettingsPreviewCardDesc {
             backdrop_visual: PreviewBackdropVisual::None,
             blurred_backdrop_asset: None,
             scrim_strength: DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+            blur_strength: DEFAULT_BACKGROUND_BLUR_STRENGTH,
             backdrop_label: None,
             width: SETTINGS_PREVIEW_CARD_WIDTH,
             height: SETTINGS_PREVIEW_CARD_HEIGHT,
@@ -256,6 +259,17 @@ impl SettingsPreviewCardDesc {
             strength.clamp(0.0, 1.0)
         } else {
             DEFAULT_BACKGROUND_SCRIM_STRENGTH
+        };
+        self
+    }
+
+    /// 设置自定义媒体背景独立模糊强度（非有限值将安全回退至默认值 `0.0`）。
+    #[must_use]
+    pub fn with_blur_strength(mut self, strength: f32) -> Self {
+        self.blur_strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_BACKGROUND_BLUR_STRENGTH
         };
         self
     }
@@ -469,6 +483,16 @@ fn resolve_backdrop_palette(
     let solid_rgba = color_to_srgb8(desc.solid_color.with_alpha(1.0));
     match desc.background_mode {
         BackgroundMode::SolidColor => (solid_rgba, solid_rgba, accent_rgba, solid_rgba, 0.0),
+        BackgroundMode::FollowDesktop
+            if desc.backdrop_kind == BackdropPreferenceKind::None =>
+        {
+            let neutral = match theme_kind {
+                ThemeKind::Light => [243, 243, 243, 255],
+                ThemeKind::Dark => [32, 32, 32, 255],
+                ThemeKind::HighContrast => [0, 0, 0, 255],
+            };
+            (neutral, neutral, accent_rgba, neutral, 0.0)
+        }
         BackgroundMode::FollowDesktop => match theme_kind {
             ThemeKind::Light => (
                 mix_rgba8([180, 214, 248, 255], accent_rgba, 0.16),
@@ -675,12 +699,11 @@ fn emit_theme_foreground_layers(
 ) {
     let slice_start = primitives.len();
 
-    let fusion = resolve_custom_backdrop_fusion(
-        desc.backdrop_kind,
-        theme_kind,
-        desc.transparency_enabled,
-        scrim_strength,
-    );
+    let effective_scrim = if desc.background_mode.is_custom_media() {
+        scrim_strength
+    } else {
+        0.0
+    };
     let card_recipe = SurfaceRecipe::resolve(
         theme_kind,
         desc.surface_style,
@@ -697,7 +720,7 @@ fn emit_theme_foreground_layers(
         theme_kind,
         desc.surface_style,
         desc.transparency_enabled,
-        fusion.scrim_strength,
+        effective_scrim,
     );
     let scrim_rgba = if theme_kind == ThemeKind::HighContrast {
         [0, 0, 0, 255]
@@ -1144,7 +1167,10 @@ pub fn render_settings_preview_card_with_assets(
     let (bg_start, bg_end, bloom_rgba, ridge_rgba, raw_deco_opacity) =
         resolve_backdrop_palette(bg_theme_kind, desc, accent_rgba);
 
-    let resolved_outer_image = if desc.background_mode == BackgroundMode::SolidColor {
+    let resolved_outer_image = if desc.background_mode == BackgroundMode::SolidColor
+        || (desc.background_mode == BackgroundMode::FollowDesktop
+            && desc.backdrop_kind == BackdropPreferenceKind::None)
+    {
         None
     } else {
         match desc.backdrop_visual {
@@ -1325,8 +1351,17 @@ pub fn render_settings_preview_card_with_assets(
     // 14. 微型应用窗口内部云母/亚克力预模糊底板（z + 4，按窗口相对 UV 子矩形对齐，位于窗口薄纱之下，仅绘制 1 遍）
     let allow_blurred_window_backdrop = desc.transparency_enabled
         && desc.surface_style.uses_transparency()
-        && desc.backdrop_kind != BackdropPreferenceKind::None
-        && !matches!(desc.theme_mode, PreviewThemeMode::Single(ThemeKind::HighContrast));
+        && !matches!(
+            desc.theme_mode,
+            PreviewThemeMode::Single(ThemeKind::HighContrast)
+        )
+        && match desc.background_mode {
+            BackgroundMode::FollowDesktop => desc.backdrop_kind != BackdropPreferenceKind::None,
+            BackgroundMode::SolidColor => false,
+            BackgroundMode::Picture | BackgroundMode::Slideshow | BackgroundMode::Video => {
+                background_blur_radius(desc.blur_strength) > 0.0
+            }
+        };
     if allow_blurred_window_backdrop {
         let win_rect = SettingsPreviewCardDesc::mini_window_rect(rect);
         let win_radius = SETTINGS_PREVIEW_WINDOW_RADIUS
@@ -1605,7 +1640,8 @@ mod tests {
         let rect = preview_rect();
         let static_desc = SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
             .with_background_mode(BackgroundMode::Picture)
-            .with_backdrop_kind(BackdropPreferenceKind::Mica)
+            .with_backdrop_kind(BackdropPreferenceKind::None)
+            .with_blur_strength(0.5)
             .with_background_fit(BackgroundFit::Fill)
             .with_background_opacity(0.85)
             .with_show_accent_on_title_bar(true)
@@ -1631,7 +1667,8 @@ mod tests {
 
         let video_desc = SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
             .with_background_mode(BackgroundMode::Video)
-            .with_backdrop_kind(BackdropPreferenceKind::Acrylic)
+            .with_backdrop_kind(BackdropPreferenceKind::None)
+            .with_blur_strength(0.5)
             .with_backdrop_visual(PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(42)));
         let video_img = ResolvedImage {
             layer: 99,
@@ -1719,6 +1756,7 @@ mod tests {
             .with_theme_mode(PreviewThemeMode::TriSplit)
             .with_background_mode(BackgroundMode::Picture)
             .with_backdrop_kind(BackdropPreferenceKind::Mica)
+            .with_blur_strength(0.5)
             .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(11)))
             .with_blurred_backdrop_asset(Some(AssetId(12)));
 
@@ -1855,5 +1893,225 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn follow_desktop_backdrop_none_uses_theme_neutral_solid_without_solid_color_pollution() {
+        use unbound_asset::AssetId;
+        use unbound_gpu::data::{PrimType, unpack_rgba8};
+        use unbound_math::Vec2;
+        use unbound_theme::BackdropPreferenceKind;
+
+        use crate::image::{ImageAssetResolver, ResolvedImage};
+        use crate::settings_preview_card::{
+            PreviewBackdropVisual, render_settings_preview_card_with_assets,
+        };
+
+        struct StubResolver;
+        impl ImageAssetResolver for StubResolver {
+            fn resolve(&self, id: AssetId) -> Option<ResolvedImage> {
+                Some(ResolvedImage {
+                    layer: id.0,
+                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    size: Vec2::new(1920.0, 1080.0),
+                    rotate_ccw90: false,
+                })
+            }
+        }
+
+        let rect = preview_rect();
+        let expected_neutrals = [
+            (ThemeKind::Dark, [32, 32, 32, 255]),
+            (ThemeKind::Light, [243, 243, 243, 255]),
+            (ThemeKind::HighContrast, [0, 0, 0, 255]),
+        ];
+        for (theme_kind, expected_rgba) in expected_neutrals {
+            let desc = SettingsPreviewCardDesc::new(theme_kind, Color::from_hex(0x00_78D4))
+                .with_background_mode(BackgroundMode::FollowDesktop)
+                .with_backdrop_kind(BackdropPreferenceKind::None)
+                .with_solid_color(Color::from_hex(0xFF_00AA))
+                .with_scrim_strength(0.9)
+                .with_blur_strength(0.8)
+                .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(5)))
+                .with_blurred_backdrop_asset(Some(AssetId(6)));
+            let out = render_settings_preview_card_with_assets(
+                &desc,
+                rect,
+                Some(&StubResolver),
+                None,
+                None,
+            );
+            assert_bounds_inside(rect, &out);
+            let bg_payload = out.payloads[out.primitives[0].extra_payload_idx as usize];
+            assert_eq!(unpack_rgba8(bg_payload.extra), expected_rgba);
+            assert_eq!(out.primitives[1].opacity(), 0.0);
+            assert_eq!(out.primitives[2].opacity(), 0.0);
+            assert!((out.primitives[6].opacity() - 1.0).abs() < 0.01);
+            assert!(
+                !out.primitives.iter().any(|p| p.prim_type() == PrimType::Image),
+                "FollowDesktop + Backdrop=None must not emit desktop/blurred image primitives"
+            );
+        }
+    }
+
+    #[test]
+    fn solid_color_mode_uses_custom_rgb_and_ignores_scrim_blur_and_backdrop_kind() {
+        use unbound_asset::AssetId;
+        use unbound_gpu::data::{PrimType, unpack_rgba8};
+        use unbound_math::Vec2;
+        use unbound_theme::BackdropPreferenceKind;
+
+        use crate::image::{ImageAssetResolver, ResolvedImage};
+        use crate::settings_preview_card::{
+            PreviewBackdropVisual, render_settings_preview_card_with_assets,
+        };
+
+        struct StubResolver;
+        impl ImageAssetResolver for StubResolver {
+            fn resolve(&self, id: AssetId) -> Option<ResolvedImage> {
+                Some(ResolvedImage {
+                    layer: id.0,
+                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    size: Vec2::new(1920.0, 1080.0),
+                    rotate_ccw90: false,
+                })
+            }
+        }
+
+        let rect = preview_rect();
+        let custom_rgb = Color::from_srgb8(0x1F, 0x3A, 0x5F, 255);
+        let base = render_settings_preview_card_with_assets(
+            &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                .with_background_mode(BackgroundMode::SolidColor)
+                .with_solid_color(custom_rgb)
+                .with_backdrop_kind(BackdropPreferenceKind::None)
+                .with_scrim_strength(0.0)
+                .with_blur_strength(0.0)
+                .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(1)))
+                .with_blurred_backdrop_asset(Some(AssetId(2))),
+            rect,
+            Some(&StubResolver),
+            None,
+            None,
+        );
+        let varied = render_settings_preview_card_with_assets(
+            &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                .with_background_mode(BackgroundMode::SolidColor)
+                .with_solid_color(custom_rgb)
+                .with_backdrop_kind(BackdropPreferenceKind::Tabbed)
+                .with_scrim_strength(0.95)
+                .with_blur_strength(1.0)
+                .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(1)))
+                .with_blurred_backdrop_asset(Some(AssetId(2))),
+            rect,
+            Some(&StubResolver),
+            None,
+            None,
+        );
+        let bg_payload = base.payloads[base.primitives[0].extra_payload_idx as usize];
+        assert_eq!(unpack_rgba8(bg_payload.extra), [0x1F, 0x3A, 0x5F, 255]);
+        assert!(!base.primitives.iter().any(|p| p.prim_type() == PrimType::Image));
+        assert_eq!(base.primitives, varied.primitives);
+        assert_eq!(base.payloads, varied.payloads);
+    }
+
+    #[test]
+    fn custom_media_defaults_to_crisp_zero_blur_and_ignores_backdrop_kind() {
+        use unbound_asset::{AssetId, VideoSurfaceHandle};
+        use unbound_gpu::data::PrimType;
+        use unbound_math::Vec2;
+        use unbound_theme::BackdropPreferenceKind;
+
+        use crate::image::{ImageAssetResolver, ResolvedImage};
+        use crate::settings_preview_card::{
+            PreviewBackdropVisual, render_settings_preview_card_with_assets,
+        };
+
+        struct StubResolver;
+        impl ImageAssetResolver for StubResolver {
+            fn resolve(&self, id: AssetId) -> Option<ResolvedImage> {
+                Some(ResolvedImage {
+                    layer: id.0,
+                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    size: Vec2::new(1920.0, 1080.0),
+                    rotate_ccw90: false,
+                })
+            }
+        }
+
+        let rect = preview_rect();
+        for mode in [BackgroundMode::Picture, BackgroundMode::Slideshow] {
+            // 默认 blur_strength == 0.0 时即使 backdrop_kind=Mica 且传入预模糊资产，也仅输出 1 张清晰原图。
+            let crisp_mica = render_settings_preview_card_with_assets(
+                &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                    .with_background_mode(mode)
+                    .with_backdrop_kind(BackdropPreferenceKind::Mica)
+                    .with_scrim_strength(0.4)
+                    .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(21)))
+                    .with_blurred_backdrop_asset(Some(AssetId(22))),
+                rect,
+                Some(&StubResolver),
+                None,
+                None,
+            );
+            let crisp_images: Vec<_> = crisp_mica
+                .primitives
+                .iter()
+                .filter(|p| p.prim_type() == PrimType::Image)
+                .collect();
+            assert_eq!(crisp_images.len(), 1);
+            assert_eq!(crisp_images[0].border_token_or_tex, 21);
+
+            // 改变 backdrop_kind 对自定义媒体预览结果零影响。
+            for kind in [
+                BackdropPreferenceKind::Tabbed,
+                BackdropPreferenceKind::Acrylic,
+                BackdropPreferenceKind::None,
+            ] {
+                let other = render_settings_preview_card_with_assets(
+                    &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                        .with_background_mode(mode)
+                        .with_backdrop_kind(kind)
+                        .with_scrim_strength(0.4)
+                        .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(21)))
+                        .with_blurred_backdrop_asset(Some(AssetId(22))),
+                    rect,
+                    Some(&StubResolver),
+                    None,
+                    None,
+                );
+                assert_eq!(crisp_mica.primitives, other.primitives);
+                assert_eq!(crisp_mica.payloads, other.payloads);
+            }
+        }
+
+        // 视频模式默认 blur_strength == 0.0 时亦仅输出清晰原视频纹理，忽略 backdrop_kind。
+        let video_img = ResolvedImage {
+            layer: 51,
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            size: Vec2::new(1280.0, 720.0),
+            rotate_ccw90: false,
+        };
+        let video_blur = ResolvedImage {
+            layer: 52,
+            ..video_img
+        };
+        let video_crisp = render_settings_preview_card_with_assets(
+            &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                .with_background_mode(BackgroundMode::Video)
+                .with_backdrop_kind(BackdropPreferenceKind::Acrylic)
+                .with_backdrop_visual(PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(9))),
+            rect,
+            None,
+            Some(video_img),
+            Some(video_blur),
+        );
+        let video_images: Vec<_> = video_crisp
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .collect();
+        assert_eq!(video_images.len(), 1);
+        assert_eq!(video_images[0].border_token_or_tex, 51);
     }
 }

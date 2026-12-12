@@ -341,16 +341,11 @@ impl<A: Application> AppRuntime<A> {
                     rotate_ccw90: false,
                 };
                 resolved_video = Some(video_img);
-                let fusion = unbound_theme::resolve_custom_backdrop_fusion(
-                    desc.backdrop_kind,
-                    desc.theme_kind,
-                    desc.transparency_enabled,
-                    desc.scrim_strength,
-                );
-                if fusion.blur_radius > 0.0 {
+                let blur_radius = resolve_preview_video_blur_radius(desc);
+                if blur_radius > 0.0 {
                     let generation = self.asset_hub.source_slot_generation(slot);
                     let blur = unbound_gpu::TextureBlurParams {
-                        radius: fusion.blur_radius,
+                        radius: blur_radius,
                         darken_alpha: 0.0,
                         darken_color: [0, 0, 0, 255],
                     };
@@ -859,5 +854,72 @@ impl<A: Application> AppRuntime<A> {
                     self.viewport_3d_frame_resize_count.saturating_add(1);
             }
         }
+    }
+}
+
+/// 计算设置预览卡中共享视频表面的独立模糊半径（ADR-0091 严格二选一契约）。
+///
+/// 仅当处于自定义媒体模式（`Picture` / `Slideshow` / `Video`）、允许透明、表面材质启用透明、
+/// 非单高对比主题且 `blur_strength > 0.0` 时返回正模糊半径；否则返回 `0.0` 以跳过 GPU 模糊请求。
+fn resolve_preview_video_blur_radius(desc: &unbound_widgets::SettingsPreviewCardDesc) -> f32 {
+    if !desc.background_mode.is_custom_media()
+        || !desc.transparency_enabled
+        || !desc.surface_style.uses_transparency()
+        || matches!(
+            desc.theme_mode,
+            unbound_widgets::PreviewThemeMode::Single(unbound_theme::ThemeKind::HighContrast)
+        )
+    {
+        return 0.0;
+    }
+    unbound_theme::background_blur_radius(desc.blur_strength)
+}
+
+#[cfg(test)]
+mod preview_video_blur_tests {
+    use unbound_math::Color;
+    use unbound_theme::{BackdropPreferenceKind, BackgroundMode, SurfaceStyle, ThemeKind};
+    use unbound_widgets::SettingsPreviewCardDesc;
+
+    use super::resolve_preview_video_blur_radius;
+
+    #[test]
+    fn video_preview_blur_is_zero_by_default_and_gates_on_custom_media_and_blur_strength() {
+        let default_video =
+            SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                .with_background_mode(BackgroundMode::Video)
+                .with_backdrop_kind(BackdropPreferenceKind::Mica);
+        assert_eq!(resolve_preview_video_blur_radius(&default_video), 0.0);
+
+        let blurred_video = default_video
+            .clone()
+            .with_backdrop_kind(BackdropPreferenceKind::None)
+            .with_blur_strength(0.5);
+        assert!(resolve_preview_video_blur_radius(&blurred_video) > 0.0);
+
+        // 非自定义媒体模式即使设置 blur_strength 也不触发模糊请求。
+        for non_media in [BackgroundMode::FollowDesktop, BackgroundMode::SolidColor] {
+            let desc = blurred_video.clone().with_background_mode(non_media);
+            assert_eq!(resolve_preview_video_blur_radius(&desc), 0.0);
+        }
+
+        // 高对比度、关闭系统透明或不透明表面风格下不触发模糊请求。
+        assert_eq!(
+            resolve_preview_video_blur_radius(&blurred_video.clone().with_transparency(false)),
+            0.0
+        );
+        assert_eq!(
+            resolve_preview_video_blur_radius(
+                &blurred_video
+                    .clone()
+                    .with_surface_style(SurfaceStyle::Solid)
+            ),
+            0.0
+        );
+        let hc_video =
+            SettingsPreviewCardDesc::new(ThemeKind::HighContrast, Color::from_hex(0x00_78D4))
+                .with_background_mode(BackgroundMode::Video)
+                .with_blur_strength(0.8);
+        assert_eq!(resolve_preview_video_blur_radius(&hc_video), 0.0);
     }
 }
