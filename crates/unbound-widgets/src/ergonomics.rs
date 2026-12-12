@@ -2056,6 +2056,109 @@ impl UiWidget for DividerDesc {
     }
 }
 
+fn dual_line_notice_lines(
+    title: &str,
+    message: &str,
+    rect: Rect,
+    content_r: Rect,
+) -> Vec<crate::selectable_text::SelectableTextLine> {
+    match (!title.is_empty(), !message.is_empty()) {
+        (true, true) => {
+            let title_h = 18.0;
+            let gap = 4.0;
+            let msg_h = 16.0;
+            let block_h = title_h + gap + msg_h;
+            let top = rect.origin.y + (rect.height() - block_h) * 0.5;
+            crate::selectable_text::notice_selectable_lines(
+                title,
+                message,
+                Some(Rect::new(
+                    content_r.origin.x,
+                    top,
+                    content_r.width(),
+                    title_h,
+                )),
+                13.5,
+                600,
+                Some(Rect::new(
+                    content_r.origin.x,
+                    top + title_h + gap,
+                    content_r.width(),
+                    msg_h,
+                )),
+                12.0,
+                400,
+            )
+        }
+        (true, false) => crate::selectable_text::notice_selectable_lines(
+            title,
+            message,
+            Some(Rect::new(
+                content_r.origin.x,
+                rect.origin.y,
+                content_r.width(),
+                rect.height(),
+            )),
+            13.5,
+            600,
+            None,
+            12.0,
+            400,
+        ),
+        (false, true) => crate::selectable_text::notice_selectable_lines(
+            title,
+            message,
+            None,
+            13.5,
+            600,
+            Some(Rect::new(
+                content_r.origin.x,
+                rect.origin.y,
+                content_r.width(),
+                rect.height(),
+            )),
+            12.5,
+            400,
+        ),
+        (false, false) => Vec::new(),
+    }
+}
+
+fn attach_notice_selection_highlights(
+    output: &mut WidgetOutput,
+    full_text: &str,
+    lines: &[crate::selectable_text::SelectableTextLine],
+    selection: &crate::selectable_text::ReadOnlyTextSelection,
+    opacity: f32,
+    text_ctx: &mut TextCtx<'_>,
+) {
+    if let Some(range) = selection.selection_range() {
+        let rects = crate::selectable_text::selection_line_rects(full_text, lines, range, text_ctx);
+        if !rects.is_empty() {
+            let highlight_z = output
+                .primitives
+                .iter()
+                .find(|p| p.prim_type() == unbound_gpu::data::PrimType::Glyph)
+                .map(|p| p.depth_u16().saturating_sub(1))
+                .or_else(|| {
+                    output
+                        .primitives
+                        .first()
+                        .map(|p| p.depth_u16().saturating_add(1))
+                })
+                .unwrap_or(u16::from(crate::switch::CONTROL_LAYER));
+            let highlights = crate::selectable_text::build_selection_highlights(
+                &rects,
+                crate::selectable_text::SELECTABLE_TEXT_HIGHLIGHT_RADIUS,
+                unbound_theme::Token::ACCENT_SOFT,
+                highlight_z,
+                opacity,
+            );
+            crate::selectable_text::inject_selection_highlights(output, highlights);
+        }
+    }
+}
+
 impl UiWidget for AlertDesc {
     type State = crate::copy_button::NoticeCopyState;
 
@@ -2086,7 +2189,10 @@ impl UiWidget for AlertDesc {
             let _ = state.queue_copy(desc.copy_text());
             return true;
         }
-        false
+        let full_text = desc.copy_text();
+        let content_r = desc.content_rect();
+        let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
+        crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
     }
 
     fn emit_laid_out(
@@ -2101,71 +2207,45 @@ impl UiWidget for AlertDesc {
         desc.rect = rect;
         desc.copied = self.copied || state.is_copied();
         let content_r = desc.content_rect();
+        let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
         let mut glyphs = Vec::new();
-        match (!desc.title.is_empty(), !desc.message.is_empty()) {
-            (true, true) => {
-                // 多行提示：标题与正文作为一个整体在容器内上下内边距对称居中。
-                let title_h = 18.0;
-                let gap = 4.0;
-                let msg_h = 16.0;
-                let block_h = title_h + gap + msg_h;
-                let top = rect.origin.y + (rect.height() - block_h) * 0.5;
-                glyphs.extend(text_ctx.shape_line(
-                    &desc.title,
-                    Rect::new(content_r.origin.x, top, content_r.width(), title_h),
-                    13.5,
-                    600,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-                glyphs.extend(text_ctx.shape_line(
-                    &desc.message,
-                    Rect::new(
-                        content_r.origin.x,
-                        top + title_h + gap,
-                        content_r.width(),
-                        msg_h,
-                    ),
-                    12.0,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (true, false) => {
-                // 单行提示：严格按容器高度垂直居中。
-                glyphs.extend(text_ctx.shape_line(
-                    &desc.title,
-                    Rect::new(
-                        content_r.origin.x,
-                        rect.origin.y,
-                        content_r.width(),
-                        rect.height(),
-                    ),
-                    13.5,
-                    600,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (false, true) => {
-                glyphs.extend(text_ctx.shape_line(
-                    &desc.message,
-                    Rect::new(
-                        content_r.origin.x,
-                        rect.origin.y,
-                        content_r.width(),
-                        rect.height(),
-                    ),
-                    12.5,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (false, false) => {}
+        let full_text = desc.copy_text();
+        for line in &lines {
+            glyphs.extend(text_ctx.shape_line(
+                &full_text[line.text_range.clone()],
+                line.rect,
+                line.font_size,
+                line.weight,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
         }
-        emit_alert(node, &desc, &glyphs, control)
+        let mut out = emit_alert(node, &desc, &glyphs, control);
+        if !control.disabled {
+            if let Some(mut close_hit) = out.hit.take() {
+                close_hit.z = u32::from(desc.z + 2);
+                out.sub_hits.push(close_hit);
+            }
+            out.hit = Some(
+                unbound_input::HitRegion::new(
+                    node,
+                    crate::switch::CONTROL_LAYER,
+                    u32::from(desc.z),
+                    content_r,
+                )
+                .with_cursor(unbound_input::CursorKind::Text),
+            );
+        }
+        out.focusable = !control.disabled;
+        attach_notice_selection_highlights(
+            &mut out,
+            &full_text,
+            &lines,
+            state.selection(),
+            1.0,
+            text_ctx,
+        );
+        out
     }
 }
 
@@ -4384,7 +4464,19 @@ impl UiWidget for CalloutDesc {
                 return true;
             }
         }
-        false
+        if state.closed {
+            return false;
+        }
+        let full_text = desc.copy_text();
+        let content_r = desc.content_rect();
+        let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
+        crate::selectable_text::reduce_notice_selection(
+            state.copy_state_mut(),
+            &full_text,
+            &lines,
+            content_r,
+            event,
+        )
     }
 
     fn emit_laid_out(
@@ -4399,69 +4491,32 @@ impl UiWidget for CalloutDesc {
         desc.rect = rect;
         desc.copied = self.copied || state.is_copied();
         let content_r = desc.content_rect();
+        let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
+        let full_text = desc.copy_text();
         let mut glyphs = Vec::new();
-        match (!desc.title.is_empty(), !desc.message.is_empty()) {
-            (true, true) => {
-                let title_h = 18.0;
-                let gap = 4.0;
-                let msg_h = 16.0;
-                let block_h = title_h + gap + msg_h;
-                let top = rect.origin.y + (rect.height() - block_h) * 0.5;
-                glyphs.extend(text_ctx.shape_line(
-                    &desc.title,
-                    Rect::new(content_r.origin.x, top, content_r.width(), title_h),
-                    13.5,
-                    600,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-                glyphs.extend(text_ctx.shape_line(
-                    &desc.message,
-                    Rect::new(
-                        content_r.origin.x,
-                        top + title_h + gap,
-                        content_r.width(),
-                        msg_h,
-                    ),
-                    12.0,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (true, false) => {
-                glyphs.extend(text_ctx.shape_line(
-                    &desc.title,
-                    Rect::new(
-                        content_r.origin.x,
-                        rect.origin.y,
-                        content_r.width(),
-                        rect.height(),
-                    ),
-                    13.5,
-                    600,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (false, true) => {
-                glyphs.extend(text_ctx.shape_line(
-                    &desc.message,
-                    Rect::new(
-                        content_r.origin.x,
-                        rect.origin.y,
-                        content_r.width(),
-                        rect.height(),
-                    ),
-                    12.5,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (false, false) => {}
+        for line in &lines {
+            glyphs.extend(text_ctx.shape_line(
+                &full_text[line.text_range.clone()],
+                line.rect,
+                line.font_size,
+                line.weight,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
         }
-        emit_callout_with_glyphs(node, &desc, state, control, &glyphs)
+        let mut out = emit_callout_with_glyphs(node, &desc, state, control, &glyphs);
+        if !state.closed {
+            out.focusable = !control.disabled;
+            attach_notice_selection_highlights(
+                &mut out,
+                &full_text,
+                &lines,
+                state.copy_state().selection(),
+                1.0,
+                text_ctx,
+            );
+        }
+        out
     }
 }
 
@@ -7495,6 +7550,65 @@ impl UiWidget for SegmentedDesc {
     }
 }
 
+fn growl_notice_lines(
+    desc: &crate::growl::GrowlDesc,
+) -> Vec<crate::selectable_text::SelectableTextLine> {
+    let content = desc.content_rect();
+    let has_title = !desc.title.is_empty();
+    let has_message = !desc.message.is_empty();
+    let title_fs = 13.0;
+    let body_fs = 12.0;
+    let (title_r, body_r) = match (has_title, has_message) {
+        (true, true) => {
+            let block_h = title_fs + 6.0 + body_fs;
+            let top = desc.rect.origin.y + (desc.rect.height() - block_h) * 0.5;
+            (
+                Some(Rect::new(
+                    content.origin.x,
+                    top,
+                    content.width(),
+                    title_fs + 4.0,
+                )),
+                Some(Rect::new(
+                    content.origin.x,
+                    top + title_fs + 6.0,
+                    content.width(),
+                    body_fs + 4.0,
+                )),
+            )
+        }
+        (true, false) => (
+            Some(Rect::new(
+                content.origin.x,
+                desc.rect.origin.y + (desc.rect.height() - title_fs) * 0.5,
+                content.width(),
+                title_fs + 4.0,
+            )),
+            None,
+        ),
+        (false, true) => (
+            None,
+            Some(Rect::new(
+                content.origin.x,
+                desc.rect.origin.y + (desc.rect.height() - body_fs) * 0.5,
+                content.width(),
+                body_fs + 4.0,
+            )),
+        ),
+        (false, false) => (None, None),
+    };
+    crate::selectable_text::notice_selectable_lines(
+        &desc.title,
+        &desc.message,
+        title_r,
+        title_fs,
+        600,
+        body_r,
+        body_fs,
+        400,
+    )
+}
+
 impl UiWidget for BannerDesc {
     type State = crate::copy_button::NoticeCopyState;
 
@@ -7522,7 +7636,24 @@ impl UiWidget for BannerDesc {
             let _ = state.queue_copy(desc.copy_text());
             return true;
         }
-        false
+        let content_r = desc.content_rect();
+        let text_r = Rect::new(
+            content_r.origin.x,
+            rect.origin.y,
+            content_r.width(),
+            rect.height(),
+        );
+        let lines = crate::selectable_text::notice_selectable_lines(
+            "",
+            &desc.message,
+            None,
+            13.0,
+            400,
+            Some(text_r),
+            13.0,
+            400,
+        );
+        crate::selectable_text::reduce_notice_selection(state, &desc.message, &lines, text_r, event)
     }
 
     fn emit_laid_out(
@@ -7551,7 +7682,34 @@ impl UiWidget for BannerDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        emit_banner(node, &desc, control, &glyphs)
+        let mut out = emit_banner(node, &desc, control, &glyphs);
+        out.focusable = !control.disabled;
+        let line_h = 18.0_f32.min(rect.height());
+        let highlight_r = Rect::new(
+            text_r.origin.x,
+            rect.origin.y + (rect.height() - line_h) * 0.5,
+            text_r.width(),
+            line_h,
+        );
+        let lines = crate::selectable_text::notice_selectable_lines(
+            "",
+            &desc.message,
+            None,
+            13.0,
+            400,
+            Some(highlight_r),
+            13.0,
+            400,
+        );
+        attach_notice_selection_highlights(
+            &mut out,
+            &desc.message,
+            &lines,
+            state.selection(),
+            1.0,
+            text_ctx,
+        );
+        out
     }
 }
 
@@ -7585,7 +7743,10 @@ impl UiWidget for crate::growl::GrowlDesc {
             let _ = state.queue_copy(desc.copy_text());
             return true;
         }
-        false
+        let full_text = desc.copy_text();
+        let content_r = desc.content_rect();
+        let lines = growl_notice_lines(&desc);
+        crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
     }
 
     fn emit_laid_out(
@@ -7600,21 +7761,34 @@ impl UiWidget for crate::growl::GrowlDesc {
         desc.rect = rect;
         desc.copied = self.copied || state.is_copied();
         let content_w = desc.content_rect().width();
-        crate::growl::emit_growl_with_shaper(node, &desc, control, |text, pos, font_size| {
-            let weight = if (font_size - 13.0).abs() < 0.1 {
-                600
-            } else {
-                400
-            };
-            text_ctx.shape_line(
-                text,
-                Rect::new(pos.x, pos.y, content_w, font_size + 4.0),
-                font_size,
-                weight,
-                AlignX::Left,
-                AlignY::Middle,
-            )
-        })
+        let mut out =
+            crate::growl::emit_growl_with_shaper(node, &desc, control, |text, pos, font_size| {
+                let weight = if (font_size - 13.0).abs() < 0.1 {
+                    600
+                } else {
+                    400
+                };
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, content_w, font_size + 4.0),
+                    font_size,
+                    weight,
+                    AlignX::Left,
+                    AlignY::Middle,
+                )
+            });
+        out.focusable = !control.disabled;
+        let full_text = desc.copy_text();
+        let lines = growl_notice_lines(&desc);
+        attach_notice_selection_highlights(
+            &mut out,
+            &full_text,
+            &lines,
+            state.selection(),
+            1.0,
+            text_ctx,
+        );
+        out
     }
 }
 
@@ -7650,7 +7824,10 @@ impl UiWidget for crate::toast::ToastEntry {
             let _ = state.queue_copy(self.copy_text());
             return true;
         }
-        false
+        let full_text = self.copy_text();
+        let content_r = self.content_rect(shifted);
+        let lines = dual_line_notice_lines(&self.title, &self.message, shifted, content_r);
+        crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
     }
 
     fn emit_laid_out(
@@ -7664,69 +7841,37 @@ impl UiWidget for crate::toast::ToastEntry {
         let mut entry = self.clone();
         entry.copied = self.copied || state.is_copied();
         let content_r = entry.content_rect(rect);
+        let lines = dual_line_notice_lines(&entry.title, &entry.message, rect, content_r);
+        let full_text = entry.copy_text();
         let mut glyphs = Vec::new();
-        match (!entry.title.is_empty(), !entry.message.is_empty()) {
-            (true, true) => {
-                let title_h = 18.0;
-                let gap = 4.0;
-                let msg_h = 16.0;
-                let block_h = title_h + gap + msg_h;
-                let top = rect.origin.y + (rect.height() - block_h) * 0.5;
-                glyphs.extend(text_ctx.shape_line(
-                    &entry.title,
-                    Rect::new(content_r.origin.x, top, content_r.width(), title_h),
-                    13.5,
-                    600,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-                glyphs.extend(text_ctx.shape_line(
-                    &entry.message,
-                    Rect::new(
-                        content_r.origin.x,
-                        top + title_h + gap,
-                        content_r.width(),
-                        msg_h,
-                    ),
-                    12.0,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (true, false) => {
-                glyphs.extend(text_ctx.shape_line(
-                    &entry.title,
-                    Rect::new(
-                        content_r.origin.x,
-                        rect.origin.y,
-                        content_r.width(),
-                        rect.height(),
-                    ),
-                    13.5,
-                    600,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (false, true) => {
-                glyphs.extend(text_ctx.shape_line(
-                    &entry.message,
-                    Rect::new(
-                        content_r.origin.x,
-                        rect.origin.y,
-                        content_r.width(),
-                        rect.height(),
-                    ),
-                    12.5,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
-            }
-            (false, false) => {}
+        for line in &lines {
+            glyphs.extend(text_ctx.shape_line(
+                &full_text[line.text_range.clone()],
+                line.rect,
+                line.font_size,
+                line.weight,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
         }
-        crate::toast::emit_toast(node, &entry, rect, &glyphs, control).output
+        let mut out = crate::toast::emit_toast(node, &entry, rect, &glyphs, control).output;
+        out.focusable = !control.disabled;
+        let shifted_lines: Vec<crate::selectable_text::SelectableTextLine> = lines
+            .into_iter()
+            .map(|mut l| {
+                l.rect.origin.y += entry.y_spring.value;
+                l
+            })
+            .collect();
+        attach_notice_selection_highlights(
+            &mut out,
+            &full_text,
+            &shifted_lines,
+            state.selection(),
+            entry.opacity_spring.value.clamp(0.0, 1.0),
+            text_ctx,
+        );
+        out
     }
 }
 
