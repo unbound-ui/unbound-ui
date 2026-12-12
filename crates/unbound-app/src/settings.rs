@@ -2844,6 +2844,7 @@ mod tests {
         let dst_rect = rt.widget_rect(dst_key).expect("target button rect");
 
         for pt in [src_rect.center(), probe_rect.center(), dst_rect.center()] {
+            use crate::PointerButton;
             rt.pointer_move(pt);
             rt.pointer_down(pt, PointerButton::Left);
             rt.pointer_up(pt, PointerButton::Left);
