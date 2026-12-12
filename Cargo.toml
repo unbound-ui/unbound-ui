@@ -143,6 +143,7 @@ windows = { version = "0.62.2", features = [
 ] }
 windows-core = "0.62.2"
 windows-numerics = "0.3"
+webview2-com = "0.39"
 
 [workspace.lints.cargo]
 # Workspace dependency entries are declared up-front for the whole roadmap; cargo

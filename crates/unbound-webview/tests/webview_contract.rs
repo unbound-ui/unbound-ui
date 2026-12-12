@@ -546,3 +546,135 @@ mod mock_contract_tests {
         assert_eq!(chunk_types, vec![*b"IHDR", *b"IDAT", *b"IEND"]);
     }
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_runtime_probe_never_panics_and_reports_valid_variant() {
+    let availability = detect_runtime_availability();
+    match &availability {
+        WebViewRuntimeAvailability::Ready { browser_version } => {
+            assert!(!browser_version.trim().is_empty());
+            assert!(availability.is_ready());
+            assert_eq!(
+                availability.browser_version(),
+                Some(browser_version.as_str())
+            );
+        }
+        WebViewRuntimeAvailability::MissingRuntime => {
+            assert!(!availability.is_ready());
+            assert_eq!(availability.browser_version(), None);
+        }
+        WebViewRuntimeAvailability::UnsupportedPlatform => {
+            panic!("windows platform must not report UnsupportedPlatform");
+        }
+    }
+}
+
+mod capture_policy_tests {
+    use unbound_webview::{
+        DXGI_ERROR_DEVICE_REMOVED_HR, DXGI_ERROR_DEVICE_RESET_HR, L1InteropEligibility,
+        OffscreenCaptureTier, PageRecoverySnapshot, is_device_removed_hresult,
+        select_offscreen_capture_tier,
+    };
+
+    #[test]
+    fn select_capture_tier_prefers_l1_when_all_conditions_match() {
+        let luid = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x00, 0x00];
+        let decision = select_offscreen_capture_tier(L1InteropEligibility {
+            d3d11_adapter_luid: Some(luid),
+            vulkan_device_luid: Some(luid),
+            vulkan_supports_external_memory_win32: true,
+            vulkan_supports_win32_sync: true,
+            d3d11_shared_handle_ready: true,
+        });
+        assert_eq!(decision.tier, OffscreenCaptureTier::SharedTextureL1);
+        assert_eq!(decision.fallback_reason, None);
+    }
+
+    #[test]
+    fn select_capture_tier_degrades_smoothly_to_l2_on_luid_mismatch_or_missing_ext() {
+        let luid_a = [1, 0, 0, 0, 0, 0, 0, 0];
+        let luid_b = [2, 0, 0, 0, 0, 0, 0, 0];
+
+        let mismatch = select_offscreen_capture_tier(L1InteropEligibility {
+            d3d11_adapter_luid: Some(luid_a),
+            vulkan_device_luid: Some(luid_b),
+            vulkan_supports_external_memory_win32: true,
+            vulkan_supports_win32_sync: true,
+            d3d11_shared_handle_ready: true,
+        });
+        assert_eq!(mismatch.tier, OffscreenCaptureTier::StagingReadbackL2);
+        assert_eq!(mismatch.fallback_reason, Some("adapter_luid_mismatch"));
+
+        let no_vk_luid = select_offscreen_capture_tier(L1InteropEligibility {
+            d3d11_adapter_luid: Some(luid_a),
+            vulkan_device_luid: None,
+            vulkan_supports_external_memory_win32: true,
+            vulkan_supports_win32_sync: true,
+            d3d11_shared_handle_ready: true,
+        });
+        assert_eq!(no_vk_luid.tier, OffscreenCaptureTier::StagingReadbackL2);
+        assert_eq!(
+            no_vk_luid.fallback_reason,
+            Some("vulkan_device_luid_unavailable")
+        );
+
+        let missing_ext = select_offscreen_capture_tier(L1InteropEligibility {
+            d3d11_adapter_luid: Some(luid_a),
+            vulkan_device_luid: Some(luid_a),
+            vulkan_supports_external_memory_win32: false,
+            vulkan_supports_win32_sync: true,
+            d3d11_shared_handle_ready: true,
+        });
+        assert_eq!(missing_ext.tier, OffscreenCaptureTier::StagingReadbackL2);
+        assert_eq!(
+            missing_ext.fallback_reason,
+            Some("missing_vk_khr_external_memory_win32")
+        );
+
+        let shared_failed = select_offscreen_capture_tier(L1InteropEligibility {
+            d3d11_adapter_luid: Some(luid_a),
+            vulkan_device_luid: Some(luid_a),
+            vulkan_supports_external_memory_win32: true,
+            vulkan_supports_win32_sync: true,
+            d3d11_shared_handle_ready: false,
+        });
+        assert_eq!(shared_failed.tier, OffscreenCaptureTier::StagingReadbackL2);
+        assert_eq!(
+            shared_failed.fallback_reason,
+            Some("d3d11_shared_handle_creation_failed")
+        );
+    }
+
+    #[test]
+    fn device_removed_hresult_detection_matches_dxgi_codes() {
+        assert!(is_device_removed_hresult(DXGI_ERROR_DEVICE_REMOVED_HR));
+        assert!(is_device_removed_hresult(DXGI_ERROR_DEVICE_RESET_HR));
+        assert!(!is_device_removed_hresult(0));
+        assert!(!is_device_removed_hresult(-2_147_467_259)); // E_FAIL
+    }
+
+    #[test]
+    fn page_recovery_snapshot_parses_json_and_builds_restore_script() {
+        let raw = r#""https://example.com/watch?v=1\n12.5\n777\n42.25\n0""#;
+        let snap = PageRecoverySnapshot::parse_execute_script_result(raw)
+            .expect("valid recovery snapshot should parse");
+        assert_eq!(snap.url, "https://example.com/watch?v=1");
+        assert!((snap.scroll_x - 12.5).abs() < 1e-6);
+        assert!((snap.scroll_y - 777.0).abs() < 1e-6);
+        assert_eq!(snap.video_time_sec, Some(42.25));
+        assert_eq!(snap.video_paused, Some(false));
+
+        let restore_js = snap.build_restore_script();
+        assert!(restore_js.contains("window.scrollTo(12.50, 777.00)"));
+        assert!(restore_js.contains("v.currentTime = 42.250"));
+        assert!(restore_js.contains("v.play()"));
+
+        let no_video_raw = r#""https://example.com/article\n0\n300\n-1\n-1""#;
+        let no_video = PageRecoverySnapshot::parse_execute_script_result(no_video_raw)
+            .expect("snapshot without video should parse");
+        assert_eq!(no_video.video_time_sec, None);
+        assert_eq!(no_video.video_paused, None);
+        assert!(!no_video.build_restore_script().contains("currentTime"));
+    }
+}
