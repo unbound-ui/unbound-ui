@@ -4,6 +4,8 @@
 //! 供宿主应用按需序列化至偏好存储并在运行时同步驱动 [`unbound_theme::ThemeState`] 与窗口外观。
 
 use serde::{Deserialize, Serialize};
+use unbound_app::DevToolsPolicy;
+use unbound_app::prompt_decisions::PromptDecisionStore;
 use unbound_math::color::Color;
 use unbound_theme::{
     AccentBrand, BackgroundSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
@@ -838,6 +840,53 @@ impl UpdateSettingsState {
     }
 }
 
+/// 为 [`unbound_app::DevToolsPolicy`] 提供稳定的字符串序列化适配器（零磁盘 I/O）。
+mod devtools_policy_serde {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use unbound_app::DevToolsPolicy;
+
+    const VARIANTS: &[&str] = &["Enabled", "HotkeyOnly", "Disabled"];
+
+    pub(super) fn serialize<S>(policy: &DevToolsPolicy, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let name = match policy {
+            DevToolsPolicy::Enabled => "Enabled",
+            DevToolsPolicy::HotkeyOnly => "HotkeyOnly",
+            DevToolsPolicy::Disabled => "Disabled",
+        };
+        serializer.serialize_str(name)
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<DevToolsPolicy, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        match raw.as_str() {
+            "Enabled" | "enabled" => Ok(DevToolsPolicy::Enabled),
+            "HotkeyOnly" | "hotkey_only" => Ok(DevToolsPolicy::HotkeyOnly),
+            "Disabled" | "disabled" => Ok(DevToolsPolicy::Disabled),
+            other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
+        }
+    }
+}
+
+/// 「提示与行为」模块纯内存状态（零磁盘 I/O，ADR-0062 / ADR-0091）。
+///
+/// * `prompt_decisions` 的 `serde` 仅持久化 `Persistent` 条目，`SessionOnly` 绝不落盘；
+/// * `devtools_policy` 通过稳定字符串适配器序列化，并与运行时 [`unbound_app::AppContext`] 同步。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptsAndBehaviorSettings {
+    /// 纯内存弹窗决策存储（含 `PROMPT_ID_WINDOW_CLOSE` 单一真相源）。
+    pub prompt_decisions: PromptDecisionStore,
+    /// UI 调试工具（DevTools）启用策略。
+    #[serde(with = "devtools_policy_serde")]
+    pub devtools_policy: DevToolsPolicy,
+}
+
 /// 设置系统顶层可序列化总状态（零磁盘 I/O）。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -856,6 +905,8 @@ pub struct SettingsState {
     pub network: NetworkSettingsState,
     /// 应用更新通道与自动检查配置。
     pub updates: UpdateSettingsState,
+    /// 提示与行为配置（已记忆弹窗决策与 UI 调试工具策略）。
+    pub prompts_and_behavior: PromptsAndBehaviorSettings,
 }
 
 impl SettingsState {
@@ -929,6 +980,9 @@ impl SettingsState {
             }
             BuiltinSettingsModule::Updates => {
                 self.updates = UpdateSettingsState::default();
+            }
+            BuiltinSettingsModule::PromptsAndBehavior => {
+                self.prompts_and_behavior = PromptsAndBehaviorSettings::default();
             }
         }
     }

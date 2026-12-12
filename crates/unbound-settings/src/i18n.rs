@@ -57,6 +57,10 @@ pub struct SettingsStrings {
     pub updates_title: &'static str,
     /// 更新模块简介。
     pub updates_description: &'static str,
+    /// 提示与行为模块标题。
+    pub prompts_behavior_title: &'static str,
+    /// 提示与行为模块简介。
+    pub prompts_behavior_description: &'static str,
 
     // ── 外观模块选项标签 ──
     /// 主题模式行标题。
@@ -397,6 +401,48 @@ pub struct SettingsStrings {
     pub updates_local_unverified_title: &'static str,
     /// 本地手动导入未校验远端哈希提示正文。
     pub updates_local_unverified_desc: &'static str,
+
+    // ── 提示与行为模块选项标签 ──
+    /// 分节 1：已记忆弹窗决策标题。
+    pub prompts_section_remembered_title: &'static str,
+    /// 分节 1：已记忆弹窗决策说明副标题。
+    pub prompts_section_remembered_subtitle: &'static str,
+    /// 分节 1：无已记忆弹窗决策时的空态文案。
+    pub prompts_empty_state: &'static str,
+    /// 分节 1：通用下拉菜单切回“每次询问（移除记忆）”选项。
+    pub prompts_action_ask_every_time: &'static str,
+    /// 分节 1：未注册残留旧键单条清除按钮标签。
+    pub prompts_btn_clear_one: &'static str,
+    /// 分节 1：清空全部通用决策按钮标签。
+    pub prompts_btn_clear_all: &'static str,
+    /// 分节 1：仅本次会话作用域提示徽标。
+    pub prompts_badge_session_only: &'static str,
+    /// 分节 1：未注册残留旧键只读提示标签。
+    pub prompts_badge_unregistered: &'static str,
+    /// 分节 2：窗口与调试行为分节标题。
+    pub prompts_section_behavior_title: &'static str,
+    /// 分节 2：关闭主窗口行为行标题。
+    pub prompts_window_close_label: &'static str,
+    /// 分节 2：关闭主窗口行为行说明副标题。
+    pub prompts_window_close_description: &'static str,
+    /// 分节 2：关闭主窗口行为——每次询问。
+    pub prompts_window_close_ask: &'static str,
+    /// 分节 2：关闭主窗口行为——最小化到托盘。
+    pub prompts_window_close_minimize_to_tray: &'static str,
+    /// 分节 2：关闭主窗口行为——退出应用。
+    pub prompts_window_close_exit: &'static str,
+    /// 分节 2：UI 调试工具（DevTools）行标题。
+    pub prompts_devtools_label: &'static str,
+    /// 分节 2：UI 调试工具（DevTools）行说明副标题。
+    pub prompts_devtools_description: &'static str,
+    /// 分节 2：UI 调试工具策略——完整启用。
+    pub prompts_devtools_enabled: &'static str,
+    /// 分节 2：UI 调试工具策略——仅热键启用。
+    pub prompts_devtools_hotkey_only: &'static str,
+    /// 分节 2：UI 调试工具策略——禁用。
+    pub prompts_devtools_disabled: &'static str,
+    /// 分节 2：UI 调试工具快捷打开按钮标签。
+    pub prompts_devtools_btn_open: &'static str,
 }
 
 impl SettingsStrings {
@@ -426,6 +472,8 @@ impl SettingsStrings {
         network_description: "Shared network profile, proxy configuration, and URL mirror acceleration rules",
         updates_title: "Updates",
         updates_description: "Check for updates, incremental delta downloads, release notes, and restart handoff",
+        prompts_behavior_title: "Prompts & Behavior",
+        prompts_behavior_description: "Remembered confirmation prompts, window close behavior, and UI DevTools policy",
 
         theme_label: "App theme",
         theme_description: "Choose which mode appears in this app",
@@ -596,6 +644,27 @@ impl SettingsStrings {
         updates_btn_verify_install: "Verify & install",
         updates_local_unverified_title: "Local manual import (remote hash not verified)",
         updates_local_unverified_desc: "Archive structure passed safety checks, but no remote or manual SHA-256 reference was provided.",
+
+        prompts_section_remembered_title: "Remembered prompt decisions",
+        prompts_section_remembered_subtitle: "Review, change, or remove remembered \"Don't ask again\" dialog choices",
+        prompts_empty_state: "No remembered prompt decisions",
+        prompts_action_ask_every_time: "Ask every time (remove)",
+        prompts_btn_clear_one: "Clear",
+        prompts_btn_clear_all: "Clear all decisions",
+        prompts_badge_session_only: "This session only",
+        prompts_badge_unregistered: "Unregistered legacy key",
+        prompts_section_behavior_title: "Window & debug behavior",
+        prompts_window_close_label: "Window close behavior",
+        prompts_window_close_description: "Choose what happens when closing the main window",
+        prompts_window_close_ask: "Ask every time",
+        prompts_window_close_minimize_to_tray: "Minimize to tray",
+        prompts_window_close_exit: "Exit application",
+        prompts_devtools_label: "UI DevTools",
+        prompts_devtools_description: "Control F12 hotkey and context-menu inspection tools",
+        prompts_devtools_enabled: "Enabled",
+        prompts_devtools_hotkey_only: "Hotkey only (F12)",
+        prompts_devtools_disabled: "Disabled",
+        prompts_devtools_btn_open: "Open (F12)",
     };
 
     /// 简体中文（`zh-CN`）静态文案表。
@@ -624,6 +693,8 @@ impl SettingsStrings {
         network_description: "共享网络档案、代理配置与 URL 镜像加速规则",
         updates_title: "更新",
         updates_description: "检查更新、增量差分下载、更新日志与重启交接",
+        prompts_behavior_title: "提示与行为",
+        prompts_behavior_description: "管理已记忆的弹窗决策、关闭主窗口行为与 UI 调试工具策略",
 
         theme_label: "应用主题",
         theme_description: "选择应用显示的浅色、深色或系统主题模式",
@@ -794,6 +865,27 @@ impl SettingsStrings {
         updates_btn_verify_install: "校验并安装",
         updates_local_unverified_title: "本地手动导入（未校验远端哈希）",
         updates_local_unverified_desc: "归档结构已通过安全检查，但未提供远端或手动 SHA-256 参考哈希，请确认来源可信后再重启更新。",
+
+        prompts_section_remembered_title: "已记忆弹窗决策",
+        prompts_section_remembered_subtitle: "查看、修改或撤销已在确认弹窗中记住的“不再提示”决策",
+        prompts_empty_state: "暂无已记忆的弹窗决策",
+        prompts_action_ask_every_time: "每次询问（移除记忆）",
+        prompts_btn_clear_one: "清除",
+        prompts_btn_clear_all: "清空全部决策",
+        prompts_badge_session_only: "仅本次会话",
+        prompts_badge_unregistered: "未注册残留旧键",
+        prompts_section_behavior_title: "窗口与调试行为",
+        prompts_window_close_label: "关闭主窗口行为",
+        prompts_window_close_description: "选择点击主窗口关闭按钮时的默认行为",
+        prompts_window_close_ask: "每次询问",
+        prompts_window_close_minimize_to_tray: "最小化到托盘",
+        prompts_window_close_exit: "退出应用",
+        prompts_devtools_label: "UI 调试工具（DevTools）",
+        prompts_devtools_description: "控制 F12 热键与右键检查元素等调试工具的启用策略",
+        prompts_devtools_enabled: "完整启用",
+        prompts_devtools_hotkey_only: "仅热键启用 (F12)",
+        prompts_devtools_disabled: "禁用",
+        prompts_devtools_btn_open: "打开 (F12)",
     };
 
     /// 按当前 [`Locale`] 返回对应的静态文案表。

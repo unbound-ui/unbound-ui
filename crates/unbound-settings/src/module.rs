@@ -10,10 +10,11 @@ use unbound_icons::{FluentColorIcon, FluentIcon};
 use unbound_widgets::WidgetIcon;
 
 use unbound_app::i18n::Locale;
+use unbound_app::prompt_decisions::{PromptDecisionRegistry, PromptDescriptor};
 
 use super::i18n::SettingsStrings;
 
-/// 七大内置设置模块枚举。
+/// 八大内置设置模块枚举。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinSettingsModule {
     /// 外观与主题（主题模式、界面风格预设、表面材质、强调色、后景材质）。
@@ -30,11 +31,13 @@ pub enum BuiltinSettingsModule {
     Network,
     /// 应用更新（检查更新、增量差分下载、脱敏更新日志与重启交接）。
     Updates,
+    /// 提示与行为（已记忆弹窗决策、主窗口关闭行为与 UI 调试工具策略）。
+    PromptsAndBehavior,
 }
 
 impl BuiltinSettingsModule {
-    /// 全部七大内置模块的默认注册顺序。
-    pub const ALL: [Self; 7] = [
+    /// 全部八大内置模块的默认注册顺序。
+    pub const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Background,
         Self::Display,
@@ -42,6 +45,7 @@ impl BuiltinSettingsModule {
         Self::Motion,
         Self::Network,
         Self::Updates,
+        Self::PromptsAndBehavior,
     ];
 
     /// 返回稳定的小写模块标识符。
@@ -55,6 +59,7 @@ impl BuiltinSettingsModule {
             Self::Motion => "motion",
             Self::Network => "network",
             Self::Updates => "updates",
+            Self::PromptsAndBehavior => "prompts_and_behavior",
         }
     }
 
@@ -69,6 +74,7 @@ impl BuiltinSettingsModule {
             Self::Motion => FluentIcon::Sparkles,
             Self::Network => FluentIcon::Cloud,
             Self::Updates => FluentIcon::Sync,
+            Self::PromptsAndBehavior => FluentIcon::Settings,
         }
     }
 
@@ -83,6 +89,7 @@ impl BuiltinSettingsModule {
             Self::Motion => FluentColorIcon::Motion,
             Self::Network => FluentColorIcon::Network,
             Self::Updates => FluentColorIcon::Updates,
+            Self::PromptsAndBehavior => FluentColorIcon::Settings,
         }
     }
 
@@ -97,6 +104,7 @@ impl BuiltinSettingsModule {
             "motion" => Some(Self::Motion),
             "network" => Some(Self::Network),
             "updates" => Some(Self::Updates),
+            "prompts_and_behavior" => Some(Self::PromptsAndBehavior),
             _ => None,
         }
     }
@@ -324,6 +332,7 @@ pub struct SettingsRegistry {
     modules: Vec<SettingsModuleDescriptor>,
     locales: Vec<LocaleOption>,
     search_enabled: bool,
+    prompt_decisions: PromptDecisionRegistry,
 }
 
 impl Default for SettingsRegistry {
@@ -333,7 +342,7 @@ impl Default for SettingsRegistry {
 }
 
 impl SettingsRegistry {
-    /// 创建默认配置：开启全部 5 大内置模块、启用全局搜索、注册默认语种表与全部内置可搜索设置项。
+    /// 创建默认配置：开启全部 8 大内置模块、启用全局搜索、注册默认语种表、内置弹窗决策注册表与全部可搜索设置项。
     #[must_use]
     pub fn with_default_modules() -> Self {
         let modules = BuiltinSettingsModule::ALL
@@ -344,6 +353,7 @@ impl SettingsRegistry {
             modules,
             locales: LocaleOption::default_locales(),
             search_enabled: true,
+            prompt_decisions: PromptDecisionRegistry::with_builtins(),
         }
     }
 
@@ -444,6 +454,34 @@ impl SettingsRegistry {
     #[must_use]
     pub const fn search_enabled(&self) -> bool {
         self.search_enabled
+    }
+
+    /// 返回关联的弹窗决策元数据注册表只读引用。
+    #[must_use]
+    pub const fn prompt_decisions(&self) -> &PromptDecisionRegistry {
+        &self.prompt_decisions
+    }
+
+    /// 返回关联的弹窗决策元数据注册表可变引用（变更将自动同步参与全局双语搜索）。
+    pub fn prompt_decisions_mut(&mut self) -> &mut PromptDecisionRegistry {
+        &mut self.prompt_decisions
+    }
+
+    /// 注册或原地更新一条弹窗决策描述符（自动纳入「提示与行为」模块列表与双语全局搜索）。
+    pub fn register_prompt_decision(&mut self, descriptor: PromptDescriptor) -> &mut Self {
+        self.prompt_decisions.register(descriptor);
+        self
+    }
+
+    /// 注销指定 `prompt_id` 的弹窗决策描述符。
+    pub fn unregister_prompt_decision(&mut self, prompt_id: &str) -> Option<PromptDescriptor> {
+        self.prompt_decisions.unregister(prompt_id)
+    }
+
+    /// 整体替换弹窗决策元数据注册表。
+    pub fn set_prompt_decisions(&mut self, registry: PromptDecisionRegistry) -> &mut Self {
+        self.prompt_decisions = registry;
+        self
     }
 }
 
@@ -1034,6 +1072,94 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                         "自动检查",
                         "自动更新",
                         "退出时应用",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::PromptsAndBehavior => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            title_en: en.prompts_behavior_title.to_owned(),
+            title_zh: zh.prompts_behavior_title.to_owned(),
+            description_en: en.prompts_behavior_description.to_owned(),
+            description_zh: zh.prompts_behavior_description.to_owned(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
+            items: vec![
+                builtin_item(
+                    module,
+                    "prompts_and_behavior.remembered_decisions",
+                    "Remembered prompt decisions",
+                    "已记忆弹窗决策",
+                    "Review, change, or reset remembered \"Don't ask again\" dialog choices",
+                    "查看、修改或重置已在确认弹窗中记住的“不再提示”决策",
+                    &[
+                        "prompt",
+                        "prompts",
+                        "dialog",
+                        "confirm",
+                        "remember",
+                        "remembered",
+                        "decision",
+                        "decisions",
+                        "don't ask",
+                        "reset",
+                        "clear",
+                        "提示",
+                        "弹窗",
+                        "确认",
+                        "不再提示",
+                        "决策",
+                        "已记忆",
+                        "每次询问",
+                        "清空",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "prompts_and_behavior.window_close",
+                    "Window close behavior",
+                    "关闭主窗口行为",
+                    "Choose whether closing the main window asks, minimizes to tray, or exits",
+                    "选择关闭主窗口时每次询问、最小化到托盘或直接退出应用",
+                    &[
+                        "close",
+                        "window",
+                        "main window",
+                        "tray",
+                        "minimize",
+                        "exit",
+                        "quit",
+                        "ask",
+                        "关闭",
+                        "主窗口",
+                        "关闭主窗口",
+                        "托盘",
+                        "最小化",
+                        "最小化到托盘",
+                        "退出",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "prompts_and_behavior.devtools",
+                    "UI DevTools",
+                    "UI 调试工具",
+                    "Configure UI inspection tools policy (Enabled, Hotkey only, or Disabled) and quick launch",
+                    "配置 UI 调试与元素检查工具策略（完整启用、仅热键或禁用）并支持快速打开",
+                    &[
+                        "devtools",
+                        "dev tools",
+                        "debug",
+                        "inspect",
+                        "inspector",
+                        "f12",
+                        "hotkey",
+                        "console",
+                        "调试",
+                        "调试工具",
+                        "开发者工具",
+                        "检查元素",
+                        "热键",
+                        "控制台",
                     ],
                 ),
             ],

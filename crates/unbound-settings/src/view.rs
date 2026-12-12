@@ -34,10 +34,13 @@ use unbound_widgets::{
 };
 
 use unbound_app::i18n::Locale;
+use unbound_app::prompt_decisions::{
+    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+};
 use unbound_app::settings::{
     SettingsIconSlot, SettingsListItemCard, SettingsUpdateHero, select_option_key,
 };
-use unbound_app::{AppContext, ViewBuilder, mix_key};
+use unbound_app::{AppContext, DevToolsPolicy, ViewBuilder, mix_key};
 use unbound_world::NodeId;
 
 use super::event::{SettingsEvent, SettingsViewState};
@@ -124,6 +127,9 @@ const KIND_MIRROR_TOGGLE_BYPASS: u16 = 0x00A4;
 const KIND_MIRROR_TOGGLE_FALLBACK: u16 = 0x00A5;
 const KIND_MIRROR_PROBE_ONE: u16 = 0x00A6;
 const KIND_MIRROR_REMOVE: u16 = 0x00A7;
+const KIND_PROMPT_DECISION_CLEAR_ONE: u16 = 0x00B0;
+const KIND_PROMPT_DECISION_CLEAR_ALL: u16 = 0x00B1;
+const KIND_DEVTOOLS_OPEN: u16 = 0x00B2;
 
 /// 全局搜索输入框确定性节点键。
 pub const SETTINGS_SEARCH_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 1);
@@ -207,6 +213,27 @@ pub const SETTINGS_SELECT_SURFACE_STYLE_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 22 << 16);
 /// 自定义媒体背景模糊强度下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_BLUR_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 23 << 16);
+/// 关闭主窗口行为下拉选择框确定性键（直连 `PROMPT_ID_WINDOW_CLOSE` 单一真相源）。
+pub const SETTINGS_SELECT_WINDOW_CLOSE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 24 << 16);
+/// UI 调试工具（DevTools）策略下拉选择框确定性键。
+pub const SETTINGS_SELECT_DEVTOOLS_POLICY_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 25 << 16);
+/// 清空全部通用弹窗决策按钮确定性键（所见即所清，不含 `DedicatedControl` 项）。
+pub const SETTINGS_PROMPT_CLEAR_ALL_KEY: u64 = encode_action_key(KIND_PROMPT_DECISION_CLEAR_ALL, 0);
+/// UI 调试工具「打开 (F12)」按钮确定性键。
+pub const SETTINGS_DEVTOOLS_OPEN_KEY: u64 = encode_action_key(KIND_DEVTOOLS_OPEN, 0);
+
+/// 派生「已记忆弹窗决策」通用列表第 `row_idx` 行 `Select` 下拉选择框的确定性键。
+#[must_use]
+pub const fn settings_prompt_decision_select_key(row_idx: usize) -> u64 {
+    encode_action_key(KIND_SELECT_DROPDOWN, (100_u32 + (row_idx as u32)) << 16)
+}
+
+/// 派生「已记忆弹窗决策」通用列表第 `row_idx` 行单条清除按钮的确定性键（用于未注册残留旧键）。
+#[must_use]
+pub const fn settings_prompt_decision_clear_key(row_idx: usize) -> u64 {
+    encode_action_key(KIND_PROMPT_DECISION_CLEAR_ONE, row_idx as u32)
+}
 /// 强调色折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 1);
 const KIND_NAV_DRAWER: u16 = 0x0073;
@@ -349,6 +376,8 @@ pub struct SettingsViewConfig<'a> {
     pub max_search_results: usize,
     /// 可选覆盖侧栏顶部主标题。
     pub title_override: Option<&'a str>,
+    /// 宿主是否支持托盘/主窗口关闭行为策略（默认 `false`；仅声明支持时展示「关闭主窗口行为」行）。
+    pub supports_window_close_policy: bool,
 }
 
 impl Default for SettingsViewConfig<'_> {
@@ -367,6 +396,7 @@ impl Default for SettingsViewConfig<'_> {
             sidebar_width: DEFAULT_SETTINGS_SIDEBAR_WIDTH,
             max_search_results: DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
             title_override: None,
+            supports_window_close_policy: false,
         }
     }
 }
@@ -472,9 +502,16 @@ impl<'a> SettingsViewConfig<'a> {
         self.title_override = title;
         self
     }
+
+    /// 声明宿主是否支持托盘/主窗口关闭行为策略（默认 `false`）。
+    #[must_use]
+    pub const fn with_window_close_policy(mut self, supported: bool) -> Self {
+        self.supports_window_close_policy = supported;
+        self
+    }
 }
 
-/// 宿主向内置「更新」与「网络」设置页挂载专属区块的语义扩展插槽。
+/// 宿主向内置设置页挂载专属选项或区块的语义扩展插槽。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsExtensionSlot {
     /// 「更新」模块选项区扩展插槽（紧随内置通道与自动检查选项之后）。
@@ -483,6 +520,10 @@ pub enum SettingsExtensionSlot {
     UpdatesFooterSections,
     /// 「网络」模块底部扩展区块插槽。
     NetworkFooterSections,
+    /// 「提示与行为」模块扩展行插槽（紧随「窗口与调试行为」内置项之后）。
+    PromptsAndBehaviorExtraOptions,
+    /// 「提示与行为」模块底部扩展区块插槽。
+    PromptsAndBehaviorFooterSections,
 }
 
 /// 宿主自定义模块与内置模块扩展插槽渲染钩子契约。
@@ -822,6 +863,49 @@ impl SettingsActionDecoder {
                 auto_check: state.updates.auto_check,
                 apply_on_exit: state.updates.apply_on_exit,
             });
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_WINDOW_CLOSE_KEY, 3) {
+            let action = match idx {
+                0 => None,
+                1 => Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned()),
+                2 => Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned()),
+                _ => return None,
+            };
+            return Some(SettingsEvent::WindowCloseBehaviorChanged(action));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, 3) {
+            let policy = match idx {
+                0 => DevToolsPolicy::Enabled,
+                1 => DevToolsPolicy::HotkeyOnly,
+                2 => DevToolsPolicy::Disabled,
+                _ => return None,
+            };
+            return Some(SettingsEvent::DevToolsPolicyChanged(policy));
+        }
+        let prompt_reg = registry.prompt_decisions();
+        let generic_entries = state
+            .prompts_and_behavior
+            .prompt_decisions
+            .generic_list_entries(prompt_reg);
+        for (row_idx, rec) in generic_entries.iter().enumerate() {
+            if let Some(desc) = prompt_reg.get(&rec.prompt_id) {
+                if desc.actions.is_empty() {
+                    continue;
+                }
+                let select_key = settings_prompt_decision_select_key(row_idx);
+                if let Some(opt_idx) = match_idx(select_key, desc.actions.len() + 1) {
+                    if let Some(action) = desc.actions.get(opt_idx) {
+                        return Some(SettingsEvent::PromptDecisionChanged {
+                            prompt_id: rec.prompt_id.clone(),
+                            action_id: action.action_id.clone(),
+                            scope: desc.scope,
+                        });
+                    }
+                    return Some(SettingsEvent::PromptDecisionForgotten(
+                        rec.prompt_id.clone(),
+                    ));
+                }
+            }
         }
         None
     }
@@ -1290,6 +1374,39 @@ impl SettingsActionDecoder {
                 draft.is_dirty = true;
                 Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
             }
+            KIND_PROMPT_DECISION_CLEAR_ONE => {
+                let prompt_reg = registry.prompt_decisions();
+                let entries = state
+                    .prompts_and_behavior
+                    .prompt_decisions
+                    .generic_list_entries(prompt_reg);
+                let rec = entries.get(payload as usize)?;
+                Some(SettingsEvent::PromptDecisionForgotten(
+                    rec.prompt_id.clone(),
+                ))
+            }
+            KIND_PROMPT_DECISION_CLEAR_ALL => {
+                let prompt_reg = registry.prompt_decisions();
+                let prompt_ids: Vec<String> = state
+                    .prompts_and_behavior
+                    .prompt_decisions
+                    .generic_list_entries(prompt_reg)
+                    .into_iter()
+                    .map(|rec| rec.prompt_id)
+                    .collect();
+                if prompt_ids.is_empty() {
+                    None
+                } else {
+                    Some(SettingsEvent::PromptDecisionsCleared { prompt_ids })
+                }
+            }
+            KIND_DEVTOOLS_OPEN => {
+                if state.prompts_and_behavior.devtools_policy == DevToolsPolicy::Disabled {
+                    None
+                } else {
+                    Some(SettingsEvent::DevToolsOpenRequested)
+                }
+            }
             KIND_RESET_MODULE => {
                 let module = *BuiltinSettingsModule::ALL.get(payload as usize)?;
                 Some(SettingsEvent::ResetRequested(Some(module)))
@@ -1478,6 +1595,7 @@ const fn builtin_module_index(module: BuiltinSettingsModule) -> u32 {
         BuiltinSettingsModule::Motion => 4,
         BuiltinSettingsModule::Network => 5,
         BuiltinSettingsModule::Updates => 6,
+        BuiltinSettingsModule::PromptsAndBehavior => 7,
     }
 }
 
@@ -1818,6 +1936,18 @@ fn render_content_pane(
                                                 col, root_key, state, view_state, strings, hooks,
                                             );
                                         }
+                                        BuiltinSettingsModule::PromptsAndBehavior => {
+                                            render_prompts_and_behavior_module(
+                                                col,
+                                                root_key,
+                                                &inline_config,
+                                                state,
+                                                view_state,
+                                                registry,
+                                                strings,
+                                                hooks,
+                                            );
+                                        }
                                     }
 
                                     hooks.render_module_extra(col, *builtin);
@@ -2041,6 +2171,11 @@ pub fn render_builtin_module_cards_with_hooks(
         }
         BuiltinSettingsModule::Updates => {
             render_updates_module(col, root_key, state, view_state, &strings, hooks);
+        }
+        BuiltinSettingsModule::PromptsAndBehavior => {
+            render_prompts_and_behavior_module(
+                col, root_key, config, state, view_state, registry, &strings, hooks,
+            );
         }
     }
 }
@@ -4808,6 +4943,304 @@ fn render_updates_module(
     // 4. 宿主扩展插槽（额外选项与底部区块）。
     hooks.render_slot(col, SettingsExtensionSlot::UpdatesExtraOptions);
     hooks.render_slot(col, SettingsExtensionSlot::UpdatesFooterSections);
+}
+
+/// 渲染「提示与行为（Prompts & Behavior）」内置模块。
+///
+/// * 分节 1「已记忆弹窗决策」：展示通用列表（`GenericList`）与未注册残留旧键；
+///   已注册项提供 `Select` 下拉直接改选合法动作或切回「每次询问（移除记忆）」，
+///   未注册残留旧键回退只读文案 +「清除」按钮；计数与「清空全部决策」严格遵循所见即所清（不含 `DedicatedControl`）。
+/// * 分节 2「窗口与调试行为」：全部采用 `Select` 下拉控件——「关闭主窗口行为」（仅当宿主声明支持时展示，
+///   直连 `PROMPT_ID_WINDOW_CLOSE` 单一真相源）与「UI 调试工具（DevTools）」（非禁用态附带轻量「打开 (F12)」按钮）。
+#[allow(clippy::too_many_arguments)]
+fn render_prompts_and_behavior_module(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    config: &SettingsViewConfig<'_>,
+    state: &SettingsState,
+    view_state: &SettingsViewState,
+    registry: &SettingsRegistry,
+    strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
+    let mod_key = mix_key(root_key, 0x0010_8200);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let prompt_reg = registry.prompt_decisions();
+    let generic_entries = state
+        .prompts_and_behavior
+        .prompt_decisions
+        .generic_list_entries(prompt_reg);
+    let generic_count = generic_entries.len();
+
+    // ── 分节 1：已记忆弹窗决策（所见即所清，绝不包含 DedicatedControl 项）──
+    col.col_stretch(
+        mix_key(mod_key, 0x10),
+        typography::geometry::SETTINGS_SECTION_HEADER_GAP,
+        |sec| {
+            // 分节标题行：标题 + 通用列表计数徽标 + 「清空全部决策」按钮。
+            let mut hdr_desc = RawNodeDesc::container()
+                .row()
+                .width(Dim::percent(100.0))
+                .gap(8.0)
+                .align(Align::Center);
+            hdr_desc.flex_shrink = 0.0;
+            sec.container(mix_key(mod_key, 0x11), hdr_desc, |hdr| {
+                hdr.text_primary(
+                    mix_key(mod_key, 0x12),
+                    strings.prompts_section_remembered_title,
+                    typography::font_size::BODY_STRONG,
+                    typography::weight::SEMIBOLD,
+                );
+                hdr.badge(
+                    mix_key(mod_key, 0x13),
+                    BadgeDesc::new(Rect::ZERO, generic_count.to_string()),
+                );
+                hdr.spacer(mix_key(mod_key, 0x14));
+                let clear_btn = ButtonDesc::label(strings.prompts_btn_clear_all)
+                    .variant(ButtonVariant::Subtle)
+                    .size(ButtonSize::Sm)
+                    .shell_icon(FluentIcon::Trash);
+                if generic_entries.is_empty() {
+                    hdr.unscoped(|ui| {
+                        ui.button(SETTINGS_PROMPT_CLEAR_ALL_KEY, clear_btn);
+                    });
+                } else {
+                    let prompt_ids: Vec<String> = generic_entries
+                        .iter()
+                        .map(|rec| rec.prompt_id.clone())
+                        .collect();
+                    hdr.unscoped(|ui| {
+                        ui.button_action(
+                            SETTINGS_PROMPT_CLEAR_ALL_KEY,
+                            clear_btn,
+                            SettingsEvent::PromptDecisionsCleared { prompt_ids },
+                        );
+                    });
+                }
+            });
+
+            if generic_entries.is_empty() {
+                sec.settings_card(mix_key(mod_key, 0x15), |card| {
+                    card.row_with_icon_highlighted(
+                        mix_key(mod_key, 0x16),
+                        FluentIcon::Info,
+                        strings.prompts_empty_state,
+                        strings.prompts_section_remembered_subtitle,
+                        hl("prompts_and_behavior.remembered_decisions"),
+                        |_, _| {},
+                    );
+                });
+            } else {
+                sec.settings_card_group(mix_key(mod_key, 0x17), |group| {
+                    for (row_idx, rec) in generic_entries.iter().enumerate() {
+                        let row_key = mix_key(mod_key, 0x100 + (row_idx as u64));
+                        let row_item_id =
+                            format!("prompts_and_behavior.decision.{}", rec.prompt_id);
+                        let is_hl =
+                            hl("prompts_and_behavior.remembered_decisions") || hl(&row_item_id);
+
+                        if let Some(desc) = prompt_reg.get(&rec.prompt_id) {
+                            if !desc.actions.is_empty() {
+                                let title = desc.title_for(config.locale).to_owned();
+                                let raw_desc = desc.description_for(config.locale);
+                                let subtitle = if rec.scope.is_session_only() {
+                                    if raw_desc.is_empty() {
+                                        strings.prompts_badge_session_only.to_owned()
+                                    } else {
+                                        format!(
+                                            "{raw_desc} · {}",
+                                            strings.prompts_badge_session_only
+                                        )
+                                    }
+                                } else {
+                                    raw_desc.to_owned()
+                                };
+                                let mut options: Vec<String> = desc
+                                    .actions
+                                    .iter()
+                                    .map(|opt| opt.label_for(config.locale).to_owned())
+                                    .collect();
+                                options.push(strings.prompts_action_ask_every_time.to_owned());
+
+                                let action_ids: Vec<String> = desc
+                                    .actions
+                                    .iter()
+                                    .map(|opt| opt.action_id.clone())
+                                    .collect();
+                                let selected =
+                                    action_ids.iter().position(|id| id == &rec.action_id);
+                                let prompt_id = rec.prompt_id.clone();
+                                let scope = desc.scope;
+                                let select_key = settings_prompt_decision_select_key(row_idx);
+
+                                group.card_highlighted(
+                                    row_key,
+                                    SettingsIconSlot::fluent(FluentIcon::Info),
+                                    title,
+                                    subtitle,
+                                    is_hl,
+                                    |right, _| {
+                                        let mut select_desc = SelectDesc::new(Rect::ZERO, options);
+                                        select_desc.initial_selection = selected;
+                                        right.unscoped(|ui| {
+                                            ui.select_action(select_key, select_desc, move |idx| {
+                                                if let Some(action_id) = action_ids.get(idx) {
+                                                    SettingsEvent::PromptDecisionChanged {
+                                                        prompt_id: prompt_id.clone(),
+                                                        action_id: action_id.clone(),
+                                                        scope,
+                                                    }
+                                                } else {
+                                                    SettingsEvent::PromptDecisionForgotten(
+                                                        prompt_id.clone(),
+                                                    )
+                                                }
+                                            });
+                                        });
+                                    },
+                                );
+                                continue;
+                            }
+                        }
+
+                        // 未注册残留旧键（或无合法动作列表）：回退只读文案 + 「清除」按钮。
+                        let orphan_title = rec.prompt_id.clone();
+                        let orphan_subtitle =
+                            format!("{} · {}", strings.prompts_badge_unregistered, rec.action_id);
+                        let orphan_action_label = rec.action_id.clone();
+                        let orphan_prompt_id = rec.prompt_id.clone();
+                        let clear_key = settings_prompt_decision_clear_key(row_idx);
+
+                        group.card_highlighted(
+                            row_key,
+                            SettingsIconSlot::fluent(FluentIcon::Warning),
+                            orphan_title,
+                            orphan_subtitle,
+                            is_hl,
+                            |right, _| {
+                                right.row_start(mix_key(row_key, 0x1), 8.0, |ctrls| {
+                                    ctrls.badge(
+                                        mix_key(row_key, 0x2),
+                                        BadgeDesc::new(Rect::ZERO, orphan_action_label),
+                                    );
+                                    ctrls.unscoped(|ui| {
+                                        ui.button_action(
+                                            clear_key,
+                                            ButtonDesc::label(strings.prompts_btn_clear_one)
+                                                .variant(ButtonVariant::Secondary)
+                                                .size(ButtonSize::Sm)
+                                                .shell_icon(FluentIcon::Trash),
+                                            SettingsEvent::PromptDecisionForgotten(
+                                                orphan_prompt_id,
+                                            ),
+                                        );
+                                    });
+                                });
+                            },
+                        );
+                    }
+                });
+            }
+        },
+    );
+
+    // ── 分节 2：窗口与调试行为（全部使用 Select 下拉控件）──
+    col.settings_section(
+        mix_key(mod_key, 0x20),
+        strings.prompts_section_behavior_title,
+        |section| {
+            // 2.1 关闭主窗口行为（仅当宿主声明支持托盘/关窗策略时展示，直连 PROMPT_ID_WINDOW_CLOSE SSOT）。
+            if config.supports_window_close_policy {
+                let current_close = state
+                    .prompts_and_behavior
+                    .prompt_decisions
+                    .window_close_action();
+                let close_selected = match current_close {
+                    Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY) => 1,
+                    Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT) => 2,
+                    _ => 0,
+                };
+                section.card_highlighted(
+                    mix_key(mod_key, 0x21),
+                    SettingsIconSlot::fluent(FluentIcon::Window),
+                    strings.prompts_window_close_label,
+                    strings.prompts_window_close_description,
+                    hl("prompts_and_behavior.window_close"),
+                    |right, _| {
+                        let options = vec![
+                            strings.prompts_window_close_ask.to_owned(),
+                            strings.prompts_window_close_minimize_to_tray.to_owned(),
+                            strings.prompts_window_close_exit.to_owned(),
+                        ];
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(close_selected);
+                        right.unscoped(|ui| {
+                            ui.select_action(SETTINGS_SELECT_WINDOW_CLOSE_KEY, desc, |idx| {
+                                let action = match idx {
+                                    1 => {
+                                        Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned())
+                                    }
+                                    2 => Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned()),
+                                    _ => None,
+                                };
+                                SettingsEvent::WindowCloseBehaviorChanged(action)
+                            });
+                        });
+                    },
+                );
+            }
+
+            // 2.2 UI 调试工具（DevTools）策略下拉 + 非禁用态轻量「打开 (F12)」按钮。
+            let policy = state.prompts_and_behavior.devtools_policy;
+            let devtools_selected = match policy {
+                DevToolsPolicy::Enabled => 0,
+                DevToolsPolicy::HotkeyOnly => 1,
+                DevToolsPolicy::Disabled => 2,
+            };
+            section.card_highlighted(
+                mix_key(mod_key, 0x22),
+                SettingsIconSlot::fluent(FluentIcon::Terminal),
+                strings.prompts_devtools_label,
+                strings.prompts_devtools_description,
+                hl("prompts_and_behavior.devtools"),
+                |right, _| {
+                    right.row_start(mix_key(mod_key, 0x23), 8.0, |ctrls| {
+                        let options = vec![
+                            strings.prompts_devtools_enabled.to_owned(),
+                            strings.prompts_devtools_hotkey_only.to_owned(),
+                            strings.prompts_devtools_disabled.to_owned(),
+                        ];
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(devtools_selected);
+                        ctrls.unscoped(|ui| {
+                            ui.select_action(SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, desc, |idx| {
+                                let next = match idx {
+                                    1 => DevToolsPolicy::HotkeyOnly,
+                                    2 => DevToolsPolicy::Disabled,
+                                    _ => DevToolsPolicy::Enabled,
+                                };
+                                SettingsEvent::DevToolsPolicyChanged(next)
+                            });
+                            if policy != DevToolsPolicy::Disabled {
+                                ui.button_action(
+                                    SETTINGS_DEVTOOLS_OPEN_KEY,
+                                    ButtonDesc::label(strings.prompts_devtools_btn_open)
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Code),
+                                    SettingsEvent::DevToolsOpenRequested,
+                                );
+                            }
+                        });
+                    });
+                },
+            );
+        },
+    );
+
+    // 3. 宿主扩展插槽（额外行为行与底部扩展区块）。
+    hooks.render_slot(col, SettingsExtensionSlot::PromptsAndBehaviorExtraOptions);
+    hooks.render_slot(col, SettingsExtensionSlot::PromptsAndBehaviorFooterSections);
 }
 
 /// 为 [`ViewBuilder`] 提供模块化设置视图与三态明暗切换按钮的扩展声明方法。

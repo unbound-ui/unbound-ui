@@ -5,8 +5,9 @@
 //! 按相关度得分降序、再按模块注册顺序稳定返回命中结果。
 
 use unbound_app::i18n::Locale;
+use unbound_app::prompt_decisions::{PROMPT_ID_WINDOW_CLOSE, PromptDescriptor};
 
-use super::module::{SettingsItemMeta, SettingsModuleId, SettingsRegistry};
+use super::module::{BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsRegistry};
 
 /// 标题完全匹配单 token 得分（当前界面语种）。
 const SCORE_TITLE_EXACT_PRIMARY: u32 = 120;
@@ -126,6 +127,40 @@ impl SettingsSearchIndex {
                     ));
                 }
             }
+
+            // 「提示与行为」模块存在时，动态将宿主已注册的 PromptDescriptor 纳入双语全局搜索。
+            if module.id == SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior) {
+                let base_idx = module.items.len();
+                for (desc_idx, desc) in registry.prompt_decisions().descriptors().iter().enumerate()
+                {
+                    if desc.prompt_id == PROMPT_ID_WINDOW_CLOSE {
+                        continue;
+                    }
+                    let meta = prompt_descriptor_to_item_meta(desc);
+                    if let Some(score) = score_item(
+                        &meta,
+                        locale,
+                        &full_query,
+                        &tokens,
+                        &mod_title_primary,
+                        &mod_title_alt,
+                    ) {
+                        scored.push((
+                            module_idx,
+                            base_idx + desc_idx,
+                            SettingsSearchHit {
+                                module_id: meta.module_id,
+                                subpage_id: meta.subpage_id,
+                                item_id: meta.item_id,
+                                title: desc.title_for(locale).to_owned(),
+                                description: desc.description_for(locale).to_owned(),
+                                module_title: module_title_display.to_owned(),
+                                score,
+                            },
+                        ));
+                    }
+                }
+            }
         }
 
         scored.sort_by(|a, b| {
@@ -136,6 +171,27 @@ impl SettingsSearchIndex {
         });
         scored.truncate(max_results);
         scored.into_iter().map(|(_, _, hit)| hit).collect()
+    }
+}
+
+/// 将已注册 [`PromptDescriptor`] 投影为可搜索的 [`SettingsItemMeta`]。
+fn prompt_descriptor_to_item_meta(desc: &PromptDescriptor) -> SettingsItemMeta {
+    let mut keywords = desc.keywords.clone();
+    keywords.push(desc.prompt_id.clone());
+    for opt in &desc.actions {
+        keywords.push(opt.action_id.clone());
+        keywords.push(opt.label_en.clone());
+        keywords.push(opt.label_zh.clone());
+    }
+    SettingsItemMeta {
+        item_id: format!("prompts_and_behavior.decision.{}", desc.prompt_id),
+        module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
+        subpage_id: None,
+        title_en: desc.title_en.clone(),
+        title_zh: desc.title_zh.clone(),
+        description_en: desc.description_en.clone(),
+        description_zh: desc.description_zh.clone(),
+        keywords,
     }
 }
 
