@@ -664,6 +664,13 @@ impl Default for Semantics {
     }
 }
 
+struct ReachableSnapshot {
+    order: Vec<u64>,
+    reachable: FxHashSet<u64>,
+    clean_children: FxHashMap<u64, Vec<u64>>,
+    parent_in_tree: FxHashMap<u64, u64>,
+}
+
 impl Semantics {
     /// 使用指定的根节点 ID 创建语义树。根节点始终存在，即窗口节点。
     ///
@@ -969,29 +976,23 @@ impl Semantics {
         count
     }
 
-    /// 生成下一次 `TreeUpdate`。
-    ///
-    /// 若无任何变更则返回 `None`，使调用方可完全跳过平台调用——
-    /// “静止态 0% CPU”要求即由此起步。
     /// 从 `self.root` 出发按广度优先收敛出严格合法的可达树：
     /// - 剔除所有不可达的孤立节点；
     /// - 剔除指向不存在节点、重复父级或成环的子引用；
     /// - 返回自顶向下的可达节点顺序、可达集合、每个节点的洁净子列表以及树内父指针。
-    fn collect_reachable_snapshot(
-        &self,
-    ) -> (
-        Vec<u64>,
-        FxHashSet<u64>,
-        FxHashMap<u64, Vec<u64>>,
-        FxHashMap<u64, u64>,
-    ) {
+    fn collect_reachable_snapshot(&self) -> ReachableSnapshot {
         let mut order = Vec::new();
         let mut reachable = FxHashSet::default();
         let mut clean_children: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
         let mut parent_in_tree: FxHashMap<u64, u64> = FxHashMap::default();
 
-        if !self.nodes.contains_key(&self.root) {
-            return (order, reachable, clean_children, parent_in_tree);
+        if self.nodes.is_empty() {
+            return ReachableSnapshot {
+                order,
+                reachable,
+                clean_children,
+                parent_in_tree,
+            };
         }
 
         let mut queue = std::collections::VecDeque::new();
@@ -1016,23 +1017,35 @@ impl Semantics {
             clean_children.insert(id, valid);
         }
 
-        (order, reachable, clean_children, parent_in_tree)
+        ReachableSnapshot {
+            order,
+            reachable,
+            clean_children,
+            parent_in_tree,
+        }
     }
 
+    /// 生成下一次 `TreeUpdate`。
+    ///
+    /// 若无任何变更则返回 `None`，使调用方可完全跳过平台调用——
+    /// “静止态 0% CPU”要求即由此起步。
     pub fn take_update(&mut self) -> Option<TreeUpdate> {
         if self.initialized && self.dirty.is_empty() && self.structural.is_empty() {
             return None;
         }
-        // 缺少根节点时无法构造合法的 AccessKit 树，直接跳过避免消费者 panic。
-        if !self.nodes.contains_key(&self.root) {
+        if self.nodes.is_empty() {
             self.dirty.clear();
             self.structural.clear();
             self.removed.clear();
             return None;
         }
 
-        let (reachable_order, reachable_set, clean_children, parent_in_tree) =
-            self.collect_reachable_snapshot();
+        let ReachableSnapshot {
+            order: reachable_order,
+            reachable: reachable_set,
+            clean_children,
+            parent_in_tree,
+        } = self.collect_reachable_snapshot();
 
         // 焦点必须落在从根可达的合法节点上；若焦点控件已消失或脱离根子树，回退到根。
         if !reachable_set.contains(&self.focus) {
@@ -1083,9 +1096,16 @@ impl Semantics {
         self.initialized = true;
         self.published = reachable_set;
 
+        // 当调用方尚未显式 upsert 根节点但已插入子节点时，合成隐式窗口根，
+        // 保证生成的 TreeUpdate 始终自带合法根节点且不破坏增量桥接行为。
+        let fallback_root = A11yNode::new(Role::Window, String::new(), Rect::ZERO);
         let mut nodes = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(node) = self.nodes.get(&id) {
+            let node = self
+                .nodes
+                .get(&id)
+                .or_else(|| (id == self.root).then_some(&fallback_root));
+            if let Some(node) = node {
                 let children = clean_children.get(&id).map_or(&[][..], Vec::as_slice);
                 nodes.push((NodeId(id), node.to_accesskit(children)));
             }
@@ -1550,20 +1570,20 @@ mod tests {
     struct NoopTreeChangeHandler;
 
     impl accesskit_consumer::TreeChangeHandler for NoopTreeChangeHandler {
-        fn node_added(&mut self, _node: &accesskit_consumer::Node<'_>) {}
+        fn node_added(&mut self, _node: &accesskit_consumer::NodeRef<'_>) {}
         fn node_updated(
             &mut self,
-            _old_node: &accesskit_consumer::Node<'_>,
-            _new_node: &accesskit_consumer::Node<'_>,
+            _old_node: &accesskit_consumer::NodeRef<'_>,
+            _new_node: &accesskit_consumer::NodeRef<'_>,
         ) {
         }
         fn focus_moved(
             &mut self,
-            _old_node: Option<&accesskit_consumer::Node<'_>>,
-            _new_node: Option<&accesskit_consumer::Node<'_>>,
+            _old_node: Option<&accesskit_consumer::NodeRef<'_>>,
+            _new_node: Option<&accesskit_consumer::NodeRef<'_>>,
         ) {
         }
-        fn node_removed(&mut self, _node: &accesskit_consumer::Node<'_>) {}
+        fn node_removed(&mut self, _node: &accesskit_consumer::NodeRef<'_>) {}
     }
 
     #[test]
@@ -1577,7 +1597,11 @@ mod tests {
         for orphan_id in 100..113 {
             s.upsert(
                 orphan_id,
-                A11yNode::new(Role::Button, format!("Orphan {orphan_id}"), rect(0.0, 0.0, 20.0, 20.0)),
+                A11yNode::new(
+                    Role::Button,
+                    format!("Orphan {orphan_id}"),
+                    rect(0.0, 0.0, 20.0, 20.0),
+                ),
             );
         }
         s.set_children(1, &[2]);
@@ -1605,15 +1629,13 @@ mod tests {
         let delta = s.take_update().expect("reattached node must emit delta");
         let mut handler = NoopTreeChangeHandler;
         consumer.update_and_process_changes(delta, &mut handler);
-        assert_eq!(
-            consumer
-                .state()
-                .node_by_id(NodeId(2))
-                .expect("parent node 2 must exist")
-                .children()
-                .count(),
-            1
-        );
+        let keep_node = consumer
+            .state()
+            .root()
+            .children()
+            .next()
+            .expect("parent node 2 must exist");
+        assert_eq!(keep_node.children().count(), 1);
     }
 
     #[test]
@@ -1629,7 +1651,7 @@ mod tests {
 
         let update = s.take_update().expect("initial snapshot");
         let consumer = accesskit_consumer::Tree::new(update, true);
-        assert!(consumer.state().node_by_id(NodeId(10)).is_some());
+        assert_eq!(consumer.state().root().children().count(), 1);
     }
 
     #[test]
@@ -1644,15 +1666,23 @@ mod tests {
 
         let update = s.take_update().expect("initial snapshot");
         let consumer = accesskit_consumer::Tree::new(update, true);
-        assert_eq!(consumer.state().root().children().count(), 1);
-        assert_eq!(
-            consumer
-                .state()
-                .node_by_id(NodeId(2))
-                .expect("group node")
-                .children()
-                .count(),
-            0
+        let children: Vec<_> = consumer.state().root().children().collect();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].children().count(), 0);
+    }
+
+    #[test]
+    fn take_update_synthesizes_root_when_children_exist_without_explicit_root() {
+        let mut s = Semantics::new(1);
+        s.upsert(
+            5,
+            A11yNode::new(Role::Button, "Submit", rect(0.0, 0.0, 80.0, 24.0)),
         );
+
+        let update = s
+            .take_update()
+            .expect("children without explicit root must emit valid snapshot");
+        let consumer = accesskit_consumer::Tree::new(update, true);
+        assert_eq!(consumer.state().root().children().count(), 1);
     }
 }
