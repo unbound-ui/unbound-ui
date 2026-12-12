@@ -2802,8 +2802,10 @@ mod tests {
                 event: AppEvent,
                 ctx: &mut AppContext,
             ) -> EventOutcome {
-                if let Some(act) = event.action::<TestAction>(ctx) {
-                    self.actions.push(act);
+                if matches!(event, AppEvent::Click { .. }) {
+                    if let Some(act) = event.action::<TestAction>(ctx) {
+                        self.actions.push(act);
+                    }
                 }
                 EventOutcome::new(DirtyFlags::NONE)
             }
