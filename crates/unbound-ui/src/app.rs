@@ -465,6 +465,13 @@ enum PendingContextOp {
     SetTheme(ThemeKind),
     SetTransparencyEnabled(bool),
     SetSurfaceStyle(unbound_theme::SurfaceStyle),
+    SetWindowOuterRect(unbound_platform::ScreenRect),
+    SetWindowMinSize(Option<(u32, u32)>),
+    SetWindowMaxSize(Option<(u32, u32)>),
+    SetWindowMaximized {
+        maximized: bool,
+        normal_bounds: Option<unbound_platform::ScreenRect>,
+    },
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -484,6 +491,8 @@ pub struct AppContext {
     console_drawer_height: f32,
     backdrop_active: bool,
     window_focused: bool,
+    window_maximized: bool,
+    supports_global_window_positioning: bool,
     dirty: bool,
     theme_dirty: bool,
     animation_requested: bool,
@@ -556,6 +565,62 @@ impl AppContext {
     #[must_use]
     pub const fn is_focused(&self) -> bool {
         self.window_focused
+    }
+
+    /// 当前窗口是否处于最大化状态。
+    #[must_use]
+    pub const fn is_maximized(&self) -> bool {
+        self.window_maximized
+    }
+
+    /// 当前窗口后端是否支持客户端显式指定全局屏幕坐标定位。
+    ///
+    /// - Win32 与 X11 返回 `true`；
+    /// - Wayland 返回 `false`（上层应安全降级为仅尺寸调整）。
+    #[must_use]
+    pub const fn supports_global_window_positioning(&self) -> bool {
+        self.supports_global_window_positioning
+    }
+
+    /// 原子设置当前标准窗口外框在屏幕坐标系中的物理矩形（单次系统调用，避免位置与尺寸分步闪烁）。
+    pub fn set_window_outer_rect_current(&mut self, rect: unbound_platform::ScreenRect) {
+        self.pending_ops
+            .push(PendingContextOp::SetWindowOuterRect(rect));
+        self.dirty = true;
+    }
+
+    /// 运行时动态更新当前窗口最小逻辑尺寸（传入 `None` 表示取消最小尺寸限制）。
+    pub fn set_window_min_size(&mut self, min_size: Option<(u32, u32)>) {
+        self.pending_ops
+            .push(PendingContextOp::SetWindowMinSize(min_size));
+    }
+
+    /// 运行时动态更新当前窗口最大逻辑尺寸（传入 `None` 表示取消最大尺寸限制）。
+    pub fn set_window_max_size(&mut self, max_size: Option<(u32, u32)>) {
+        self.pending_ops
+            .push(PendingContextOp::SetWindowMaxSize(max_size));
+    }
+
+    /// 设置当前原生窗口的最大化状态。
+    pub fn set_window_maximized(&mut self, maximized: bool) {
+        self.pending_ops.push(PendingContextOp::SetWindowMaximized {
+            maximized,
+            normal_bounds: None,
+        });
+        self.dirty = true;
+    }
+
+    /// 设置当前原生窗口最大化或还原状态，并可选附带退出最大化时的原子正常态物理外框。
+    pub fn set_window_maximized_with_bounds(
+        &mut self,
+        maximized: bool,
+        normal_bounds: Option<unbound_platform::ScreenRect>,
+    ) {
+        self.pending_ops.push(PendingContextOp::SetWindowMaximized {
+            maximized,
+            normal_bounds,
+        });
+        self.dirty = true;
     }
 
     /// 当前全局 UI 逻辑缩放比例（默认 `1.0`，范围 `1.0..=3.5`）。
@@ -1695,6 +1760,35 @@ impl<A: UnboundApp> RunnerHost<A> {
                 btn.emit_laid_out(node_id, rect, ctrl, &(), &mut text_ctx)
             };
             canvas.widget(out);
+        }
+    }
+
+    /// 将高层 [`AppContext`] 排队的原生窗口几何与约束意图直接派发至底层 [`PlatformWindow`]。
+    fn flush_window_ops(&mut self, window: &unbound_platform::NativeWindow) {
+        if self.ctx.pending_ops.is_empty() {
+            return;
+        }
+        let ops = core::mem::take(&mut self.ctx.pending_ops);
+        for op in ops {
+            match op {
+                PendingContextOp::SetWindowOuterRect(rect) => {
+                    window.set_outer_rect(rect);
+                }
+                PendingContextOp::SetWindowMinSize(min_size) => {
+                    window.set_min_size(min_size);
+                }
+                PendingContextOp::SetWindowMaxSize(max_size) => {
+                    window.set_max_size(max_size);
+                }
+                PendingContextOp::SetWindowMaximized {
+                    maximized,
+                    normal_bounds,
+                } => {
+                    window.set_maximized_with_bounds(maximized, normal_bounds);
+                    self.ctx.window_maximized = window.is_maximized();
+                }
+                _ => {}
+            }
         }
     }
 
@@ -3111,6 +3205,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         return Flow::Continue;
                     }
                     self.app.on_click(&mut self.ctx, pos.x, pos.y);
+                    self.flush_window_ops(window);
                     if self.ctx.dirty {
                         state.pacer.request_immediate(Instant::now());
                         window.request_redraw();
@@ -3229,6 +3324,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         return Flow::Continue;
                     }
                     self.app.on_key(&mut self.ctx, &key, self.modifiers, repeat);
+                    self.flush_window_ops(window);
                     if self.ctx.dirty {
                         state.pacer.request_immediate(Instant::now());
                         window.request_redraw();
@@ -3260,8 +3356,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         }
 
+        self.ctx.window_maximized = window.is_maximized();
+        self.ctx.supports_global_window_positioning = window.supports_global_window_positioning();
+
         // 让应用同步检查后台线程推送的脏状态（非阻塞）。
         self.app.poll_updates(&mut self.ctx);
+        self.flush_window_ops(window);
 
         let now = Instant::now();
         let dt_secs = self.last_frame_instant.replace(now).map_or(0.0, |prev| {
@@ -3567,6 +3667,10 @@ fn run_app_headless<A: UnboundApp>(
         console_drawer_height: 0.0,
         backdrop_active: false,
         window_focused: true,
+        window_maximized: false,
+        supports_global_window_positioning:
+            unbound_platform::FloatingWindowCapabilities::current_platform()
+                .supports_global_positioning,
         dirty: true,
         theme_dirty: false,
         animation_requested: false,
@@ -3849,6 +3953,10 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         console_drawer_height: 0.0,
         backdrop_active: false,
         window_focused: true,
+        window_maximized: false,
+        supports_global_window_positioning:
+            unbound_platform::FloatingWindowCapabilities::current_platform()
+                .supports_global_positioning,
         dirty: true,
         theme_dirty: true,
         animation_requested: false,
@@ -3972,6 +4080,10 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             console_drawer_height: 0.0,
             backdrop_active: false,
             window_focused: true,
+            window_maximized: false,
+            supports_global_window_positioning:
+                unbound_platform::FloatingWindowCapabilities::current_platform()
+                    .supports_global_positioning,
             dirty: true,
             theme_dirty: false,
             animation_requested: false,
@@ -4022,6 +4134,9 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.transparency_enabled = rt_ctx.transparency_enabled();
         self.ui_ctx.surface_style = rt_ctx.surface_style();
         self.ui_ctx.window_focused = rt_ctx.window_focused;
+        self.ui_ctx.window_maximized = rt_ctx.window_maximized;
+        self.ui_ctx.supports_global_window_positioning =
+            rt_ctx.supports_global_window_positioning();
         self.ui_ctx.scale_osd.set_config(rt_ctx.scale_osd_config());
         self.ui_ctx.scale_osd.sync_scale_silent(rt_ctx.ui_scale);
         let _ = self.ui_ctx.scale_osd.take_dirty();
@@ -4060,6 +4175,21 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 }
                 PendingContextOp::SetSurfaceStyle(style) => {
                     rt_ctx.set_surface_style(style);
+                }
+                PendingContextOp::SetWindowOuterRect(rect) => {
+                    rt_ctx.set_window_outer_rect_current(rect);
+                }
+                PendingContextOp::SetWindowMinSize(min_size) => {
+                    rt_ctx.set_window_min_size(min_size);
+                }
+                PendingContextOp::SetWindowMaxSize(max_size) => {
+                    rt_ctx.set_window_max_size(max_size);
+                }
+                PendingContextOp::SetWindowMaximized {
+                    maximized,
+                    normal_bounds,
+                } => {
+                    rt_ctx.set_window_maximized_with_bounds(maximized, normal_bounds);
                 }
             }
         }
@@ -4213,6 +4343,8 @@ mod tests {
             console_drawer_height: 0.0,
             backdrop_active: false,
             window_focused: true,
+            window_maximized: false,
+            supports_global_window_positioning: true,
             dirty: false,
             theme_dirty: false,
             animation_requested: false,
@@ -4552,6 +4684,8 @@ mod tests {
             console_drawer_height: 0.0,
             backdrop_active: false,
             window_focused: true,
+            window_maximized: false,
+            supports_global_window_positioning: true,
             dirty: false,
             theme_dirty: false,
             animation_requested: false,
@@ -4654,5 +4788,60 @@ mod tests {
                 .expect_err("run_app_headless must reject --offscreen");
             assert!(err.contains("--offscreen"), "unexpected error: {err}");
         }
+    }
+
+    #[test]
+    fn facade_app_context_forwards_atomic_bounds_constraints_and_capabilities() {
+        struct BoundsFacadeApp;
+        impl UnboundApp for BoundsFacadeApp {
+            fn title(&self) -> &str {
+                "BoundsFacade"
+            }
+            fn poll_updates(&mut self, ctx: &mut AppContext) {
+                assert!(ctx.supports_global_window_positioning());
+                assert!(!ctx.is_maximized());
+                ctx.set_window_outer_rect_current(unbound_platform::ScreenRect::new(
+                    240, 120, 1280, 720,
+                ));
+                ctx.set_window_min_size(Some((640, 400)));
+                ctx.set_window_max_size(Some((1920, 1080)));
+                ctx.set_window_maximized_with_bounds(
+                    false,
+                    Some(unbound_platform::ScreenRect::new(100, 80, 1000, 700)),
+                );
+            }
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+
+        let adapter = FacadeAppAdapter::new(AppConfig::default(), BoundsFacadeApp);
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(800.0, 600.0));
+        rt.sync_supports_global_window_positioning(true);
+        let _ = rt.frame(0.0);
+
+        let cmds = rt.drain_window_commands();
+        assert_eq!(
+            cmds,
+            vec![
+                unbound_app::WindowCommand::SetOuterRect(unbound_platform::ScreenRect::new(
+                    240, 120, 1280, 720,
+                )),
+                unbound_app::WindowCommand::SetMinSize(Some((640, 400))),
+                unbound_app::WindowCommand::SetMaxSize(Some((1920, 1080))),
+                unbound_app::WindowCommand::SetMaximized {
+                    maximized: false,
+                    normal_bounds: Some(unbound_platform::ScreenRect::new(100, 80, 1000, 700)),
+                },
+            ]
+        );
+
+        // 同步 Wayland 能力标志与最大化状态后，门面 AppContext 应即时反映。
+        rt.sync_supports_global_window_positioning(false);
+        rt.sync_window_maximized(true);
+        let _ = rt.dispatch(unbound_app::AppEvent::PointerMove {
+            pos: Vec2::new(10.0, 10.0),
+            hovered: None,
+        });
+        assert!(!rt.app().ui_context().supports_global_window_positioning());
+        assert!(rt.app().ui_context().is_maximized());
     }
 }

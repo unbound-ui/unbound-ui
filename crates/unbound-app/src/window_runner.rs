@@ -1245,8 +1245,20 @@ impl<A: Application> WindowedRunner<A> {
                 crate::WindowCommand::SetInnerSize { width, height } => {
                     window.set_inner_size(width, height);
                 }
-                crate::WindowCommand::SetMaximized(maximized) => {
-                    window.set_maximized(maximized);
+                crate::WindowCommand::SetOuterRect(rect) => {
+                    window.set_outer_rect(rect);
+                }
+                crate::WindowCommand::SetMinSize(min_size) => {
+                    window.set_min_size(min_size);
+                }
+                crate::WindowCommand::SetMaxSize(max_size) => {
+                    window.set_max_size(max_size);
+                }
+                crate::WindowCommand::SetMaximized {
+                    maximized,
+                    normal_bounds,
+                } => {
+                    window.set_maximized_with_bounds(maximized, normal_bounds);
                 }
                 crate::WindowCommand::SetAlwaysOnTop(topmost) => {
                     let effective = topmost && window.capabilities().supports_topmost;
@@ -3015,6 +3027,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.runtime.context_mut().window_maximized = window.is_maximized();
         self.runtime.context_mut().window_always_on_top = window.is_always_on_top();
         self.runtime.context_mut().window_fullscreen = window.is_fullscreen();
+        self.runtime
+            .sync_supports_global_window_positioning(window.supports_global_window_positioning());
 
         // 3. 原生托管控制面网关与宿主帧回调先于运行时推进执行。
         #[cfg(feature = "control-plane")]

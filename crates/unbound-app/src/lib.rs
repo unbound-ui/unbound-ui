@@ -1914,6 +1914,8 @@ pub struct AppContext {
     pub window_fullscreen: bool,
     /// 当前原生窗口是否被完全遮挡或虚拟桌面隐藏（由窗口运行器自动同步）。
     pub window_occluded: bool,
+    /// 当前窗口后端是否支持客户端显式指定全局屏幕坐标定位（Win32/X11 为 `true`，Wayland 为 `false`）。
+    pub supports_global_window_positioning: bool,
     /// 操作系统物理显示 DPI 缩放比（第 1 层缩放，默认 `1.0`）。
     pub os_scale: f32,
     /// 全局 7 档 UI 逻辑缩放因子（第 2 层缩放，默认 `1.0`，范围 `0.75..=2.0`）。
@@ -2159,6 +2161,9 @@ impl AppContext {
             active_title_bar_height: 0.0,
             window_fullscreen: false,
             window_occluded: false,
+            supports_global_window_positioning:
+                unbound_platform::FloatingWindowCapabilities::current_platform()
+                    .supports_global_positioning,
             os_scale: 1.0,
             ui_scale: 1.0,
             physical_viewport: viewport,
@@ -3761,10 +3766,56 @@ impl AppContext {
             .push(WindowCommand::SetInnerSize { width, height });
     }
 
+    /// 原子设置当前标准窗口外框在屏幕坐标系中的物理矩形（单次系统调用，避免位置与尺寸分步闪烁）。
+    pub fn set_window_outer_rect_current(&mut self, rect: unbound_platform::ScreenRect) {
+        self.pending_window_commands
+            .push(WindowCommand::SetOuterRect(rect));
+    }
+
+    /// 运行时动态更新当前窗口最小逻辑尺寸（传入 `None` 表示取消最小尺寸限制）。
+    pub fn set_window_min_size(&mut self, min_size: Option<(u32, u32)>) {
+        self.pending_window_commands
+            .push(WindowCommand::SetMinSize(min_size));
+    }
+
+    /// 运行时动态更新当前窗口最大逻辑尺寸（传入 `None` 表示取消最大尺寸限制）。
+    pub fn set_window_max_size(&mut self, max_size: Option<(u32, u32)>) {
+        self.pending_window_commands
+            .push(WindowCommand::SetMaxSize(max_size));
+    }
+
     /// 设置当前原生窗口的最大化状态。
     pub fn set_window_maximized(&mut self, maximized: bool) {
         self.pending_window_commands
-            .push(WindowCommand::SetMaximized(maximized));
+            .push(WindowCommand::SetMaximized {
+                maximized,
+                normal_bounds: None,
+            });
+    }
+
+    /// 设置当前原生窗口最大化或还原状态，并可选附带正常态物理外框。
+    ///
+    /// 当 `maximized == false` 且 `normal_bounds` 为 `Some(rect)` 时，Win32 走
+    /// `SetWindowPlacement` 单帧无闪烁直落目标外框。
+    pub fn set_window_maximized_with_bounds(
+        &mut self,
+        maximized: bool,
+        normal_bounds: Option<unbound_platform::ScreenRect>,
+    ) {
+        self.pending_window_commands
+            .push(WindowCommand::SetMaximized {
+                maximized,
+                normal_bounds,
+            });
+    }
+
+    /// 当前窗口后端是否支持客户端显式指定全局屏幕坐标定位。
+    ///
+    /// - Win32 与 X11 返回 `true`；
+    /// - Wayland 返回 `false`（上层应安全降级为仅尺寸调整）。
+    #[must_use]
+    pub const fn supports_global_window_positioning(&self) -> bool {
+        self.supports_global_window_positioning
     }
 
     /// Requests toggling runtime always-on-top for the current window (standard or floating).
@@ -13351,8 +13402,19 @@ pub enum WindowCommand {
     SetOuterPosition { x: i32, y: i32 },
     /// 设置当前原生窗口客户区物理像素尺寸。
     SetInnerSize { width: u32, height: u32 },
-    /// 设置当前原生窗口最大化或还原状态。
-    SetMaximized(bool),
+    /// 单帧原子设置当前标准窗口外框物理矩形（屏幕物理像素）。
+    SetOuterRect(unbound_platform::ScreenRect),
+    /// 运行时动态更新当前窗口最小逻辑尺寸（`None` 表示取消最小尺寸限制）。
+    SetMinSize(Option<(u32, u32)>),
+    /// 运行时动态更新当前窗口最大逻辑尺寸（`None` 表示取消最大尺寸限制）。
+    SetMaxSize(Option<(u32, u32)>),
+    /// 设置当前原生窗口最大化或还原状态，并可选附带正常态物理外框（Win32 单帧无闪烁落位）。
+    SetMaximized {
+        /// 目标最大化状态。
+        maximized: bool,
+        /// 可选正常态物理外框；退出最大化时直接落位至该矩形。
+        normal_bounds: Option<unbound_platform::ScreenRect>,
+    },
     /// Toggles runtime always-on-top for the current window (standard or floating).
     SetAlwaysOnTop(bool),
     /// 设置当前原生窗口的物理像素裁剪区域；`None` 表示清除裁剪并恢复完整窗口外形。
@@ -21481,6 +21543,43 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::SetOuterPosition { x, y });
     }
 
+    /// 原子设置当前标准窗口外框物理矩形（单次系统调用，避免双帧闪烁）。
+    pub fn set_window_outer_rect_current(&mut self, rect: unbound_platform::ScreenRect) {
+        self.window_commands.push(WindowCommand::SetOuterRect(rect));
+    }
+
+    /// 运行时动态更新当前窗口最小逻辑尺寸（`None` 表示取消限制）。
+    pub fn set_window_min_size(&mut self, min_size: Option<(u32, u32)>) {
+        self.window_commands
+            .push(WindowCommand::SetMinSize(min_size));
+    }
+
+    /// 运行时动态更新当前窗口最大逻辑尺寸（`None` 表示取消限制）。
+    pub fn set_window_max_size(&mut self, max_size: Option<(u32, u32)>) {
+        self.window_commands
+            .push(WindowCommand::SetMaxSize(max_size));
+    }
+
+    /// 设置当前原生窗口最大化或还原状态。
+    pub fn set_window_maximized(&mut self, maximized: bool) {
+        self.window_commands.push(WindowCommand::SetMaximized {
+            maximized,
+            normal_bounds: None,
+        });
+    }
+
+    /// 设置当前原生窗口最大化或还原状态，并可选附带正常态物理外框（无闪烁退最大化落位）。
+    pub fn set_window_maximized_with_bounds(
+        &mut self,
+        maximized: bool,
+        normal_bounds: Option<unbound_platform::ScreenRect>,
+    ) {
+        self.window_commands.push(WindowCommand::SetMaximized {
+            maximized,
+            normal_bounds,
+        });
+    }
+
     /// Requests toggling runtime always-on-top for the current window (standard or floating).
     pub fn set_always_on_top(&mut self, topmost: bool) {
         self.window_commands
@@ -22165,6 +22264,32 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub const fn is_fullscreen(&self) -> bool {
         self.ctx.window_fullscreen
+    }
+
+    /// 同步运行时的最大化状态快照，并在变化时触发视图重绘。
+    pub fn sync_window_maximized(&mut self, maximized: bool) {
+        if self.ctx.window_maximized != maximized {
+            self.ctx.window_maximized = maximized;
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
+        }
+    }
+
+    /// 返回当前窗口是否处于最大化状态。
+    #[must_use]
+    pub const fn is_maximized(&self) -> bool {
+        self.ctx.window_maximized
+    }
+
+    /// 同步当前窗口后端是否支持客户端显式指定全局屏幕坐标定位。
+    pub fn sync_supports_global_window_positioning(&mut self, supported: bool) {
+        self.ctx.supports_global_window_positioning = supported;
+    }
+
+    /// 返回当前窗口后端是否支持客户端显式指定全局屏幕坐标定位。
+    #[must_use]
+    pub const fn supports_global_window_positioning(&self) -> bool {
+        self.ctx.supports_global_window_positioning
     }
 
     /// 按 `(z_order, seq)` 最大值确定性选取当前帧的主标题栏绑定。
@@ -27851,7 +27976,16 @@ mod tests {
                         ctx.set_window_visible(false);
                         ctx.activate_window_foreground();
                         ctx.set_window_bounds(100, 200, 1280, 720);
+                        ctx.set_window_outer_rect_current(unbound_platform::ScreenRect::new(
+                            120, 220, 1280, 720,
+                        ));
+                        ctx.set_window_min_size(Some((640, 400)));
+                        ctx.set_window_max_size(Some((1920, 1080)));
                         ctx.set_window_maximized(true);
+                        ctx.set_window_maximized_with_bounds(
+                            false,
+                            Some(unbound_platform::ScreenRect::new(80, 90, 1000, 700)),
+                        );
                         ctx.set_taskbar_progress(
                             40,
                             100,
@@ -27898,7 +28032,17 @@ mod tests {
                     width: 1280,
                     height: 720,
                 },
-                WindowCommand::SetMaximized(true),
+                WindowCommand::SetOuterRect(unbound_platform::ScreenRect::new(120, 220, 1280, 720)),
+                WindowCommand::SetMinSize(Some((640, 400))),
+                WindowCommand::SetMaxSize(Some((1920, 1080))),
+                WindowCommand::SetMaximized {
+                    maximized: true,
+                    normal_bounds: None,
+                },
+                WindowCommand::SetMaximized {
+                    maximized: false,
+                    normal_bounds: Some(unbound_platform::ScreenRect::new(80, 90, 1000, 700)),
+                },
                 WindowCommand::SetTaskbarProgress {
                     completed: 40,
                     total: 100,
