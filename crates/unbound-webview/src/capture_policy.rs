@@ -16,6 +16,30 @@ pub enum OffscreenCaptureTier {
     StagingReadbackL2,
 }
 
+/// 离屏捕获 RGBA8 CPU 回读策略。
+///
+/// 用于控制当 L1 共享显存路径激活时，是否仍然同步产出 CPU 可消费的 RGBA8 帧供
+/// `WebViewHost::take_latest_frame()` 使用，避免上层未接入 L1 导入时出现静默白屏。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CaptureReadbackPolicy {
+    /// 默认策略：始终保障 `take_latest_frame()` 稳定产出有效 RGBA8 帧（即便 L1 共享纹理已激活）。
+    #[default]
+    AlwaysRgba8,
+    /// L1 零拷贝优先：仅在 L1 不可用或降级至 L2 时执行 Staging CPU 回读。
+    L1ZeroCopyPreferred,
+}
+
+impl CaptureReadbackPolicy {
+    /// 判断在给定 L1 共享租约是否激活的情况下，当前帧是否需要执行 L2 Staging RGBA8 回读。
+    #[must_use]
+    pub const fn should_readback_rgba8(self, l1_lease_active: bool) -> bool {
+        match self {
+            Self::AlwaysRgba8 => true,
+            Self::L1ZeroCopyPreferred => !l1_lease_active,
+        }
+    }
+}
+
 /// 判定是否启用 L1 共享显存零拷贝路径的输入条件快照。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct L1InteropEligibility {

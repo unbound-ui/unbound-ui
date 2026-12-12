@@ -17,6 +17,16 @@ pub enum WebViewError {
     UnsupportedPlatform,
     /// 当前平台缺少必需的 WebView 运行时。
     MissingRuntime,
+    /// 当前线程 COM / WinRT 套间模型不兼容（如在 MTA 线程创建需要 STA 的 WebView 宿主）。
+    ThreadApartmentMismatch {
+        /// 具体套间冲突诊断信息。
+        reason: String,
+    },
+    /// 系统不支持或无法启动离屏图形捕获（如 WGC 不可用）。
+    GraphicsCaptureUnavailable {
+        /// 不可用诊断原因。
+        reason: String,
+    },
     /// 视口尺寸或缩放因子非法。
     InvalidViewport {
         /// 非法宽度。
@@ -28,6 +38,13 @@ pub enum WebViewError {
     InvalidUrl {
         /// 传入的原始 URL 字符串。
         url: String,
+        /// 校验失败原因。
+        reason: String,
+    },
+    /// 虚拟主机名或映射目录非法。
+    InvalidVirtualHost {
+        /// 传入的虚拟主机名。
+        host_name: String,
         /// 校验失败原因。
         reason: String,
     },
@@ -57,7 +74,7 @@ pub enum WebViewError {
         /// 失败原因描述。
         reason: String,
     },
-    /// 鼠标或输入事件转发被拒绝。
+    /// 鼠标或键盘输入事件转发被拒绝。
     InputRejected {
         /// 拒绝原因描述。
         reason: String,
@@ -83,11 +100,20 @@ impl fmt::Display for WebViewError {
                 f.write_str("webview host is unsupported on this platform")
             }
             Self::MissingRuntime => f.write_str("required webview runtime is missing"),
+            Self::ThreadApartmentMismatch { reason } => {
+                write!(f, "webview thread apartment mismatch: {reason}")
+            }
+            Self::GraphicsCaptureUnavailable { reason } => {
+                write!(f, "webview graphics capture unavailable: {reason}")
+            }
             Self::InvalidViewport { width, height } => {
                 write!(f, "invalid webview viewport dimensions: {width}x{height}")
             }
             Self::InvalidUrl { url, reason } => {
                 write!(f, "invalid webview url '{url}': {reason}")
+            }
+            Self::InvalidVirtualHost { host_name, reason } => {
+                write!(f, "invalid webview virtual host '{host_name}': {reason}")
             }
             Self::UnsupportedCapability { capability } => {
                 write!(f, "webview host does not support capability: {capability}")
