@@ -1553,7 +1553,10 @@ mod tests {
         // 仅声明 `prefer_native_popup(true)` 但仍在主窗内联绘制时，禁止静态降级，保持继承全局材质。
         let native = base.clone().with_prefer_native_popup(true);
         assert_eq!(native.resolve_surface_override(0, false), None);
-        assert_eq!(native.resolve_surface_override_for_host(0, false, false), None);
+        assert_eq!(
+            native.resolve_surface_override_for_host(0, false, false),
+            None
+        );
         // 仅当真正脱离主窗由独立原生子窗独立绘制时，才自动降级为 Translucent。
         assert_eq!(
             native.resolve_surface_override_for_host(0, false, true),

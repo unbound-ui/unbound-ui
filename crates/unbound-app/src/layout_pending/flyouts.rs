@@ -321,9 +321,8 @@ impl<A: Application> AppRuntime<A> {
         let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
             FxHashMap::default();
         for (p, assign) in active_surviving.iter().zip(assignments.iter()) {
-            let rendered_in_native_popup = self
-                .detached_native_popup_overlays
-                .contains(&p.overlay_key);
+            let rendered_in_native_popup =
+                self.detached_native_popup_overlays.contains(&p.overlay_key);
             let resolved_override = resolve_flyout_surface_override(
                 p.explicit_surface_override,
                 assign.tier_rank,

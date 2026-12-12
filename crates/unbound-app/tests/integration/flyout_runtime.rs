@@ -54,7 +54,7 @@ struct FlyoutTestState {
     side_text_probe_node: Cell<Option<NodeId>>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum FlyoutTestMode {
     #[default]
     SingleAnchored,
