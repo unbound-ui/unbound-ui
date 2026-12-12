@@ -680,6 +680,120 @@ fn upload_pixels_to_image(
     upload_result
 }
 
+/// 将 RGBA8 像素上传命令直接录制到启动合并批次中（零中间 `queue_wait_idle`）。
+#[allow(dead_code)]
+pub(crate) fn record_upload_rgba8_to_image(
+    gpu: &Gpu,
+    batch: &mut crate::device::StartupUploadBatch<'_>,
+    image: vk::Image,
+    desc: ManagedExternalTextureDesc,
+    old_layout: vk::ImageLayout,
+    pixels: &[u8],
+) -> Result<(), GpuError> {
+    let expected = desc.total_bytes() as usize;
+    if pixels.len() != expected {
+        return Err(GpuError::InvalidArgument(format!(
+            "external texture pixel length mismatch: expected {expected} bytes, got {}",
+            pixels.len()
+        )));
+    }
+    let staging = gpu.create_buffer(
+        expected as u64,
+        vk::BufferUsageFlags::TRANSFER_SRC,
+        MemoryKind::HostVisible,
+        "external-texture-startup-staging",
+    )?;
+    let Some(dst) = staging.host_ptr(0) else {
+        // SAFETY: 暂存缓冲区尚未被命令缓冲区引用。
+        unsafe { gpu.destroy_buffer(&staging) };
+        return Err(GpuError::Allocation(
+            "external texture staging buffer is not host-mapped".into(),
+        ));
+    };
+    let mut regions = Vec::with_capacity(desc.mip_levels as usize);
+    let mut buffer_offset = 0u64;
+    for level in 0..desc.mip_levels {
+        let Some((mip_w, mip_h)) = desc.mip_extent(level) else {
+            // SAFETY: 暂存缓冲区尚未被命令缓冲区引用。
+            unsafe { gpu.destroy_buffer(&staging) };
+            return Err(GpuError::InvalidArgument(format!(
+                "invalid mip level {level} for external texture"
+            )));
+        };
+        regions.push(
+            vk::BufferImageCopy::default()
+                .buffer_offset(buffer_offset)
+                .buffer_row_length(0)
+                .buffer_image_height(0)
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .mip_level(level)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                )
+                .image_extent(vk::Extent3D {
+                    width: mip_w,
+                    height: mip_h,
+                    depth: 1,
+                }),
+        );
+        buffer_offset += u64::from(mip_w) * u64::from(mip_h) * 4;
+    }
+    let (src_stage, src_access) = if old_layout == vk::ImageLayout::UNDEFINED {
+        (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
+    } else {
+        (
+            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+        )
+    };
+    let to_copy = [external_image_barrier(
+        image,
+        old_layout,
+        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        src_stage,
+        src_access,
+        vk::PipelineStageFlags2::COPY,
+        vk::AccessFlags2::TRANSFER_WRITE,
+        desc.mip_levels,
+    )];
+    let to_shader_read = [external_image_barrier(
+        image,
+        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        vk::PipelineStageFlags2::COPY,
+        vk::AccessFlags2::TRANSFER_WRITE,
+        vk::PipelineStageFlags2::FRAGMENT_SHADER,
+        vk::AccessFlags2::SHADER_SAMPLED_READ,
+        desc.mip_levels,
+    )];
+    let cmd = batch.cmd();
+    // SAFETY: `dst` 指向已映射暂存缓冲区，`cmd` 处于合法录制状态，暂存缓冲由 `batch` 托管至提交完成。
+    unsafe {
+        core::ptr::copy_nonoverlapping(pixels.as_ptr(), dst, pixels.len());
+        gpu.flush(&staging, 0, expected as u64);
+        gpu.device.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().image_memory_barriers(&to_copy),
+        );
+        gpu.device.cmd_copy_buffer_to_image(
+            cmd,
+            staging.raw,
+            image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &regions,
+        );
+        gpu.device.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default().image_memory_barriers(&to_shader_read),
+        );
+    }
+    batch.track_staging(staging);
+    batch.mark_recorded();
+    Ok(())
+}
+
 /// 托管外部纹理子管理器：维护活跃纹理表、Win32 导入纹理表与按帧代次延迟销毁队列。
 #[derive(Debug, Default)]
 pub(crate) struct ExternalTextureManager {

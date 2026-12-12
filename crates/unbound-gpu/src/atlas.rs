@@ -988,6 +988,290 @@ impl AtlasSet {
         Ok(())
     }
 
+    /// 将尚未初始化的 R8/RGBA8 第 0 页清零并转换至着色器可读布局，直接录制到启动合并批次中。
+    ///
+    /// 该路径不触发 `queue_wait_idle`，可与占位纹理清白及首帧字形/图标上传共用单次命令提交。
+    pub fn record_init_first_pages(
+        &self,
+        gpu: &Gpu,
+        batch: &mut crate::device::StartupUploadBatch<'_>,
+    ) {
+        let mut pending: Vec<(AtlasKind, vk::Image)> = Vec::with_capacity(2);
+        for kind in [AtlasKind::R8, AtlasKind::Rgba8] {
+            if let Some((image, layout)) = self.get(kind).page_image_and_layout(0)
+                && layout == vk::ImageLayout::UNDEFINED
+            {
+                pending.push((kind, image));
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        let cmd = batch.cmd();
+        let to_clear: Vec<vk::ImageMemoryBarrier2> = pending
+            .iter()
+            .map(|&(_, image)| {
+                vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::NONE)
+                    .src_access_mask(vk::AccessFlags2::NONE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::CLEAR)
+                    .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_mip_level(0)
+                            .level_count(1)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    )
+            })
+            .collect();
+        let to_read: Vec<vk::ImageMemoryBarrier2> = pending
+            .iter()
+            .map(|&(_, image)| {
+                vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
+                    .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                    .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_mip_level(0)
+                            .level_count(1)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    )
+            })
+            .collect();
+        let clear_range = [vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1)];
+        // SAFETY: `cmd` 处于合法录制状态且首页图像均由本图集持有。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_clear),
+            );
+            for &(_, image) in &pending {
+                gpu.device.cmd_clear_color_image(
+                    cmd,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &vk::ClearColorValue {
+                        float32: [0.0, 0.0, 0.0, 0.0],
+                    },
+                    &clear_range,
+                );
+            }
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+            );
+        }
+        for (kind, _) in pending {
+            self.get(kind)
+                .set_layout(0, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        }
+        batch.mark_recorded();
+    }
+
+    /// 将一批图集矩形上传录制到启动合并批次 `batch` 中，避免触发中间 `queue_wait_idle`。
+    ///
+    /// 临时暂存缓冲区由 `batch` 托管，并在调用 [`crate::device::StartupUploadBatch::finish`]
+    /// 单次提交完成后统一销毁。
+    ///
+    /// # Errors
+    /// 上传参数非法、按需分页分配失败或暂存缓冲区创建失败时返回 [`GpuError`]。
+    pub fn record_upload_batch(
+        &self,
+        gpu: &Gpu,
+        batch: &mut crate::device::StartupUploadBatch<'_>,
+        updates: &[AtlasUpload],
+    ) -> Result<(), GpuError> {
+        let plan = plan_batch(|kind| self.get(kind).layers(), updates)?;
+        let BatchPlan {
+            offsets,
+            total,
+            layers,
+        } = plan;
+        if total == 0 {
+            return Ok(());
+        }
+
+        let mut page_targets: Vec<(AtlasKind, u32, vk::Image, vk::ImageLayout)> =
+            Vec::with_capacity(layers.len());
+        for &(kind, layer) in &layers {
+            let atlas = self.get(kind);
+            atlas.ensure_page_allocated(gpu, layer)?;
+            let Some((image, layout)) = atlas.page_image_and_layout(layer) else {
+                return Err(GpuError::Allocation(format!(
+                    "atlas page ({kind:?}, {layer}) missing after allocation"
+                )));
+            };
+            page_targets.push((kind, layer, image, layout));
+        }
+
+        let staging = gpu.create_buffer(
+            total,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            MemoryKind::HostVisible,
+            "atlas-startup-batch-staging",
+        )?;
+        let Some(base) = staging.host_ptr(0) else {
+            // SAFETY: 暂存缓冲区尚未被任何命令缓冲区引用。
+            unsafe { gpu.destroy_buffer(&staging) };
+            return Err(GpuError::Allocation("atlas staging not mapped".into()));
+        };
+        // SAFETY: 本次拷贝写入全部位于 `[0, total)` 范围内且暂存缓冲区独占。
+        unsafe {
+            for (index, upload) in updates.iter().enumerate() {
+                let Some(offset) = offsets[index] else {
+                    continue;
+                };
+                let expected = upload.expected_len();
+                core::ptr::copy_nonoverlapping(
+                    upload.data.as_ptr(),
+                    base.add(offset as usize),
+                    expected,
+                );
+            }
+            gpu.flush(&staging, 0, total);
+        }
+
+        let cmd = batch.cmd();
+        let staging_raw = staging.raw;
+        // SAFETY: `cmd` 处于录制状态，暂存缓冲区由 `batch` 托管至提交完成。
+        unsafe {
+            let to_copy: Vec<vk::ImageMemoryBarrier2> = page_targets
+                .iter()
+                .map(|&(_, _, image, old_layout)| {
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(if old_layout == vk::ImageLayout::UNDEFINED {
+                            vk::PipelineStageFlags2::NONE
+                        } else {
+                            vk::PipelineStageFlags2::FRAGMENT_SHADER
+                        })
+                        .src_access_mask(if old_layout == vk::ImageLayout::UNDEFINED {
+                            vk::AccessFlags2::NONE
+                        } else {
+                            vk::AccessFlags2::SHADER_SAMPLED_READ
+                        })
+                        .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                        .old_layout(old_layout)
+                        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(image)
+                        .subresource_range(
+                            vk::ImageSubresourceRange::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .base_mip_level(0)
+                                .level_count(1)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                })
+                .collect();
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_copy),
+            );
+
+            for (index, upload) in updates.iter().enumerate() {
+                if upload.width == 0 || upload.height == 0 {
+                    continue;
+                }
+                let Some(offset) = offsets[index] else {
+                    continue;
+                };
+                let Some(&(_, _, image, _)) = page_targets
+                    .iter()
+                    .find(|&&(k, l, _, _)| k == upload.kind && l == upload.layer)
+                else {
+                    continue;
+                };
+                gpu.device.cmd_copy_buffer_to_image(
+                    cmd,
+                    staging_raw,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[vk::BufferImageCopy::default()
+                        .buffer_offset(offset)
+                        .buffer_row_length(0)
+                        .buffer_image_height(0)
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .mip_level(0)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                        .image_offset(vk::Offset3D {
+                            x: upload.x as i32,
+                            y: upload.y as i32,
+                            z: 0,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: upload.width,
+                            height: upload.height,
+                            depth: 1,
+                        })],
+                );
+            }
+
+            let to_read: Vec<vk::ImageMemoryBarrier2> = page_targets
+                .iter()
+                .map(|&(_, _, image, _)| {
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                        .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                        .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(image)
+                        .subresource_range(
+                            vk::ImageSubresourceRange::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .base_mip_level(0)
+                                .level_count(1)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                })
+                .collect();
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+            );
+        }
+
+        batch.track_staging(staging);
+        batch.mark_recorded();
+        for (kind, layer) in layers {
+            self.get(kind)
+                .set_layout(layer, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        }
+        Ok(())
+    }
+
     /// 从图集的指定已分配页回读一个矩形区域的纹素。
     ///
     /// 用于调试验证：证明像素已真正写入 GPU 图像而非仅停留在暂存缓冲区。
