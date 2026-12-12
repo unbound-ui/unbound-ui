@@ -1259,7 +1259,7 @@ impl Application for ContextMenuTooltipApp {
         match event {
             AppEvent::ContextMenuQuickAction { menu, item_id } if menu == TIP_MENU_KEY => {
                 let token = self.service.session_token();
-                if self.service.activate_by_id(&item_id, token).is_some() {
+                if self.service.activate_by_id(item_id.as_str(), token).is_some() {
                     self.quick_clicks += 1;
                     return EventOutcome::stopping(DirtyFlags::ALL);
                 }
