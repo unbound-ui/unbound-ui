@@ -1,0 +1,61 @@
+[package]
+name = "unbound-webview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Cross-platform WebView host abstraction, capabilities, runtime probing, zero-dependency MockWebViewHost, and Windows WebView2 dual-mode host for Unbound UI"
+
+[features]
+default = ["mock"]
+# 启用全平台零依赖离线测试桩 MockWebViewHost
+mock = []
+# 启用 Windows WebView2 双模式宿主后端（单 CompositionController + WGC + 零重载热切）
+webview2 = [
+    "dep:webview2-com",
+    "dep:windows",
+    "dep:windows-core",
+    "dep:windows-numerics",
+    "dep:unbound-gpu",
+    "dep:unbound-platform",
+]
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+unbound-gpu = { workspace = true, optional = true }
+unbound-platform = { workspace = true, optional = true }
+webview2-com = { workspace = true, optional = true }
+windows-core = { workspace = true, optional = true }
+windows-numerics = { workspace = true, optional = true }
+windows = { workspace = true, optional = true, features = [
+    "Foundation",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "System",
+    "UI_Composition",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

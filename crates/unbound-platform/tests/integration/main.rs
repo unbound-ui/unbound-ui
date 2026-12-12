@@ -4,5 +4,6 @@
 //! 可通过 `cargo test -p unbound-platform --test integration <模块名>` 按模块过滤。
 
 mod a11y_roundtrip;
+mod child_window_host_contract;
 mod clipboard;
 mod rotated_cursor_cache_contract;

@@ -144,6 +144,25 @@ pub fn clamp_popup_to_work_area(desired: ScreenRect, work_area: ScreenRect) -> S
     )
 }
 
+/// 判断两个屏幕物理像素矩形是否存在非空交集（用于子窗口 Airspace 避让碰撞判定）。
+#[must_use]
+pub const fn screen_rects_intersect(a: ScreenRect, b: ScreenRect) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let a_left = a.x as i64;
+    let a_top = a.y as i64;
+    let a_right = a_left + a.width as i64;
+    let a_bottom = a_top + a.height as i64;
+
+    let b_left = b.x as i64;
+    let b_top = b.y as i64;
+    let b_right = b_left + b.width as i64;
+    let b_bottom = b_top + b.height as i64;
+
+    a_left < b_right && a_right > b_left && a_top < b_bottom && a_bottom > b_top
+}
+
 /// 已挂载的原生弹出窗注册表条目。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PopupHostEntry {
@@ -247,6 +266,49 @@ impl PopupHostRegistry {
     /// 按注册顺序遍历全部活跃弹出窗。
     pub fn iter(&self) -> impl Iterator<Item = &PopupHostEntry> {
         self.entries.iter()
+    }
+
+    /// 检查指定宿主窗口名下是否存在活跃的原生弹出窗。
+    #[must_use]
+    pub fn has_active_for_owner(&self, owner: WindowId) -> bool {
+        self.entries.iter().any(|entry| entry.owner == owner)
+    }
+
+    /// 遍历归属指定宿主窗口的全部活跃原生弹出窗。
+    pub fn active_for_owner(&self, owner: WindowId) -> impl Iterator<Item = &PopupHostEntry> {
+        self.entries
+            .iter()
+            .filter(move |entry| entry.owner == owner)
+    }
+
+    /// 查询归属指定宿主窗口且与给定屏幕矩形（例如活跃子窗口安全区）相交的弹出窗列表。
+    #[must_use]
+    pub fn popups_overlapping_rect(
+        &self,
+        owner: WindowId,
+        rect: ScreenRect,
+    ) -> Vec<PopupHostEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| {
+                entry.owner == owner && screen_rects_intersect(entry.config.screen_rect, rect)
+            })
+            .copied()
+            .collect()
+    }
+
+    /// 协同活跃嵌入式子窗口同步单个原生弹出窗：
+    /// 当归属宿主存在活跃子窗口时自动强制 `topmost = true`，确保弹出窗稳定浮于子窗口之上。
+    pub fn sync_popup_above_child_windows(
+        &mut self,
+        id: u64,
+        mut config: PopupWindowConfig,
+        owner_has_active_child: bool,
+    ) -> Option<PopupSyncAction> {
+        if owner_has_active_child {
+            config.topmost = true;
+        }
+        self.sync_popup(id, config)
     }
 
     /// 同步单个弹出窗：首次出现时产出 [`PopupSyncAction::Create`]，配置变化时产出

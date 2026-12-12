@@ -31,6 +31,7 @@ members = [
     "crates/unbound-workspace",
     "crates/unbound-updater",
     "crates/unbound-mcp",
+    "crates/unbound-webview",
     "apps/gallery",
     "apps/showcase",
     "tools/uipi-probe",
@@ -74,6 +75,7 @@ unbound-ui = { path = "crates/unbound-ui" }
 unbound-workspace = { path = "crates/unbound-workspace" }
 unbound-updater = { path = "crates/unbound-updater" }
 unbound-mcp = { path = "crates/unbound-mcp" }
+unbound-webview = { path = "crates/unbound-webview" }
 
 crossbeam-channel = { version = "0.5", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
@@ -141,6 +143,7 @@ windows = { version = "0.62.2", features = [
 ] }
 windows-core = "0.62.2"
 windows-numerics = "0.3"
+webview2-com = "0.39"
 
 [workspace.lints.cargo]
 # Workspace dependency entries are declared up-front for the whole roadmap; cargo
