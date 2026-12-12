@@ -1257,9 +1257,9 @@ impl Application for ContextMenuTooltipApp {
         _ctx: &mut AppContext,
     ) -> EventOutcome {
         match event {
-            AppEvent::ContextMenuQuickAction { menu, id } if menu == TIP_MENU_KEY => {
+            AppEvent::ContextMenuQuickAction { menu, item_id } if menu == TIP_MENU_KEY => {
                 let token = self.service.session_token();
-                if self.service.activate_by_id(&id, token).is_some() {
+                if self.service.activate_by_id(&item_id, token).is_some() {
                     self.quick_clicks += 1;
                     return EventOutcome::stopping(DirtyFlags::ALL);
                 }
@@ -1273,9 +1273,7 @@ impl Application for ContextMenuTooltipApp {
                         {
                             self.keep_open_toggled = checked;
                         }
-                        MenuInteraction::Activated { id, .. }
-                            if id.as_str() == "sub.compact" =>
-                        {
+                        MenuInteraction::Activated { id, .. } if id.as_str() == "sub.compact" => {
                             self.submenu_leaf_clicks += 1;
                         }
                         _ => {}

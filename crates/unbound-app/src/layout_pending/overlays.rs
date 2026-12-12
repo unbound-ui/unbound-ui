@@ -234,7 +234,9 @@ impl<A: Application> AppRuntime<A> {
                 .enumerate()
                 .map(|(idx, item)| {
                     let selectable = !state.disabled && item.selectable();
-                    let rect = desc.item_rect(idx).translate(Vec2::new(0.0, -scroll_offset.y));
+                    let rect = desc
+                        .item_rect(idx)
+                        .translate(Vec2::new(0.0, -scroll_offset.y));
                     if selectable && item.tooltip.as_deref().is_some_and(|t| !t.is_empty()) {
                         let item_key = unbound_widgets::menu_item_node(entry.key, idx);
                         self.managed_tooltip
@@ -450,10 +452,8 @@ impl<A: Application> AppRuntime<A> {
         let mut tip_desc =
             unbound_widgets::TooltipDesc::labeled(anchor_rect, viewport_rect, tooltip_text)
                 .measured_with_text_ctx(&mut text_ctx);
-        let tip_z_base = crate::ViewBuilder::overlay_layer_z(
-            unbound_widgets::overlay::OverlayKind::Tooltip,
-            0,
-        );
+        let tip_z_base =
+            crate::ViewBuilder::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Tooltip, 0);
         tip_desc.z = tip_z_base.saturating_add(tip_desc.z.min(100));
         let bounds = tip_desc.rect();
         let (mut tip_out, _) = tip_desc.render_with_text_ctx(
