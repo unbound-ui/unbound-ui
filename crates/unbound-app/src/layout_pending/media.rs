@@ -154,7 +154,10 @@ impl<A: Application> AppRuntime<A> {
                     generation,
                     ext.blur,
                 );
-                let blurred = self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot);
+                let blurred = self
+                    .asset_hub
+                    .blurred_texture_slot_with_radius(slot, ext.blur.radius)
+                    .unwrap_or(slot);
                 (blurred, w, h)
             } else {
                 (slot, w, h)
@@ -212,12 +215,12 @@ impl<A: Application> AppRuntime<A> {
                 }
                 if !ext.blur.is_passthrough() {
                     if let Some((src_slot, _, _)) = resolved_slot {
+                        let blur_key = unbound_gpu::TextureBlurSourceKey::full_with_radius(
+                            src_slot,
+                            ext.blur.radius,
+                        );
                         for idx in prim_start..self.collector.primitives.len() {
-                            self.last_blur_primitive_targets.push((
-                                idx,
-                                unbound_gpu::TextureBlurSourceKey::full(src_slot),
-                                None,
-                            ));
+                            self.last_blur_primitive_targets.push((idx, blur_key, None));
                         }
                     }
                 }
@@ -300,12 +303,10 @@ impl<A: Application> AppRuntime<A> {
         );
         if !ext.blur.is_passthrough() {
             if let Some((src_slot, _, _)) = resolved_slot {
+                let blur_key =
+                    unbound_gpu::TextureBlurSourceKey::full_with_radius(src_slot, ext.blur.radius);
                 for idx in prim_start..self.collector.primitives.len() {
-                    self.last_blur_primitive_targets.push((
-                        idx,
-                        unbound_gpu::TextureBlurSourceKey::full(src_slot),
-                        None,
-                    ));
+                    self.last_blur_primitive_targets.push((idx, blur_key, None));
                 }
             }
         }
@@ -357,7 +358,10 @@ impl<A: Application> AppRuntime<A> {
                         generation,
                         blur,
                     );
-                    if let Some(blur_slot) = self.asset_hub.blurred_texture_slot(slot) {
+                    if let Some(blur_slot) = self
+                        .asset_hub
+                        .blurred_texture_slot_with_radius(slot, blur.radius)
+                    {
                         resolved_video_blurred = Some(unbound_widgets::ResolvedImage {
                             layer: blur_slot,
                             ..video_img
@@ -429,7 +433,9 @@ impl<A: Application> AppRuntime<A> {
                         generation,
                         desc.blur,
                     );
-                    self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot)
+                    self.asset_hub
+                        .blurred_texture_slot_with_radius(slot, desc.blur.radius)
+                        .unwrap_or(slot)
                 } else {
                     slot
                 };
@@ -468,12 +474,10 @@ impl<A: Application> AppRuntime<A> {
                 let prim_start = self.collector.primitives.len();
                 self.collector.push_tiled_image(entry.key, &tiled_desc);
                 if !desc.blur.is_passthrough() {
+                    let blur_key =
+                        unbound_gpu::TextureBlurSourceKey::full_with_radius(slot, desc.blur.radius);
                     for idx in prim_start..self.collector.primitives.len() {
-                        self.last_blur_primitive_targets.push((
-                            idx,
-                            unbound_gpu::TextureBlurSourceKey::full(slot),
-                            None,
-                        ));
+                        self.last_blur_primitive_targets.push((idx, blur_key, None));
                     }
                 }
                 return;
@@ -490,7 +494,9 @@ impl<A: Application> AppRuntime<A> {
                     generation,
                     desc.blur,
                 );
-                self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot)
+                self.asset_hub
+                    .blurred_texture_slot_with_radius(slot, desc.blur.radius)
+                    .unwrap_or(slot)
             } else {
                 slot
             };
@@ -605,12 +611,10 @@ impl<A: Application> AppRuntime<A> {
         );
         if !desc.blur.is_passthrough() {
             if let Some((src_slot, _, _)) = self.asset_hub.video_surface_slot(desc.handle) {
+                let blur_key =
+                    unbound_gpu::TextureBlurSourceKey::full_with_radius(src_slot, desc.blur.radius);
                 for idx in prim_start..self.collector.primitives.len() {
-                    self.last_blur_primitive_targets.push((
-                        idx,
-                        unbound_gpu::TextureBlurSourceKey::full(src_slot),
-                        None,
-                    ));
+                    self.last_blur_primitive_targets.push((idx, blur_key, None));
                 }
             }
         }

@@ -226,13 +226,15 @@ impl<K: Clone + PartialEq> LayerCrossFadeState<K> {
 
     /// 切换目标活跃图层。
     ///
-    /// 返回 `true` 表示图层状态发生变化并需要触发重绘；若目标键已是唯一就绪图层则返回 `false`。
+    /// 返回 `true` 表示图层状态发生变化并需要触发重绘；若目标键已是当前活跃目标图层
+    /// （无论过渡正在进行还是已收敛就绪），保持幂等且不重置 `elapsed` 直接返回 `false`
+    /// （瞬切配置且尚有未收敛过渡轨道时立即收敛并返回 `true`）。
     pub fn transition_to(&mut self, key: K) -> bool {
-        if self.tracks.len() == 1
-            && self.tracks[0].is_active
-            && self.tracks[0].key == key
-            && (self.tracks[0].current_opacity - 1.0).abs() <= 1e-6
-        {
+        if self.active_key() == Some(&key) {
+            if self.config.is_instant() && self.is_transitioning() {
+                self.finish_immediately();
+                return true;
+            }
             return false;
         }
 
@@ -541,6 +543,51 @@ mod tests {
                 assert!((0.0..=1.0).contains(&v));
                 prev = v;
             }
+        }
+    }
+
+    #[test]
+    fn reentrant_transition_to_active_target_is_idempotent_and_converges_at_60hz_and_144hz() {
+        for (hz, max_frames) in [(60.0_f64, 12usize), (144.0_f64, 26usize)] {
+            let config = OpacityTransitionConfig::from_millis(150)
+                .with_easing(OpacityEasing::EaseInOutCubic);
+            let mut state = LayerCrossFadeState::with_initial("frame_a", config);
+            assert!(state.transition_to("frame_b"));
+            assert!(state.is_transitioning());
+            let initial_z_b = state
+                .layers()
+                .iter()
+                .find(|layer| layer.key == "frame_b")
+                .map(|layer| layer.z_order);
+
+            let dt = Duration::from_secs_f64(1.0 / hz);
+            let mut frames = 0usize;
+            while state.is_transitioning() && frames < max_frames {
+                // 模拟声明式视图每帧重入调用 transition_to(active_key)：必须保持幂等。
+                assert!(
+                    !state.transition_to("frame_b"),
+                    "reentrant transition_to on active target must return false at {hz}Hz frame {frames}"
+                );
+                let cur_z_b = state
+                    .layers()
+                    .iter()
+                    .find(|layer| layer.key == "frame_b")
+                    .map(|layer| layer.z_order);
+                assert_eq!(cur_z_b, initial_z_b);
+                let _ = state.tick(dt);
+                frames += 1;
+            }
+
+            assert!(
+                !state.is_transitioning(),
+                "transition stalled under per-frame reentrant transition_to at {hz}Hz after {frames} frames"
+            );
+            assert_eq!(state.layers().len(), 1);
+            assert_eq!(state.active_key(), Some(&"frame_b"));
+            assert_eq!(state.opacity_of(&"frame_a"), None);
+            assert_eq!(state.opacity_of(&"frame_b"), Some(1.0));
+            // 收敛后继续调用 transition_to("frame_b") 同样幂等返回 false。
+            assert!(!state.transition_to("frame_b"));
         }
     }
 }

@@ -403,12 +403,12 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             }
                         }
                     } else {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.destroy_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         if let Err(error) = renderer.destroy_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy resized external texture {handle:?} (slot {slot}): {error:?}"
@@ -466,12 +466,12 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                 }
                 ExternalTextureOp::Release { handle } => {
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.destroy_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         if let Err(error) = renderer.destroy_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy external texture {handle:?} (slot {slot}): {error:?}"
@@ -571,12 +571,12 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             }
                         }
                     } else {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.release_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         if let Err(error) = renderer.release_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not release resized managed external texture {handle:?} (slot {slot}): {error:?}"
@@ -703,12 +703,12 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                 }
                 ManagedExternalTextureOp::Release { handle } => {
                     if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.release_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         if let Err(error) = renderer.release_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not release managed external texture {handle:?} (slot {slot}): {error:?}"
@@ -757,12 +757,12 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             result.vram_bytes,
                         );
                         if let Some(stale_slot) = old_slot {
-                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                            for blur_slot in self.blur_tracker.remove_all_for_source(stale_slot) {
                                 let _ = renderer.destroy_external_texture(blur_slot);
-                                self.runtime
-                                    .asset_hub_mut()
-                                    .commit_blurred_texture_slot(stale_slot, None);
                             }
+                            self.runtime
+                                .asset_hub_mut()
+                                .clear_blurred_texture_slots_for_source(stale_slot);
                             if let Err(error) = renderer.destroy_video_surface(stale_slot) {
                                 eprintln!(
                                     "[unbound-app] Could not destroy previous video surface {handle:?} (slot {stale_slot}): {error:?}"
@@ -792,12 +792,12 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             return true;
                         }
                         if let Some(stale_slot) = stale_slot {
-                            if let Some(blur_slot) = self.blur_tracker.remove_source(stale_slot) {
+                            for blur_slot in self.blur_tracker.remove_all_for_source(stale_slot) {
                                 let _ = renderer.destroy_external_texture(blur_slot);
-                                self.runtime
-                                    .asset_hub_mut()
-                                    .commit_blurred_texture_slot(stale_slot, None);
                             }
+                            self.runtime
+                                .asset_hub_mut()
+                                .clear_blurred_texture_slots_for_source(stale_slot);
                             if let Err(destroy_err) = renderer.destroy_video_surface(stale_slot) {
                                 eprintln!(
                                     "[unbound-app] Could not destroy failed video surface {handle:?} (slot {stale_slot}): {destroy_err:?}"
@@ -808,12 +808,12 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                     }
                 },
                 VideoSurfaceOp::Evict { handle, slot } => {
-                    if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                    for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                         let _ = renderer.destroy_external_texture(blur_slot);
-                        self.runtime
-                            .asset_hub_mut()
-                            .commit_blurred_texture_slot(slot, None);
                     }
+                    self.runtime
+                        .asset_hub_mut()
+                        .clear_blurred_texture_slots_for_source(slot);
                     if let Err(error) = renderer.destroy_video_surface(slot) {
                         eprintln!(
                             "[unbound-app] Could not destroy evicted video surface {handle:?} (slot {slot}): {error:?}"
@@ -823,12 +823,12 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                 }
                 VideoSurfaceOp::Release { handle, slot } => {
                     if let Some(slot) = slot {
-                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                        for blur_slot in self.blur_tracker.remove_all_for_source(slot) {
                             let _ = renderer.destroy_external_texture(blur_slot);
-                            self.runtime
-                                .asset_hub_mut()
-                                .commit_blurred_texture_slot(slot, None);
                         }
+                        self.runtime
+                            .asset_hub_mut()
+                            .clear_blurred_texture_slots_for_source(slot);
                         if let Err(error) = renderer.destroy_video_surface(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy released video surface {handle:?} (slot {slot}): {error:?}"
