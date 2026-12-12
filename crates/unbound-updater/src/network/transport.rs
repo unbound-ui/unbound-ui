@@ -1240,6 +1240,9 @@ impl MirrorHttpClient {
 
     /// 手动只读探针测速单条镜像规则（`HEAD` 回退 `Range: bytes=0-0` `GET`，对 3xx 跟随最多 3 跳）。
     ///
+    /// 当显式传入 `probe_origin_url`（例如尚未发版仓库的清单地址）且探测返回 `HTTP 404` 失败时，
+    /// 若规则具备不同的 `default_probe_origin_url()`，会自动回退探测一次该默认只读探针。
+    ///
     /// 严禁由后台定时器自动调用；仅响应用户主动测速动作。
     #[must_use]
     pub fn probe_mirror_rule(
@@ -1247,8 +1250,9 @@ impl MirrorHttpClient {
         rule: &UrlMirrorRule,
         probe_origin_url: Option<&str>,
     ) -> MirrorProbeResult {
-        let origin_url = probe_origin_url
-            .and_then(|raw| Url::parse(raw).ok())
+        let explicit_origin = probe_origin_url.and_then(|raw| Url::parse(raw).ok());
+        let origin_url = explicit_origin
+            .clone()
             .or_else(|| rule.default_probe_origin_url());
 
         let Some(origin) = origin_url else {
@@ -1264,7 +1268,20 @@ impl MirrorHttpClient {
             };
         };
 
-        let Some(probed_url) = rule.rewrite_url(&origin) else {
+        let result = self.probe_mirror_origin(rule, &origin);
+        if explicit_origin.is_some()
+            && !result.reachable
+            && result.status_code == Some(404)
+            && let Some(fallback_origin) = rule.default_probe_origin_url()
+            && fallback_origin != origin
+        {
+            return self.probe_mirror_origin(rule, &fallback_origin);
+        }
+        result
+    }
+
+    fn probe_mirror_origin(&self, rule: &UrlMirrorRule, origin: &Url) -> MirrorProbeResult {
+        let Some(probed_url) = rule.rewrite_url(origin) else {
             return MirrorProbeResult {
                 rule_id: rule.id.clone(),
                 probed_url: origin.to_string(),
@@ -1337,8 +1354,8 @@ impl MirrorHttpClient {
 
             let status = resp.status();
             let status_u16 = status.as_u16();
-            // 若远端不支持 HEAD（403/405/501），回退至轻量 Range: bytes=0-0 GET
-            if method == Method::HEAD && matches!(status_u16, 403 | 405 | 501) {
+            // 若远端不支持 HEAD（400/403/405/501），回退至轻量 Range: bytes=0-0 GET
+            if method == Method::HEAD && matches!(status_u16, 400 | 403 | 405 | 501) {
                 return ProbeChainOutcome::FallbackToRangeGet;
             }
 
@@ -3063,5 +3080,126 @@ Connection: close
                 .as_deref()
                 .is_some_and(|e| e.contains("maximum probe redirect limit"))
         );
+    }
+
+    #[test]
+    fn probe_mirror_rule_falls_back_to_range_get_on_head_400_403_405_501() {
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+
+        for (code, reason) in [
+            (400u16, "Bad Request"),
+            (403u16, "Forbidden"),
+            (405u16, "Method Not Allowed"),
+            (501u16, "Not Implemented"),
+        ] {
+            let saw_range_get = Arc::new(AtomicBool::new(false));
+            let saw_range_get_clone = Arc::clone(&saw_range_get);
+            let (base, handle) = spawn_loopback_server(2, move |req_line, headers| {
+                if req_line.starts_with("HEAD ") {
+                    format!(
+                        "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    let has_range = headers.iter().any(|(k, v)| {
+                        k.eq_ignore_ascii_case("range") && v.eq_ignore_ascii_case("bytes=0-0")
+                    });
+                    if req_line.starts_with("GET ") && has_range {
+                        saw_range_get_clone.store(true, Ordering::SeqCst);
+                        String::from(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/16\r\nContent-Length: 1\r\nConnection: close\r\n\r\na",
+                        )
+                    } else {
+                        String::from(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                    }
+                }
+            });
+
+            let rule = UrlMirrorRule {
+                id: format!("probe-fallback-{code}"),
+                name: format!("Probe Fallback {code}"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![String::from("origin.invalid")],
+                target: base,
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            };
+
+            let res = client.probe_mirror_rule(&rule, Some("http://origin.invalid/manifest.json"));
+            assert!(
+                res.reachable,
+                "HEAD {code} should fall back to Range GET and succeed: {res:?}"
+            );
+            handle.join().unwrap();
+            assert_eq!(res.method_used, "GET(Range)");
+            assert_eq!(res.status_code, Some(206));
+            assert!(
+                saw_range_get.load(Ordering::SeqCst),
+                "server must observe GET with Range: bytes=0-0 after HEAD {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn probe_mirror_rule_falls_back_to_default_probe_origin_on_explicit_404() {
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+
+        let seen_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_requests_clone = Arc::clone(&seen_requests);
+        let (base, handle) = spawn_loopback_server(2, move |req_line, _| {
+            seen_requests_clone
+                .lock()
+                .unwrap()
+                .push(req_line.to_string());
+            if req_line.contains("/releases/latest/download/update-manifest.json") {
+                String::from(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+            } else {
+                String::from("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            }
+        });
+
+        let rule = UrlMirrorRule {
+            id: String::from("probe-explicit-404-fallback"),
+            name: String::from("Probe 404 Fallback"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![String::from("origin.invalid")],
+            target: base.clone(),
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        };
+
+        let res = client.probe_mirror_rule(
+            &rule,
+            Some("https://origin.invalid/releases/latest/download/update-manifest.json"),
+        );
+        assert!(
+            res.reachable,
+            "explicit 404 should fall back to default_probe_origin_url and succeed: {res:?}"
+        );
+        handle.join().unwrap();
+
+        assert_eq!(res.status_code, Some(200));
+        assert!(res.latency_ms.is_some());
+        assert_eq!(res.probed_url, format!("{base}/"));
+
+        let requests = seen_requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("/releases/latest/download/update-manifest.json"));
+        assert!(requests[1].starts_with("HEAD / "));
     }
 }

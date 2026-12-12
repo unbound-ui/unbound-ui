@@ -66,8 +66,9 @@ pub use view::{
     SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
     SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsExtensionSlot, SettingsRenderHooks,
     SettingsViewBuilderExt, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
-    UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
-    render_builtin_module_cards, render_builtin_module_cards_with_hooks,
-    render_settings_preview_card, render_settings_view, render_theme_preview_card_selector,
+    UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb,
+    mirror_rule_section_key, parse_hex_rgb, render_builtin_module_cards,
+    render_builtin_module_cards_with_hooks, render_settings_preview_card, render_settings_view,
+    render_theme_preview_card_selector, settings_mirror_rule_expander_key,
     settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
 };

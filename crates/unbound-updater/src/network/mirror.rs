@@ -26,6 +26,10 @@ pub const BUILTIN_GITHUB_MATCH_HOSTS: &[&str] = &[
     "raw.githubusercontent.com",
 ];
 
+/// GitHub 镜像规则默认只读回退探针 URL（避免探测被反代拦截的裸根路径 `https://github.com/`）。
+pub const DEFAULT_GITHUB_PROBE_ORIGIN_URL: &str =
+    "https://raw.githubusercontent.com/github/gitignore/main/README.md";
+
 /// 会话内触发临时熔断的默认连续失败阈值。
 pub const DEFAULT_MIRROR_FAILURE_THRESHOLD: u32 = 2;
 
@@ -88,6 +92,11 @@ pub struct UrlMirrorRule {
 
 const fn default_true() -> bool {
     true
+}
+
+fn is_github_probe_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    BUILTIN_GITHUB_MATCH_HOSTS.iter().any(|gh| lower == *gh) || lower == "githubusercontent.com"
 }
 
 impl UrlMirrorRule {
@@ -310,6 +319,10 @@ impl UrlMirrorRule {
     }
 
     /// 构造默认只读探针 URL（当宿主未提供专属探针地址时，尝试使用首个匹配源）。
+    ///
+    /// 对匹配 GitHub 主机的规则统一回退至稳定公开只读静态资源
+    /// [`DEFAULT_GITHUB_PROBE_ORIGIN_URL`]，避免裸根路径 `https://github.com/` 被反代拦截；
+    /// 非 GitHub 自定义规则保持 `https://{host}/`。
     #[must_use]
     pub fn default_probe_origin_url(&self) -> Option<Url> {
         for raw in &self.match_patterns {
@@ -319,16 +332,22 @@ impl UrlMirrorRule {
             }
             if trimmed.contains("://") {
                 if let Ok(url) = Url::parse(trimmed)
-                    && url.host_str().is_some()
+                    && let Some(host) = url.host_str()
                 {
+                    if is_github_probe_host(host) && (url.path().is_empty() || url.path() == "/") {
+                        return Url::parse(DEFAULT_GITHUB_PROBE_ORIGIN_URL).ok();
+                    }
                     return Some(url);
                 }
             } else {
                 let host = trimmed.trim_start_matches("*.");
-                if !host.is_empty()
-                    && let Ok(url) = Url::parse(&format!("https://{host}/"))
-                {
-                    return Some(url);
+                if !host.is_empty() {
+                    if is_github_probe_host(host) {
+                        return Url::parse(DEFAULT_GITHUB_PROBE_ORIGIN_URL).ok();
+                    }
+                    if let Ok(url) = Url::parse(&format!("https://{host}/")) {
+                        return Some(url);
+                    }
                 }
             }
         }
@@ -1016,5 +1035,67 @@ mod tests {
         assert_eq!(rules[1].priority, 20);
         assert_eq!(rules[2].id, "unprobed");
         assert_eq!(rules[2].priority, 30);
+    }
+
+    #[test]
+    fn default_probe_origin_url_uses_stable_github_readonly_asset_and_preserves_custom_hosts() {
+        let expected_github_probe =
+            "https://raw.githubusercontent.com/github/gitignore/main/README.md";
+
+        // 1. 内置 GitHub 镜像预设全部回退到稳定公开只读静态资源
+        for rule in UrlMirrorRule::builtin_github_mirrors() {
+            assert_eq!(
+                rule.default_probe_origin_url().unwrap().as_str(),
+                expected_github_probe
+            );
+        }
+
+        // 2. 任意匹配 GitHub 主机的自定义规则均回退到稳定公开只读静态资源
+        for pattern in [
+            "github.com",
+            "raw.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "*.githubusercontent.com",
+            "https://github.com/",
+        ] {
+            let rule = UrlMirrorRule {
+                id: String::from("gh-custom"),
+                name: String::from("GitHub Custom"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: vec![String::from(pattern)],
+                target: String::from("https://mirror.example/"),
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            };
+            assert_eq!(
+                rule.default_probe_origin_url().unwrap().as_str(),
+                expected_github_probe,
+                "pattern `{pattern}` should map to stable GitHub readonly probe"
+            );
+        }
+
+        // 3. 非 GitHub 自定义规则保持 https://{host}/
+        let custom_rule = UrlMirrorRule {
+            id: String::from("custom-cdn"),
+            name: String::from("Custom CDN"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![String::from("*.assets.example.org")],
+            target: String::from("https://mirror.example.net"),
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        };
+        assert_eq!(
+            custom_rule.default_probe_origin_url().unwrap().as_str(),
+            "https://assets.example.org/"
+        );
     }
 }
