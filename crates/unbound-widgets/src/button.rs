@@ -275,6 +275,8 @@ pub struct ButtonDesc {
     pub tooltip_shortcut: Option<ShortcutDisplaySpec>,
     /// 可选关联命令标识（供托管 ToolTip 运行时动态解析快捷键）。
     pub shortcut_command: Option<CommandId>,
+    /// 可选无障碍名称覆盖（纯图标按钮无可见 `label` 时向屏幕阅读器与自动化暴露语义名称）。
+    pub accessible_name: Option<String>,
 }
 
 impl ButtonDesc {
@@ -305,6 +307,7 @@ impl ButtonDesc {
             tokens_override: None,
             tooltip_shortcut: None,
             shortcut_command: None,
+            accessible_name: None,
         }
     }
 
@@ -333,6 +336,23 @@ impl ButtonDesc {
     pub fn with_shortcut_command(mut self, command_id: impl Into<CommandId>) -> Self {
         self.shortcut_command = Some(command_id.into());
         self
+    }
+
+    /// 设置按钮的无障碍名称（空串退化为 `None`，此时回退到可见 `label`）。
+    #[must_use]
+    pub fn with_accessible_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.accessible_name = (!name.is_empty()).then_some(name);
+        self
+    }
+
+    /// 返回当前生效的无障碍名称（优先使用非空 `accessible_name`，否则回退到 `label`）。
+    #[must_use]
+    pub fn effective_accessible_name(&self) -> &str {
+        self.accessible_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.label)
     }
 
     /// 解析当前生效的托管工具提示快捷键（优先从 `CommandRegistry` 动态求值，否则回退静态声明）。
@@ -1100,7 +1120,7 @@ pub fn emit_button_with_tokens(
             .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::Button, desc.label.clone(), rect)
+    let mut a11y = A11yNode::new(Role::Button, desc.effective_accessible_name().to_owned(), rect)
         .clickable()
         .disabled(blocked);
     // 选中态必须进入语义：药丸筛选、分段「多选一」这类按钮，Agent 需要知道

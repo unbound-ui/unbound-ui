@@ -674,6 +674,8 @@ pub enum WidgetInputEvent {
     ImeCancel,
     /// 聚焦时按下的组合键。
     KeyDown(unbound_input::KeyChord),
+    /// 剪贴板粘贴文本（由宿主读取系统剪贴板后派发）。
+    Paste(String),
 }
 
 /// 统一的声明式控件契约，涵盖自动布局测量、文本排版、状态归约与图元发射。
@@ -1567,6 +1569,10 @@ impl UiWidget for TextInputDesc {
                 let outcome = reduce_text_input(self, state, &TextInputEvent::Insert(text.clone()));
                 outcome.changed
             }
+            WidgetInputEvent::Paste(text) => {
+                let outcome = reduce_text_input(self, state, &TextInputEvent::Paste(text.clone()));
+                outcome.changed
+            }
             WidgetInputEvent::ImePreedit { text, cursor } => {
                 let outcome = reduce_text_input(
                     self,
@@ -1649,11 +1655,14 @@ impl UiWidget for TextInputDesc {
                     KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
                         Some(TextInputEvent::Redo)
                     }
+                    KeyName::Named("Enter") if !chord.ctrl && !chord.alt && !chord.meta => {
+                        Some(TextInputEvent::Submit)
+                    }
                     _ => None,
                 };
                 if let Some(input_ev) = ev {
                     let outcome = reduce_text_input(self, state, &input_ev);
-                    outcome.changed
+                    outcome.changed || outcome.submitted
                 } else {
                     false
                 }
@@ -9003,5 +9012,37 @@ mod tests {
                 "consecutive monospace glyphs must not heavily overlap: {pair:?}"
             );
         }
+    }
+
+    #[test]
+    fn text_input_widget_reduce_handles_paste_and_enter_submit() {
+        let desc = TextInputDesc::text("");
+        let mut state = TextEditState::with_text("prefix/");
+        let rect = Rect::new(0.0, 0.0, 240.0, 32.0);
+
+        let pasted = desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::Paste("sub/file.txt".to_owned()),
+        );
+        assert!(pasted);
+        assert_eq!(state.text(), "prefix/sub/file.txt");
+        assert!(!state.has_pending_submit());
+
+        let submitted = desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter")),
+        );
+        assert!(submitted);
+        assert!(state.take_pending_submit());
+        assert!(!state.has_pending_submit());
+        assert_eq!(state.text(), "prefix/sub/file.txt");
+
+        // 带 Ctrl 修饰的 Enter 不触发默认单行提交。
+        let mut ctrl_enter = unbound_input::KeyChord::named("Enter");
+        ctrl_enter.ctrl = true;
+        assert!(!desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_enter)));
+        assert!(!state.has_pending_submit());
     }
 }

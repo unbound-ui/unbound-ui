@@ -112,9 +112,10 @@ pub use unbound_theme::{
     Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token, WindowCornerTier,
 };
 pub use unbound_widgets::path_picker::{
-    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
-    PathValidationError, PathValidationStatus, append_subdir_if_missing, evaluate_path_status,
-    validate_path,
+    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
+    PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerDesc, PathPickerLabels,
+    PathPickerMode, PathValidationError, PathValidationStatus, append_subdir_if_missing,
+    evaluate_path_status, normalize_path_input, resolve_path_picker_compact, validate_path,
 };
 pub use unbound_widgets::title_bar::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TitleBarBackdropMode, TitleBarChrome, TitleBarDesc,
