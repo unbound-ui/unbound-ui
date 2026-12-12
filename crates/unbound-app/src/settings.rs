@@ -366,30 +366,30 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
 
         self.view.container(raw_key, row_desc, |row| {
             if narrow {
-                text_col_stacked_clipped(row, mix_key(raw_key, 0x2), 2.0, |left| {
+                text_col_stacked_clipped(row, mix_key(raw_key, 0x5E77_0002), 2.0, |left| {
                     emit_wrapped_row_labels(
                         left,
-                        mix_key(raw_key, 0x3),
-                        mix_key(raw_key, 0x4),
+                        mix_key(raw_key, 0x5E77_0003),
+                        mix_key(raw_key, 0x5E77_0004),
                         title,
                         subtitle,
                         title_weight,
                     );
                 });
-                row.row_start(mix_key(raw_key, 0x5), 8.0, |right| control(right, raw_key));
+                row.row_start(mix_key(raw_key, 0x5E77_0005), 8.0, |right| control(right, raw_key));
             } else {
-                row.row_space_between_safe(mix_key(raw_key, 0x1), 12.0, |r| {
-                    text_col_grow_clipped(r, mix_key(raw_key, 0x2), 2.0, |left| {
+                row.row_space_between_safe(mix_key(raw_key, 0x5E77_0001), 12.0, |r| {
+                    text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0002), 2.0, |left| {
                         emit_wrapped_row_labels(
                             left,
-                            mix_key(raw_key, 0x3),
-                            mix_key(raw_key, 0x4),
+                            mix_key(raw_key, 0x5E77_0003),
+                            mix_key(raw_key, 0x5E77_0004),
                             title,
                             subtitle,
                             title_weight,
                         );
                     });
-                    r.row_center(mix_key(raw_key, 0x5), 8.0, |right| control(right, raw_key));
+                    r.row_center(mix_key(raw_key, 0x5E77_0005), 8.0, |right| control(right, raw_key));
                 });
             }
         })
@@ -502,42 +502,42 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
 
         self.view.container(raw_key, row_desc, |row| {
             if narrow {
-                row.row_start(mix_key(raw_key, 0x1), geo::SETTINGS_ROW_ICON_GAP, |r| {
+                row.row_start(mix_key(raw_key, 0x5E77_0001), geo::SETTINGS_ROW_ICON_GAP, |r| {
                     r.add_with_layout(
-                        mix_key(raw_key, 0x2),
+                        mix_key(raw_key, 0x5E77_0002),
                         icon_layout,
                         SettingsIconSlotWidget::new(icon_slot),
                     );
-                    text_col_grow_clipped(r, mix_key(raw_key, 0x3), 2.0, |left| {
+                    text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
                         emit_wrapped_row_labels(
                             left,
-                            mix_key(raw_key, 0x4),
-                            mix_key(raw_key, 0x5),
+                            mix_key(raw_key, 0x5E77_0004),
+                            mix_key(raw_key, 0x5E77_0005),
                             title,
                             subtitle,
                             title_weight,
                         );
                     });
                 });
-                row.row_start(mix_key(raw_key, 0x6), 8.0, |right| control(right, raw_key));
+                row.row_start(mix_key(raw_key, 0x5E77_0006), 8.0, |right| control(right, raw_key));
             } else {
-                row.row_start(mix_key(raw_key, 0x1), geo::SETTINGS_ROW_ICON_GAP, |r| {
+                row.row_start(mix_key(raw_key, 0x5E77_0001), geo::SETTINGS_ROW_ICON_GAP, |r| {
                     r.add_with_layout(
-                        mix_key(raw_key, 0x2),
+                        mix_key(raw_key, 0x5E77_0002),
                         icon_layout,
                         SettingsIconSlotWidget::new(icon_slot),
                     );
-                    text_col_grow_clipped(r, mix_key(raw_key, 0x3), 2.0, |left| {
+                    text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
                         emit_wrapped_row_labels(
                             left,
-                            mix_key(raw_key, 0x4),
-                            mix_key(raw_key, 0x5),
+                            mix_key(raw_key, 0x5E77_0004),
+                            mix_key(raw_key, 0x5E77_0005),
                             title,
                             subtitle,
                             title_weight,
                         );
                     });
-                    r.row_center(mix_key(raw_key, 0x6), 8.0, |right| control(right, raw_key));
+                    r.row_center(mix_key(raw_key, 0x5E77_0006), 8.0, |right| control(right, raw_key));
                 });
             }
         })
@@ -1012,7 +1012,7 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         self.view.container(raw_key, card_desc, |card| {
             let has_icon = icon_slot.has_icon();
             card.row_start(
-                mix_key(raw_key, 0x1),
+                mix_key(raw_key, 0x5E77_0001),
                 if has_icon {
                     geo::SETTINGS_ROW_ICON_GAP
                 } else {
@@ -1026,30 +1026,30 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
                             SettingsIconSlotWidget::new(icon_slot),
                         );
                     }
-                    text_col_grow_clipped(r, mix_key(raw_key, 0x3), 2.0, |left| {
+                    text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0003), 2.0, |left| {
                         emit_wrapped_row_labels(
                             left,
-                            mix_key(raw_key, 0x4),
-                            mix_key(raw_key, 0x5),
+                            mix_key(raw_key, 0x5E77_0004),
+                            mix_key(raw_key, 0x5E77_0005),
                             title_str,
                             subtitle_str,
                             unbound_theme::typography::weight::REGULAR,
                         );
                     });
                     r.row_center(
-                        mix_key(raw_key, 0x6),
+                        mix_key(raw_key, 0x5E77_0006),
                         geo::SETTINGS_TRAILING_CHEVRON_GAP,
                         |right| {
                             let ctrl_desc = RawNodeDesc::container()
                                 .row()
                                 .align(unbound_abi::Align::Center)
                                 .stop_pointer_bubble();
-                            right.container(mix_key(raw_key, 0x9), ctrl_desc, |ctrl| {
+                            right.container(mix_key(raw_key, 0x5E77_0009), ctrl_desc, |ctrl| {
                                 inline_control(ctrl, raw_key);
                             });
-                            right.container(mix_key(raw_key, 0x7), chevron_box, |chev| {
+                            right.container(mix_key(raw_key, 0x5E77_0007), chevron_box, |chev| {
                                 chev.shell_icon(
-                                    mix_key(raw_key, 0x8),
+                                    mix_key(raw_key, 0x5E77_0008),
                                     ShellIconDesc::new(FluentIcon::ChevronRight).size(14.0),
                                 );
                             });
@@ -1926,61 +1926,61 @@ impl<'a> ViewBuilder<'a> {
                     (header_control, None)
                 };
                 if has_icon {
-                    header.row_start(mix_key(key, 0x1), icon_gap, |r| {
+                    header.row_start(mix_key(key, 0x5E77_0001), icon_gap, |r| {
                         r.add_with_layout(
-                            mix_key(key, 0x2),
+                            mix_key(key, 0x5E77_0002),
                             icon_layout,
                             SettingsIconSlotWidget::new(icon_slot),
                         );
-                        text_col_grow_clipped(r, mix_key(key, 0x3), 2.0, |left| {
+                        text_col_grow_clipped(r, mix_key(key, 0x5E77_0003), 2.0, |left| {
                             emit_wrapped_row_labels(
                                 left,
-                                mix_key(key, 0x4),
-                                mix_key(key, 0x5),
+                                mix_key(key, 0x5E77_0004),
+                                mix_key(key, 0x5E77_0005),
                                 title,
                                 subtitle,
                                 title_weight,
                             );
                         });
-                        r.row_center(mix_key(key, 0x6), chevron_gap, |right| {
+                        r.row_center(mix_key(key, 0x5E77_0006), chevron_gap, |right| {
                             if let Some(ctrl) = inline_ctrl {
                                 let ctrl_desc = RawNodeDesc::container()
                                     .row()
                                     .align(unbound_abi::Align::Center)
                                     .stop_pointer_bubble();
-                                right.container(mix_key(key, 0x9), ctrl_desc, ctrl);
+                                right.container(mix_key(key, 0x5E77_0009), ctrl_desc, ctrl);
                             }
-                            right.container(mix_key(key, 0x7), chevron_box, |chev| {
+                            right.container(mix_key(key, 0x5E77_0007), chevron_box, |chev| {
                                 chev.shell_icon(
-                                    mix_key(key, 0x70),
+                                    mix_key(key, 0x5E77_0070),
                                     ShellIconDesc::new(chevron).size(14.0),
                                 );
                             });
                         });
                     });
                 } else {
-                    header.row_space_between_safe(mix_key(key, 0x1), 12.0, |r| {
-                        text_col_grow_clipped(r, mix_key(key, 0x2), 2.0, |left| {
+                    header.row_space_between_safe(mix_key(key, 0x5E77_0001), 12.0, |r| {
+                        text_col_grow_clipped(r, mix_key(key, 0x5E77_0002), 2.0, |left| {
                             emit_wrapped_row_labels(
                                 left,
-                                mix_key(key, 0x3),
-                                mix_key(key, 0x4),
+                                mix_key(key, 0x5E77_0003),
+                                mix_key(key, 0x5E77_0004),
                                 title,
                                 subtitle,
                                 title_weight,
                             );
                         });
-                        r.row_center(mix_key(key, 0x5), chevron_gap, |right| {
+                        r.row_center(mix_key(key, 0x5E77_0005), chevron_gap, |right| {
                             if let Some(ctrl) = inline_ctrl {
                                 let ctrl_desc = RawNodeDesc::container()
                                     .row()
                                     .align(unbound_abi::Align::Center)
                                     .stop_pointer_bubble();
-                                right.container(mix_key(key, 0x9), ctrl_desc, ctrl);
+                                right.container(mix_key(key, 0x5E77_0009), ctrl_desc, ctrl);
                             }
-                            right.container(mix_key(key, 0x6), chevron_box, |chev| {
+                            right.container(mix_key(key, 0x5E77_0006), chevron_box, |chev| {
                                 chev.shell_icon(
-                                    mix_key(key, 0x60),
+                                    mix_key(key, 0x5E77_0060),
                                     ShellIconDesc::new(chevron).size(14.0),
                                 );
                             });
@@ -1993,7 +1993,7 @@ impl<'a> ViewBuilder<'a> {
                         .align(unbound_abi::Align::Center)
                         .gap(8.0)
                         .stop_pointer_bubble();
-                    header.container(mix_key(key, 0x8), ctrl_desc, ctrl);
+                    header.container(mix_key(key, 0x5E77_0008), ctrl_desc, ctrl);
                 }
             });
 
@@ -2761,6 +2761,97 @@ mod tests {
         assert!(
             rt.world.find_key(mix_key(EXP_CUSTOM, 0xd171de)).is_some(),
             "expander custom_row must also auto-insert 1px divider"
+        );
+    }
+
+    #[test]
+    fn settings_card_control_low_salts_do_not_collide_with_internal_nodes() {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum TestAction {
+            Source,
+            Probe,
+            Target,
+        }
+
+        struct TestApp {
+            actions: Vec<TestAction>,
+        }
+
+        impl Application for TestApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let Some(act) = event.action::<TestAction>(ctx) {
+                    self.actions.push(act);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.settings_section(100, "Paths", |sec| {
+                    sec.card_group(101, |grp| {
+                        grp.card(
+                            210,
+                            SettingsIconSlot::fluent(FluentIcon::Folder),
+                            "Source",
+                            "Pick source",
+                            |ui, k| {
+                                ui.row_center(mix_key(k, 1), 8.0, |row| {
+                                    row.button_action(
+                                        mix_key(k, 2),
+                                        ButtonDesc::label("Pick Source"),
+                                        TestAction::Source,
+                                    );
+                                    row.button_action(
+                                        mix_key(k, 3),
+                                        ButtonDesc::label("Probe"),
+                                        TestAction::Probe,
+                                    );
+                                });
+                            },
+                        );
+                        grp.card(
+                            220,
+                            SettingsIconSlot::fluent(FluentIcon::Drive),
+                            "Target",
+                            "Pick target",
+                            |ui, k| {
+                                ui.button_action(
+                                    mix_key(k, 1),
+                                    ButtonDesc::label("Pick Target"),
+                                    TestAction::Target,
+                                );
+                            },
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(TestApp { actions: Vec::new() }, Vec2::new(1000.0, 700.0));
+        rt.frame(0.0);
+
+        let src_key = mix_key(mix_key(210, 0xca2d_0001), 2);
+        let probe_key = mix_key(mix_key(210, 0xca2d_0001), 3);
+        let dst_key = mix_key(mix_key(220, 0xca2d_0001), 1);
+
+        let src_rect = rt.widget_rect(src_key).expect("source button rect");
+        let probe_rect = rt.widget_rect(probe_key).expect("probe button rect");
+        let dst_rect = rt.widget_rect(dst_key).expect("target button rect");
+
+        for pt in [src_rect.center(), probe_rect.center(), dst_rect.center()] {
+            rt.pointer_move(pt);
+            rt.pointer_down(pt, PointerButton::Left);
+            rt.pointer_up(pt, PointerButton::Left);
+        }
+
+        assert_eq!(
+            rt.app().actions,
+            vec![TestAction::Source, TestAction::Probe, TestAction::Target]
         );
     }
 }

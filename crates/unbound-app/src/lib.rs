@@ -6946,8 +6946,11 @@ impl<'a> ViewBuilder<'a> {
         action: A,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        self.bind_action(raw_key, action);
-        self.button(raw_key, desc)
+        let node = self.button(raw_key, desc);
+        // 必须在节点建树之后读取实际落盘键（若发生重键去重，确保动作绑定到真实命中键上）
+        let actual_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        self.widget_state.borrow_mut().insert_state(actual_key, action);
+        node
     }
 
     /// 声明绑定了强类型 Action 的图标按钮快捷方式。
@@ -6958,8 +6961,10 @@ impl<'a> ViewBuilder<'a> {
         action: A,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        self.bind_action(raw_key, action);
-        self.icon_button(raw_key, desc)
+        let node = self.icon_button(raw_key, desc);
+        let actual_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        self.widget_state.borrow_mut().insert_state(actual_key, action);
+        node
     }
 
     /// 声明绑定了强类型 Action 的颜色色块快捷方式。
@@ -6970,8 +6975,10 @@ impl<'a> ViewBuilder<'a> {
         action: A,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        self.bind_action(raw_key, action);
-        self.color_swatch(raw_key, desc)
+        let node = self.color_swatch(raw_key, desc);
+        let actual_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        self.widget_state.borrow_mut().insert_state(actual_key, action);
+        node
     }
 
     /// 以固定图元预留空间追加控件输出，使动态字形序列不会移动后续控件的 span。
