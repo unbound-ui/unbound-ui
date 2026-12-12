@@ -1402,6 +1402,32 @@ fn bilingual_strings_and_search_cover_new_updates_and_mirror_restore_entries() {
             en.network_mirror_builtin_badge,
             zh.network_mirror_builtin_badge,
         ),
+        (
+            en.network_mirror_custom_badge,
+            zh.network_mirror_custom_badge,
+        ),
+        (
+            en.network_mirror_status_unreachable,
+            zh.network_mirror_status_unreachable,
+        ),
+        (
+            en.network_mirror_status_probing,
+            zh.network_mirror_status_probing,
+        ),
+        (
+            en.network_mirror_overview_label,
+            zh.network_mirror_overview_label,
+        ),
+        (en.network_mirror_hosts_any, zh.network_mirror_hosts_any),
+        (
+            en.network_mirror_probe_detail_failed,
+            zh.network_mirror_probe_detail_failed,
+        ),
+        (en.network_mirror_mode_label, zh.network_mirror_mode_label),
+        (
+            en.network_mirror_actions_label,
+            zh.network_mirror_actions_label,
+        ),
         (en.updates_status_paused, zh.updates_status_paused),
         (en.updates_btn_pause, zh.updates_btn_pause),
         (en.updates_btn_resume, zh.updates_btn_resume),
@@ -2512,4 +2538,115 @@ fn standalone_theme_preview_card_selector_renders_four_cards_and_binds_actions()
             .expect("standalone theme preview card selector must render all four cards");
         assert!(rect.size.x > 0.0 && rect.size.y > 0.0);
     }
+}
+
+#[test]
+fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
+    use super::state::{MirrorRewriteMode, MirrorRuleView};
+    use super::view::{
+        SettingsActionDecoder, encode_action_key, mirror_rule_section_key,
+        settings_mirror_rule_expander_key,
+    };
+
+    let mut state = SettingsState::default();
+    state.network.mirror_rules = vec![
+        MirrorRuleView {
+            id: "rule-alpha".to_owned(),
+            name: "Alpha".to_owned(),
+            enabled: true,
+            source_hosts: vec!["github.com".to_owned()],
+            mode: MirrorRewriteMode::PrefixWrap,
+            target: "https://mirror-a.example.invalid/".to_owned(),
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            builtin: true,
+            ..MirrorRuleView::default()
+        },
+        MirrorRuleView {
+            id: "rule-beta".to_owned(),
+            name: "Beta".to_owned(),
+            enabled: true,
+            source_hosts: vec!["github.com".to_owned()],
+            mode: MirrorRewriteMode::HostReplace,
+            target: "https://mirror-b.example.invalid".to_owned(),
+            priority: 20,
+            bypass_proxy: false,
+            fallback_to_origin: false,
+            builtin: false,
+            ..MirrorRuleView::default()
+        },
+    ];
+    let mut view_state = SettingsViewState::new();
+    let registry = SettingsRegistry::with_default_modules();
+
+    let sec_key = mirror_rule_section_key("rule-alpha", 0);
+    assert!(!view_state.is_section_expanded(&sec_key));
+
+    // 第一次点击头卡展开
+    let ev = SettingsActionDecoder::decode(
+        settings_mirror_rule_expander_key(0),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert!(ev.is_none());
+    assert!(view_state.is_section_expanded(&sec_key));
+
+    // 第二次点击头卡收起
+    let ev2 = SettingsActionDecoder::decode(
+        settings_mirror_rule_expander_key(0),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert!(ev2.is_none());
+    assert!(!view_state.is_section_expanded(&sec_key));
+
+    // 模式切换、绕过代理、失败回退、测速、上移/下移、删除均正常解码
+    assert!(matches!(
+        SettingsActionDecoder::decode(encode_action_key(0x00A1, 0), &state, &mut view_state, &registry),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules[0].mode == MirrorRewriteMode::HostReplace
+    ));
+    assert!(matches!(
+        SettingsActionDecoder::decode(encode_action_key(0x00A4, 0), &state, &mut view_state, &registry),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if !draft.mirror_rules[0].bypass_proxy
+    ));
+    assert!(matches!(
+        SettingsActionDecoder::decode(encode_action_key(0x00A5, 0), &state, &mut view_state, &registry),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if !draft.mirror_rules[0].fallback_to_origin
+    ));
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x00A6, 0),
+            &state,
+            &mut view_state,
+            &registry
+        ),
+        Some(SettingsEvent::NetworkProbeSingleMirrorRequested(
+            "rule-alpha".to_owned()
+        ))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x00A3, 0),
+            &state,
+            &mut view_state,
+            &registry
+        ),
+        Some(SettingsEvent::MirrorRuleReordered { from: 0, to: 1 })
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(0x00A2, 1),
+            &state,
+            &mut view_state,
+            &registry
+        ),
+        Some(SettingsEvent::MirrorRuleReordered { from: 1, to: 0 })
+    );
+    assert!(matches!(
+        SettingsActionDecoder::decode(encode_action_key(0x00A7, 1), &state, &mut view_state, &registry),
+        Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules.len() == 1
+    ));
 }

@@ -273,6 +273,22 @@ pub struct SettingsStrings {
     pub network_mirrors_restore_builtin: &'static str,
     /// 内置镜像规则徽标文案。
     pub network_mirror_builtin_badge: &'static str,
+    /// 自定义镜像规则徽标文案。
+    pub network_mirror_custom_badge: &'static str,
+    /// 镜像头卡精简状态徽标：不可达。
+    pub network_mirror_status_unreachable: &'static str,
+    /// 镜像头卡精简状态徽标：测速中。
+    pub network_mirror_status_probing: &'static str,
+    /// 镜像展开子行：规则概览标题。
+    pub network_mirror_overview_label: &'static str,
+    /// 镜像展开子行：未限定域名时的兜底描述。
+    pub network_mirror_hosts_any: &'static str,
+    /// 镜像展开子行：探测失败原因前缀。
+    pub network_mirror_probe_detail_failed: &'static str,
+    /// 镜像展开子行：重写模式标题。
+    pub network_mirror_mode_label: &'static str,
+    /// 镜像展开子行：排序与操作标题。
+    pub network_mirror_actions_label: &'static str,
 
     // ── 更新模块选项标签 ──
     /// 更新状态：初始空闲。
@@ -582,6 +598,14 @@ impl SettingsStrings {
         network_mirror_remove: "Remove",
         network_mirrors_restore_builtin: "Restore built-in presets",
         network_mirror_builtin_badge: "Built-in",
+        network_mirror_custom_badge: "Custom",
+        network_mirror_status_unreachable: "Unreachable",
+        network_mirror_status_probing: "Probing...",
+        network_mirror_overview_label: "Rule overview",
+        network_mirror_hosts_any: "All matching hosts",
+        network_mirror_probe_detail_failed: "Probe failed",
+        network_mirror_mode_label: "Rewrite mode",
+        network_mirror_actions_label: "Order and actions",
 
         updates_status_idle: "Ready to check for updates",
         updates_status_checking: "Checking for updates...",
@@ -804,6 +828,14 @@ impl SettingsStrings {
         network_mirror_remove: "删除",
         network_mirrors_restore_builtin: "恢复内置镜像预设",
         network_mirror_builtin_badge: "内置",
+        network_mirror_custom_badge: "自定义",
+        network_mirror_status_unreachable: "不可达",
+        network_mirror_status_probing: "测速中",
+        network_mirror_overview_label: "规则概览",
+        network_mirror_hosts_any: "全部匹配域名",
+        network_mirror_probe_detail_failed: "测速失败",
+        network_mirror_mode_label: "重写模式",
+        network_mirror_actions_label: "排序与操作",
 
         updates_status_idle: "准备检查更新",
         updates_status_checking: "正在检查更新...",

@@ -12,7 +12,7 @@
 //!   `69px` 非导航列表卡片 `24×24px` 图标槽 + `57px` 左缩进 + `|` 分隔元信息 + `40×40px` 三点更多触发器，
 //!   以及基于 `SettingsExpander` 的可展开列表项）。
 
-use unbound_abi::{Align, Dim, Edges, Justify, RawNodeDesc};
+use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -802,21 +802,29 @@ impl<'a> ViewBuilder<'a> {
             let mut text_col = RawNodeDesc::container()
                 .column()
                 .justify(Justify::Center)
-                .gap(2.0);
+                .gap(2.0)
+                .flags(NodeFlags::CLIP);
             text_col.flex_grow = 1.0;
+            text_col.flex_shrink = 1.0;
+            text_col.flex_basis = Dim::px(0.0);
             text_col.min_width = Dim::px(0.0);
             row.container(mix_key(raw_key, 0x1157_1002), text_col, |meta| {
-                meta.text_primary(
+                let mut title_style = unbound_text::TextStyle::sized(typography::font_size::BODY);
+                title_style.weight = typography::weight::REGULAR;
+                meta.text_elided(
                     mix_key(raw_key, 0x1157_1003),
                     desc.title,
-                    typography::font_size::BODY,
-                    typography::weight::REGULAR,
+                    title_style,
+                    Token::TEXT_PRIMARY,
                 );
                 if !subtitle.is_empty() {
-                    meta.text_muted(
+                    let subtitle_style =
+                        unbound_text::TextStyle::sized(typography::font_size::CAPTION);
+                    meta.text_elided(
                         mix_key(raw_key, 0x1157_1004),
                         subtitle,
-                        typography::font_size::CAPTION,
+                        subtitle_style,
+                        Token::TEXT_SECONDARY,
                     );
                 }
             });
@@ -1247,5 +1255,111 @@ mod tests {
         assert_eq!(exp_child.desc.padding.left, 59.0);
         assert_eq!(exp_child.desc.padding.right, 45.0);
         assert_eq!(exp_child.desc.min_height, Dim::px(50.0));
+    }
+
+    #[test]
+    fn list_item_card_elides_long_title_and_subtitle_without_invading_trailing_box() {
+        const ITEM_KEY: u64 = 0x9102_0010;
+        const MORE_KEY: u64 = 0x9102_0011;
+        const ACTION_KEY: u64 = 0x9102_0012;
+
+        struct OverflowListItemApp;
+        impl Application for OverflowListItemApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_page(0x9102_0000, |page| {
+                    page.card_group(0x9102_0001u64, |group| {
+                        group.list_item_card(
+                            ITEM_KEY,
+                            SettingsListItemCard::new(
+                                SettingsIconSlot::fluent(FluentIcon::Link),
+                                "Extremely Long Mirror Rewrite Rule Name That Must Truncate With Ellipsis In Narrow Layouts Without Overflowing",
+                                [
+                                    "#10",
+                                    "github.com, raw.githubusercontent.com, objects.githubusercontent.com, release-assets.githubusercontent.com",
+                                    "https://mirror.example.invalid/very/long/prefix/path/for/overflow/regression/testing/",
+                                ],
+                            )
+                            .with_trailing_summary("128 ms")
+                            .with_more_button(MORE_KEY),
+                            |right| {
+                                right.button(
+                                    ACTION_KEY,
+                                    ButtonDesc::label("Probe")
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm),
+                                );
+                            },
+                        );
+                    });
+                });
+            }
+        }
+
+        for viewport in [Vec2::new(560.0, 480.0), Vec2::new(900.0, 600.0)] {
+            let mut rt = AppRuntime::new(OverflowListItemApp, viewport);
+            let _ = rt.frame(0.0);
+
+            let title_key = mix_key(ITEM_KEY, 0x1157_1003);
+            let subtitle_key = mix_key(ITEM_KEY, 0x1157_1004);
+            let text_col_key = mix_key(ITEM_KEY, 0x1157_1002);
+            let trailing_key = mix_key(ITEM_KEY, 0x1157_1005);
+
+            let title_node = rt.world.get(rt.world.find_key(title_key).unwrap()).unwrap();
+            assert_eq!(title_node.desc.flex_shrink, 1.0);
+            assert_eq!(title_node.desc.min_width, Dim::px(0.0));
+
+            let subtitle_node = rt
+                .world
+                .get(rt.world.find_key(subtitle_key).unwrap())
+                .unwrap();
+            assert_eq!(subtitle_node.desc.flex_shrink, 1.0);
+            assert_eq!(subtitle_node.desc.min_width, Dim::px(0.0));
+
+            let card_rect = rt.widget_rect(ITEM_KEY).unwrap();
+            let text_col_rect = rt.widget_rect(text_col_key).unwrap();
+            let title_rect = rt.widget_rect(title_key).unwrap();
+            let subtitle_rect = rt.widget_rect(subtitle_key).unwrap();
+            let trailing_rect = rt.widget_rect(trailing_key).unwrap();
+
+            assert!(
+                text_col_rect.origin.x + text_col_rect.size.x <= trailing_rect.origin.x + 0.5,
+                "viewport {:?}: text_col right ({}) must not invade trailing_box left ({})",
+                viewport,
+                text_col_rect.origin.x + text_col_rect.size.x,
+                trailing_rect.origin.x
+            );
+            assert!(
+                title_rect.origin.x + title_rect.size.x <= trailing_rect.origin.x + 0.5,
+                "viewport {:?}: title right ({}) must not invade trailing_box left ({})",
+                viewport,
+                title_rect.origin.x + title_rect.size.x,
+                trailing_rect.origin.x
+            );
+            assert!(
+                subtitle_rect.origin.x + subtitle_rect.size.x <= trailing_rect.origin.x + 0.5,
+                "viewport {:?}: subtitle right ({}) must not invade trailing_box left ({})",
+                viewport,
+                subtitle_rect.origin.x + subtitle_rect.size.x,
+                trailing_rect.origin.x
+            );
+            assert!(
+                trailing_rect.origin.x + trailing_rect.size.x
+                    <= card_rect.origin.x + card_rect.size.x + 0.5,
+                "viewport {:?}: trailing_box right ({}) must remain inside card right ({})",
+                viewport,
+                trailing_rect.origin.x + trailing_rect.size.x,
+                card_rect.origin.x + card_rect.size.x
+            );
+        }
     }
 }
