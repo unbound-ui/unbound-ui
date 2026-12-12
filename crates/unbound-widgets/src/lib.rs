@@ -833,8 +833,9 @@ pub use address_bar::{
     resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };
 pub use copy_button::{
-    COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonState, ReadOnlyInputDesc,
-    ReadOnlyInputState, emit_copy_button, emit_read_only_input, read_only_copy_node,
+    COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonState, NOTICE_COPY_BUTTON_SIZE,
+    NoticeCopyState, ReadOnlyInputDesc, ReadOnlyInputState, emit_copy_button, emit_read_only_input,
+    format_copyable_notice_text, read_only_copy_node,
 };
 pub use duration_input::{
     DurationInputDesc, DurationInputState, DurationUnit, duration_spin_down_node,
@@ -978,7 +979,9 @@ pub use expression_number_box::{
     eval_simple_expression,
 };
 pub use flip_side::{FlipSideDesc, emit_flip_side, emit_flip_side_with_shaper};
-pub use growl::{GrowlDesc, GrowlSeverity, emit_growl, emit_growl_with_shaper};
+pub use growl::{
+    GrowlDesc, GrowlSeverity, emit_growl, emit_growl_with_shaper, growl_close_node, growl_copy_node,
+};
 pub use livecharts_suite::{
     LiveChartKind, LiveChartsSuiteDesc, emit_livecharts_suite, emit_livecharts_suite_with_shaper,
 };
@@ -1087,7 +1090,7 @@ pub use accordion::{
 };
 pub use alert::{
     ALERT_ACCENT_WIDTH, ALERT_CLOSE_SIZE, ALERT_ICON_SIZE, ALERT_PADDING, ALERT_RADIUS, AlertDesc,
-    Severity, emit_alert,
+    Severity, alert_copy_node, emit_alert,
 };
 pub use alert_dialog::{
     AlertDialogDesc, AlertDialogKey, AlertDialogLayout, AlertDialogOutcome, AlertDialogOutput,
@@ -1097,13 +1100,16 @@ pub use alert_dialog::{
 pub use autocomplete::{AutoCompleteDesc, AutoCompleteState, emit_autocomplete};
 pub use avatar::{AvatarDesc, AvatarGroupDesc, Presence, emit_avatar, emit_avatar_group, initials};
 pub use badge::{BadgeDesc, BadgeVariant, ChipDesc, emit_badge, emit_chip};
-pub use banner::{BannerDesc, emit_banner};
+pub use banner::{BannerDesc, banner_copy_node, emit_banner};
 pub use breadcrumb::{
     BreadcrumbDesc, BreadcrumbState, BreadcrumbTokens, Crumb, CrumbSlot, emit_crumb,
     emit_crumb_ellipsis, emit_crumb_separator,
 };
 pub use button::{ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ButtonWidget};
-pub use callout::{CalloutDesc, CalloutState, emit_callout, emit_callout_with_glyphs};
+pub use callout::{
+    CALLOUT_ICON_SIZE, CalloutDesc, CalloutState, callout_close_node, callout_copy_node,
+    emit_callout, emit_callout_with_glyphs,
+};
 pub use canvas_toolbar::{
     CanvasTool, CanvasToolbarDesc, CanvasToolbarOutput, CanvasToolbarState, TOOL_BUTTON, TOOL_GAP,
     TOOLBAR_BLUR, TOOLBAR_HEIGHT, ZOOM_RANGE, ZOOM_WIDTH, emit_canvas_toolbar,
@@ -1452,7 +1458,7 @@ pub use timeline_track::{Keyframe, TimelineTrackDesc, TimelineTrackState, emit_t
 pub use toast::{
     TOAST_ACTION_SIZE, TOAST_CLOSE_SIZE, TOAST_DURATION_MS, TOAST_RADIUS, TOAST_SLIDE_IN,
     ToastEntry, ToastLayout, ToastOutput, ToastSpring, ToastStack, ToastTick, emit_toast,
-    toast_action_node, toast_close_node,
+    toast_action_node, toast_close_node, toast_copy_node,
 };
 pub use toggle_button::{
     ToggleButtonDesc, ToggleButtonState, emit_toggle_button, emit_toggle_button_with_glyphs,

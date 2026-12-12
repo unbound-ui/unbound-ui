@@ -14,6 +14,9 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::copy_button::{
+    NOTICE_COPY_BUTTON_SIZE, emit_compact_copy_button, format_copyable_notice_text,
+};
 use crate::primitive::{instance, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
@@ -34,6 +37,12 @@ const ALERT_CLOSE_MARGIN: f32 = 5.0;
 const ALERT_CLOSE_INSET: f32 = 11.0;
 /// 横幅圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const ALERT_RADIUS: f32 = 4.0;
+
+/// 返回指定提示横幅节点对应的内置复制按钮子命中节点键。
+#[must_use]
+pub const fn alert_copy_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA1E7
+}
 
 /// 提示横幅的语义类别。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,6 +108,10 @@ pub struct AlertDesc {
     pub icon: WidgetIcon,
     /// 是否显示关闭控件。
     pub dismissible: bool,
+    /// 是否默认显示内置一键复制按钮（默认开启）。
+    pub copyable: bool,
+    /// 内置复制按钮当前是否处于 1500ms 已复制勾选反馈态。
+    pub copied: bool,
     /// 圆角半径。
     pub radius: f32,
     /// 绘制顺序键。
@@ -116,6 +129,8 @@ impl AlertDesc {
             message: String::new(),
             icon: WidgetIcon::None,
             dismissible: false,
+            copyable: true,
+            copied: false,
             radius: ALERT_RADIUS,
             z: 540,
         }
@@ -142,6 +157,26 @@ impl AlertDesc {
         self
     }
 
+    /// 配置是否显示内置一键复制按钮（默认 `true`）。
+    #[must_use]
+    pub const fn copyable(mut self, copyable: bool) -> Self {
+        self.copyable = copyable;
+        self
+    }
+
+    /// 设置内置复制按钮是否处于已复制勾选反馈态。
+    #[must_use]
+    pub const fn with_copied(mut self, copied: bool) -> Self {
+        self.copied = copied;
+        self
+    }
+
+    /// 返回点击一键复制时应写入剪贴板的整条提示文本。
+    #[must_use]
+    pub fn copy_text(&self) -> String {
+        format_copyable_notice_text(&self.title, &self.message)
+    }
+
     /// 左侧强调条矩形。
     #[must_use]
     pub fn accent_rect(&self) -> Rect {
@@ -153,44 +188,67 @@ impl AlertDesc {
         )
     }
 
-    /// 位于强调条内侧的图标正方形区域。
+    /// 位于强调条内侧、按容器高度垂直居中的图标正方形区域。
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
         Rect::new(
             self.rect.origin.x + ALERT_ACCENT_WIDTH + ALERT_PADDING,
-            self.rect.origin.y + ALERT_PADDING,
+            self.rect.origin.y + (self.rect.height() - ALERT_ICON_SIZE) * 0.5,
             ALERT_ICON_SIZE,
             ALERT_ICON_SIZE,
         )
     }
 
-    /// 可关闭时的关闭按钮矩形。
+    /// 可关闭时的关闭按钮矩形（按容器高度垂直居中）。
     #[must_use]
     pub fn close_rect(&self) -> Option<Rect> {
         self.dismissible.then(|| {
+            let size = ALERT_CLOSE_SIZE.min(self.rect.height().max(16.0));
             Rect::new(
-                self.rect.max().x - ALERT_CLOSE_MARGIN - ALERT_CLOSE_SIZE,
-                self.rect.origin.y + ALERT_CLOSE_MARGIN,
-                ALERT_CLOSE_SIZE,
-                ALERT_CLOSE_SIZE,
+                self.rect.max().x - ALERT_CLOSE_MARGIN - size,
+                self.rect.origin.y + (self.rect.height() - size) * 0.5,
+                size,
+                size,
             )
         })
     }
 
-    /// 位于图标右侧、关闭按钮左侧的文本区域。
+    /// 启用 `copyable` 时的内置紧凑一键复制按钮矩形（按容器高度垂直居中）。
+    #[must_use]
+    pub fn copy_rect(&self) -> Option<Rect> {
+        self.copyable.then(|| {
+            let size = NOTICE_COPY_BUTTON_SIZE.min(self.rect.height().max(16.0));
+            let right_edge = match self.close_rect() {
+                Some(close) => close.origin.x - 4.0,
+                None => self.rect.max().x - ALERT_PADDING,
+            };
+            Rect::new(
+                (right_edge - size).max(self.rect.origin.x),
+                self.rect.origin.y + (self.rect.height() - size) * 0.5,
+                size,
+                size,
+            )
+        })
+    }
+
+    /// 位于图标右侧、尾部操作按钮左侧的对称文本区域。
     #[must_use]
     pub fn content_rect(&self) -> Rect {
         let icon = self.icon_rect();
         let left = icon.max().x + 10.0;
-        let right = match self.close_rect() {
-            Some(close) => close.origin.x - 6.0,
-            None => self.rect.max().x - ALERT_PADDING,
+        let right = if let Some(copy) = self.copy_rect() {
+            copy.origin.x - 8.0
+        } else if let Some(close) = self.close_rect() {
+            close.origin.x - 6.0
+        } else {
+            self.rect.max().x - ALERT_PADDING
         };
+        let pad_y = ALERT_PADDING.min((self.rect.height() * 0.25).max(0.0));
         Rect::new(
             left,
-            self.rect.origin.y + ALERT_PADDING,
+            self.rect.origin.y + pad_y,
             (right - left).max(0.0),
-            (self.rect.size.y - ALERT_PADDING * 2.0).max(0.0),
+            (self.rect.size.y - pad_y * 2.0).max(0.0),
         )
     }
 }
@@ -278,6 +336,19 @@ pub fn emit_alert(
         );
     }
 
+    let copy_rect = desc.copy_rect();
+    if let Some(copy_r) = copy_rect {
+        emit_compact_copy_button(
+            copy_r,
+            desc.z + 3,
+            desc.copied,
+            control,
+            1.0,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+
     primitives.push(crate::primitive::focus_ring(
         desc.rect,
         desc.radius,
@@ -294,7 +365,7 @@ pub fn emit_alert(
     );
     a11y.description = desc.message.clone();
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -302,7 +373,21 @@ pub fn emit_alert(
         a11y: Some(a11y),
         focusable: desc.dismissible && !control.disabled,
         ..Default::default()
+    };
+    if let Some(copy_r) = copy_rect
+        && !control.disabled
+    {
+        let copy_id = alert_copy_node(node);
+        let btn_label = if desc.copied { "Copied" } else { "Copy" };
+        out.with_sub_control(
+            copy_id,
+            HitRegion::new(copy_id, CONTROL_LAYER, u32::from(desc.z + 3), copy_r)
+                .with_cursor(CursorKind::Pointer),
+            A11yNode::new(Role::Button, btn_label, copy_r).clickable(),
+            true,
+        );
     }
+    out
 }
 
 /// 图标圆圈内部的小型严重级别标记。
@@ -515,9 +600,8 @@ mod tests {
             let alert = AlertDesc::new(Rect::new(0.0, 0.0, 400.0, 64.0), severity, "x");
             let output = emit_alert(1, &alert, &[], ControlState::default());
             let icon = alert.icon_rect();
-            // 背景、强调条与图标圆圈占用索引 0..=2；
-            // 始终存在的焦点环位于最后一个槽位，不属于标记图形。
-            let marks = &output.primitives[3..output.primitives.len() - 1];
+            // 背景、强调条与图标圆圈占用索引 0..=2；随后 2 个图元为严重级别内部标记。
+            let marks = &output.primitives[3..5];
             for primitive in marks {
                 let bounds = Rect::new(
                     primitive.local_pos[0],
@@ -571,8 +655,8 @@ mod tests {
         let default_alert = desc();
         let default_out = emit_alert(9, &default_alert, &[], ControlState::default());
         assert!(default_out.icons.is_empty());
-        // 默认：背景 + 强调条 + 圆形底 + 2 个严重级别标记 + 焦点环 = 6。
-        assert_eq!(default_out.primitives.len(), 6);
+        // 默认：背景 + 强调条 + 圆形底 + 2 个严重级别标记 + 3 个复制按钮图元 + 焦点环 = 9。
+        assert_eq!(default_out.primitives.len(), 9);
 
         let custom_alert = desc().with_icon(DuotonePreset::Info);
         let mut atlas = IconAtlas::new();
@@ -592,8 +676,8 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_alert(9, &custom_alert, &[], control);
-                        // 显式覆写图标时跳过默认圆形底与 2 个严重级别几何标记：背景 + 强调条 + 焦点环 = 3。
-                        assert_eq!(out.primitives.len(), 3);
+                        // 显式覆写图标时跳过默认圆形底与 2 个严重级别几何标记：背景 + 强调条 + 3 个复制按钮图元 + 焦点环 = 6。
+                        assert_eq!(out.primitives.len(), 6);
                         assert_eq!(out.icons.len(), 1);
                         assert_eq!(out.icons[0].rect, custom_alert.icon_rect());
                         assert_eq!(out.icons[0].options.disabled, disabled);
@@ -607,6 +691,40 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "Alert custom icon 24-state primitive counts diverged: {counts:?}"
         );
-        assert!(counts[0] > 3);
+        assert!(counts[0] > 6);
+    }
+
+    #[test]
+    fn icon_copy_and_close_are_vertically_centered_and_copyable_defaults_true() {
+        let alert = AlertDesc::new(
+            Rect::new(10.0, 20.0, 420.0, 72.0),
+            Severity::Error,
+            "Sync failed",
+        )
+        .with_message("Connection timed out")
+        .dismissible();
+        assert!(alert.copyable);
+        assert_eq!(alert.copy_text(), "Sync failed\nConnection timed out");
+
+        let mid_y = alert.rect.origin.y + alert.rect.height() * 0.5;
+        let icon = alert.icon_rect();
+        let copy = alert.copy_rect().expect("default copyable");
+        let close = alert.close_rect().expect("dismissible");
+        let content = alert.content_rect();
+
+        assert!((icon.center().y - mid_y).abs() < 1e-3);
+        assert!((copy.center().y - mid_y).abs() < 1e-3);
+        assert!((close.center().y - mid_y).abs() < 1e-3);
+        assert!(content.max().x <= copy.origin.x);
+        assert!(copy.max().x <= close.origin.x);
+        // 上下内边距严格对称。
+        let top_pad = content.origin.y - alert.rect.origin.y;
+        let bot_pad = alert.rect.max().y - content.max().y;
+        assert!((top_pad - bot_pad).abs() < 1e-3);
+
+        let no_copy = alert.clone().copyable(false);
+        assert!(no_copy.copy_rect().is_none());
+        let out = emit_alert(9, &no_copy, &[], ControlState::default());
+        assert!(out.sub_hits.is_empty());
     }
 }

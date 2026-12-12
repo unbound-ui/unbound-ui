@@ -2057,17 +2057,36 @@ impl UiWidget for DividerDesc {
 }
 
 impl UiWidget for AlertDesc {
-    type State = ();
+    type State = crate::copy_button::NoticeCopyState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::copy_button::NoticeCopyState::new()
+    }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let t = text_ctx.measure_line(&self.title, 14.0, 600);
         let m = text_ctx.measure_line(&self.message, 13.0, 400);
+        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
         Vec2::new(
-            (t.x.max(m.x) + 64.0).max(self.rect.width()).max(220.0),
+            (t.x.max(m.x) + 64.0 + copy_pad)
+                .max(self.rect.width())
+                .max(220.0),
             self.rect
                 .height()
-                .max(if self.message.is_empty() { 44.0 } else { 64.0 }),
+                .max(if self.message.is_empty() { 48.0 } else { 68.0 }),
         )
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if let WidgetInputEvent::PointerDown { pos, .. } = event
+            && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
+        {
+            let _ = state.queue_copy(desc.copy_text());
+            return true;
+        }
+        false
     }
 
     fn emit_laid_out(
@@ -2075,40 +2094,76 @@ impl UiWidget for AlertDesc {
         node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
+        desc.copied = self.copied || state.is_copied();
         let content_r = desc.content_rect();
-        let mut glyphs = text_ctx.shape_line(
-            &desc.title,
-            Rect::new(
-                content_r.origin.x,
-                content_r.origin.y,
-                content_r.width(),
-                18.0,
-            ),
-            13.5,
-            600,
-            AlignX::Left,
-            AlignY::Middle,
-        );
-        if !desc.message.is_empty() {
-            let msg_r = Rect::new(
-                content_r.origin.x,
-                content_r.origin.y + 20.0,
-                content_r.width(),
-                (content_r.height() - 20.0).max(14.0),
-            );
-            glyphs.extend(text_ctx.shape_line(
-                &desc.message,
-                msg_r,
-                12.0,
-                400,
-                AlignX::Left,
-                AlignY::Top,
-            ));
+        let mut glyphs = Vec::new();
+        match (!desc.title.is_empty(), !desc.message.is_empty()) {
+            (true, true) => {
+                // 多行提示：标题与正文作为一个整体在容器内上下内边距对称居中。
+                let title_h = 18.0;
+                let gap = 4.0;
+                let msg_h = 16.0;
+                let block_h = title_h + gap + msg_h;
+                let top = rect.origin.y + (rect.height() - block_h) * 0.5;
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.title,
+                    Rect::new(content_r.origin.x, top, content_r.width(), title_h),
+                    13.5,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.message,
+                    Rect::new(
+                        content_r.origin.x,
+                        top + title_h + gap,
+                        content_r.width(),
+                        msg_h,
+                    ),
+                    12.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (true, false) => {
+                // 单行提示：严格按容器高度垂直居中。
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.title,
+                    Rect::new(
+                        content_r.origin.x,
+                        rect.origin.y,
+                        content_r.width(),
+                        rect.height(),
+                    ),
+                    13.5,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (false, true) => {
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.message,
+                    Rect::new(
+                        content_r.origin.x,
+                        rect.origin.y,
+                        content_r.width(),
+                        rect.height(),
+                    ),
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (false, false) => {}
         }
         emit_alert(node, &desc, &glyphs, control)
     }
@@ -4305,13 +4360,29 @@ impl UiWidget for CalloutDesc {
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let m1 = text_ctx.measure_line(&self.title, 14.0, 600);
         let m2 = text_ctx.measure_line(&self.message, 13.0, 400);
-        Vec2::new(m1.x.max(m2.x).max(280.0) + 60.0, 64.0)
+        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
+        Vec2::new(
+            m1.x.max(m2.x).max(280.0) + 84.0 + copy_pad,
+            self.rect
+                .height()
+                .max(if self.message.is_empty() { 48.0 } else { 68.0 }),
+        )
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
-            state.closed = !state.closed;
-            return true;
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if let WidgetInputEvent::PointerDown { pos, .. } = event {
+            if !state.closed && desc.copy_rect().is_some_and(|r| r.contains_point(*pos)) {
+                let _ = state.queue_copy(desc.copy_text());
+                return true;
+            }
+            if desc.closable
+                && (state.closed || desc.close_rect().is_some_and(|r| r.contains_point(*pos)))
+            {
+                state.closed = !state.closed;
+                return true;
+            }
         }
         false
     }
@@ -4326,35 +4397,69 @@ impl UiWidget for CalloutDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let title_r = Rect::new(
-            rect.origin.x + 16.0,
-            rect.origin.y + 8.0,
-            (rect.width() - 48.0).max(0.0),
-            20.0,
-        );
-        let mut glyphs = text_ctx.shape_line(
-            &desc.title,
-            title_r,
-            13.5,
-            600,
-            AlignX::Left,
-            AlignY::Middle,
-        );
-        if !desc.message.is_empty() {
-            let msg_r = Rect::new(
-                rect.origin.x + 16.0,
-                rect.origin.y + 30.0,
-                (rect.width() - 48.0).max(0.0),
-                (rect.height() - 36.0).max(16.0),
-            );
-            glyphs.extend(text_ctx.shape_line(
-                &desc.message,
-                msg_r,
-                12.0,
-                400,
-                AlignX::Left,
-                AlignY::Top,
-            ));
+        desc.copied = self.copied || state.is_copied();
+        let content_r = desc.content_rect();
+        let mut glyphs = Vec::new();
+        match (!desc.title.is_empty(), !desc.message.is_empty()) {
+            (true, true) => {
+                let title_h = 18.0;
+                let gap = 4.0;
+                let msg_h = 16.0;
+                let block_h = title_h + gap + msg_h;
+                let top = rect.origin.y + (rect.height() - block_h) * 0.5;
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.title,
+                    Rect::new(content_r.origin.x, top, content_r.width(), title_h),
+                    13.5,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.message,
+                    Rect::new(
+                        content_r.origin.x,
+                        top + title_h + gap,
+                        content_r.width(),
+                        msg_h,
+                    ),
+                    12.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (true, false) => {
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.title,
+                    Rect::new(
+                        content_r.origin.x,
+                        rect.origin.y,
+                        content_r.width(),
+                        rect.height(),
+                    ),
+                    13.5,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (false, true) => {
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.message,
+                    Rect::new(
+                        content_r.origin.x,
+                        rect.origin.y,
+                        content_r.width(),
+                        rect.height(),
+                    ),
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (false, false) => {}
         }
         emit_callout_with_glyphs(node, &desc, state, control, &glyphs)
     }
@@ -7391,14 +7496,33 @@ impl UiWidget for SegmentedDesc {
 }
 
 impl UiWidget for BannerDesc {
-    type State = ();
+    type State = crate::copy_button::NoticeCopyState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::copy_button::NoticeCopyState::new()
+    }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let measured = text_ctx.measure_line(&self.message, 13.0, 400);
+        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
         Vec2::new(
-            (measured.x + 88.0).max(self.rect.width()).max(220.0),
-            self.rect.height().max(40.0),
+            (measured.x + 88.0 + copy_pad)
+                .max(self.rect.width())
+                .max(220.0),
+            self.rect.height().max(44.0),
         )
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if let WidgetInputEvent::PointerDown { pos, .. } = event
+            && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
+        {
+            let _ = state.queue_copy(desc.copy_text());
+            return true;
+        }
+        false
     }
 
     fn emit_laid_out(
@@ -7406,15 +7530,17 @@ impl UiWidget for BannerDesc {
         node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
+        desc.copied = self.copied || state.is_copied();
+        let content_r = desc.content_rect();
         let text_r = Rect::new(
-            rect.origin.x + 40.0,
+            content_r.origin.x,
             rect.origin.y,
-            (rect.width() - 84.0).max(0.0),
+            content_r.width(),
             rect.height(),
         );
         let glyphs = text_ctx.shape_line_ellipsized(
@@ -7426,6 +7552,181 @@ impl UiWidget for BannerDesc {
             AlignY::Middle,
         );
         emit_banner(node, &desc, control, &glyphs)
+    }
+}
+
+impl UiWidget for crate::growl::GrowlDesc {
+    type State = crate::copy_button::NoticeCopyState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::copy_button::NoticeCopyState::new()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let t = text_ctx.measure_line(&self.title, 13.0, 600);
+        let m = text_ctx.measure_line(&self.message, 12.0, 400);
+        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
+        Vec2::new(
+            (t.x.max(m.x) + 84.0 + copy_pad)
+                .max(self.rect.width())
+                .max(240.0),
+            self.rect
+                .height()
+                .max(if self.message.is_empty() { 48.0 } else { 68.0 }),
+        )
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if let WidgetInputEvent::PointerDown { pos, .. } = event
+            && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
+        {
+            let _ = state.queue_copy(desc.copy_text());
+            return true;
+        }
+        false
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.copied = self.copied || state.is_copied();
+        let content_w = desc.content_rect().width();
+        crate::growl::emit_growl_with_shaper(node, &desc, control, |text, pos, font_size| {
+            let weight = if (font_size - 13.0).abs() < 0.1 {
+                600
+            } else {
+                400
+            };
+            text_ctx.shape_line(
+                text,
+                Rect::new(pos.x, pos.y, content_w, font_size + 4.0),
+                font_size,
+                weight,
+                AlignX::Left,
+                AlignY::Middle,
+            )
+        })
+    }
+}
+
+impl UiWidget for crate::toast::ToastEntry {
+    type State = crate::copy_button::NoticeCopyState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::copy_button::NoticeCopyState::new()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let t = text_ctx.measure_line(&self.title, 13.5, 600);
+        let m = text_ctx.measure_line(&self.message, 12.0, 400);
+        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
+        Vec2::new(
+            (t.x.max(m.x) + 84.0 + copy_pad).max(260.0),
+            if self.message.is_empty() { 48.0 } else { 68.0 },
+        )
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let shifted = Rect::new(
+            rect.origin.x,
+            rect.origin.y + self.y_spring.value,
+            rect.width(),
+            rect.height(),
+        );
+        if let WidgetInputEvent::PointerDown { pos, .. } = event
+            && self
+                .copy_rect(shifted)
+                .is_some_and(|r| r.contains_point(*pos))
+        {
+            let _ = state.queue_copy(self.copy_text());
+            return true;
+        }
+        false
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut entry = self.clone();
+        entry.copied = self.copied || state.is_copied();
+        let content_r = entry.content_rect(rect);
+        let mut glyphs = Vec::new();
+        match (!entry.title.is_empty(), !entry.message.is_empty()) {
+            (true, true) => {
+                let title_h = 18.0;
+                let gap = 4.0;
+                let msg_h = 16.0;
+                let block_h = title_h + gap + msg_h;
+                let top = rect.origin.y + (rect.height() - block_h) * 0.5;
+                glyphs.extend(text_ctx.shape_line(
+                    &entry.title,
+                    Rect::new(content_r.origin.x, top, content_r.width(), title_h),
+                    13.5,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+                glyphs.extend(text_ctx.shape_line(
+                    &entry.message,
+                    Rect::new(
+                        content_r.origin.x,
+                        top + title_h + gap,
+                        content_r.width(),
+                        msg_h,
+                    ),
+                    12.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (true, false) => {
+                glyphs.extend(text_ctx.shape_line(
+                    &entry.title,
+                    Rect::new(
+                        content_r.origin.x,
+                        rect.origin.y,
+                        content_r.width(),
+                        rect.height(),
+                    ),
+                    13.5,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (false, true) => {
+                glyphs.extend(text_ctx.shape_line(
+                    &entry.message,
+                    Rect::new(
+                        content_r.origin.x,
+                        rect.origin.y,
+                        content_r.width(),
+                        rect.height(),
+                    ),
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            (false, false) => {}
+        }
+        crate::toast::emit_toast(node, &entry, rect, &glyphs, control).output
     }
 }
 
@@ -8172,7 +8473,7 @@ mod tests {
             11,
             Rect::new(0.0, 0.0, banner_size.x, banner_size.y),
             ControlState::default(),
-            &(),
+            &crate::copy_button::NoticeCopyState::new(),
             &mut ctx,
         );
         assert!(!banner_out.primitives.is_empty());
