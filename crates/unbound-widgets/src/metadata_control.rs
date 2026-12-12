@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -201,14 +201,8 @@ pub fn emit_metadata_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        desc.rect,
-        BAR_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, BAR_RADIUS));
 
     let a11y_name = if formatted.is_empty() {
         desc.label.clone()
@@ -228,6 +222,7 @@ pub fn emit_metadata_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         }),
         a11y: Some(A11yNode::new(Role::Group, a11y_name, desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

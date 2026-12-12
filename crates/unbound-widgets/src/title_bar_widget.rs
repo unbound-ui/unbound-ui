@@ -13,11 +13,11 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs};
+use crate::primitive::glyphs as emit_glyphs;
 use crate::switch::CONTROL_LAYER;
 use crate::title_bar::{
-    TITLE_BAR_CAPTION_GLYPH_Z, TITLE_BAR_CHROME_RULE_Z, TitleBarChrome,
-    WindowCaptionButtonControlStates, WindowCaptionButtons, emit_window_caption_buttons,
+    TITLE_BAR_CHROME_RULE_Z, TitleBarChrome, WindowCaptionButtonControlStates,
+    WindowCaptionButtons, emit_window_caption_buttons,
 };
 use crate::{ControlState, PointerPhase, TextCtx, UiWidget, WidgetOutput};
 
@@ -237,14 +237,8 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     }
 
     // 4. 恒定发射 1 个焦点环图元（仅在非禁用且聚焦态不透明度为 1.0），确保 24 态总图元数严格恒定。
-    primitives.push(focus_ring(
-        desc.rect,
-        0.0,
-        Token::FOCUS_RING,
-        2.0,
-        TITLE_BAR_CAPTION_GLYPH_Z.saturating_add(1),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 0.0));
 
     WidgetOutput {
         primitives,
@@ -252,6 +246,7 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         hit: (!disabled).then(|| HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)),
         a11y: Some(A11yNode::new(Role::TitleBar, desc.title.clone(), desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -333,8 +328,8 @@ mod tests {
             }
         }
         assert_eq!(counts.len(), 24);
-        // 生产级原语恒定结构：TitleBarChrome(2) + WindowCaptionButtons(7) + focus_ring(1) = 10。
-        assert!(counts.iter().all(|&c| c == 10), "{counts:?}");
+        // 生产级原语恒定结构：TitleBarChrome(2) + WindowCaptionButtons(7) = 9。
+        assert!(counts.iter().all(|&c| c == 9), "{counts:?}");
         assert!(
             shaped_counts.windows(2).all(|w| w[0] == w[1]),
             "{shaped_counts:?}"
@@ -370,7 +365,7 @@ mod tests {
         );
         // 宽窗口下主标题与副标题所有字形均完整发射。
         let expected_glyphs = long_title.chars().count() + subtitle.chars().count();
-        assert_eq!(wide_out.primitives.len(), 10 + expected_glyphs);
+        assert_eq!(wide_out.primitives.len(), 9 + expected_glyphs);
 
         // 极窄宽度下：副标题字形绝不得越过三键左沿减去安全边距（caption_left - 12px）。
         let narrow_rect = Rect::new(0.0, 0.0, 220.0, 36.0);
@@ -409,6 +404,6 @@ mod tests {
             ControlState::default(),
             fixed_width_shaper(8.0),
         );
-        assert_eq!(ultra_narrow_out.primitives.len(), 10 + 3);
+        assert_eq!(ultra_narrow_out.primitives.len(), 9 + 3);
     }
 }

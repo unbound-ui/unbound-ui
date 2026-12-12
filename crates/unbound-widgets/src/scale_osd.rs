@@ -16,7 +16,7 @@ use unbound_theme::{CANONICAL_SCALE_STEPS, Token};
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, OverlayEntry, OverlayStack};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface};
+use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
@@ -774,7 +774,6 @@ pub fn emit_scale_osd(
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
     let rect = desc.pill_rect();
-    let factor = desc.inverse_scale_factor();
     let opacity = desc.effective_opacity();
     let is_shown = opacity > 0.0;
     let pill_radius = desc.pill_corner_radius();
@@ -852,19 +851,9 @@ pub fn emit_scale_osd(
     }
 
     // 8. 焦点环（第 7 个固定图元，反缩放外扩与线宽）。
-    let focus_inflate = 3.0 * factor;
-    let focus_stroke = 2.0 * factor;
-    let mut focus = focus_ring(
-        rect.inflate(focus_inflate),
-        pill_radius + focus_inflate,
-        Token::FOCUS_RING,
-        focus_stroke,
-        3,
-        state.focused && !state.disabled && is_shown,
-    );
-    let focus_alpha = (focus.opacity() * opacity).clamp(0.0, 1.0);
-    focus.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(3, focus_alpha);
-    overlay.primitives.push(focus);
+    if state.focus_visible && !state.disabled && is_shown {
+        overlay.focus_visual = Some(crate::FocusVisualSpec::standard(rect, pill_radius));
+    }
 
     // 9. 中央百分比数字字形（跟随整体淡入/淡出不透明度）。
     if is_shown && !label_glyphs.is_empty() {
@@ -1374,7 +1363,7 @@ mod tests {
         let base_main_len = base.primitives.len();
         let base_overlay_len = base.overlays[0].primitives.len();
         assert_eq!(base_main_len, 0);
-        assert_eq!(base_overlay_len, 4);
+        assert_eq!(base_overlay_len, 3);
 
         for phase in [
             PointerPhase::Idle,

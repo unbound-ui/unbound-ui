@@ -13,7 +13,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs, instance, surface};
+use crate::primitive::{curve_stroke, glyphs, instance, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -227,6 +227,7 @@ pub fn emit_gizmo(
     }
 
     let mut hits = Vec::with_capacity(Handle::ALL.len());
+    let mut focus_visual = None;
     for handle in Handle::ALL {
         let grip = grip_rect_rotated(bounds, desc.rotation, desc.rotate_offset, handle);
         let radius = grip.size.x * 0.5;
@@ -239,14 +240,9 @@ pub fn emit_gizmo(
         primitives.push(surface(grip.inflate(width), radius + width, ink, desc.z));
         // 东南角手柄始终预留焦点环槽位；聚焦仅改变其不透明度，使图元数量与状态无关。
         if handle == Handle::SouthEast {
-            primitives.push(focus_ring(
-                grip.inflate(3.0),
-                6.0,
-                Token::FOCUS_RING,
-                2.0,
-                desc.z + 2,
-                control.focused,
-            ));
+            focus_visual = control
+                .focus_visible
+                .then(|| crate::FocusVisualSpec::standard(grip, 3.0));
         }
         hits.push((
             handle,
@@ -278,6 +274,7 @@ pub fn emit_gizmo(
             hit: None,
             a11y: Some(a11y),
             focusable: false,
+            focus_visual,
             ..Default::default()
         },
         hits,

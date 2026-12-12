@@ -15,7 +15,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollPointerEvent};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, SceneCollector, WidgetOutput};
@@ -581,14 +581,8 @@ pub fn emit_virtual_grid(
     }
 
     // 与 `tree_table` 保持一致使用贴边焦点环，避免在 `emit_virtual_grid_scoped` 的容器裁剪作用域内被裁平。
-    primitives.push(focus_ring(
-        r,
-        GRID_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused && !control.disabled,
-    ));
+    let focus_visual = (control.focus_visible && !control.disabled)
+        .then(|| crate::FocusVisualSpec::standard(r, GRID_RADIUS));
 
     // 按需叠加垂直滚动条：宿主在 `desc.rect` 内，未溢出零图元，溢出保持 2 个稳定槽位。
     let mut bar = state.scrollbar_desc(desc);
@@ -617,6 +611,7 @@ pub fn emit_virtual_grid(
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     };
     out.scroll_areas
@@ -911,8 +906,8 @@ mod tests {
             .sub_hits
             .iter()
             .any(|h| h.node == thumb_node || h.node == track_node));
-        // 外框 1 + 2 单元格 + 焦点环 1 = 4（0 滚动条图元）。
-        assert_eq!(short_out.primitives.len(), 4);
+        // 外框 1 + 2 单元格 = 3（0 滚动条图元，焦点框由声明式 FocusVisualSpec 承担）。
+        assert_eq!(short_out.primitives.len(), 3);
 
         // 溢出：40 项（总高远超 260px）发射 2 个稳定槽位与轨道/滑块命中区。
         let tall_desc = VirtualGridDesc::new(rect, 40)

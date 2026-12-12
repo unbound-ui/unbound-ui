@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -299,14 +299,8 @@ pub fn emit_variable_sized_wrap_grid_with_shaper<F: FnMut(&str, Vec2, f32) -> Ve
         emit_glyphs(&quads, text_color, text_z, &mut primitives, &mut payloads);
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        PANEL_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(3),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, PANEL_RADIUS));
 
     WidgetOutput {
         primitives,
@@ -322,6 +316,7 @@ pub fn emit_variable_sized_wrap_grid_with_shaper<F: FnMut(&str, Vec2, f32) -> Ve
             A11yNode::new(Role::Group, "VariableSizedWrapGrid", desc.rect).disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

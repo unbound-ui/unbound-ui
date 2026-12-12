@@ -15,7 +15,7 @@ use unbound_theme::Token;
 use crate::date_picker::{
     CalendarSelectionMode, CalendarState, DatePickerDesc, NaiveDate, emit_calendar_view,
 };
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
     AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
@@ -539,14 +539,8 @@ fn emit_calendar_date_picker_with_icon(
     }
 
     emit_glyphs(glyphs, ink, z + 2, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     // 展开态准备浮层投影（当提供 TextCtx 时直接挂载真实 CalendarView，否则保留兼容外壳）。
     let panel_rect = state.open.then(|| desc.panel_rect());
@@ -608,6 +602,7 @@ fn emit_calendar_date_picker_with_icon(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     };
 

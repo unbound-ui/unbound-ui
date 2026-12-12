@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const LAYER: u8 = 1;
@@ -355,14 +355,8 @@ pub fn emit_pipeline_view(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        r.inflate(2.0),
-        10.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 4,
-        control.focused && !control.disabled,
-    ));
+    let focus_visual = (control.focus_visible && !control.disabled)
+        .then(|| crate::FocusVisualSpec::standard(r, 8.0));
 
     WidgetOutput {
         primitives,
@@ -375,6 +369,7 @@ pub fn emit_pipeline_view(
                 .disabled(control.disabled),
         ),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -431,7 +426,7 @@ mod tests {
 
         let desc = st.to_desc(rect);
         let out = emit_pipeline_view(1, &desc, ControlState::default(), &[]);
-        assert_eq!(out.primitives.len(), 2);
+        assert_eq!(out.primitives.len(), 1);
 
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut frame = FrameBuilder::new(viewport);

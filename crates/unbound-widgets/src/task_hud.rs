@@ -17,7 +17,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
 const LAYER: u8 = 1;
@@ -1303,14 +1303,8 @@ pub fn emit_task_hud(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        r.inflate(2.0),
-        10.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 4,
-        control.focused && !control.disabled,
-    ));
+    let focus_visual = (control.focus_visible && !control.disabled)
+        .then(|| crate::FocusVisualSpec::standard(r, 8.0));
 
     WidgetOutput {
         primitives,
@@ -1325,6 +1319,7 @@ pub fn emit_task_hud(
                 .disabled(control.disabled),
         ),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -1419,7 +1414,7 @@ mod tests {
         let st = TaskHudState::new();
         let desc = st.to_desc(rect);
         let out = emit_task_hud(1, &desc, ControlState::default(), &[]);
-        assert_eq!(out.primitives.len(), 2);
+        assert_eq!(out.primitives.len(), 1);
 
         // 零任务浮层输出应完全隐藏。
         let overlay_out = emit_task_hud_overlay(
@@ -1459,8 +1454,8 @@ mod tests {
 
         let desc = st.to_desc(Rect::new(20.0, 20.0, 340.0, 80.0));
         let out = emit_task_hud(9, &desc, ControlState::default(), &[]);
-        // 1 个外框 + 1 个任务项的 3 个图元（轨道、告警填充、操作按钮）+ 1 个焦点环 = 5 个图元。
-        assert_eq!(out.primitives.len(), 5);
+        // 1 个外框 + 1 个任务项的 3 个图元（轨道、告警填充、操作按钮）= 4 个图元。
+        assert_eq!(out.primitives.len(), 4);
         assert_eq!(
             out.primitives[2].fill_token_or_uv,
             u32::from(Token::WARNING.raw())

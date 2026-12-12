@@ -12,7 +12,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -639,14 +639,6 @@ pub fn emit_slider(
 
     // 焦点环始终输出：焦点变化仅改变其不透明度而非图元池结构，因此聚焦只是绘制变更而非重传。
     //
-    primitives.push(focus_ring(
-        thumb.inflate(3.0),
-        desc.thumb_size * 0.5 + 3.0,
-        tokens.focus_ring,
-        2.0,
-        z,
-        state.focused,
-    ));
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
@@ -666,6 +658,8 @@ pub fn emit_slider(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual: (state.focus_visible && !state.disabled)
+            .then(|| crate::FocusVisualSpec::slider(desc.rect, 4.0)),
         ..Default::default()
     }
 }
@@ -796,17 +790,17 @@ mod tests {
             &desc(),
             ControlState {
                 focused: true,
+                focus_visible: true,
                 ..ControlState::default()
             },
             &[],
             tokens,
         );
-        assert!(
-            output
-                .primitives
-                .iter()
-                .any(|primitive| primitive.prim_type() == unbound_gpu::data::PrimType::Stroke)
-        );
+        let fv = output
+            .focus_visual
+            .expect("keyboard-focused slider must emit declarative FocusVisualSpec");
+        assert_eq!(fv.margin, crate::FocusVisualMargin::Slider);
+        assert_eq!(fv.rect, desc().rect);
     }
 
     #[test]

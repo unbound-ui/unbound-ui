@@ -15,7 +15,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface};
+use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use unbound_theme::typography::geometry as theme_geo;
 use crate::settings_card::{
@@ -891,14 +891,8 @@ pub fn shape_and_emit_settings_expander(
     }
 
     // 6. 头部焦点环
-    primitives.push(focus_ring(
-        header_r.inflate(1.0),
-        desc.corner_radius + 1.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 10,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(header_r, desc.corner_radius));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z + 1), header_r)
@@ -932,6 +926,7 @@ pub fn shape_and_emit_settings_expander(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
     .with_surface(header_chrome);

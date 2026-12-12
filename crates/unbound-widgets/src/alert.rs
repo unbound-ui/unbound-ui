@@ -278,14 +278,8 @@ pub fn emit_alert(
         );
     }
 
-    primitives.push(crate::primitive::focus_ring(
-        desc.rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 4,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, desc.radius));
 
     let mut a11y = A11yNode::new(
         Role::Alert,
@@ -301,6 +295,7 @@ pub fn emit_alert(
         hit,
         a11y: Some(a11y),
         focusable: desc.dismissible && !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -572,8 +567,8 @@ mod tests {
         let default_alert = desc();
         let default_out = emit_alert(9, &default_alert, &[], ControlState::default());
         assert!(default_out.icons.is_empty());
-        // 默认：背景 + 强调条 + 圆形底 + 2 个严重级别标记 + 焦点环 = 6。
-        assert_eq!(default_out.primitives.len(), 6);
+        // 默认：背景 + 强调条 + 圆形底 + 2 个严重级别标记 = 5（焦点框由声明式 FocusVisualSpec 承担）。
+        assert_eq!(default_out.primitives.len(), 5);
 
         let custom_alert = desc().with_icon(DuotonePreset::Info);
         let mut atlas = IconAtlas::new();
@@ -594,8 +589,8 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_alert(9, &custom_alert, &[], control);
-                        // 显式覆写图标时跳过默认圆形底与 2 个严重级别几何标记：背景 + 强调条 + 焦点环 = 3。
-                        assert_eq!(out.primitives.len(), 3);
+                        // 显式覆写图标时跳过默认圆形底与 2 个严重级别几何标记：背景 + 强调条 = 2。
+                        assert_eq!(out.primitives.len(), 2);
                         assert_eq!(out.icons.len(), 1);
                         assert_eq!(out.icons[0].rect, custom_alert.icon_rect());
                         assert_eq!(out.icons[0].options.disabled, disabled);
@@ -609,6 +604,6 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "Alert custom icon 24-state primitive counts diverged: {counts:?}"
         );
-        assert!(counts[0] > 3);
+        assert!(counts[0] > 2);
     }
 }

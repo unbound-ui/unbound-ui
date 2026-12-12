@@ -10,7 +10,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs};
+use crate::primitive::{curve_stroke, glyphs};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
@@ -452,14 +452,8 @@ pub fn emit_crumb(
     }
 
     glyphs(label, text_color, desc.z, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        slot.rect.inflate(1.0),
-        4.0,
-        tokens.focus_ring,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(slot.rect, 3.0));
 
     let hit = (!disabled)
         .then(|| {
@@ -477,6 +471,7 @@ pub fn emit_crumb(
         hit,
         a11y: Some(a11y),
         focusable: !disabled && !current,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -505,14 +500,8 @@ pub fn emit_crumb_ellipsis(
         );
         primitives.push(crate::primitive::surface(dot, 1.5, tokens.ellipsis, desc.z));
     }
-    primitives.push(focus_ring(
-        slot.rect.inflate(1.0),
-        4.0,
-        tokens.focus_ring,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(slot.rect, 3.0));
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), slot.rect)
@@ -530,6 +519,7 @@ pub fn emit_crumb_ellipsis(
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -774,8 +764,8 @@ mod tests {
             &[],
             tokens,
         );
-        // 此处字形列表为空；焦点环是唯一图元，未聚焦时保持隐藏。
-        assert_eq!(output.primitives.len(), 1);
+        // 字形列表为空且焦点框改由声明式 FocusVisualSpec 承担，本地不产生僵尸图元。
+        assert_eq!(output.primitives.len(), 0);
     }
 
     #[test]
@@ -835,6 +825,6 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "Crumb 24-state primitive counts diverged: {counts:?}"
         );
-        assert_eq!(counts[0], 2);
+        assert_eq!(counts[0], 1);
     }
 }

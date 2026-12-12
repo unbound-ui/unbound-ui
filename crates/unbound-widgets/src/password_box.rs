@@ -13,7 +13,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
     AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
@@ -449,14 +449,6 @@ pub fn emit_password_box(
     ));
 
     emit_glyphs(glyphs, ink, z + 2, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        control.focused && !disabled,
-    ));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, TEXT_INPUT_LAYER, u32::from(z), rect)

@@ -758,14 +758,8 @@ fn draw_split_pane_with_gutter(
     }
 
     // 焦点环始终输出；聚焦仅改变其不透明度。
-    primitives.push(crate::primitive::focus_ring(
-        interactive_gutter.inflate(1.0),
-        3.0,
-        tokens.focus_ring,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(interactive_gutter, 2.0));
 
     let hit = (!disabled && interactive_gutter.width() > 0.0 && interactive_gutter.height() > 0.0)
         .then(|| {
@@ -784,6 +778,7 @@ fn draw_split_pane_with_gutter(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

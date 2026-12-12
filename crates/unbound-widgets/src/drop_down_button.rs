@@ -13,9 +13,7 @@ use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{
-    chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface,
-};
+use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -314,14 +312,8 @@ pub fn emit_drop_down_button(
     }
 
     emit_glyphs(glyphs, ink, z + 2, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
@@ -343,6 +335,7 @@ pub fn emit_drop_down_button(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

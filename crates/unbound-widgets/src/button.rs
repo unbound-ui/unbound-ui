@@ -31,7 +31,6 @@ use unbound_theme::Token;
 use unbound_world::{NodeId, UiWorld};
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::focus_ring;
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
@@ -1086,14 +1085,8 @@ pub fn emit_button_with_tokens(
 
     // 5. 焦点环：外扩描边，位于最顶层。它始终被发射——聚焦仅改变其不透明度——
     //    因此聚焦按钮只需重绘一个图元，而不会打乱图元池。
-    primitives.push(focus_ring(
-        rect.inflate(desc.focus_ring_gap),
-        desc.radius + desc.focus_ring_gap,
-        tokens.focus_ring,
-        2.0,
-        z,
-        state.focused && !desc.loading,
-    ));
+    let focus_visual = (state.focus_visible && !desc.loading)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     let hit = (!blocked).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
@@ -1114,6 +1107,7 @@ pub fn emit_button_with_tokens(
         hit,
         a11y: Some(a11y),
         focusable: !blocked,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -1343,11 +1337,8 @@ mod tests {
         harness.focus();
         assert!(harness.state().focused);
         assert!(
-            harness
-                .output
-                .primitives
-                .iter()
-                .any(|primitive| primitive.prim_type() == PrimType::Stroke)
+            harness.output.focus_visual.is_some(),
+            "keyboard-focused button must emit declarative FocusVisualSpec"
         );
     }
 

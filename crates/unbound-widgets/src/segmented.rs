@@ -14,7 +14,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -369,14 +369,8 @@ pub fn emit_segmented_segment(
 
     // 焦点环始终输出：焦点变化仅改变其不透明度而非图元池结构，因此聚焦只是绘制变更而非重传。
     //
-    primitives.push(focus_ring(
-        segment.inflate(2.0),
-        4.0,
-        tokens.focus_ring,
-        2.0,
-        z,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(segment, 2.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), segment)
@@ -395,6 +389,7 @@ pub fn emit_segmented_segment(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -523,14 +518,8 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         }
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     let mut out = WidgetOutput {
         primitives,
@@ -542,6 +531,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         }),
         a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     };
     emit_segmented_focus_scope(&mut out, node, desc, disabled);
@@ -691,14 +681,8 @@ pub fn shape_and_emit_segmented(
         }
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     let mut out = WidgetOutput {
         primitives,
@@ -710,6 +694,7 @@ pub fn shape_and_emit_segmented(
         }),
         a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     };
     emit_segmented_focus_scope(&mut out, node, desc, disabled);
@@ -845,14 +830,8 @@ pub fn shape_and_emit_segmented_with_state(
         }
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     let mut out = WidgetOutput {
         primitives,
@@ -860,6 +839,7 @@ pub fn shape_and_emit_segmented_with_state(
         hit: None,
         a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
         focusable: false,
+        focus_visual,
         ..Default::default()
     };
 
@@ -950,10 +930,8 @@ mod tests {
             &[],
             tokens,
         );
-        // 空闲槽位不绘制可见内容，但仍输出两个图元——不可见胶囊与不可见焦点环——
-        // 以便悬停时只需修补字段而无需插入图元。
-        //
-        assert_eq!(output.primitives.len(), 2);
+        // 空闲槽位仅保留不可见胶囊图元，焦点框交由声明式 FocusVisualSpec。
+        assert_eq!(output.primitives.len(), 1);
         assert!(
             output
                 .primitives

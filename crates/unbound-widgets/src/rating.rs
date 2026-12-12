@@ -6,7 +6,7 @@ use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{glyphs as emit_glyphs, outlined};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::IconDrawCommand;
@@ -158,14 +158,8 @@ fn emit_rating_inner(
         }
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0, // ControlCornerRadius = 4
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     let interactive = !state.disabled && !desc.read_only;
     let hit = interactive.then(|| {
@@ -183,6 +177,7 @@ fn emit_rating_inner(
         hit,
         a11y: Some(a11y),
         focusable: interactive,
+        focus_visual,
         ..Default::default()
     }
 }

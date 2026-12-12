@@ -21,9 +21,7 @@ use unbound_text::syntax::{
 use unbound_text::{GlyphQuad, SpanColor, TextSpan, TextStyle};
 use unbound_theme::Token;
 
-use crate::primitive::{
-    focus_ring, glyphs, glyphs_colored, instance, outlined, surface, surface_colored,
-};
+use crate::primitive::{glyphs, glyphs_colored, instance, outlined, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::switch::CONTROL_LAYER;
@@ -1446,14 +1444,8 @@ pub fn emit_code_block(
         );
         primitives.push(hover);
     }
-    primitives.push(focus_ring(
-        desc.rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 6,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, radius));
 
     let mut a11y = A11yNode::new(
         Role::Code,
@@ -1477,6 +1469,7 @@ pub fn emit_code_block(
         ),
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -1655,14 +1648,8 @@ pub fn emit_code_block_colored(
     }
 
     // 8. 焦点环（始终存在，通过不透明度切换可见性）。
-    primitives.push(focus_ring(
-        desc.rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 6,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, radius));
 
     // 9. 超出视口时注册临时垂直滚动区域（ADR-0062：`ScrollPersistence::Ephemeral`）。
     let vlist = desc.virtual_list();
@@ -1700,6 +1687,7 @@ pub fn emit_code_block_colored(
         ),
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }

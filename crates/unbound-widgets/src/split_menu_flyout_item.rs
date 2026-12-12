@@ -15,7 +15,7 @@ use unbound_theme::Token;
 
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::menu::arbitrate_row_shortcut;
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, instance, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, surface};
 use crate::shortcut_hint::emit_shortcut_hint_with_shaper;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -311,14 +311,8 @@ pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        desc.rect,
-        ITEM_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(3),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, ITEM_RADIUS));
 
     WidgetOutput {
         primitives,
@@ -336,6 +330,7 @@ pub fn emit_split_menu_flyout_item_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

@@ -16,7 +16,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::avoidance::{AvoidanceItem, AvoidanceLayerId, AvoidanceRole};
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -994,14 +994,8 @@ pub fn emit_media_progress_bar(
     }
 
     // 6. 焦点环与可选时间标签字形。
-    primitives.push(focus_ring(
-        desc.rect,
-        BUTTON_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 6,
-        control.focused && !control.disabled,
-    ));
+    let focus_visual = (control.focus_visible && !control.disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, BUTTON_RADIUS));
     if !label_glyphs.is_empty() {
         let text_token = if control.disabled {
             Token::TEXT_DISABLED
@@ -1055,7 +1049,7 @@ pub fn emit_media_progress_bar(
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
-        focus_visual: None,
+        focus_visual,
     }
 }
 
@@ -2155,14 +2149,9 @@ pub fn emit_media_transport_controls(
     }
 
     // 8. 焦点环与调用方塑形的文字字形（如时间读数与倍速文本）。
-    output.primitives.push(focus_ring(
-        desc.rect,
-        TRANSPORT_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 6,
-        control.focused && !control.disabled,
-    ));
+    if control.focus_visible && !control.disabled {
+        output.focus_visual = Some(crate::FocusVisualSpec::standard(desc.rect, TRANSPORT_RADIUS));
+    }
     if !text_glyphs.is_empty() {
         emit_glyphs(
             text_glyphs,
@@ -2585,8 +2574,8 @@ mod tests {
         let out = emit_media_progress_bar(42, &desc, &state, idle(), &[]);
         assert!(out.hit.is_some());
         assert!(out.a11y.is_some());
-        // 轨道 + 缓冲 + 进度 + 悬停线 + 预览槽 + 拇指外盘 + 拇指内芯 + 焦点环 = 8 个图元。
-        assert!(out.primitives.len() >= 8);
+        // 轨道 + 缓冲 + 进度 + 悬停线 + 预览槽 + 拇指外盘 + 拇指内芯 = 7 个图元。
+        assert!(out.primitives.len() >= 7);
     }
 
     #[test]

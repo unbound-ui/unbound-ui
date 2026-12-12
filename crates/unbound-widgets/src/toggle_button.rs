@@ -8,7 +8,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ink_bounds};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -231,14 +231,9 @@ pub fn emit_toggle_button_with_glyphs(
     }
 
     // 3. 焦点环
-    out.primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        control.focused && !disabled,
-    ));
+    if control.focus_visible && !disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
+    }
 
     out.hit = (!disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
@@ -274,7 +269,7 @@ mod tests {
             ControlState::default(),
         );
         assert!(out.icons.is_empty());
-        assert_eq!(out.primitives.len(), 3);
+        assert_eq!(out.primitives.len(), 2);
     }
 
     #[test]
@@ -314,7 +309,7 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "ToggleButton 24-state primitive counts diverged: {counts:?}"
         );
-        assert!(counts[0] > 3);
+        assert!(counts[0] > 2);
 
         let color_desc = ToggleButtonDesc::new(Rect::new(0.0, 0.0, 112.0, 32.0), "Settings", false)
             .with_icon(FluentColorIcon::Settings);
@@ -326,6 +321,6 @@ mod tests {
         );
         assert_eq!(color_out.icons.len(), 1);
         IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out);
-        assert_eq!(color_out.primitives.len(), 4);
+        assert_eq!(color_out.primitives.len(), 3);
     }
 }

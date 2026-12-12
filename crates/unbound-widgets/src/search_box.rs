@@ -33,7 +33,7 @@ use crate::overlay::{
     ACRYLIC_OVERLAY_SHADOW, NestedHoverPopoverState, PlacedPopup, Placement,
     TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
 };
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::surface_chrome::SurfaceChrome;
@@ -1813,17 +1813,7 @@ where
         } else {
             Token::TEXT_PRIMARY
         };
-        let primitives = vec![
-            surface(desc.rect, SEARCH_BOX_RADIUS, fill, desc.z),
-            focus_ring(
-                desc.rect.inflate(1.0),
-                SEARCH_BOX_RADIUS + 1.0,
-                Token::FOCUS_RING,
-                2.0,
-                desc.z.saturating_add(2),
-                control.focused,
-            ),
-        ];
+        let primitives = vec![surface(desc.rect, SEARCH_BOX_RADIUS, fill, desc.z)];
         let icons = vec![IconDrawCommand::centered(
             IconSource::fluent(FluentIcon::Search),
             desc.rect,
@@ -1851,6 +1841,8 @@ where
             a11y: Some(a11y),
             focusable: !control.disabled,
             text_input_mode: TextInputMode::None,
+            focus_visual: (control.focus_visible && !control.disabled)
+                .then(|| crate::FocusVisualSpec::standard(desc.rect, SEARCH_BOX_RADIUS)),
             ..Default::default()
         };
         collapsed_out.with_focus_scope(

@@ -17,7 +17,7 @@ use unbound_theme::Token;
 
 use crate::menu::{MenuItem, MenuState};
 use crate::overlay::{Placement, place_adaptive_popup, place_combo_popup};
-use crate::primitive::{chevron_down_strokes, focus_ring, instance, surface};
+use crate::primitive::{chevron_down_strokes, instance, surface};
 use crate::search_box::SearchBoxState;
 use crate::text_input::TextEditState;
 use crate::{ControlState, WidgetDesc, WidgetOutput};
@@ -660,14 +660,8 @@ pub fn emit_select_with_glyphs(
         primitives.push(glyph);
     }
 
-    primitives.push(focus_ring(
-        rect.inflate(3.0),
-        desc.radius + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     let inset = desc.radius.min(rect.size.x * 0.5);
     primitives.push(instance(
@@ -714,6 +708,7 @@ pub fn emit_select_with_glyphs(
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -791,7 +786,7 @@ mod tests {
         let mut state = SelectState::new();
         state.selected = Some(1);
         let output = emit_select(4, &desc, &state, ControlState::default());
-        assert_eq!(output.primitives.len(), 6);
+        assert_eq!(output.primitives.len(), 5);
         assert!(output.hit.is_some());
         let a11y = output.a11y.as_ref().unwrap();
         assert_eq!(a11y.role, accesskit::Role::ComboBox);

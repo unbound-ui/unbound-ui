@@ -10,7 +10,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 const LAYER: u8 = 1;
@@ -505,14 +505,8 @@ pub fn emit_query_builder(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        r.inflate(2.0),
-        10.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 4,
-        control.focused && !control.disabled,
-    ));
+    let focus_visual = (control.focus_visible && !control.disabled)
+        .then(|| crate::FocusVisualSpec::standard(r, 8.0));
 
     WidgetOutput {
         primitives,
@@ -525,6 +519,7 @@ pub fn emit_query_builder(
                 .disabled(control.disabled),
         ),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }

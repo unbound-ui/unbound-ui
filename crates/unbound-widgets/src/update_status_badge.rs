@@ -15,7 +15,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{arc_stroke, curve_stroke, focus_ring, glyphs, surface};
+use crate::primitive::{arc_stroke, curve_stroke, glyphs, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -275,14 +275,8 @@ pub fn emit_update_status_badge(
         );
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        min_side * 0.5,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused,
-    ));
+    let focus_visual =
+        (state.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, min_side * 0.5));
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
@@ -296,6 +290,7 @@ pub fn emit_update_status_badge(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     }
 }

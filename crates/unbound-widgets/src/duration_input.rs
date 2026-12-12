@@ -13,7 +13,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::number_input::{NUMBER_RADIUS, spin_down_rect, spin_up_rect};
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -537,14 +537,6 @@ pub fn emit_duration_input(
     );
     primitives.push(err_bg);
 
-    primitives.push(focus_ring(
-        r.inflate(3.0),
-        NUMBER_RADIUS + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        state.focused && !state.disabled,
-    ));
 
     if !text_glyphs.is_empty() {
         let text_tok = if state.disabled {

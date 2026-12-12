@@ -21,9 +21,7 @@ use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 use crate::ergonomics::TextCtx;
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::primitive::{
-    curve_stroke, focus_ring, glyphs_with_opacity, instance, outlined, surface,
-};
+use crate::primitive::{curve_stroke, glyphs_with_opacity, instance, outlined, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
@@ -1956,14 +1954,8 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        5.0,
-        tokens.focus_ring,
-        2.0,
-        row_z,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, 4.0));
 
     // 行命中区位于 `desc.z + 1`，严格高于视口背景（`desc.z`），低于展开箭头（`desc.z + 2`）与滚动条（`desc.z + 5`）。
     let hit = (!disabled).then(|| {
@@ -1991,6 +1983,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         hit,
         a11y: Some(a11y),
         focusable: false,
+        focus_visual,
         ..Default::default()
     };
     if show_chevron && !disabled {

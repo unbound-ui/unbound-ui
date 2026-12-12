@@ -635,8 +635,8 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
 
     // 静止态：轨道胶囊透明（0.0），滑块为 2px 半透明细线（0.55）。
     let idle_len = idle.output.primitives.len();
-    let idle_track_prim = &idle.output.primitives[idle_len - 3];
-    let idle_thumb_prim = &idle.output.primitives[idle_len - 2];
+    let idle_track_prim = &idle.output.primitives[idle_len - 2];
+    let idle_thumb_prim = &idle.output.primitives[idle_len - 1];
     assert_eq!(idle_track_prim.opacity(), 0.0);
     assert!((idle_thumb_prim.size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
     assert!((idle_thumb_prim.opacity() - SCROLLBAR_IDLE_OPACITY).abs() < 0.02);
@@ -656,8 +656,8 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         idle_len,
         "hovering scrollbar must keep primitive count constant"
     );
-    let hov_track_prim = &hovered.output.primitives[idle_len - 3];
-    let hov_thumb_prim = &hovered.output.primitives[idle_len - 2];
+    let hov_track_prim = &hovered.output.primitives[idle_len - 2];
+    let hov_thumb_prim = &hovered.output.primitives[idle_len - 1];
     assert!((hov_track_prim.size[0] - SCROLLBAR_WIDTH).abs() < 0.01);
     assert!((hov_track_prim.opacity() - SCROLLBAR_TRACK_CAPSULE_OPACITY).abs() < 0.02);
     assert!((hov_thumb_prim.size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
@@ -813,7 +813,7 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         active_pane.max().x
     );
     let exp_len = expanded_out.output.primitives.len();
-    let idle_thumb_prim = &expanded_out.output.primitives[exp_len - 2];
+    let idle_thumb_prim = &expanded_out.output.primitives[exp_len - 1];
     let expected_idle_x =
         track_hit.bounds.max().x - SCROLLBAR_EDGE_INSET - SCROLLBAR_THUMB_IDLE_WIDTH;
     assert!(
@@ -883,7 +883,7 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         emit_navigation_view(owner_node, &desc, ControlState::default(), &state, &mut ctx);
     let bar_hov_len = compact_bar_hov.output.primitives.len();
     assert!(
-        (compact_bar_hov.output.primitives[bar_hov_len - 2].size[0] - SCROLLBAR_THUMB_WIDTH).abs()
+        (compact_bar_hov.output.primitives[bar_hov_len - 1].size[0] - SCROLLBAR_THUMB_WIDTH).abs()
             < 0.01
     );
 
@@ -928,5 +928,87 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
             .iter()
             .any(|h| h.node == thumb_node || h.node == track_node),
         "compact scrollbar must hide again after recent scroll hold expires"
+    );
+}
+
+#[test]
+fn navigation_view_emits_landmark_roving_focus_tree_and_coexists_with_selected_accent_bar() {
+    use unbound_input::{FocusId, RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode};
+    use unbound_theme::Token;
+    use unbound_widgets::{FocusVisualMargin, SceneCollector, navigation_view_row_node};
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut ctx = TextCtx {
+        engine: &mut engine,
+        cache: &mut cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+        caret_blink_visible: true,
+    };
+    let owner_node = 7000;
+    let rect = Rect::new(0.0, 0.0, 900.0, 520.0);
+    let desc = sample_desc(rect, NavigationViewPaneDisplayMode::Left);
+    let mut state = NavigationViewState::from_desc(&desc);
+    state.selected_item_id = Some(1);
+    state.focused_item_id = Some(2);
+
+    // 1. 键盘聚焦态：发射完整地标 FocusScope + 各导航项 FocusNode，且选中态 Accent 竖条与声明式焦点框共存。
+    let kb_ctrl = ControlState {
+        focused: true,
+        focus_visible: true,
+        ..ControlState::default()
+    };
+    let kb_out = emit_navigation_view(owner_node, &desc, kb_ctrl, &state, &mut ctx);
+    let fv = kb_out
+        .output
+        .focus_visual
+        .expect("keyboard-focused NavigationView must emit declarative FocusVisualSpec");
+    assert_eq!(fv.margin, FocusVisualMargin::Standard);
+    assert!(
+        kb_out
+            .output
+            .primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())),
+        "selected Accent indicator bar must remain independent from keyboard focus visual"
+    );
+
+    let mut collector = SceneCollector::new(1);
+    collector.push(owner_node, kb_out.output);
+    let tree = collector.focus_tree();
+    let scope = tree
+        .scope(ScopeId::from_raw(owner_node))
+        .expect("NavigationView must emit landmark FocusScope");
+    assert!(
+        scope.is_landmark,
+        "NavigationView FocusScope must be a landmark"
+    );
+    assert_eq!(scope.navigation, TabNavigationMode::Once);
+    assert_eq!(
+        scope.roving,
+        Some(RovingPolicy::linear(RovingOrientation::Vertical, true))
+    );
+    assert!(
+        tree.node(FocusId::new(navigation_view_row_node(owner_node, 1)))
+            .is_some(),
+        "NavigationView must emit FocusNode for item 1"
+    );
+    assert!(
+        tree.node(FocusId::new(navigation_view_row_node(owner_node, 2)))
+            .is_some(),
+        "NavigationView must emit FocusNode for item 2"
+    );
+
+    // 2. 指针聚焦态（focused=true, focus_visible=false）：抑制外围键盘焦点框。
+    let ptr_ctrl = ControlState {
+        focused: true,
+        focus_visible: false,
+        ..ControlState::default()
+    };
+    let ptr_out = emit_navigation_view(owner_node, &desc, ptr_ctrl, &state, &mut ctx);
+    assert!(
+        ptr_out.output.focus_visual.is_none(),
+        "pointer-only focus on NavigationView must not emit keyboard focus visual"
     );
 }

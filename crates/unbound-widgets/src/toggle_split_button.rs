@@ -14,7 +14,7 @@ use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ButtonSize, ButtonVariant};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -658,14 +658,8 @@ pub fn render_toggle_split_button_with_part_states(
 
     // 8. 键盘焦点环（始终发射以保证 Stable Shape，仅随聚焦态切换可见性）。
     let any_focused = (main_control.focused || dropdown_control.focused) && !disabled;
-    primitives.push(focus_ring(
-        rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 5,
-        any_focused,
-    ));
+    let focus_visual = (any_focused)
+        .then(|| crate::FocusVisualSpec::standard(rect, radius));
 
     let main_node = toggle_split_main_node(node);
     let arrow_node = toggle_split_dropdown_node(node);
@@ -674,6 +668,7 @@ pub fn render_toggle_split_button_with_part_states(
         primitives,
         payloads,
         icons,
+        focus_visual,
         ..Default::default()
     };
     if !disabled {

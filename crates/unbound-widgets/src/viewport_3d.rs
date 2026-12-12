@@ -16,7 +16,7 @@ pub use unbound_gpu::{
     compute_viewport_physical_extent,
 };
 use unbound_input::{CursorKind, HitRegion, PointerButton, Shape};
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -30,7 +30,7 @@ use crate::viewport_3d_stats_overlay::{
 use crate::viewport_3d_toolbar::{
     Viewport3DToolbarDesc, emit_viewport_3d_toolbar_with_shaper,
 };
-use crate::primitive::{focus_ring, instance};
+use crate::primitive::instance;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -916,7 +916,6 @@ where
     };
     let z_content = desc.z;
     let z_border = desc.z.saturating_add(1);
-    let z_focus = desc.z.saturating_add(2);
 
     let mut primitives = Vec::with_capacity(3);
     let mut payloads = Vec::with_capacity(1);
@@ -998,17 +997,9 @@ where
     border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_border, opacity);
     primitives.push(border);
 
-    // 3. 焦点环：始终发射，仅按聚焦状态切换不透明度。
-    let mut ring = focus_ring(
-        rect,
-        desc.radius[0],
-        Token::FOCUS_RING,
-        2.0,
-        z_focus,
-        state.focused && !state.disabled,
-    );
-    ring.corner_radii = f16::pack_radii(desc.radius);
-    primitives.push(ring);
+    // 3. 声明式键盘焦点视觉。
+    let focus_visual = (state.focus_visible && !state.disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius[0]));
 
     let hit = (desc.interactive && !state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -1081,6 +1072,7 @@ where
         sub_hits: sub_hits.into(),
         a11y: Some(a11y),
         focusable: desc.interactive && !state.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -1227,10 +1219,10 @@ mod tests {
         let p_pressed = emit_viewport_3d(10, rect, &placeholder_desc, pressed_state);
         let t_idle = emit_viewport_3d(10, rect, &textured_desc, idle_state);
 
-        assert_eq!(p_idle.primitives.len(), 3);
-        assert_eq!(p_hover.primitives.len(), 3);
-        assert_eq!(p_pressed.primitives.len(), 3);
-        assert_eq!(t_idle.primitives.len(), 3);
+        assert_eq!(p_idle.primitives.len(), 2);
+        assert_eq!(p_hover.primitives.len(), 2);
+        assert_eq!(p_pressed.primitives.len(), 2);
+        assert_eq!(t_idle.primitives.len(), 2);
 
         // 占位与纹理图元类型区分清晰，且绑定槽位写入 border_token_or_tex。
         assert_eq!(p_idle.primitives[0].prim_type(), PrimType::RoundedRect);
@@ -1255,7 +1247,7 @@ mod tests {
 
         let non_interactive = placeholder_desc.with_interactive(false);
         let ni_out = emit_viewport_3d(10, rect, &non_interactive, idle_state);
-        assert_eq!(ni_out.primitives.len(), 3);
+        assert_eq!(ni_out.primitives.len(), 2);
         assert!(ni_out.hit.is_none());
     }
 }

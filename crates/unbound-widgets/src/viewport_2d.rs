@@ -19,7 +19,7 @@ use unbound_theme::Token;
 use crate::pixel_inspector::{
     PixelInspectorDesc, PixelSample, emit_pixel_inspector_with_shaper,
 };
-use crate::primitive::{focus_ring, instance, outlined};
+use crate::primitive::{instance, outlined};
 use crate::procedural_grid::{ProceduralGridDesc, emit_procedural_grid};
 use crate::surface_fill::{CheckerboardDesc, emit_checkerboard};
 use crate::switch::CONTROL_LAYER;
@@ -790,14 +790,8 @@ pub fn emit_viewport_2d_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         0.0,
         desc.z + 3,
     ));
-    primitives.push(focus_ring(
-        desc.rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        1.5,
-        desc.z + 4,
-        state.focused && !state.disabled,
-    ));
+    let focus_visual = (state.focus_visible && !state.disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, desc.radius));
 
     // 4. 悬停 PixelInspector 浮层。
     let inspector_desc = desc.pixel_inspector.clone().unwrap_or_else(|| {
@@ -848,6 +842,7 @@ pub fn emit_viewport_2d_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             hit: Some(hit.clone()),
             a11y: Some(a11y),
             focusable: !state.disabled,
+            focus_visual,
             ..WidgetOutput::default()
         },
         hit,

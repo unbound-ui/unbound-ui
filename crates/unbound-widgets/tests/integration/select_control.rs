@@ -40,8 +40,8 @@ fn the_arrow_is_two_curve_strokes_that_stay_pointing_down() {
     let closed = emit_select(4, &desc, &state, ControlState::default());
     assert_eq!(
         closed.primitives.len(),
-        6,
-        "fill, border, 2 strokes, ring, bottom accent"
+        5,
+        "fill, border, 2 strokes, bottom accent"
     );
     assert_eq!(closed.payloads.len(), 2, "one payload per chevron stroke");
     assert!(

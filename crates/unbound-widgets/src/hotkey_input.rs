@@ -15,7 +15,7 @@ use unbound_theme::Token;
 
 use crate::ergonomics::TextCtx;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -529,14 +529,6 @@ pub fn emit_hotkey_input_with_text_ctx(
         desc.z + 1,
     ));
 
-    primitives.push(focus_ring(
-        desc.rect,
-        HOTKEY_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused,
-    ));
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
@@ -630,8 +622,8 @@ mod tests {
         let rect = Rect::new(20.0, 20.0, 200.0, 32.0);
         let desc = HotkeyInputDesc::new(rect, "Ctrl+K");
         let out = emit_hotkey_input(1, &desc, ControlState::default(), &[]);
-        // 1 外框 + ShortcutHint(Ctrl+K: 2 键帽*2 + 2 '+' 笔画) + 1 状态点 + 1 焦点环 = 9 个图元。
-        assert_eq!(out.primitives.len(), 9);
+        // 1 外框 + ShortcutHint(Ctrl+K: 2 键帽*2 + 2 '+' 笔画) + 1 状态点 = 8 个图元。
+        assert_eq!(out.primitives.len(), 8);
 
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut frame = FrameBuilder::new(viewport);

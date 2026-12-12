@@ -8,7 +8,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -292,14 +292,8 @@ fn emit_number_pager(
         primitives.push(indicator);
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -323,6 +317,7 @@ fn emit_number_pager(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
 
@@ -419,14 +414,8 @@ fn emit_dot_pager(node: u64, desc: &PaginationDesc, state: ControlState) -> Widg
         primitives.push(surface(dot, size * 0.5, fill, desc.z + 1));
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused && !state.disabled,
-    ));
+    let focus_visual = (state.focus_visible && !state.disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     WidgetOutput {
         primitives,
@@ -438,6 +427,7 @@ fn emit_dot_pager(node: u64, desc: &PaginationDesc, state: ControlState) -> Widg
             A11yNode::new(Role::Group, desc.label.clone(), desc.rect).disabled(state.disabled),
         ),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -472,8 +462,8 @@ mod tests {
         let desc = PaginationDesc::new(Rect::new(0.0, 0.0, 140.0, 24.0), 5, 3).dots();
         assert_eq!(desc.style, PaginationStyle::Dots);
         let output = emit_pagination(1, &desc, ControlState::default(), &[]);
-        // 容器 + 5 个圆点 + 焦点环。
-        assert_eq!(output.primitives.len(), 7);
+        // 容器 + 5 个圆点（焦点框由声明式 FocusVisualSpec 承担）。
+        assert_eq!(output.primitives.len(), 6);
     }
 
     #[test]

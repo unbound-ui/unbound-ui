@@ -8,9 +8,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ButtonVariant};
-use crate::primitive::{
-    curve_stroke, focus_ring, glyphs as emit_glyphs, instance, outlined, surface,
-};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -315,14 +313,9 @@ pub fn emit_split_button_with_glyphs(
     }
 
     // 6. 焦点环
-    out.primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 5,
-        control.focused && !disabled,
-    ));
+    if control.focus_visible && !disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
+    }
 
     // 多命中区域：主操作区与下拉箭头区
     let action_node = node ^ 0xFE;
@@ -386,7 +379,7 @@ mod tests {
         assert_eq!(desc.icon, WidgetIcon::None);
         let out = emit_split_button(1, &desc, &SplitButtonState::new(), ControlState::default());
         assert!(out.icons.is_empty());
-        assert_eq!(out.primitives.len(), 7);
+        assert_eq!(out.primitives.len(), 6);
     }
 
     #[test]
@@ -426,13 +419,13 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "SplitButton 24-state primitive counts diverged: {counts:?}"
         );
-        assert!(counts[0] > 7);
+        assert!(counts[0] > 6);
 
         let color_desc = SplitButtonDesc::new(Rect::new(0.0, 0.0, 152.0, 32.0), "Folder")
             .with_icon(FluentColorIcon::Folder);
         let mut color_out = emit_split_button(2, &color_desc, &state, ControlState::default());
         assert_eq!(color_out.icons.len(), 1);
         IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out);
-        assert_eq!(color_out.primitives.len(), 8);
+        assert_eq!(color_out.primitives.len(), 7);
     }
 }

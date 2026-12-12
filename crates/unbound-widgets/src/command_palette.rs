@@ -19,7 +19,7 @@ use unbound_theme::Token;
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::menu::arbitrate_row_shortcut;
-use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::search_box::SearchBoxState;
 use crate::shortcut_hint::emit_shortcut_hint;
 use crate::switch::CONTROL_LAYER;
@@ -683,14 +683,8 @@ pub fn emit_command_row(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        ROW_RADIUS + 1.0,
-        tokens.focus_ring,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, ROW_RADIUS));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(command.id, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -711,6 +705,7 @@ pub fn emit_command_row(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

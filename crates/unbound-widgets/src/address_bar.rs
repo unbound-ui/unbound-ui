@@ -24,7 +24,7 @@ use crate::input_dropdown::{
     emit_input_dropdown_row_highlight,
 };
 use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, NestedHoverPopoverState};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, glyphs_with_opacity, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, glyphs_with_opacity, outlined, surface};
 use crate::rich_text_line::RichTextLineDesc;
 use crate::search_box::{
     CompletionMode, ResolvedSearchItem, SearchBoxDesc, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
@@ -4643,14 +4643,6 @@ where
             );
         }
     }
-    primitives.push(focus_ring(
-        addr_r.inflate(2.0),
-        BAR_RADIUS + 2.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused && !control.disabled,
-    ));
 
     let mut out = WidgetOutput {
         primitives,

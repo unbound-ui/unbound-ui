@@ -13,7 +13,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -343,14 +343,8 @@ pub fn emit_chip(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        desc.rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, radius));
 
     let mut a11y = A11yNode::new(Role::Button, desc.text.clone(), desc.rect).clickable();
     a11y.selected = desc.selected;
@@ -375,6 +369,7 @@ pub fn emit_chip(
         ),
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

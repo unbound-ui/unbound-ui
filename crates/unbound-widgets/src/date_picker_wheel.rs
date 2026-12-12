@@ -13,9 +13,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::date_picker::days_in_month;
-use crate::primitive::{
-    curve_stroke, focus_ring, glyphs as emit_glyphs, instance, outlined, surface,
-};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{
     AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
@@ -664,14 +662,8 @@ pub fn emit_date_picker_wheel(
     }
 
     emit_glyphs(glyphs, ink, z, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        trigger,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(trigger, 4.0));
 
     let mut out = WidgetOutput {
         primitives,
@@ -697,6 +689,7 @@ pub fn emit_date_picker_wheel(
             .with_value(state.to_iso()),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     };
 

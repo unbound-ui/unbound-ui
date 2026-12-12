@@ -228,10 +228,10 @@ fn viewport_3d_built_in_hud_slots_rebase_payloads_and_win_hit_priority() {
     let vp_rect = Rect::new(0.0, 0.0, 800.0, 600.0);
     let cam = ViewportCamera3D::default();
 
-    // Legacy descriptor without HUD slots still emits exactly 3 primitives + 1 hit.
+    // 无 HUD 插槽的传统描述符仅发射 2 枚基础图元（内容 + 边框）与 1 个命中区。
     let legacy_desc = Viewport3DDesc::new(ViewportId::new(1));
     let legacy_out = emit_viewport_3d(1000, vp_rect, &legacy_desc, ControlState::default());
-    assert_eq!(legacy_out.primitives.len(), 3);
+    assert_eq!(legacy_out.primitives.len(), 2);
     assert!(legacy_out.sub_hits.is_empty());
 
     // Unified descriptor with all 4 built-in HUD slots attached.

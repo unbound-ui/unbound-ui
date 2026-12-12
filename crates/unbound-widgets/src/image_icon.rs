@@ -15,7 +15,7 @@ use unbound_math::Rect;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{focus_ring, outlined};
+use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -164,14 +164,6 @@ pub fn emit_image_icon(node: u64, desc: &ImageIconDesc, state: ControlState) -> 
             0.0,
             base_z,
         ),
-        focus_ring(
-            desc.rect,
-            ICON_RADIUS,
-            Token::FOCUS_RING,
-            2.0,
-            base_z.saturating_add(2),
-            state.focused && !disabled,
-        ),
     ];
     let icons = vec![IconDrawCommand::centered(
         IconSource::Image(image_source),
@@ -193,6 +185,8 @@ pub fn emit_image_icon(node: u64, desc: &ImageIconDesc, state: ControlState) -> 
         }),
         a11y: Some(A11yNode::new(Role::Image, "ImageIcon", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual: (state.focus_visible && !disabled)
+            .then(|| crate::FocusVisualSpec::standard(desc.rect, ICON_RADIUS)),
         ..Default::default()
     }
 }
@@ -214,7 +208,7 @@ mod tests {
         let desc = ImageIconDesc::from_source(Rect::new(0.0, 0.0, 32.0, 32.0), custom.clone());
         let mut output = emit_image_icon(1, &desc, ControlState::default());
 
-        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.primitives.len(), 1);
         assert_eq!(output.icons.len(), 1);
         let cmd = &output.icons[0];
         assert_eq!(cmd.source, IconSource::Image(custom));
@@ -227,9 +221,9 @@ mod tests {
         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
         ctx.resolve_widget_output(&mut output);
         assert!(output.icons.is_empty());
-        assert_eq!(output.primitives.len(), 3);
-        assert_eq!(output.primitives[2].prim_type(), PrimType::Image);
-        assert_eq!(output.primitives[2].border_token_or_tex, 9);
+        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.primitives[1].prim_type(), PrimType::Image);
+        assert_eq!(output.primitives[1].border_token_or_tex, 9);
     }
 
     #[test]
@@ -265,7 +259,7 @@ mod tests {
 
                         let mut ctx = IconEmitContext::new(&mut atlas, 1.25);
                         ctx.resolve_widget_output(&mut out);
-                        assert_eq!(out.primitives[2].prim_type(), PrimType::Image);
+                        assert_eq!(out.primitives[1].prim_type(), PrimType::Image);
                         resolved_counts.push(out.primitives.len());
                     }
                 }

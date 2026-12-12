@@ -9,7 +9,7 @@ use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::table::ColumnSpec;
 use crate::text_input::{
@@ -528,18 +528,12 @@ pub fn emit_data_grid(
         }
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        if desc.uses_tabular_metrics() {
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, if desc.uses_tabular_metrics() {
             0.0
         } else {
             4.0
-        },
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused,
-    ));
+        }));
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -582,6 +576,7 @@ pub fn emit_data_grid(
         a11y: Some(a11y),
         focusable: !state.disabled,
         text_input_mode,
+        focus_visual,
         ..Default::default()
     };
 

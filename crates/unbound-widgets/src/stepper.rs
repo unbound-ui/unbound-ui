@@ -8,7 +8,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -274,14 +274,8 @@ pub fn emit_stepper(
         primitives.push(inst);
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        STEPPER_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, STEPPER_RADIUS));
 
     if !label_glyphs.is_empty() {
         // 窄容器下裁剪越出容器与步距槽位的标签字形，防止标签溢出或跨步距重叠。
@@ -318,6 +312,7 @@ pub fn emit_stepper(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
 

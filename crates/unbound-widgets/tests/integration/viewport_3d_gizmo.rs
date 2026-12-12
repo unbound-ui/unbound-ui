@@ -48,7 +48,7 @@ fn orientation_gizmo_3d_projects_hits_and_preserves_fallback_hook() {
 
     let vp_rect = Rect::new(0.0, 0.0, 800.0, 600.0);
     let vp_out = emit_viewport_3d(10, vp_rect, &vp_desc, ControlState::default());
-    assert_eq!(vp_out.primitives.len(), 3);
+    assert_eq!(vp_out.primitives.len(), 2);
 
     let mut cam = ViewportCamera3D::default();
     cam.snap_to_preset(ViewPreset::Front);

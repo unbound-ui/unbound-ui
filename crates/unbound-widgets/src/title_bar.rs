@@ -10,7 +10,7 @@ use unbound_input::{HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::{ThemeLut, Token};
 
-use crate::primitive::{focus_ring, instance};
+use crate::primitive::instance;
 use crate::{ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
 
 /// 默认标题栏高度（逻辑像素）。
@@ -640,14 +640,9 @@ impl UiWidget for WindowCaptionButton {
                 (rect.size.x - 4.0).max(0.0),
                 (rect.size.y - 4.0).max(0.0),
             );
-            output.primitives.push(focus_ring(
-                ring_rect,
-                2.0,
-                Token::FOCUS_RING,
-                2.0,
-                TITLE_BAR_CAPTION_GLYPH_Z,
-                true,
-            ));
+            if true {
+                output.focus_visual = Some(crate::FocusVisualSpec::standard(ring_rect, 2.0));
+            }
         }
         let label = self.labels.label_for(self.kind);
         output.hit = Some(HitRegion::new(
@@ -2028,23 +2023,23 @@ mod tests {
         assert!(a11y.actions.contains(unbound_a11y::A11yAction::Click));
         assert!(a11y.actions.contains(unbound_a11y::A11yAction::Focus));
 
-        // 键盘焦点可见（control.focused = true）时追加焦点环图元。
+        // 键盘焦点可见（control.focus_visible = true）时通过声明式 FocusVisualSpec 上报。
         let kb_focused = button.emit_laid_out(
             3,
             rect,
             ControlState {
                 focused: true,
+                focus_visible: true,
                 ..ControlState::default()
             },
             &(),
             &mut font,
         );
-        assert_eq!(kb_focused.primitives.len(), 4);
-        assert_eq!(
-            kb_focused.primitives[3].border_token_or_tex,
-            u32::from(Token::FOCUS_RING.raw())
+        assert_eq!(kb_focused.primitives.len(), 3);
+        assert!(
+            kb_focused.focus_visual.is_some(),
+            "keyboard-focused caption button must emit declarative FocusVisualSpec"
         );
-        assert_eq!(kb_focused.primitives[3].opacity(), 1.0);
 
         // TitleBarDesc 应将 caption_labels 透传至 WindowCaptionButtons。
         let desc = TitleBarDesc::new("Localized").caption_labels(labels);

@@ -18,7 +18,7 @@ use crate::code_block::{
     CODE_LINE_HEIGHT, CodeLanguage, CodeSpan, SyntaxToken, highlight_line_for_language,
     highlight_line_with_state, prescan_block_comments,
 };
-use crate::primitive::{focus_ring, glyphs, glyphs_colored, outlined, surface, surface_colored};
+use crate::primitive::{glyphs, glyphs_colored, outlined, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::soft_wrap::{
     SoftWrapLayout, SoftWrapMode, SoftWrapStrategy, VisualSubLine, compute_soft_wrap_max_cols,
@@ -3256,14 +3256,6 @@ fn render_code_editor_chrome<'a>(
     primitives.push(caret);
 
     // 槽位 6：焦点环。
-    primitives.push(focus_ring(
-        desc.rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
 
     // 以下为可选扩展图元（无诊断高亮行、无跨行选区、无查找命中、无 IME 预编辑时不发射，保证 7 槽位契约）。
 
@@ -3673,7 +3665,7 @@ mod tests {
         let ed = CodeEditorState::new("let alpha = 1;\nlet beta = 2;");
         let desc = ed.to_desc(rect);
         let out = emit_code_editor(1, &desc, ControlState::default(), &[]);
-        assert_eq!(out.primitives.len(), 7);
+        assert_eq!(out.primitives.len(), 6);
 
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut frame = FrameBuilder::new(viewport);
@@ -3899,8 +3891,8 @@ mod tests {
 
         let desc = state.to_desc(rect);
         let out = emit_code_editor(2, &desc, ControlState::default(), &[]);
-        // 7 个基础槽位 + 跨行选区的额外 2 条条带（共 3 行选区）。
-        assert_eq!(out.primitives.len(), 9);
+        // 6 个基础槽位 + 跨行选区的额外 2 条条带（共 3 行选区）。
+        assert_eq!(out.primitives.len(), 8);
 
         // 当前行高亮（槽位 2）必须落在第 20 行对应 y = 6 + (20 - 18) * 20 = 46，绝非 `% 16` 回绕。
         let expected_y = CODE_EDITOR_PADDING_Y + (20.0 - 18.0) * state.line_height;
@@ -4085,14 +4077,14 @@ mod tests {
             ],
             true,
         );
-        // 7 个基础槽位 + 2 个不同 Token 的字形图元。
-        assert_eq!(out.primitives.len(), 9);
+        // 6 个基础槽位 + 2 个不同 Token 的字形图元。
+        assert_eq!(out.primitives.len(), 8);
         assert_eq!(
-            out.primitives[7].fill_token_or_uv,
+            out.primitives[6].fill_token_or_uv,
             u32::from(Token::TEXT_SECONDARY.raw())
         );
         assert_eq!(
-            out.primitives[8].fill_token_or_uv,
+            out.primitives[7].fill_token_or_uv,
             u32::from(Token::PRIMARY.raw())
         );
     }

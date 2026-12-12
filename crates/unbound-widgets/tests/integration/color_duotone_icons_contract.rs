@@ -871,18 +871,18 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut def_out);
         default_alert_counts.push(def_out.primitives.len());
-        assert_eq!(def_out.primitives.len(), 6);
+        assert_eq!(def_out.primitives.len(), 5);
 
         let mut ov_out = emit_alert(11, &override_alert, &[], control_state(disabled));
         assert_eq!(ov_out.icons.len(), 1);
         assert_eq!(ov_out.icons[0].options.disabled, disabled);
         let pre_len = ov_out.primitives.len();
-        assert_eq!(pre_len, 3);
+        assert_eq!(pre_len, 2);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut ov_out);
         override_alert_counts.push(ov_out.primitives.len());
-        assert_eq!(ov_out.primitives.len(), 4);
+        assert_eq!(ov_out.primitives.len(), 3);
 
         let icon_prim = &ov_out.primitives[pre_len];
         if high_contrast {

@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -222,14 +222,8 @@ pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         }
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        CONTAINER_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(3),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, CONTAINER_RADIUS));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(Shape::Rect)
@@ -247,6 +241,7 @@ pub fn emit_headered_tree_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         hit,
         a11y,
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

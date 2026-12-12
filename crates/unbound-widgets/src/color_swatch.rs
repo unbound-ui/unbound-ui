@@ -11,7 +11,7 @@ use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, outlined, surface};
+use crate::primitive::{outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -122,14 +122,8 @@ pub fn emit_color_swatch(node: u64, desc: &ColorSwatchDesc, control: ControlStat
     primitives.push(selection);
 
     // 4. 焦点环。
-    primitives.push(focus_ring(
-        ring.inflate(2.0),
-        radius + RING_GAP + 2.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(ring, radius + RING_GAP));
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
@@ -147,6 +141,7 @@ pub fn emit_color_swatch(node: u64, desc: &ColorSwatchDesc, control: ControlStat
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -184,9 +179,9 @@ mod tests {
             },
         );
         let selected = emit_color_swatch(1, &desc().selected(true), ControlState::default());
-        assert_eq!(idle.primitives.len(), 4);
-        assert_eq!(hovered.primitives.len(), 4);
-        assert_eq!(selected.primitives.len(), 4);
+        assert_eq!(idle.primitives.len(), 3);
+        assert_eq!(hovered.primitives.len(), 3);
+        assert_eq!(selected.primitives.len(), 3);
     }
 
     #[test]

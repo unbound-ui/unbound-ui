@@ -669,14 +669,9 @@ where
     }
 
     // 5. 外框焦点环（跨 24 态恒定图元数）与根命中区/无障碍节点。
-    out.primitives.push(crate::primitive::focus_ring(
-        desc.rect.inflate(3.0),
-        8.0,
-        Token::FOCUS_RING,
-        2.0,
-        active_z + 40,
-        control.focused && !disabled,
-    ));
+    if control.focus_visible && !disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(desc.rect, 5.0));
+    }
     out.hit = Some(
         HitRegion::new(node, crate::switch::CONTROL_LAYER, u32::from(z), desc.rect)
             .with_cursor(CursorKind::Default),
@@ -4669,14 +4664,12 @@ where
                     );
                 }
             }
-            out.primitives.push(crate::primitive::focus_ring(
-                header_r.inflate(1.0),
-                desc.corner_radius + 1.0,
-                Token::FOCUS_RING,
-                2.0,
-                desc.z + 10,
-                state.focused && !state.disabled,
-            ));
+            if state.focus_visible && !state.disabled {
+                out.focus_visual = Some(crate::FocusVisualSpec::standard(
+                    header_r,
+                    desc.corner_radius,
+                ));
+            }
             out.hit = (!state.disabled).then(|| {
                 unbound_input::HitRegion::new(
                     node,

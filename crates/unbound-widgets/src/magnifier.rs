@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -271,14 +271,8 @@ pub fn emit_magnifier_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        desc.rect,
-        PANEL_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, PANEL_RADIUS));
 
     WidgetOutput {
         primitives,
@@ -292,6 +286,7 @@ pub fn emit_magnifier_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         }),
         a11y: Some(A11yNode::new(Role::Group, "Magnifier", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -310,7 +305,7 @@ mod tests {
         assert_eq!(desc.label, "4.0x");
         let output = emit_magnifier(1, &desc, ControlState::default());
         assert_eq!(output.payloads.len(), 2);
-        assert_eq!(output.primitives.len(), 30);
+        assert_eq!(output.primitives.len(), 29);
     }
 
     #[test]

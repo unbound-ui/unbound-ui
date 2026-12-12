@@ -12,7 +12,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::ScrollAxis;
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
@@ -732,14 +732,8 @@ pub fn emit_dock_tab(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        2.0,
-        tokens.focus_ring,
-        2.0,
-        z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, 1.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(tab.id, CONTROL_LAYER, u32::from(z), rect)
@@ -759,6 +753,7 @@ pub fn emit_dock_tab(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

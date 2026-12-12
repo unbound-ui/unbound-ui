@@ -23,9 +23,7 @@ use crate::overlay::{
     acrylic_surface_primitives, AcrylicPreset, BackdropRequest, ACRYLIC_OVERLAY_RADIUS,
     ACRYLIC_OVERLAY_SHADOW,
 };
-use crate::primitive::{
-    curve_stroke, dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface,
-};
+use crate::primitive::{curve_stroke, dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 pub mod status_bar_item;

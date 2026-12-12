@@ -156,8 +156,12 @@ fn rich_edit_box_token_transitions_and_constant_primitive_count() {
                     let out = emit_rich_edit_box(1, &desc, st, &mut []);
                     assert_eq!(
                         out.primitives.len(),
-                        3,
-                        "exactly 3 primitives: outlined surface, bottom hairline, and focus ring"
+                        2,
+                        "exactly 2 primitives: outlined surface and bottom hairline"
+                    );
+                    assert!(
+                        out.focus_visual.is_none(),
+                        "RichEditBox text input must not emit outer focus visual"
                     );
                 }
             }

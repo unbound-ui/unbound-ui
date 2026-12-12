@@ -573,3 +573,21 @@ fn calendar_view_and_date_range_picker_respond_to_hover_and_press_with_stable_sh
         );
     }
 }
+
+#[test]
+fn all_catalog_widgets_emit_zero_local_focus_ring_primitives_across_24_states() {
+    let focus_ring_raw = u32::from(unbound_theme::Token::FOCUS_RING.raw());
+    let all_states = states();
+    for &id in WidgetCatalogId::ALL {
+        for &state in &all_states {
+            let probe = probe_widget(id, state);
+            assert!(
+                !probe.primitives.iter().any(|p| {
+                    p.prim_type() == unbound_gpu::data::PrimType::Stroke
+                        && p.border_token_or_tex == focus_ring_raw
+                }),
+                "{id:?} must not emit local Token::FOCUS_RING stroke primitive in state {state:?}"
+            );
+        }
+    }
+}

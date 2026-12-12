@@ -12,7 +12,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -378,14 +378,8 @@ pub fn emit_accordion_header(
         SubElement::Background,
         desc.z,
     ));
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        4.0, // ControlCornerRadius = 4
-        tokens.focus_ring,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(section.id, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -403,6 +397,7 @@ pub fn emit_accordion_header(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

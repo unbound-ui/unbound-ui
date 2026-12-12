@@ -14,7 +14,7 @@ use unbound_math::Rect;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{focus_ring, surface};
+use crate::primitive::surface;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -145,14 +145,6 @@ pub fn emit_bitmap_icon(node: u64, desc: &BitmapIconDesc, state: ControlState) -
 
     let primitives = vec![
         surface(desc.rect, ICON_RADIUS, bg, base_z),
-        focus_ring(
-            desc.rect,
-            ICON_RADIUS,
-            Token::FOCUS_RING,
-            2.0,
-            base_z.saturating_add(2),
-            state.focused && !disabled,
-        ),
     ];
     let icons = vec![IconDrawCommand::centered(
         IconSource::Bitmap(bitmap_source),
@@ -174,6 +166,8 @@ pub fn emit_bitmap_icon(node: u64, desc: &BitmapIconDesc, state: ControlState) -
         }),
         a11y: Some(A11yNode::new(Role::Image, "BitmapIcon", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual: (state.focus_visible && !disabled)
+            .then(|| crate::FocusVisualSpec::standard(desc.rect, ICON_RADIUS)),
         ..Default::default()
     }
 }
@@ -212,10 +206,10 @@ mod tests {
         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
         ctx.resolve_widget_output(&mut mono_out);
         assert!(mono_out.icons.is_empty());
-        assert_eq!(mono_out.primitives.len(), 3);
-        assert_eq!(mono_out.primitives[2].prim_type(), PrimType::Glyph);
+        assert_eq!(mono_out.primitives.len(), 2);
+        assert_eq!(mono_out.primitives[1].prim_type(), PrimType::Glyph);
         assert_eq!(
-            mono_out.primitives[2].fill_token_or_uv,
+            mono_out.primitives[1].fill_token_or_uv,
             u32::from(Token::TEXT_PRIMARY.raw())
         );
 
@@ -230,10 +224,10 @@ mod tests {
         ));
         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
         ctx.resolve_widget_output(&mut color_out);
-        assert_eq!(color_out.primitives.len(), 3);
-        assert_eq!(color_out.primitives[2].prim_type(), PrimType::Image);
+        assert_eq!(color_out.primitives.len(), 2);
+        assert_eq!(color_out.primitives[1].prim_type(), PrimType::Image);
         assert_eq!(
-            color_out.primitives[2].fill_token_or_uv,
+            color_out.primitives[1].fill_token_or_uv,
             u32::from(Token::NONE.raw())
         );
     }

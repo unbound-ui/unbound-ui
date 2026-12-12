@@ -12,7 +12,7 @@ use unbound_math::Rect;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{focus_ring, outlined};
+use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -142,14 +142,6 @@ pub fn emit_animated_icon(
             0.0,
             base_z,
         ),
-        focus_ring(
-            desc.rect,
-            ICON_RADIUS,
-            Token::FOCUS_RING,
-            2.0,
-            base_z.saturating_add(2),
-            state.focused && !disabled,
-        ),
     ];
     let icons = vec![IconDrawCommand::centered(
         IconSource::Animated(anim_source),
@@ -171,6 +163,8 @@ pub fn emit_animated_icon(
         }),
         a11y: Some(A11yNode::new(Role::Button, "AnimatedIcon", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual: (state.focus_visible && !disabled)
+            .then(|| crate::FocusVisualSpec::standard(desc.rect, ICON_RADIUS)),
         ..Default::default()
     }
 }
@@ -192,7 +186,7 @@ mod tests {
             .with_progress(0.5);
         let mut output = emit_animated_icon(1, &desc, ControlState::default());
 
-        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.primitives.len(), 1);
         assert_eq!(output.icons.len(), 1);
         let cmd = &output.icons[0];
         assert_eq!(
@@ -212,7 +206,7 @@ mod tests {
         let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
         ctx.resolve_widget_output(&mut output);
         assert!(output.icons.is_empty());
-        assert_eq!(output.primitives.len(), 5);
+        assert_eq!(output.primitives.len(), 4);
         assert_eq!(output.payloads.len(), 3);
     }
 

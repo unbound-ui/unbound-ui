@@ -13,7 +13,7 @@ use unbound_text::search::SearchField;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::table::{ColumnSpec, SortDir};
 use crate::tree_search_filter::{TreeFilterMode, TreeSearchFilter};
 use crate::{ControlState, WidgetOutput};
@@ -556,14 +556,9 @@ pub fn emit_tree_table_with_glyphs(
     ));
 
     // 6. 焦点环
-    out.primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 5,
-        control.focused && !control.disabled,
-    ));
+    if control.focus_visible && !control.disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
+    }
 
     out.hit = (!control.disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)

@@ -694,14 +694,7 @@ pub fn emit_canonical_path_fixture(
             item_rects.len().saturating_sub(1)
         };
         if let Some(r) = item_rects.get(focus_idx) {
-            out.primitives.push(primitive::focus_ring(
-                r.inflate(2.0),
-                4.0,
-                Token::FOCUS_RING,
-                2.0,
-                z + 10,
-                true,
-            ));
+            out.focus_visual = Some(crate::FocusVisualSpec::standard(*r, 2.0));
         }
     }
 
@@ -764,14 +757,7 @@ pub fn emit_canonical_segmented_fixture(
             ));
 
             if state.focused {
-                out.primitives.push(primitive::focus_ring(
-                    slot_r.inflate(1.0),
-                    5.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    z + 10,
-                    true,
-                ));
+                out.focus_visual = Some(crate::FocusVisualSpec::standard(slot_r, 4.0));
             }
         }
 
@@ -928,14 +914,7 @@ pub fn emit_canonical_tree_fixture(
         ));
 
         if state.focused {
-            out.primitives.push(primitive::focus_ring(
-                root_r.inflate(1.0),
-                5.0,
-                Token::FOCUS_RING,
-                2.0,
-                z + 10,
-                true,
-            ));
+            out.focus_visual = Some(crate::FocusVisualSpec::standard(root_r, 4.0));
         }
     }
 
@@ -1167,14 +1146,7 @@ pub fn emit_canonical_list_rows_fixture(
             ));
 
             if state.focused {
-                out.primitives.push(primitive::focus_ring(
-                    row_r.inflate(1.0),
-                    5.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    z + 10,
-                    true,
-                ));
+                out.focus_visual = Some(crate::FocusVisualSpec::standard(row_r, 4.0));
             }
         }
 
@@ -1361,14 +1333,7 @@ pub fn emit_canonical_pips_pager_fixture(
             .push(primitive::surface(pip_r, size * 0.5, fill, z + 2));
 
         if is_selected && state.focused && !state.disabled {
-            out.primitives.push(primitive::focus_ring(
-                pip_r.inflate(3.0),
-                (size * 0.5) + 3.0,
-                Token::FOCUS_RING,
-                2.0,
-                z + 10,
-                true,
-            ));
+            out.focus_visual = Some(crate::FocusVisualSpec::standard(pip_r, size * 0.5));
         }
     }
 
@@ -1426,14 +1391,7 @@ pub fn emit_canonical_command_bar_fixture(
         button_rects.push(btn_r);
 
         if idx == 0 && state.focused && !state.disabled {
-            out.primitives.push(primitive::focus_ring(
-                btn_r.inflate(1.0),
-                4.0,
-                Token::FOCUS_RING,
-                2.0,
-                z + 10,
-                true,
-            ));
+            out.focus_visual = Some(crate::FocusVisualSpec::standard(btn_r, 3.0));
         }
 
         // 优先通过平台感知符号字体塑形发射原生字形；无可用符号字体时回退校准矢量。
@@ -1559,14 +1517,7 @@ pub fn emit_canonical_menu_bar_fixture(
         item_rects.push(item_r);
 
         if idx == 0 && state.focused && !state.disabled {
-            out.primitives.push(primitive::focus_ring(
-                item_r.inflate(1.0),
-                4.0,
-                Token::FOCUS_RING,
-                2.0,
-                z + 10,
-                true,
-            ));
+            out.focus_visual = Some(crate::FocusVisualSpec::standard(item_r, 3.0));
         }
 
         let quads = text_ctx.shape_line_styled(
@@ -1845,14 +1796,7 @@ pub fn emit_canonical_tab_view_fixture(
         }
 
         if is_selected && state.focused && !disabled {
-            out.primitives.push(primitive::focus_ring(
-                t_rect.inflate(1.0),
-                7.0,
-                Token::FOCUS_RING,
-                2.0,
-                z + 10,
-                true,
-            ));
+            out.focus_visual = Some(crate::FocusVisualSpec::standard(t_rect, 6.0));
         }
 
         let text_ink = if disabled {
@@ -2023,14 +1967,7 @@ pub fn emit_canonical_grid_fixture(
             ));
 
             if state.focused {
-                out.primitives.push(primitive::focus_ring(
-                    cell_r.inflate(1.0),
-                    5.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    z + 8,
-                    true,
-                ));
+                out.focus_visual = Some(crate::FocusVisualSpec::standard(cell_r, 4.0));
             }
         }
 
@@ -2097,14 +2034,7 @@ pub fn emit_canonical_flip_view_fixture(
 
     // WinUI FlipView 静态无悬停时背景透明、不显示翻页按钮，当前页 TextBlock 左上对齐。
     if state.focused && !state.disabled {
-        out.primitives.push(primitive::focus_ring(
-            card_r.inflate(1.0),
-            5.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 10,
-            true,
-        ));
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(card_r, 4.0));
     }
 
     let btn_size = 28.0;
@@ -2257,14 +2187,7 @@ pub fn emit_canonical_refresh_fixture(
     );
 
     if state.focused && !state.disabled {
-        out.primitives.push(primitive::focus_ring(
-            refresh_rect.inflate(1.0),
-            5.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 10,
-            true,
-        ));
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(refresh_rect, 4.0));
     }
 
     let ink = if state.disabled {
@@ -2375,14 +2298,7 @@ pub fn emit_canonical_annotated_scroll_bar_fixture(
     }
 
     if state.focused && !state.disabled {
-        out.primitives.push(primitive::focus_ring(
-            thumb_rect.inflate(1.0),
-            4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 6,
-            true,
-        ));
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(thumb_rect, 3.0));
     }
 
     AnnotatedScrollBarFixtureOutput {
@@ -2512,14 +2428,7 @@ pub fn emit_canonical_info_bar_fixture(
 
     // 5. 焦点环
     if state.focused && !disabled {
-        out.primitives.push(primitive::focus_ring(
-            total_r.inflate(1.0),
-            4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 10,
-            true,
-        ));
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(total_r, 3.0));
     }
 
     InfoBarFixtureOutput {
@@ -2658,14 +2567,7 @@ pub fn emit_canonical_expander_fixture(
     );
 
     if state.focused && !disabled {
-        out.primitives.push(primitive::focus_ring(
-            header_r.inflate(1.0),
-            4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 10,
-            true,
-        ));
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(header_r, 3.0));
     }
 
     // disabled 态下头部文字与箭头已使用 Token::TEXT_DISABLED，不再二次衰减整卡表面与正文。
@@ -2891,14 +2793,7 @@ pub fn emit_canonical_time_picker_fixture(
     );
 
     if state.focused && !disabled {
-        out.primitives.push(primitive::focus_ring(
-            total_r.inflate(1.0),
-            4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 10,
-            true,
-        ));
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(total_r, 3.0));
     }
 
     // disabled 态下表面、描边与文字已使用语义禁用令牌，不再二次衰减。
@@ -3094,14 +2989,7 @@ pub fn emit_canonical_pivot_fixture(
                 .push(primitive::surface(indicator_r, 1.5, Token::PRIMARY, z + 5));
 
             if state.focused {
-                out.primitives.push(primitive::focus_ring(
-                    item_r.inflate(1.0),
-                    4.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    z + 10,
-                    true,
-                ));
+                out.focus_visual = Some(crate::FocusVisualSpec::standard(item_r, 3.0));
             }
         }
 
@@ -3405,14 +3293,7 @@ pub fn emit_canonical_app_bar_button_fixture(
     out.primitives
         .push(primitive::surface(total_r, 4.0, Token::NONE, z));
     if state.focused && !disabled {
-        out.primitives.push(primitive::focus_ring(
-            total_r.inflate(1.0),
-            4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 10,
-            true,
-        ));
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(total_r, 3.0));
     }
 
     let text_ink = if disabled {
@@ -3517,14 +3398,7 @@ pub fn emit_canonical_app_bar_toggle_button_fixture(
         .push(primitive::surface(visual_r, 4.5, fill, z));
 
     if state.focused && !disabled {
-        out.primitives.push(primitive::focus_ring(
-            total_r.inflate(1.0),
-            4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 10,
-            true,
-        ));
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(total_r, 3.0));
     }
 
     let text_ink = if disabled {

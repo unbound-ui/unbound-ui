@@ -13,7 +13,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::alert::Severity;
-use crate::primitive::{curve_stroke, focus_ring, glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -698,14 +698,8 @@ pub fn emit_update_banner(
     }
 
     // 7. 焦点环与主文案字形。
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        states.container.focused,
-    ));
+    let focus_visual =
+        (states.container.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
     if !text_glyphs.is_empty() {
         let ink = if states.container.disabled {
             Token::TEXT_DISABLED
@@ -730,6 +724,7 @@ pub fn emit_update_banner(
         a11y: Some(a11y),
         sub_a11y,
         focusable: !states.container.disabled,
+        focus_visual,
         ..Default::default()
     }
 }

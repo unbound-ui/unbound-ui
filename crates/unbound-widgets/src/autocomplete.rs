@@ -9,7 +9,7 @@ use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -218,14 +218,6 @@ pub fn emit_autocomplete_with_suggestions(
     }
     primitives.push(badge);
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused,
-    ));
 
     if !label_glyphs.is_empty() {
         glyphs(

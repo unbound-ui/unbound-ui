@@ -11,7 +11,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -194,14 +194,8 @@ pub fn emit_constrained_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
         emit_glyphs(&quads, text_color, base_z.saturating_add(2), &mut primitives, &mut payloads);
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        OUTER_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, OUTER_RADIUS));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(Shape::Rect)
@@ -218,6 +212,7 @@ pub fn emit_constrained_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
         hit,
         a11y,
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

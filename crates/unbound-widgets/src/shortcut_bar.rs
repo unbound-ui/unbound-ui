@@ -22,7 +22,7 @@ use unbound_theme::Token;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, WidgetInputEvent};
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::{Placement, place_anchored_popup_detailed};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::IconDrawCommand;
@@ -1259,14 +1259,8 @@ fn emit_shortcut_bar_inner(
     }
 
     // 5. 底座焦点环（圆角 `4.0`，始终占 1 图元保持 24 态恒定）。
-    primitives.push(focus_ring(
-        r.inflate(2.0),
-        BAR_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused && !control.disabled,
-    ));
+    let focus_visual = (control.focus_visible && !control.disabled)
+        .then(|| crate::FocusVisualSpec::standard(r, BAR_RADIUS));
 
     // 6. ADR-0060 浮层通道：溢出抽屉与单项聚焦反色提示。
     let mut overlays = Vec::new();
@@ -1312,6 +1306,7 @@ fn emit_shortcut_bar_inner(
         sub_hits: sub_hits.into(),
         a11y: Some(A11yNode::new(Role::Status, "Shortcuts", r).disabled(control.disabled)),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }

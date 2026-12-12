@@ -11,7 +11,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::surface_chrome::SurfaceChrome;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -207,14 +207,8 @@ pub fn emit_command_bar_flyout(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 5,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     WidgetOutput {
         primitives,
@@ -232,6 +226,7 @@ pub fn emit_command_bar_flyout(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
     .with_surface(chrome)

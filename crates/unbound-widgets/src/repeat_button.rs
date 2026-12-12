@@ -14,7 +14,7 @@ use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 按下后首次重复前的等待时间（毫秒）。
@@ -286,14 +286,8 @@ pub fn emit_repeat_button(
         primitives.push(surface(Rect::ZERO, 0.0, Token::NONE, z + 1));
     }
     emit_glyphs(glyphs, ink, z + 1, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
@@ -311,6 +305,7 @@ pub fn emit_repeat_button(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

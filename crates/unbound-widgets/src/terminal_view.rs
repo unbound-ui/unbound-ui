@@ -26,7 +26,7 @@ use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{focus_ring, glyphs_colored, instance, outlined, surface, surface_colored};
+use crate::primitive::{glyphs_colored, instance, outlined, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::virtual_views::FixedVirtualList;
@@ -1532,14 +1532,9 @@ pub fn emit_terminal_view_with_colored_glyphs(
     ));
 
     // 11. 焦点环（始终发射，非聚焦态透明度为 0）。
-    out.primitives.push(focus_ring(
-        rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 5,
-        control.focused && !control.disabled,
-    ));
+    if control.focus_visible && !control.disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, radius));
+    }
 
     out.hit = (!control.disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)

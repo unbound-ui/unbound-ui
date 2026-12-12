@@ -16,9 +16,7 @@ use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
-use crate::primitive::{
-    chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface,
-};
+use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
@@ -609,14 +607,6 @@ pub fn emit_combobox_trigger(
     };
     emit_glyphs(glyphs, ink, desc.z, &mut primitives, &mut payloads);
 
-    primitives.push(focus_ring(
-        rect.inflate(3.0),
-        COMBO_RADIUS + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -647,6 +637,8 @@ pub fn emit_combobox_trigger(
         a11y: Some(a11y),
         focusable: !effective_disabled,
         text_input_mode: edit_mode,
+        focus_visual: (control.focus_visible && !effective_disabled && !state.open)
+            .then(|| crate::FocusVisualSpec::standard(rect, COMBO_RADIUS)),
         ..Default::default()
     };
     out.with_focus_scope(

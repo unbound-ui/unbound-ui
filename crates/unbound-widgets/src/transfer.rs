@@ -8,7 +8,7 @@ use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined};
+use crate::primitive::{glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
@@ -281,14 +281,8 @@ pub fn emit_transfer(
         ));
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0, // ControlCornerRadius = 4
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -312,6 +306,7 @@ pub fn emit_transfer(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
 
