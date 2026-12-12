@@ -17,13 +17,21 @@ use unbound_text::SpanColor;
 use unbound_text::ansi::AnsiSpan;
 use unbound_theme::Token;
 
-use unbound_widgets::WidgetOutput;
+use unbound_widgets::button::{ButtonTokens, ButtonVariant};
+use unbound_widgets::{
+    ButtonDesc, ControlState, PointerPhase, TextEditState, TextInputDesc, TextInputVisual, ToggleButtonDesc,
+    WidgetOutput,
+};
 use unbound_widgets::ergonomics::{AlignX, AlignY};
-use unbound_widgets::primitive::{outlined, surface, surface_colored};
+use unbound_widgets::primitive::{surface, surface_colored};
 use unbound_widgets::rich_text_line::DIM_GLYPH_OPACITY;
 use unbound_widgets::terminal_view::TERMINAL_LINE_HEIGHT;
 
-use super::emit::{SpanTextEmitter, push_fluent_icon, truncate_ascii_or_chars};
+use super::emit::{
+    SpanTextEmitter, emit_native_button, emit_native_button_with_tokens, emit_native_text_input,
+    emit_native_toggle_button, soft_danger_button_tokens, soft_primary_button_tokens,
+    truncate_ascii_or_chars,
+};
 use super::{
     ConsoleLevel, ConsoleSourceFilter, DEVTOOLS_PANEL_Z_BASE, DevToolsConsoleEntry,
     DevToolsPanelLayout, DevToolsPanelOutput, DevToolsSnapshot, DevToolsState, DevToolsStrings,
@@ -179,6 +187,7 @@ pub(super) fn emit_console_sub_toolbar(
         let rect = Rect::new(cur_x, row1_y, clear_w, btn_h);
         emit_small_icon_btn(
             out,
+            emitter,
             clear_key,
             rect,
             FluentIcon::Trash,
@@ -211,33 +220,63 @@ pub(super) fn emit_console_sub_toolbar(
             break;
         }
         let rect = Rect::new(cur_x, row1_y, chip_w, btn_h);
-        let (fill, border, fg) = if active {
+        let chip_desc = ButtonDesc::new(rect, &label)
+            .with_variant(ButtonVariant::Secondary)
+            .with_radius(3.0);
+        let tokens = if active {
             match level {
-                ConsoleLevel::Error => (Token::ERROR_SOFT, Token::ERROR, Token::ERROR),
-                ConsoleLevel::Warn => (Token::WARNING_SOFT, Token::WARNING, Token::WARNING),
-                _ => (Token::PRIMARY_SOFT, Token::PRIMARY, Token::PRIMARY),
+                ConsoleLevel::Error => {
+                    let mut t = soft_danger_button_tokens();
+                    t.border = Token::ERROR;
+                    t
+                }
+                ConsoleLevel::Warn => ButtonTokens {
+                    fill: Token::WARNING_SOFT,
+                    fill_hover: Token::WARNING_SOFT,
+                    fill_pressed: Token::WARNING_SOFT,
+                    fill_disabled: Token::DISABLED,
+                    border: Token::WARNING,
+                    label: Token::WARNING,
+                    label_disabled: Token::ON_DISABLED,
+                    focus_ring: Token::FOCUS_RING,
+                },
+                _ => {
+                    let mut t = soft_primary_button_tokens();
+                    t.border = Token::PRIMARY;
+                    t
+                }
             }
-        } else if hovered {
-            (Token::CONTROL_HOVER, Token::DIVIDER, Token::TEXT_PRIMARY)
         } else {
-            (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_DISABLED)
+            ButtonTokens {
+                fill: Token::SURFACE_SUNKEN,
+                fill_hover: Token::CONTROL_HOVER,
+                fill_pressed: Token::CONTROL_HOVER,
+                fill_disabled: Token::DISABLED,
+                border: Token::DIVIDER,
+                label: if hovered {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_DISABLED
+                },
+                label_disabled: Token::ON_DISABLED,
+                focus_ring: Token::FOCUS_RING,
+            }
         };
-        out.primitives
-            .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg + 2));
-        emitter.push_plain(
+        emit_native_button_with_tokens(
             out,
+            emitter,
+            chip_key,
+            &chip_desc,
+            ControlState {
+                phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                ..ControlState::default()
+            },
+            tokens,
             &label,
-            rect,
             10.5,
             if active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            fg,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(chip_key, DEBUG_LAYER, u32::from(z_text + 2), rect)
-                .with_cursor(CursorKind::Pointer),
+            z_bg + 2,
+            None,
         );
         cur_x += chip_w + gap;
     }
@@ -279,6 +318,7 @@ pub(super) fn emit_console_sub_toolbar(
         let rect = Rect::new(rx, row1_y, w, btn_h);
         emit_small_icon_btn(
             out,
+            emitter,
             key,
             rect,
             icon,
@@ -315,29 +355,23 @@ pub(super) fn emit_console_sub_toolbar(
         let rect = Rect::new(sx, sy, w, btn_h);
         let active = state.console_source_filter == source;
         let hovered = state.hovered_key == Some(key);
-        let (fill, border, fg) = if active {
-            (Token::PRIMARY_SOFT, Token::PRIMARY, Token::PRIMARY)
-        } else if hovered {
-            (Token::CONTROL_HOVER, Token::DIVIDER, Token::TEXT_PRIMARY)
-        } else {
-            (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_SECONDARY)
-        };
-        out.primitives
-            .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg + 2));
-        emitter.push_plain(
+        let mut toggle_desc = ToggleButtonDesc::new(rect, label, active);
+        toggle_desc.radius = 3.0;
+        emit_native_toggle_button(
             out,
+            emitter,
+            key,
+            &toggle_desc,
+            active,
+            ControlState {
+                phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+                ..ControlState::default()
+            },
             label,
-            rect,
             10.5,
             if active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            fg,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect)
-                .with_cursor(CursorKind::Pointer),
+            z_bg + 2,
+            None,
         );
         sx += w + gap;
     }
@@ -347,20 +381,6 @@ pub(super) fn emit_console_sub_toolbar(
     if search_w >= 64.0 {
         let search_key = devtools_console_search_box_key();
         let search_rect = Rect::new(sx, sy, search_w, btn_h);
-        let border = if state.console_search_focused {
-            Token::PRIMARY
-        } else {
-            Token::DIVIDER
-        };
-        out.primitives.push(outlined(
-            search_rect,
-            3.0,
-            Token::SURFACE_SUNKEN,
-            border,
-            1.0,
-            0.0,
-            z_bg + 2,
-        ));
         let has_query = !state.console_search_query.is_empty();
         let clear_btn_w = if has_query { 18.0 } else { 0.0 };
         let text_rect = Rect::new(
@@ -369,25 +389,31 @@ pub(super) fn emit_console_sub_toolbar(
             (search_rect.size.x - 10.0 - clear_btn_w).max(0.0),
             search_rect.size.y,
         );
-        let (display_text, text_color) = if has_query {
-            (state.console_search_query.as_str(), Token::TEXT_PRIMARY)
+        let display_text = if has_query {
+            state.console_search_query.as_str()
         } else {
-            (strings.console_search_placeholder, Token::TEXT_DISABLED)
+            strings.console_search_placeholder
         };
-        emitter.push_plain(
+        let search_desc = TextInputDesc::new(search_rect).with_placeholder(strings.console_search_placeholder);
+        let search_edit = TextEditState::with_text(state.console_search_query.clone());
+        emit_native_text_input(
             out,
+            emitter,
+            search_key,
+            &search_desc,
+            ControlState {
+                phase: if state.hovered_key == Some(search_key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                focused: state.console_search_focused,
+                ..ControlState::default()
+            },
+            &search_edit,
+            &TextInputVisual::default(),
             display_text,
             text_rect,
             11.0,
             400,
-            AlignX::Left,
-            AlignY::Middle,
-            text_color,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(search_key, DEBUG_LAYER, u32::from(z_text + 2), search_rect)
-                .with_cursor(CursorKind::Text),
+            z_bg + 2,
+            None,
         );
 
         if has_query {
@@ -398,25 +424,25 @@ pub(super) fn emit_console_sub_toolbar(
                 clear_btn_w,
                 (search_rect.size.y - 4.0).max(0.0),
             );
-            emitter.push_plain(
+            let clear_desc = ButtonDesc::new(clear_rect, "")
+                .with_variant(ButtonVariant::Subtle)
+                .with_shell_icon(FluentIcon::Close)
+                .with_icon_size(11.0)
+                .with_radius(3.0);
+            emit_native_button(
                 out,
-                "x",
-                clear_rect,
+                emitter,
+                clear_search_key,
+                &clear_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(clear_search_key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+                    ..ControlState::default()
+                },
+                "",
                 11.0,
                 600,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::TEXT_SECONDARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    clear_search_key,
-                    DEBUG_LAYER,
-                    u32::from(z_text + 3),
-                    clear_rect,
-                )
-                .with_cursor(CursorKind::Pointer),
+                z_text + 1,
+                None,
             );
         }
     }
@@ -1012,31 +1038,59 @@ const fn level_default_fg(level: ConsoleLevel) -> SpanColor {
     }
 }
 
-/// 发射紧凑图标开关按钮。
-#[allow(clippy::too_many_arguments)]
+/// 通过原生 `Button` 发射紧凑图标开关按钮。
+#[expect(clippy::too_many_arguments)]
 fn emit_small_icon_btn(
     out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     key: u64,
     rect: Rect,
     icon: FluentIcon,
     active: bool,
     hovered: bool,
     z_bg: u16,
-    z_text: u16,
+    _z_text: u16,
 ) {
-    let (fill, border, fg) = if active {
-        (Token::PRIMARY_SOFT, Token::PRIMARY, Token::PRIMARY)
-    } else if hovered {
-        (Token::CONTROL_HOVER, Token::DIVIDER, Token::TEXT_PRIMARY)
+    let desc = ButtonDesc::new(rect, "")
+        .with_variant(ButtonVariant::Secondary)
+        .with_shell_icon(icon)
+        .with_icon_size(13.0)
+        .with_radius(3.0);
+    let tokens = if active {
+        let mut t = soft_primary_button_tokens();
+        t.border = Token::PRIMARY;
+        t
     } else {
-        (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_SECONDARY)
+        ButtonTokens {
+            fill: Token::SURFACE_SUNKEN,
+            fill_hover: Token::CONTROL_HOVER,
+            fill_pressed: Token::CONTROL_HOVER,
+            fill_disabled: Token::DISABLED,
+            border: Token::DIVIDER,
+            label: if hovered {
+                Token::TEXT_PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            },
+            label_disabled: Token::ON_DISABLED,
+            focus_ring: Token::FOCUS_RING,
+        }
     };
-    out.primitives
-        .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg));
-    push_fluent_icon(out, icon, rect, 13.0, fg, z_text);
-    out.sub_hits.push(
-        HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect)
-            .with_cursor(CursorKind::Pointer),
+    emit_native_button_with_tokens(
+        out,
+        emitter,
+        key,
+        &desc,
+        ControlState {
+            phase: if hovered { PointerPhase::Hovered } else { PointerPhase::Idle },
+            ..ControlState::default()
+        },
+        tokens,
+        "",
+        10.5,
+        500,
+        z_bg,
+        None,
     );
 }
 
@@ -1148,25 +1202,25 @@ where
         20.0,
         (header_rect.size.y - 6.0).max(0.0),
     );
-    emitter.push_plain(
+    let close_desc = ButtonDesc::new(close_rect, "")
+        .with_variant(ButtonVariant::Subtle)
+        .with_shell_icon(FluentIcon::Close)
+        .with_icon_size(12.0)
+        .with_radius(3.0);
+    emit_native_button(
         &mut out,
-        "x",
-        close_rect,
+        &mut emitter,
+        close_key,
+        &close_desc,
+        ControlState {
+            phase: if state.hovered_key == Some(close_key) { PointerPhase::Hovered } else { PointerPhase::Idle },
+            ..ControlState::default()
+        },
+        "",
         12.0,
         600,
-        AlignX::Center,
-        AlignY::Middle,
-        Token::TEXT_SECONDARY,
         z_chrome_text,
-    );
-    out.sub_hits.push(
-        HitRegion::new(
-            close_key,
-            DEBUG_LAYER,
-            u32::from(z_chrome_text + 3),
-            close_rect,
-        )
-        .with_cursor(CursorKind::Pointer),
+        None,
     );
 
     emit_console_sub_toolbar(

@@ -16,15 +16,22 @@
 
 use unbound_gpu::data::{GpuPrimitiveInstance, TRANSFORM_INDEX_MASK};
 use unbound_gpu::{CLIP_NONE, TRANSFORM_ANIMATED_BIT};
-use unbound_input::DEBUG_LAYER;
+use unbound_input::{ClipRect, DEBUG_LAYER};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
+use unbound_theme::Token;
 
-use unbound_widgets::button::emit_button;
+use unbound_widgets::button::{ButtonTokens, emit_button, emit_button_with_tokens};
 use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
-use unbound_widgets::menu::emit_menu_with_text_ctx;
+use unbound_widgets::menu::{
+    MenuItemRenderRow, emit_menu_with_rows, emit_menu_with_text_ctx, menu_item_node,
+};
+use unbound_widgets::overlay::Placement;
+use unbound_widgets::primitive::glyphs as emit_glyphs;
 use unbound_widgets::scroll::{ScrollBarDesc, ScrollBarOutput, ScrollPersistence, emit_scrollbar};
 use unbound_widgets::select::{emit_select_with_glyphs, shape_and_emit_select};
+use unbound_widgets::surface_chrome::{SurfaceContext, SurfaceRole, SurfaceStyle};
+use unbound_widgets::tooltip::{TOOLTIP_FONT_SIZE, TOOLTIP_LINE_HEIGHT, TOOLTIP_MAX_WIDTH};
 use unbound_widgets::{
     BadgeDesc, ButtonDesc, ControlState, MenuDesc, MenuState, OverlayEntry, PointerPhase,
     SelectDesc, SelectState, TabsDesc, TabsState, TabsTokens, TextEditState, TextInputDesc,
@@ -226,6 +233,71 @@ pub fn ellipsize_text_line(
     out
 }
 
+/// 基于真实 [`TextCtx`]（或无头 CJK 双宽感知回退）按 `max_width` 将文本软折行为多行字符串。
+#[must_use]
+pub fn wrap_text_lines(
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+    text: &str,
+    font_size: f32,
+    weight: u16,
+    max_width: f32,
+) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let size = if font_size.is_finite() && font_size > 0.0 {
+        font_size
+    } else {
+        11.0
+    };
+    let wrap_w = if max_width.is_finite() && max_width > size {
+        max_width
+    } else {
+        f32::INFINITY
+    };
+
+    let mut lines = Vec::new();
+    for raw_line in text.split('\n') {
+        if raw_line.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let full_w = measure_text_line(text_ctx.as_deref_mut(), raw_line, size, weight).x;
+        if full_w <= wrap_w {
+            lines.push(raw_line.to_owned());
+            continue;
+        }
+        let mut current = String::new();
+        let mut current_w = 0.0_f32;
+        for ch in raw_line.chars() {
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            let cw = if let Some(ctx) = text_ctx.as_deref_mut() {
+                ctx.measure_line(s, size, weight).x
+            } else {
+                estimate_headless_char_width(ch, size)
+            };
+            if !current.is_empty() && current_w + cw > wrap_w {
+                lines.push(current.trim_end().to_owned());
+                current.clear();
+                current_w = 0.0;
+                if ch == ' ' {
+                    continue;
+                }
+            }
+            current.push(ch);
+            current_w += cw;
+        }
+        if !current.is_empty() {
+            lines.push(current.trim_end().to_owned());
+        }
+    }
+    if lines.is_empty() {
+        lines.push(text.to_owned());
+    }
+    lines
+}
+
 /// 基于真实 [`TextCtx`] 在 `rect` 内对齐排版并光栅化单行文本（无头模式下返回空字形切片）。
 #[must_use]
 pub fn shape_text_line(
@@ -367,19 +439,50 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
     /// 3. 将所有图元、图标与浮层 `z` 平移映射进 `65_200..=65_535`；
     /// 4. 将 `hit` / `sub_hits` / 浮层热区统一抬升至 [`DEBUG_LAYER`]（`255`）；
     /// 5. 将 `scroll_areas` 统一标记为 [`DEBUG_LAYER`] 与 [`ScrollPersistence::Ephemeral`]。
-    pub fn merge_output(&mut self, mut child: WidgetOutput, z_base: u16) {
+    pub fn merge_output(&mut self, child: WidgetOutput, z_base: u16) {
+        self.merge_output_clipped(child, z_base, None);
+    }
+
+    /// 将任意 `unbound-widgets` 纯发射器产出的 [`WidgetOutput`] 合流至 DevTools 目标输出，
+    /// 并可选对所有热区施加裁剪矩形 `hit_clip`；同时将声明式 [`SurfaceChrome`] 以不透明
+    /// `SurfaceStyle::Solid` 实体化为底板图元，彻底杜绝下拉菜单/浮层透底穿字。
+    pub fn merge_output_clipped(
+        &mut self,
+        mut child: WidgetOutput,
+        z_base: u16,
+        hit_clip: Option<ClipRect>,
+    ) {
         let base_z = z_base.clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
         let payload_base = u32::try_from(self.target.payloads.len()).unwrap_or(u32::MAX);
         let clip_base = u32::try_from(self.target.clips.len()).unwrap_or(CLIP_NONE - 1);
         let transform_base = u32::try_from(self.target.transforms.len()).unwrap_or(u32::MAX);
+        let solid_surface_ctx = SurfaceContext {
+            style: SurfaceStyle::Solid,
+            system_transparency_enabled: false,
+            ..SurfaceContext::default()
+        };
 
         let raw_min_z = child
             .primitives
             .iter()
             .map(GpuPrimitiveInstance::depth_u16)
             .chain(child.icons.iter().map(|cmd| cmd.options.z))
+            .chain(child.surfaces.iter().map(|sc| sc.z))
             .min()
             .unwrap_or(0);
+
+        let mut materialized_surfaces = Vec::new();
+        for mut sc in child.surfaces.drain(..) {
+            if sc.role == SurfaceRole::Overlay && sc.fill_override.is_none() {
+                sc.fill_override = Some(Token::OVERLAY_BG);
+            }
+            let resolved = sc.resolve(solid_surface_ctx);
+            for mut prim in resolved.primitives {
+                let mapped_z = map_devtools_panel_z(base_z, prim.depth_u16(), raw_min_z);
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(mapped_z, prim.opacity());
+                materialized_surfaces.push(prim);
+            }
+        }
 
         for prim in &mut child.primitives {
             let mapped_z = map_devtools_panel_z(base_z, prim.depth_u16(), raw_min_z);
@@ -452,6 +555,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                     u32::from(DEVTOOLS_PANEL_Z_BASE),
                     u32::from(DEVTOOLS_PANEL_Z_MAX),
                 );
+            if let Some(clip) = hit_clip {
+                hit = hit.with_clip(clip);
+            }
             self.target.sub_hits.push(hit);
         }
         for mut sub in child.sub_hits {
@@ -462,6 +568,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
                     u32::from(DEVTOOLS_PANEL_Z_BASE),
                     u32::from(DEVTOOLS_PANEL_Z_MAX),
                 );
+            if let Some(clip) = hit_clip {
+                sub = sub.with_clip(clip);
+            }
             self.target.sub_hits.push(sub);
         }
 
@@ -470,16 +579,35 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             .saturating_add(16)
             .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
         for mut ov in child.overlays {
+            let ov_surface = ov.surface_chrome.take();
             let ov_min_z = ov
                 .primitives
                 .iter()
                 .map(GpuPrimitiveInstance::depth_u16)
                 .chain(ov.icons.iter().map(|c| c.options.z))
+                .chain(ov_surface.iter().map(|sc| sc.z))
                 .min()
                 .unwrap_or(0);
             for prim in &mut ov.primitives {
                 let mapped_z = map_devtools_panel_z(overlay_z_base, prim.depth_u16(), ov_min_z);
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(mapped_z, prim.opacity());
+            }
+            if let Some(mut sc) = ov_surface {
+                if sc.role == SurfaceRole::Overlay && sc.fill_override.is_none() {
+                    sc.fill_override = Some(Token::OVERLAY_BG);
+                }
+                let resolved = sc.resolve(solid_surface_ctx);
+                let mut bg = Vec::with_capacity(resolved.primitives.len());
+                for mut prim in resolved.primitives {
+                    let mapped_z = map_devtools_panel_z(overlay_z_base, prim.depth_u16(), ov_min_z);
+                    prim.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(mapped_z, prim.opacity());
+                    bg.push(prim);
+                }
+                if !bg.is_empty() {
+                    bg.extend(ov.primitives);
+                    ov.primitives = bg;
+                }
             }
             for cmd in &mut ov.icons {
                 cmd.options.z = map_devtools_panel_z(overlay_z_base, cmd.options.z, ov_min_z);
@@ -508,12 +636,12 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             self.target.scroll_areas.push(area);
         }
 
+        self.target.primitives.extend(materialized_surfaces);
         self.target.primitives.extend(child.primitives);
         self.target.payloads.extend(child.payloads);
         self.target.clips.extend(child.clips);
         self.target.transforms.extend(child.transforms);
         self.target.icons.extend(child.icons);
-        self.target.surfaces.extend(child.surfaces);
     }
 
     /// 发射框架原生 `Button` 并合流至 DevTools 输出。
@@ -762,6 +890,184 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
         out.sub_hits.extend(bar_out.hits.iter().cloned());
         self.merge_output(out, z_base);
         bar_out
+    }
+
+    /// 以调用方预塑形字形发射框架原生 `Button`（兼容 `TextCtx` 与测试 `shaper` 探针）。
+    pub fn emit_button_with_glyphs(
+        &mut self,
+        node: u64,
+        desc: &ButtonDesc,
+        state: ControlState,
+        glyphs: &mut [GlyphQuad],
+        z_base: u16,
+        hit_clip: Option<ClipRect>,
+    ) {
+        let out = emit_button(node, desc, state, glyphs);
+        self.merge_output_clipped(out, z_base, hit_clip);
+    }
+
+    /// 以显式颜色令牌与调用方预塑形字形发射框架原生 `Button`（用于激活态软主色等语义覆写）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_button_with_tokens_and_glyphs(
+        &mut self,
+        node: u64,
+        desc: &ButtonDesc,
+        state: ControlState,
+        tokens: ButtonTokens,
+        glyphs: &mut [GlyphQuad],
+        z_base: u16,
+        hit_clip: Option<ClipRect>,
+    ) {
+        let out = emit_button_with_tokens(node, desc, state, tokens, glyphs);
+        self.merge_output_clipped(out, z_base, hit_clip);
+    }
+
+    /// 以调用方预塑形字形发射框架原生 `ToggleButton`（兼容 `TextCtx` 与测试 `shaper` 探针）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_toggle_button_with_glyphs(
+        &mut self,
+        node: u64,
+        desc: &ToggleButtonDesc,
+        state: &ToggleButtonState,
+        control: ControlState,
+        glyphs: &[GlyphQuad],
+        z_base: u16,
+        hit_clip: Option<ClipRect>,
+    ) {
+        let out = emit_toggle_button_with_glyphs(node, desc, state, control, glyphs);
+        self.merge_output_clipped(out, z_base, hit_clip);
+    }
+
+    /// 以调用方预塑形字形发射框架原生 `Badge`（兼容 `TextCtx` 与测试 `shaper` 探针）。
+    pub fn emit_badge_with_glyphs(
+        &mut self,
+        desc: &BadgeDesc,
+        glyphs: &[GlyphQuad],
+        z_base: u16,
+    ) {
+        let out = emit_badge(desc, glyphs);
+        self.merge_output(out, z_base);
+    }
+
+    /// 以调用方预塑形字形发射框架原生 `TextInput`（兼容 `TextCtx` 与测试 `shaper` 探针）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_text_input_with_glyphs(
+        &mut self,
+        node: u64,
+        desc: &TextInputDesc,
+        state: ControlState,
+        edit: &TextEditState,
+        visual: &TextInputVisual,
+        glyphs: &mut [GlyphQuad],
+        z_base: u16,
+        hit_clip: Option<ClipRect>,
+    ) {
+        let out = emit_text_input(node, desc, state, edit, visual, glyphs);
+        self.merge_output_clipped(out, z_base, hit_clip);
+    }
+
+    /// 以调用方预塑形行字形与 DevTools 稳定热区键发射框架原生不透明 `Menu`。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_menu_with_rows_and_keys(
+        &mut self,
+        node: u64,
+        anchor_node: u64,
+        desc: &MenuDesc,
+        state: &MenuState,
+        control: ControlState,
+        rows: &[MenuItemRenderRow<'_>],
+        item_keys: &[Option<u64>],
+        z_base: u16,
+    ) -> OverlayEntry {
+        let (mut out, entry) = emit_menu_with_rows(node, anchor_node, desc, state, control, rows);
+        for sub in &mut out.sub_hits {
+            for (idx, custom_key) in item_keys.iter().enumerate() {
+                if let Some(key) = *custom_key {
+                    if sub.node == menu_item_node(node, idx) {
+                        sub.node = key;
+                        break;
+                    }
+                }
+            }
+        }
+        self.merge_output(out, z_base);
+        entry
+    }
+
+    /// 通过框架原生 [`emit_tooltip`] + 自动软折行发射多行不越框 `Tooltip`。
+    #[expect(clippy::too_many_arguments)]
+    pub fn emit_tooltip_wrapped(
+        &mut self,
+        node: u64,
+        anchor_node: u64,
+        anchor_rect: Rect,
+        bounds: Rect,
+        text: &str,
+        z_base: u16,
+        mut shape_line: impl FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
+    ) -> Option<(Rect, OverlayEntry)> {
+        if text.is_empty() || bounds.size.x <= 8.0 || bounds.size.y <= 8.0 {
+            return None;
+        }
+        let max_bubble_w = (bounds.size.x - 16.0).clamp(96.0, TOOLTIP_MAX_WIDTH);
+        let max_text_w = (max_bubble_w - 18.0).max(64.0);
+        let lines = wrap_text_lines(
+            self.text_ctx.as_deref_mut(),
+            text,
+            TOOLTIP_FONT_SIZE,
+            500,
+            max_text_w,
+        );
+        if lines.is_empty() {
+            return None;
+        }
+        let mut widest = 0.0_f32;
+        for line in &lines {
+            let w = self.measure_line(line, TOOLTIP_FONT_SIZE, 500).x;
+            widest = widest.max(w);
+        }
+        let content_w = widest.ceil().clamp(24.0, max_text_w);
+        let content_h = (lines.len() as f32) * TOOLTIP_LINE_HEIGHT;
+        let desc = TooltipDesc::rich(anchor_rect, bounds, Vec2::new(content_w, content_h))
+            .with_label(text)
+            .with_placement(Placement::Bottom)
+            .with_max_width(max_bubble_w);
+        let layout = desc.layout();
+        let (out, entry) = emit_tooltip(node, anchor_node, &desc, ControlState::default());
+        self.merge_output(out, z_base);
+
+        let text_z = z_base
+            .saturating_add(4)
+            .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
+        for (idx, line) in lines.iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let line_rect = Rect::new(
+                layout.content_rect.origin.x,
+                layout.content_rect.origin.y + (idx as f32) * TOOLTIP_LINE_HEIGHT,
+                layout.content_rect.size.x,
+                TOOLTIP_LINE_HEIGHT,
+            );
+            let glyphs = shape_line(
+                line,
+                line_rect,
+                TOOLTIP_FONT_SIZE,
+                500,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            if !glyphs.is_empty() {
+                emit_glyphs(
+                    &glyphs,
+                    Token::TEXT_PRIMARY,
+                    text_z,
+                    &mut self.target.primitives,
+                    &mut self.target.payloads,
+                );
+            }
+        }
+        Some((layout.outer_rect, entry))
     }
 }
 

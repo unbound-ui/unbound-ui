@@ -54,7 +54,7 @@ pub use console_emit::{
 };
 pub use emit::{
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
-    DEVTOOLS_PANEL_Z_MAX, DevToolsPanelLayout, DevToolsPanelOutput, compute_char_x_offsets,
+    DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsPanelLayout, DevToolsPanelOutput, compute_char_x_offsets,
     compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
     emit_devtools_highlight_overlay, emit_devtools_highlight_overlay_with_text_ctx,
     emit_devtools_panel, emit_devtools_panel_with_text_ctx,

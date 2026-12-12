@@ -20,7 +20,8 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use super::emit::{
-    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, emit_devtools_tooltip,
+    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT, emit_native_badge,
+    emit_native_tooltip,
     emit_dock_dropdown_menu, emit_kv_row, emit_target_window_dropdown_menu, push_fluent_icon,
     push_rgba_rect, truncate_ascii_or_chars,
 };
@@ -43,7 +44,8 @@ use super::{
     devtools_vram_stacked_segment_key, devtools_vram_subitem_overlay_key,
     devtools_vram_view_mode_key,
 };
-use unbound_widgets::WidgetOutput;
+use unbound_widgets::badge::BadgeVariant;
+use unbound_widgets::{BadgeDesc, WidgetOutput};
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::primitive::{instance, outlined, surface};
 
@@ -72,7 +74,6 @@ pub const VRAM_PAGE_SOFT_CAP: usize = 512;
 /// 预览区图集子项叠加框线每帧发射硬上限（超限后显示溢出角标提示）。
 pub const VRAM_MAX_OVERLAY_BOUNDS: usize = 512;
 
-const VRAM_TOOLBAR_HEIGHT: f32 = 28.0;
 const VRAM_RESIZE_HANDLE_THICKNESS: f32 = 4.0;
 const VRAM_SPLITTER_THICKNESS: f32 = 4.0;
 const VRAM_RESPONSIVE_BREAKPOINT: f32 = 720.0;
@@ -610,7 +611,7 @@ pub(super) fn compute_vram_panel_layout(
         ),
     };
 
-    let toolbar_h = VRAM_TOOLBAR_HEIGHT.min(inner_h);
+    let toolbar_h = TOOLBAR_HEIGHT.min(inner_h);
     let toolbar_rect = Rect::new(inner_x, inner_y, inner_w, toolbar_h);
     let mut cur_y = inner_y + toolbar_h;
     let mut rem_h = (inner_h - toolbar_h).max(0.0);
@@ -1420,7 +1421,8 @@ pub(super) fn emit_vram_panel(
         && let Some(&(_, anchor_rect, label)) =
             local_tooltips.iter().find(|(k, _, _)| *k == hovered_key)
     {
-        emit_devtools_tooltip(
+        emit_native_tooltip(
+            hovered_key,
             anchor_rect,
             label,
             layout.panel_rect,
@@ -1584,27 +1586,21 @@ fn emit_vram_overview_strip(
     }
 
     if inv.budget.is_software_rasterizer {
-        let sw_w =
-            (emitter.measure_width(strings.vram_sw_rasterizer_badge, 9.5, 600) + 12.0).min(110.0);
+        let sw_w = (emitter.measure_width(strings.vram_sw_rasterizer_badge, 10.0, 600) + 18.0)
+            .ceil()
+            .max(52.0);
         if cur_x + sw_w <= rect.max().x - pad_x {
-            let sw_rect = Rect::new(cur_x, top_y + 1.0, sw_w, 16.0);
-            push_rgba_rect(
-                &mut out.primitives,
-                sw_rect,
-                [245, 158, 11, 45],
-                4.0,
-                z_chrome + 1,
-            );
-            emitter.push_plain(
+            let sw_rect = Rect::new(cur_x, top_y, sw_w, 18.0);
+            let badge_desc = BadgeDesc::new(sw_rect, strings.vram_sw_rasterizer_badge)
+                .variant(BadgeVariant::Warning);
+            emit_native_badge(
                 out,
+                emitter,
+                &badge_desc,
                 strings.vram_sw_rasterizer_badge,
-                sw_rect,
-                9.5,
+                10.0,
                 600,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::TEXT_PRIMARY,
-                z_text,
+                z_chrome + 1,
             );
         }
     }
