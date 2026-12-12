@@ -84,7 +84,7 @@ pub use dialogs::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
     ConfirmTone, DEFAULT_ALERT_DIALOG_MAX_HEIGHT, DEFAULT_ALERT_DIALOG_WIDTH,
     DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement, ModalSizePreset, StandardAlertDialog,
-    StandardModal, WrappedTextDesc, wrap_text_lines,
+    StandardModal, WindowCloseDialogKeys, WrappedTextDesc, wrap_text_lines,
 };
 pub mod avoidance_session;
 mod devtools_host;
@@ -124,6 +124,14 @@ pub use flyout::{
 pub mod performance;
 pub mod persistence;
 pub mod prelude;
+pub mod prompt_decisions;
+pub use prompt_decisions::{
+    PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
+    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
+    PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore,
+    PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
+    window_close_prompt_descriptor,
+};
 pub mod resource;
 pub mod router;
 pub mod scale_osd;

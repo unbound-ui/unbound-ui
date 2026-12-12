@@ -11,7 +11,10 @@ use unbound_abi::{Dim, Edges, RawNodeDesc, ZBand};
 use unbound_app::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogSeverity, AlertFocus, AppContext, AppEvent,
     AppKey, AppRuntime, Application, ConfirmTone, DIALOG_VIEWPORT_INSET, DirtyFlags, EventOutcome,
-    ModalPlacement, ModalSizePreset, Modifiers, StandardAlertDialog, StandardModal, ViewBuilder,
+    Locale, ModalPlacement, ModalSizePreset, Modifiers, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
+    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptDecisionError,
+    PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor, PromptDisplayPlacement,
+    PromptSuppressionScope, StandardAlertDialog, StandardModal, ViewBuilder, WindowCloseDialogKeys,
     wrap_text_lines,
 };
 use unbound_gpu::data::PrimType;
@@ -1162,4 +1165,333 @@ fn modal_placement_resolve_card_rect_computes_docked_and_anchored_clamps() {
         .anchored(far_left_anchor)
         .resolve_card_rect(vp);
     assert!((clamped_left.origin.x - 16.0).abs() <= 0.5);
+}
+
+// ============================================================================
+// 弹窗决策作用域护栏与标准三按钮关窗确认弹窗契约（#1292 / ADR-0091）
+// ============================================================================
+
+struct PromptGuardrailState {
+    scope: PromptSuppressionScope,
+    checkbox_checked: bool,
+    clicked_nodes: Vec<u64>,
+}
+
+struct PromptGuardrailApp;
+
+impl Application for PromptGuardrailApp {
+    type State = PromptGuardrailState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        PromptGuardrailState {
+            scope: PromptSuppressionScope::NeverSuppress,
+            checkbox_checked: false,
+            clicked_nodes: Vec::new(),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::Click { node, .. } => {
+                state.clicked_nodes.push(node);
+                if node == ALERT_CHECKBOX_KEY {
+                    state.checkbox_checked = !state.checkbox_checked;
+                }
+                EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT))
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let descriptor = PromptDescriptor::new(
+            "app.test.guardrail",
+            "Guardrail Confirmation",
+            "Guardrail Confirmation",
+        )
+        .scope(state.scope);
+
+        let dialog = StandardAlertDialog::new(
+            ALERT_KEY,
+            "Delete Production Snapshot",
+            "This operation cannot be undone.",
+        )
+        .cancel_action(ALERT_CANCEL_KEY, "Cancel")
+        .confirm_action(ALERT_CONFIRM_KEY, "Confirm")
+        .with_descriptor_checkbox(
+            &descriptor,
+            ALERT_CHECKBOX_KEY,
+            "Do not ask again",
+            state.checkbox_checked,
+        );
+        ui.alert_dialog(dialog);
+    }
+}
+
+#[test]
+fn alert_dialog_suppression_scope_never_suppress_hides_checkbox_in_headless_runtime() {
+    // 无论链式调用顺序如何，NeverSuppress 均强制清除复选框并排除出焦点作用域。
+    let d_before = StandardAlertDialog::new(ALERT_KEY, "Purge", "Irreversible.")
+        .checkbox(ALERT_CHECKBOX_KEY, "Do not ask again", true)
+        .suppression_scope(PromptSuppressionScope::NeverSuppress);
+    assert!(d_before.effective_checkbox().is_none());
+    assert!(!d_before.focus_scope().contains(&ALERT_CHECKBOX_KEY));
+
+    let d_after = StandardAlertDialog::new(ALERT_KEY, "Purge", "Irreversible.")
+        .suppression_scope(PromptSuppressionScope::NeverSuppress)
+        .checkbox(ALERT_CHECKBOX_KEY, "Do not ask again", true);
+    assert!(d_after.effective_checkbox().is_none());
+    assert!(!d_after.focus_scope().contains(&ALERT_CHECKBOX_KEY));
+
+    // 无头运行时验证：NeverSuppress 绝不渲染复选框节点。
+    let mut rt = AppRuntime::new(PromptGuardrailApp, Vec2::new(960.0, 640.0));
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.widget_rect(ALERT_CHECKBOX_KEY).is_none(),
+        "NeverSuppress dialog must never lay out or render suppression checkbox"
+    );
+
+    // 切换至 Persistent：复选框正常渲染且点击可切换状态。
+    rt.state_mut().scope = PromptSuppressionScope::Persistent;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let cb_rect = rt
+        .widget_rect(ALERT_CHECKBOX_KEY)
+        .expect("Persistent dialog must render suppression checkbox");
+    let center = Vec2::new(
+        cb_rect.origin.x + cb_rect.width() * 0.5,
+        cb_rect.origin.y + cb_rect.height() * 0.5,
+    );
+    let _ = rt.pointer_move(center);
+    let _ = rt.pointer_down(center, PointerButton::Left);
+    let _ = rt.pointer_up(center, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.state().checkbox_checked);
+
+    // 切换至 SessionOnly：复选框同样正常渲染。
+    rt.state_mut().scope = PromptSuppressionScope::SessionOnly;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.widget_rect(ALERT_CHECKBOX_KEY).is_some(),
+        "SessionOnly dialog must render suppression checkbox"
+    );
+}
+
+struct WindowCloseDialogHarnessState {
+    open: bool,
+    with_remember_checkbox: bool,
+    remember_checked: bool,
+    clicked_nodes: Vec<u64>,
+    dismissed_overlays: Vec<u64>,
+}
+
+struct WindowCloseDialogHarnessApp;
+
+const WINDOW_CLOSE_DIALOG_KEY: u64 = 0x1292_0100;
+
+impl Application for WindowCloseDialogHarnessApp {
+    type State = WindowCloseDialogHarnessState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        WindowCloseDialogHarnessState {
+            open: true,
+            with_remember_checkbox: true,
+            remember_checked: false,
+            clicked_nodes: Vec::new(),
+            dismissed_overlays: Vec::new(),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        let keys =
+            WindowCloseDialogKeys::derived(WINDOW_CLOSE_DIALOG_KEY, state.with_remember_checkbox);
+        match event {
+            AppEvent::Click { node, .. } => {
+                state.clicked_nodes.push(node);
+                if keys.remember_checkbox == Some(node) {
+                    state.remember_checked = !state.remember_checked;
+                }
+                EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT))
+            }
+            AppEvent::OverlayDismissed { node } => {
+                state.dismissed_overlays.push(node);
+                if node == WINDOW_CLOSE_DIALOG_KEY {
+                    state.open = false;
+                }
+                EventOutcome::new(DirtyFlags::LAYOUT.merge(DirtyFlags::PAINT))
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        ui.button(
+            BG_BUTTON_KEY,
+            ButtonDesc::label("Background").variant(ButtonVariant::Secondary),
+        );
+        if state.open {
+            let keys = WindowCloseDialogKeys::derived(
+                WINDOW_CLOSE_DIALOG_KEY,
+                state.with_remember_checkbox,
+            );
+            let dialog = StandardAlertDialog::window_close_confirm(
+                keys,
+                Locale::EnUs,
+                state.remember_checked,
+            );
+            ui.alert_dialog(dialog);
+        }
+    }
+}
+
+#[test]
+fn alert_dialog_window_close_confirm_renders_three_buttons_and_safe_focus_contract() {
+    let keys = WindowCloseDialogKeys::derived(WINDOW_CLOSE_DIALOG_KEY, true);
+    let cb_key = keys
+        .remember_checkbox
+        .expect("derived keys with checkbox must include remember_checkbox");
+
+    let mut rt = AppRuntime::new(WindowCloseDialogHarnessApp, Vec2::new(960.0, 640.0));
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 初始焦点必须落在安全 Cancel 按钮，避免误按 Enter 直接退出应用。
+    assert_eq!(rt.context().focused_raw(), Some(keys.cancel));
+
+    // 三按钮与勾选槽位均正确布局且互不重叠。
+    let tray_rect = rt
+        .widget_rect(keys.minimize_to_tray)
+        .expect("minimize-to-tray button must lay out");
+    let cancel_rect = rt
+        .widget_rect(keys.cancel)
+        .expect("cancel button must lay out");
+    let exit_rect = rt.widget_rect(keys.exit).expect("exit button must lay out");
+    let cb_rect = rt
+        .widget_rect(cb_key)
+        .expect("remember checkbox must lay out");
+    assert!(tray_rect.width() > 0.0 && cancel_rect.width() > 0.0 && exit_rect.width() > 0.0);
+    assert!(cb_rect.width() > 0.0);
+    assert!(tray_rect.max().x <= cancel_rect.origin.x + 0.5);
+    assert!(cancel_rect.max().x <= exit_rect.origin.x + 0.5);
+
+    // 立即按 Enter 绝不能触发退出按钮。
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.key(AppKey::Enter, false, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state().clicked_nodes.contains(&keys.exit),
+        "initial Enter on window-close dialog must not immediately trigger exit"
+    );
+
+    // 点击复选框与最小化到托盘按钮均能准确派发点击事件。
+    for rect in [cb_rect, tray_rect] {
+        let pt = Vec2::new(
+            rect.origin.x + rect.width() * 0.5,
+            rect.origin.y + rect.height() * 0.5,
+        );
+        let _ = rt.pointer_move(pt);
+        let _ = rt.pointer_down(pt, PointerButton::Left);
+        let _ = rt.pointer_up(pt, PointerButton::Left);
+        let _ = rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state().remember_checked);
+    assert!(rt.state().clicked_nodes.contains(&keys.minimize_to_tray));
+
+    // 关闭勾选槽位后不再渲染复选框。
+    rt.state_mut().with_remember_checkbox = false;
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.widget_rect(cb_key).is_none());
+
+    // Esc 正常关闭关窗确认弹窗。
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.key(AppKey::Escape, false, Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(!rt.state().open);
+    assert!(
+        rt.state()
+            .dismissed_overlays
+            .contains(&WINDOW_CLOSE_DIALOG_KEY)
+    );
+}
+
+#[test]
+fn prompt_decision_store_and_registry_contract_integration() {
+    let mut reg = PromptDecisionRegistry::with_builtins();
+    reg.register(
+        PromptDescriptor::new("app.export.overwrite", "Overwrite file", "Overwrite file")
+            .action("overwrite", "Overwrite", "Overwrite")
+            .scope(PromptSuppressionScope::Persistent)
+            .placement(PromptDisplayPlacement::GenericList),
+    );
+    reg.register(
+        PromptDescriptor::new("app.paste.large", "Large paste", "Large paste")
+            .action("paste", "Paste", "Paste")
+            .scope(PromptSuppressionScope::SessionOnly)
+            .placement(PromptDisplayPlacement::GenericList),
+    );
+    reg.register(
+        PromptDescriptor::new("app.workspace.purge", "Purge workspace", "Purge workspace")
+            .action("purge", "Purge", "Purge")
+            .scope(PromptSuppressionScope::NeverSuppress),
+    );
+
+    let mut store = PromptDecisionStore::new();
+    store
+        .set_window_close_action(Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY))
+        .expect("window close SSOT write should succeed");
+    store
+        .remember(&reg, "app.export.overwrite", "overwrite")
+        .expect("persistent prompt should save");
+    store
+        .remember(&reg, "app.paste.large", "paste")
+        .expect("session prompt should save");
+    assert_eq!(
+        store.remember(&reg, "app.workspace.purge", "purge"),
+        Err(PromptDecisionError::NeverSuppress {
+            prompt_id: "app.workspace.purge".to_owned(),
+        })
+    );
+
+    // serde 往返：仅持久化 Persistent 条目，SessionOnly 不落盘。
+    let json = serde_json::to_string(&store).expect("serialize store");
+    let mut restored: PromptDecisionStore = serde_json::from_str(&json).expect("deserialize store");
+    assert_eq!(
+        restored.window_close_action(),
+        Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
+    );
+    assert_eq!(restored.get("app.export.overwrite"), Some("overwrite"));
+    assert_eq!(restored.get("app.paste.large"), None);
+
+    // 所见即所清：清空通用列表绝不影响 DedicatedControl 的 unbound.window.close。
+    assert_eq!(restored.generic_list_count(&reg), 1);
+    assert_eq!(restored.clear_generic_list(&reg), 1);
+    assert_eq!(restored.generic_list_count(&reg), 0);
+    assert_eq!(
+        restored.get(PROMPT_ID_WINDOW_CLOSE),
+        Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
+    );
+
+    // 显式切回 exit 与 ask（移除）。
+    restored
+        .set_window_close_action(Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT))
+        .expect("set exit");
+    assert_eq!(
+        restored.window_close_action(),
+        Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT)
+    );
+    restored
+        .set_window_close_action(None)
+        .expect("reset to ask");
+    assert_eq!(restored.window_close_action(), None);
 }

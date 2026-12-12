@@ -38,6 +38,11 @@ use unbound_world::NodeId;
 pub use unbound_widgets::alert_dialog::{AlertDialogDesc, AlertFocus, ConfirmTone};
 pub use unbound_widgets::modal::{ModalDesc, ModalSizePreset};
 
+use crate::i18n::Locale;
+use crate::prompt_decisions::{
+    PromptDescriptor, PromptSuppressionScope, window_close_dialog_copy,
+    window_close_prompt_descriptor,
+};
 use crate::{ViewBuilder, mix_key};
 
 /// 标准确认弹窗默认目标宽度（逻辑像素）。
@@ -548,6 +553,39 @@ impl AlertDialogCheckbox {
     }
 }
 
+/// 标准三按钮关闭主窗口确认弹窗的交互控件键集合。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowCloseDialogKeys {
+    /// 弹窗根浮层键。
+    pub dialog: u64,
+    /// 取消按钮键（保持主窗口打开）。
+    pub cancel: u64,
+    /// 最小化到托盘按钮键（次级安全操作）。
+    pub minimize_to_tray: u64,
+    /// 退出应用按钮键（主确认操作）。
+    pub exit: u64,
+    /// 可选“记住我的选择”复选框键。
+    pub remember_checkbox: Option<u64>,
+}
+
+impl WindowCloseDialogKeys {
+    /// 基于弹窗根键 `dialog` 确定性派生三按钮与可选勾选槽位控件键。
+    #[must_use]
+    pub const fn derived(dialog: u64, with_remember_checkbox: bool) -> Self {
+        Self {
+            dialog,
+            cancel: alert_cancel_node(dialog),
+            minimize_to_tray: mix_key(dialog, 0x5743_4C53_5F54_5241),
+            exit: alert_confirm_node(dialog),
+            remember_checkbox: if with_remember_checkbox {
+                Some(mix_key(dialog, 0x5743_4C53_5F52_454D))
+            } else {
+                None
+            },
+        }
+    }
+}
+
 /// 声明式标准确认弹窗配置（基于 [`AlertDialogDesc`] / [`ConfirmTone`] / [`AlertFocus`]）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StandardAlertDialog {
@@ -573,6 +611,8 @@ pub struct StandardAlertDialog {
     pub confirm: AlertDialogAction,
     /// 可选底部勾选槽位。
     pub checkbox: Option<AlertDialogCheckbox>,
+    /// 可选弹窗抑制作用域护栏（当为 `NeverSuppress` 时强制不渲染底部复选框且不进入焦点陷阱）。
+    pub suppression_scope: Option<PromptSuppressionScope>,
     /// 是否允许按 `Esc` 关闭（默认 `true`）。
     pub escape_dismissible: bool,
     /// 是否允许点击遮罩层关闭（默认 `false`）。
@@ -601,6 +641,7 @@ impl StandardAlertDialog {
             secondary: None,
             confirm: AlertDialogAction::new(alert_confirm_node(key), "Confirm"),
             checkbox: None,
+            suppression_scope: None,
             escape_dismissible: true,
             scrim_dismissible: false,
             max_width: DEFAULT_ALERT_DIALOG_WIDTH,
@@ -700,9 +741,18 @@ impl StandardAlertDialog {
     }
 
     /// 附加可选底部勾选槽位。
+    ///
+    /// 若已声明 [`PromptSuppressionScope::NeverSuppress`]，本方法会强制忽略该复选框以守住安全护栏。
     #[must_use]
     pub fn with_checkbox(mut self, checkbox: AlertDialogCheckbox) -> Self {
-        self.checkbox = Some(checkbox);
+        if matches!(
+            self.suppression_scope,
+            Some(PromptSuppressionScope::NeverSuppress)
+        ) {
+            self.checkbox = None;
+        } else {
+            self.checkbox = Some(checkbox);
+        }
         self
     }
 
@@ -710,6 +760,100 @@ impl StandardAlertDialog {
     #[must_use]
     pub fn checkbox(self, key: u64, label: impl Into<String>, checked: bool) -> Self {
         self.with_checkbox(AlertDialogCheckbox::new(key, label, checked))
+    }
+
+    /// 绑定弹窗抑制作用域护栏；当作用域为 [`PromptSuppressionScope::NeverSuppress`] 时强制清除底部勾选槽位。
+    #[must_use]
+    pub fn suppression_scope(mut self, scope: PromptSuppressionScope) -> Self {
+        self.suppression_scope = Some(scope);
+        if scope.is_never_suppress() {
+            self.checkbox = None;
+        }
+        self
+    }
+
+    /// 绑定 [`PromptDescriptor`] 元数据的抑制作用域护栏。
+    #[must_use]
+    pub fn with_prompt_descriptor(self, descriptor: &PromptDescriptor) -> Self {
+        self.suppression_scope(descriptor.scope)
+    }
+
+    /// 按 [`PromptSuppressionScope`] 条件挂载“不再提示”底部勾选槽位。
+    ///
+    /// * `Persistent` / `SessionOnly`：正常挂载底部勾选框；
+    /// * `NeverSuppress`：强制隐藏勾选框且不进入键盘焦点陷阱。
+    #[must_use]
+    pub fn with_suppression_checkbox(
+        mut self,
+        scope: PromptSuppressionScope,
+        key: u64,
+        label: impl Into<String>,
+        checked: bool,
+    ) -> Self {
+        self.suppression_scope = Some(scope);
+        if scope.allows_suppression() {
+            self.checkbox = Some(AlertDialogCheckbox::new(key, label, checked));
+        } else {
+            self.checkbox = None;
+        }
+        self
+    }
+
+    /// 按 [`PromptDescriptor`] 条件挂载“不再提示”底部勾选槽位（`NeverSuppress` 强制不渲染）。
+    #[must_use]
+    pub fn with_descriptor_checkbox(
+        self,
+        descriptor: &PromptDescriptor,
+        key: u64,
+        label: impl Into<String>,
+        checked: bool,
+    ) -> Self {
+        self.with_suppression_checkbox(descriptor.scope, key, label, checked)
+    }
+
+    /// 返回经过 `NeverSuppress` 护栏过滤后的有效底部勾选槽位。
+    #[must_use]
+    pub fn effective_checkbox(&self) -> Option<&AlertDialogCheckbox> {
+        if matches!(
+            self.suppression_scope,
+            Some(PromptSuppressionScope::NeverSuppress)
+        ) {
+            None
+        } else {
+            self.checkbox.as_ref()
+        }
+    }
+
+    /// 构造标准三按钮关闭主窗口确认弹窗（取消 / 最小化到托盘 / 退出应用，含可选“记住我的选择”勾选槽位）。
+    ///
+    /// 默认采用安全契约：初始焦点落在安全操作 [`AlertFocus::Cancel`]、允许 `Esc` 取消，
+    /// 并绑定内置 `PROMPT_ID_WINDOW_CLOSE` 描述符的作用域（`Persistent`）。
+    #[must_use]
+    pub fn window_close_confirm(
+        keys: WindowCloseDialogKeys,
+        locale: Locale,
+        remember_checked: bool,
+    ) -> Self {
+        let copy = window_close_dialog_copy(locale);
+        let desc = window_close_prompt_descriptor();
+        let mut dialog = Self::new(keys.dialog, copy.title, copy.message)
+            .info()
+            .cancel_action(keys.cancel, copy.cancel)
+            .secondary_action(keys.minimize_to_tray, copy.minimize_to_tray)
+            .confirm_action(keys.exit, copy.exit)
+            .initial_focus(AlertFocus::Cancel)
+            .escape_dismissible(true)
+            .scrim_dismissible(false)
+            .with_prompt_descriptor(&desc);
+        if let Some(cb_key) = keys.remember_checkbox {
+            dialog = dialog.with_descriptor_checkbox(
+                &desc,
+                cb_key,
+                copy.remember_choice,
+                remember_checked,
+            );
+        }
+        dialog
     }
 
     /// 控制是否允许按 `Esc` 关闭。
@@ -855,7 +999,7 @@ impl StandardAlertDialog {
     #[must_use]
     pub fn focus_scope(&self) -> Vec<u64> {
         let mut scope = Vec::with_capacity(4);
-        if let Some(cb) = &self.checkbox {
+        if let Some(cb) = self.effective_checkbox() {
             if !cb.disabled {
                 scope.push(cb.key);
             }
@@ -1557,8 +1701,8 @@ impl<'a> ViewBuilder<'a> {
                     body.text_wrapped_muted(mix_key(dialog.key, 6), dialog.message.as_str(), 14.0);
                 });
 
-                // 可选底部勾选槽位。
-                if let Some(cb) = &dialog.checkbox {
+                // 可选底部勾选槽位（受 `NeverSuppress` 安全护栏保护）。
+                if let Some(cb) = dialog.effective_checkbox() {
                     let cb_desc = CheckboxDesc::new(Rect::ZERO, cb.label.as_str()).with_state(
                         if cb.checked {
                             CheckState::Checked
