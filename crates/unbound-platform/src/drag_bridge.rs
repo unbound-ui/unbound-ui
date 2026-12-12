@@ -17,6 +17,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::ole_drag::{
+    DROPEFFECT_COPY_MASK, DROPEFFECT_LINK_MASK, DROPEFFECT_MOVE_MASK, DROPEFFECT_NONE_MASK,
+};
 use crate::overlay_host::FileDragEffect;
 use crate::window::{Modifiers, PlatformError};
 use crate::z_order::{TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter};
@@ -1063,6 +1066,44 @@ pub const fn modifiers_from_ole_key_state(
     }
 }
 
+/// 协商 Win32 OLE `IDropTarget` 的有效拖放动作位掩码（`DROPEFFECT_*`）。
+///
+/// 遵循桌面标准修饰键语义：
+/// - 载荷为空时固定返回 [`DROPEFFECT_NONE_MASK`]；
+/// - 按住 `Alt` 或 `Ctrl+Shift` 时优先返回 [`DROPEFFECT_LINK_MASK`]（若允许）；
+/// - 仅按住 `Ctrl` 时优先返回 [`DROPEFFECT_COPY_MASK`]（若允许）；
+/// - 仅按住 `Shift` 时优先返回 [`DROPEFFECT_MOVE_MASK`]（若允许）；
+/// - 无修饰键（或所请求效果不在允许集合内）时，优先尊重默认移动意图
+///   （`MOVE` -> `COPY` -> `LINK` -> `NONE`），并自动剥离非标准高位掩码。
+#[must_use]
+pub const fn negotiate_ole_effect_mask(
+    allowed_mask: u32,
+    key_state: u32,
+    has_payload: bool,
+) -> u32 {
+    if !has_payload {
+        return DROPEFFECT_NONE_MASK;
+    }
+    let allow_copy = (allowed_mask & DROPEFFECT_COPY_MASK) != 0;
+    let allow_move = (allowed_mask & DROPEFFECT_MOVE_MASK) != 0;
+    let allow_link = (allowed_mask & DROPEFFECT_LINK_MASK) != 0;
+    let mods = modifiers_from_ole_key_state(key_state, false);
+
+    if (mods.alt || (mods.control && mods.shift)) && allow_link {
+        DROPEFFECT_LINK_MASK
+    } else if mods.control && !mods.shift && allow_copy {
+        DROPEFFECT_COPY_MASK
+    } else if allow_move {
+        DROPEFFECT_MOVE_MASK
+    } else if allow_copy {
+        DROPEFFECT_COPY_MASK
+    } else if allow_link {
+        DROPEFFECT_LINK_MASK
+    } else {
+        DROPEFFECT_NONE_MASK
+    }
+}
+
 /// 单次拖拽悬停采样的逻辑坐标与修饰键快照，用于 `DragOver` 节流去重。
 pub type DragHoverSnapshot = (Option<(f32, f32)>, crate::window::Modifiers);
 
@@ -1138,10 +1179,10 @@ mod win32 {
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use ::windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use ::windows::Win32::System::Ole::{
-        DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
-        IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+        DROPEFFECT, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium,
+        RevokeDragDrop,
     };
-    use ::windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
+    use ::windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetKeyState, VK_LBUTTON, VK_LWIN, VK_RWIN,
     };
@@ -1157,8 +1198,8 @@ mod win32 {
         InboundDropSink, InboundDropStrategy, PlatformDragPayload, ProcessElevationLevel,
         ProcessIntegrityLevel, UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, WM_COPYGLOBALDATA,
         classify_external_drag_feedback, decode_cf_unicodetext, extract_url_with_text_fallback,
-        modifiers_from_ole_key_state, physical_client_to_logical, select_inbound_drop_strategy,
-        should_dedup_drag_hover,
+        modifiers_from_ole_key_state, negotiate_ole_effect_mask, physical_client_to_logical,
+        select_inbound_drop_strategy, should_dedup_drag_hover,
     };
     use crate::ole_drag::parse_cf_hdrop_payload;
     use crate::overlay_host::FileDragEffect;
@@ -1554,24 +1595,11 @@ mod win32 {
         key_state: MODIFIERKEYS_FLAGS,
         has_payload: bool,
     ) -> DROPEFFECT {
-        if !has_payload {
-            return DROPEFFECT_NONE;
-        }
-        let ctrl = (key_state.0 & MK_CONTROL.0) != 0;
-        let shift = (key_state.0 & MK_SHIFT.0) != 0;
-        if ctrl && shift && (allowed.0 & DROPEFFECT_LINK.0) != 0 {
-            DROPEFFECT_LINK
-        } else if shift && (allowed.0 & DROPEFFECT_MOVE.0) != 0 {
-            DROPEFFECT_MOVE
-        } else if (allowed.0 & DROPEFFECT_COPY.0) != 0 {
-            DROPEFFECT_COPY
-        } else if (allowed.0 & DROPEFFECT_MOVE.0) != 0 {
-            DROPEFFECT_MOVE
-        } else if (allowed.0 & DROPEFFECT_LINK.0) != 0 {
-            DROPEFFECT_LINK
-        } else {
-            DROPEFFECT_NONE
-        }
+        DROPEFFECT(negotiate_ole_effect_mask(
+            allowed.0,
+            key_state.0,
+            has_payload,
+        ))
     }
 
     fn ole_point_to_logical(hwnd: HWND, pt: &POINTL) -> Option<(f32, f32)> {
@@ -2368,5 +2396,144 @@ mod tests {
         assert_eq!(hit_id, 2);
         assert!((lx - 200.0).abs() < 0.01);
         assert!((ly - 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn ole_effect_negotiation_defaults_to_move_without_modifiers() {
+        let all = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK | DROPEFFECT_LINK_MASK;
+        let copy_and_move = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK;
+
+        // 无修饰键且同时允许移动与复制时，尊重默认移动意图，不再强制降级为复制。
+        assert_eq!(
+            negotiate_ole_effect_mask(all, 0, true),
+            DROPEFFECT_MOVE_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(copy_and_move, 0, true),
+            DROPEFFECT_MOVE_MASK
+        );
+
+        // 允许集合不含移动时按 COPY -> LINK -> NONE 回退。
+        assert_eq!(
+            negotiate_ole_effect_mask(DROPEFFECT_COPY_MASK | DROPEFFECT_LINK_MASK, 0, true),
+            DROPEFFECT_COPY_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(DROPEFFECT_LINK_MASK, 0, true),
+            DROPEFFECT_LINK_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(DROPEFFECT_NONE_MASK, 0, true),
+            DROPEFFECT_NONE_MASK
+        );
+
+        // 载荷为空时无论允许掩码或修饰键为何均返回 NONE。
+        assert_eq!(
+            negotiate_ole_effect_mask(all, 0, false),
+            DROPEFFECT_NONE_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(all, 0x0008, false),
+            DROPEFFECT_NONE_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(all, 0x0020, false),
+            DROPEFFECT_NONE_MASK
+        );
+    }
+
+    #[test]
+    fn ole_effect_negotiation_honors_standard_desktop_modifiers() {
+        const MK_SHIFT_BIT: u32 = 0x0004;
+        const MK_CONTROL_BIT: u32 = 0x0008;
+        const MK_ALT_BIT: u32 = 0x0020;
+
+        let all = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK | DROPEFFECT_LINK_MASK;
+        let copy_and_move = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK;
+
+        // Ctrl -> 复制
+        assert_eq!(
+            negotiate_ole_effect_mask(all, MK_CONTROL_BIT, true),
+            DROPEFFECT_COPY_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(copy_and_move, MK_CONTROL_BIT, true),
+            DROPEFFECT_COPY_MASK
+        );
+
+        // Shift -> 移动
+        assert_eq!(
+            negotiate_ole_effect_mask(all, MK_SHIFT_BIT, true),
+            DROPEFFECT_MOVE_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(copy_and_move, MK_SHIFT_BIT, true),
+            DROPEFFECT_MOVE_MASK
+        );
+
+        // Alt 或 Ctrl+Shift -> 链接
+        assert_eq!(
+            negotiate_ole_effect_mask(all, MK_ALT_BIT, true),
+            DROPEFFECT_LINK_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(all, MK_CONTROL_BIT | MK_SHIFT_BIT, true),
+            DROPEFFECT_LINK_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(all, MK_CONTROL_BIT | MK_ALT_BIT, true),
+            DROPEFFECT_LINK_MASK
+        );
+    }
+
+    #[test]
+    fn ole_effect_negotiation_falls_back_to_single_allowed_effect_without_invalid_bits() {
+        const MK_SHIFT_BIT: u32 = 0x0004;
+        const MK_CONTROL_BIT: u32 = 0x0008;
+        const MK_ALT_BIT: u32 = 0x0020;
+        const DROPEFFECT_SCROLL_BIT: u32 = 0x8000_0000;
+        const INVALID_BITS: u32 = DROPEFFECT_SCROLL_BIT | 0x0000_FF00;
+
+        let key_states = [
+            0,
+            MK_CONTROL_BIT,
+            MK_SHIFT_BIT,
+            MK_ALT_BIT,
+            MK_CONTROL_BIT | MK_SHIFT_BIT,
+        ];
+
+        // 仅允许单一效果时，所有修饰键均严格回退到允许集合内的唯一合法效果，且不携带非法位。
+        for single in [
+            DROPEFFECT_COPY_MASK,
+            DROPEFFECT_MOVE_MASK,
+            DROPEFFECT_LINK_MASK,
+        ] {
+            for &keys in &key_states {
+                assert_eq!(negotiate_ole_effect_mask(single, keys, true), single);
+                let with_noise = single | INVALID_BITS;
+                let negotiated = negotiate_ole_effect_mask(with_noise, keys, true);
+                assert_eq!(negotiated, single);
+                assert_eq!(negotiated & !with_noise, 0);
+            }
+        }
+
+        // 仅包含非标准高位掩码时必须返回 NONE，绝不泄漏非法位掩码。
+        for &keys in &key_states {
+            assert_eq!(
+                negotiate_ole_effect_mask(INVALID_BITS, keys, true),
+                DROPEFFECT_NONE_MASK
+            );
+        }
+
+        // 请求链接但允许集合不含链接时，回退至默认允许顺序（MOVE -> COPY）。
+        let copy_and_move = DROPEFFECT_COPY_MASK | DROPEFFECT_MOVE_MASK;
+        assert_eq!(
+            negotiate_ole_effect_mask(copy_and_move, MK_ALT_BIT, true),
+            DROPEFFECT_MOVE_MASK
+        );
+        assert_eq!(
+            negotiate_ole_effect_mask(copy_and_move, MK_CONTROL_BIT | MK_SHIFT_BIT, true),
+            DROPEFFECT_MOVE_MASK
+        );
     }
 }

@@ -117,9 +117,9 @@ pub use drag_bridge::{
     current_process_elevation, current_process_integrity, decode_cf_unicodetext,
     decode_uniform_resource_locator_w, encode_cf_unicodetext, encode_uniform_resource_locator_w,
     evaluate_drag_interrupt, extract_url_with_text_fallback, looks_like_url,
-    modifiers_from_ole_key_state, physical_client_to_logical, probe_external_drag_feedback,
-    sample_elevated_drag_hover, screen_physical_to_client_logical, select_inbound_drop_strategy,
-    should_dedup_drag_hover, virtual_desktop_hit_to_client_logical,
+    modifiers_from_ole_key_state, negotiate_ole_effect_mask, physical_client_to_logical,
+    probe_external_drag_feedback, sample_elevated_drag_hover, screen_physical_to_client_logical,
+    select_inbound_drop_strategy, should_dedup_drag_hover, virtual_desktop_hit_to_client_logical,
 };
 pub use floating::{
     EdgeSnapResult, FloatingLiveSync, FloatingPlacementStrategy, FloatingWindowCapabilities,
