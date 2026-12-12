@@ -2623,8 +2623,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 );
             }
             PlatformEvent::ModifiersChanged(modifiers) => {
+                let prev = self.modifiers;
                 self.modifiers = modifiers;
-                self.runtime.set_modifiers(translate_modifiers(modifiers));
+                let translated = translate_modifiers(modifiers);
+                let dirty = self.runtime.notify_modifiers_changed(translated);
+                if prev != modifiers && dirty != crate::DirtyFlags::NONE {
+                    state.pacer.note_activity(Instant::now());
+                }
             }
             PlatformEvent::Ime(ime) => match ime {
                 ImeEvent::Preedit(text, selection) => {

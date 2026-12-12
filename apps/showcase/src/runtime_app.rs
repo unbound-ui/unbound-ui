@@ -811,6 +811,7 @@ impl Application for GalleryApp {
             | AppEvent::DisplayTopologyChanged
             | AppEvent::MonitorChanged { .. }
             | AppEvent::VirtualDesktopChanged
+            | AppEvent::ModifiersChanged { .. }
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. } => {}
             AppEvent::PointerCancel { .. } | AppEvent::WindowFocused(false) => {

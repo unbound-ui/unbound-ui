@@ -206,6 +206,8 @@ pub struct WindowContext<A: Application> {
     explicit_ime_area_set: bool,
     /// Native Win32 HWND (stored as `isize`) for real-time modal drag ghost tracking.
     native_hwnd: Option<isize>,
+    /// 本窗口作为 `DragProxy` 幽灵窗时，在自身独立 `Renderer` 上注册的共享快照纹理与本地外部槽位。
+    drag_proxy_bound_snapshot: Option<(Arc<unbound_gpu::SharedSnapshotTexture>, u32)>,
 }
 
 impl<A: Application> WindowContext<A> {
@@ -292,6 +294,7 @@ impl<A: Application> WindowContext<A> {
             ime_cursor_sync: crate::window_runner::ImeCursorSyncState::new(),
             explicit_ime_area_set: false,
             native_hwnd: None,
+            drag_proxy_bound_snapshot: None,
         }
     }
 
@@ -747,7 +750,59 @@ impl<A: Application> WindowContext<A> {
     }
 
     /// 在共享 GPU 设备丢失时失效本窗口全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
+    /// 释放本窗口独立 `Renderer` 上绑定的 `DragProxy` 共享快照外部纹理槽位。
+    fn release_drag_proxy_snapshot_slot(&mut self) {
+        let Some((_snapshot, slot)) = self.drag_proxy_bound_snapshot.take() else {
+            return;
+        };
+        if let Some(renderer) = self.renderer.as_mut() {
+            // 先等待本窗口上一帧命令缓冲完成，避免在 GPU 仍在采样时解绑并销毁共享快照图像。
+            let _ = renderer.wait_for_previous_frame();
+            let _ = renderer.release_external_texture(slot);
+        }
+    }
+
+    /// 将源窗离屏光栅化产出的 [`unbound_gpu::SharedSnapshotTexture`] 绑定到本窗口独立 `Renderer`，
+    /// 返回属于本窗口的外部 Bindless 纹理槽位（严格遵守逐窗图集与外部纹理槽位隔离）。
+    fn bind_drag_proxy_shared_snapshot(
+        &mut self,
+        snapshot: Option<Arc<unbound_gpu::SharedSnapshotTexture>>,
+    ) -> Option<u32> {
+        let Some(new_snapshot) = snapshot else {
+            self.release_drag_proxy_snapshot_slot();
+            return None;
+        };
+        if let Some((cur_snapshot, cur_slot)) = self.drag_proxy_bound_snapshot.as_ref() {
+            if Arc::ptr_eq(cur_snapshot, &new_snapshot) {
+                return Some(*cur_slot);
+            }
+        }
+        self.release_drag_proxy_snapshot_slot();
+        use unbound_gpu::vk::Handle as _;
+        let renderer = self.renderer.as_mut()?;
+        if new_snapshot.view().is_null() || new_snapshot.sampler().is_null() {
+            return None;
+        }
+        if new_snapshot
+            .gpu()
+            .is_some_and(|gpu| !Arc::ptr_eq(gpu, &renderer.gpu))
+        {
+            return None;
+        }
+        match renderer.register_external_texture(new_snapshot.view(), new_snapshot.sampler()) {
+            Ok(slot) => {
+                self.drag_proxy_bound_snapshot = Some((new_snapshot, slot));
+                Some(slot)
+            }
+            Err(err) => {
+                eprintln!("[unbound-app] Failed to bind DragProxy SharedSnapshotTexture: {err:?}");
+                None
+            }
+        }
+    }
+
     pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
+        self.drag_proxy_bound_snapshot = None;
         self.external_gpu_slots.clear();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
@@ -849,6 +904,7 @@ impl<A: Application> WindowContext<A> {
 
     /// 严格按“先停用交换链与表面、再释放窗口级 `Renderer`”的顺序回收本窗口 GPU 资源。
     pub fn destroy_vulkan(&mut self) {
+        self.release_drag_proxy_snapshot_slot();
         let mut swapchain = self.swapchain.take();
         let mut surface = self.surface.take();
         self.gpu_ops_context().destroy_window_vulkan(
@@ -1245,6 +1301,10 @@ pub struct MultiWindowCoordinator<A: Application> {
     active_drag_composite: Option<DragProxyCompositePayload>,
     /// 应用层通过 `WindowCommand::SyncDragProxyComposite` 同步的透明代理窗复合渲染内容。
     active_drag_proxy_content: Option<crate::DragProxyContent>,
+    /// 源窗离屏光栅化后的 `DragProxy` 共享快照纹理缓存（同次拖拽内按 `Arc` 指针与 DPI 复用）。
+    active_drag_proxy_shared_snapshot: Option<Arc<unbound_gpu::SharedSnapshotTexture>>,
+    /// 与 `active_drag_proxy_shared_snapshot` 对应的源窗原始快照指针及采样 DPI。
+    active_drag_proxy_source_snapshot: Option<(Arc<unbound_widgets::DragSnapshotComposite>, f32)>,
     /// 当前驱动 `GhostPurpose::TearOutPreview` 幽灵窗贴图的真实帧 RGBA8 快照（若有）。
     active_tear_out_snapshot: Option<crate::TearOutFrameSnapshot>,
     /// Count of cross-window hover wakes issued to target windows.
@@ -1380,6 +1440,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             active_drag_hud: None,
             active_drag_composite: None,
             active_drag_proxy_content: None,
+            active_drag_proxy_shared_snapshot: None,
+            active_drag_proxy_source_snapshot: None,
             active_tear_out_snapshot: None,
             cross_drag_wake_count: 0,
             window_opacities: FxHashMap::default(),
@@ -3209,6 +3271,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let content = crate::DragProxyContent::hud_only(spec.clone());
         self.active_drag_hud = Some(spec);
         self.active_drag_proxy_content = Some(content);
+        self.active_drag_proxy_shared_snapshot = None;
+        self.active_drag_proxy_source_snapshot = None;
         self.sync_drag_proxy_ghost_state_with_purpose(
             source_window,
             &layout.primary_label,
@@ -3222,8 +3286,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         layout
     }
 
-    /// 同步透明拖拽代理窗（`GhostPurpose::DragProxy`）的位置、可见性与复合渲染内容，
-    /// 并立即将内容注入已绑定的代理窗运行时以走标准 `UiWidget` + `TextCtx` 完整塑形。
+    /// 同步透明拖拽代理窗（`GhostPurpose::DragProxy`）的位置、可见性与复合渲染内容：
+    /// 若载荷携带源窗原始图元快照（`preview_snapshot`），则在源窗独立 `Renderer` 上一次性离屏光栅化为
+    /// [`unbound_gpu::SharedSnapshotTexture`]，再由 `DragProxy` 窗口独立 `Renderer` 注册本地槽位绘制，
+    /// 严守 Per-Window `AtlasSet` 与外部纹理槽位隔离红线。
     pub fn sync_drag_proxy_composite_state(
         &mut self,
         source_window: WindowId,
@@ -3232,6 +3298,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         visible: bool,
         content: crate::DragProxyContent,
     ) {
+        self.prepare_drag_proxy_shared_snapshot(source_window, &content);
         self.active_drag_hud = Some(content.hud_spec.clone());
         self.active_drag_proxy_content = Some(content);
         self.sync_drag_proxy_ghost_state_with_purpose(
@@ -3246,14 +3313,90 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 将当前活跃的 `active_drag_proxy_content` 推送至指定 `DragProxy` 窗口运行时并请求重绘。
+    /// 在源窗 `Renderer` 上准备或复用 `DragProxy` 的离屏 [`unbound_gpu::SharedSnapshotTexture`]。
+    fn prepare_drag_proxy_shared_snapshot(
+        &mut self,
+        source_window: WindowId,
+        content: &crate::DragProxyContent,
+    ) {
+        if let Some(shared) = content.preview_shared_snapshot.clone() {
+            self.active_drag_proxy_shared_snapshot = Some(shared);
+            self.active_drag_proxy_source_snapshot = None;
+            return;
+        }
+        let Some(src_snapshot) = content.preview_snapshot.clone() else {
+            self.active_drag_proxy_shared_snapshot = None;
+            self.active_drag_proxy_source_snapshot = None;
+            return;
+        };
+        let source_dpi = self
+            .registry
+            .get(source_window)
+            .map_or(1.0, |ctx| ctx.runtime.context().effective_scale())
+            .clamp(0.5, 4.0);
+        let cache_hit =
+            self.active_drag_proxy_source_snapshot
+                .as_ref()
+                .is_some_and(|(cached, cached_dpi)| {
+                    Arc::ptr_eq(cached, &src_snapshot) && (cached_dpi - source_dpi).abs() < 0.001
+                })
+                && self.active_drag_proxy_shared_snapshot.is_some();
+        if cache_hit {
+            return;
+        }
+        if let Some(source_ctx) = self.registry.get_mut(source_window) {
+            if let Some(source_renderer) = source_ctx.renderer.as_mut() {
+                match crate::rasterize_drag_snapshot_composite(
+                    source_renderer,
+                    &src_snapshot,
+                    source_dpi,
+                ) {
+                    Ok(shared_tex) => {
+                        self.active_drag_proxy_shared_snapshot = Some(Arc::new(shared_tex));
+                        self.active_drag_proxy_source_snapshot = Some((src_snapshot, source_dpi));
+                        return;
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[unbound-app] Failed to rasterize DragProxy offscreen snapshot: {err:?}"
+                        );
+                    }
+                }
+            }
+        }
+        self.active_drag_proxy_shared_snapshot = None;
+        self.active_drag_proxy_source_snapshot = None;
+    }
+
+    /// 将当前活跃的 `active_drag_proxy_content` 推送至指定 `DragProxy` 窗口运行时并请求重绘；
+    /// 若存在源窗离屏光栅化的 [`unbound_gpu::SharedSnapshotTexture`]，则在代理窗自身 `Renderer` 上绑定本地槽位。
     fn push_drag_proxy_content_to_window(&mut self, proxy_id: WindowId) {
-        let content = self.active_drag_proxy_content.clone().or_else(|| {
+        let mut content = self.active_drag_proxy_content.clone().or_else(|| {
             self.active_drag_hud
                 .clone()
                 .map(crate::DragProxyContent::hud_only)
         });
+        let shared_snapshot = content
+            .as_ref()
+            .and_then(|c| c.preview_shared_snapshot.clone())
+            .or_else(|| self.active_drag_proxy_shared_snapshot.clone());
         if let Some(ctx) = self.registry.get_mut(proxy_id) {
+            if let Some(resolved) = content.as_mut() {
+                let bound_slot = ctx.bind_drag_proxy_shared_snapshot(shared_snapshot.clone());
+                if let Some(slot) = bound_slot {
+                    resolved.preview_texture_slot = Some(slot);
+                    // 已绑定代理窗本地离屏快照纹理槽位，剥离源窗原始图元，杜绝跨窗图集/槽位误采样。
+                    resolved.preview_snapshot = None;
+                    if let Some(snap) = shared_snapshot.as_ref() {
+                        let logical = snap.logical_size();
+                        if logical[0] > 0.5 && logical[1] > 0.5 {
+                            resolved.preview_size = Vec2::new(logical[0], logical[1]);
+                        }
+                    }
+                }
+            } else {
+                ctx.release_drag_proxy_snapshot_slot();
+            }
             ctx.runtime.set_drag_proxy_content(content);
             ctx.pacer.request_immediate(Instant::now());
         }
@@ -3495,10 +3638,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.active_drag_hud = None;
         self.active_drag_composite = None;
         self.active_drag_proxy_content = None;
+        self.active_drag_proxy_shared_snapshot = None;
+        self.active_drag_proxy_source_snapshot = None;
         if let Some(pooled_id) = self.floating_host.hide_pooled_drag_proxy() {
             self.registry.set_visible(pooled_id, false);
             if let Some(ctx) = self.registry.get_mut(pooled_id) {
                 ctx.config.visible = false;
+                ctx.release_drag_proxy_snapshot_slot();
                 ctx.runtime.set_cross_window_drag_target(None);
                 ctx.runtime.set_drag_proxy_content(None);
                 ctx.pacer.set_visible(false);
@@ -4844,6 +4990,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
         self.tray_menu_dirty = false;
+        self.active_drag_proxy_shared_snapshot = None;
+        self.active_drag_proxy_source_snapshot = None;
+        self.active_drag_composite = None;
 
         for slot in self.registry.iter_mut() {
             let ctx = &mut slot.context;
@@ -6388,6 +6537,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         let close_snapshot = matches!(event, PlatformEvent::CloseRequested)
             .then(|| (self.visible_window_count(), self.has_live_tray()));
+        let host_drag_active = self.is_drag_proxy_active()
+            || self
+                .active_cross_window_drag
+                .as_ref()
+                .is_some_and(|drag| drag.source_window == id);
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
@@ -6499,8 +6653,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
             PlatformEvent::ModifiersChanged(modifiers) => {
+                let prev = ctx.modifiers;
                 ctx.modifiers = modifiers;
-                ctx.runtime.set_modifiers(translate_modifiers(modifiers));
+                let translated = translate_modifiers(modifiers);
+                let dirty = ctx
+                    .runtime
+                    .notify_modifiers_changed_with_active_drag(translated, host_drag_active);
+                if prev != modifiers && dirty != crate::DirtyFlags::NONE {
+                    ctx.pacer.note_activity(Instant::now());
+                }
+                if prev != modifiers && host_drag_active {
+                    drag_move_local = Some(ctx.pointer);
+                }
             }
             PlatformEvent::Ime(ime) => match ime {
                 ImeEvent::Preedit(text, selection) => {
@@ -6927,6 +7091,19 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         #[cfg(feature = "control-plane")]
         self.drain_control_window(id);
+        let needs_drag_proxy_snapshot_bind = self.registry.get(id).is_some_and(|ctx| {
+            ctx.config.ghost_purpose == Some(GhostPurpose::DragProxy)
+                && ctx.renderer.is_some()
+                && ctx.drag_proxy_bound_snapshot.is_none()
+                && (self.active_drag_proxy_shared_snapshot.is_some()
+                    || ctx
+                        .runtime
+                        .drag_proxy_content()
+                        .is_some_and(|c| c.preview_shared_snapshot.is_some()))
+        });
+        if needs_drag_proxy_snapshot_bind {
+            self.push_drag_proxy_content_to_window(id);
+        }
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
@@ -11613,5 +11790,121 @@ mod tests {
             runtime.take_accessibility_update().is_none(),
             "subsequent idle poll without semantic mutations must emit None"
         );
+    }
+
+    #[test]
+    fn multi_window_host_drag_active_dispatches_modifiers_changed_and_cleans_up_proxy_snapshot() {
+        #[derive(Default)]
+        struct ModProbeApp {
+            seen_modifiers: Vec<crate::Modifiers>,
+        }
+        impl Application for ModProbeApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                if let AppEvent::ModifiersChanged { modifiers } = event {
+                    self.seen_modifiers.push(modifiers);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let primary_cfg = WindowConfig {
+            title: "Primary".to_owned(),
+            width: 640,
+            height: 480,
+            ..WindowConfig::default()
+        };
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |_: WindowId, _: &WindowConfig| {
+                ModProbeApp::default()
+            });
+        let primary_id = WindowId(1);
+        coord.register_headless_window(primary_id, primary_cfg);
+
+        // 1. 代理窗尚未激活且无指针交互时，修饰键变化不标脏。
+        assert!(!coord.is_drag_proxy_active());
+        let alt = crate::Modifiers {
+            alt: true,
+            ..crate::Modifiers::default()
+        };
+        let idle_dirty = coord
+            .registry_mut()
+            .get_mut(primary_id)
+            .unwrap()
+            .runtime
+            .notify_modifiers_changed_with_active_drag(alt, false);
+        assert_eq!(idle_dirty, DirtyFlags::NONE);
+
+        // 2. 启动 DragProxy 复合内容后，is_drag_proxy_active() 为 true，宿主声明活跃拖拽态即可在静止悬停期即时派发修饰键事件。
+        let hud_spec = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+            effect: unbound_workspace::DropEffect::Move,
+            item_count: 2,
+            target_label: Some("Projects".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let content =
+            crate::DragProxyContent::with_texture_slot(hud_spec, 64, Vec2::new(160.0, 96.0), 2);
+        coord.sync_drag_proxy_composite_state(
+            primary_id,
+            "Move 2 items",
+            ScreenRect::new(100, 120, 280, 140),
+            true,
+            content,
+        );
+        assert!(coord.is_drag_proxy_active());
+
+        let ctrl = crate::Modifiers {
+            ctrl: true,
+            ..crate::Modifiers::default()
+        };
+        let host_active = coord.is_drag_proxy_active();
+        let active_dirty = coord
+            .registry_mut()
+            .get_mut(primary_id)
+            .unwrap()
+            .runtime
+            .notify_modifiers_changed_with_active_drag(ctrl, host_active);
+        assert!(active_dirty.contains(DirtyFlags::PAINT));
+        assert_eq!(
+            coord
+                .registry()
+                .get(primary_id)
+                .unwrap()
+                .runtime
+                .app()
+                .seen_modifiers,
+            vec![ctrl],
+            "active DragProxy session must deliver AppEvent::ModifiersChanged to the source window"
+        );
+
+        // 3. 绑定 DragProxy 窗口后验证本地纹理槽位与实时 HUD 字形并存，关闭后状态全部归零。
+        let ghost_cfg = coord
+            .take_window_request()
+            .expect("DragProxy window request expected");
+        let proxy_id = WindowId(2);
+        coord.register_headless_window(proxy_id, ghost_cfg);
+        let proxy_ctx = coord.registry_mut().get_mut(proxy_id).unwrap();
+        proxy_ctx
+            .runtime
+            .sync_physical_viewport(Vec2::new(280.0, 140.0), 1.0);
+        let _ = proxy_ctx.runtime.frame(0.0);
+        assert!(proxy_ctx.runtime.host_primitives().iter().any(|p| {
+            p.prim_type() == unbound_gpu::PrimType::Image && p.border_token_or_tex == 64
+        }));
+        assert!(
+            proxy_ctx
+                .runtime
+                .host_primitives()
+                .iter()
+                .any(|p| p.prim_type() == unbound_gpu::PrimType::Glyph)
+        );
+
+        coord.close_drag_proxy_ghost_window();
+        assert!(!coord.is_drag_proxy_active());
+        assert!(coord.active_drag_proxy_shared_snapshot.is_none());
+        assert!(coord.active_drag_proxy_source_snapshot.is_none());
     }
 }
