@@ -3039,7 +3039,22 @@ impl SceneCollector {
             };
             groups[index].1.push(child);
         }
-        for (parent, children) in groups {
+        let moved: FxHashSet<u64> = groups
+            .iter()
+            .flat_map(|(_, children)| children.iter().copied())
+            .collect();
+        for (parent, mut children) in groups {
+            // 保留已挂在 `parent` 下的非世界树语义子节点（如 `sub_a11y` / `overlay.a11y`），
+            // 避免 `set_children` 覆写子列表时将其从树中摘离沦为孤立节点。
+            let existing: Vec<u64> = self.semantics.children_of(parent).to_vec();
+            for child in existing {
+                if !moved.contains(&child)
+                    && !children.contains(&child)
+                    && self.semantics.get(child).is_some()
+                {
+                    children.push(child);
+                }
+            }
             self.semantics.set_children(parent, &children);
         }
     }
@@ -3570,7 +3585,11 @@ impl SceneCollector {
                 sub_node.bounds = sub_node.bounds.intersect(&clip_rect);
             }
             self.upsert_semantic(sub_key, sub_node);
-            self.semantics.reparent(sub_key, span_key);
+            if span_key != sub_key
+                && (span_key == self.semantics.root() || self.semantics.get(span_key).is_some())
+            {
+                self.semantics.reparent(sub_key, span_key);
+            }
         }
         let root_emitted = output.focus_emits.iter().any(|emit| match emit {
             FocusEmit::BeginScope(scope) => scope.id == ScopeId::from_raw(span_key),
@@ -3858,7 +3877,11 @@ impl SceneCollector {
                 sub_node.bounds = sub_node.bounds.translate(delta);
             }
             self.upsert_semantic(sub_key, sub_node);
-            self.semantics.reparent(sub_key, owner_key);
+            if owner_key != sub_key
+                && (owner_key == self.semantics.root() || self.semantics.get(owner_key).is_some())
+            {
+                self.semantics.reparent(sub_key, owner_key);
+            }
         }
         let has_explicit_overlay_scope = overlay.key != 0
             && overlay.focus_emits.iter().any(|emit| {

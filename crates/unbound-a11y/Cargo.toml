@@ -12,5 +12,8 @@ unbound-math.workspace = true
 accesskit.workspace = true
 rustc-hash.workspace = true
 
+[dev-dependencies]
+accesskit_consumer = "0.39.2"
+
 [lints]
 workspace = true

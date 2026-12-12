@@ -194,6 +194,8 @@ pub struct WindowContext<A: Application> {
     deferred_reveal: crate::DeferredRevealState,
     /// 是否已完成至少一次交换链呈现。
     first_frame_presented: bool,
+    /// 软光栅窗口在本次可见周期内是否已完成首次 DWM 重定向表面提交。
+    software_surface_committed: bool,
     /// 已注册的 3D 视口自定义渲染通道工厂集合。
     viewport_pass_factories: Vec<crate::window_runner::ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
@@ -284,6 +286,7 @@ impl<A: Application> WindowContext<A> {
             deferred_show_on_first_frame: false,
             deferred_reveal: crate::DeferredRevealState::new(),
             first_frame_presented: false,
+            software_surface_committed: false,
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
             ime_cursor_sync: crate::window_runner::ImeCursorSyncState::new(),
@@ -4744,6 +4747,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         };
         if gpu.is_software_rasterizer() {
             window.set_dwm_frame_extension_disabled(true);
+            ctx.software_surface_committed = false;
         }
         let os_scale = ctx.sync_os_scale(window);
         let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
@@ -7511,9 +7515,32 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                         if let Some(splash_ctrl) = ctx.splash.as_mut() {
                                             splash_ctrl.on_window_revealed(Instant::now());
                                         }
+                                        // 首帧是在窗口隐藏态提交给交换链的；软光栅（如 Lavapipe GDI WSI）在显窗前
+                                        // 写入的重定向位图不会被 DWM 保留，显窗后立即补绘一帧可见帧并提交表面。
+                                        if ctx
+                                            .renderer
+                                            .as_ref()
+                                            .is_some_and(|r| r.gpu.is_software_rasterizer())
+                                        {
+                                            ctx.software_surface_committed = false;
+                                            let reveal_now = Instant::now();
+                                            ctx.pacer.request_immediate(reveal_now);
+                                            state.pacer.request_immediate(reveal_now);
+                                            window.request_redraw();
+                                        }
                                     } else {
                                         ctx.first_frame_presented = true;
                                         frame_presented = true;
+                                        if !ctx.software_surface_committed
+                                            && ctx
+                                                .renderer
+                                                .as_ref()
+                                                .is_some_and(|r| r.gpu.is_software_rasterizer())
+                                            && window.is_visible() == Some(true)
+                                        {
+                                            let _ = window.commit_software_present_surface();
+                                            ctx.software_surface_committed = true;
+                                        }
                                     }
                                 }
                                 let presented_at = Instant::now();

@@ -13,9 +13,10 @@ use raw_window_handle::{
 
 use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea};
 use crate::win32_frame::{
-    FrameHitMetrics, WindowBackdropMaterial, clear_window_accent_tint, install_custom_frame,
-    set_window_accent_tint, set_window_backdrop, set_window_dark_mode,
-    set_window_dwm_frame_extension_disabled, set_window_icon,
+    FrameHitMetrics, WindowBackdropMaterial, clear_window_accent_tint,
+    commit_software_present_surface, install_custom_frame, set_window_accent_tint,
+    set_window_backdrop, set_window_dark_mode, set_window_dwm_frame_extension_disabled,
+    set_window_icon,
 };
 use crate::win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window as Win32Window,
@@ -720,6 +721,17 @@ impl NativeWindow {
             NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
                 let _ = disabled;
             }
+        }
+    }
+
+    /// 在 Windows 软光栅首次可见呈帧后促使 DWM 提交 GDI 重定向表面。
+    ///
+    /// 非 Windows 平台安全无操作并返回 `false`。
+    pub fn commit_software_present_surface(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => commit_software_present_surface(w.hwnd()),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => false,
         }
     }
 

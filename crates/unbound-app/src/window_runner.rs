@@ -532,6 +532,8 @@ pub struct WindowedRunner<A: Application> {
     residency: crate::WindowResidencyState,
     /// 隐藏态复显保护：从隐藏态恢复可见时先渲染并提交一帧新画面，再显式显示与按需激活窗口。
     deferred_reveal: crate::DeferredRevealState,
+    /// 软光栅窗口在本次可见周期内是否已完成首次 DWM 重定向表面提交。
+    software_surface_committed: bool,
     /// 已注册的 3D 视口自定义渲染通道工厂集合（建窗初始化与设备恢复后自动重注册）。
     viewport_pass_factories: Vec<ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
@@ -667,6 +669,7 @@ impl<A: Application> WindowedRunner<A> {
                 residency
             },
             deferred_reveal: crate::DeferredRevealState::new(),
+            software_surface_committed: false,
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
             ime_cursor_sync: ImeCursorSyncState::new(),
@@ -3300,6 +3303,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         };
                         if present_ok {
                             frame_presented = true;
+                            if !self.software_surface_committed
+                                && self
+                                    .renderer
+                                    .as_ref()
+                                    .is_some_and(|r| r.gpu.is_software_rasterizer())
+                                && window.is_visible() == Some(true)
+                            {
+                                let _ = window.commit_software_present_surface();
+                                self.software_surface_committed = true;
+                            }
                         }
                         state.pacer.on_present(Instant::now());
                         self.gpu_recovery_breaker.record_healthy_frame();
