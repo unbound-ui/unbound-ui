@@ -49,17 +49,24 @@ pub use settings::{
     AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
     BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DEFAULT_BACKGROUND_BLUR_STRENGTH,
     DisplaySettings, FontSettings, JsonSettingsStore, LanguageSettings, Locale, LocaleOption,
-    MAX_BACKGROUND_BLUR_RADIUS, MotionSettings, NoopSettingsHooks, PreviewBackdropVisual,
-    ReducedMotionMode, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
+    MAX_BACKGROUND_BLUR_RADIUS, MotionSettings, NoopSettingsHooks, PROMPT_ACTION_ASK,
+    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+    PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual, PromptActionOption, PromptDecisionError,
+    PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor,
+    PromptDisplayPlacement, PromptSuppressionScope, PromptsAndBehaviorSettings, ReducedMotionMode,
+    SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
+    SETTINGS_SELECT_WINDOW_CLOSE_KEY, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
     SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
-    SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
-    SettingsIconSlotWidget, SettingsItemMeta, SettingsListItemCard, SettingsListToolbar,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsPage, SettingsPreviewCardDesc,
-    SettingsRegistry, SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsSection,
-    SettingsState, SettingsStrings, SettingsUpdateHero, SettingsViewConfig, SettingsViewState,
-    ThemeModeToggleDesc, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, apply_event,
-    background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,
-    format_settings_metadata, resolve_effective_backdrop_preference,
+    SettingsExpandableListItem, SettingsExpanderBody, SettingsExtensionSlot, SettingsHeroHeader,
+    SettingsIconSlot, SettingsIconSlotWidget, SettingsItemMeta, SettingsListItemCard,
+    SettingsListToolbar, SettingsModuleDescriptor, SettingsModuleId, SettingsPage,
+    SettingsPreviewCardDesc, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
+    SettingsSearchIndex, SettingsSection, SettingsState, SettingsStrings, SettingsUpdateHero,
+    SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc, WIN11_ACCENT_PALETTE,
+    WIN11_SOLID_BACKGROUND_PALETTE, apply_event, background_blur_radius, compute_readability_scrim,
+    compute_readability_scrim_for_surface, format_settings_metadata,
+    resolve_effective_backdrop_preference, settings_prompt_decision_clear_key,
+    settings_prompt_decision_select_key, window_close_prompt_descriptor,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;
@@ -252,5 +259,25 @@ mod reexport_tests {
             &monitors
         ));
         assert!((res.scale_factor - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn facade_reexports_prompt_decisions_and_prompts_behavior_module() {
+        assert_eq!(
+            super::BuiltinSettingsModule::PromptsAndBehavior.id(),
+            "prompts_and_behavior"
+        );
+        let reg = super::PromptDecisionRegistry::with_builtins();
+        assert!(reg.contains(super::PROMPT_ID_WINDOW_CLOSE));
+        let mut store = super::PromptDecisionStore::new();
+        assert!(
+            store
+                .set_window_close_action(Some(super::PROMPT_ACTION_WINDOW_CLOSE_EXIT))
+                .is_ok()
+        );
+        assert_eq!(
+            store.window_close_action(),
+            Some(super::PROMPT_ACTION_WINDOW_CLOSE_EXIT)
+        );
     }
 }

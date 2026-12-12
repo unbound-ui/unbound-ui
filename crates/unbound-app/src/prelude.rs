@@ -29,6 +29,13 @@ pub use crate::multi_window::{
     MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
     run_multi_window, run_multi_window_with_config,
 };
+pub use crate::prompt_decisions::{
+    PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
+    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
+    PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore,
+    PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
+    window_close_prompt_descriptor,
+};
 pub use crate::router::{RouteEntry, RouterStack, TransitionDirection};
 pub use crate::scale_osd::{
     MANAGED_SCALE_OSD_KEY, SCALE_OSD_FADE_IN_MS, SCALE_OSD_FADE_OUT_MS, ScaleOsdButton,
@@ -87,20 +94,20 @@ pub use crate::workspace_shell::{
 pub use crate::{
     ActiveWindowContentOverlay, AppContext, AppEvent, AppEventSender, AppKey, AppRuntime,
     Application, CanvasCamera2D, ClipboardProvider, CloseAction, CompressedAssetState,
-    DEFAULT_VIDEO_VRAM_BUDGET_BYTES, DevToolsLocale, DevToolsStrings, DirtyFlags,
-    EdgeAutoScrollLease, ErasedUiWidget, EventOutcome, ExternalTextureDesc, ExternalTextureHandle,
-    ExternalTextureOp, ExternalTextureState, FLOATING_ACRYLIC_Z_BASE, FrameReport, I18nBundle,
-    KeyDiscriminator, KeyScope, LayoutDirection, LayoutQuery, Locale, LogicalScrollRestoreTicket,
-    LogicalScrollSource, LogicalViewportArea, ManagedExternalTextureOp, ModalPlacement, Modifiers,
-    NodeDebugMeta, OcclusionCullingStats, OverlayManager, PendingWidget, Propagation, ROOT,
-    TabHitTarget, TextOverflow, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome,
-    ThemeTransitionDriver, TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle,
-    VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
-    ViewContext, Viewport3DFrameEntry, VirtualViewportConfig, WINDOW_CONTENT_OVERLAY_Z_BASE,
-    WidgetSpec, WindowClosePolicy, WindowCommand, WindowContentOverlayDesc,
-    WindowContentOverlayMode, WindowContentOverlayState, WindowResidencyState, ZBandOverflowRecord,
-    const_fnv1a_hash, cursor_icon_from_kind, decide_window_close, global_locale, mix_key,
-    set_global_locale, should_exit_windowless, ui_key,
+    DEFAULT_DEFERRED_HIDE_TIMEOUT_MS, DEFAULT_VIDEO_VRAM_BUDGET_BYTES, DeferredHideState,
+    DevToolsLocale, DevToolsStrings, DirtyFlags, EdgeAutoScrollLease, ErasedUiWidget, EventOutcome,
+    ExternalTextureDesc, ExternalTextureHandle, ExternalTextureOp, ExternalTextureState,
+    FLOATING_ACRYLIC_Z_BASE, FrameReport, I18nBundle, KeyDiscriminator, KeyScope, LayoutDirection,
+    LayoutQuery, Locale, LogicalScrollRestoreTicket, LogicalScrollSource, LogicalViewportArea,
+    ManagedExternalTextureOp, ModalPlacement, Modifiers, NodeDebugMeta, OcclusionCullingStats,
+    OverlayManager, PendingWidget, Propagation, ROOT, TabHitTarget, TextOverflow,
+    TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver, TitleBarSlots,
+    VideoSurfaceDesc, VideoSurfaceHandle, VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState,
+    VideoUploadTier, ViewBuilder, ViewContext, Viewport3DFrameEntry, VirtualViewportConfig,
+    WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec, WindowCloseDialogKeys, WindowClosePolicy,
+    WindowCommand, WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
+    WindowResidencyState, ZBandOverflowRecord, const_fnv1a_hash, cursor_icon_from_kind,
+    decide_window_close, global_locale, mix_key, set_global_locale, should_exit_windowless, ui_key,
 };
 
 pub use accesskit::Role;

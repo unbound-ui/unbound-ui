@@ -20,10 +20,10 @@ use super::{
 };
 
 #[test]
-fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
+fn default_registry_mounts_all_eight_builtin_modules_and_locales() {
     let registry = SettingsRegistry::with_default_modules();
     assert!(registry.search_enabled());
-    assert_eq!(registry.modules().len(), 7);
+    assert_eq!(registry.modules().len(), 8);
 
     let ids: Vec<SettingsModuleId> = registry.modules().iter().map(|m| m.id.clone()).collect();
     assert_eq!(
@@ -36,6 +36,7 @@ fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
             SettingsModuleId::Builtin(BuiltinSettingsModule::Motion),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
+            SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
         ]
     );
 
@@ -59,7 +60,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     registry
         .without_module(BuiltinSettingsModule::Motion)
         .without_module("background");
-    assert_eq!(registry.modules().len(), 5);
+    assert_eq!(registry.modules().len(), 6);
     assert!(
         registry
             .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Motion))
@@ -114,7 +115,8 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
             "appearance",
             "display",
             "network",
-            "updates"
+            "updates",
+            "prompts_and_behavior"
         ]
     );
 
@@ -354,6 +356,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
         },
         network: super::NetworkSettingsState::default(),
         updates: super::UpdateSettingsState::default(),
+        prompts_and_behavior: super::PromptsAndBehaviorSettings::default(),
     };
 
     let json = match serde_json::to_string(&state) {
@@ -1031,6 +1034,10 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
         (BuiltinSettingsModule::Motion, FluentColorIcon::Motion),
         (BuiltinSettingsModule::Network, FluentColorIcon::Network),
         (BuiltinSettingsModule::Updates, FluentColorIcon::Updates),
+        (
+            BuiltinSettingsModule::PromptsAndBehavior,
+            FluentColorIcon::Settings,
+        ),
     ];
 
     for (module, expected_color) in expected {
@@ -1894,4 +1901,538 @@ fn action_decoder_decodes_kind_bg_blur_preset_keys() {
     // 越界 payload 必须安全返回 None。
     let oob = encode_action_key(KIND_BG_BLUR_PRESET, BG_BLUR_PRESETS.len() as u32);
     assert!(SettingsActionDecoder::decode(oob, &state, &mut view_state, &registry).is_none());
+}
+
+#[test]
+fn prompts_and_behavior_serde_roundtrip_persists_only_persistent_and_syncs_devtools_policy() {
+    use unbound_app::prompt_decisions::{
+        PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PromptDescriptor, PromptDisplayPlacement,
+        PromptSuppressionScope,
+    };
+    use unbound_app::{AppContext, DevToolsPolicy};
+
+    let mut registry = SettingsRegistry::with_default_modules();
+    registry.register_prompt_decision(
+        PromptDescriptor::new("app.confirm.export", "Confirm export", "确认导出")
+            .action("overwrite", "Overwrite", "覆盖")
+            .action("skip", "Skip", "跳过")
+            .scope(PromptSuppressionScope::Persistent)
+            .placement(PromptDisplayPlacement::GenericList),
+    );
+    registry.register_prompt_decision(
+        PromptDescriptor::new("app.session.paste", "Large paste", "大文本粘贴")
+            .action("paste", "Paste", "粘贴")
+            .scope(PromptSuppressionScope::SessionOnly)
+            .placement(PromptDisplayPlacement::GenericList),
+    );
+
+    let mut state = SettingsState::default();
+    apply_event(
+        &mut state,
+        &SettingsEvent::WindowCloseBehaviorChanged(Some(
+            PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned(),
+        )),
+    );
+    apply_event(
+        &mut state,
+        &SettingsEvent::PromptDecisionChanged {
+            prompt_id: "app.confirm.export".to_owned(),
+            action_id: "overwrite".to_owned(),
+            scope: PromptSuppressionScope::Persistent,
+        },
+    );
+    apply_event(
+        &mut state,
+        &SettingsEvent::PromptDecisionChanged {
+            prompt_id: "app.session.paste".to_owned(),
+            action_id: "paste".to_owned(),
+            scope: PromptSuppressionScope::SessionOnly,
+        },
+    );
+    // NeverSuppress 必须被存储层拒绝且不改变状态。
+    apply_event(
+        &mut state,
+        &SettingsEvent::PromptDecisionChanged {
+            prompt_id: "app.danger.wipe".to_owned(),
+            action_id: "wipe".to_owned(),
+            scope: PromptSuppressionScope::NeverSuppress,
+        },
+    );
+    apply_event(
+        &mut state,
+        &SettingsEvent::DevToolsPolicyChanged(DevToolsPolicy::HotkeyOnly),
+    );
+
+    assert!(
+        !state
+            .prompts_and_behavior
+            .prompt_decisions
+            .contains("app.danger.wipe")
+    );
+    assert_eq!(
+        state.prompts_and_behavior.devtools_policy,
+        DevToolsPolicy::HotkeyOnly
+    );
+
+    // serde 往返：仅持久化 Persistent 决策与 DevToolsPolicy，SessionOnly 绝不落盘。
+    let json = serde_json::to_string(&state).expect("SettingsState must serialize");
+    assert!(json.contains("app.confirm.export"));
+    assert!(json.contains("HotkeyOnly"));
+    assert!(!json.contains("app.session.paste"));
+
+    let restored: SettingsState =
+        serde_json::from_str(&json).expect("SettingsState must deserialize");
+    assert_eq!(
+        restored
+            .prompts_and_behavior
+            .prompt_decisions
+            .window_close_action(),
+        Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
+    );
+    assert_eq!(
+        restored
+            .prompts_and_behavior
+            .prompt_decisions
+            .get("app.confirm.export"),
+        Some("overwrite")
+    );
+    assert_eq!(
+        restored
+            .prompts_and_behavior
+            .prompt_decisions
+            .get("app.session.paste"),
+        None
+    );
+    assert_eq!(
+        restored.prompts_and_behavior.devtools_policy,
+        DevToolsPolicy::HotkeyOnly
+    );
+
+    // apply_settings_to_context 必须同步 DevToolsPolicy 到 AppContext。
+    let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    super::apply_settings_to_context(&restored, &mut ctx, true, None);
+    assert_eq!(ctx.devtools_policy, DevToolsPolicy::HotkeyOnly);
+}
+
+#[test]
+fn prompts_and_behavior_section1_select_clear_orphan_and_wysiwyg_clear_all() {
+    use unbound_app::prompt_decisions::{
+        PROMPT_ACTION_WINDOW_CLOSE_EXIT, PromptDescriptor, PromptDisplayPlacement,
+        PromptSuppressionScope,
+    };
+    use unbound_app::settings::select_option_key;
+
+    use super::{
+        SETTINGS_PROMPT_CLEAR_ALL_KEY, SettingsActionDecoder, settings_prompt_decision_clear_key,
+        settings_prompt_decision_select_key,
+    };
+
+    let mut registry = SettingsRegistry::with_default_modules();
+    registry.register_prompt_decision(
+        PromptDescriptor::new("app.confirm.export", "Confirm export", "确认导出")
+            .action("overwrite", "Overwrite", "覆盖")
+            .action("skip", "Skip", "跳过")
+            .scope(PromptSuppressionScope::Persistent)
+            .placement(PromptDisplayPlacement::GenericList),
+    );
+
+    let mut state = SettingsState::default();
+    let mut view_state = SettingsViewState::new();
+    view_state.navigate_to(BuiltinSettingsModule::PromptsAndBehavior, None);
+
+    // 写入 1 条 DedicatedControl（unbound.window.close）、1 条已注册 GenericList、1 条未注册残留旧键。
+    state
+        .prompts_and_behavior
+        .prompt_decisions
+        .set_window_close_action(Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT))
+        .expect("window close should save");
+    state
+        .prompts_and_behavior
+        .prompt_decisions
+        .remember(
+            registry.prompt_decisions(),
+            "app.confirm.export",
+            "overwrite",
+        )
+        .expect("generic prompt should save");
+    state
+        .prompts_and_behavior
+        .prompt_decisions
+        .remember_with_scope(
+            "legacy.orphan.key",
+            "allow",
+            PromptSuppressionScope::Persistent,
+        )
+        .expect("orphan legacy key should save");
+
+    // 通用列表仅含 2 条（按字典序：0 = app.confirm.export, 1 = legacy.orphan.key），不含 DedicatedControl。
+    assert_eq!(
+        state
+            .prompts_and_behavior
+            .prompt_decisions
+            .generic_list_count(registry.prompt_decisions()),
+        2
+    );
+
+    // 1. 通过 Select 下拉改选第 0 行的第 1 个合法动作（"skip"）。
+    let select0_key = settings_prompt_decision_select_key(0);
+    let ev_change = SettingsActionDecoder::decode(
+        select_option_key(select0_key, 1),
+        &state,
+        &mut view_state,
+        &registry,
+    )
+    .expect("selecting registered action must decode");
+    assert_eq!(
+        ev_change,
+        SettingsEvent::PromptDecisionChanged {
+            prompt_id: "app.confirm.export".to_owned(),
+            action_id: "skip".to_owned(),
+            scope: PromptSuppressionScope::Persistent,
+        }
+    );
+    apply_event(&mut state, &ev_change);
+    assert_eq!(
+        state
+            .prompts_and_behavior
+            .prompt_decisions
+            .get("app.confirm.export"),
+        Some("skip")
+    );
+
+    // 2. 点击未注册残留旧键（第 1 行）的「清除」按钮。
+    let ev_clear_orphan = SettingsActionDecoder::decode(
+        settings_prompt_decision_clear_key(1),
+        &state,
+        &mut view_state,
+        &registry,
+    )
+    .expect("clearing unregistered orphan key must decode");
+    assert_eq!(
+        ev_clear_orphan,
+        SettingsEvent::PromptDecisionForgotten("legacy.orphan.key".to_owned())
+    );
+    apply_event(&mut state, &ev_clear_orphan);
+    assert!(
+        !state
+            .prompts_and_behavior
+            .prompt_decisions
+            .contains("legacy.orphan.key")
+    );
+
+    // 3. 点击「清空全部决策」：所见即所清，清空剩余通用项但绝不重置 unbound.window.close！
+    let ev_clear_all = SettingsActionDecoder::decode(
+        SETTINGS_PROMPT_CLEAR_ALL_KEY,
+        &state,
+        &mut view_state,
+        &registry,
+    )
+    .expect("clear all decisions must decode when generic list non-empty");
+    apply_event(&mut state, &ev_clear_all);
+    assert_eq!(
+        state
+            .prompts_and_behavior
+            .prompt_decisions
+            .generic_list_count(registry.prompt_decisions()),
+        0
+    );
+    assert_eq!(
+        state
+            .prompts_and_behavior
+            .prompt_decisions
+            .window_close_action(),
+        Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT),
+        "Clear all decisions must never clear DedicatedControl unbound.window.close"
+    );
+
+    // 4. 再次切回「每次询问（移除记忆）」选项（最后一项 index = actions.len()）。
+    state
+        .prompts_and_behavior
+        .prompt_decisions
+        .remember(
+            registry.prompt_decisions(),
+            "app.confirm.export",
+            "overwrite",
+        )
+        .expect("re-remember generic prompt");
+    let ev_ask = SettingsActionDecoder::decode(
+        select_option_key(settings_prompt_decision_select_key(0), 2),
+        &state,
+        &mut view_state,
+        &registry,
+    )
+    .expect("selecting Ask every time must decode to PromptDecisionForgotten");
+    assert_eq!(
+        ev_ask,
+        SettingsEvent::PromptDecisionForgotten("app.confirm.export".to_owned())
+    );
+    apply_event(&mut state, &ev_ask);
+    assert!(
+        !state
+            .prompts_and_behavior
+            .prompt_decisions
+            .contains("app.confirm.export")
+    );
+}
+
+#[test]
+fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_slots() {
+    use unbound_app::prompt_decisions::{
+        PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+    };
+    use unbound_app::settings::select_option_key;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DevToolsPolicy, DirtyFlags, EventOutcome,
+    };
+    use unbound_math::Vec2;
+
+    use super::{
+        SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
+        SETTINGS_SELECT_WINDOW_CLOSE_KEY, SettingsActionDecoder, SettingsExtensionSlot,
+        SettingsRenderHooks, SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_9101;
+    const EXTRA_SLOT_KEY: u64 = 0x5E77_9102;
+    const FOOTER_SLOT_KEY: u64 = 0x5E77_9103;
+
+    struct SlotTestHooks;
+    impl SettingsRenderHooks for SlotTestHooks {
+        fn render_slot(
+            &mut self,
+            view: &mut unbound_app::ViewBuilder<'_>,
+            slot: SettingsExtensionSlot,
+        ) {
+            match slot {
+                SettingsExtensionSlot::PromptsAndBehaviorExtraOptions => {
+                    view.text_muted(EXTRA_SLOT_KEY, "Host extra option", 12.0);
+                }
+                SettingsExtensionSlot::PromptsAndBehaviorFooterSections => {
+                    view.text_muted(FOOTER_SLOT_KEY, "Host footer section", 12.0);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    struct PromptsBehaviorApp {
+        state: SettingsState,
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+        supports_window_close: bool,
+    }
+
+    impl Application for PromptsBehaviorApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry, bool);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                self.state.clone(),
+                self.view_state.clone(),
+                self.registry.clone(),
+                self.supports_window_close,
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::ZhCn).with_window_close_policy(state.3);
+            let mut vs = state.1.clone();
+            let mut hooks = SlotTestHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut vs = SettingsViewState::new();
+    vs.navigate_to(BuiltinSettingsModule::PromptsAndBehavior, None);
+
+    // 1. 宿主未声明支持关窗策略（default = false）：隐藏关窗 Select；DevTools 为 Enabled 时展示「打开 (F12)」。
+    let mut rt_hidden = AppRuntime::new(
+        PromptsBehaviorApp {
+            state: SettingsState::default(),
+            view_state: vs.clone(),
+            registry: SettingsRegistry::with_default_modules(),
+            supports_window_close: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_hidden.frame(0.0);
+    assert!(
+        rt_hidden
+            .widget_rect(SETTINGS_SELECT_WINDOW_CLOSE_KEY)
+            .is_none(),
+        "Window close Select must be hidden when host does not declare supports_window_close_policy"
+    );
+    assert!(
+        rt_hidden
+            .widget_rect(SETTINGS_SELECT_DEVTOOLS_POLICY_KEY)
+            .is_some(),
+        "DevTools policy Select must render"
+    );
+    assert!(
+        rt_hidden.widget_rect(SETTINGS_DEVTOOLS_OPEN_KEY).is_some(),
+        "Open (F12) button must render when DevToolsPolicy != Disabled"
+    );
+    assert!(
+        rt_hidden.widget_rect(EXTRA_SLOT_KEY).is_some(),
+        "PromptsAndBehaviorExtraOptions extension slot must render"
+    );
+    assert!(
+        rt_hidden.widget_rect(FOOTER_SLOT_KEY).is_some(),
+        "PromptsAndBehaviorFooterSections extension slot must render"
+    );
+
+    // 2. 宿主声明支持关窗策略且 DevTools 为 Disabled：展示关窗 Select，隐藏「打开 (F12)」按钮。
+    let mut disabled_state = SettingsState::default();
+    disabled_state.prompts_and_behavior.devtools_policy = DevToolsPolicy::Disabled;
+    let mut rt_shown = AppRuntime::new(
+        PromptsBehaviorApp {
+            state: disabled_state.clone(),
+            view_state: vs.clone(),
+            registry: SettingsRegistry::with_default_modules(),
+            supports_window_close: true,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_shown.frame(0.0);
+    assert!(
+        rt_shown
+            .widget_rect(SETTINGS_SELECT_WINDOW_CLOSE_KEY)
+            .is_some(),
+        "Window close Select must render when supports_window_close_policy is true"
+    );
+    assert!(
+        rt_shown.widget_rect(SETTINGS_DEVTOOLS_OPEN_KEY).is_none(),
+        "Open (F12) button must be hidden when DevToolsPolicy == Disabled"
+    );
+
+    // 3. 验证 Select 解码与归约：关窗行为与 DevTools 策略 + Open (F12) 事件。
+    let registry = SettingsRegistry::with_default_modules();
+    let mut state = SettingsState::default();
+    let ev_tray = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_WINDOW_CLOSE_KEY, 1),
+        &state,
+        &mut vs,
+        &registry,
+    )
+    .expect("minimize_to_tray option must decode");
+    assert_eq!(
+        ev_tray,
+        SettingsEvent::WindowCloseBehaviorChanged(Some(
+            PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned()
+        ))
+    );
+    apply_event(&mut state, &ev_tray);
+    assert_eq!(
+        state
+            .prompts_and_behavior
+            .prompt_decisions
+            .window_close_action(),
+        Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY)
+    );
+
+    let ev_exit = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_WINDOW_CLOSE_KEY, 2),
+        &state,
+        &mut vs,
+        &registry,
+    )
+    .expect("exit option must decode");
+    apply_event(&mut state, &ev_exit);
+    assert_eq!(
+        state
+            .prompts_and_behavior
+            .prompt_decisions
+            .window_close_action(),
+        Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT)
+    );
+
+    let ev_open_enabled =
+        SettingsActionDecoder::decode(SETTINGS_DEVTOOLS_OPEN_KEY, &state, &mut vs, &registry);
+    assert_eq!(ev_open_enabled, Some(SettingsEvent::DevToolsOpenRequested));
+
+    let ev_disable = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, 2),
+        &state,
+        &mut vs,
+        &registry,
+    )
+    .expect("DevTools Disabled option must decode");
+    apply_event(&mut state, &ev_disable);
+    assert_eq!(
+        state.prompts_and_behavior.devtools_policy,
+        DevToolsPolicy::Disabled
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(SETTINGS_DEVTOOLS_OPEN_KEY, &state, &mut vs, &registry),
+        None
+    );
+}
+
+#[test]
+fn prompts_and_behavior_bilingual_search_covers_builtin_and_registered_descriptors() {
+    use unbound_app::prompt_decisions::{
+        PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
+    };
+
+    let mut registry = SettingsRegistry::with_default_modules();
+    registry.register_prompt_decision(
+        PromptDescriptor::new(
+            "app.confirm.export_archive",
+            "Confirm archive export",
+            "确认导出归档包",
+        )
+        .description("Ask before exporting archive", "导出归档文件前询问")
+        .action("export", "Export", "导出")
+        .scope(PromptSuppressionScope::Persistent)
+        .placement(PromptDisplayPlacement::GenericList)
+        .keywords(["archive", "归档"]),
+    );
+
+    for (query, locale, expected_item_id) in [
+        (
+            "提示",
+            Locale::ZhCn,
+            "prompts_and_behavior.remembered_decisions",
+        ),
+        (
+            "关闭主窗口",
+            Locale::ZhCn,
+            "prompts_and_behavior.window_close",
+        ),
+        ("调试工具", Locale::ZhCn, "prompts_and_behavior.devtools"),
+        ("DevTools", Locale::EnUs, "prompts_and_behavior.devtools"),
+        (
+            "确认导出归档包",
+            Locale::ZhCn,
+            "prompts_and_behavior.decision.app.confirm.export_archive",
+        ),
+        (
+            "archive export",
+            Locale::EnUs,
+            "prompts_and_behavior.decision.app.confirm.export_archive",
+        ),
+    ] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 8);
+        assert!(
+            hits.iter().any(|h| h.item_id == expected_item_id
+                && h.module_id
+                    == SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior)),
+            "query '{query}' ({locale:?}) must hit '{expected_item_id}', got: {hits:?}"
+        );
+    }
+
+    // 裁剪 PromptsAndBehavior 模块后，其内置项与关联 PromptDescriptor 均不应再出现在搜索结果中。
+    registry.without_module(BuiltinSettingsModule::PromptsAndBehavior);
+    let after_trim = SettingsSearchIndex::search(&registry, "DevTools", Locale::EnUs, 8);
+    assert!(
+        after_trim
+            .iter()
+            .all(|h| h.module_id
+                != SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior)),
+        "trimmed PromptsAndBehavior module must not appear in search hits"
+    );
 }

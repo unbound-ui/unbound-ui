@@ -84,7 +84,7 @@ pub use dialogs::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogDesc, AlertDialogSeverity, AlertFocus,
     ConfirmTone, DEFAULT_ALERT_DIALOG_MAX_HEIGHT, DEFAULT_ALERT_DIALOG_WIDTH,
     DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement, ModalSizePreset, StandardAlertDialog,
-    StandardModal, WrappedTextDesc, wrap_text_lines,
+    StandardModal, WindowCloseDialogKeys, WrappedTextDesc, wrap_text_lines,
 };
 pub mod avoidance_session;
 mod devtools_host;
@@ -124,6 +124,14 @@ pub use flyout::{
 pub mod performance;
 pub mod persistence;
 pub mod prelude;
+pub mod prompt_decisions;
+pub use prompt_decisions::{
+    PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
+    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
+    PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore,
+    PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
+    window_close_prompt_descriptor,
+};
 pub mod resource;
 pub mod router;
 pub mod scale_osd;
@@ -3747,6 +3755,14 @@ impl AppContext {
     pub fn set_window_visible(&mut self, visible: bool) {
         self.pending_window_commands
             .push(WindowCommand::SetVisible(visible));
+    }
+
+    /// 请求先完成一帧无模态层干净画面 `present` 刷新交换链，再隐藏当前原生窗口。
+    ///
+    /// 用于关闭模态确认弹窗后立即隐藏窗口到托盘的场景，消除下次唤醒窗口时闪现旧弹窗残影。
+    pub fn hide_window_after_present(&mut self) {
+        self.pending_window_commands
+            .push(WindowCommand::HideAfterCleanPresent);
     }
 
     /// 恢复隐藏或最小化的窗口并激活到前台。
@@ -13250,6 +13266,107 @@ impl DeferredRevealState {
     }
 }
 
+/// 净帧隐藏（`HideAfterCleanPresent`）默认兜底超时上限（毫秒）。
+///
+/// 若在此时限内仍未完成干净帧 `present`，宿主将通过兜底路径强制完成隐藏，防止窗口卡在永久可见态。
+pub const DEFAULT_DEFERRED_HIDE_TIMEOUT_MS: u64 = 80;
+
+/// 窗口在隐藏前等待一帧无弹窗干净画面完成 `present` 的延迟隐藏状态机（`HideAfterCleanPresent`）。
+///
+/// 当应用关闭模态确认弹窗并请求隐藏窗口到托盘（[`WindowCommand::HideAfterCleanPresent`]）时，
+/// 状态机进入挂起态并记录极短兜底截止时间，保持窗口可见并驱动一帧无模态层的干净画面提交交换链，
+/// 待该帧 `present` 完成后再消费隐藏动作执行 `window.set_visible(false)` 与节流/驻留态休眠；
+/// 挂起期间若收到显窗或前台激活请求则立即取消；若遇最小化、`0x0` 尺寸、帧跳过/呈现失败或超时，
+/// 则走兜底路径强制完成隐藏，绝不卡死。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DeferredHideState {
+    deadline: Option<std::time::Instant>,
+}
+
+impl DeferredHideState {
+    /// 创建空闲态（无挂起净帧隐藏）的状态机。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { deadline: None }
+    }
+
+    /// 返回当前是否正在等待一帧无弹窗干净画面 `present` 后再隐藏窗口。
+    #[must_use]
+    pub const fn is_pending(&self) -> bool {
+        self.deadline.is_some()
+    }
+
+    /// 返回当前挂起隐藏的兜底超时截止时间（空闲态为 `None`）。
+    #[must_use]
+    pub const fn deadline(&self) -> Option<std::time::Instant> {
+        self.deadline
+    }
+
+    /// 以默认极短超时上限请求净帧隐藏：若窗口当前可见或已在挂起态，则进入/保持挂起态并返回 `true`；
+    /// 若窗口本就处于隐藏态则返回 `false`，由调用方直接保持隐藏。
+    pub fn request_hide(&mut self, currently_visible: bool, now: std::time::Instant) -> bool {
+        self.request_hide_with_timeout(
+            currently_visible,
+            now,
+            std::time::Duration::from_millis(DEFAULT_DEFERRED_HIDE_TIMEOUT_MS),
+        )
+    }
+
+    /// 以显式超时上限请求净帧隐藏；重复请求不会无限向后推迟既有的兜底截止时间。
+    pub fn request_hide_with_timeout(
+        &mut self,
+        currently_visible: bool,
+        now: std::time::Instant,
+        timeout: std::time::Duration,
+    ) -> bool {
+        if !currently_visible && self.deadline.is_none() {
+            return false;
+        }
+        let next_deadline = now + timeout;
+        self.deadline = Some(match self.deadline {
+            Some(existing) => existing.min(next_deadline),
+            None => next_deadline,
+        });
+        true
+    }
+
+    /// 取消挂起净帧隐藏状态（例如等待期间收到 `SetVisible(true)`、前台激活或外部显窗），
+    /// 返回取消前是否处于挂起态。
+    pub fn cancel(&mut self) -> bool {
+        self.deadline.take().is_some()
+    }
+
+    /// 干净画面成功 `present` 后消费挂起隐藏状态；返回 `true` 表示调用方应立即隐藏窗口。
+    #[must_use]
+    pub fn on_frame_presented(&mut self) -> bool {
+        self.deadline.take().is_some()
+    }
+
+    /// 当帧因最小化、`0x0` 尺寸、节流跳过或渲染/呈现失败而无法正常 `present` 时，
+    /// 立即消费挂起隐藏状态并返回 `true`，确保窗口不会卡在可见态。
+    #[must_use]
+    pub fn fallback_hide(&mut self) -> bool {
+        self.deadline.take().is_some()
+    }
+
+    /// 判断当前时刻是否已达到或超过挂起隐藏的兜底截止时间（不消费状态）。
+    #[must_use]
+    pub fn is_timed_out(&self, now: std::time::Instant) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
+    }
+
+    /// 轮询兜底超时：若已超时则消费挂起态并返回 `true` 立即执行兜底隐藏，否则返回 `false`。
+    #[must_use]
+    pub fn poll_timeout(&mut self, now: std::time::Instant) -> bool {
+        if self.is_timed_out(now) {
+            self.deadline = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Composite visual content rendered inside the transparent `GhostPurpose::DragProxy` window
 /// via standard [`unbound_widgets::UiWidget`] + [`unbound_widgets::TextCtx`] shaping.
 #[derive(Clone, Debug)]
@@ -13454,6 +13571,8 @@ pub enum WindowCommand {
     },
     /// 设置当前原生窗口可见性。
     SetVisible(bool),
+    /// 先保持窗口可见并强制完成一帧无弹窗干净画面 `present`，再隐藏当前原生窗口并休眠。
+    HideAfterCleanPresent,
     /// 恢复当前窗口并激活置顶到前台。
     ActivateForeground,
     /// 设置当前原生窗口外框左上角屏幕物理坐标。
@@ -28246,6 +28365,7 @@ mod tests {
                     AppEvent::Custom { id: 1, .. } => {
                         ctx.set_ime_cursor_area(12, 34, 2, 20);
                         ctx.set_window_visible(false);
+                        ctx.hide_window_after_present();
                         ctx.activate_window_foreground();
                         ctx.set_window_bounds(100, 200, 1280, 720);
                         ctx.set_window_outer_rect_current(unbound_platform::ScreenRect::new(
@@ -28298,6 +28418,7 @@ mod tests {
                     height: 20,
                 },
                 WindowCommand::SetVisible(false),
+                WindowCommand::HideAfterCleanPresent,
                 WindowCommand::ActivateForeground,
                 WindowCommand::SetOuterPosition { x: 100, y: 200 },
                 WindowCommand::SetInnerSize {

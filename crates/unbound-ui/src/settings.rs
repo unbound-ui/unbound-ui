@@ -35,17 +35,25 @@ pub use unbound_settings::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_BLUR_PRESETS, BG_OPACITY_PRESETS,
     BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
     DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
-    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
-    FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
-    MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PreviewBackdropVisual,
-    SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY,
-    SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
-    SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsEvent, SettingsItemMeta,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsRenderHooks,
-    SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewBuilderExt,
-    SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event,
-    backdrop_preference_to_window_backdrop, decode_action_key, encode_action_key, format_hex_rgb,
-    parse_hex_rgb, render_settings_preview_card, render_settings_view,
+    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DevToolsPolicy,
+    DisplaySettings, FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
+    MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PROMPT_ACTION_ASK,
+    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
+    PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual, PromptActionOption, PromptDecisionError,
+    PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor,
+    PromptDisplayPlacement, PromptSuppressionScope, PromptsAndBehaviorSettings,
+    SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_DEVTOOLS_OPEN_KEY,
+    SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_BACKDROP_KEY,
+    SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
+    SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
+    SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsEvent, SettingsExtensionSlot,
+    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
+    SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS,
+    UI_SCALE_PRESETS, apply_event, backdrop_preference_to_window_backdrop, decode_action_key,
+    encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_preview_card,
+    render_settings_view, settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
+    window_close_prompt_descriptor,
 };
 pub use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings,
@@ -168,6 +176,8 @@ pub struct SettingsCanvasView {
     pub system_transparency_enabled: bool,
     /// 是否在画布内部渲染左侧模块导航栏（若外层已由 `NavigationShell` 接管可设为 `false`）。
     pub show_sidebar: bool,
+    /// 宿主是否支持托盘/主窗口关闭行为策略（默认 `false`；仅声明支持时展示关闭主窗口行为行）。
+    pub supports_window_close_policy: bool,
     scroll_y: f32,
     max_scroll_y: f32,
     active_input: Option<CanvasInputTarget>,
@@ -198,6 +208,7 @@ impl SettingsCanvasView {
             system_accent: None,
             system_transparency_enabled: true,
             show_sidebar: true,
+            supports_window_close_policy: false,
             scroll_y: 0.0,
             max_scroll_y: 0.0,
             active_input: None,
@@ -220,6 +231,13 @@ impl SettingsCanvasView {
     #[must_use]
     pub const fn with_sidebar(mut self, show_sidebar: bool) -> Self {
         self.show_sidebar = show_sidebar;
+        self
+    }
+
+    /// 声明宿主是否支持托盘/主窗口关闭行为策略（默认 `false`）。
+    #[must_use]
+    pub const fn with_window_close_policy(mut self, supported: bool) -> Self {
+        self.supports_window_close_policy = supported;
         self
     }
 
@@ -694,6 +712,11 @@ impl SettingsCanvasView {
                     }
                     BuiltinSettingsModule::Updates => {
                         y = self.draw_updates_content(canvas, col_x, y, col_w, strings);
+                    }
+                    BuiltinSettingsModule::PromptsAndBehavior => {
+                        y = self.draw_prompts_and_behavior_content(
+                            canvas, col_x, y, col_w, locale, strings,
+                        );
                     }
                 }
                 y += 12.0;
@@ -1817,6 +1840,224 @@ impl SettingsCanvasView {
         y + card_h + 8.0
     }
 
+    /// 绘制「提示与行为」内置模块内容（已记忆弹窗决策通用列表 + 窗口与调试行为）。
+    fn draw_prompts_and_behavior_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        locale: Locale,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let prompt_reg = self.registry.prompt_decisions().clone();
+        let generic_entries = self
+            .state
+            .prompts_and_behavior
+            .prompt_decisions
+            .generic_list_entries(&prompt_reg);
+
+        // 分节 1：已记忆弹窗决策（仅展示通用列表与未注册残留旧键，绝不含 DedicatedControl 项）。
+        let header_title = format!(
+            "{} ({})",
+            strings.prompts_section_remembered_title,
+            generic_entries.len()
+        );
+        canvas.text_elided(
+            Rect::new(x, y, (w - 148.0).max(0.0), 28.0),
+            &header_title,
+            typography::font_size::BODY_STRONG,
+            Token::TEXT_PRIMARY,
+        );
+        if !generic_entries.is_empty() {
+            let prompt_ids: Vec<String> = generic_entries
+                .iter()
+                .map(|rec| rec.prompt_id.clone())
+                .collect();
+            self.draw_button(
+                canvas,
+                Rect::new(x + w - 140.0, y, 140.0, 28.0),
+                strings.prompts_btn_clear_all,
+                false,
+                CanvasAction::Emit(SettingsEvent::PromptDecisionsCleared { prompt_ids }),
+            );
+        }
+        y += 36.0;
+
+        if generic_entries.is_empty() {
+            let empty_card = Rect::new(x, y, w, 48.0);
+            let (border, border_w) =
+                self.card_border_style(Some("prompts_and_behavior.remembered_decisions"));
+            canvas.outlined(empty_card, 4.0, Token::CARD_BG, border, border_w);
+            canvas.text_elided(
+                Rect::new(x + 16.0, y + 12.0, (w - 32.0).max(0.0), 24.0),
+                strings.prompts_empty_state,
+                typography::font_size::BODY,
+                Token::TEXT_SECONDARY,
+            );
+            y += 56.0;
+        } else {
+            for rec in &generic_entries {
+                let item_id = format!("prompts_and_behavior.decision.{}", rec.prompt_id);
+                if let Some(desc) = prompt_reg.get(&rec.prompt_id) {
+                    if !desc.actions.is_empty() {
+                        let mut options: Vec<(String, bool, CanvasAction)> = desc
+                            .actions
+                            .iter()
+                            .map(|opt| {
+                                (
+                                    opt.label_for(locale).to_owned(),
+                                    opt.action_id == rec.action_id,
+                                    CanvasAction::Emit(SettingsEvent::PromptDecisionChanged {
+                                        prompt_id: rec.prompt_id.clone(),
+                                        action_id: opt.action_id.clone(),
+                                        scope: desc.scope,
+                                    }),
+                                )
+                            })
+                            .collect();
+                        options.push((
+                            strings.prompts_action_ask_every_time.to_owned(),
+                            false,
+                            CanvasAction::Emit(SettingsEvent::PromptDecisionForgotten(
+                                rec.prompt_id.clone(),
+                            )),
+                        ));
+                        let option_refs: Vec<(&str, bool, CanvasAction)> = options
+                            .iter()
+                            .map(|(lbl, active, act)| (lbl.as_str(), *active, act.clone()))
+                            .collect();
+                        y = self.draw_option_card(
+                            canvas,
+                            x,
+                            y,
+                            w,
+                            desc.title_for(locale),
+                            Some(&item_id),
+                            &option_refs,
+                        );
+                        continue;
+                    }
+                }
+
+                // 未注册残留旧键：只读文案 + 清除按钮。
+                let card_h = 52.0;
+                let card = Rect::new(x, y, w, card_h);
+                let (border, border_w) = self.card_border_style(Some(&item_id));
+                canvas.outlined(card, 4.0, Token::CARD_BG, border, border_w);
+                let label = format!(
+                    "{} ({}: {})",
+                    rec.prompt_id, strings.prompts_badge_unregistered, rec.action_id
+                );
+                canvas.text_elided(
+                    Rect::new(x + 16.0, y + 12.0, (w - 120.0).max(0.0), 28.0),
+                    &label,
+                    typography::font_size::BODY,
+                    Token::TEXT_PRIMARY,
+                );
+                self.draw_button(
+                    canvas,
+                    Rect::new(x + w - 92.0, y + 11.0, 76.0, 30.0),
+                    strings.prompts_btn_clear_one,
+                    false,
+                    CanvasAction::Emit(SettingsEvent::PromptDecisionForgotten(
+                        rec.prompt_id.clone(),
+                    )),
+                );
+                y += card_h + 8.0;
+            }
+        }
+
+        // 分节 2：窗口与调试行为。
+        y += 8.0;
+        canvas.text_elided(
+            Rect::new(x, y, w, 26.0),
+            strings.prompts_section_behavior_title,
+            typography::font_size::BODY_STRONG,
+            Token::TEXT_PRIMARY,
+        );
+        y += 32.0;
+
+        if self.supports_window_close_policy {
+            let current_close = self
+                .state
+                .prompts_and_behavior
+                .prompt_decisions
+                .window_close_action();
+            y = self.draw_option_card(
+                canvas,
+                x,
+                y,
+                w,
+                strings.prompts_window_close_label,
+                Some("prompts_and_behavior.window_close"),
+                &[
+                    (
+                        strings.prompts_window_close_ask,
+                        current_close.is_none(),
+                        CanvasAction::Emit(SettingsEvent::WindowCloseBehaviorChanged(None)),
+                    ),
+                    (
+                        strings.prompts_window_close_minimize_to_tray,
+                        current_close == Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY),
+                        CanvasAction::Emit(SettingsEvent::WindowCloseBehaviorChanged(Some(
+                            PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned(),
+                        ))),
+                    ),
+                    (
+                        strings.prompts_window_close_exit,
+                        current_close == Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT),
+                        CanvasAction::Emit(SettingsEvent::WindowCloseBehaviorChanged(Some(
+                            PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned(),
+                        ))),
+                    ),
+                ],
+            );
+        }
+
+        let policy = self.state.prompts_and_behavior.devtools_policy;
+        let mut devtools_opts = vec![
+            (
+                strings.prompts_devtools_enabled,
+                policy == DevToolsPolicy::Enabled,
+                CanvasAction::Emit(SettingsEvent::DevToolsPolicyChanged(
+                    DevToolsPolicy::Enabled,
+                )),
+            ),
+            (
+                strings.prompts_devtools_hotkey_only,
+                policy == DevToolsPolicy::HotkeyOnly,
+                CanvasAction::Emit(SettingsEvent::DevToolsPolicyChanged(
+                    DevToolsPolicy::HotkeyOnly,
+                )),
+            ),
+            (
+                strings.prompts_devtools_disabled,
+                policy == DevToolsPolicy::Disabled,
+                CanvasAction::Emit(SettingsEvent::DevToolsPolicyChanged(
+                    DevToolsPolicy::Disabled,
+                )),
+            ),
+        ];
+        if policy != DevToolsPolicy::Disabled {
+            devtools_opts.push((
+                strings.prompts_devtools_btn_open,
+                false,
+                CanvasAction::Emit(SettingsEvent::DevToolsOpenRequested),
+            ));
+        }
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.prompts_devtools_label,
+            Some("prompts_and_behavior.devtools"),
+            &devtools_opts,
+        );
+        y
+    }
+
     /// 绘制带标题与右侧开关的设置卡片。
     #[allow(clippy::too_many_arguments)]
     fn draw_switch_card(
@@ -2040,6 +2281,20 @@ mod tests {
         );
         view.view_state
             .navigate_to(BuiltinSettingsModule::Motion, None);
+
+        // 切换到第 8 内置模块「提示与行为」并渲染（验证穷举分支与门面重导出）。
+        view.supports_window_close_policy = true;
+        view.view_state
+            .navigate_to(BuiltinSettingsModule::PromptsAndBehavior, None);
+        {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 720.0),
+                Locale::ZhCn,
+            );
+            assert!(!canvas.primitives.is_empty());
+        }
     }
 
     #[test]

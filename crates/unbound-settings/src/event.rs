@@ -13,7 +13,8 @@ use unbound_theme::{
 };
 use unbound_widgets::{PersistKey, ScrollPersistence, ScrollableArea};
 
-use unbound_app::const_fnv1a_hash;
+use unbound_app::prompt_decisions::PromptSuppressionScope;
+use unbound_app::{DevToolsPolicy, const_fnv1a_hash};
 
 use super::module::{BuiltinSettingsModule, SettingsModuleId};
 use super::search::SettingsSearchHit;
@@ -153,6 +154,32 @@ pub enum SettingsEvent {
     NetworkImportRulesFromUrlRequested(String),
     /// 请求恢复内置公开 HTTPS GitHub 镜像预设。
     NetworkRestoreBuiltinMirrorsRequested,
+
+    // ── 提示与行为模块：纯内存归约变体 ──
+    /// 记住或修改单条弹窗决策（`NeverSuppress` 写入将被存储层静默拒绝）。
+    PromptDecisionChanged {
+        /// 目标弹窗决策键。
+        prompt_id: String,
+        /// 目标合法动作标识。
+        action_id: String,
+        /// 生效的抑制作用域（`Persistent` 或 `SessionOnly`）。
+        scope: PromptSuppressionScope,
+    },
+    /// 移除单条已记忆弹窗决策（恢复为“每次询问”或清除未注册残留旧键）。
+    PromptDecisionForgotten(String),
+    /// 清空通用列表中可见的已记忆弹窗决策（所见即所清：仅包含 `GenericList` 与未注册残留旧键，不含 `DedicatedControl`）。
+    PromptDecisionsCleared {
+        /// 待清除的通用列表决策键集合。
+        prompt_ids: Vec<String>,
+    },
+    /// 更新主窗口关闭行为单一真相源（`None` 表示每次询问，`Some("minimize_to_tray" | "exit")` 表示记住动作）。
+    WindowCloseBehaviorChanged(Option<String>),
+    /// 切换 UI 调试工具（DevTools）启用策略。
+    DevToolsPolicyChanged(DevToolsPolicy),
+
+    // ── 提示与行为模块：运行时操作意图变体 ──
+    /// 请求立即打开或切换 UI 调试工具面板（对应「打开 (F12)」按钮）。
+    DevToolsOpenRequested,
 
     /// 导航切换至指定模块与可选子页面。
     ModuleNavigated {
@@ -356,7 +383,41 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         | SettingsEvent::NetworkExportProfileRequested
         | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
         | SettingsEvent::NetworkRestoreBuiltinMirrorsRequested
+        | SettingsEvent::DevToolsOpenRequested
         | SettingsEvent::ModuleNavigated { .. } => {}
+        SettingsEvent::PromptDecisionChanged {
+            prompt_id,
+            action_id,
+            scope,
+        } => {
+            let _ = state
+                .prompts_and_behavior
+                .prompt_decisions
+                .remember_with_scope(prompt_id.clone(), action_id.clone(), *scope);
+        }
+        SettingsEvent::PromptDecisionForgotten(prompt_id) => {
+            state
+                .prompts_and_behavior
+                .prompt_decisions
+                .forget(prompt_id);
+        }
+        SettingsEvent::PromptDecisionsCleared { prompt_ids } => {
+            for prompt_id in prompt_ids {
+                state
+                    .prompts_and_behavior
+                    .prompt_decisions
+                    .forget(prompt_id);
+            }
+        }
+        SettingsEvent::WindowCloseBehaviorChanged(action) => {
+            let _ = state
+                .prompts_and_behavior
+                .prompt_decisions
+                .set_window_close_action(action.as_deref());
+        }
+        SettingsEvent::DevToolsPolicyChanged(policy) => {
+            state.prompts_and_behavior.devtools_policy = *policy;
+        }
         SettingsEvent::UiScaleChanged(scale) => {
             state.display.ui_scale = if scale.is_finite() {
                 scale.clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
@@ -459,4 +520,5 @@ pub fn apply_settings_to_context(
     let speed = state.motion.effective_speed_scale(os_reduced);
     ctx.set_motion_policy(unbound_anim::MotionPolicy::new(reduced, speed));
     ctx.set_smooth_scrolling(state.motion.smooth_scrolling);
+    ctx.set_devtools_policy(state.prompts_and_behavior.devtools_policy);
 }

@@ -475,6 +475,7 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
     ctx.set_locale_enum(parsed_locale);
 
     apply_motion_to_context(&state.settings_state.motion, ctx);
+    ctx.set_devtools_policy(state.settings_state.prompts_and_behavior.devtools_policy);
 }
 
 /// 将动效设置同步至运行时 [`AppContext::motion_policy`]。
@@ -533,6 +534,9 @@ pub fn apply_settings_event_to_showcase(
         SettingsEvent::MotionChanged(motion) => {
             apply_motion_to_context(motion, ctx);
         }
+        SettingsEvent::DevToolsPolicyChanged(policy) => {
+            ctx.set_devtools_policy(*policy);
+        }
         SettingsEvent::ResetRequested(_) => {
             sync_all_settings_to_showcase(state, ctx);
         }
@@ -569,6 +573,11 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::NetworkExportProfileRequested
         | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
         | SettingsEvent::NetworkRestoreBuiltinMirrorsRequested
+        | SettingsEvent::PromptDecisionChanged { .. }
+        | SettingsEvent::PromptDecisionForgotten { .. }
+        | SettingsEvent::PromptDecisionsCleared { .. }
+        | SettingsEvent::WindowCloseBehaviorChanged(_)
+        | SettingsEvent::DevToolsOpenRequested
         | SettingsEvent::BrowseVideoRequested
         | SettingsEvent::ModuleNavigated { .. } => {}
     }

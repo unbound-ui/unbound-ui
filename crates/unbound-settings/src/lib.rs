@@ -34,9 +34,18 @@ pub use state::{
     DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DisplaySettings, LanguageSettings,
     MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
     MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView, NetworkProfileMode, NetworkSettingsState,
-    ProxyMode, ProxyProtocol, ProxySettingsView, ReleaseNotesGroup, SettingsState, UpdateChannel,
-    UpdateDeltaSummary, UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState,
-    UpdateSettingsState, UpdateVerificationLevel, backdrop_preference_to_window_backdrop,
+    PromptsAndBehaviorSettings, ProxyMode, ProxyProtocol, ProxySettingsView, ReleaseNotesGroup,
+    SettingsState, UpdateChannel, UpdateDeltaSummary, UpdateDownloadLinks, UpdateInstallCapability,
+    UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel,
+    backdrop_preference_to_window_backdrop,
+};
+pub use unbound_app::DevToolsPolicy;
+pub use unbound_app::prompt_decisions::{
+    PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
+    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
+    PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore,
+    PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
+    window_close_prompt_descriptor,
 };
 pub use unbound_widgets::PreviewBackdropVisual;
 pub use view::{
@@ -44,16 +53,19 @@ pub use view::{
     DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, FONT_SCALE_PRESETS,
     MONO_FONT_PRESETS, NETWORK_TIMEOUT_PRESETS, NoopSettingsHooks,
     SETTINGS_ACCENT_COLOR_PICKER_KEY, SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY,
-    SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+    SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+    SETTINGS_EXPANDER_RELEASE_NOTES_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY,
     SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY,
     SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY,
-    SETTINGS_SELECT_NETWORK_PROFILE_KEY, SETTINGS_SELECT_NETWORK_TIMEOUT_KEY,
-    SETTINGS_SELECT_PROXY_MODE_KEY, SETTINGS_SELECT_PROXY_PROTOCOL_KEY,
-    SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY,
+    SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
+    SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
+    SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
+    SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
     SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
     SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsExtensionSlot, SettingsRenderHooks,
     SettingsViewBuilderExt, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
     UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
     render_builtin_module_cards, render_builtin_module_cards_with_hooks,
-    render_settings_preview_card, render_settings_view,
+    render_settings_preview_card, render_settings_view, settings_prompt_decision_clear_key,
+    settings_prompt_decision_select_key,
 };
