@@ -9,8 +9,9 @@
 //!    （主标题栏 + 可选 `sticky_subheader` 吸顶区，自动带细分隔线）与固定 `Footer`
 //!    （自动带细分隔线），中间 `Body` 自动接入贴最右缘滚动条（默认 `ScrollPersistence::Ephemeral`，
 //!    支持 `Persist(PersistKey)` 与 `VirtualFixedRow` 固定行高虚拟化窗口）；
-//! 4. **统一材质与自动降级**：底板直连 `SurfaceChrome::overlay(...)`，超 `MAX_BACKDROP_TIERS (4)`、
-//!    切入 `prefer_native_popup` 或处于拖拽/缩放过渡帧时自动经 `SurfaceOverride` 降级跳过模糊 Pass；
+//! 4. **统一材质与自动降级**：底板直连 `SurfaceChrome::overlay(...)`，仅当真正脱离主窗由独立 OS 原生子窗独立绘制、
+//!    超 `MAX_BACKDROP_TIERS (4)` 或处于拖拽/缩放过渡帧时自动经 `SurfaceOverride` 降级跳过模糊 Pass，
+//!    禁止仅凭 `prefer_native_popup` 声明位对主窗内联绘制浮层做静态降级（ADR-0069）；
 //! 5. **一等生命周期与编排透传**：`prefer_native_popup`、`exclusive_group`、`lifecycle_anchor`、
 //!    `parent_overlay` 与 `avoidance`。
 
@@ -666,24 +667,36 @@ impl FlyoutDesc {
         self
     }
 
-    /// 解析最终生效的 `SurfaceOverride`（自动对原生弹出、拖拽过渡帧或超 `MAX_BACKDROP_TIERS` 降级）。
+    /// 解析最终生效的 `SurfaceOverride`（主窗内联绘制路径：仅对拖拽/缩放过渡帧或超 `MAX_FLYOUT_BACKDROP_TIERS` 降级，
+    /// 不再仅凭 `prefer_native_popup` 声明位静态降级）。
     #[must_use]
     pub const fn resolve_surface_override(
         &self,
         tier_rank: usize,
         runtime_resizing: bool,
     ) -> Option<SurfaceOverride> {
-        if let Some(explicit) = self.surface_override {
-            return Some(explicit);
-        }
-        if tier_rank >= MAX_FLYOUT_BACKDROP_TIERS
-            || self.prefer_native_popup
-            || self.is_dragging_or_resizing
-            || runtime_resizing
-        {
-            return Some(SurfaceOverride::Style(SurfaceStyle::Translucent));
-        }
-        None
+        self.resolve_surface_override_for_host(tier_rank, runtime_resizing, false)
+    }
+
+    /// 按真实渲染宿主解析最终生效的 `SurfaceOverride`：
+    /// - 显式 `surface_override` 始终保有最高优先级；
+    /// - 仅当真正脱离主窗由独立 OS 原生子窗独立绘制（`rendered_in_native_popup == true`）、
+    ///   后景分层秩达到 `MAX_FLYOUT_BACKDROP_TIERS` 上限、或处于拖拽/缩放过渡帧时自动降级为 `Translucent`；
+    /// - 留在主窗 GPU 管线内联绘制的浮层即使声明了 `prefer_native_popup`，未设显式覆盖时亦返回 `None` 以继承全局材质。
+    #[must_use]
+    pub const fn resolve_surface_override_for_host(
+        &self,
+        tier_rank: usize,
+        runtime_resizing: bool,
+        rendered_in_native_popup: bool,
+    ) -> Option<SurfaceOverride> {
+        resolve_flyout_surface_override(
+            self.surface_override,
+            tier_rank,
+            self.is_dragging_or_resizing,
+            runtime_resizing,
+            rendered_in_native_popup,
+        )
     }
 }
 
@@ -701,6 +714,31 @@ pub enum FrameExclusionZoneDecl {
     },
 }
 
+/// 统一解析 `Flyout` 最终生效的 `SurfaceOverride`（单一真源，供声明期与合批阶段复用）。
+///
+/// 显式 `explicit_surface_override` 始终最高优先级；其余场景仅当真正脱离主窗进入独立原生子窗渲染、
+/// 后景分层秩达到 [`MAX_FLYOUT_BACKDROP_TIERS`] 或处于拖拽/缩放过渡帧时自动降级为 `Translucent`。
+#[must_use]
+pub(crate) const fn resolve_flyout_surface_override(
+    explicit_surface_override: Option<SurfaceOverride>,
+    tier_rank: usize,
+    is_dragging_or_resizing: bool,
+    runtime_resizing: bool,
+    rendered_in_native_popup: bool,
+) -> Option<SurfaceOverride> {
+    if let Some(explicit) = explicit_surface_override {
+        return Some(explicit);
+    }
+    if rendered_in_native_popup
+        || tier_rank >= MAX_FLYOUT_BACKDROP_TIERS
+        || is_dragging_or_resizing
+        || runtime_resizing
+    {
+        return Some(SurfaceOverride::Style(SurfaceStyle::Translucent));
+    }
+    None
+}
+
 /// 延迟至 `layout_pending` 首趟 Taffy 求解后执行的 `Flyout` 落位与合批元数据。
 #[derive(Clone, Debug)]
 pub(crate) struct PendingFlyoutPlacement {
@@ -712,7 +750,6 @@ pub(crate) struct PendingFlyoutPlacement {
     pub(crate) kind: OverlayKind,
     pub(crate) parent_overlay: Option<u64>,
     pub(crate) explicit_surface_override: Option<SurfaceOverride>,
-    pub(crate) prefer_native_popup: bool,
     pub(crate) is_dragging_or_resizing: bool,
     pub(crate) avoidance: Option<FlyoutAvoidanceConfig>,
 }
@@ -1354,7 +1391,6 @@ impl<'a> ViewBuilder<'a> {
             kind: desc.kind,
             parent_overlay: resolved_parent,
             explicit_surface_override: desc.surface_override,
-            prefer_native_popup: desc.prefer_native_popup,
             is_dragging_or_resizing: desc.is_dragging_or_resizing,
             avoidance: desc.avoidance,
         });
@@ -1514,9 +1550,13 @@ mod tests {
             Some(SurfaceOverride::Style(SurfaceStyle::Translucent))
         );
 
+        // 仅声明 `prefer_native_popup(true)` 但仍在主窗内联绘制时，禁止静态降级，保持继承全局材质。
         let native = base.clone().with_prefer_native_popup(true);
+        assert_eq!(native.resolve_surface_override(0, false), None);
+        assert_eq!(native.resolve_surface_override_for_host(0, false, false), None);
+        // 仅当真正脱离主窗由独立原生子窗独立绘制时，才自动降级为 Translucent。
         assert_eq!(
-            native.resolve_surface_override(0, false),
+            native.resolve_surface_override_for_host(0, false, true),
             Some(SurfaceOverride::Style(SurfaceStyle::Translucent))
         );
 
@@ -1526,10 +1566,14 @@ mod tests {
             Some(SurfaceOverride::Style(SurfaceStyle::Translucent))
         );
 
-        // 用户显式覆写始终优先。
+        // 用户显式覆写始终优先（即使同时命中超限、拖拽缩放与独立原生子窗）。
         let explicit = base.with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid));
         assert_eq!(
             explicit.resolve_surface_override(5, true),
+            Some(SurfaceOverride::Style(SurfaceStyle::Solid))
+        );
+        assert_eq!(
+            explicit.resolve_surface_override_for_host(5, true, true),
             Some(SurfaceOverride::Style(SurfaceStyle::Solid))
         );
     }

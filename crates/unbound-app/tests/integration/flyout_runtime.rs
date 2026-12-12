@@ -10,7 +10,7 @@ use unbound_app::{
 };
 use unbound_gpu::plan_frame_backdrop_stats;
 use unbound_math::{Rect, Vec2};
-use unbound_theme::SurfaceStyle;
+use unbound_theme::{SurfaceOverride, SurfaceStyle};
 use unbound_widgets::avoidance::{
     AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig, AvoidancePlacementState,
     AvoidanceShrinkAxes, ExclusionZone,
@@ -67,6 +67,11 @@ enum FlyoutTestMode {
     FourNonOverlappingAcrylic,
     FiveNestedAcrylicChain,
     NativePopupSingle,
+    MaterialRoutingSingle {
+        prefer_native_popup: bool,
+        dragging_or_resizing: bool,
+        surface_override: Option<SurfaceOverride>,
+    },
     VirtualTenThousandList,
     StackedScrollablePair,
     AdaptiveAutoAxis,
@@ -320,6 +325,21 @@ impl Application for FlyoutTestApp {
                     .with_prefer_native_popup(true);
                 ui.flyout_simple(FLYOUT_A_KEY, desc, |body| {
                     body.text_wrapped(36_001, "Native Popup Host", 13.0, 500);
+                });
+            }
+            FlyoutTestMode::MaterialRoutingSingle {
+                prefer_native_popup,
+                dragging_or_resizing,
+                surface_override,
+            } => {
+                let mut desc = FlyoutDesc::floating(Rect::new(80.0, 80.0, 260.0, 180.0))
+                    .with_prefer_native_popup(prefer_native_popup)
+                    .with_dragging_or_resizing(dragging_or_resizing);
+                if let Some(override_val) = surface_override {
+                    desc = desc.with_surface_override(override_val);
+                }
+                ui.flyout_simple(FLYOUT_A_KEY, desc, |body| {
+                    body.text_wrapped(36_002, "Material Routing Probe", 13.0, 500);
                 });
             }
             FlyoutTestMode::VirtualTenThousandList => {
@@ -786,8 +806,91 @@ fn nested_flyouts_exceeding_max_backdrop_tiers_and_native_popup_degrade_material
     );
     assert_eq!(stats.composite_count as usize, MAX_FLYOUT_BACKDROP_TIERS);
 
-    // 显式请求原生弹出窗宿主时，必须触发材质降级并输出 0 个模糊请求。
+    // 仅声明 `prefer_native_popup(true)` 但仍在主窗口 GPU 管线内联绘制时，
+    // 不得被静态降级，必须继承全局 Acrylic 并发射应用内亚克力后景请求（连续两帧均成立）。
     runtime.state_mut().mode = FlyoutTestMode::NativePopupSingle;
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    assert_eq!(runtime.last_frame_split_z_tiers(), 1);
+    assert_eq!(runtime.scene().backdrops.len(), 1);
+    // 次帧在 `sync_native_popups` 已运行后仍留在主窗内联绘制，继续保持亚克力模糊。
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    assert_eq!(runtime.last_frame_split_z_tiers(), 1);
+    assert_eq!(runtime.scene().backdrops.len(), 1);
+
+    // 仅当浮层真正脱离主窗口进入独立 OS 原生子窗渲染时，才自动降级为半透明底板（0 个模糊请求）。
+    let _ = runtime.set_native_popup_detached_render(FLYOUT_A_KEY, true);
+    assert!(runtime.is_native_popup_detached_render(FLYOUT_A_KEY));
+    let _ = runtime.frame(0.016);
+    assert_eq!(runtime.last_frame_split_z_tiers(), 0);
+    assert!(runtime.scene().backdrops.is_empty());
+
+    // 解除独立原生子窗渲染回到主窗内联绘制后，自动恢复应用内亚克力。
+    let _ = runtime.set_native_popup_detached_render(FLYOUT_A_KEY, false);
+    assert!(!runtime.is_native_popup_detached_render(FLYOUT_A_KEY));
+    let _ = runtime.frame(0.016);
+    assert_eq!(runtime.last_frame_split_z_tiers(), 1);
+    assert_eq!(runtime.scene().backdrops.len(), 1);
+}
+
+#[test]
+fn flyout_material_routing_covers_drag_resize_and_explicit_override_precedence() {
+    let mut runtime = AppRuntime::new(FlyoutTestApp, Vec2::new(1280.0, 720.0));
+    runtime
+        .context_mut()
+        .set_surface_style(SurfaceStyle::Acrylic);
+
+    // 1. 声明拖拽/缩放过渡帧时自动降级为半透明底板（0 个模糊请求）。
+    runtime.state_mut().mode = FlyoutTestMode::MaterialRoutingSingle {
+        prefer_native_popup: false,
+        dragging_or_resizing: true,
+        surface_override: None,
+    };
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    assert_eq!(runtime.last_frame_split_z_tiers(), 0);
+    assert!(runtime.scene().backdrops.is_empty());
+
+    // 2. 运行时视口活跃缩放周期同样自动降级；退出缩放后恢复亚克力。
+    runtime.state_mut().mode = FlyoutTestMode::MaterialRoutingSingle {
+        prefer_native_popup: true,
+        dragging_or_resizing: false,
+        surface_override: None,
+    };
+    runtime.set_viewport_resizing(true);
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    assert_eq!(runtime.last_frame_split_z_tiers(), 0);
+    assert!(runtime.scene().backdrops.is_empty());
+
+    runtime.set_viewport_resizing(false);
+    let _ = runtime.frame(0.016);
+    assert_eq!(runtime.last_frame_split_z_tiers(), 1);
+    assert_eq!(runtime.scene().backdrops.len(), 1);
+
+    // 3. 显式 `surface_override` 保持最高优先级：即使同时处于独立原生子窗与拖拽缩放帧，
+    // 显式指定 Acrylic 仍发射后景模糊请求。
+    runtime.state_mut().mode = FlyoutTestMode::MaterialRoutingSingle {
+        prefer_native_popup: true,
+        dragging_or_resizing: true,
+        surface_override: Some(SurfaceOverride::Style(SurfaceStyle::Acrylic)),
+    };
+    let _ = runtime.set_native_popup_detached_render(FLYOUT_A_KEY, true);
+    runtime.set_viewport_resizing(true);
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    assert_eq!(runtime.last_frame_split_z_tiers(), 1);
+    assert_eq!(runtime.scene().backdrops.len(), 1);
+
+    // 4. 主窗内联亚克力环境下显式指定 Solid 同样以显式覆盖为准（0 个模糊请求）。
+    let _ = runtime.set_native_popup_detached_render(FLYOUT_A_KEY, false);
+    runtime.set_viewport_resizing(false);
+    runtime.state_mut().mode = FlyoutTestMode::MaterialRoutingSingle {
+        prefer_native_popup: false,
+        dragging_or_resizing: false,
+        surface_override: Some(SurfaceOverride::Style(SurfaceStyle::Solid)),
+    };
     runtime.invalidate();
     let _ = runtime.frame(0.016);
     assert_eq!(runtime.last_frame_split_z_tiers(), 0);

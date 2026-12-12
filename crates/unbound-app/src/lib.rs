@@ -14229,6 +14229,11 @@ pub struct AppRuntime<A: Application> {
     window_owner_id: unbound_platform::WindowId,
     /// 当前已同步至原生弹出窗宿主的越界浮层集合：`overlay_key -> config`。
     active_native_popups: FxHashMap<u64, unbound_platform::PopupWindowConfig>,
+    /// 真正脱离主窗口 GPU 管线、由独立 OS 原生子窗独立绘制的浮层节点键集合。
+    ///
+    /// 与仅表示意图声明的 `FlyoutDesc::prefer_native_popup` 严格区分：仅当宿主确认浮层进入独立原生子窗渲染时
+    /// 才记入此集合并触发 `Translucent` 降级，避免主窗内联绘制的浮层被误剥离应用内亚克力模糊（ADR-0069）。
+    detached_native_popup_overlays: FxHashSet<u64>,
     /// 本帧归属于 `OverlayKind::Tooltip` 浮层的 `pending` 索引集合（发射后强制剥离命中区与焦点）。
     tooltip_pending_indices: FxHashSet<usize>,
     /// 视口级防震荡避让会话（封装四级避让求解内核、非对称滞回与跨层排除区）。
@@ -14490,6 +14495,7 @@ impl<A: Application> AppRuntime<A> {
             last_moved_pos: None,
             window_owner_id: unbound_platform::WindowId(0),
             active_native_popups: FxHashMap::default(),
+            detached_native_popup_overlays: FxHashSet::default(),
             tooltip_pending_indices: FxHashSet::default(),
             avoidance_session: crate::avoidance_session::AvoidanceSession::default(),
             pending_frame_exclusion_zones: Vec::new(),
@@ -22026,9 +22032,36 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
+    /// 标记或解除指定浮层「真正脱离主窗口由独立 OS 原生子窗独立绘制」的宿主渲染状态。
+    ///
+    /// 仅当宿主确实为该浮层启用独立原生子窗独立渲染时传 `true`（触发 `Translucent` 降级）；
+    /// 切回主窗 GPU 内联绘制或子窗销毁时传 `false`（恢复继承全局材质）。
+    pub fn set_native_popup_detached_render(&mut self, id: u64, detached: bool) -> DirtyFlags {
+        let changed = if detached {
+            self.detached_native_popup_overlays.insert(id)
+        } else {
+            self.detached_native_popup_overlays.remove(&id)
+        };
+        if changed {
+            self.force_rebuild = true;
+            let flags = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+            self.mark(flags);
+            flags
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
+    /// 查询指定浮层当前是否处于独立 OS 原生子窗独立绘制状态。
+    #[must_use]
+    pub fn is_native_popup_detached_render(&self, id: u64) -> bool {
+        self.detached_native_popup_overlays.contains(&id)
+    }
+
     /// 将平台侧越界原生弹出窗关闭信号回流给应用运行时并同步关闭对应浮层。
     pub fn notify_native_popup_dismissed(&mut self, id: u64) -> DirtyFlags {
         self.active_native_popups.remove(&id);
+        self.detached_native_popup_overlays.remove(&id);
         let _ = self
             .overlays
             .close(id, &mut self.focus, self.collector.focus_tree());
@@ -22536,6 +22569,7 @@ impl<A: Application> AppRuntime<A> {
             .collect();
         for id in stale {
             self.active_native_popups.remove(&id);
+            self.detached_native_popup_overlays.remove(&id);
             self.window_commands
                 .push(WindowCommand::CloseNativePopup { id });
         }

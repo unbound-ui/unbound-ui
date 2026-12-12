@@ -15,7 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::Dim;
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
-use unbound_theme::{SurfaceOverride, SurfaceStyle};
+use unbound_theme::SurfaceOverride;
 use unbound_widgets::Placement;
 use unbound_widgets::avoidance::{AvoidanceItem, AvoidanceLayoutConfig, ExclusionZone};
 use unbound_widgets::overlay::{POPUP_GAP, place_adaptive_popup};
@@ -23,7 +23,7 @@ use unbound_world::{NodeId, UiWorld};
 
 use crate::flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutBatchInput, FlyoutPlacement, FrameExclusionZoneDecl,
-    MAX_FLYOUT_BACKDROP_TIERS, PendingFlyoutPlacement, assign_non_overlapping_flyout_tiers,
+    PendingFlyoutPlacement, assign_non_overlapping_flyout_tiers, resolve_flyout_surface_override,
 };
 use crate::{AppRuntime, Application, DirtyFlags, WidgetSpec, scale_text_style};
 
@@ -321,17 +321,16 @@ impl<A: Application> AppRuntime<A> {
         let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
             FxHashMap::default();
         for (p, assign) in active_surviving.iter().zip(assignments.iter()) {
-            let resolved_override = if let Some(explicit) = p.explicit_surface_override {
-                Some(explicit)
-            } else if assign.tier_rank >= MAX_FLYOUT_BACKDROP_TIERS
-                || p.prefer_native_popup
-                || p.is_dragging_or_resizing
-                || runtime_resizing
-            {
-                Some(SurfaceOverride::Style(SurfaceStyle::Translucent))
-            } else {
-                None
-            };
+            let rendered_in_native_popup = self
+                .detached_native_popup_overlays
+                .contains(&p.overlay_key);
+            let resolved_override = resolve_flyout_surface_override(
+                p.explicit_surface_override,
+                assign.tier_rank,
+                p.is_dragging_or_resizing,
+                runtime_resizing,
+                rendered_in_native_popup,
+            );
             node_batch_map.insert(p.overlay_node, (assign.batched_z, resolved_override));
         }
 
