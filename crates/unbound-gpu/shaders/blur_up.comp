@@ -27,16 +27,19 @@ void main() {
     vec2 uv = (vec2(p) + 0.5) / pc.dst_size;
     vec2 suv = pc.uv_rect.xy + uv * pc.uv_rect.zw;
     vec2 o = pc.uv_rect.zw / pc.dst_size * max(pc.radius, 0.0) * 0.5;
+    vec2 texel = 1.0 / vec2(textureSize(u_source, 0));
+    vec2 uv_min = pc.uv_rect.xy + 0.5 * texel;
+    vec2 uv_max = max(uv_min, pc.uv_rect.xy + pc.uv_rect.zw - 0.5 * texel);
 
     vec4 c = vec4(0.0);
-    c += texture(u_source, suv + vec2(-o.x * 2.0, 0.0));
-    c += texture(u_source, suv + vec2(-o.x, o.y));
-    c += texture(u_source, suv + vec2(0.0, o.y * 2.0));
-    c += texture(u_source, suv + vec2(o.x, o.y));
-    c += texture(u_source, suv + vec2(o.x * 2.0, 0.0));
-    c += texture(u_source, suv + vec2(o.x, -o.y));
-    c += texture(u_source, suv + vec2(0.0, -o.y * 2.0));
-    c += texture(u_source, suv + vec2(-o.x, -o.y));
+    c += texture(u_source, clamp(suv + vec2(-o.x * 2.0, 0.0), uv_min, uv_max));
+    c += texture(u_source, clamp(suv + vec2(-o.x, o.y), uv_min, uv_max));
+    c += texture(u_source, clamp(suv + vec2(0.0, o.y * 2.0), uv_min, uv_max));
+    c += texture(u_source, clamp(suv + vec2(o.x, o.y), uv_min, uv_max));
+    c += texture(u_source, clamp(suv + vec2(o.x * 2.0, 0.0), uv_min, uv_max));
+    c += texture(u_source, clamp(suv + vec2(o.x, -o.y), uv_min, uv_max));
+    c += texture(u_source, clamp(suv + vec2(0.0, -o.y * 2.0), uv_min, uv_max));
+    c += texture(u_source, clamp(suv + vec2(-o.x, -o.y), uv_min, uv_max));
 
     imageStore(u_dest, p, c / 8.0);
 }

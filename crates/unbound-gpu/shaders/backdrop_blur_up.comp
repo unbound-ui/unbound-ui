@@ -32,15 +32,20 @@ void main() {
     vec2 suv = pc.uv_rect.xy + uv * pc.uv_rect.zw;
     // 目标尺寸约为源尺寸的 2 倍，按目标纹素单位缩放半步偏移。
     vec2 halfpixel = (pc.uv_rect.zw / pc.dst_size) * max(pc.radius, 0.5);
+    // 所有采样点严格钳制在半纹素内缩的 `[uv_min, uv_max]` 有效子区域内，
+    // 防止 256px 桶对齐中间纹理底边/右侧未初始化填充区在升采样阶段向内渗色产生灰块与横条。
+    vec2 texel = 1.0 / vec2(textureSize(u_source, 0));
+    vec2 uv_min = pc.uv_rect.xy + 0.5 * texel;
+    vec2 uv_max = max(uv_min, pc.uv_rect.xy + pc.uv_rect.zw - 0.5 * texel);
 
     vec4 sum = vec4(0.0);
-    sum += texture(u_source, suv + vec2(-halfpixel.x * 2.0, 0.0));
-    sum += texture(u_source, suv + vec2(-halfpixel.x, halfpixel.y)) * 2.0;
-    sum += texture(u_source, suv + vec2(0.0, halfpixel.y * 2.0));
-    sum += texture(u_source, suv + vec2(halfpixel.x, halfpixel.y)) * 2.0;
-    sum += texture(u_source, suv + vec2(halfpixel.x * 2.0, 0.0));
-    sum += texture(u_source, suv + vec2(halfpixel.x, -halfpixel.y)) * 2.0;
-    sum += texture(u_source, suv + vec2(0.0, -halfpixel.y * 2.0));
-    sum += texture(u_source, suv + vec2(-halfpixel.x, -halfpixel.y)) * 2.0;
+    sum += texture(u_source, clamp(suv + vec2(-halfpixel.x * 2.0, 0.0), uv_min, uv_max));
+    sum += texture(u_source, clamp(suv + vec2(-halfpixel.x, halfpixel.y), uv_min, uv_max)) * 2.0;
+    sum += texture(u_source, clamp(suv + vec2(0.0, halfpixel.y * 2.0), uv_min, uv_max));
+    sum += texture(u_source, clamp(suv + vec2(halfpixel.x, halfpixel.y), uv_min, uv_max)) * 2.0;
+    sum += texture(u_source, clamp(suv + vec2(halfpixel.x * 2.0, 0.0), uv_min, uv_max));
+    sum += texture(u_source, clamp(suv + vec2(halfpixel.x, -halfpixel.y), uv_min, uv_max)) * 2.0;
+    sum += texture(u_source, clamp(suv + vec2(0.0, -halfpixel.y * 2.0), uv_min, uv_max));
+    sum += texture(u_source, clamp(suv + vec2(-halfpixel.x, -halfpixel.y), uv_min, uv_max)) * 2.0;
     imageStore(u_dest, p, sum / 12.0);
 }

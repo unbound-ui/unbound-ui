@@ -33,11 +33,16 @@ void main() {
     vec2 suv = pc.uv_rect.xy + uv * pc.uv_rect.zw;
     // 降采样源尺寸约为目标尺寸的 2 倍，故 1 源纹素对应 0.5 目标纹素。
     vec2 halfpixel = (pc.uv_rect.zw / pc.dst_size) * 0.5 * max(pc.radius, 0.5);
+    // 所有采样点严格钳制在半纹素内缩的 `[uv_min, uv_max]` 有效子区域内，
+    // 防止 256px 桶对齐中间纹理底边/右侧未初始化填充区渗入有效模糊画面。
+    vec2 texel = 1.0 / vec2(textureSize(u_source, 0));
+    vec2 uv_min = pc.uv_rect.xy + 0.5 * texel;
+    vec2 uv_max = max(uv_min, pc.uv_rect.xy + pc.uv_rect.zw - 0.5 * texel);
 
-    vec4 sum = texture(u_source, suv) * 4.0;
-    sum += texture(u_source, suv - halfpixel);
-    sum += texture(u_source, suv + halfpixel);
-    sum += texture(u_source, suv + vec2(halfpixel.x, -halfpixel.y));
-    sum += texture(u_source, suv - vec2(halfpixel.x, -halfpixel.y));
+    vec4 sum = texture(u_source, clamp(suv, uv_min, uv_max)) * 4.0;
+    sum += texture(u_source, clamp(suv - halfpixel, uv_min, uv_max));
+    sum += texture(u_source, clamp(suv + halfpixel, uv_min, uv_max));
+    sum += texture(u_source, clamp(suv + vec2(halfpixel.x, -halfpixel.y), uv_min, uv_max));
+    sum += texture(u_source, clamp(suv - vec2(halfpixel.x, -halfpixel.y), uv_min, uv_max));
     imageStore(u_dest, p, sum * 0.125);
 }

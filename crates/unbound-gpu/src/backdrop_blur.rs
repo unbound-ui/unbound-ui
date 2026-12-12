@@ -1696,7 +1696,7 @@ impl BackdropBlurPipeline {
             .dst_stage_mask(
                 vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
             )
-            .dst_access_mask(vk::AccessFlags2::SHADER_READ)];
+            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)];
         // SAFETY: 向自有命令缓冲区录制命令。
         unsafe {
             gpu.device.cmd_pipeline_barrier2(
