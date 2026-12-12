@@ -18043,37 +18043,9 @@ impl<A: Application> AppRuntime<A> {
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
         if !self.current_modifiers.ctrl {
             for area in self.logical_viewports.iter().rev().cloned() {
-                if top_hit_blocked_by_boundary
-                    && top_hit_path
-                        .as_ref()
-                        .is_some_and(|path| !path.contains(&area.id))
+                if !area.viewport.contains_point(pos)
+                    || self.is_scroll_target_blocked_by_overlay(area.id, area.layer, pos)
                 {
-                    continue;
-                }
-                let in_portal = area.layer == unbound_input::PORTAL_LAYER
-                    || self.node_keys.get(&area.id).copied().is_some_and(|id| {
-                        let mut cur = id;
-                        for _ in 0..MAX_BUBBLE_DEPTH {
-                            let Some(d) = self.world.get(cur) else {
-                                break;
-                            };
-                            if d.desc.has(NodeFlags::PORTAL_ROOT)
-                                || d.desc.z_index >= PORTAL_Z_BASE
-                                || self.overlays.stack().contains(d.desc.key)
-                            {
-                                return true;
-                            }
-                            if d.parent == cur {
-                                break;
-                            }
-                            cur = d.parent;
-                        }
-                        false
-                    });
-                if has_portal_layer && !in_portal {
-                    continue;
-                }
-                if !area.viewport.contains_point(pos) {
                     continue;
                 }
                 // User-Interrupt-Wins：用户在虚拟视口触发滚轮时立即作废该区域的待恢复票据。

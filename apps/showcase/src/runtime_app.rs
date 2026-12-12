@@ -674,7 +674,9 @@ impl Application for GalleryApp {
                     }
                 }
             }
-            AppEvent::ScrollChanged { .. } => {}
+            AppEvent::ScrollChanged { .. }
+            | AppEvent::LogicalScrollRatioChanged { .. }
+            | AppEvent::LogicalScrollWheel { .. } => {}
             AppEvent::Key {
                 key,
                 pressed,
