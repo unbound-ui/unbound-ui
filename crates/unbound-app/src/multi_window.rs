@@ -919,6 +919,9 @@ impl<A: Application> WindowContext<A> {
         .sync_appearance(&self.runtime, &self.theme_driver, window);
         let transparent_backdrop = self.appearance.applied_clear_alpha() < 0.999;
         self.runtime.context_mut().backdrop_active = transparent_backdrop;
+        if let Some(pref) = self.runtime.context_mut().take_pending_corner_preference() {
+            let _ = window.set_corner_preference(pref);
+        }
         self.theme_driver
             .set_transparent_backdrop(transparent_backdrop);
     }

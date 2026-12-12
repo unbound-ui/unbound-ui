@@ -231,9 +231,10 @@ pub use win32_frame::{
     commit_software_present_surface, evaluate_frame_nchittest, install_custom_frame,
     probe_immersive_backdrop, resolve_borderless_dwm_margins,
     resolve_borderless_dwm_margins_with_history, resolve_dwm_frame_margins,
-    resolve_first_show_dwm_action, set_window_accent_tint, set_window_backdrop,
-    set_window_corner_preference, set_window_dark_mode, set_window_dwm_frame_extension_disabled,
-    set_window_icon, system_prefers_dark_mode, system_prefers_transparency,
+    resolve_first_show_dwm_action, resolve_runtime_corner_preference, set_window_accent_tint,
+    set_window_backdrop, set_window_corner_preference, set_window_dark_mode,
+    set_window_dwm_frame_extension_disabled, set_window_icon, system_prefers_dark_mode,
+    system_prefers_transparency,
 };
 pub use win32_window::{
     CursorIcon, DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL, DpiChangeBoundsDecision, PhysicalPosition,

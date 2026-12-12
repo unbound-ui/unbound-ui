@@ -7779,6 +7779,7 @@ mod tests {
             luminosity_opacity: 0.74,
             noise_opacity: 0.016,
             saturation: 1.25,
+            corner_n: unbound_math::corner::CORNER_N_ROUND,
         }];
         let mut baseline_upload = scene(&prims, &transforms, 1);
         baseline_upload.camera = Camera::ui((w as f32, h as f32), 1.0);

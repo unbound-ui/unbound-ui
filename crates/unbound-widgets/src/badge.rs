@@ -166,14 +166,15 @@ impl BadgeDesc {
 pub fn emit_badge(desc: &BadgeDesc, badge_glyphs: &[GlyphQuad]) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(2 + badge_glyphs.len());
     let mut payloads = Vec::with_capacity(badge_glyphs.len());
-    primitives.push(surface(desc.rect, desc.radius, desc.variant.fill(), desc.z));
+    let mut bg = surface(desc.rect, desc.radius, desc.variant.fill(), desc.z);
+    if desc.rect.size.y > 0.0 && desc.radius >= desc.rect.size.y * 0.49 {
+        bg = bg.with_corner_exempt();
+    }
+    primitives.push(bg);
     if let Some(dot) = desc.dot_rect() {
-        primitives.push(surface(
-            dot,
-            dot.size.x * 0.5,
-            desc.variant.text(),
-            desc.z + 1,
-        ));
+        primitives.push(
+            surface(dot, dot.size.x * 0.5, desc.variant.text(), desc.z + 1).with_corner_exempt(),
+        );
     }
     glyphs(
         badge_glyphs,
@@ -310,7 +311,7 @@ pub fn emit_chip(
 
     let mut primitives = Vec::with_capacity(3 + chip_glyphs.len());
     let mut payloads = Vec::with_capacity(chip_glyphs.len());
-    primitives.push(outlined(desc.rect, radius, fill, border, 1.0, 0.0, desc.z));
+    primitives.push(outlined(desc.rect, radius, fill, border, 1.0, 0.0, desc.z).with_corner_exempt());
     if let Some(close) = desc.close_rect() {
         let inset = 3.2;
         let x0 = close.origin.x + inset;
@@ -343,14 +344,17 @@ pub fn emit_chip(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        desc.rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        control.focused,
-    ));
+    primitives.push(
+        focus_ring(
+            desc.rect,
+            radius,
+            Token::FOCUS_RING,
+            2.0,
+            desc.z + 3,
+            control.focused,
+        )
+        .with_corner_exempt(),
+    );
 
     let mut a11y = A11yNode::new(Role::Button, desc.text.clone(), desc.rect).clickable();
     a11y.selected = desc.selected;
@@ -366,7 +370,7 @@ pub fn emit_chip(
         payloads,
         hit: Some(
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.body_rect())
-                .with_shape(Shape::Rounded { radii: [radius; 4] })
+                .with_shape(Shape::Rounded { radii: [radius; 4], corner_n: 2.0 })
                 .with_cursor(if disabled {
                     CursorKind::NotAllowed
                 } else {

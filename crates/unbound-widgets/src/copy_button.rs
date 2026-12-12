@@ -499,6 +499,7 @@ pub fn emit_copy_button(
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), r)
             .with_shape(Shape::Rounded {
                 radii: [COPY_CONTROL_RADIUS; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });
@@ -941,6 +942,7 @@ pub fn emit_read_only_input(
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), r)
             .with_shape(Shape::Rounded {
                 radii: [TEXT_INPUT_RADIUS; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Text)
     });

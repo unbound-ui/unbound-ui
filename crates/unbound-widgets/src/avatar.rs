@@ -204,7 +204,8 @@ pub fn emit_avatar(
         AVATAR_STROKE_WIDTH,
         0.0,
         desc.z,
-    ));
+    )
+    .with_corner_exempt());
     glyphs(
         avatar_glyphs,
         Token::PRIMARY,
@@ -214,13 +215,14 @@ pub fn emit_avatar(
     );
     if let Some(dot) = desc.presence_rect() {
         let ring = dot.inflate(AVATAR_BADGE_STROKE_WIDTH);
-        primitives.push(surface(ring, ring.size.x * 0.5, Token::SURFACE, desc.z + 2));
+        primitives.push(surface(ring, ring.size.x * 0.5, Token::SURFACE, desc.z + 2).with_corner_exempt());
         primitives.push(surface(
             dot,
             dot.size.x * 0.5,
             desc.presence.map_or(Token::SUCCESS, Presence::token),
             desc.z + 3,
-        ));
+        )
+        .with_corner_exempt());
     }
 
     let mut a11y = A11yNode::new(Role::Image, desc.name.clone(), desc.rect);
@@ -234,7 +236,7 @@ pub fn emit_avatar(
         payloads,
         hit: Some(
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
-                .with_shape(Shape::Rounded { radii: [radius; 4] })
+                .with_shape(Shape::Rounded { radii: [radius; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Default),
         ),
         a11y: Some(a11y),
@@ -348,15 +350,16 @@ pub fn emit_avatar_group(
             continue;
         };
         let ring = rect.inflate(2.0);
-        primitives.push(surface(ring, ring.size.x * 0.5, Token::SURFACE, group.z));
-        primitives.push(surface(rect, rect.size.x * 0.5, avatar.fill, group.z + 1));
+        primitives.push(surface(ring, ring.size.x * 0.5, Token::SURFACE, group.z).with_corner_exempt());
+        primitives.push(surface(rect, rect.size.x * 0.5, avatar.fill, group.z + 1).with_corner_exempt());
         if let Some(dot) = avatar.presence_rect() {
             primitives.push(surface(
                 dot,
                 dot.size.x * 0.5,
                 avatar.presence.map_or(Token::SUCCESS, Presence::token),
                 group.z + 2,
-            ));
+            )
+            .with_corner_exempt());
         }
         if let Some(member) = member_glyphs.get(index) {
             glyphs(
@@ -374,7 +377,8 @@ pub fn emit_avatar_group(
             rect.size.x * 0.5,
             Token::SURFACE_SUNKEN,
             group.z,
-        ));
+        )
+        .with_corner_exempt());
         glyphs(
             overflow_glyphs,
             Token::TEXT_SECONDARY,

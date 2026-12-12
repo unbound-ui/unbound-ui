@@ -43,14 +43,16 @@ pub use unbound_settings::{
     PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor,
     PromptDisplayPlacement, PromptSuppressionScope, PromptsAndBehaviorSettings,
     SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_DEVTOOLS_OPEN_KEY,
-    SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_BACKDROP_KEY,
-    SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
+    SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SEARCH_INPUT_KEY,
+    SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
+    SETTINGS_SELECT_CORNER_SCALE_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
     SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
-    SETTINGS_THEME_CARD_DARK_KEY, SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
-    SETTINGS_THEME_CARD_LIGHT_KEY, SETTINGS_THEME_CARD_SYSTEM_KEY, SLIDESHOW_INTERVAL_PRESETS,
-    SettingsActionDecoder, SettingsEvent, SettingsExtensionSlot, SettingsItemMeta,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsRenderHooks,
-    SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewBuilderExt,
+    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_THEME_CARD_DARK_KEY,
+    SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
+    SETTINGS_THEME_CARD_SYSTEM_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
+    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
+    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewBuilderExt,
     SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event,
     backdrop_preference_to_window_backdrop, decode_action_key, encode_action_key, format_hex_rgb,
     parse_hex_rgb, render_builtin_module_cards, render_builtin_module_cards_with_hooks,
@@ -59,10 +61,11 @@ pub use unbound_settings::{
     window_close_prompt_descriptor,
 };
 pub use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings,
-    DEFAULT_BACKGROUND_BLUR_STRENGTH, FontSettings, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings,
-    ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerContext, CornerOverride,
+    CornerPreset, CornerRadiusScale, CornerRole, CornerSettings, DEFAULT_BACKGROUND_BLUR_STRENGTH,
+    FontSettings, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings, ReducedMotionMode, ResolvedCorner,
+    SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
+    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WindowCornerTier, background_blur_radius,
     compute_readability_scrim, compute_readability_scrim_for_surface,
     resolve_effective_backdrop_preference,
 };
@@ -935,6 +938,87 @@ impl SettingsCanvasView {
             CanvasAction::Emit(SettingsEvent::ShowAccentOnTitleBarChanged(
                 !self.state.appearance.show_accent_on_title_bar,
             )),
+        );
+
+        // 圆角系统曲率预设选择行。
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.corner_label,
+            Some("appearance.corner_system"),
+            &[
+                (
+                    strings.corner_preset_sharp,
+                    self.state.appearance.corner.preset == CornerPreset::Sharp,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::Sharp)),
+                ),
+                (
+                    strings.corner_preset_css_round,
+                    self.state.appearance.corner.preset == CornerPreset::CssRound,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::CssRound)),
+                ),
+                (
+                    strings.corner_preset_xiaomi,
+                    self.state.appearance.corner.preset == CornerPreset::XiaomiAlive,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(
+                        CornerPreset::XiaomiAlive,
+                    )),
+                ),
+                (
+                    strings.corner_preset_ios,
+                    self.state.appearance.corner.preset == CornerPreset::IosSquircle,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(
+                        CornerPreset::IosSquircle,
+                    )),
+                ),
+                (
+                    strings.corner_preset_custom,
+                    self.state.appearance.corner.preset == CornerPreset::Custom,
+                    CanvasAction::Emit(SettingsEvent::CornerPresetChanged(CornerPreset::Custom)),
+                ),
+            ],
+        );
+
+        // 圆角尺度选择行。
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.corner_radius_scale_label,
+            Some("appearance.corner_system"),
+            &[
+                (
+                    strings.corner_scale_none,
+                    self.state.appearance.corner.radius_scale == CornerRadiusScale::None,
+                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
+                        CornerRadiusScale::None,
+                    )),
+                ),
+                (
+                    strings.corner_scale_compact,
+                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Compact,
+                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
+                        CornerRadiusScale::Compact,
+                    )),
+                ),
+                (
+                    strings.corner_scale_standard,
+                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Standard,
+                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
+                        CornerRadiusScale::Standard,
+                    )),
+                ),
+                (
+                    strings.corner_scale_generous,
+                    self.state.appearance.corner.radius_scale == CornerRadiusScale::Generous,
+                    CanvasAction::Emit(SettingsEvent::CornerRadiusScaleChanged(
+                        CornerRadiusScale::Generous,
+                    )),
+                ),
+            ],
         );
         y
     }

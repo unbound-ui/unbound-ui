@@ -167,7 +167,7 @@ pub fn emit_popover(
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, POPOVER_LAYER, u32::from(desc.z), rect)
-            .with_shape(unbound_input::Shape::Rounded { radii })
+            .with_shape(unbound_input::Shape::Rounded { radii, corner_n: 2.0 })
     });
     let a11y = unbound_a11y::A11yNode::new(accesskit::Role::GenericContainer, "", rect)
         .disabled(state.disabled);

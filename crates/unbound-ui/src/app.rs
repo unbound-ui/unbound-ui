@@ -472,6 +472,8 @@ enum PendingContextOp {
         maximized: bool,
         normal_bounds: Option<unbound_platform::ScreenRect>,
     },
+    SetCornerSettings(unbound_theme::CornerSettings),
+    SetCornerPreference(unbound_platform::WindowCornerPreference),
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -486,6 +488,8 @@ pub struct AppContext {
     system_accent: Option<unbound_math::Color>,
     transparency_enabled: bool,
     surface_style: unbound_theme::SurfaceStyle,
+    corner_settings: unbound_theme::CornerSettings,
+    pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     reduced_motion: bool,
     title_bar_height: f32,
     console_drawer_height: f32,
@@ -800,6 +804,54 @@ impl AppContext {
         }
         self.pending_ops
             .push(PendingContextOp::SetSurfaceStyle(style));
+    }
+
+    /// 读取当前全局圆角系统偏好设置。
+    #[must_use]
+    pub const fn corner_settings(&self) -> unbound_theme::CornerSettings {
+        self.corner_settings
+    }
+
+    /// 构造当前帧的全局圆角解析上下文。
+    #[must_use]
+    pub const fn corner_context(&self) -> unbound_theme::CornerContext {
+        unbound_theme::CornerContext::new(self.corner_settings)
+    }
+
+    /// 设置全局圆角系统偏好，并自动映射原生窗口圆角档位入队。
+    pub fn set_corner_settings(&mut self, settings: unbound_theme::CornerSettings) {
+        if self.corner_settings != settings {
+            self.corner_settings = settings;
+            self.dirty = true;
+            let pref = match settings.window_corner_tier() {
+                unbound_theme::WindowCornerTier::DoNotRound => {
+                    unbound_platform::WindowCornerPreference::DoNotRound
+                }
+                unbound_theme::WindowCornerTier::RoundSmall => {
+                    unbound_platform::WindowCornerPreference::RoundSmall
+                }
+                unbound_theme::WindowCornerTier::Round => {
+                    unbound_platform::WindowCornerPreference::Round
+                }
+            };
+            self.pending_corner_preference = Some(pref);
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetCornerSettings(settings));
+    }
+
+    /// 显式入队原生窗口圆角偏好变更。
+    pub fn set_corner_preference(&mut self, preference: unbound_platform::WindowCornerPreference) {
+        self.pending_corner_preference = Some(preference);
+        self.pending_ops
+            .push(PendingContextOp::SetCornerPreference(preference));
+    }
+
+    /// 取出待同步至原生窗口的圆角偏好变更。
+    pub fn take_pending_corner_preference(
+        &mut self,
+    ) -> Option<unbound_platform::WindowCornerPreference> {
+        self.pending_corner_preference.take()
     }
 
     fn build_scale_osd_desc(&self) -> unbound_widgets::ScaleOsdDesc {
@@ -1765,6 +1817,9 @@ impl<A: UnboundApp> RunnerHost<A> {
 
     /// 将高层 [`AppContext`] 排队的原生窗口几何与约束意图直接派发至底层 [`PlatformWindow`]。
     fn flush_window_ops(&mut self, window: &unbound_platform::NativeWindow) {
+        if let Some(pref) = self.ctx.take_pending_corner_preference() {
+            let _ = window.set_corner_preference(pref);
+        }
         if self.ctx.pending_ops.is_empty() {
             return;
         }
@@ -1786,6 +1841,9 @@ impl<A: UnboundApp> RunnerHost<A> {
                 } => {
                     window.set_maximized_with_bounds(maximized, normal_bounds);
                     self.ctx.window_maximized = window.is_maximized();
+                }
+                PendingContextOp::SetCornerPreference(pref) => {
+                    let _ = window.set_corner_preference(pref);
                 }
                 _ => {}
             }
@@ -1811,7 +1869,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
-            .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast);
+            .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast)
+            .with_corner_context(self.ctx.corner_context());
 
         match splash_phase {
             SplashPhase::Showing => {
@@ -3662,6 +3721,8 @@ fn run_app_headless<A: UnboundApp>(
         system_accent: None,
         transparency_enabled: true,
         surface_style: unbound_theme::SurfaceStyle::Acrylic,
+        corner_settings: unbound_theme::CornerSettings::default(),
+        pending_corner_preference: None,
         reduced_motion: true,
         title_bar_height,
         console_drawer_height: 0.0,
@@ -3948,6 +4009,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         system_accent: None,
         transparency_enabled: true,
         surface_style: unbound_theme::SurfaceStyle::Acrylic,
+        corner_settings: unbound_theme::CornerSettings::default(),
+        pending_corner_preference: None,
         reduced_motion: false,
         title_bar_height,
         console_drawer_height: 0.0,
@@ -4075,6 +4138,8 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             system_accent: None,
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
+            corner_settings: unbound_theme::CornerSettings::default(),
+            pending_corner_preference: None,
             reduced_motion: false,
             title_bar_height,
             console_drawer_height: 0.0,
@@ -4133,6 +4198,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.theme = rt_ctx.theme;
         self.ui_ctx.transparency_enabled = rt_ctx.transparency_enabled();
         self.ui_ctx.surface_style = rt_ctx.surface_style();
+        self.ui_ctx.corner_settings = rt_ctx.corner_settings();
         self.ui_ctx.window_focused = rt_ctx.window_focused;
         self.ui_ctx.window_maximized = rt_ctx.window_maximized;
         self.ui_ctx.supports_global_window_positioning =
@@ -4190,6 +4256,12 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                     normal_bounds,
                 } => {
                     rt_ctx.set_window_maximized_with_bounds(maximized, normal_bounds);
+                }
+                PendingContextOp::SetCornerSettings(settings) => {
+                    rt_ctx.set_corner_settings(settings);
+                }
+                PendingContextOp::SetCornerPreference(pref) => {
+                    rt_ctx.set_corner_preference(pref);
                 }
             }
         }
@@ -4338,6 +4410,8 @@ mod tests {
             system_accent: None,
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
+            corner_settings: unbound_theme::CornerSettings::default(),
+            pending_corner_preference: None,
             reduced_motion: true,
             title_bar_height: 32.0,
             console_drawer_height: 0.0,
@@ -4679,6 +4753,8 @@ mod tests {
             system_accent: None,
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
+            corner_settings: unbound_theme::CornerSettings::default(),
+            pending_corner_preference: None,
             reduced_motion: true,
             title_bar_height: 32.0,
             console_drawer_height: 0.0,

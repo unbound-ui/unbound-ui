@@ -136,6 +136,7 @@ fn transparent_clear_alpha_zero_acrylic_erases_sharp_underlying_strokes_and_pres
         luminosity_opacity: 0.72,
         noise_opacity: 0.0,
         saturation: 1.0,
+        corner_n: unbound_math::corner::CORNER_N_ROUND,
     }];
     let overlay_scene = build_scene(width, height, &prims, &transforms, &backdrops, 2);
     renderer.render(&overlay_scene).expect("overlay render");
@@ -249,6 +250,7 @@ fn opaque_background_acrylic_preserves_full_alpha_and_blurs_checkerboard() {
         luminosity_opacity: 0.72,
         noise_opacity: 0.0,
         saturation: 1.0,
+        corner_n: unbound_math::corner::CORNER_N_ROUND,
     }];
     let overlay_scene = build_scene(width, height, &prims, &transforms, &backdrops, 2);
     renderer.render(&overlay_scene).expect("overlay render");
@@ -309,6 +311,7 @@ fn pure_blur_fallback_premultiplied_output_eliminates_sharp_dst_on_transparent_b
         luminosity_opacity: 0.0,
         noise_opacity: 0.0,
         saturation: 0.0,
+        corner_n: unbound_math::corner::CORNER_N_ROUND,
     }];
     let scene = build_scene(width, height, &prims, &transforms, &backdrops, 1);
     renderer.render(&scene).expect("pure blur render");

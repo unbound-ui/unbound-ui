@@ -9,7 +9,7 @@
 //
 //   Prim          64B  (align 64)
 //   Transform     32B  (align 16)
-//   ClipNode      64B  (align 16)
+//   ClipNode      80B  (align 16)
 //   Payload       48B  (align 16)
 //   PushConstants 72B
 // ---------------------------------------------------------------------------
@@ -52,6 +52,7 @@
 #define FLAG_DIRECT_RGBA_FILL   (1u << 12)
 #define FLAG_DIRECT_RGBA_BORDER (1u << 13)
 #define FLAG_CHECKERBOARD       (1u << 14)
+#define FLAG_CORNER_EXEMPT      (1u << 15)
 #define FLAG_GRADIENT_ANY       (FLAG_GRADIENT_LINEAR | FLAG_GRADIENT_RADIAL)
 #define GRADIENT_FLAG_DIRECT_RGBA 1u
 
@@ -158,16 +159,16 @@ struct Transform {
     uint  flags;
 };
 
-// 先放 `vec4` 再放两个 `uvec2`。在 std430 中 `vec4` 必须 16 字节对齐，若交错排布
-// 会将第二个 `vec4` 推至偏移 48，导致结构体步长变为 80 字节；而 Rust 侧 `repr(C)`
-// 镜像（`GpuClipNode`）的 `radii_0` 为 2 字节对齐的 `[u16; 4]`，总长仍为 64 字节。
-// 将宽成员集中放置可使两侧布局一致；`data.rs` 中通过单元测试锁定了这些偏移量。
+// 先放三个 `vec4` 再放 `uvec2` 与 `corner_n`，确保 std430 与 Rust `repr(C)` 镜像
+// （`GpuClipNode`，80B）按字节严格一致；`data.rs` 中通过单元测试锁定了全部偏移量与成员顺序。
 struct ClipNode {
     vec4  aabb;      // chunk 局部坐标 (min_x, min_y, max_x, max_y)
     vec4  rounded0;  // (center_x, center_y, half_w, half_h)
     vec4  rounded1;
     uvec2 radii0;    // 4 × f16
     uvec2 radii1;
+    vec2  corner_n;  // 槽位 0 与槽位 1 的超椭圆指数（默认 2.0）
+    uvec2 _pad;      // 16 字节对齐填充
 };
 
 struct Payload {
@@ -274,6 +275,34 @@ float unpack_opacity(uint z_opacity) {
     return float(z_opacity & 0xFFFFu) / 65535.0;
 }
 
+// 从 `type_flags` bits 8..=9 解包 2-bit 混合模式（与 Rust `BlendMode` 严格镜像）。
+uint unpack_blend_mode(uint type_flags) {
+    return (type_flags >> 8) & 0x03u;
+}
+
+// 将 6-bit 超椭圆圆角码值解码为指数 `n`（与 Rust `unbound_math::corner::decode_corner_n_u6` 严格一致）。
+float decode_corner_n_u6(uint code) {
+    uint c = code & 0x3Fu;
+    if (c == 0u) {
+        return 2.0;
+    }
+    if (c == 1u) {
+        return 1.0;
+    }
+    if (c == 2u) {
+        return 3.0;
+    }
+    if (c == 3u) {
+        return 4.5;
+    }
+    return clamp(exp2(float(c - 4u) / 59.0 * 3.32192809), 1.0, 10.0);
+}
+
+// 从 `type_flags` bits 10..=15 解包超椭圆指数 `n`。
+float unpack_corner_n(uint type_flags) {
+    return decode_corner_n_u6((type_flags >> 10) & 0x3Fu);
+}
+
 vec4 theme_color(uint token) {
     LutBuf lut = LutBuf(pc.theme_lut_bda);
     uvec2 e = lut.e[token];
@@ -351,6 +380,41 @@ float sd_rounded_box(vec2 p, vec2 half_size, vec4 radii) {
     // 钳制半径，防止对角圆角重叠导致 SDF 内外翻转。
     r = min(r, min(half_size.x, half_size.y));
     vec2 q = abs(p) - half_size + vec2(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
+}
+
+// 具有四个独立圆角半径与超椭圆指数 `n` 的圆角矩形 SDF，与 Rust `unbound_math::sd_superellipse_box` 严格一致。
+float sd_superellipse_box(vec2 p, vec2 half_size, vec4 radii, float n) {
+    // 选取 `p` 所在象限对应的圆角半径。
+    float r = (p.x > 0.0)
+        ? ((p.y > 0.0) ? radii.z : radii.y)   // 右下 / 右上
+        : ((p.y > 0.0) ? radii.w : radii.x);  // 左下 / 左上
+    // 钳制半径，防止对角圆角重叠导致 SDF 内外翻转。
+    r = clamp(r, 0.0, max(min(half_size.x, half_size.y), 0.0));
+    vec2 q = abs(p) - half_size + vec2(r);
+    // 退化为直角或标准 L2 圆弧（n == 2）时走零开销 `length()` 快速路径。
+    if (r <= 1e-4 || n <= 0.0 || abs(n - 2.0) < 1e-3) {
+        return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
+    }
+    if (q.x > 0.0 && q.y > 0.0) {
+        float nc = clamp(n, 1.0, 10.0);
+        vec2 u = q / r;
+        float m = max(u.x, u.y);
+        if (m <= 1e-6) {
+            return -r;
+        }
+        vec2 t = u / m;
+        // `t` 最大分量为 1，按 `m` 归一化后求幂可避免大 `n` 下溢出。
+        float sum_t = pow(max(t.x, 0.0), nc) + pow(max(t.y, 0.0), nc);
+        float norm_t = pow(max(sum_t, 1e-12), 1.0 / nc);
+        float l = m * norm_t;
+        // 解析梯度模长归一化：`nc == 1.0`（Bevel）时梯度恒为 `(1, 1)`，避免 `pow(0, 0)` 未定义行为。
+        vec2 grad = (nc <= 1.0001)
+            ? vec2(1.0)
+            : pow(max(t / max(norm_t, 1e-6), vec2(1e-6)), vec2(nc - 1.0));
+        float g = length(grad);
+        return r * (l - 1.0) / max(g, 1e-4);
+    }
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
 }
 

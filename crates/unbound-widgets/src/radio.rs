@@ -279,7 +279,8 @@ pub fn emit_radio(
         RADIO_STROKE,
         0.0,
         z,
-    ));
+    )
+    .with_corner_exempt());
 
     // 中心圆点：居中的较小圆形。
     if desc.selected {
@@ -298,7 +299,8 @@ pub fn emit_radio(
                 tokens.dot
             },
             z,
-        ));
+        )
+        .with_corner_exempt());
     }
 
     let label_color = if state.disabled {
@@ -319,12 +321,14 @@ pub fn emit_radio(
         2.0,
         z,
         state.focused,
-    ));
+    )
+    .with_corner_exempt());
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
             .with_shape(Shape::Rounded {
                 radii: [desc.size * 0.5; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });

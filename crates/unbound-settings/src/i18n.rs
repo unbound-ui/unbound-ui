@@ -113,6 +113,36 @@ pub struct SettingsStrings {
     pub backdrop_acrylic: &'static str,
     /// 后景材质：无。
     pub backdrop_none: &'static str,
+    /// 圆角系统折叠卡标题。
+    pub corner_label: &'static str,
+    /// 圆角系统折叠卡说明。
+    pub corner_description: &'static str,
+    /// 圆角预设：无圆角（直角）。
+    pub corner_preset_sharp: &'static str,
+    /// 圆角预设：标准圆角（CSS n=2）。
+    pub corner_preset_css_round: &'static str,
+    /// 圆角预设：小米超椭圆（n=3）。
+    pub corner_preset_xiaomi: &'static str,
+    /// 圆角预设：iOS 连续圆角（n=4.5）。
+    pub corner_preset_ios: &'static str,
+    /// 圆角预设：自定义。
+    pub corner_preset_custom: &'static str,
+    /// 圆角尺度行标题。
+    pub corner_radius_scale_label: &'static str,
+    /// 圆角尺度行说明。
+    pub corner_radius_scale_description: &'static str,
+    /// 圆角尺度：无。
+    pub corner_scale_none: &'static str,
+    /// 圆角尺度：紧凑。
+    pub corner_scale_compact: &'static str,
+    /// 圆角尺度：标准。
+    pub corner_scale_standard: &'static str,
+    /// 圆角尺度：宽松。
+    pub corner_scale_generous: &'static str,
+    /// 连续曲率滑块标题。
+    pub corner_curvature_label: &'static str,
+    /// 超椭圆与 OS 窗口 DWM 离散档位说明文案。
+    pub corner_curvature_note: &'static str,
 
     // ── 背景模块选项标签 ──
     /// 背景模式标题。
@@ -518,6 +548,21 @@ impl SettingsStrings {
         backdrop_tabbed: "Mica Alt (Tabbed)",
         backdrop_acrylic: "Acrylic",
         backdrop_none: "None (Solid)",
+        corner_label: "Corner system",
+        corner_description: "Choose global corner curve preset, radius scale, or superellipse curvature",
+        corner_preset_sharp: "None (Sharp)",
+        corner_preset_css_round: "Standard (CSS n=2)",
+        corner_preset_xiaomi: "Xiaomi Superellipse (n=3)",
+        corner_preset_ios: "iOS Continuous (n=4.5)",
+        corner_preset_custom: "Custom",
+        corner_radius_scale_label: "Corner radius scale",
+        corner_radius_scale_description: "Scale corner radius across cards, controls, and overlays",
+        corner_scale_none: "None",
+        corner_scale_compact: "Compact",
+        corner_scale_standard: "Standard",
+        corner_scale_generous: "Generous",
+        corner_curvature_label: "Superellipse curvature (n)",
+        corner_curvature_note: "Rendered via superellipse |x|^n + |y|^n = 1. Native OS window frame corners remain bounded by discrete DWM tiers (sharp / small / round).",
 
         background_mode_label: "Personalize your background",
         background_follow_desktop: "Follow desktop",
@@ -748,6 +793,21 @@ impl SettingsStrings {
         backdrop_tabbed: "云母替代 (Tabbed)",
         backdrop_acrylic: "亚克力 (Acrylic)",
         backdrop_none: "无（纯色）",
+        corner_label: "圆角系统",
+        corner_description: "调整全局圆角曲率预设、圆角尺度或超椭圆连续曲率",
+        corner_preset_sharp: "无圆角（直角）",
+        corner_preset_css_round: "标准圆角 (CSS n=2)",
+        corner_preset_xiaomi: "小米超椭圆 (n=3)",
+        corner_preset_ios: "iOS 连续圆角 (n=4.5)",
+        corner_preset_custom: "自定义",
+        corner_radius_scale_label: "圆角尺度",
+        corner_radius_scale_description: "缩放卡片、控件与浮层的全局圆角半径",
+        corner_scale_none: "无",
+        corner_scale_compact: "紧凑",
+        corner_scale_standard: "标准",
+        corner_scale_generous: "宽松",
+        corner_curvature_label: "连续曲率 (n)",
+        corner_curvature_note: "基于超椭圆方程 |x|^n + |y|^n = 1 渲染。OS 原生窗口边框受 DWM 离散档位（直角 / 小圆角 / 标准圆角）限制。",
 
         background_mode_label: "个性化设置背景",
         background_follow_desktop: "跟随桌面",

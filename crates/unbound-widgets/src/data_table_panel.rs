@@ -296,6 +296,7 @@ pub fn emit_data_table_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(
                 Shape::Rounded {
                     radii: [TABLE_RADIUS; 4],
+                    corner_n: 2.0,
                 },
             )
         }),

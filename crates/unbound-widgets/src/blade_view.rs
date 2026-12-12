@@ -204,6 +204,7 @@ pub fn emit_blade_view(
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
                     radii: [BLADE_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         }),

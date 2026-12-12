@@ -1067,6 +1067,10 @@ pub(crate) mod win32 {
     }
 
     /// 单独为窗口应用 Win11 DWM 圆角偏好，并同步更新每窗配置记录。
+    ///
+    /// 若窗口当前处于 [`WindowBackdropMaterial::Transparent`] 模式，仍会更新每窗配置
+    /// 以便退出透明模式后恢复，但实际写入 DWM 的圆角策略保持强制
+    /// [`crate::window::WindowCornerPreference::DoNotRound`]。
     pub fn set_window_corner_preference(
         hwnd: isize,
         preference: crate::window::WindowCornerPreference,
@@ -1081,8 +1085,15 @@ pub(crate) mod win32 {
             let entry = map.entry(hwnd).or_default();
             entry.corner_preference = preference;
         }
+        let is_transparent_backdrop = subclass_metrics(hwnd).is_some_and(|metrics| {
+            metrics.backdrop_extended.load(Ordering::Acquire)
+                && metrics.backdrop_material_raw.load(Ordering::Acquire)
+                    == WindowBackdropMaterial::Transparent.dwm_backdrop_type_raw()
+        });
+        let effective_corner =
+            super::resolve_runtime_corner_preference(preference, is_transparent_backdrop);
         let hwnd_ptr = hwnd_from_isize(hwnd);
-        let corner_pref = to_dwm_corner_preference(preference);
+        let corner_pref = to_dwm_corner_preference(effective_corner);
         unsafe {
             DwmSetWindowAttribute(
                 hwnd_ptr,
@@ -1953,6 +1964,23 @@ pub const fn resolve_backdrop_corner_preference(
     }
 }
 
+/// 解析运行时动态设置窗口圆角偏好时实际应写入 DWM 的策略。
+///
+/// 当窗口处于 [`WindowBackdropMaterial::Transparent`] 模式时强制维持
+/// [`crate::window::WindowCornerPreference::DoNotRound`]，避免系统圆角遮罩裁切透明异形窗口；
+/// 非透明模式下按请求原样下发。
+#[must_use]
+pub const fn resolve_runtime_corner_preference(
+    preference: crate::window::WindowCornerPreference,
+    is_transparent_backdrop: bool,
+) -> crate::window::WindowCornerPreference {
+    if is_transparent_backdrop {
+        crate::window::WindowCornerPreference::DoNotRound
+    } else {
+        preference
+    }
+}
+
 /// 设置 Windows 11 DWM 系统背景材质（`DWMWA_SYSTEMBACKDROP_TYPE = 38`），
 /// 并同步调整 `DwmExtendFrameIntoClientArea` 边距以确保材质真正覆盖客户区。
 pub fn set_window_backdrop(hwnd: isize, material: WindowBackdropMaterial) -> bool {
@@ -2154,6 +2182,16 @@ mod tests {
                 resolve_backdrop_corner_preference(WindowBackdropMaterial::Transparent, preferred),
                 WindowCornerPreference::DoNotRound,
                 "Transparent must always force DWMWCP_DONOTROUND regardless of {preferred:?}"
+            );
+            assert_eq!(
+                resolve_runtime_corner_preference(preferred, true),
+                WindowCornerPreference::DoNotRound,
+                "runtime corner update under Transparent must force DWMWCP_DONOTROUND for {preferred:?}"
+            );
+            assert_eq!(
+                resolve_runtime_corner_preference(preferred, false),
+                preferred,
+                "runtime corner update under non-Transparent must pass through {preferred:?}"
             );
         }
         for non_transparent in [

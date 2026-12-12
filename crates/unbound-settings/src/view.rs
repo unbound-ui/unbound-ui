@@ -20,17 +20,18 @@ use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
-    MotionSettings, ReducedMotionMode, SurfaceStyle, ThemeKind, ThemePreference, Token,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale, typography,
+    AccentBrand, BackgroundFit, BackgroundMode, CornerPreset, CornerRadiusScale, CornerRole,
+    FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, ReducedMotionMode, SurfaceStyle,
+    ThemeKind, ThemePreference, Token, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    step_ui_scale, typography,
 };
 use unbound_widgets::primitive::{focus_ring, instance, outlined};
 use unbound_widgets::{
     AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat,
     ColorPickerDesc, ColorPickerState, ControlState, PathPickerDesc, PointerPhase,
     PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc,
-    Severity, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget,
-    WidgetIcon, WidgetInputEvent, WidgetOutput,
+    Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc,
+    UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput,
 };
 
 use unbound_app::i18n::Locale;
@@ -148,6 +149,8 @@ pub const SETTINGS_ACCENT_COLOR_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_F
 pub const SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 8);
 /// 本地离线安装包可选 SHA-256 输入框确定性节点键。
 pub const SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 9);
+/// 圆角系统自定义连续曲率滑块（`1.0..=10.0`）确定性节点键。
+pub const SETTINGS_SLIDER_CORNER_N_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 10);
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
@@ -217,6 +220,11 @@ pub const SETTINGS_SELECT_WINDOW_CLOSE_KEY: u64 = encode_action_key(KIND_SELECT_
 /// UI 调试工具（DevTools）策略下拉选择框确定性键。
 pub const SETTINGS_SELECT_DEVTOOLS_POLICY_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 25 << 16);
+/// 圆角系统曲率预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_CORNER_PRESET_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 26 << 16);
+/// 圆角系统尺度下拉选择框确定性键。
+pub const SETTINGS_SELECT_CORNER_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 27 << 16);
 /// 清空全部通用弹窗决策按钮确定性键（所见即所清，不含 `DedicatedControl` 项）。
 pub const SETTINGS_PROMPT_CLEAR_ALL_KEY: u64 = encode_action_key(KIND_PROMPT_DECISION_CLEAR_ALL, 0);
 /// UI 调试工具「打开 (F12)」按钮确定性键。
@@ -246,6 +254,8 @@ pub const SETTINGS_EXPANDER_RELEASE_NOTES_KEY: u64 = encode_action_key(KIND_EXPA
 pub const SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 3);
 /// 更新「从本地安装包更新」折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 4);
+/// 圆角系统折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 5);
 
 /// 计算指定索引 URL 镜像重写规则折叠卡的确定性节点键。
 #[must_use]
@@ -627,6 +637,9 @@ impl SettingsActionDecoder {
                         }
                     }
                 }
+                if let Some(n) = ctx.slider_value(SETTINGS_SLIDER_CORNER_N_KEY) {
+                    view_state.corner_custom_n_input = n;
+                }
             }
         }
         if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Network) {
@@ -702,6 +715,27 @@ impl SettingsActionDecoder {
                 _ => return None,
             };
             return Some(SettingsEvent::SurfaceStyleChanged(style));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_CORNER_PRESET_KEY, 5) {
+            let preset = match idx {
+                0 => CornerPreset::Sharp,
+                1 => CornerPreset::CssRound,
+                2 => CornerPreset::XiaomiAlive,
+                3 => CornerPreset::IosSquircle,
+                4 => CornerPreset::Custom,
+                _ => return None,
+            };
+            return Some(SettingsEvent::CornerPresetChanged(preset));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_CORNER_SCALE_KEY, 4) {
+            let scale = match idx {
+                0 => CornerRadiusScale::None,
+                1 => CornerRadiusScale::Compact,
+                2 => CornerRadiusScale::Standard,
+                3 => CornerRadiusScale::Generous,
+                _ => return None,
+            };
+            return Some(SettingsEvent::CornerRadiusScaleChanged(scale));
         }
         if let Some(idx) = match_idx(SETTINGS_SELECT_BACKDROP_KEY, 4) {
             let kind = match idx {
@@ -940,6 +974,15 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_EXPANDER_ACCENT_KEY {
             view_state.toggle_section("appearance.accent");
             return None;
+        }
+        if action_key == SETTINGS_EXPANDER_CORNER_KEY {
+            view_state.toggle_section("appearance.corner_system");
+            return None;
+        }
+        if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
+            return Some(SettingsEvent::CornerCustomNChanged(
+                view_state.corner_custom_n_input,
+            ));
         }
         if action_key == SETTINGS_ACCENT_COLOR_PICKER_KEY {
             let rgb = parse_hex_rgb(&view_state.hex_input)?;
@@ -1567,7 +1610,10 @@ impl UiWidget for HexColorSwatchWidget {
 
         let hit = (!control.disabled).then(|| {
             HitRegion::new(node, 1, u32::from(z), rect)
-                .with_shape(Shape::Rounded { radii: [radius; 4] })
+                .with_shape(Shape::Rounded {
+                    radii: [radius; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
         });
         let mut a11y = A11yNode::new(Role::Button, self.label.clone(), rect)
@@ -1742,7 +1788,7 @@ fn render_sidebar(
                         .width(Dim::percent(100.0))
                         .padding(Edges::all(6.0))
                         .gap(4.0)
-                        .radius(typography::geometry::CARD_RADIUS)
+                        .radius(CornerRole::Card.base_radius())
                         .fill_token(u32::from(Token::CARD_BG.raw()))
                         .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
                     res_desc.flex_shrink = 0.0;
@@ -2231,7 +2277,7 @@ pub fn render_theme_preview_card_selector(
         .width(Dim::percent(100.0))
         .padding(Edges::ltrb(16.0, 14.0, 16.0, 16.0))
         .gap(12.0)
-        .radius(typography::geometry::CARD_RADIUS)
+        .radius(CornerRole::Card.base_radius())
         .fill_token(u32::from(Token::CARD_BG.raw()))
         .border(u32::from(border_token.raw()), border_width);
     container_desc.flex_shrink = 0.0;
@@ -2626,6 +2672,122 @@ fn render_appearance_module(
                         });
                     },
                 );
+            },
+        );
+    });
+
+    // 圆角系统可动画折叠卡片（Win11 规范：折叠头内置曲率预设下拉框，展开体提供尺度、超椭圆曲率滑块与 DWM 档位说明）。
+    let corner_settings = state.appearance.corner;
+    let corner_expanded = view_state.is_section_expanded("appearance.corner_system")
+        || hl("appearance.corner_system");
+    let effective_n = corner_settings.effective_n();
+    let css_k = corner_settings.css_k();
+    col.unscoped(|ui| {
+        ui.settings_expander_with_header_control_and_icon_slot(
+            SETTINGS_EXPANDER_CORNER_KEY,
+            SettingsIconSlot::fluent(FluentIcon::Square),
+            strings.corner_label,
+            strings.corner_description,
+            corner_expanded,
+            |header_right| {
+                let options = vec![
+                    strings.corner_preset_sharp.to_owned(),
+                    strings.corner_preset_css_round.to_owned(),
+                    strings.corner_preset_xiaomi.to_owned(),
+                    strings.corner_preset_ios.to_owned(),
+                    strings.corner_preset_custom.to_owned(),
+                ];
+                let selected = match corner_settings.preset {
+                    CornerPreset::Sharp => 0,
+                    CornerPreset::CssRound => 1,
+                    CornerPreset::XiaomiAlive => 2,
+                    CornerPreset::IosSquircle => 3,
+                    CornerPreset::Custom => 4,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                header_right.unscoped(|u| {
+                    u.select_action(SETTINGS_SELECT_CORNER_PRESET_KEY, desc, |idx| {
+                        let preset = match idx {
+                            0 => CornerPreset::Sharp,
+                            2 => CornerPreset::XiaomiAlive,
+                            3 => CornerPreset::IosSquircle,
+                            4 => CornerPreset::Custom,
+                            _ => CornerPreset::CssRound,
+                        };
+                        SettingsEvent::CornerPresetChanged(preset)
+                    });
+                });
+            },
+            |card| {
+                // 圆角尺度选择行（无 / 紧凑 / 标准 / 宽松）。
+                card.row(
+                    mix_key(mod_key, 0x31),
+                    strings.corner_radius_scale_label,
+                    strings.corner_radius_scale_description,
+                    |right, _| {
+                        let options = vec![
+                            strings.corner_scale_none.to_owned(),
+                            strings.corner_scale_compact.to_owned(),
+                            strings.corner_scale_standard.to_owned(),
+                            strings.corner_scale_generous.to_owned(),
+                        ];
+                        let selected = match corner_settings.radius_scale {
+                            CornerRadiusScale::None => 0,
+                            CornerRadiusScale::Compact => 1,
+                            CornerRadiusScale::Standard => 2,
+                            CornerRadiusScale::Generous => 3,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|u| {
+                            u.select_action(SETTINGS_SELECT_CORNER_SCALE_KEY, desc, |idx| {
+                                let scale = match idx {
+                                    0 => CornerRadiusScale::None,
+                                    1 => CornerRadiusScale::Compact,
+                                    3 => CornerRadiusScale::Generous,
+                                    _ => CornerRadiusScale::Standard,
+                                };
+                                SettingsEvent::CornerRadiusScaleChanged(scale)
+                            });
+                        });
+                    },
+                );
+
+                // 连续曲率滑块（1.0..=10.0，步进 0.1，实时展示 n 与 CSS superellipse(K)）。
+                card.custom_row(mix_key(mod_key, 0x32), |row| {
+                    row.col_stretch(mix_key(mod_key, 0x320), 6.0, |inner| {
+                        let readout = format!(
+                            "{} — n = {:.2} · CSS superellipse({:.2})",
+                            strings.corner_curvature_label, effective_n, css_k
+                        );
+                        inner.text_muted(
+                            mix_key(mod_key, 0x321),
+                            readout,
+                            typography::font_size::CAPTION,
+                        );
+                        inner.unscoped(|u| {
+                            let slider = SliderDesc::new(
+                                Rect::ZERO,
+                                strings.corner_curvature_label,
+                                effective_n,
+                                1.0,
+                                10.0,
+                            )
+                            .with_step(0.1);
+                            u.slider(SETTINGS_SLIDER_CORNER_N_KEY, slider);
+                        });
+                    });
+                });
+
+                // 超椭圆方程与 OS 窗口 DWM 离散档位说明文案。
+                card.custom_row(mix_key(mod_key, 0x33), |row| {
+                    row.text_muted(
+                        mix_key(mod_key, 0x330),
+                        strings.corner_curvature_note,
+                        typography::font_size::CAPTION,
+                    );
+                });
             },
         );
     });
@@ -3565,7 +3727,7 @@ fn render_network_module(
             .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
             .gap(12.0)
             .align(Align::Center)
-            .radius(typography::geometry::CARD_RADIUS)
+            .radius(CornerRole::Card.base_radius())
             .fill_token(u32::from(Token::CARD_BG.raw()))
             .border(u32::from(Token::PRIMARY.raw()), 1.0);
         dirty_desc.flex_shrink = 0.0;

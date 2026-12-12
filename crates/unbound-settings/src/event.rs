@@ -7,9 +7,10 @@
 use std::collections::BTreeSet;
 
 use unbound_math::Rect;
+use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_theme::{
-    BackgroundSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, SurfaceStyle,
-    ThemePreference,
+    BackgroundSettings, CornerPreset, CornerRadiusScale, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
+    MotionSettings, SurfaceStyle, ThemePreference,
 };
 use unbound_widgets::{PersistKey, ScrollPersistence, ScrollableArea};
 
@@ -49,6 +50,12 @@ pub enum SettingsEvent {
     ThemeChanged(ThemePreference),
     /// 独立切换应用内部表面材质风格（Acrylic / Solid / Translucent / Flat，ADR-0085）。
     SurfaceStyleChanged(SurfaceStyle),
+    /// 切换全局圆角曲率预设（Sharp / CssRound / XiaomiAlive / IosSquircle / Custom）。
+    CornerPresetChanged(CornerPreset),
+    /// 切换全局圆角半径缩放尺度（None / Compact / Standard / Generous）。
+    CornerRadiusScaleChanged(CornerRadiusScale),
+    /// 拖动连续曲率滑块调整自定义超椭圆指数（自动切换至 `CornerPreset::Custom` 并钳制到 `[1.0, 10.0]`）。
+    CornerCustomNChanged(f32),
     /// 切换强调色来源（系统 / 品牌预设 / 自定义十六进制色）。
     AccentModeChanged(AccentMode),
     /// 切换窗口后景材质偏好（Mica / Tabbed / Acrylic / None）。
@@ -227,6 +234,8 @@ pub struct SettingsViewState {
     pub content_scroll: ScrollableArea,
     /// 窄窗口折叠导航抽屉当前是否展开。
     pub nav_drawer_open: bool,
+    /// 圆角系统自定义超椭圆曲率滑块的最新瞬态值缓冲。
+    pub corner_custom_n_input: f32,
 }
 
 impl Default for SettingsViewState {
@@ -263,6 +272,7 @@ impl Default for SettingsViewState {
             nav_scroll,
             content_scroll,
             nav_drawer_open: false,
+            corner_custom_n_input: CORNER_N_ROUND,
         }
     }
 }
@@ -346,6 +356,21 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
         SettingsEvent::SurfaceStyleChanged(style) => {
             state.appearance.surface_style = *style;
+        }
+        SettingsEvent::CornerPresetChanged(preset) => {
+            state.appearance.corner.preset = *preset;
+        }
+        SettingsEvent::CornerRadiusScaleChanged(scale) => {
+            state.appearance.corner.radius_scale = *scale;
+        }
+        SettingsEvent::CornerCustomNChanged(n) => {
+            let clamped = if n.is_finite() {
+                n.clamp(CORNER_N_MIN, CORNER_N_MAX)
+            } else {
+                CORNER_N_ROUND
+            };
+            state.appearance.corner.preset = CornerPreset::Custom;
+            state.appearance.corner.custom_n = clamped;
         }
         SettingsEvent::AccentModeChanged(mode) => {
             state.appearance.accent_mode = *mode;
@@ -515,6 +540,7 @@ pub fn apply_settings_to_context(
     // 通过统一纯函数解析运行期有效窗口后景（非 FollowDesktop 时挂起为 None 且不篡改持久化偏好）。
     let target_backdrop = state.effective_window_backdrop(ctx.theme, ctx.transparency_enabled());
     ctx.set_surface_style(state.appearance.surface_style);
+    ctx.set_corner_settings(state.appearance.corner);
     ctx.set_backdrop(Some(target_backdrop));
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
     ctx.set_ui_font_family(state.display.font.ui_font_family.clone());

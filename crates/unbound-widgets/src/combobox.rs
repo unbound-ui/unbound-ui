@@ -622,6 +622,7 @@ pub fn emit_combobox_trigger(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
                 radii: [COMBO_RADIUS; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });

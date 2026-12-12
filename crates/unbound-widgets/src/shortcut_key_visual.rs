@@ -236,6 +236,7 @@ pub fn emit_shortcut_key_visual_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(
                 Shape::Rounded {
                     radii: [CAP_RADIUS; 4],
+                    corner_n: 2.0,
                 },
             )
         }),

@@ -323,6 +323,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             recent_accent_colors: vec![0x00_78D4, 0xE8_1123],
             backdrop: BackdropPreferenceKind::Tabbed,
             show_accent_on_title_bar: true,
+            corner: unbound_theme::CornerSettings::default(),
         },
         background: BackgroundSettings {
             mode: BackgroundMode::Picture,
@@ -2649,4 +2650,114 @@ fn mirror_rule_expander_toggle_and_controls_decode_cleanly() {
         SettingsActionDecoder::decode(encode_action_key(0x00A7, 1), &state, &mut view_state, &registry),
         Some(SettingsEvent::NetworkSettingsDraftChanged(draft)) if draft.mirror_rules.len() == 1
     ));
+}
+
+#[test]
+fn corner_settings_legacy_json_deserializes_with_default() {
+    use unbound_theme::CornerSettings;
+
+    // 旧版 AppearanceSettings JSON 不含 corner 字段时必须平滑缺省回退至默认值。
+    let legacy_json = r#"{
+        "theme": "Dark",
+        "surface_style": "Acrylic",
+        "accent_mode": "System",
+        "recent_accent_colors": [],
+        "show_accent_on_title_bar": true,
+        "backdrop": "Mica"
+    }"#;
+    let parsed: AppearanceSettings = serde_json::from_str(legacy_json)
+        .expect("legacy AppearanceSettings JSON without corner must deserialize");
+    assert_eq!(parsed.corner, CornerSettings::default());
+}
+
+#[test]
+fn corner_events_reduce_preset_scale_and_custom_clamping() {
+    use unbound_theme::{CornerPreset, CornerRadiusScale};
+
+    let mut state = SettingsState::default();
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::CornerPresetChanged(CornerPreset::IosSquircle),
+    );
+    assert_eq!(state.appearance.corner.preset, CornerPreset::IosSquircle);
+    assert!((state.appearance.corner.effective_n() - 4.5).abs() < 1e-4);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::CornerRadiusScaleChanged(CornerRadiusScale::Compact),
+    );
+    assert_eq!(
+        state.appearance.corner.radius_scale,
+        CornerRadiusScale::Compact
+    );
+
+    // 拖动自定义曲率滑块自动切到 Custom 且钳制到 [1.0, 10.0]。
+    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(3.6));
+    assert_eq!(state.appearance.corner.preset, CornerPreset::Custom);
+    assert!((state.appearance.corner.custom_n - 3.6).abs() < 1e-4);
+
+    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(99.0));
+    assert!((state.appearance.corner.custom_n - 10.0).abs() < 1e-4);
+
+    apply_event(&mut state, &SettingsEvent::CornerCustomNChanged(0.2));
+    assert!((state.appearance.corner.custom_n - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn apply_settings_to_context_syncs_corner_and_window_preference() {
+    use unbound_platform::WindowCornerPreference;
+    use unbound_theme::{CornerPreset, CornerRadiusScale};
+
+    let mut state = SettingsState::default();
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+
+    // 直角模式 -> DoNotRound。
+    state.appearance.corner.preset = CornerPreset::Sharp;
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert!(ctx.surface_context().corner.settings.is_sharp());
+    assert_eq!(
+        ctx.take_pending_corner_preference(),
+        Some(WindowCornerPreference::DoNotRound)
+    );
+
+    // 紧凑尺度 + iOS 连续圆角 -> RoundSmall。
+    state.appearance.corner.preset = CornerPreset::IosSquircle;
+    state.appearance.corner.radius_scale = CornerRadiusScale::Compact;
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert_eq!(
+        ctx.take_pending_corner_preference(),
+        Some(WindowCornerPreference::RoundSmall)
+    );
+
+    // 标准尺度 + 小米超椭圆 -> Round。
+    state.appearance.corner.preset = CornerPreset::XiaomiAlive;
+    state.appearance.corner.radius_scale = CornerRadiusScale::Standard;
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.corner_settings(), state.appearance.corner);
+    assert_eq!(
+        ctx.take_pending_corner_preference(),
+        Some(WindowCornerPreference::Round)
+    );
+}
+
+#[test]
+fn bilingual_search_hits_corner_system_for_squircle_and_chinese() {
+    let registry = SettingsRegistry::with_default_modules();
+    for (query, locale) in [
+        ("squircle", Locale::EnUs),
+        ("superellipse", Locale::EnUs),
+        ("xiaomi", Locale::EnUs),
+        ("圆角", Locale::ZhCn),
+        ("超椭圆", Locale::ZhCn),
+    ] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 8);
+        assert!(
+            hits.iter().any(|h| h.item_id == "appearance.corner_system"
+                && h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)),
+            "query '{query}' ({locale:?}) must hit 'appearance.corner_system', got: {hits:?}"
+        );
+    }
 }

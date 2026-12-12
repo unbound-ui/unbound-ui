@@ -438,6 +438,7 @@ impl<A: Application> AppRuntime<A> {
                 )
                 .with_shape(unbound_input::Shape::Rounded {
                     radii: chrome.corner_radii,
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Default)
                 .with_block_ancestor_hover(true),

@@ -461,7 +461,7 @@ pub fn emit_curve_editor(
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: [8.0; 4] })
+            .with_shape(Shape::Rounded { radii: [8.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Crosshair)
     });
     let mut a11y = A11yNode::new(Role::Group, desc.label.clone(), rect)
@@ -541,7 +541,7 @@ pub fn emit_gradient_editor(
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
-            .with_shape(Shape::Rounded { radii: [6.0; 4] })
+            .with_shape(Shape::Rounded { radii: [6.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Crosshair)
     });
     let mut a11y = A11yNode::new(Role::Group, "gradient".to_owned(), rect)

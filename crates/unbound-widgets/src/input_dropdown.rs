@@ -860,6 +860,7 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
             HitRegion::new(kb_key, CONTROL_LAYER, 3, kb_rect)
                 .with_shape(Shape::Rounded {
                     radii: [INPUT_DROPDOWN_ROW_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer),
             A11yNode::new(Role::Button, "Keyboard shortcuts", kb_rect).clickable(),
@@ -1128,6 +1129,7 @@ where
             HitRegion::new(row_key, CONTROL_LAYER, 1, row_rect)
                 .with_shape(Shape::Rounded {
                     radii: [desc.style.row_radius; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(if item.enabled {
                     CursorKind::Pointer

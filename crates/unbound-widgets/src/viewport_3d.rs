@@ -1012,7 +1012,7 @@ where
 
     let hit = (desc.interactive && !state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: desc.radius })
+            .with_shape(Shape::Rounded { radii: desc.radius, corner_n: 2.0 })
             .with_cursor(CursorKind::Grab)
     });
 

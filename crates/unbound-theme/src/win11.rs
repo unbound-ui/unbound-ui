@@ -14,7 +14,8 @@ use unbound_math::color::{Color, Oklch};
 use crate::{Palette, ThemeKind, Token};
 
 /// Win11 列表/网格项选中态圆角半径（`4px`，对齐 Fluent `ControlCornerRadius = 4`）。
-pub const ITEM_SELECTED_CORNER_RADIUS: f32 = 4.0;
+#[deprecated(note = "use unbound_theme::CornerRole and CornerContext instead")]
+pub const ITEM_SELECTED_CORNER_RADIUS: f32 = crate::corner::CornerRole::ItemSelected.base_radius();
 
 /// 从 8 位 sRGB 分量构造调色板表项。
 fn c(r: u8, g: u8, b: u8, a: u8) -> Color {
@@ -629,6 +630,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(deprecated)]
     fn win11_dark_surface_layering_and_neutral_selection_tokens_match_spec() {
         let dark = dark();
         let light = light();

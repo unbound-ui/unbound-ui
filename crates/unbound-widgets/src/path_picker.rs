@@ -8,7 +8,8 @@
 
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
-use unbound_theme::typography::geometry::{CONTROL_RADIUS, INPUT_HEIGHT};
+use unbound_theme::CornerRole;
+use unbound_theme::typography::geometry::INPUT_HEIGHT;
 
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant};
 use crate::text_input::{TextInputDesc, ValidationState};
@@ -297,7 +298,7 @@ impl PathPickerDesc {
             browse_tooltip: "Browse...".to_owned(),
             browse_button_width: PATH_PICKER_BROWSE_BUTTON_WIDTH,
             gap: PATH_PICKER_GAP,
-            radius: CONTROL_RADIUS,
+            radius: CornerRole::Control.base_radius(),
             z: 700,
         }
     }

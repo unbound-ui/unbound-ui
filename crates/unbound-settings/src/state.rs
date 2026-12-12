@@ -8,8 +8,8 @@ use unbound_app::DevToolsPolicy;
 use unbound_app::prompt_decisions::PromptDecisionStore;
 use unbound_math::color::Color;
 use unbound_theme::{
-    AccentBrand, BackgroundSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
-    SurfaceStyle, ThemeKind, ThemePreference,
+    AccentBrand, BackgroundSettings, CornerSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
+    MotionSettings, SurfaceStyle, ThemeKind, ThemePreference,
 };
 
 use super::module::BuiltinSettingsModule;
@@ -117,7 +117,7 @@ pub const fn backdrop_preference_to_window_backdrop(
 }
 
 /// 外观与主题设置（兼容旧版 JSON 中已移除的 `transparency_enabled` 字段，反序列化时自动忽略）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
     /// 三态主题偏好（跟随系统 / 浅色 / 深色 / 高对比度）。
@@ -125,6 +125,9 @@ pub struct AppearanceSettings {
     /// 应用内部容器表面材质风格（毛玻璃 / 纯色 / 半透明薄纱 / 极简扁平，默认 `Acrylic`，ADR-0085）。
     #[serde(default)]
     pub surface_style: SurfaceStyle,
+    /// 全局圆角系统偏好（曲率预设、圆角尺度与自定义超椭圆指数）。
+    #[serde(default)]
+    pub corner: CornerSettings,
     /// 强调色来源模式（默认跟随系统）。
     pub accent_mode: AccentMode,
     /// 最近使用的自定义强调色列表（最新在前，最多保留 6 个 `0xRRGGBB` 色值）。
@@ -140,6 +143,7 @@ impl Default for AppearanceSettings {
         Self {
             theme: ThemePreference::System,
             surface_style: SurfaceStyle::Acrylic,
+            corner: CornerSettings::default(),
             accent_mode: AccentMode::System,
             recent_accent_colors: Vec::new(),
             backdrop: BackdropPreferenceKind::Mica,

@@ -675,6 +675,8 @@ pub struct BackdropRequest {
     pub noise_opacity: Option<f32>,
     /// 可选背景饱和度增强系数覆写。
     pub saturation: Option<f32>,
+    /// 超椭圆圆角指数（默认 `2.0`，经 `canonicalize_corner_n` 归一）。
+    pub corner_n: f32,
 }
 
 impl BackdropRequest {
@@ -692,6 +694,7 @@ impl BackdropRequest {
             luminosity_opacity: None,
             noise_opacity: None,
             saturation: None,
+            corner_n: unbound_math::corner::CORNER_N_ROUND,
         })
     }
 
@@ -713,6 +716,13 @@ impl BackdropRequest {
     #[must_use]
     pub const fn with_corner_radii(mut self, corner_radii: [f32; 4]) -> Self {
         self.corner_radii = corner_radii;
+        self
+    }
+
+    /// 设置背板遮罩的超椭圆圆角指数（经 `canonicalize_corner_n` 归一）。
+    #[must_use]
+    pub fn with_corner_n(mut self, n: f32) -> Self {
+        self.corner_n = unbound_math::corner::canonicalize_corner_n(n);
         self
     }
 
@@ -3268,6 +3278,7 @@ mod tests {
                     theme: ThemeKind::Dark,
                     style: SurfaceStyle::Acrylic,
                     system_transparency_enabled: true,
+                    corner: unbound_theme::CornerContext::default(),
                 },
                 None,
             );
@@ -3292,6 +3303,7 @@ mod tests {
                     theme: ThemeKind::Dark,
                     style: SurfaceStyle::Solid,
                     system_transparency_enabled: true,
+                    corner: unbound_theme::CornerContext::default(),
                 },
                 None,
             );
@@ -3314,6 +3326,7 @@ mod tests {
                     theme: ThemeKind::Dark,
                     style: SurfaceStyle::Translucent,
                     system_transparency_enabled: true,
+                    corner: unbound_theme::CornerContext::default(),
                 },
                 None,
             );
@@ -3337,6 +3350,7 @@ mod tests {
                     theme: ThemeKind::Dark,
                     style: SurfaceStyle::Flat,
                     system_transparency_enabled: true,
+                    corner: unbound_theme::CornerContext::default(),
                 },
                 None,
             );
@@ -3370,6 +3384,7 @@ mod tests {
                     theme: ThemeKind::HighContrast,
                     style: SurfaceStyle::Acrylic,
                     system_transparency_enabled: true,
+                    corner: unbound_theme::CornerContext::default(),
                 },
             ),
             (
@@ -3378,6 +3393,7 @@ mod tests {
                     theme: ThemeKind::Light,
                     style: SurfaceStyle::Acrylic,
                     system_transparency_enabled: false,
+                    corner: unbound_theme::CornerContext::default(),
                 },
             ),
         ];
@@ -3408,6 +3424,7 @@ mod tests {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
+            corner: unbound_theme::CornerContext::default(),
         };
         let custom_recipe = SurfaceRecipe {
             fill_token: Token::SURFACE_SUNKEN,

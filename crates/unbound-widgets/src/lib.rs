@@ -208,6 +208,10 @@ pub use unbound_icons::{
     DuotonePreset, DuotonePresetCategory, FluentColorCategory, FluentColorIcon, FluentIcon,
     IconFilterMode, IconRenderOptions, IconSource, IconVariant,
 };
+pub use unbound_theme::{
+    CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
+    ResolvedCorner, WindowCornerTier,
+};
 pub use update_banner::{
     UPDATE_BANNER_DEFAULT_HEIGHT, UpdateBannerAction, UpdateBannerDesc, UpdateBannerLabels,
     UpdateBannerLayout, UpdateBannerPartStates, UpdateBannerState, emit_update_banner,
@@ -805,7 +809,7 @@ impl WidgetShowcaseWitness {
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_gpu::data::{
-    CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer,
+    CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimType,
     TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK,
 };
 use unbound_headless::driver::{ClickReport, TestApp};
@@ -813,7 +817,7 @@ use unbound_input::{
     ClipRect, FocusId, FocusNode, FocusScope, FocusTree, HitRegion, PointerEvent, Router, ScopeId,
     TabNavigationMode, TextInputMode,
 };
-use unbound_math::{Rect, Vec2, f16_to_f32, f32_to_f16, project_rounded_radii};
+use unbound_math::{Rect, Vec2, f16, f16_to_f32, f32_to_f16, project_rounded_radii};
 use unbound_text::GlyphQuad;
 use unbound_world::{NodeId, UiWorld};
 
@@ -2688,26 +2692,32 @@ pub fn intersect_clip_nodes(outer: &GpuClipNode, inner: &GpuClipNode) -> GpuClip
         outer.aabb_clip[3].min(inner.aabb_clip[3]),
     ];
     let mut node = GpuClipNode::from_aabb(aabb);
-    let mut slots: [Option<([f32; 4], [u16; 4])>; 2] = [None, None];
+    type RoundedClipSlot = ([f32; 4], [u16; 4], f32);
+    let mut slots: [Option<RoundedClipSlot>; 2] = [None, None];
     let mut count = 0usize;
-    for (rect, radii) in [
-        (outer.rounded_clip_0, outer.radii_0),
-        (outer.rounded_clip_1, outer.radii_1),
-        (inner.rounded_clip_0, inner.radii_0),
-        (inner.rounded_clip_1, inner.radii_1),
+    for (rect, radii, corner_n) in [
+        (outer.rounded_clip_0, outer.radii_0, outer.corner_n[0]),
+        (outer.rounded_clip_1, outer.radii_1, outer.corner_n[1]),
+        (inner.rounded_clip_0, inner.radii_0, inner.corner_n[0]),
+        (inner.rounded_clip_1, inner.radii_1, inner.corner_n[1]),
     ] {
         if radii != [0; 4] && count < 2 {
-            slots[count] = Some((rect, radii));
+            slots[count] = Some((rect, radii, corner_n));
             count += 1;
         }
     }
-    if let Some((rect, radii)) = slots[0] {
+    if let Some((rect, radii, corner_n)) = slots[0] {
         node.rounded_clip_0 = rect;
         node.radii_0 = radii;
+        node.corner_n[0] = corner_n;
     }
-    if let Some((rect, radii)) = slots[1] {
+    if let Some((rect, radii, corner_n)) = slots[1] {
         node.rounded_clip_1 = rect;
         node.radii_1 = radii;
+        node.corner_n[1] = corner_n;
+    }
+    if outer.is_corner_exempt() || inner.is_corner_exempt() {
+        node.set_corner_exempt(true);
     }
     node
 }
@@ -2761,6 +2771,8 @@ pub struct SceneCollector {
     pub backdrops: Vec<crate::overlay::BackdropRequest>,
     /// 当前帧表面材质解析上下文（ADR-0085，由宿主每帧同步）。
     surface_context: SurfaceContext,
+    /// 当前帧全局圆角解析上下文（由宿主每帧同步，收集阶段自动作用于图元、裁剪、背板与命中热区）。
+    corner_context: CornerContext,
     /// 当前激活的裁剪作用域：`(clip index, screen-space bounds)`。
     clip_stack: Vec<(u32, Rect)>,
     /// 当前激活的变换作用域：`(transform index, cumulative translation)`。
@@ -2800,6 +2812,75 @@ pub struct ZBandOverflowRecord {
     pub clamped_z: u16,
 }
 
+/// 将全局圆角上下文应用到单个 GPU 图元实例（豁免 `PrimFlags::CORNER_EXEMPT` 与非圆角图元）。
+fn apply_corner_to_primitive(prim: &mut GpuPrimitiveInstance, corner: CornerContext) {
+    if prim.is_corner_exempt() {
+        return;
+    }
+    let effective_n = corner.settings.effective_n();
+    match prim.prim_type() {
+        PrimType::ConcaveCorner => {
+            if corner.settings.is_sharp() {
+                prim.corner_radii = [0; 4];
+            } else {
+                // ConcaveCorner 的 `radii[2]` 与 `prim.size`/圆心几何强耦合，禁止单独缩放尺寸，仅同步曲率指数。
+                prim.set_corner_n(effective_n);
+            }
+        }
+        PrimType::RoundedRect | PrimType::Image | PrimType::Stroke | PrimType::Shadow => {
+            let radii = f16::unpack_radii(prim.corner_radii);
+            let scaled = corner.apply_to_radii(radii, false);
+            prim.corner_radii = f16::pack_radii(scaled);
+            prim.set_corner_n(effective_n);
+        }
+        PrimType::Glyph
+        | PrimType::GlyphColor
+        | PrimType::Curve
+        | PrimType::Line
+        | PrimType::ProceduralGrid
+        | PrimType::Triangle
+        | PrimType::Arc => {}
+    }
+}
+
+/// 将全局圆角上下文应用到单个 GPU 裁剪节点（缩放 `radii_0`/`radii_1` 并同步 `corner_n`）。
+fn apply_corner_to_clip(clip: &mut GpuClipNode, corner: CornerContext) {
+    if clip.is_corner_exempt() {
+        return;
+    }
+    let effective_n = corner.settings.effective_n();
+    if clip.radii_0 != [0; 4] {
+        let r0 = f16::unpack_radii(clip.radii_0);
+        clip.radii_0 = f16::pack_radii(corner.apply_to_radii(r0, false));
+    }
+    if clip.radii_1 != [0; 4] {
+        let r1 = f16::unpack_radii(clip.radii_1);
+        clip.radii_1 = f16::pack_radii(corner.apply_to_radii(r1, false));
+    }
+    clip.set_corner_n_pair(effective_n, effective_n);
+}
+
+/// 将全局圆角上下文应用到单条背板模糊请求。
+fn apply_corner_to_backdrop(backdrop: &mut crate::overlay::BackdropRequest, corner: CornerContext) {
+    backdrop.corner_radii = corner.apply_to_radii(backdrop.corner_radii, false);
+    backdrop.corner_n = corner.settings.effective_n();
+}
+
+/// 将全局圆角上下文应用到单个命中区域（缩放 `Shape::Rounded` 与 `ClipRect` 半径并写入 `corner_n`）。
+fn apply_corner_to_hit(hit: &mut HitRegion, corner: CornerContext) {
+    let effective_n = corner.settings.effective_n();
+    if let unbound_input::Shape::Rounded { radii, corner_n } = &mut hit.shape {
+        *radii = corner.apply_to_radii(*radii, false);
+        *corner_n = effective_n;
+    }
+    if let Some(clip) = hit.clip.as_mut() {
+        if clip.radii != [0.0; 4] {
+            clip.radii = corner.apply_to_radii(clip.radii, false);
+        }
+        clip.corner_n = effective_n;
+    }
+}
+
 /// 将裁剪槽位的 `(centre, half-extent)` 形式还原为矩形。
 fn center_half_rect(slot: [f32; 4]) -> Rect {
     Rect::new(
@@ -2820,15 +2901,28 @@ impl SceneCollector {
         }
     }
 
-    /// 设置当前帧表面材质解析上下文（ADR-0085）。
+    /// 设置当前帧表面材质解析上下文（ADR-0085），并同步其携带的 [`CornerContext`]。
     pub const fn set_surface_context(&mut self, ctx: SurfaceContext) {
         self.surface_context = ctx;
+        self.corner_context = ctx.corner;
     }
 
     /// 返回当前帧表面材质解析上下文。
     #[must_use]
     pub const fn surface_context(&self) -> SurfaceContext {
         self.surface_context
+    }
+
+    /// 设置当前帧全局圆角解析上下文，并同步至 [`SurfaceContext::corner`]。
+    pub const fn set_corner_context(&mut self, ctx: CornerContext) {
+        self.corner_context = ctx;
+        self.surface_context.corner = ctx;
+    }
+
+    /// 返回当前帧全局圆角解析上下文。
+    #[must_use]
+    pub const fn corner_context(&self) -> CornerContext {
+        self.corner_context
     }
 
     /// 设置当前节点子树根 `z_base` 及其上界守卫 `ZBand`，使后续收集的图元、背板与命中热区严格受限于该 `band.max()`。
@@ -2844,8 +2938,14 @@ impl SceneCollector {
         };
     }
 
-    /// 追加单条背板模糊请求；若当前存在激活的 `ZBand` 上界守卫则执行上界钳制与越界诊断。
+    /// 追加单条背板模糊请求；自动应用当前 [`CornerContext`]，并在存在激活 `ZBand` 上界守卫时执行钳制。
     pub fn push_backdrop(&mut self, mut request: BackdropRequest) {
+        apply_corner_to_backdrop(&mut request, self.corner_context);
+        self.push_resolved_backdrop(request);
+    }
+
+    /// 追加已由 [`SurfaceChrome::resolve`] 应用过圆角上下文的背板模糊请求，避免二次缩放。
+    fn push_resolved_backdrop(&mut self, mut request: BackdropRequest) {
         if let Some((z_base, band)) = self.active_z_guard {
             request.z = self.clamp_z_for_guard(request.node, z_base, band, request.z);
         }
@@ -3108,6 +3208,7 @@ impl SceneCollector {
     /// `node` 描述新的裁剪区域；当存在父作用域时，其圆角槽位会折叠进 `rounded_clip_1`，
     /// 有效边界取两者的交集。返回的索引供子图元引用。
     pub fn push_clip(&mut self, mut node: GpuClipNode, world_bounds: Rect) -> u32 {
+        apply_corner_to_clip(&mut node, self.corner_context);
         let mut bounds = world_bounds;
         if let Some(&(_, affine)) = self.transform_stack.last() {
             node = transform_clip_node(node, &affine);
@@ -3132,6 +3233,7 @@ impl SceneCollector {
             if let Some(parent) = self.clips.get(parent_idx as usize) {
                 node.rounded_clip_1 = parent.rounded_clip_0;
                 node.radii_1 = parent.radii_0;
+                node.corner_n[1] = parent.corner_n[0];
                 // 第四个圆角祖先会被丢弃：将其圆弧折叠进保留的槽位，
                 // 使 3 层以上嵌套仍保持外层圆角而非退化为直角。
                 // 无操作槽位的圆角半径为零，因此投影不会影响保留槽位。
@@ -3281,8 +3383,10 @@ impl SceneCollector {
         let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
         let transform_base = u32::try_from(self.transforms.len()).unwrap_or(u32::MAX);
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(u32::MAX);
+        let corner = self.corner_context;
         self.primitives.extend(primitives.iter().map(|primitive| {
             let mut primitive = *primitive;
+            apply_corner_to_primitive(&mut primitive, corner);
             primitive.extra_payload_idx = primitive.extra_payload_idx.saturating_add(payload_base);
             let animated = primitive.transform_idx & TRANSFORM_ANIMATED_BIT;
             let index = (primitive.transform_idx & TRANSFORM_INDEX_MASK)
@@ -3295,7 +3399,11 @@ impl SceneCollector {
             primitive
         }));
         self.transforms.extend_from_slice(transforms);
-        self.clips.extend_from_slice(clips);
+        self.clips.extend(clips.iter().map(|clip| {
+            let mut clip = *clip;
+            apply_corner_to_clip(&mut clip, corner);
+            clip
+        }));
         self.payloads.extend_from_slice(payloads);
     }
 
@@ -3404,6 +3512,9 @@ impl SceneCollector {
     /// 适用于 `TreeView` 行、`Dock` 标签、`CommandPalette` 候选项等在控件内部发射子图元的场景：
     /// 维持既有 `node_spans[&span_key]` 契约，并确保 `hit_owners` 指向已登记在 `seen_keys` 中的宿主控件键。
     pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
+        for primitive in &mut output.primitives {
+            apply_corner_to_primitive(primitive, self.corner_context);
+        }
         if !output.surfaces.is_empty() {
             let active_transform = self.transform_stack.last().copied();
             let mut surface_primitives = Vec::with_capacity(output.surfaces.len() * 2);
@@ -3417,7 +3528,7 @@ impl SceneCollector {
                     if let Some((_, affine)) = active_transform {
                         backdrop.rect = affine.transform_rect_bounds(&backdrop.rect);
                     }
-                    self.push_backdrop(backdrop);
+                    self.push_resolved_backdrop(backdrop);
                 }
             }
             if !surface_primitives.is_empty() {
@@ -3485,9 +3596,11 @@ impl SceneCollector {
                 .filter(|&(idx, _)| idx != CLIP_NONE)
                 .and_then(|(idx, _)| self.clips.get(idx as usize).copied());
             for local_clip in &output.clips {
+                let mut local_clip = *local_clip;
+                apply_corner_to_clip(&mut local_clip, self.corner_context);
                 let transformed = match active_transform {
-                    Some((_, affine)) => transform_clip_node(*local_clip, &affine),
-                    None => *local_clip,
+                    Some((_, affine)) => transform_clip_node(local_clip, &affine),
+                    None => local_clip,
                 };
                 let merged = match outer {
                     Some(ref outer_node) => intersect_clip_nodes(outer_node, &transformed),
@@ -3532,10 +3645,12 @@ impl SceneCollector {
         }
 
         if let Some(hit) = output.hit.as_mut() {
+            apply_corner_to_hit(hit, self.corner_context);
             self.scope_hit(hit);
             self.hit_owners.push((hit.node, owner_key));
         }
         for sub_hit in &mut output.sub_hits {
+            apply_corner_to_hit(sub_hit, self.corner_context);
             self.scope_hit(sub_hit);
             self.hit_owners.push((sub_hit.node, owner_key));
         }
@@ -3741,6 +3856,10 @@ impl SceneCollector {
         active_opacity: f32,
     ) -> u16 {
         let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind, overlay.nested_level);
+        let had_explicit_backdrop = overlay.backdrop.is_some();
+        for primitive in &mut overlay.primitives {
+            apply_corner_to_primitive(primitive, self.corner_context);
+        }
 
         if let Some(mut chrome) = overlay.surface_chrome.take() {
             if chrome.node == 0 {
@@ -3781,6 +3900,7 @@ impl SceneCollector {
         } else {
             let base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
             for mut clip in overlay.clips {
+                apply_corner_to_clip(&mut clip, self.corner_context);
                 if has_delta {
                     clip.aabb_clip[0] += delta.x;
                     clip.aabb_clip[1] += delta.y;
@@ -3848,6 +3968,7 @@ impl SceneCollector {
 
         // 4. 门户命中层抬升：忽略祖先裁剪，强制进入 `PORTAL_LAYER` 并登记逻辑父链归属。
         for mut hit in overlay.hits {
+            apply_corner_to_hit(&mut hit, self.corner_context);
             if has_delta {
                 hit.bounds = hit.bounds.translate(delta);
                 if let Some(clip) = hit.clip.as_mut() {
@@ -3863,6 +3984,7 @@ impl SceneCollector {
                     Some(existing) => ClipRect {
                         rect: existing.rect.intersect(&overlay.bounds),
                         radii: existing.radii,
+                        corner_n: existing.corner_n,
                     },
                     None => ClipRect::new(overlay.bounds),
                 });
@@ -3878,6 +4000,9 @@ impl SceneCollector {
 
         // 5. 毛玻璃背板同步：自动将 `backdrop.z` 覆写为 `overlay_z`，保证 `backdrop_overlay_split_z` 精准对齐。
         if let Some(mut backdrop) = overlay.backdrop {
+            if had_explicit_backdrop {
+                apply_corner_to_backdrop(&mut backdrop, self.corner_context);
+            }
             if has_delta {
                 backdrop.rect = backdrop.rect.translate(delta);
             }
@@ -3924,6 +4049,7 @@ impl SceneCollector {
 
     /// 在当前激活的裁剪与变换作用域下注册独立命中区域（例如滚动条滑块），不拥有任何图元。
     pub fn push_hit(&mut self, mut hit: HitRegion) {
+        apply_corner_to_hit(&mut hit, self.corner_context);
         if let Some((z_base, band)) = self.active_z_guard {
             hit.z = self.clamp_hit_z_for_guard(hit.node, z_base, band, hit.z);
         }
@@ -3945,6 +4071,7 @@ impl SceneCollector {
                 Some(existing) => ClipRect {
                     rect: existing.rect.intersect(&clip_rect),
                     radii: existing.radii,
+                    corner_n: existing.corner_n,
                 },
                 None => ClipRect::new(clip_rect),
             });

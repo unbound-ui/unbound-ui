@@ -508,6 +508,7 @@ where
                 )
                 .with_shape(Shape::Rounded {
                     radii: [CARD_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Default),
             );
@@ -518,7 +519,10 @@ where
                     u32::from(ctrl_z),
                     toggle_rect,
                 )
-                .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                .with_shape(Shape::Rounded {
+                    radii: [4.0; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer),
             );
         }
@@ -562,6 +566,7 @@ where
                 )
                 .with_shape(Shape::Rounded {
                     radii: [BADGE_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer),
             );
@@ -581,6 +586,7 @@ where
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), outer_rect)
                 .with_shape(Shape::Rounded {
                     radii: [if expanded { CARD_RADIUS } else { BADGE_RADIUS }; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         }),

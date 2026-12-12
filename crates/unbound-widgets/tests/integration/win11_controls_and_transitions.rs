@@ -2,7 +2,7 @@
 //!
 //! 覆盖：
 //! 1. `PageTransitionState` 全部 6 种 `NavigationTransitionInfo` 等价类、时间边界、瞬切与中途切页。
-//! 2. `ButtonDesc::nav_item` 选中态回归护栏（无 `Token::PRIMARY` 外框、统一 `CONTROL_RADIUS = 4.0`）。
+//! 2. `ButtonDesc::nav_item` 选中态回归护栏（无 `Token::PRIMARY` 外框、统一 `CornerRole::Control.base_radius() = 4.0`）。
 //! 3. `SwitchDesc::with_state_labels` 开关态文案切换与空主标题零多余间距。
 //! 4. `BannerDesc` Win11 InfoBar 风格（`Severity::Info` 使用 `Token::INFO_SOFT` + `Token::CARD_BORDER`）。
 //! 5. `SettingsExpanderState` 展开进度 `tick` 平滑收敛与 `reduced_motion` / 瞬时切换。
@@ -10,8 +10,8 @@
 
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
+use unbound_theme::CornerRole;
 use unbound_theme::Token;
-use unbound_theme::typography::geometry::CONTROL_RADIUS;
 use unbound_widgets::banner::{BannerDesc, emit_banner};
 use unbound_widgets::breadcrumb::{
     BreadcrumbDesc, BreadcrumbStyle, BreadcrumbTokens, CRUMB_PAGE_HEADER_FONT_SIZE,
@@ -270,8 +270,8 @@ fn button_nav_item_selected_has_no_primary_border_and_uses_control_radius() {
     );
     assert_ne!(tokens.border, Token::PRIMARY);
     assert!(
-        (active_nav.radius - CONTROL_RADIUS).abs() < f32::EPSILON,
-        "nav_item radius must match CONTROL_RADIUS (4.0)"
+        (active_nav.radius - CornerRole::Control.base_radius()).abs() < f32::EPSILON,
+        "nav_item radius must match CornerRole::Control.base_radius() (4.0)"
     );
 
     // 发射图元校验：背景图元（位于索引 0 阴影图元之后）填充为 NAV_SELECTED、无 PRIMARY 边框，且存在左侧 3x16 强调指示条。
@@ -298,11 +298,11 @@ fn button_nav_item_selected_has_no_primary_border_and_uses_control_radius() {
         "selected nav_item must emit a 3x16 PRIMARY vertical indicator bar"
     );
 
-    // 紧凑按钮与图标按钮圆角同步统一至 CONTROL_RADIUS = 4.0。
+    // 紧凑按钮与图标按钮圆角同步统一至 CornerRole::Control.base_radius() = 4.0。
     let compact = ButtonDesc::new(Rect::ZERO, "Apply").compact();
     let icon = ButtonDesc::icon_btn("Close");
-    assert!((compact.radius - CONTROL_RADIUS).abs() < f32::EPSILON);
-    assert!((icon.radius - CONTROL_RADIUS).abs() < f32::EPSILON);
+    assert!((compact.radius - CornerRole::Control.base_radius()).abs() < f32::EPSILON);
+    assert!((icon.radius - CornerRole::Control.base_radius()).abs() < f32::EPSILON);
 }
 
 #[test]
