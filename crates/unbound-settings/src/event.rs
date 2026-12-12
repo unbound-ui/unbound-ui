@@ -228,6 +228,12 @@ pub struct SettingsViewState {
     pub local_package_path_input: String,
     /// 本地离线安装包可选 SHA-256 输入框缓冲文本。
     pub local_package_sha256_input: String,
+    /// 自定义单图背景路径输入框缓冲文本。
+    pub background_picture_path_input: String,
+    /// 自定义幻灯片背景文件夹路径输入框缓冲文本。
+    pub background_slideshow_folder_input: String,
+    /// 自定义动态视频背景路径输入框缓冲文本。
+    pub background_video_path_input: String,
     /// 左侧模块导航列表滚动区（显式声明 ADR-0062 持久化键）。
     pub nav_scroll: ScrollableArea,
     /// 右侧设置内容面板滚动区（显式声明 ADR-0062 持久化键）。
@@ -269,6 +275,9 @@ impl Default for SettingsViewState {
             proxy_bypass_input: String::new(),
             local_package_path_input: String::new(),
             local_package_sha256_input: String::new(),
+            background_picture_path_input: String::new(),
+            background_slideshow_folder_input: String::new(),
+            background_video_path_input: String::new(),
             nav_scroll,
             content_scroll,
             nav_drawer_open: false,

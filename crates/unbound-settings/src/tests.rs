@@ -2761,3 +2761,88 @@ fn bilingual_search_hits_corner_system_for_squircle_and_chinese() {
         );
     }
 }
+
+#[test]
+fn background_path_pickers_decode_browse_and_input_changes_without_disk_io() {
+    use super::view::{
+        SETTINGS_BG_PICTURE_PICKER_KEY, SETTINGS_BG_SLIDESHOW_PICKER_KEY,
+        SETTINGS_BG_VIDEO_PICKER_KEY, SettingsActionDecoder,
+    };
+    use unbound_widgets::PathPickerDesc;
+
+    let state = SettingsState::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    // 1. 浏览按钮派生键均解码为对应的纯意图事件（零磁盘 I/O）。
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            PathPickerDesc::browse_key(SETTINGS_BG_PICTURE_PICKER_KEY),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::BrowsePictureRequested)
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            PathPickerDesc::browse_key(SETTINGS_BG_SLIDESHOW_PICKER_KEY),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::BrowseSlideshowFolderRequested)
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            PathPickerDesc::browse_key(SETTINGS_BG_VIDEO_PICKER_KEY),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::BrowseVideoRequested)
+    );
+
+    // 2. 输入框变更解码为对应 BackgroundChanged，允许空值清空路径。
+    view_state.background_picture_path_input = " C:/Wallpapers/sky.png ".to_owned();
+    let ev_pic = SettingsActionDecoder::decode(
+        PathPickerDesc::input_key(SETTINGS_BG_PICTURE_PICKER_KEY),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    let Some(SettingsEvent::BackgroundChanged(bg_pic)) = ev_pic else {
+        panic!("expected BackgroundChanged for picture path, got {ev_pic:?}");
+    };
+    assert_eq!(
+        bg_pic.picture_path.as_deref(),
+        Some("C:/Wallpapers/sky.png")
+    );
+
+    view_state.background_slideshow_folder_input = "C:/Wallpapers/Album".to_owned();
+    let ev_folder = SettingsActionDecoder::decode(
+        PathPickerDesc::input_key(SETTINGS_BG_SLIDESHOW_PICKER_KEY),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    let Some(SettingsEvent::BackgroundChanged(bg_folder)) = ev_folder else {
+        panic!("expected BackgroundChanged for slideshow folder, got {ev_folder:?}");
+    };
+    assert_eq!(
+        bg_folder.slideshow_folder.as_deref(),
+        Some("C:/Wallpapers/Album")
+    );
+
+    view_state.background_video_path_input = "   ".to_owned();
+    let ev_video_clear = SettingsActionDecoder::decode(
+        PathPickerDesc::input_key(SETTINGS_BG_VIDEO_PICKER_KEY),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    let Some(SettingsEvent::BackgroundChanged(bg_video)) = ev_video_clear else {
+        panic!("expected BackgroundChanged for empty video path, got {ev_video_clear:?}");
+    };
+    assert_eq!(bg_video.video_path, None);
+}
