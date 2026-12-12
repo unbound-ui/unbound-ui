@@ -1441,14 +1441,24 @@ where
             #[cfg(not(feature = "offscreen"))]
             let mut shot_cb: Option<ScreenshotCallback<A>> = None;
 
-            if let Some(runtime) = harness.runtime_mut(*win_id) {
+            if let Some(ctx) = harness.coordinator_mut().registry_mut().get_mut(*win_id) {
                 handle.drain(
-                    runtime,
+                    &mut ctx.runtime,
                     win_id.0,
                     control_ext.as_mut(),
                     shot_cb.as_mut(),
                     Some(&mut step_repro),
                 );
+                let phys = ctx.runtime.context().physical_viewport();
+                let next_w = phys.x.round().max(1.0) as u32;
+                let next_h = phys.y.round().max(1.0) as u32;
+                let mut bounds = ctx.outer_bounds();
+                if bounds.width != next_w || bounds.height != next_h {
+                    bounds.width = next_w;
+                    bounds.height = next_h;
+                    ctx.set_outer_bounds(bounds);
+                    had_mutating_step = true;
+                }
             }
             if !step_repro.is_empty() {
                 had_mutating_step = true;

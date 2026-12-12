@@ -1798,12 +1798,23 @@ impl<A: Application> VirtualDesktopHarness<A> {
         if !self.offscreen_enabled {
             self.enable_offscreen().map_err(|e| e.to_string())?;
         }
-        let target_bounds = self
-            .coordinator
-            .outer_bounds(id)
-            .ok_or_else(|| format!("window {} not found", id.0))?;
-        let width = target_bounds.width.max(1);
-        let height = target_bounds.height.max(1);
+        let (width, height) = {
+            let ctx = self
+                .coordinator
+                .registry_mut()
+                .get_mut(id)
+                .ok_or_else(|| format!("window {} not found", id.0))?;
+            let phys = ctx.runtime.context().physical_viewport();
+            let mut bounds = ctx.outer_bounds();
+            let phys_w = phys.x.round() as u32;
+            let phys_h = phys.y.round() as u32;
+            if phys_w > 0 && phys_h > 0 && (bounds.width != phys_w || bounds.height != phys_h) {
+                bounds.width = phys_w;
+                bounds.height = phys_h;
+                ctx.set_outer_bounds(bounds);
+            }
+            (bounds.width.max(1), bounds.height.max(1))
+        };
 
         if !self.offscreen_surfaces.contains_key(&id) {
             let ctx = self
