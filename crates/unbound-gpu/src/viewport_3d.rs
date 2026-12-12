@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use ash::vk;
 
 use crate::custom_pass::{
-    CustomViewportPass, ViewportCamera3D, ViewportDepthMode, ViewportId, ViewportMsaa,
-    ViewportPassContext, ViewportReadback, ViewportRenderPassDesc, clamp_render_scale,
+    CustomViewportPass, RenderTargetMode, ViewportCamera3D, ViewportDepthMode,
+    ViewportDeviceContext, ViewportFrameInfo, ViewportId, ViewportMsaa, ViewportPassContext,
+    ViewportPrePassContext, ViewportReadback, ViewportRenderPassDesc, clamp_render_scale,
 };
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Gpu, GpuError, MemoryKind};
@@ -199,7 +200,8 @@ impl ViewportAttachments {
                     vk::SampleCountFlags::TYPE_1,
                     vk::ImageUsageFlags::COLOR_ATTACHMENT
                         | vk::ImageUsageFlags::SAMPLED
-                        | vk::ImageUsageFlags::TRANSFER_SRC,
+                        | vk::ImageUsageFlags::TRANSFER_SRC
+                        | vk::ImageUsageFlags::TRANSFER_DST,
                     false,
                 )?;
 
@@ -309,6 +311,7 @@ struct ManagedViewport3D {
     /// 挂起等待前序在飞帧围栏退役后再切换 Bindless 绑定的新离屏附件。
     pending_attachments: Option<ViewportAttachments>,
     has_rendered: bool,
+    detached: bool,
 }
 
 /// 离屏 3D 视口子管理器：收拢已注册 Pass 映射、内置网格渲染器、延迟销毁队列与调度统计。
@@ -358,16 +361,24 @@ impl Viewport3DManager {
         gpu: &Gpu,
         pipelines: &Pipelines,
         external_slots: &mut ExternalTextureSlots,
-        pass: Box<dyn CustomViewportPass>,
+        mut pass: Box<dyn CustomViewportPass>,
     ) -> Result<u32, GpuError> {
         let id = pass.viewport_id();
         let mut desc = pass.render_pass_desc();
         desc.viewport_id = id;
         desc.render_scale = clamp_render_scale(desc.render_scale);
+        let dev = ViewportDeviceContext::new(gpu, pipelines.set_layout);
 
         if let Some(existing) = self.passes.get_mut(&id) {
+            pass.on_attach(&dev)?;
+            let was_detached = existing.detached;
+            let old_kind = core::mem::replace(&mut existing.kind, ViewportPassKind::Custom(pass));
+            if !was_detached && let ViewportPassKind::Custom(mut old_pass) = old_kind {
+                gpu.wait_idle();
+                old_pass.on_detach(&dev);
+            }
+            existing.detached = false;
             desc.bindless_slot = existing.slot;
-            existing.kind = ViewportPassKind::Custom(pass);
             existing.desc = desc;
             return Ok(existing.slot);
         }
@@ -378,6 +389,10 @@ impl Viewport3DManager {
             ))
         })?;
         if let Err(error) = pipelines.unbind_external_texture(gpu, slot) {
+            external_slots.release(slot);
+            return Err(error);
+        }
+        if let Err(error) = pass.on_attach(&dev) {
             external_slots.release(slot);
             return Err(error);
         }
@@ -392,6 +407,7 @@ impl Viewport3DManager {
                 attachments: None,
                 pending_attachments: None,
                 has_rendered: false,
+                detached: false,
             },
         );
         Ok(slot)
@@ -412,8 +428,16 @@ impl Viewport3DManager {
         desc.render_scale = clamp_render_scale(desc.render_scale);
 
         if let Some(existing) = self.passes.get_mut(&id) {
+            let was_detached = existing.detached;
+            let old_kind =
+                core::mem::replace(&mut existing.kind, ViewportPassKind::BuiltInMesh(params));
+            if !was_detached && let ViewportPassKind::Custom(mut old_pass) = old_kind {
+                gpu.wait_idle();
+                let dev = ViewportDeviceContext::new(gpu, pipelines.set_layout);
+                old_pass.on_detach(&dev);
+            }
+            existing.detached = false;
             desc.bindless_slot = existing.slot;
-            existing.kind = ViewportPassKind::BuiltInMesh(params);
             existing.desc = desc;
             return Ok(existing.slot);
         }
@@ -438,6 +462,7 @@ impl Viewport3DManager {
                 attachments: None,
                 pending_attachments: None,
                 has_rendered: false,
+                detached: false,
             },
         );
         Ok(slot)
@@ -579,6 +604,13 @@ impl Viewport3DManager {
             return Err(error);
         }
         external_slots.release(entry.slot);
+        if !entry.detached
+            && let ViewportPassKind::Custom(mut pass) = entry.kind
+        {
+            gpu.wait_idle();
+            let dev = ViewportDeviceContext::new(gpu, pipelines.set_layout);
+            pass.on_detach(&dev);
+        }
         if let Some(pending) = entry.pending_attachments {
             // SAFETY: 挂起附件尚未绑定到描述符集，无在飞帧引用，可直接销毁。
             unsafe { pending.destroy(gpu) };
@@ -730,10 +762,15 @@ impl Viewport3DManager {
                     .pending_attachments
                     .as_ref()
                     .map_or(0, ViewportAttachments::allocation_bytes);
+                let custom_vram_bytes = match &entry.kind {
+                    ViewportPassKind::Custom(pass) => pass.vram_bytes(),
+                    ViewportPassKind::BuiltInMesh(_) => 0,
+                };
                 let total_bytes = resolve_bytes
                     .saturating_add(msaa_bytes)
                     .saturating_add(depth_bytes)
-                    .saturating_add(pending_bytes);
+                    .saturating_add(pending_bytes)
+                    .saturating_add(custom_vram_bytes);
                 Viewport3DInfo {
                     id,
                     bindless_slot: entry.slot,
@@ -748,6 +785,7 @@ impl Viewport3DManager {
                     resolve_bytes,
                     msaa_bytes,
                     depth_bytes,
+                    custom_vram_bytes,
                     total_bytes,
                 }
             })
@@ -772,7 +810,13 @@ impl Viewport3DManager {
                 .pending_attachments
                 .as_ref()
                 .map_or(0, ViewportAttachments::allocation_bytes);
-            acc.saturating_add(cur).saturating_add(pending)
+            let custom = match &entry.kind {
+                ViewportPassKind::Custom(pass) => pass.vram_bytes(),
+                ViewportPassKind::BuiltInMesh(_) => 0,
+            };
+            acc.saturating_add(cur)
+                .saturating_add(pending)
+                .saturating_add(custom)
         });
         let deferred = self
             .deferred_destroys
@@ -970,6 +1014,7 @@ impl Viewport3DManager {
         frame_index: u64,
         frame_slot: usize,
         bindless_set: vk::DescriptorSet,
+        bindless_set_layout: vk::DescriptorSetLayout,
     ) {
         if self.passes.is_empty() {
             return;
@@ -978,6 +1023,13 @@ impl Viewport3DManager {
         ids.sort_unstable();
 
         let device = &gpu.device;
+        let frame = ViewportFrameInfo {
+            frame_index,
+            frame_slot,
+            completed_generation: self.last_completed_generation,
+            bindless_set,
+        };
+
         for id in ids {
             let Some(entry) = self.passes.get_mut(&id) else {
                 continue;
@@ -988,6 +1040,28 @@ impl Viewport3DManager {
             let Some(att) = entry.attachments.as_mut() else {
                 continue;
             };
+
+            // 阶段 1：在宿主开启主离屏 Dynamic Rendering Pass 之前执行前置多 Pass / Compute 钩子。
+            if let ViewportPassKind::Custom(pass) = &mut entry.kind {
+                let pre_ctx = ViewportPrePassContext {
+                    device,
+                    cmd,
+                    extent: (att.width, att.height),
+                    color_format: VIEWPORT_COLOR_FORMAT,
+                    depth_format: DEPTH_FORMAT,
+                    sample_count: att.sample_count,
+                    desc: &entry.desc,
+                    frame,
+                    resolve_image: att.resolve_image,
+                    resolve_view: att.resolve_view,
+                    depth_image: att.depth_image,
+                    depth_view: att.depth_view,
+                    khr_dynamic_rendering: &gpu.khr_dynamic_rendering,
+                    khr_synchronization2: &gpu.khr_synchronization2,
+                    bindless_set_layout,
+                };
+                pass.pre_render(&pre_ctx);
+            }
 
             let (resolve_src_stage, resolve_src_access) =
                 if att.resolve_layout == vk::ImageLayout::UNDEFINED {
@@ -1037,79 +1111,22 @@ impl Viewport3DManager {
                 true,
             ));
 
-            let clear_color = vk::ClearValue {
-                color: vk::ClearColorValue {
-                    float32: entry.desc.clear_color,
-                },
-            };
-            let color_attachment = if let Some((_, _, msaa_view)) = att.msaa_color {
-                vk::RenderingAttachmentInfo::default()
-                    .image_view(msaa_view)
-                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .resolve_mode(vk::ResolveModeFlags::AVERAGE)
-                    .resolve_image_view(att.resolve_view)
-                    .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                    .clear_value(clear_color)
-            } else {
-                vk::RenderingAttachmentInfo::default()
-                    .image_view(att.resolve_view)
-                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::STORE)
-                    .clear_value(clear_color)
-            };
-            let color_attachments = [color_attachment];
+            let is_external_graph = matches!(&entry.kind, ViewportPassKind::Custom(_))
+                && entry.desc.target_mode == RenderTargetMode::ExternalGraph;
 
-            let clear_depth = vk::ClearValue {
-                depth_stencil: vk::ClearDepthStencilValue {
-                    depth: att.depth_mode.clear_depth(),
-                    stencil: 0,
-                },
-            };
-            let depth_attachment = vk::RenderingAttachmentInfo::default()
-                .image_view(att.depth_view)
-                .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                .clear_value(clear_depth);
-
-            let render_area = vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: vk::Extent2D {
-                    width: att.width,
-                    height: att.height,
-                },
-            };
-            let rendering_info = vk::RenderingInfo::default()
-                .render_area(render_area)
-                .layer_count(1)
-                .color_attachments(&color_attachments)
-                .depth_attachment(&depth_attachment);
-
-            let viewport = vk::Viewport {
-                x: 0.0,
-                y: 0.0,
-                width: att.width as f32,
-                height: att.height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
-            };
-
-            // SAFETY: 命令缓冲区由当前帧独占，附件均处于有效生命周期且已完成布局转换。
+            // SAFETY: 命令缓冲区由当前帧独占，先将宿主离屏附件转换至目标渲染布局。
             unsafe {
                 device.cmd_pipeline_barrier2(
                     cmd,
                     &vk::DependencyInfo::default().image_memory_barriers(&pre_barriers),
                 );
-                device.cmd_begin_rendering(cmd, &rendering_info);
-                device.cmd_set_viewport(cmd, 0, &[viewport]);
-                device.cmd_set_scissor(cmd, 0, &[render_area]);
             }
 
-            match &mut entry.kind {
-                ViewportPassKind::Custom(pass) => {
+            if is_external_graph {
+                if let ViewportPassKind::Custom(pass) = &mut entry.kind {
+                    let (msaa_color_image, msaa_color_view) = att
+                        .msaa_color
+                        .map_or((None, None), |(img, _, view)| (Some(img), Some(view)));
                     let ctx = ViewportPassContext {
                         device,
                         cmd,
@@ -1118,45 +1135,172 @@ impl Viewport3DManager {
                         depth_format: DEPTH_FORMAT,
                         sample_count: att.sample_count,
                         desc: &entry.desc,
+                        frame,
+                        resolve_image: att.resolve_image,
+                        resolve_view: att.resolve_view,
+                        msaa_color_image,
+                        msaa_color_view,
+                        depth_image: att.depth_image,
+                        depth_view: att.depth_view,
+                        khr_dynamic_rendering: &gpu.khr_dynamic_rendering,
+                        khr_synchronization2: &gpu.khr_synchronization2,
+                        bindless_set_layout,
                     };
                     pass.record_pass(&ctx);
                 }
-                ViewportPassKind::BuiltInMesh(params) => {
-                    if let Some(mesh_renderer) = self.mesh_renderer.as_mut() {
-                        let _ = mesh_renderer.record_viewport(
-                            gpu,
+
+                let post_barriers = [image_barrier(
+                    att.resolve_image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+                        | vk::PipelineStageFlags2::COMPUTE_SHADER
+                        | vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+                        | vk::AccessFlags2::SHADER_WRITE
+                        | vk::AccessFlags2::TRANSFER_WRITE,
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    false,
+                )];
+                // SAFETY: 外部渲染图完成后，由宿主统一将解析图像转入片元着色器只读采样布局。
+                unsafe {
+                    device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&post_barriers),
+                    );
+                }
+            } else {
+                let clear_color = vk::ClearValue {
+                    color: vk::ClearColorValue {
+                        float32: entry.desc.clear_color,
+                    },
+                };
+                let color_attachment = if let Some((_, _, msaa_view)) = att.msaa_color {
+                    vk::RenderingAttachmentInfo::default()
+                        .image_view(msaa_view)
+                        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .resolve_mode(vk::ResolveModeFlags::AVERAGE)
+                        .resolve_image_view(att.resolve_view)
+                        .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .load_op(vk::AttachmentLoadOp::CLEAR)
+                        .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                        .clear_value(clear_color)
+                } else {
+                    vk::RenderingAttachmentInfo::default()
+                        .image_view(att.resolve_view)
+                        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .load_op(vk::AttachmentLoadOp::CLEAR)
+                        .store_op(vk::AttachmentStoreOp::STORE)
+                        .clear_value(clear_color)
+                };
+                let color_attachments = [color_attachment];
+
+                let clear_depth = vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue {
+                        depth: att.depth_mode.clear_depth(),
+                        stencil: 0,
+                    },
+                };
+                let depth_attachment = vk::RenderingAttachmentInfo::default()
+                    .image_view(att.depth_view)
+                    .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                    .clear_value(clear_depth);
+
+                let render_area = vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: vk::Extent2D {
+                        width: att.width,
+                        height: att.height,
+                    },
+                };
+                let rendering_info = vk::RenderingInfo::default()
+                    .render_area(render_area)
+                    .layer_count(1)
+                    .color_attachments(&color_attachments)
+                    .depth_attachment(&depth_attachment);
+
+                let viewport = vk::Viewport {
+                    x: 0.0,
+                    y: 0.0,
+                    width: att.width as f32,
+                    height: att.height as f32,
+                    min_depth: 0.0,
+                    max_depth: 1.0,
+                };
+
+                // SAFETY: 命令缓冲区由当前帧独占，附件均处于有效生命周期且已完成布局转换。
+                unsafe {
+                    device.cmd_begin_rendering(cmd, &rendering_info);
+                    device.cmd_set_viewport(cmd, 0, &[viewport]);
+                    device.cmd_set_scissor(cmd, 0, &[render_area]);
+                }
+
+                match &mut entry.kind {
+                    ViewportPassKind::Custom(pass) => {
+                        let (msaa_color_image, msaa_color_view) = att
+                            .msaa_color
+                            .map_or((None, None), |(img, _, view)| (Some(img), Some(view)));
+                        let ctx = ViewportPassContext {
+                            device,
                             cmd,
-                            frame_index,
-                            frame_slot,
-                            bindless_set,
-                            id,
-                            (att.width, att.height),
-                            att.sample_count,
-                            att.depth_mode,
-                            &entry.desc,
-                            params,
-                        );
+                            extent: (att.width, att.height),
+                            color_format: VIEWPORT_COLOR_FORMAT,
+                            depth_format: DEPTH_FORMAT,
+                            sample_count: att.sample_count,
+                            desc: &entry.desc,
+                            frame,
+                            resolve_image: att.resolve_image,
+                            resolve_view: att.resolve_view,
+                            msaa_color_image,
+                            msaa_color_view,
+                            depth_image: att.depth_image,
+                            depth_view: att.depth_view,
+                            khr_dynamic_rendering: &gpu.khr_dynamic_rendering,
+                            khr_synchronization2: &gpu.khr_synchronization2,
+                            bindless_set_layout,
+                        };
+                        pass.record_pass(&ctx);
+                    }
+                    ViewportPassKind::BuiltInMesh(params) => {
+                        if let Some(mesh_renderer) = self.mesh_renderer.as_mut() {
+                            let _ = mesh_renderer.record_viewport(
+                                gpu,
+                                cmd,
+                                frame_index,
+                                frame_slot,
+                                bindless_set,
+                                id,
+                                (att.width, att.height),
+                                att.sample_count,
+                                att.depth_mode,
+                                &entry.desc,
+                                params,
+                            );
+                        }
                     }
                 }
-            }
 
-            let post_barriers = [image_barrier(
-                att.resolve_image,
-                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                vk::AccessFlags2::SHADER_SAMPLED_READ,
-                false,
-            )];
-            // SAFETY: 结束本次动态渲染 Pass 并将解析后颜色图像转为片元着色器只读采样布局。
-            unsafe {
-                device.cmd_end_rendering(cmd);
-                device.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().image_memory_barriers(&post_barriers),
-                );
+                let post_barriers = [image_barrier(
+                    att.resolve_image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    false,
+                )];
+                // SAFETY: 结束本次动态渲染 Pass 并将解析后颜色图像转为片元着色器只读采样布局。
+                unsafe {
+                    device.cmd_end_rendering(cmd);
+                    device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&post_barriers),
+                    );
+                }
             }
 
             att.resolve_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
@@ -1165,11 +1309,38 @@ impl Viewport3DManager {
         }
     }
 
+    /// 在管线与设备销毁前，按 [`ViewportId`] 升序确定性触发全部自定义 Pass 的 `on_detach`（幂等）。
+    pub(crate) fn detach_all(&mut self, gpu: &Gpu, bindless_set_layout: vk::DescriptorSetLayout) {
+        if self.passes.is_empty() {
+            return;
+        }
+        let mut ids: Vec<ViewportId> = self.passes.keys().copied().collect();
+        ids.sort_unstable();
+        let dev = ViewportDeviceContext::new(gpu, bindless_set_layout);
+        for id in ids {
+            let Some(entry) = self.passes.get_mut(&id) else {
+                continue;
+            };
+            if entry.detached {
+                continue;
+            }
+            if let ViewportPassKind::Custom(pass) = &mut entry.kind {
+                pass.on_detach(&dev);
+            }
+            entry.detached = true;
+        }
+    }
+
     /// 销毁全部存活、挂起及延迟销毁队列中的 3D 视口附件。
     ///
     /// # Safety
     /// 调用方须确保设备已空闲且管线描述符集已销毁。
-    pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu) {
+    pub(crate) unsafe fn destroy(
+        &mut self,
+        gpu: &Gpu,
+        bindless_set_layout: vk::DescriptorSetLayout,
+    ) {
+        self.detach_all(gpu, bindless_set_layout);
         for (_, entry) in self.passes.drain() {
             if let Some(pending) = entry.pending_attachments {
                 // SAFETY: 设备已空闲且管线已销毁，可直接销毁挂起的 3D 视口附件。
@@ -1204,6 +1375,7 @@ pub(crate) struct Viewport3DInfo {
     pub resolve_bytes: u64,
     pub msaa_bytes: u64,
     pub depth_bytes: u64,
+    pub custom_vram_bytes: u64,
     pub total_bytes: u64,
 }
 

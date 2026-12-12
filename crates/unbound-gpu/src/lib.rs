@@ -64,8 +64,9 @@ pub use bc7_atlas::{
 pub use curve::{CurveDraw, cubic_to_draws};
 pub use custom_pass::{
     CameraPresetTransition, CustomViewportPass, MAX_VIEWPORT_RENDER_SCALE,
-    MIN_VIEWPORT_RENDER_SCALE, ProjectionMode, ViewPreset, ViewportCamera3D,
-    ViewportCameraConstraints, ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext,
+    MIN_VIEWPORT_RENDER_SCALE, ProjectionMode, RenderTargetMode, ViewPreset, ViewportCamera3D,
+    ViewportCameraConstraints, ViewportColorSpace, ViewportDepthMode, ViewportDeviceContext,
+    ViewportFrameInfo, ViewportId, ViewportMsaa, ViewportPassContext, ViewportPrePassContext,
     ViewportReadback, ViewportRenderPassDesc, ViewportUpAxis, clamp_render_scale,
     compute_viewport_physical_extent,
 };

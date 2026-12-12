@@ -8,8 +8,10 @@
 //!   分配器），并在 UI 矩形内嵌入自定义 3D 网格/材质球预览 Pass。
 
 pub use crate::custom_pass::{
-    CustomViewportPass, ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode, ViewportId,
-    ViewportMsaa, ViewportPassContext, ViewportReadback, ViewportRenderPassDesc,
+    CustomViewportPass, RenderTargetMode, ViewportCamera3D, ViewportCameraConstraints,
+    ViewportColorSpace, ViewportDepthMode, ViewportDeviceContext, ViewportFrameInfo, ViewportId,
+    ViewportMsaa, ViewportPassContext, ViewportPrePassContext, ViewportReadback,
+    ViewportRenderPassDesc,
 };
 
 /// 扩展外部纹理槽位容量（支持下游资产应用的大规模缩略图与下游渲染工具的多 Pass RT 检视）。

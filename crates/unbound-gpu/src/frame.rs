@@ -2104,6 +2104,7 @@ impl Renderer {
             self.frame_index,
             frame_slot,
             self.pipelines.sets[frame_slot],
+            self.pipelines.set_layout,
         );
 
         let total_prims = scene.primitives.len() as u32;
@@ -3903,7 +3904,8 @@ impl Renderer {
                 estimated_bytes: vp
                     .resolve_bytes
                     .saturating_add(vp.msaa_bytes)
-                    .saturating_add(vp.depth_bytes),
+                    .saturating_add(vp.depth_bytes)
+                    .saturating_add(vp.custom_vram_bytes),
                 is_estimated_only: false,
                 bindless_slot: Some(vp.bindless_slot),
                 layer_index: None,
@@ -6054,6 +6056,10 @@ impl Renderer {
         if let Some(slot) = this.vram_preview_slot.take() {
             let _ = this.external_slots.release(slot);
         }
+        // 在管线布局销毁前确定性触发全部自定义 3D 视口 Pass 的 `on_detach`，
+        // 确保外部持有的 Vulkan 管线/缓冲在有效 `bindless_set_layout` 下安全释放。
+        this.viewport_3d
+            .detach_all(&this.gpu, this.pipelines.set_layout);
         // 管线描述符集引用了外部纹理与 3D 视口视图；先销毁管线与描述符池，再释放底层图像与视图。
         // SAFETY: 设备处于空闲状态。
         unsafe {
@@ -6067,7 +6073,8 @@ impl Renderer {
         // 清空全部存活、挂起及延迟销毁队列中的 3D 视口附件，避免任何显存或句柄泄漏。
         // SAFETY: 设备已空闲且管线描述符集已销毁。
         unsafe {
-            this.viewport_3d.destroy(&this.gpu);
+            this.viewport_3d
+                .destroy(&this.gpu, vk::DescriptorSetLayout::null());
         }
         // 清空全部存活及延迟销毁队列中的托管外部纹理，避免任何显存或句柄泄漏。
         // SAFETY: 设备已空闲且管线描述符集已销毁。
