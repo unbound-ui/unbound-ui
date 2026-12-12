@@ -22,8 +22,10 @@ use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
 use crate::code_editor::{
-    CODE_EDITOR_TAB_WIDTH, CodeEditorDesc, CodeEditorState, ShapedLineLayout, char_display_cols,
-    monospace_col_advance, render_code_editor_with_shaped_lines, visible_line_range_with_padding,
+    CODE_EDITOR_TAB_WIDTH, CodeEditorDesc, CodeEditorState, ShapedLineLayout, SoftWrapImeOverride,
+    SoftWrapRenderView, char_display_cols, monospace_col_advance,
+    render_code_editor_with_shaped_lines, render_code_editor_with_soft_wrap,
+    visible_line_range_with_padding,
 };
 use crate::containers::{CardDesc, CardTokens, emit_card};
 use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
@@ -59,6 +61,7 @@ use crate::slider::{
     Orientation, SliderDesc, SliderKey, SliderTokens, emit_slider, reduce_slider_key,
     value_from_pointer,
 };
+use crate::soft_wrap::{SoftWrapLayout, VirtualImeWrap, VisualSubLine};
 use crate::split_button::{
     DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button_with_glyphs,
 };
@@ -2447,6 +2450,95 @@ struct ImeInlinePreedit<'a> {
     cursor: Option<(usize, usize)>,
 }
 
+/// 按已切片好的词法高亮字节区间对单个视觉子行执行等宽 `shape_rich` 塑形，并返回实测列 X 查找表。
+#[expect(clippy::too_many_arguments)]
+fn shape_code_subline_from_ranges(
+    text_ctx: &mut TextCtx<'_>,
+    buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
+    sub_line: &str,
+    raw_ranges: &[(core::ops::Range<usize>, unbound_theme::Token)],
+    text_origin_x: f32,
+    scroll_x: f32,
+    y: f32,
+    line_h: f32,
+    font_size: f32,
+    clip_left: f32,
+    clip_right: f32,
+) -> ShapedLineLayout {
+    let mono_style = unbound_text::TextStyle::monospace(font_size);
+    let fallback_col_w = monospace_col_advance(font_size);
+    if sub_line.is_empty() {
+        return ShapedLineLayout {
+            char_x: vec![0.0],
+            col_advance: fallback_col_w,
+            ime_x: None,
+        };
+    }
+
+    let (expanded_line, spans, byte_map) =
+        expand_code_line_tabs_for_rich(sub_line, raw_ranges, &mono_style);
+    let line_x = text_origin_x - scroll_x;
+    let line_w = (clip_right - line_x).max(1.0);
+    let rich_desc = crate::rich_text_line::RichTextLineDesc::new(
+        Rect::new(line_x, y, line_w, line_h),
+        expanded_line.clone(),
+        spans,
+    )
+    .with_base_style(mono_style)
+    .with_default_color(unbound_theme::Token::CODE_TEXT)
+    .with_monospace(true)
+    .with_align(AlignX::Left, AlignY::Middle);
+
+    let scale = text_ctx.effective_raster_scale();
+    let (colored_quads, _, shaped_opt) = text_ctx.shape_rich_line_with_shaped(&rich_desc);
+    if clip_right > clip_left {
+        for colored in colored_quads {
+            if colored.quad.rect.max().x <= clip_left || colored.quad.rect.origin.x >= clip_right {
+                continue;
+            }
+            let token = match colored.color {
+                unbound_text::SpanColor::Token(tok) => tok,
+                unbound_text::SpanColor::Rgba(_) => unbound_theme::Token::CODE_TEXT,
+            };
+            push_code_editor_token_quads(buckets, token, core::iter::once(colored.quad));
+        }
+    }
+
+    let Some(shaped) = shaped_opt else {
+        return ShapedLineLayout {
+            char_x: vec![0.0],
+            col_advance: fallback_col_w,
+            ime_x: None,
+        };
+    };
+
+    let col_advance = shaped
+        .glyphs
+        .iter()
+        .find_map(|g| {
+            let b = g.cluster as usize;
+            let ch = expanded_line.get(b..)?.chars().next()?;
+            (ch.is_ascii() && g.w > 0.0).then_some(g.w / scale)
+        })
+        .unwrap_or(fallback_col_w);
+
+    let mut raw_char_bytes: Vec<usize> = sub_line.char_indices().map(|(b, _)| b).collect();
+    raw_char_bytes.push(sub_line.len());
+    let char_x: Vec<f32> = raw_char_bytes
+        .into_iter()
+        .map(|raw_b| {
+            let exp_b = byte_map.get(raw_b).copied().unwrap_or(expanded_line.len());
+            shaped_x_at_byte(&shaped, exp_b, scale)
+        })
+        .collect();
+
+    ShapedLineLayout {
+        char_x,
+        col_advance,
+        ime_x: None,
+    }
+}
+
 /// 对整行高亮代码采用等宽字体单次连续 `shape_rich` 塑形，并返回该行实测列 X 查找表供覆盖层对齐。
 #[expect(clippy::too_many_arguments)]
 fn shape_highlighted_code_line(
@@ -2645,11 +2737,20 @@ impl UiWidget for CodeEditorDesc {
 
     fn initial_state(&self) -> Self::State {
         let use_prehighlighted = self.uses_read_only_prehighlighted_slice();
-        let mut state = if !use_prehighlighted && !self.lines.is_empty() {
-            CodeEditorState::new(self.lines.join("\n"))
+        let mut state = if !use_prehighlighted {
+            if let Some(ref initial) = self.initial_source {
+                CodeEditorState::new(initial.as_ref())
+            } else if !self.lines.is_empty() {
+                CodeEditorState::new(self.lines.join("\n"))
+            } else {
+                CodeEditorState::default()
+            }
         } else {
             CodeEditorState::default()
         };
+        if !use_prehighlighted && (self.initial_source.is_some() || self.source_epoch != 0) {
+            state.synced_source_epoch = Some(self.source_epoch);
+        }
         if !use_prehighlighted {
             state.highlight_cache.set_language(self.language);
         }
@@ -2678,7 +2779,9 @@ impl UiWidget for CodeEditorDesc {
         state.active_match = self.active_match;
         state.ime_preedit = self.ime_preedit.clone();
         state.ime_cursor = self.ime_cursor;
-        state.scroll_x = if self.scroll.x.is_finite() {
+        state.scroll_x = if self.word_wrap {
+            0.0
+        } else if self.scroll.x.is_finite() {
             self.scroll.x.max(0.0)
         } else {
             0.0
@@ -2708,6 +2811,9 @@ impl UiWidget for CodeEditorDesc {
             state.line_height = self.line_height;
         }
         state.zoom = self.effective_zoom();
+        if self.word_wrap {
+            state.scroll_x = 0.0;
+        }
         if use_prehighlighted {
             // 只读外部预高亮可见切片快速路径：免除整窗 `lines.join("\n")` 重拼与词法高亮缓存全量失效。
             if !state.source.is_empty() {
@@ -2743,7 +2849,42 @@ impl UiWidget for CodeEditorDesc {
             return;
         }
         state.highlight_cache.set_language(self.language);
-        if self.read_only && !self.lines.is_empty() {
+        let uses_epoch_sync = self.initial_source.is_some()
+            || self.source_epoch != 0
+            || state.synced_source_epoch.is_some();
+        if uses_epoch_sync {
+            if state.synced_source_epoch != Some(self.source_epoch) {
+                let new_source = if let Some(ref initial) = self.initial_source {
+                    initial.as_ref().to_owned()
+                } else {
+                    self.lines.join("\n")
+                };
+                let selection = self.selection_range.or_else(|| {
+                    self.selection
+                        .map(|(s, e)| ((self.cursor_line, s), (self.cursor_line, e)))
+                });
+                state.reset_for_source_epoch(
+                    self.source_epoch,
+                    new_source,
+                    self.cursor_line,
+                    self.cursor_col,
+                    selection,
+                    self.search_matches.clone(),
+                    self.active_match,
+                    if self.word_wrap {
+                        Vec2::new(0.0, self.scroll.y)
+                    } else {
+                        self.scroll
+                    },
+                );
+            } else if self.search_matches_explicit {
+                // 同代际下仅在宿主显式通过 `with_search_matches` 传入外部查找高亮时同步，不干扰内部 `state.find()`。
+                if state.search_matches != self.search_matches {
+                    state.search_matches = self.search_matches.clone();
+                }
+                state.active_match = self.active_match;
+            }
+        } else if self.read_only && !self.lines.is_empty() {
             let unchanged = state
                 .source
                 .split('\n')
@@ -2766,9 +2907,30 @@ impl UiWidget for CodeEditorDesc {
                 state.search_matches.clear();
                 state.active_match = None;
                 state.highlight_cache.invalidate_from_line(0);
+                state.invalidate_wrap_layout();
             }
-        } else if state.source.is_empty() && !self.lines.is_empty() {
-            state.source = self.lines.join("\n");
+            if self.search_matches_explicit {
+                if state.search_matches != self.search_matches {
+                    state.search_matches = self.search_matches.clone();
+                }
+                state.active_match = self.active_match;
+            }
+        } else {
+            if state.source.is_empty() && !self.lines.is_empty() {
+                state.source = self.lines.join("\n");
+                state.invalidate_wrap_layout();
+            }
+            if self.search_matches_explicit {
+                if state.search_matches != self.search_matches {
+                    state.search_matches = self.search_matches.clone();
+                }
+                state.active_match = self.active_match;
+            }
+        }
+        // 软换行开启且描述符已有有效宽度时在 `sync_state` 预热主缓存，保障静帧零重建。
+        if self.word_wrap && self.rect.width().is_finite() && self.rect.width() > 0.0 {
+            let max_cols = self.effective_wrap_max_cols(self.rect.width(), state.line_count());
+            let _ = state.ensure_wrap_layout(max_cols);
         }
     }
 
@@ -2778,9 +2940,18 @@ impl UiWidget for CodeEditorDesc {
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
         let read_only = self.read_only || state.read_only;
+        let word_wrap = self.word_wrap && !self.uses_read_only_prehighlighted_slice();
+        let wrap_max_cols = |state: &CodeEditorState| -> usize {
+            self.effective_wrap_max_cols(rect.width(), state.line_count())
+        };
         let ensure_visible = |state: &mut CodeEditorState| {
-            let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
-            state.ensure_cursor_visible_with_gutter(rect, gutter_w);
+            if word_wrap {
+                let max_cols = wrap_max_cols(state);
+                state.ensure_cursor_visible_wrapped(rect, max_cols);
+            } else {
+                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                state.ensure_cursor_visible_with_gutter(rect, gutter_w);
+            }
         };
         match event {
             WidgetInputEvent::PointerDown {
@@ -2790,7 +2961,13 @@ impl UiWidget for CodeEditorDesc {
             } => {
                 let _ = state.cancel_ime();
                 let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
-                let (line, col) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
+                let (line, col, trailing) = if word_wrap {
+                    let max_cols = wrap_max_cols(state);
+                    state.hit_test_wrapped_with_gutter(rect, *pos, gutter_w, max_cols)
+                } else {
+                    let (l, c) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
+                    (l, c, false)
+                };
                 if *click_count >= 3 {
                     state.select_line(line);
                     state.drag_selecting = false;
@@ -2801,6 +2978,7 @@ impl UiWidget for CodeEditorDesc {
                     state.drag_anchor = None;
                 } else {
                     state.move_cursor_to(line, col, *shift);
+                    state.cursor_wrap_end = trailing;
                     state.drag_selecting = true;
                     state.drag_anchor = if *shift {
                         state.selection.map(|(a, _)| a).or(Some((line, col)))
@@ -2816,12 +2994,20 @@ impl UiWidget for CodeEditorDesc {
                     return false;
                 }
                 let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
-                let (line, col) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
+                let (line, col, trailing) = if word_wrap {
+                    let max_cols = wrap_max_cols(state);
+                    state.hit_test_wrapped_with_gutter(rect, *pos, gutter_w, max_cols)
+                } else {
+                    let (l, c) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
+                    (l, c, false)
+                };
                 let anchor = state
                     .drag_anchor
                     .unwrap_or((state.cursor_line, state.cursor_col));
                 state.cursor_line = line;
                 state.cursor_col = col;
+                state.cursor_wrap_end = trailing;
+                state.preferred_visual_col = None;
                 state.selection = if anchor == (line, col) {
                     None
                 } else {
@@ -2842,12 +3028,20 @@ impl UiWidget for CodeEditorDesc {
             WidgetInputEvent::Wheel { delta } => {
                 let prev_x = state.scroll_x;
                 let prev_y = state.scroll_y;
-                if delta.y.abs() > 1e-4 {
-                    state.scroll_by_lines(-delta.y * 3.0, rect.height());
-                }
-                if delta.x.abs() > 1e-4 {
-                    let eff_font = state.font_size * crate::sanitize_widget_zoom(state.zoom);
-                    state.scroll_by_x(-delta.x * monospace_col_advance(eff_font) * 4.0);
+                if word_wrap {
+                    state.scroll_x = 0.0;
+                    if delta.y.abs() > 1e-4 {
+                        let max_cols = wrap_max_cols(state);
+                        state.scroll_by_lines_wrapped(-delta.y * 3.0, rect.height(), max_cols);
+                    }
+                } else {
+                    if delta.y.abs() > 1e-4 {
+                        state.scroll_by_lines(-delta.y * 3.0, rect.height());
+                    }
+                    if delta.x.abs() > 1e-4 {
+                        let eff_font = state.font_size * crate::sanitize_widget_zoom(state.zoom);
+                        state.scroll_by_x(-delta.x * monospace_col_advance(eff_font) * 4.0);
+                    }
                 }
                 (state.scroll_x - prev_x).abs() > 1e-4 || (state.scroll_y - prev_y).abs() > 1e-4
             }
@@ -2901,32 +3095,62 @@ impl UiWidget for CodeEditorDesc {
                     true
                 }
                 KeyName::Named("ArrowUp") => {
-                    state.move_up(chord.shift);
+                    if word_wrap {
+                        let max_cols = wrap_max_cols(state);
+                        state.move_up_wrapped(max_cols, chord.shift);
+                    } else {
+                        state.move_up(chord.shift);
+                    }
                     ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowDown") => {
-                    state.move_down(chord.shift);
+                    if word_wrap {
+                        let max_cols = wrap_max_cols(state);
+                        state.move_down_wrapped(max_cols, chord.shift);
+                    } else {
+                        state.move_down(chord.shift);
+                    }
                     ensure_visible(state);
                     true
                 }
                 KeyName::Named("Home") => {
-                    state.move_line_start(chord.shift);
+                    if word_wrap {
+                        let max_cols = wrap_max_cols(state);
+                        state.move_line_start_wrapped(max_cols, chord.shift);
+                    } else {
+                        state.move_line_start(chord.shift);
+                    }
                     ensure_visible(state);
                     true
                 }
                 KeyName::Named("End") => {
-                    state.move_line_end(chord.shift);
+                    if word_wrap {
+                        let max_cols = wrap_max_cols(state);
+                        state.move_line_end_wrapped(max_cols, chord.shift);
+                    } else {
+                        state.move_line_end(chord.shift);
+                    }
                     ensure_visible(state);
                     true
                 }
                 KeyName::Named("PageUp") => {
-                    state.page_up(rect.height(), chord.shift);
+                    if word_wrap {
+                        let max_cols = wrap_max_cols(state);
+                        state.page_up_wrapped(rect.height(), max_cols, chord.shift);
+                    } else {
+                        state.page_up(rect.height(), chord.shift);
+                    }
                     ensure_visible(state);
                     true
                 }
                 KeyName::Named("PageDown") => {
-                    state.page_down(rect.height(), chord.shift);
+                    if word_wrap {
+                        let max_cols = wrap_max_cols(state);
+                        state.page_down_wrapped(rect.height(), max_cols, chord.shift);
+                    } else {
+                        state.page_down(rect.height(), chord.shift);
+                    }
                     ensure_visible(state);
                     true
                 }
@@ -3058,6 +3282,303 @@ impl UiWidget for CodeEditorDesc {
         } else {
             0.0
         };
+        if desc.word_wrap && !use_prehighlighted {
+            desc.scroll.x = 0.0;
+            let max_cols = desc.effective_wrap_max_cols(rect.width(), total_lines);
+            let owned_source;
+            let source_str: &str = if use_state_source {
+                &state.source
+            } else {
+                owned_source = self.lines.join("\n");
+                &owned_source
+            };
+            let emit_guard;
+            let owned_layout;
+            let layout: &SoftWrapLayout = if use_state_source {
+                if let Some(cached) = state.cached_wrap_layout()
+                    && cached.max_cols() == max_cols
+                {
+                    cached
+                } else {
+                    emit_guard = state.ensure_emit_wrap_cache(max_cols);
+                    &emit_guard.layout
+                }
+            } else {
+                owned_layout = SoftWrapLayout::new(source_str, max_cols);
+                &owned_layout
+            };
+
+            // 光标行若存在活动 `ime_preedit`，在临时虚拟行上局部重折行且不污染主缓存。
+            let ime_virtual: Option<(VirtualImeWrap, SoftWrapImeOverride)> = desc
+                .ime_preedit
+                .as_deref()
+                .filter(|preedit| !preedit.is_empty())
+                .map(|preedit| {
+                    let cursor_raw_line = if source_str.is_empty() {
+                        ""
+                    } else {
+                        source_str.split('\n').nth(desc.cursor_line).unwrap_or("")
+                    };
+                    let vwrap = layout.wrap_virtual_line(
+                        cursor_raw_line,
+                        desc.cursor_col,
+                        preedit,
+                        desc.ime_cursor,
+                    );
+                    let cursor_line_vstart = layout.visual_row_start(desc.cursor_line);
+                    let orig_sub_count = layout.visual_row_count(desc.cursor_line);
+                    let virtual_sub_count = vwrap.sub_lines.len().max(1);
+                    let row_delta = virtual_sub_count as isize - orig_sub_count as isize;
+                    let caret_vrow = cursor_line_vstart + vwrap.caret_sub_line;
+                    let caret_sub = vwrap
+                        .sub_lines
+                        .get(vwrap.caret_sub_line)
+                        .copied()
+                        .unwrap_or(VisualSubLine::EMPTY);
+                    let caret_local_col = vwrap
+                        .caret_char
+                        .saturating_sub(caret_sub.char_start)
+                        .min(caret_sub.char_len());
+                    let (pre_s, pre_e) = vwrap.preedit_char_range;
+                    let mut underline_segments = Vec::new();
+                    for (si, sub) in vwrap.sub_lines.iter().enumerate() {
+                        let seg_s = pre_s.max(sub.char_start);
+                        let seg_e = pre_e.min(sub.char_end);
+                        if seg_s < seg_e {
+                            underline_segments.push((
+                                cursor_line_vstart + si,
+                                seg_s - sub.char_start,
+                                seg_e - sub.char_start,
+                            ));
+                        }
+                    }
+                    let ov = SoftWrapImeOverride {
+                        cursor_line: desc.cursor_line,
+                        cursor_line_vstart,
+                        virtual_sub_count,
+                        row_delta,
+                        caret_vrow,
+                        caret_local_col,
+                        underline_segments,
+                    };
+                    (vwrap, ov)
+                });
+
+            let map_vrow = |vrow: usize| -> Option<(usize, usize, bool)> {
+                if let Some((_, ref ov)) = ime_virtual {
+                    if vrow < ov.cursor_line_vstart {
+                        layout
+                            .visual_to_logical(vrow)
+                            .map(|(li, si)| (li, si, false))
+                    } else if vrow < ov.cursor_line_vstart + ov.virtual_sub_count {
+                        Some((ov.cursor_line, vrow - ov.cursor_line_vstart, true))
+                    } else {
+                        let base_vrow = vrow.saturating_add_signed(-ov.row_delta);
+                        layout
+                            .visual_to_logical(base_vrow)
+                            .map(|(li, si)| (li, si, false))
+                    }
+                } else {
+                    layout
+                        .visual_to_logical(vrow)
+                        .map(|(li, si)| (li, si, false))
+                }
+            };
+
+            let total_vrows = if let Some((_, ref ov)) = ime_virtual {
+                layout
+                    .total_visual_lines()
+                    .saturating_add_signed(ov.row_delta)
+                    .max(1)
+            } else {
+                layout.total_visual_lines().max(1)
+            };
+            let (first_vrow, end_vrow) = visible_line_range_with_padding(
+                rect.height(),
+                scroll_y,
+                desc.effective_line_height_unclamped(),
+                pad_y,
+                total_vrows,
+            );
+
+            let first_logical = map_vrow(first_vrow).map_or(0, |(li, _, _)| li);
+            let last_logical =
+                map_vrow(end_vrow.saturating_sub(1)).map_or(first_logical, |(li, _, _)| li);
+            let logical_slice: Vec<&str> = if source_str.is_empty() {
+                vec![""]
+            } else {
+                source_str
+                    .split('\n')
+                    .skip(first_logical)
+                    .take(last_logical.saturating_sub(first_logical) + 1)
+                    .collect()
+            };
+
+            let text_origin_x = rect.origin.x + gutter_w + text_gap_x;
+            let clip_left = rect.origin.x + gutter_w + clip_inset;
+            let clip_right = (rect.max().x - clip_inset).max(clip_left);
+            let line_num_font_size = desc.effective_line_number_font_size();
+            let mut buckets: Vec<(unbound_theme::Token, Vec<GlyphQuad>)> = Vec::with_capacity(8);
+            let vis_count = end_vrow.saturating_sub(first_vrow);
+            let mut visible_sublines: Vec<&str> = vec![""; vis_count];
+            let mut shaped_sublines: Vec<Option<ShapedLineLayout>> = vec![None; vis_count];
+            type LineTokenRanges = Vec<(core::ops::Range<usize>, unbound_theme::Token)>;
+            let mut cached_line_tokens: Option<(usize, LineTokenRanges)> = None;
+
+            for vrow in first_vrow..end_vrow {
+                let offset = vrow - first_vrow;
+                let Some((logical_line, sub_idx, is_virtual_cursor_line)) = map_vrow(vrow) else {
+                    continue;
+                };
+                let raw_line = logical_line
+                    .checked_sub(first_logical)
+                    .and_then(|off| logical_slice.get(off).copied())
+                    .unwrap_or("");
+                let (sub, sub_text) =
+                    if is_virtual_cursor_line && let Some((ref vwrap, _)) = ime_virtual {
+                        let s = vwrap
+                            .sub_lines
+                            .get(sub_idx)
+                            .copied()
+                            .unwrap_or(VisualSubLine::EMPTY);
+                        let txt = vwrap.combined.get(s.byte_start..s.byte_end).unwrap_or("");
+                        (s, txt)
+                    } else {
+                        let s = layout
+                            .sub_lines(logical_line)
+                            .get(sub_idx)
+                            .copied()
+                            .unwrap_or(VisualSubLine::EMPTY);
+                        let txt = raw_line.get(s.byte_start..s.byte_end).unwrap_or("");
+                        (s, txt)
+                    };
+                visible_sublines[offset] = sub_text;
+
+                let y = rect.origin.y + pad_y + vrow as f32 * line_h - scroll_y;
+                if y + line_h < rect.origin.y || y > rect.max().y {
+                    continue;
+                }
+
+                // 仅在逻辑行首条视觉子行绘制行号，折行续行行号槽留空（`None`）。
+                if sub_idx == 0
+                    && let Some(display_num) = desc.display_line_number(logical_line)
+                {
+                    let num_r = Rect::new(
+                        rect.origin.x + clip_inset,
+                        y,
+                        (gutter_w - clip_inset * 2.0).max(8.0 * zoom),
+                        line_h,
+                    );
+                    let num_quads = text_ctx.shape_line_monospace(
+                        &format!("{display_num}"),
+                        num_r,
+                        line_num_font_size,
+                        400,
+                        AlignX::Right,
+                        AlignY::Middle,
+                    );
+                    push_code_editor_token_quads(
+                        &mut buckets,
+                        unbound_theme::Token::TEXT_SECONDARY,
+                        num_quads,
+                    );
+                }
+
+                // 每个可见逻辑行仅计算一次词法高亮，按子行字节区间切片复用。
+                let needs_tokens = cached_line_tokens
+                    .as_ref()
+                    .is_none_or(|(li, _)| *li != logical_line);
+                if needs_tokens {
+                    let line_state = state.highlight_cache.line_state(logical_line);
+                    let raw_ranges = collect_code_line_token_ranges(
+                        None,
+                        desc.highlighter.as_ref(),
+                        desc.language,
+                        line_state,
+                        logical_line,
+                        raw_line,
+                    );
+                    let ranges = if is_virtual_cursor_line && let Some((ref vwrap, _)) = ime_virtual
+                    {
+                        let (pre_b_start, pre_b_end) = vwrap.preedit_byte_range;
+                        let pre_len = pre_b_end.saturating_sub(pre_b_start);
+                        let mut remapped = Vec::with_capacity(raw_ranges.len() + 2);
+                        for (r, tok) in raw_ranges {
+                            if r.end <= pre_b_start {
+                                remapped.push((r, tok));
+                            } else if r.start >= pre_b_start {
+                                remapped.push(((r.start + pre_len)..(r.end + pre_len), tok));
+                            } else {
+                                if r.start < pre_b_start {
+                                    remapped.push((r.start..pre_b_start, tok));
+                                }
+                                if pre_b_start < r.end {
+                                    remapped
+                                        .push(((pre_b_start + pre_len)..(r.end + pre_len), tok));
+                                }
+                            }
+                        }
+                        if pre_b_start < pre_b_end {
+                            remapped
+                                .push((pre_b_start..pre_b_end, unbound_theme::Token::CODE_TEXT));
+                        }
+                        remapped
+                    } else {
+                        raw_ranges
+                    };
+                    cached_line_tokens = Some((logical_line, ranges));
+                }
+                let sub_ranges: Vec<(core::ops::Range<usize>, unbound_theme::Token)> =
+                    cached_line_tokens
+                        .as_ref()
+                        .map(|(_, ranges)| {
+                            ranges
+                                .iter()
+                                .filter_map(|(r, tok)| {
+                                    let s = r.start.max(sub.byte_start);
+                                    let e = r.end.min(sub.byte_end);
+                                    (s < e)
+                                        .then(|| ((s - sub.byte_start)..(e - sub.byte_start), *tok))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                let shaped = shape_code_subline_from_ranges(
+                    text_ctx,
+                    &mut buckets,
+                    sub_text,
+                    &sub_ranges,
+                    text_origin_x,
+                    0.0,
+                    y,
+                    line_h,
+                    eff_font_size,
+                    clip_left,
+                    clip_right,
+                );
+                shaped_sublines[offset] = Some(shaped);
+            }
+
+            let wrap_view = SoftWrapRenderView {
+                layout,
+                first_vrow,
+                end_vrow,
+                cursor_wrap_end: state.cursor_wrap_end,
+                visible_sublines: &visible_sublines,
+                shaped_sublines: &shaped_sublines,
+                ime_override: ime_virtual.as_ref().map(|(_, ov)| ov),
+            };
+            return render_code_editor_with_soft_wrap(
+                node,
+                &desc,
+                control,
+                &buckets,
+                text_ctx.caret_blink_visible,
+                &wrap_view,
+            );
+        }
+
         let (first_line, end_line) = visible_line_range_with_padding(
             rect.height(),
             scroll_y,

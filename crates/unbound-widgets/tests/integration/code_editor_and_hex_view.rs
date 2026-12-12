@@ -1204,3 +1204,808 @@ fn prehighlighted_spans_fall_back_when_editable_or_absent() {
         "read-only mode without prehighlighted_spans must keep invoking CodeHighlightProvider"
     );
 }
+
+#[test]
+fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scroll() {
+    let rect = Rect::new(0.0, 0.0, 180.0, 220.0);
+    let long_line = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let doc: Arc<str> = Arc::from(format!("{long_line}\nshort"));
+    let wrap_desc = CodeEditorDesc::new(rect, 2, 0)
+        .with_source_epoch(10)
+        .with_initial_source(Arc::clone(&doc))
+        .with_word_wrap(true)
+        .with_scroll(Vec2::new(64.0, 0.0));
+    assert!(!wrap_desc.shows_horizontal_scrollbar());
+
+    let mut state = wrap_desc.initial_state();
+    assert_eq!(state.scroll_x, 0.0);
+
+    // 软换行模式下横向滚轮被忽略且 scroll_x 恒锁为 0.0。
+    let wheel_changed = wrap_desc.reduce(
+        &mut state,
+        rect,
+        &unbound_widgets::ergonomics::WidgetInputEvent::Wheel {
+            delta: Vec2::new(-3.0, 0.0),
+        },
+    );
+    assert!(!wheel_changed);
+    assert_eq!(state.scroll_x, 0.0);
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+    let out = wrap_desc.emit_laid_out(
+        501,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+
+    // 检查行号槽字形（Token::TEXT_SECONDARY）仅出现在逻辑行首条子行，续行行号槽留空。
+    let gutter_w = wrap_desc.effective_gutter_width(rect.width(), 2);
+    let gutter_ys: BTreeSet<i32> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::Glyph
+                && p.fill_token_or_uv == Token::TEXT_SECONDARY.index() as u32
+                && p.local_pos[0] < rect.origin.x + gutter_w
+        })
+        .map(|p| (p.local_pos[1] / 2.0).round() as i32)
+        .collect();
+    // 2 个逻辑行（首行被折成多条视觉子行），但行号槽只有 2 个不同 Y 行带。
+    assert_eq!(
+        gutter_ys.len(),
+        2,
+        "expected only 2 gutter row bands for 2 logical lines, got {gutter_ys:?}"
+    );
+
+    // 文本字形应分布在 >= 3 条不同 Y 行带上（证明长行已折成多条视觉子行）。
+    let text_ys: BTreeSet<i32> = out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph && p.local_pos[0] >= rect.origin.x + gutter_w)
+        .map(|p| (p.local_pos[1] / 10.0).round() as i32)
+        .collect();
+    assert!(
+        text_ys.len() >= 3,
+        "expected wrapped text across >= 3 visual rows, got {text_ys:?}"
+    );
+
+    // 关闭软换行后恢复水平滚动条可见性与横向滚轮滚动能力。
+    let unwrap_desc = wrap_desc.clone().with_word_wrap(false);
+    assert!(unwrap_desc.shows_horizontal_scrollbar());
+    unwrap_desc.sync_state(&mut state);
+    assert!(unwrap_desc.reduce(
+        &mut state,
+        rect,
+        &unbound_widgets::ergonomics::WidgetInputEvent::Wheel {
+            delta: Vec2::new(-2.0, 0.0),
+        },
+    ));
+    assert!(state.scroll_x > 0.0);
+}
+
+#[test]
+fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_horizontal_or_edit() {
+    use unbound_input::{KeyChord, KeyName};
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 120.0);
+    // 构造长行 + 短行 + 长行，测试纵向穿行时目标视觉列保持。
+    let doc: Arc<str> = Arc::from(format!(
+        "{}\nab\n{}",
+        "0123456789abcdefghij0123456789", "ABCDEFGHIJ0123456789ABCDEFGHIJ"
+    ));
+    let desc = CodeEditorDesc::new(rect, 3, 0)
+        .with_source_epoch(20)
+        .with_initial_source(doc)
+        .with_word_wrap(true);
+    let mut state = desc.initial_state();
+    let max_cols = desc.effective_wrap_max_cols(rect.width(), state.line_count());
+    assert!(
+        (6..20).contains(&max_cols),
+        "unexpected max_cols={max_cols}"
+    );
+
+    // 将光标放到第 0 行第 5 列（视觉子行 0，视觉列 5）。
+    state.move_cursor_to(0, 5, false);
+    let key = |name: &'static str| {
+        WidgetInputEvent::KeyDown(KeyChord {
+            key: KeyName::Named(name),
+            ctrl: false,
+            shift: false,
+            alt: false,
+            meta: false,
+        })
+    };
+
+    // 首次 ArrowDown 应留在逻辑行 0 的第 2 条视觉子行，列偏移 = max_cols + 5，且记住 preferred_visual_col = 5。
+    assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+    assert_eq!(state.cursor_line, 0);
+    assert_eq!(state.cursor_col, max_cols + 5);
+    assert_eq!(state.preferred_visual_col, Some(5));
+
+    // 连续向下穿过短行 "ab"（逻辑行 1）到达逻辑行 2 首子行时，仍恢复到列 5。
+    let subs_line0 = state.ensure_wrap_layout(max_cols).visual_row_count(0);
+    for _ in 1..subs_line0 {
+        assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+    }
+    // 现在落在逻辑行 1 ("ab")，列被钳制为 2，但 preferred_visual_col 依然保持 Some(5)。
+    assert_eq!(state.cursor_line, 1);
+    assert_eq!(state.cursor_col, 2);
+    assert_eq!(state.preferred_visual_col, Some(5));
+
+    // 再按一次 ArrowDown 进入逻辑行 2，应恢复至列 5！
+    assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+    assert_eq!(state.cursor_line, 2);
+    assert_eq!(state.cursor_col, 5);
+    assert_eq!(state.preferred_visual_col, Some(5));
+
+    // PageUp / PageDown 同样按视觉行步进并保持 preferred_visual_col。
+    assert!(desc.reduce(&mut state, rect, &key("PageUp")));
+    assert_eq!(state.preferred_visual_col, Some(5));
+    assert!(desc.reduce(&mut state, rect, &key("PageDown")));
+    assert_eq!(state.preferred_visual_col, Some(5));
+
+    // 横向移动清空 preferred_visual_col。
+    assert!(desc.reduce(&mut state, rect, &key("ArrowRight")));
+    assert_eq!(state.preferred_visual_col, None);
+
+    // 再次建立 preferred_visual_col 后输入文本编辑也应清空。
+    assert!(desc.reduce(&mut state, rect, &key("ArrowUp")));
+    assert!(state.preferred_visual_col.is_some());
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::TextInput("X".to_owned())
+    ));
+    assert_eq!(state.preferred_visual_col, None);
+}
+
+#[test]
+fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
+    use unbound_input::{KeyChord, KeyName};
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 140.0);
+    let long_line = "0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+    let wrap_desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_source_epoch(30)
+        .with_initial_source(Arc::from(long_line))
+        .with_word_wrap(true);
+    let mut state = wrap_desc.initial_state();
+    let max_cols = wrap_desc.effective_wrap_max_cols(rect.width(), 1);
+    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    assert!(
+        subs.len() >= 3,
+        "need at least 3 wrapped sublines, got {}",
+        subs.len()
+    );
+
+    let key = |name: &'static str| {
+        WidgetInputEvent::KeyDown(KeyChord {
+            key: KeyName::Named(name),
+            ctrl: false,
+            shift: false,
+            alt: false,
+            meta: false,
+        })
+    };
+
+    // 光标位于第 1 条续行中间。
+    let mid_col = subs[1].char_start + 2;
+    state.move_cursor_to(0, mid_col, false);
+
+    // 首次 Home -> 跳当前视觉子行首；再按 Home -> 跳逻辑行首 0。
+    assert!(wrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert_eq!(state.cursor_col, subs[1].char_start);
+    assert!(wrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert_eq!(state.cursor_col, 0);
+
+    // 回到第 1 条续行中间：首次 End -> 跳当前视觉子行尾；再按 End -> 跳逻辑行尾。
+    state.move_cursor_to(0, mid_col, false);
+    assert!(wrap_desc.reduce(&mut state, rect, &key("End")));
+    assert_eq!(state.cursor_col, subs[1].char_end);
+    assert!(wrap_desc.reduce(&mut state, rect, &key("End")));
+    assert_eq!(state.cursor_col, long_line.chars().count());
+
+    // 关闭软换行时，Home / End 直跳逻辑行首 / 尾。
+    let unwrap_desc = wrap_desc.clone().with_word_wrap(false);
+    state.move_cursor_to(0, mid_col, false);
+    assert!(unwrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert_eq!(state.cursor_col, 0);
+    state.move_cursor_to(0, mid_col, false);
+    assert!(unwrap_desc.reduce(&mut state, rect, &key("End")));
+    assert_eq!(state.cursor_col, long_line.chars().count());
+}
+
+#[test]
+fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() {
+    use unbound_widgets::code_editor::monospace_col_advance;
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 220.0);
+    let long_line = "aaaaaabbbbbbccccccddddddeeeeeeffffff";
+    let desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_source_epoch(40)
+        .with_initial_source(Arc::from(long_line))
+        .with_word_wrap(true);
+    let mut state = desc.initial_state();
+    let max_cols = desc.effective_wrap_max_cols(rect.width(), 1);
+    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    assert!(subs.len() >= 3);
+
+    let gutter_w = desc.effective_gutter_width(rect.width(), 1);
+    let text_x = rect.origin.x + gutter_w + desc.effective_text_gap_x();
+    let col_w = monospace_col_advance(desc.effective_font_size());
+    let line_h = desc.effective_line_height_for_rect(rect.height());
+    let pad_y = desc.effective_padding_y();
+
+    // 点击第 1 条续行（视觉行 1）第 3 列，验证命中落点为 (0, subs[1].char_start + 3)。
+    let p_start = Vec2::new(text_x + col_w * 3.1, rect.origin.y + pad_y + line_h + 4.0);
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDown {
+            pos: p_start,
+            click_count: 1,
+            shift: false,
+        }
+    ));
+    assert_eq!(state.cursor_line, 0);
+    assert_eq!(state.cursor_col, subs[1].char_start + 3);
+
+    // 拖拽到第 2 条续行（视觉行 2）第 4 列，验证跨子行选区与多条 SELECTION 渲染条带。
+    let p_end = Vec2::new(
+        text_x + col_w * 4.1,
+        rect.origin.y + pad_y + line_h * 2.0 + 4.0,
+    );
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDrag { pos: p_end }
+    ));
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerUp { pos: p_end }
+    ));
+    assert_eq!(
+        state.selection,
+        Some(((0, subs[1].char_start + 3), (0, subs[2].char_start + 4)))
+    );
+
+    // 注入跨越 sub0->sub1 的 active_match 与 sub1->sub2 的普通 search_match。
+    let m0_start = subs[0].char_end.saturating_sub(2);
+    let m0_end = subs[1].char_start + 2;
+    let m1_start = subs[1].char_end.saturating_sub(2);
+    let m1_end = subs[2].char_start + 2;
+    state.search_matches = vec![(0, m0_start, m0_end), (0, m1_start, m1_end)];
+    state.active_match = Some(0);
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+    let out = desc.emit_laid_out(
+        502,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+
+    // active_match 跨 2 条视觉子行 -> 应发射 2 条 Token::WARNING 条带。
+    let active_match_strips: Vec<_> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::WARNING.index() as u32
+        })
+        .collect();
+    assert_eq!(
+        active_match_strips.len(),
+        2,
+        "active search match spanning 2 wrapped sublines should emit 2 WARNING strips"
+    );
+
+    // 跨子行选区（2 条子行）+ 普通查找命中（2 条子行）-> Token::SELECTION 非透明条带至少 4 条。
+    let selection_strips: Vec<_> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::SELECTION.index() as u32
+                && p.size[0] > 0.0
+        })
+        .collect();
+    assert!(
+        selection_strips.len() >= 4,
+        "expected >= 4 SELECTION strips (2 drag selection + 2 non-active match), got {}",
+        selection_strips.len()
+    );
+}
+
+#[test]
+fn code_editor_reports_precise_clamped_ime_cursor_area_in_both_wrap_modes() {
+    use unbound_input::TextInputMode;
+
+    let rect = Rect::new(20.0, 30.0, 200.0, 120.0);
+    let long_line = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let doc: Arc<str> = Arc::from(format!(
+        "{long_line}\nsecond line\nthird line\nfourth line\nfifth line\nsixth line\nseventh line\neighth line"
+    ));
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 1. 软换行关闭模式：cursor_area 应上报精确的 (caret_x, cursor_y, 2.0, line_h)，而非整个 rect。
+    let unwrapped_desc = CodeEditorDesc::new(rect, 8, 0)
+        .with_source_epoch(60)
+        .with_initial_source(Arc::clone(&doc))
+        .with_word_wrap(false);
+    let mut state = unwrapped_desc.initial_state();
+    let line_h = unwrapped_desc.effective_line_height_for_rect(rect.height());
+    let gutter_w = unwrapped_desc.effective_gutter_width(rect.width(), state.line_count());
+    let clip_left = rect.origin.x + gutter_w + unwrapped_desc.effective_clip_inset();
+    let clip_right = (rect.max().x - unwrapped_desc.effective_clip_inset()).max(clip_left);
+
+    state.move_cursor_to(0, 2, false);
+    let out_col2 = unwrapped_desc.emit_laid_out(
+        601,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+    let TextInputMode::Active {
+        cursor_area: Some(area_col2),
+        ..
+    } = out_col2.text_input_mode
+    else {
+        panic!("expected Active TextInputMode with cursor_area");
+    };
+    assert_eq!(area_col2[2], 2.0);
+    assert!((area_col2[3] - line_h).abs() < 1e-3);
+    assert!(area_col2[0] >= clip_left && area_col2[0] + 2.0 <= clip_right + 1e-3);
+    assert!(area_col2[1] >= rect.origin.y && area_col2[1] + area_col2[3] <= rect.max().y + 1e-3);
+
+    // 向右移动光标，cursor_area.x 严格递增。
+    state.move_cursor_to(0, 8, false);
+    let out_col8 = unwrapped_desc.emit_laid_out(
+        602,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+    let TextInputMode::Active {
+        cursor_area: Some(area_col8),
+        ..
+    } = out_col8.text_input_mode
+    else {
+        panic!("expected Active TextInputMode with cursor_area");
+    };
+    assert!(
+        area_col8[0] > area_col2[0],
+        "cursor_area.x should move right when cursor_col increases: {area_col2:?} -> {area_col8:?}"
+    );
+    assert!((area_col8[1] - area_col2[1]).abs() < 1e-3);
+
+    // 当光标滚出视口外时，cursor_area 仍被严格钳位在编辑器可见裁剪区内。
+    state.move_cursor_to(7, 50, false);
+    state.scroll_y = 0.0;
+    state.scroll_x = 0.0;
+    let out_offscreen = unwrapped_desc.emit_laid_out(
+        603,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+    let TextInputMode::Active {
+        cursor_area: Some(area_clamped),
+        ..
+    } = out_offscreen.text_input_mode
+    else {
+        panic!("expected Active TextInputMode with cursor_area");
+    };
+    assert!(
+        area_clamped[0] >= clip_left - 1e-3
+            && area_clamped[0] + area_clamped[2] <= clip_right + 1e-3,
+        "clamped X out of clip bounds: {area_clamped:?}, clip=[{clip_left}, {clip_right}]"
+    );
+    assert!(
+        area_clamped[1] >= rect.origin.y - 1e-3
+            && area_clamped[1] + area_clamped[3] <= rect.max().y + 1e-3,
+        "clamped Y out of rect bounds: {area_clamped:?}, rect={rect:?}"
+    );
+
+    // 2. 软换行开启模式：位于折行续行的光标应上报对应视觉子行纵坐标。
+    let wrapped_desc = unwrapped_desc.clone().with_word_wrap(true);
+    let mut wstate = wrapped_desc.initial_state();
+    let max_cols = wrapped_desc.effective_wrap_max_cols(rect.width(), wstate.line_count());
+    let subs = wstate.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    assert!(
+        subs.len() >= 3,
+        "expected long line to wrap into >= 3 sublines"
+    );
+
+    wstate.move_cursor_to(0, 2, false);
+    let out_sub0 = wrapped_desc.emit_laid_out(
+        604,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &wstate,
+        &mut text_ctx,
+    );
+    let TextInputMode::Active {
+        cursor_area: Some(area_sub0),
+        ..
+    } = out_sub0.text_input_mode
+    else {
+        panic!("expected Active TextInputMode with cursor_area");
+    };
+
+    wstate.move_cursor_to(0, subs[1].char_start + 2, false);
+    let out_sub1 = wrapped_desc.emit_laid_out(
+        605,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &wstate,
+        &mut text_ctx,
+    );
+    let TextInputMode::Active {
+        cursor_area: Some(area_sub1),
+        ..
+    } = out_sub1.text_input_mode
+    else {
+        panic!("expected Active TextInputMode with cursor_area");
+    };
+    assert_eq!(area_sub1[2], 2.0);
+    assert!(
+        (area_sub1[1] - area_sub0[1] - line_h).abs() < 1e-2,
+        "wrapped continuation subline cursor_area.y should advance by 1 line_h: sub0={area_sub0:?}, sub1={area_sub1:?}, line_h={line_h}"
+    );
+}
+
+#[test]
+fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jump() {
+    use unbound_input::TextInputMode;
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 180.0);
+    let doc: Arc<str> = Arc::from("line0\nline1\n0123456789\nline3\nline4\nline5");
+    let desc = CodeEditorDesc::new(rect, 6, 2)
+        .with_source_epoch(70)
+        .with_initial_source(doc)
+        .with_word_wrap(true);
+    let mut state = desc.initial_state();
+    state.move_cursor_to(2, 10, false);
+    state.scroll_y = 12.0;
+    let initial_scroll_y = state.scroll_y;
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    let baseline_out = desc.emit_laid_out(
+        701,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+    let TextInputMode::Active {
+        cursor_area: Some(baseline_area),
+        ..
+    } = baseline_out.text_input_mode
+    else {
+        panic!("expected Active TextInputMode");
+    };
+
+    // 注入足够长的 CJK 预编辑串，强制当前行局部虚拟重折行至多条视觉子行。
+    let preedit_text = "\u{4f60}\u{597d}\u{4e16}\u{754c}\u{6d4b}\u{8bd5}\u{9884}\u{7f16}\u{8f91}\u{6587}\u{672c}\u{6298}\u{884c}";
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::ImePreedit {
+            text: preedit_text.to_owned(),
+            cursor: Some(preedit_text.len()),
+        },
+    ));
+    let preedit_out = desc.emit_laid_out(
+        702,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+
+    // 跨子行预编辑应发射 >= 2 条不同 Y 坐标的 PREEDIT_UNDERLINE 图元。
+    let ul_ys: BTreeSet<i32> = preedit_out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::PREEDIT_UNDERLINE.index() as u32
+        })
+        .map(|p| p.local_pos[1].round() as i32)
+        .collect();
+    assert!(
+        ul_ys.len() >= 2,
+        "expected wrapped IME preedit underline across >= 2 sublines, got {ul_ys:?}"
+    );
+
+    // 上报的 cursor_area 应跟随虚拟折行后的组合光标下移至后续视觉子行。
+    let TextInputMode::Active {
+        cursor_area: Some(preedit_area),
+        ..
+    } = preedit_out.text_input_mode
+    else {
+        panic!("expected Active TextInputMode during preedit");
+    };
+    assert_eq!(preedit_area[2], 2.0);
+    assert!(
+        preedit_area[1] > baseline_area[1],
+        "cursor_area.y should move down onto wrapped preedit subline: baseline={baseline_area:?}, preedit={preedit_area:?}"
+    );
+
+    // 取消 IME 预编辑：平滑回退至原布局，无下划线残留且视口不向上跳动。
+    assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::ImeCancel));
+    assert_eq!(
+        state.scroll_y, initial_scroll_y,
+        "ImeCancel must not cause viewport jump"
+    );
+    let cancel_out = desc.emit_laid_out(
+        703,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+    let remaining_ul = cancel_out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::PREEDIT_UNDERLINE.index() as u32
+        })
+        .count();
+    assert_eq!(
+        remaining_ul, 0,
+        "ImeCancel must clear all PREEDIT_UNDERLINE primitives"
+    );
+    let TextInputMode::Active {
+        cursor_area: Some(cancel_area),
+        ..
+    } = cancel_out.text_input_mode
+    else {
+        panic!("expected Active TextInputMode after cancel");
+    };
+    assert!((cancel_area[1] - baseline_area[1]).abs() < 1e-3);
+
+    // 再次预编辑并提交：提交后内容写入源码、清空预编辑下划线，视口不异常跳动。
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::ImePreedit {
+            text: preedit_text.to_owned(),
+            cursor: Some(preedit_text.len()),
+        },
+    ));
+    assert!(desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::ImeCommit(preedit_text.to_owned()),
+    ));
+    assert!(state.source.contains(preedit_text));
+    assert!(state.ime_preedit.is_none());
+    assert!(
+        state.scroll_y >= initial_scroll_y,
+        "ImeCommit must not jump scroll_y above initial viewport: before={initial_scroll_y}, after={}",
+        state.scroll_y
+    );
+    let commit_out = desc.emit_laid_out(
+        704,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+    let commit_ul = commit_out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::PREEDIT_UNDERLINE.index() as u32
+        })
+        .count();
+    assert_eq!(
+        commit_ul, 0,
+        "ImeCommit must clear all PREEDIT_UNDERLINE primitives"
+    );
+}
+
+#[test]
+fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let layout_rect = Rect::new(0.0, 0.0, 200.0, 160.0);
+    let doc: Arc<str> =
+        Arc::from("abcdefghijklmnopqrstuvwxyz0123456789\nsecond_long_line_0123456789abcdef\nshort");
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 场景 A：描述符宽度与布局实测宽度一致 -> sync_state 预热一次，连续静帧零重建。
+    let desc_same = CodeEditorDesc::new(layout_rect, 3, 0)
+        .with_source_epoch(81)
+        .with_initial_source(Arc::clone(&doc))
+        .with_word_wrap(true);
+    let mut state_a = desc_same.initial_state();
+    desc_same.sync_state(&mut state_a);
+    assert_eq!(state_a.wrap_layout_build_count(), 1);
+    assert!(state_a.cached_wrap_layout().is_some());
+    for i in 0..5u64 {
+        desc_same.sync_state(&mut state_a);
+        let _ = desc_same.emit_laid_out(
+            810 + i,
+            layout_rect,
+            ControlState::default(),
+            &state_a,
+            &mut text_ctx,
+        );
+    }
+    assert_eq!(
+        state_a.wrap_layout_build_count(),
+        1,
+        "static frames with matching rect width must never rebuild SoftWrapLayout"
+    );
+
+    // 单行输入后再次渲染静帧，仍走增量局部重折行，总全量构建次数维持 1。
+    assert!(desc_same.reduce(
+        &mut state_a,
+        layout_rect,
+        &WidgetInputEvent::TextInput("Z".to_owned()),
+    ));
+    let _ = desc_same.emit_laid_out(
+        819,
+        layout_rect,
+        ControlState::default(),
+        &state_a,
+        &mut text_ctx,
+    );
+    assert_eq!(
+        state_a.wrap_layout_build_count(),
+        1,
+        "single-line edit followed by emit_laid_out must remain incremental"
+    );
+
+    // 场景 B：声明式构建传入 Rect::ZERO，真实布局宽度在 emit_laid_out 才确定 -> 仅首帧构建一次，后续静帧零重建。
+    let desc_zero = CodeEditorDesc::new(Rect::ZERO, 3, 0)
+        .with_source_epoch(82)
+        .with_initial_source(doc)
+        .with_word_wrap(true);
+    let mut state_b = desc_zero.initial_state();
+    for i in 0..5u64 {
+        desc_zero.sync_state(&mut state_b);
+        let _ = desc_zero.emit_laid_out(
+            820 + i,
+            layout_rect,
+            ControlState::default(),
+            &state_b,
+            &mut text_ctx,
+        );
+    }
+    assert_eq!(
+        state_b.wrap_layout_build_count(),
+        1,
+        "static frames with Rect::ZERO desc and layout-assigned rect must cache after first build"
+    );
+}
+
+#[test]
+fn same_source_epoch_syncs_explicit_with_search_matches_without_breaking_internal_find() {
+    let rect = Rect::new(0.0, 0.0, 180.0, 180.0);
+    let long_line = "alpha_beta_gamma_delta_epsilon_zeta_eta_theta";
+    let doc: Arc<str> = Arc::from(long_line);
+
+    let base_desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_source_epoch(88)
+        .with_initial_source(doc)
+        .with_word_wrap(true);
+    let mut state = base_desc.initial_state();
+    base_desc.sync_state(&mut state);
+
+    // 1. 宿主未调用 with_search_matches 时，同代际 sync_state 不应覆写内部 state.find() 结果。
+    assert_eq!(state.find("alpha"), 1);
+    base_desc.sync_state(&mut state);
+    assert_eq!(state.search_matches, vec![(0, 0, 5)]);
+    assert_eq!(state.active_match, Some(0));
+
+    // 2. 宿主在同 source_epoch 下显式通过 with_search_matches 注入跨子行查找高亮，应立即生效并渲染。
+    let max_cols = base_desc.effective_wrap_max_cols(rect.width(), 1);
+    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    assert!(subs.len() >= 2, "need >= 2 wrapped sublines");
+    let m_start = subs[0].char_end.saturating_sub(2);
+    let m_end = subs[1].char_start + 2;
+    let host_search_desc = base_desc
+        .clone()
+        .with_search_matches(vec![(0, m_start, m_end)], Some(0));
+    host_search_desc.sync_state(&mut state);
+    assert_eq!(state.search_matches, vec![(0, m_start, m_end)]);
+    assert_eq!(state.active_match, Some(0));
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+    let out =
+        host_search_desc.emit_laid_out(880, rect, ControlState::default(), &state, &mut text_ctx);
+    let warning_strips = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::WARNING.index() as u32
+        })
+        .count();
+    assert_eq!(
+        warning_strips, 2,
+        "host-injected active search match spanning 2 wrapped sublines should emit 2 WARNING strips"
+    );
+
+    // 3. 宿主在同 source_epoch 下显式传入空列表清空查找高亮，应立即清空。
+    let clear_desc = base_desc.with_search_matches(Vec::new(), None);
+    clear_desc.sync_state(&mut state);
+    assert!(state.search_matches.is_empty());
+    assert_eq!(state.active_match, None);
+    let cleared_out =
+        clear_desc.emit_laid_out(881, rect, ControlState::default(), &state, &mut text_ctx);
+    let remaining_warning = cleared_out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::WARNING.index() as u32
+        })
+        .count();
+    assert_eq!(remaining_warning, 0);
+}

@@ -38,6 +38,7 @@ pub mod shell;
 #[cfg(feature = "parity-fixtures")]
 pub mod slot_fixture;
 pub mod snapshot;
+pub mod soft_wrap;
 pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
@@ -1397,6 +1398,11 @@ pub use segmented::{
 pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
 pub use skeleton::{SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonDesc, SkeletonState, emit_skeleton};
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
+pub use soft_wrap::{
+    SOFT_WRAP_SAFETY_MARGIN_COLS, SoftWrapLayout, VirtualImeWrap, VisualCursorPos, VisualSubLine,
+    compute_soft_wrap_max_cols, grapheme_display_cols, subline_visual_cols_up_to, wrap_line_bytes,
+    wrap_line_str,
+};
 pub use spinner::{LoadingOverlayDesc, SpinnerDesc, emit_loading_overlay, emit_spinner};
 pub use split_button::{
     DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button,
