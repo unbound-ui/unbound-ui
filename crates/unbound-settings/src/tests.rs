@@ -334,6 +334,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             fit: BackgroundFit::Fit,
             opacity: 0.9,
             scrim_strength: 0.65,
+            blur_strength: 0.25,
         },
         display: DisplaySettings {
             ui_scale: 1.25,
@@ -1690,4 +1691,207 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_16px_header_inset() {
         "sidebar nav pitch should be 40.0px, got {}",
         nav1.origin.y - nav0.origin.y
     );
+}
+
+#[test]
+fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
+    let mut state = SettingsState::default();
+    state.appearance.theme = ThemePreference::Dark;
+    state.appearance.backdrop = BackdropPreferenceKind::Tabbed;
+    state.background.mode = BackgroundMode::FollowDesktop;
+
+    assert_eq!(
+        state.effective_window_backdrop(unbound_theme::ThemeKind::Dark, true),
+        unbound_platform::WindowBackdropMaterial::Tabbed
+    );
+
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::Tabbed)
+    );
+
+    // 全部 4 种自定义背景模式均将运行期 DWM 后景挂起为 None，且绝不改写 state.appearance.backdrop。
+    for mode in [
+        BackgroundMode::Picture,
+        BackgroundMode::SolidColor,
+        BackgroundMode::Slideshow,
+        BackgroundMode::Video,
+    ] {
+        let mut next_bg = state.background.clone();
+        next_bg.mode = mode;
+        apply_event(&mut state, &SettingsEvent::BackgroundChanged(next_bg));
+        assert_eq!(
+            state.effective_window_backdrop(unbound_theme::ThemeKind::Dark, true),
+            unbound_platform::WindowBackdropMaterial::None
+        );
+        super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+        assert_eq!(
+            ctx.backdrop(),
+            Some(unbound_platform::WindowBackdropMaterial::None)
+        );
+        assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Tabbed);
+    }
+
+    // 切回 FollowDesktop 时无损恢复先前保存的 Tabbed 后景材质。
+    let mut back_bg = state.background.clone();
+    back_bg.mode = BackgroundMode::FollowDesktop;
+    apply_event(&mut state, &SettingsEvent::BackgroundChanged(back_bg));
+    assert_eq!(
+        state.effective_window_backdrop(unbound_theme::ThemeKind::Dark, true),
+        unbound_platform::WindowBackdropMaterial::Tabbed
+    );
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::Tabbed)
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Tabbed);
+}
+
+#[test]
+fn search_index_places_backdrop_and_blur_under_background_module() {
+    let registry = SettingsRegistry::with_default_modules();
+    let appearance = registry
+        .find_module(&SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Appearance,
+        ))
+        .expect("appearance module must exist");
+    assert!(
+        appearance
+            .items
+            .iter()
+            .all(|item| item.item_id != "appearance.backdrop"),
+        "appearance.backdrop must move out of Appearance module"
+    );
+
+    let background = registry
+        .find_module(&SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Background,
+        ))
+        .expect("background module must exist");
+    assert!(
+        background
+            .items
+            .iter()
+            .any(|item| item.item_id == "appearance.backdrop")
+    );
+    assert!(
+        background
+            .items
+            .iter()
+            .any(|item| item.item_id == "background.blur")
+    );
+
+    for (query, locale) in [
+        ("mica", Locale::EnUs),
+        ("云母", Locale::ZhCn),
+        ("后景", Locale::ZhCn),
+    ] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
+        assert!(!hits.is_empty(), "query {query} must return hits");
+        assert_eq!(hits[0].item_id, "appearance.backdrop");
+        assert_eq!(
+            hits[0].module_id,
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
+        );
+    }
+
+    for (query, locale) in [("blur", Locale::EnUs), ("背景模糊", Locale::ZhCn)] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
+        assert!(!hits.is_empty(), "query {query} must return hits");
+        assert_eq!(hits[0].item_id, "background.blur");
+        assert_eq!(
+            hits[0].module_id,
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
+        );
+    }
+}
+
+#[test]
+fn action_decoder_decodes_bg_blur_presets_and_updates_state() {
+    use super::view::{BG_BLUR_PRESETS, SETTINGS_SELECT_BG_BLUR_KEY, SettingsActionDecoder};
+
+    let registry = SettingsRegistry::with_default_modules();
+    let mut state = SettingsState::default();
+    state.background.mode = BackgroundMode::Slideshow;
+    let mut view_state = SettingsViewState::default();
+
+    for (idx, &expected_blur) in BG_BLUR_PRESETS.iter().enumerate() {
+        let key = unbound_app::select_option_key(SETTINGS_SELECT_BG_BLUR_KEY, idx);
+        let ev = SettingsActionDecoder::decode(key, &state, &mut view_state, &registry);
+        let Some(SettingsEvent::BackgroundChanged(next_bg)) = ev else {
+            panic!("expected BackgroundChanged for blur preset idx {idx}");
+        };
+        assert!((next_bg.blur_strength - expected_blur).abs() < 1e-6);
+        apply_event(&mut state, &SettingsEvent::BackgroundChanged(next_bg));
+        assert!((state.background.blur_strength - expected_blur).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate() {
+    let mut state = SettingsState::default();
+    state.appearance.backdrop = BackdropPreferenceKind::Mica;
+    state.background.mode = BackgroundMode::FollowDesktop;
+
+    // 高对比度主题下即使系统透明开启且处于 FollowDesktop，窗口后景也必须降级为 None。
+    assert_eq!(
+        state.effective_window_backdrop(ThemeKind::HighContrast, true),
+        unbound_platform::WindowBackdropMaterial::None
+    );
+    // 系统关闭透明效果时，窗口后景必须降级为 None。
+    assert_eq!(
+        state.effective_window_backdrop(ThemeKind::Dark, false),
+        unbound_platform::WindowBackdropMaterial::None
+    );
+
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    ctx.set_transparency_enabled(true);
+    state.appearance.theme = ThemePreference::HighContrast;
+    super::event::apply_settings_to_context(&state, &mut ctx, false, None);
+    assert_eq!(ctx.theme, ThemeKind::HighContrast);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::None)
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+
+    state.appearance.theme = ThemePreference::Dark;
+    ctx.set_transparency_enabled(false);
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.theme, ThemeKind::Dark);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::None)
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+}
+
+#[test]
+fn action_decoder_decodes_kind_bg_blur_preset_keys() {
+    use super::view::{
+        BG_BLUR_PRESETS, KIND_BG_BLUR_PRESET, SettingsActionDecoder, encode_action_key,
+    };
+
+    let registry = SettingsRegistry::with_default_modules();
+    let mut state = SettingsState::default();
+    state.background.mode = BackgroundMode::Picture;
+    let mut view_state = SettingsViewState::default();
+
+    for (idx, &expected_blur) in BG_BLUR_PRESETS.iter().enumerate() {
+        let key = encode_action_key(KIND_BG_BLUR_PRESET, idx as u32);
+        let ev = SettingsActionDecoder::decode(key, &state, &mut view_state, &registry);
+        let Some(SettingsEvent::BackgroundChanged(next_bg)) = ev else {
+            panic!("expected BackgroundChanged for KIND_BG_BLUR_PRESET idx {idx}");
+        };
+        assert!((next_bg.blur_strength - expected_blur).abs() < 1e-6);
+        apply_event(&mut state, &SettingsEvent::BackgroundChanged(next_bg));
+        assert!((state.background.blur_strength - expected_blur).abs() < 1e-6);
+    }
+
+    // 越界 payload 必须安全返回 None。
+    let oob = encode_action_key(KIND_BG_BLUR_PRESET, BG_BLUR_PRESETS.len() as u32);
+    assert!(SettingsActionDecoder::decode(oob, &state, &mut view_state, &registry).is_none());
 }

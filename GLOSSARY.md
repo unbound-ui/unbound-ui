@@ -1081,7 +1081,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 定义于 ADR-0079。`unbound-ui` 框架内置的 Win11 Fluent 2 风格模块化应用设置系统，由五层协同构成：
 - **三态主题偏好（ThemePreference）**：支持浅色（`Light`）、深色（`Dark`）、跟随系统（`System`，实时监听 Win32 `WM_SETTINGCHANGE` 与 Linux `xdg-desktop-portal`）与高对比度（`HighContrast`），配套标题栏三态切换控件 `ThemeModeToggle`。
-- **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面壁纸（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）与幻灯片放映（`Slideshow`）四种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`），并通过 `compute_readability_scrim` 与后景材质（Mica/Tabbed/Acrylic/None）及透明开关协同保障前景文字可读性。
+- **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）、幻灯片放映（`Slideshow`）与动态视频（`Video`）五种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`）；按 ADR-0091 与窗口后景材质严格二选一，且可读性薄纱（`effective_scrim_strength`）与独立背景模糊（`blur_strength`）仅作用于自定义媒体（`Picture`/`Slideshow`/`Video`），与表面材质（`SurfaceStyle`）正交解耦。
 - **设置模块注册表（SettingsRegistry）**：默认装配外观与颜色、背景与材质、显示与字体、语言与区域、动效与辅助五大内置模块并开启全局双语设置搜索（`SettingsSearchIndex`），允许下游应用自由裁剪内置模块、注册自定义业务模块或向内置模块注入行级插槽。
 - **零磁盘 I/O 状态契约**：核心层 `SettingsState` 与 `SettingsEvent` 严格遵守 ADR-0062 不执行磁盘 I/O；可选文件持久化适配器仅由 `unbound-ui` 高层门面按需提供。
 
@@ -1249,7 +1249,15 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 
 ## 自定义背景合成
 
-在窗口后景之上、应用前景控件之下叠加的用户个性化背景层（支持纯色、单图、幻灯片与可读性薄纱遮罩）。它属于应用渲染树内的背景绘制阶段，与系统级桌面合成器提供的「窗口后景」及控件层「表面材质」正交解耦；开启自定义不透明背景时覆盖窗口后景，但不会篡改用户保存的窗口后景或表面材质偏好。
+在应用前景控件之下由 `BackgroundSettings` 承载的用户个性化背景层（支持纯色、单图、幻灯片与动态视频），按 ADR-0091 与系统级「窗口后景」严格二选一，并与控件层「表面材质（`SurfaceStyle`）」正交解耦：窗口后景仅在 `FollowDesktop` 生效（其中后景为 `None` 时呈现跟随深浅色主题的中性纯色底），切入任意自定义背景模式时运行时将有效窗口后景挂起为 `None` 而不篡改持久化偏好，且 `SolidColor` 专用于用户固定 RGB 色值。
+
+**有效窗口后景（Effective Window Backdrop）**：
+经 `resolve_effective_backdrop_preference` 结合当前背景模式、高对比度主题与只读系统透明策略推导出的运行期窗口后景结论；仅在 `FollowDesktop` 且允许透明时保留用户偏好，切入自定义背景时挂起为 `None` 以释放 DWM 合成开销并在切回时无损恢复。
+*避免使用*：切自定义背景时直接覆写 `appearance.backdrop`、在自定义壁纸下常驻 DWM 后景
+
+**独立背景模糊强度（Background Blur Strength）**：
+`BackgroundSettings::blur_strength`（`0.0..=1.0`，默认 `0.0`）及其映射函数 `background_blur_radius` 控制的自定义媒体专属柔化强度，完全独立于窗口后景材质；默认为 `0.0` 时清晰直出且零额外 GPU 模糊开销，仅在 `Picture` / `Slideshow` / `Video` 且大于 `0.0` 时触发模糊请求。
+*避免使用*：隐式后景融合模糊、把 `Mica`/`Acrylic` 模糊半径硬绑到自定义壁纸
 
 ## 背景视觉句柄
 

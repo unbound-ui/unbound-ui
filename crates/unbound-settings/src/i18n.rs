@@ -153,6 +153,8 @@ pub struct SettingsStrings {
     pub background_fit_center: &'static str,
     /// 契合方式：跨区。
     pub background_fit_span: &'static str,
+    /// 背景模糊强度标题。
+    pub background_blur_label: &'static str,
     /// 背景不透明度标题。
     pub background_opacity_label: &'static str,
     /// 可读性薄纱强度标题。
@@ -411,9 +413,9 @@ impl SettingsStrings {
         toggle_off: "Off",
 
         appearance_title: "Appearance",
-        appearance_description: "Theme mode, surface material, accent colors, and backdrop material",
+        appearance_description: "Theme mode, surface material, and accent colors",
         background_title: "Background",
-        background_description: "Wallpaper image, solid color, slideshow, video, and readability scrim",
+        background_description: "Desktop backdrop material, wallpaper image, solid color, slideshow, video, blur, and scrim",
         display_title: "Display & Fonts",
         display_description: "Interface zoom scale, UI typeface, monospace font, and text scale",
         language_title: "Language",
@@ -472,6 +474,7 @@ impl SettingsStrings {
         background_fit_tile: "Tile",
         background_fit_center: "Center",
         background_fit_span: "Span",
+        background_blur_label: "Background blur",
         background_opacity_label: "Background opacity",
         background_scrim_label: "Readability scrim",
         background_slideshow_interval_label: "Change picture every",
@@ -608,9 +611,9 @@ impl SettingsStrings {
         toggle_off: "关",
 
         appearance_title: "外观",
-        appearance_description: "主题模式、表面材质、强调色与窗口后景材质",
+        appearance_description: "主题模式、表面材质与强调色",
         background_title: "背景",
-        background_description: "背景图片、纯色、幻灯片放映、动态视频与前景可读性薄纱",
+        background_description: "桌面后景材质、背景图片、纯色、幻灯片、动态视频、背景模糊与可读性薄纱",
         display_title: "显示与字体",
         display_description: "界面缩放比例、界面字体、等宽字体与文字大小缩放",
         language_title: "语言",
@@ -669,6 +672,7 @@ impl SettingsStrings {
         background_fit_tile: "平铺",
         background_fit_center: "居中",
         background_fit_span: "跨区",
+        background_blur_label: "背景模糊强度",
         background_opacity_label: "背景不透明度",
         background_scrim_label: "可读性薄纱强度",
         background_slideshow_interval_label: "图片切换频率",

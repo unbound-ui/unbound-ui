@@ -25,6 +25,12 @@ pub const DEFAULT_SLIDESHOW_INTERVAL_SECS: u64 = 1800;
 /// 背景可读性薄纱默认强度。
 pub const DEFAULT_BACKGROUND_SCRIM_STRENGTH: f32 = 0.55;
 
+/// 自定义媒体背景独立模糊默认强度（`0.0` 表示清晰直出、零模糊开销）。
+pub const DEFAULT_BACKGROUND_BLUR_STRENGTH: f32 = 0.0;
+
+/// 自定义媒体背景独立模糊的最大逻辑像素半径（`blur_strength == 1.0` 时对应此半径）。
+pub const MAX_BACKGROUND_BLUR_RADIUS: f32 = 64.0;
+
 /// 字体缩放因子允许的最小值（75%）。
 pub const MIN_FONT_SCALE: f32 = 0.75;
 
@@ -127,6 +133,14 @@ pub enum BackgroundMode {
     Video,
 }
 
+impl BackgroundMode {
+    /// 判断当前模式是否为自定义媒体背景（仅 `Picture` / `Slideshow` / `Video` 返回 `true`）。
+    #[must_use]
+    pub const fn is_custom_media(self) -> bool {
+        matches!(self, Self::Picture | Self::Slideshow | Self::Video)
+    }
+}
+
 /// 背景图片的铺放适应方式（对齐 Windows 11 壁纸契合模式）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum BackgroundFit {
@@ -170,8 +184,11 @@ pub struct BackgroundSettings {
     pub fit: BackgroundFit,
     /// 背景层不透明度（`0.0..=1.0`，默认 `1.0`）。
     pub opacity: f32,
-    /// 叠加在自定义背景上的可读性保护薄纱强度（`0.0..=1.0`，默认 `0.55`）。
+    /// 叠加在自定义媒体背景上的可读性保护薄纱强度（`0.0..=1.0`，默认 `0.55`）。
     pub scrim_strength: f32,
+    /// 自定义媒体背景的独立模糊强度（`0.0..=1.0`，默认 `0.0` 清晰直出；仅作用于 `Picture` / `Slideshow` / `Video`）。
+    #[serde(default)]
+    pub blur_strength: f32,
 }
 
 impl Default for BackgroundSettings {
@@ -188,6 +205,7 @@ impl Default for BackgroundSettings {
             fit: BackgroundFit::Fill,
             opacity: 1.0,
             scrim_strength: DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+            blur_strength: DEFAULT_BACKGROUND_BLUR_STRENGTH,
         }
     }
 }
@@ -222,6 +240,42 @@ impl BackgroundSettings {
         } else {
             DEFAULT_BACKGROUND_SCRIM_STRENGTH
         }
+    }
+
+    /// 返回钳制在 `[0.0, 1.0]` 区间内的独立背景模糊强度（非有限值回退为默认值 `0.0`）。
+    #[must_use]
+    pub fn clamped_blur_strength(&self) -> f32 {
+        if self.blur_strength.is_finite() {
+            self.blur_strength.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_BACKGROUND_BLUR_STRENGTH
+        }
+    }
+
+    /// 返回当前背景模式下实际生效的可读性薄纱强度（非自定义媒体模式恒返回 `0.0`）。
+    #[must_use]
+    pub fn effective_scrim_strength(&self) -> f32 {
+        if self.mode.is_custom_media() {
+            self.clamped_scrim_strength()
+        } else {
+            0.0
+        }
+    }
+}
+
+/// 将归一化背景模糊强度（`0.0..=1.0`）映射为逻辑像素高斯模糊半径。
+///
+/// `0.0`（含负值与非有限值）精确映射为 `0.0`，用于在默认清晰直出时跳过 GPU 模糊开销。
+#[must_use]
+pub fn background_blur_radius(blur_strength: f32) -> f32 {
+    if !blur_strength.is_finite() {
+        return 0.0;
+    }
+    let clamped = blur_strength.clamp(0.0, 1.0);
+    if clamped <= 0.0 {
+        0.0
+    } else {
+        clamped * MAX_BACKGROUND_BLUR_RADIUS
     }
 }
 
@@ -305,64 +359,25 @@ pub enum BackdropPreferenceKind {
     None,
 }
 
-/// 自定义背景（图片 / 幻灯片 / 视频）与窗口后景材质融合时的物理合成参数（单一真源）。
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct CustomBackdropFusionParams {
-    /// 推荐 GPU 高斯模糊半径（逻辑像素，`0.0` 表示无模糊清晰展示）。
-    pub blur_radius: f32,
-    /// 推荐叠加可读性薄纱强度（`0.0..=1.0`）。
-    pub scrim_strength: f32,
-    /// 是否启用亚克力微噪点层次。
-    pub noise_enabled: bool,
-}
-
-/// 计算自定义背景（图片 / 幻灯片 / 视频）在指定 [`BackdropPreferenceKind`] 下的 GPU 模糊与薄纱融合参数。
+/// 解析运行期实际生效的窗口后景材质偏好（ADR-0091 严格二选一契约）。
 ///
-/// 主窗口底层背景渲染与顶部设置预览卡共用此函数作为单一真源：
-/// - `Mica`：大半径柔化（`56.0`）+ 较高薄纱权重，保留柔和动态光影；
-/// - `Tabbed`（Mica Alt）：更大半径柔化（`64.0`）+ 更高薄纱权重，增强前景层次对比；
-/// - `Acrylic`：中等磨砂模糊（`28.0`）+ 微噪点与中等薄纱；
-/// - `None`：无模糊清晰展示（`0.0`），完全遵循用户配置的薄纱强度。
+/// 仅当处于 [`BackgroundMode::FollowDesktop`]、非 [`ThemeKind::HighContrast`] 且系统透明策略开启时，
+/// 保留用户配置的 `preference`；切入任意自定义背景模式（`Picture` / `SolidColor` / `Slideshow` / `Video`）、
+/// 高对比度或关闭系统透明时统一挂起为 [`BackdropPreferenceKind::None`]，不篡改持久化偏好。
 #[must_use]
-pub fn resolve_custom_backdrop_fusion(
-    backdrop: BackdropPreferenceKind,
+pub const fn resolve_effective_backdrop_preference(
+    mode: BackgroundMode,
+    preference: BackdropPreferenceKind,
     theme: ThemeKind,
     system_transparency_enabled: bool,
-    user_scrim_strength: f32,
-) -> CustomBackdropFusionParams {
-    let user_scrim = if user_scrim_strength.is_finite() {
-        user_scrim_strength.clamp(0.0, 1.0)
+) -> BackdropPreferenceKind {
+    if !matches!(mode, BackgroundMode::FollowDesktop)
+        || matches!(theme, ThemeKind::HighContrast)
+        || !system_transparency_enabled
+    {
+        BackdropPreferenceKind::None
     } else {
-        DEFAULT_BACKGROUND_SCRIM_STRENGTH
-    };
-    if matches!(theme, ThemeKind::HighContrast) || !system_transparency_enabled {
-        return CustomBackdropFusionParams {
-            blur_radius: 0.0,
-            scrim_strength: 1.0,
-            noise_enabled: false,
-        };
-    }
-    match backdrop {
-        BackdropPreferenceKind::Mica => CustomBackdropFusionParams {
-            blur_radius: 56.0,
-            scrim_strength: user_scrim.max(0.62),
-            noise_enabled: false,
-        },
-        BackdropPreferenceKind::Tabbed => CustomBackdropFusionParams {
-            blur_radius: 64.0,
-            scrim_strength: user_scrim.max(0.72),
-            noise_enabled: false,
-        },
-        BackdropPreferenceKind::Acrylic => CustomBackdropFusionParams {
-            blur_radius: 28.0,
-            scrim_strength: user_scrim.max(0.45),
-            noise_enabled: true,
-        },
-        BackdropPreferenceKind::None => CustomBackdropFusionParams {
-            blur_radius: 0.0,
-            scrim_strength: user_scrim,
-            noise_enabled: false,
-        },
+        preference
     }
 }
 
@@ -465,11 +480,13 @@ impl MotionSettings {
 #[cfg(test)]
 mod tests {
     use crate::settings_model::{
-        BackgroundFit, BackgroundMode, BackgroundSettings, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+        BackdropPreferenceKind, BackgroundFit, BackgroundMode, BackgroundSettings,
+        DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
         DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
-        MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE, MotionSettings, ReducedMotionMode,
-        ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
-        compute_readability_scrim, compute_readability_scrim_for_surface,
+        MAX_BACKGROUND_BLUR_RADIUS, MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE,
+        MotionSettings, ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE,
+        WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius, compute_readability_scrim,
+        compute_readability_scrim_for_surface, resolve_effective_backdrop_preference,
     };
     use crate::{SurfaceStyle, ThemeKind};
 
@@ -705,6 +722,7 @@ mod tests {
             fit: BackgroundFit::Fit,
             opacity: 0.85,
             scrim_strength: 0.4,
+            blur_strength: 0.35,
             recent_pictures: Vec::new(),
         };
         bg.push_recent_picture("C:/Wallpapers/hero.png".to_string());
@@ -750,53 +768,169 @@ mod tests {
     }
 
     #[test]
-    fn video_background_mode_serializes_lowercase_and_fusion_params_follow_backdrop() {
+    fn video_background_mode_serializes_lowercase() {
         let mode_json = serde_json::to_string(&BackgroundMode::Video).expect("serialize video");
         assert_eq!(mode_json, "\"video\"");
         let parsed: BackgroundMode = serde_json::from_str(&mode_json).expect("deserialize video");
         assert_eq!(parsed, BackgroundMode::Video);
+    }
 
-        let mica = super::resolve_custom_backdrop_fusion(
-            super::BackdropPreferenceKind::Mica,
-            ThemeKind::Dark,
-            true,
-            0.3,
-        );
-        let tabbed = super::resolve_custom_backdrop_fusion(
-            super::BackdropPreferenceKind::Tabbed,
-            ThemeKind::Dark,
-            true,
-            0.3,
-        );
-        let acrylic = super::resolve_custom_backdrop_fusion(
-            super::BackdropPreferenceKind::Acrylic,
-            ThemeKind::Dark,
-            true,
-            0.3,
-        );
-        let none = super::resolve_custom_backdrop_fusion(
-            super::BackdropPreferenceKind::None,
-            ThemeKind::Dark,
-            true,
-            0.3,
-        );
-        let hc = super::resolve_custom_backdrop_fusion(
-            super::BackdropPreferenceKind::Mica,
-            ThemeKind::HighContrast,
-            true,
-            0.3,
-        );
+    #[test]
+    fn blur_strength_defaults_clamps_handles_non_finite_and_deserializes_legacy_json() {
+        let def = BackgroundSettings::default();
+        assert_eq!(def.blur_strength, DEFAULT_BACKGROUND_BLUR_STRENGTH);
+        assert_eq!(def.blur_strength, 0.0);
+        assert_eq!(def.clamped_blur_strength(), 0.0);
 
-        assert!(mica.blur_radius >= 48.0 && mica.blur_radius <= 64.0);
-        assert!(
-            tabbed.blur_radius >= mica.blur_radius && tabbed.scrim_strength >= mica.scrim_strength
-        );
-        assert!(
-            acrylic.blur_radius >= 24.0 && acrylic.blur_radius <= 32.0 && acrylic.noise_enabled
-        );
-        assert_eq!(none.blur_radius, 0.0);
-        assert!((none.scrim_strength - 0.3).abs() < 1e-6);
-        assert_eq!(hc.blur_radius, 0.0);
-        assert!((hc.scrim_strength - 1.0).abs() < 1e-6);
+        let neg = BackgroundSettings {
+            blur_strength: -0.5,
+            ..BackgroundSettings::default()
+        };
+        assert_eq!(neg.clamped_blur_strength(), 0.0);
+
+        let over = BackgroundSettings {
+            blur_strength: 1.8,
+            ..BackgroundSettings::default()
+        };
+        assert!((over.clamped_blur_strength() - 1.0).abs() < 1e-6);
+
+        for non_finite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let invalid = BackgroundSettings {
+                blur_strength: non_finite,
+                ..BackgroundSettings::default()
+            };
+            assert_eq!(invalid.clamped_blur_strength(), 0.0);
+        }
+
+        // 旧配置 JSON 缺失 blur_strength 字段时应无损反序列化为 0.0。
+        let legacy_json =
+            r#"{"mode":"Picture","picture_path":"wall.png","opacity":0.9,"scrim_strength":0.4}"#;
+        let parsed: BackgroundSettings =
+            serde_json::from_str(legacy_json).expect("deserialize legacy BackgroundSettings");
+        assert_eq!(parsed.mode, BackgroundMode::Picture);
+        assert_eq!(parsed.blur_strength, 0.0);
+        assert!((parsed.scrim_strength - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn background_blur_radius_maps_zero_and_monotonic_bounds() {
+        assert_eq!(background_blur_radius(0.0), 0.0);
+        assert_eq!(background_blur_radius(-1.0), 0.0);
+        assert_eq!(background_blur_radius(f32::NAN), 0.0);
+        assert_eq!(background_blur_radius(f32::INFINITY), 0.0);
+        assert_eq!(background_blur_radius(f32::NEG_INFINITY), 0.0);
+
+        let r25 = background_blur_radius(0.25);
+        let r50 = background_blur_radius(0.5);
+        let r75 = background_blur_radius(0.75);
+        let r100 = background_blur_radius(1.0);
+        let r_over = background_blur_radius(2.5);
+        assert!(0.0 < r25 && r25 < r50 && r50 < r75 && r75 < r100);
+        assert!((r100 - MAX_BACKGROUND_BLUR_RADIUS).abs() < 1e-6);
+        assert!((r_over - MAX_BACKGROUND_BLUR_RADIUS).abs() < 1e-6);
+    }
+
+    #[test]
+    fn custom_media_and_effective_scrim_strength_enforce_mode_boundaries() {
+        assert!(!BackgroundMode::FollowDesktop.is_custom_media());
+        assert!(!BackgroundMode::SolidColor.is_custom_media());
+        assert!(BackgroundMode::Picture.is_custom_media());
+        assert!(BackgroundMode::Slideshow.is_custom_media());
+        assert!(BackgroundMode::Video.is_custom_media());
+
+        for non_media in [BackgroundMode::FollowDesktop, BackgroundMode::SolidColor] {
+            let bg = BackgroundSettings {
+                mode: non_media,
+                scrim_strength: 0.75,
+                ..BackgroundSettings::default()
+            };
+            assert_eq!(bg.effective_scrim_strength(), 0.0);
+        }
+
+        for media in [
+            BackgroundMode::Picture,
+            BackgroundMode::Slideshow,
+            BackgroundMode::Video,
+        ] {
+            let bg = BackgroundSettings {
+                mode: media,
+                scrim_strength: 0.75,
+                ..BackgroundSettings::default()
+            };
+            assert!((bg.effective_scrim_strength() - 0.75).abs() < 1e-6);
+
+            let bg_nan = BackgroundSettings {
+                mode: media,
+                scrim_strength: f32::NAN,
+                ..BackgroundSettings::default()
+            };
+            assert!(
+                (bg_nan.effective_scrim_strength() - DEFAULT_BACKGROUND_SCRIM_STRENGTH).abs()
+                    < 1e-6
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_effective_backdrop_preference_enforces_strict_mutual_exclusion() {
+        let all_prefs = [
+            BackdropPreferenceKind::Mica,
+            BackdropPreferenceKind::Tabbed,
+            BackdropPreferenceKind::Acrylic,
+            BackdropPreferenceKind::None,
+        ];
+        // FollowDesktop + 非高对比 + 系统透明开启：完整保留偏好。
+        for theme in [ThemeKind::Light, ThemeKind::Dark] {
+            for pref in all_prefs {
+                assert_eq!(
+                    resolve_effective_backdrop_preference(
+                        BackgroundMode::FollowDesktop,
+                        pref,
+                        theme,
+                        true
+                    ),
+                    pref
+                );
+            }
+        }
+        // 高对比或系统透明关闭时，即便 FollowDesktop 也挂起为 None。
+        for pref in all_prefs {
+            assert_eq!(
+                resolve_effective_backdrop_preference(
+                    BackgroundMode::FollowDesktop,
+                    pref,
+                    ThemeKind::HighContrast,
+                    true
+                ),
+                BackdropPreferenceKind::None
+            );
+            assert_eq!(
+                resolve_effective_backdrop_preference(
+                    BackgroundMode::FollowDesktop,
+                    pref,
+                    ThemeKind::Dark,
+                    false
+                ),
+                BackdropPreferenceKind::None
+            );
+        }
+        // 全部 4 种自定义背景模式无论偏好、主题与透明开关均严格挂起为 None。
+        for mode in [
+            BackgroundMode::Picture,
+            BackgroundMode::SolidColor,
+            BackgroundMode::Slideshow,
+            BackgroundMode::Video,
+        ] {
+            for theme in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
+                for transparency in [false, true] {
+                    for pref in all_prefs {
+                        assert_eq!(
+                            resolve_effective_backdrop_preference(mode, pref, theme, transparency),
+                            BackdropPreferenceKind::None
+                        );
+                    }
+                }
+            }
+        }
     }
 }

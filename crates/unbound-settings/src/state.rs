@@ -865,6 +865,26 @@ impl SettingsState {
         self.appearance.theme.resolve(system_dark)
     }
 
+    /// 结合当前背景模式、生效主题与只读系统透明策略，解析实际下发给窗口的后景材质（ADR-0091）。
+    ///
+    /// 仅当处于 `FollowDesktop`、非高对比度且系统透明策略开启时保留用户的 `appearance.backdrop` 偏好；
+    /// 切入任意自定义背景模式（`Picture` / `SolidColor` / `Slideshow` / `Video`）时将运行期窗口后景
+    /// 挂起为 [`unbound_platform::WindowBackdropMaterial::None`]，且绝不篡改持久化保存的 `appearance.backdrop`。
+    #[must_use]
+    pub const fn effective_window_backdrop(
+        &self,
+        theme: ThemeKind,
+        system_transparency_enabled: bool,
+    ) -> unbound_platform::WindowBackdropMaterial {
+        let effective_pref = unbound_theme::resolve_effective_backdrop_preference(
+            self.background.mode,
+            self.appearance.backdrop,
+            theme,
+            system_transparency_enabled,
+        );
+        backdrop_preference_to_window_backdrop(effective_pref, system_transparency_enabled)
+    }
+
     /// 结合可选的操作系统强调色，解析当前实际生效的线性强调色 [`Color`]。
     #[must_use]
     pub fn resolve_accent_color(&self, system_accent: Option<Color>) -> Color {
@@ -883,6 +903,10 @@ impl SettingsState {
     }
 
     /// 仅将指定的单个内置模块重置为默认值，不影响其他模块配置。
+    ///
+    /// 持久化归属约定（ADR-0091）：`appearance.backdrop` 在界面上呈现于「背景 → 跟随桌面」下，
+    /// 但仍属于 [`AppearanceSettings`] 持久化结构体，因此按结构体归属由 `Appearance` 模块重置，
+    /// `Background` 模块重置仅恢复 `self.background` 而保留用户的 `appearance.backdrop` 偏好。
     pub fn reset_module(&mut self, module: BuiltinSettingsModule) {
         match module {
             BuiltinSettingsModule::Appearance => {

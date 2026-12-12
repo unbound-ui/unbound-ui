@@ -32,27 +32,28 @@ pub use unbound_app::settings::{
     SettingsSection, SettingsUpdateHero, format_settings_metadata,
 };
 pub use unbound_settings::{
-    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
-    BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
+    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_BLUR_PRESETS, BG_OPACITY_PRESETS,
+    BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
     DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
     DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
     FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
     MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PreviewBackdropVisual,
     SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY,
-    SETTINGS_SELECT_SURFACE_STYLE_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
-    SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
-    SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS,
-    UI_SCALE_PRESETS, apply_event, backdrop_preference_to_window_backdrop, decode_action_key,
-    encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_preview_card,
-    render_settings_view,
+    SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
+    SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsEvent, SettingsItemMeta,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsRenderHooks,
+    SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewBuilderExt,
+    SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event,
+    backdrop_preference_to_window_backdrop, decode_action_key, encode_action_key, format_hex_rgb,
+    parse_hex_rgb, render_settings_preview_card, render_settings_view,
 };
 pub use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CustomBackdropFusionParams,
-    FontSettings, MotionSettings, ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole,
-    SurfaceStyle, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings,
+    DEFAULT_BACKGROUND_BLUR_STRENGTH, FontSettings, MAX_BACKGROUND_BLUR_RADIUS, MotionSettings,
+    ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
+    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius,
     compute_readability_scrim, compute_readability_scrim_for_surface,
-    resolve_custom_backdrop_fusion,
+    resolve_effective_backdrop_preference,
 };
 pub use unbound_widgets::{
     SettingsPreviewCardDesc, ThemeModeToggleDesc, emit_settings_preview_card,
@@ -799,46 +800,6 @@ impl SettingsCanvasView {
             ],
         );
 
-        // 后景材质选择行。
-        y = self.draw_option_card(
-            canvas,
-            x,
-            y,
-            w,
-            strings.backdrop_label,
-            Some("appearance.backdrop"),
-            &[
-                (
-                    strings.backdrop_mica,
-                    self.state.appearance.backdrop == BackdropPreferenceKind::Mica,
-                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
-                        BackdropPreferenceKind::Mica,
-                    )),
-                ),
-                (
-                    strings.backdrop_tabbed,
-                    self.state.appearance.backdrop == BackdropPreferenceKind::Tabbed,
-                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
-                        BackdropPreferenceKind::Tabbed,
-                    )),
-                ),
-                (
-                    strings.backdrop_acrylic,
-                    self.state.appearance.backdrop == BackdropPreferenceKind::Acrylic,
-                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
-                        BackdropPreferenceKind::Acrylic,
-                    )),
-                ),
-                (
-                    strings.backdrop_none,
-                    self.state.appearance.backdrop == BackdropPreferenceKind::None,
-                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
-                        BackdropPreferenceKind::None,
-                    )),
-                ),
-            ],
-        );
-
         // 强调色区块：跟随系统 + 10 套 OKLCH 品牌色 + 48 色 Win11 色板 + 自定义 Hex。
         let accent_card_h = 336.0;
         let accent_card = Rect::new(x, y, w, accent_card_h);
@@ -1007,7 +968,7 @@ impl SettingsCanvasView {
 
         match bg.mode {
             BackgroundMode::FollowDesktop => {
-                y = self.draw_scrim_card(canvas, x, y, w, strings);
+                y = self.draw_backdrop_card(canvas, x, y, w, strings);
             }
             BackgroundMode::Video => {
                 let row_rect = Rect::new(x, y, w, 52.0);
@@ -1032,6 +993,7 @@ impl SettingsCanvasView {
                 );
                 y += 60.0;
                 y = self.draw_fit_card(canvas, x, y, w, strings);
+                y = self.draw_blur_card(canvas, x, y, w, strings);
                 y = self.draw_opacity_card(canvas, x, y, w, strings);
                 y = self.draw_scrim_card(canvas, x, y, w, strings);
             }
@@ -1055,6 +1017,7 @@ impl SettingsCanvasView {
                 );
                 y += 60.0;
                 y = self.draw_fit_card(canvas, x, y, w, strings);
+                y = self.draw_blur_card(canvas, x, y, w, strings);
                 y = self.draw_opacity_card(canvas, x, y, w, strings);
                 y = self.draw_scrim_card(canvas, x, y, w, strings);
             }
@@ -1177,6 +1140,9 @@ impl SettingsCanvasView {
                     CanvasAction::Emit(SettingsEvent::BackgroundChanged(next_shuffle)),
                 );
                 y = self.draw_fit_card(canvas, x, y, w, strings);
+                y = self.draw_blur_card(canvas, x, y, w, strings);
+                y = self.draw_opacity_card(canvas, x, y, w, strings);
+                y = self.draw_scrim_card(canvas, x, y, w, strings);
             }
         }
         y
@@ -1236,6 +1202,90 @@ impl SettingsCanvasView {
                     mk(BackgroundFit::Span),
                 ),
             ],
+        )
+    }
+
+    /// 绘制跟随桌面模式下的窗口后景材质卡片（ADR-0091）。
+    fn draw_backdrop_card(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.backdrop_label,
+            Some("appearance.backdrop"),
+            &[
+                (
+                    strings.backdrop_mica,
+                    self.state.appearance.backdrop == BackdropPreferenceKind::Mica,
+                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
+                        BackdropPreferenceKind::Mica,
+                    )),
+                ),
+                (
+                    strings.backdrop_tabbed,
+                    self.state.appearance.backdrop == BackdropPreferenceKind::Tabbed,
+                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
+                        BackdropPreferenceKind::Tabbed,
+                    )),
+                ),
+                (
+                    strings.backdrop_acrylic,
+                    self.state.appearance.backdrop == BackdropPreferenceKind::Acrylic,
+                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
+                        BackdropPreferenceKind::Acrylic,
+                    )),
+                ),
+                (
+                    strings.backdrop_none,
+                    self.state.appearance.backdrop == BackdropPreferenceKind::None,
+                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
+                        BackdropPreferenceKind::None,
+                    )),
+                ),
+            ],
+        )
+    }
+
+    /// 绘制自定义媒体背景模糊强度卡片（默认 `0%` 清晰直出）。
+    fn draw_blur_card(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let bg = self.state.background.clone();
+        let labels = ["0%", "25%", "50%", "75%", "100%"];
+        let options: Vec<(&str, bool, CanvasAction)> = BG_BLUR_PRESETS
+            .iter()
+            .zip(labels)
+            .map(|(&val, label)| {
+                let mut next = bg.clone();
+                next.blur_strength = val;
+                (
+                    label,
+                    (bg.clamped_blur_strength() - val).abs() < 0.03,
+                    CanvasAction::Emit(SettingsEvent::BackgroundChanged(next)),
+                )
+            })
+            .collect();
+        self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.background_blur_label,
+            Some("background.blur"),
+            &options,
         )
     }
 
@@ -1588,24 +1638,24 @@ impl SettingsCanvasView {
         y
     }
 
-    /// 绘制顶部实时 Win11 设置预览卡。
-    fn draw_preview_card(&self, canvas: &mut UiCanvas<'_>, x: f32, y: f32) -> f32 {
-        let effective_bg_mode = if self.state.background.mode == BackgroundMode::FollowDesktop
-            && self.state.appearance.backdrop == BackdropPreferenceKind::None
-        {
-            BackgroundMode::SolidColor
-        } else {
-            self.state.background.mode
-        };
-        let preview_desc = SettingsPreviewCardDesc::new(
+    /// 构建顶部实时 Win11 设置预览卡描述（严格传递真实模式、后景偏好与模糊强度）。
+    fn build_preview_card_desc(&self) -> SettingsPreviewCardDesc {
+        SettingsPreviewCardDesc::new(
             self.effective_theme_kind(),
             self.state.resolve_accent_color(self.system_accent),
         )
-        .with_background_mode(effective_bg_mode)
+        .with_background_mode(self.state.background.mode)
         .with_solid_color(Color::from_hex(self.state.background.solid_color))
         .with_transparency(self.system_transparency_enabled)
         .with_surface_style(self.state.appearance.surface_style)
-        .with_scrim_strength(self.state.background.clamped_scrim_strength());
+        .with_backdrop_kind(self.state.appearance.backdrop)
+        .with_blur_strength(self.state.background.clamped_blur_strength())
+        .with_scrim_strength(self.state.background.clamped_scrim_strength())
+    }
+
+    /// 绘制顶部实时 Win11 设置预览卡。
+    fn draw_preview_card(&self, canvas: &mut UiCanvas<'_>, x: f32, y: f32) -> f32 {
+        let preview_desc = self.build_preview_card_desc();
         let size = preview_desc.effective_size();
         let preview_rect = Rect::new(x, y, size.x, size.y);
         canvas.widget(emit_settings_preview_card(&preview_desc, preview_rect));
@@ -1990,5 +2040,98 @@ mod tests {
         );
         view.view_state
             .navigate_to(BuiltinSettingsModule::Motion, None);
+    }
+
+    #[test]
+    fn preview_card_desc_passes_real_mode_backdrop_and_blur_without_spoof() {
+        use unbound_theme::{BackdropPreferenceKind, BackgroundMode};
+
+        let mut view = SettingsCanvasView::with_defaults();
+        view.state.background.mode = BackgroundMode::FollowDesktop;
+        view.state.appearance.backdrop = BackdropPreferenceKind::None;
+        view.state.background.solid_color = 0x11_2233;
+
+        let desc = view.build_preview_card_desc();
+        assert_eq!(desc.background_mode, BackgroundMode::FollowDesktop);
+        assert_eq!(desc.backdrop_kind, BackdropPreferenceKind::None);
+        assert_eq!(desc.blur_strength, 0.0);
+
+        view.state.background.mode = BackgroundMode::Slideshow;
+        view.state.background.blur_strength = 0.75;
+        let media_desc = view.build_preview_card_desc();
+        assert_eq!(media_desc.background_mode, BackgroundMode::Slideshow);
+        assert!((media_desc.blur_strength - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn background_module_renders_backdrop_under_follow_desktop_and_blur_under_custom_media() {
+        use unbound_theme::BackgroundMode;
+
+        let mut view = SettingsCanvasView::with_defaults();
+        view.view_state
+            .navigate_to(BuiltinSettingsModule::Background, None);
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        // 1. FollowDesktop：渲染 draw_backdrop_card，产出图元。
+        view.state.background.mode = BackgroundMode::FollowDesktop;
+        {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 960.0),
+                Locale::EnUs,
+            );
+            assert!(!canvas.primitives.is_empty());
+            let has_backdrop_hit = view.router.targets().iter().any(|(_, action)| {
+                matches!(
+                    action,
+                    super::CanvasAction::Emit(SettingsEvent::BackdropChanged(_))
+                )
+            });
+            assert!(
+                has_backdrop_hit,
+                "FollowDesktop must render draw_backdrop_card with BackdropChanged hits"
+            );
+        }
+
+        // 2. Picture / Slideshow / Video：渲染 draw_blur_card，不包含 BackdropChanged 热区。
+        for mode in [
+            BackgroundMode::Picture,
+            BackgroundMode::Slideshow,
+            BackgroundMode::Video,
+        ] {
+            view.state.background.mode = mode;
+            view.state.background.blur_strength = 0.0;
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 1400.0),
+                Locale::EnUs,
+            );
+            assert!(!canvas.primitives.is_empty());
+            let has_backdrop_hit = view.router.targets().iter().any(|(_, action)| {
+                matches!(
+                    action,
+                    super::CanvasAction::Emit(SettingsEvent::BackdropChanged(_))
+                )
+            });
+            assert!(
+                !has_backdrop_hit,
+                "custom media mode {mode:?} must not render BackdropChanged hits"
+            );
+            let has_blur_hit = view.router.targets().iter().any(|(_, action)| {
+                matches!(
+                    action,
+                    super::CanvasAction::Emit(SettingsEvent::BackgroundChanged(bg))
+                        if (bg.blur_strength - 0.5).abs() < 1e-6
+                )
+            });
+            assert!(
+                has_blur_hit,
+                "custom media mode {mode:?} must render draw_blur_card with blur preset hits"
+            );
+        }
     }
 }
