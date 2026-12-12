@@ -3,8 +3,13 @@
 //! 同一份资产可同时驱动：
 //! - 平台原生窗口图标（任务栏 / Alt+Tab / 系统小图标，支持随主题自动热切换）；
 //! - 启动画面居中大图标与自绘标题栏小图标（经外部 Bindless 纹理槽绘制）。
+//!
+//! 框架内置默认图标采用按主题懒解码策略：构造 [`AppIcon::framework_default`] 时不做任何
+//! 同步 PNG 解码，仅在首次访问当前生效主题（浅色或深色）时解码对应 2 张 PNG 并缓存，
+//! 避免启动关键路径白白解码未生效主题的 PNG 资产。
 
 use std::io::Cursor;
+use std::sync::{Arc, OnceLock};
 
 use unbound_platform::{WindowConfig, WindowIcon, WindowIconFrame};
 
@@ -17,58 +22,116 @@ const FRAMEWORK_DARK_ICON_256_PNG: &[u8] = include_bytes!("../assets/unbound-ui-
 /// 框架内置默认深色 32×32 PNG 图标资产。
 const FRAMEWORK_DARK_ICON_32_PNG: &[u8] = include_bytes!("../assets/unbound-ui-dark-32.png");
 
+/// 单个主题槽位的图标帧存储（支持即时已解码帧与内置 PNG 懒解码缓存）。
+#[derive(Clone, Debug)]
+enum IconVariant {
+    Decoded(Vec<WindowIconFrame>),
+    LazyEmbedded {
+        png_256: &'static [u8],
+        png_32: &'static [u8],
+        fallback_rgba: [u8; 4],
+        decoded: Arc<OnceLock<Vec<WindowIconFrame>>>,
+    },
+}
+
+impl IconVariant {
+    fn lazy_embedded(
+        png_256: &'static [u8],
+        png_32: &'static [u8],
+        fallback_rgba: [u8; 4],
+    ) -> Self {
+        Self::LazyEmbedded {
+            png_256,
+            png_32,
+            fallback_rgba,
+            decoded: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn frames(&self) -> &[WindowIconFrame] {
+        match self {
+            Self::Decoded(frames) => frames.as_slice(),
+            Self::LazyEmbedded {
+                png_256,
+                png_32,
+                fallback_rgba,
+                decoded,
+            } => decoded
+                .get_or_init(|| decode_embedded_pair_frames(png_256, png_32, *fallback_rgba))
+                .as_slice(),
+        }
+    }
+
+    fn is_decoded(&self) -> bool {
+        match self {
+            Self::Decoded(_) => true,
+            Self::LazyEmbedded { decoded, .. } => decoded.get().is_some(),
+        }
+    }
+
+    fn is_empty_without_decoding(&self) -> bool {
+        match self {
+            Self::Decoded(frames) => frames.is_empty(),
+            Self::LazyEmbedded { .. } => false,
+        }
+    }
+}
+
+impl PartialEq for IconVariant {
+    fn eq(&self, other: &Self) -> bool {
+        self.frames() == other.frames()
+    }
+}
+
+impl Eq for IconVariant {}
+
 /// 多分辨率应用图标集合（支持浅色/默认态与可选深色态）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppIcon {
-    frames: Vec<WindowIconFrame>,
-    dark_frames: Option<Vec<WindowIconFrame>>,
+    frames: IconVariant,
+    dark_frames: Option<IconVariant>,
 }
 
 impl AppIcon {
-    /// 返回框架内置默认双态图标（同时包含浅色与深色两套 256×256 + 32×32 分辨率）。
+    /// 返回框架内置默认双态图标（浅色与深色均采用按需懒解码，构造期零 PNG 解码开销）。
     #[must_use]
     pub fn framework_default() -> Self {
-        let light = Self::framework_default_light();
-        let dark = Self::framework_default_dark();
-        light.with_dark_variant(dark)
+        Self {
+            frames: IconVariant::lazy_embedded(
+                FRAMEWORK_LIGHT_ICON_256_PNG,
+                FRAMEWORK_LIGHT_ICON_32_PNG,
+                [0x3B, 0x82, 0xF6, 0xFF],
+            ),
+            dark_frames: Some(IconVariant::lazy_embedded(
+                FRAMEWORK_DARK_ICON_256_PNG,
+                FRAMEWORK_DARK_ICON_32_PNG,
+                [0x1E, 0x29, 0x3B, 0xFF],
+            )),
+        }
     }
 
-    /// 仅返回框架内置浅色默认图标（256×256 + 32×32）。
+    /// 仅返回框架内置浅色默认图标（256×256 + 32×32，按需懒解码）。
     #[must_use]
     pub fn framework_default_light() -> Self {
-        Self::decode_embedded_pair(
-            FRAMEWORK_LIGHT_ICON_256_PNG,
-            FRAMEWORK_LIGHT_ICON_32_PNG,
-            [0x3B, 0x82, 0xF6, 0xFF],
-        )
+        Self {
+            frames: IconVariant::lazy_embedded(
+                FRAMEWORK_LIGHT_ICON_256_PNG,
+                FRAMEWORK_LIGHT_ICON_32_PNG,
+                [0x3B, 0x82, 0xF6, 0xFF],
+            ),
+            dark_frames: None,
+        }
     }
 
-    /// 仅返回框架内置深色默认图标（256×256 + 32×32）。
+    /// 仅返回框架内置深色默认图标（256×256 + 32×32，按需懒解码）。
     #[must_use]
     pub fn framework_default_dark() -> Self {
-        Self::decode_embedded_pair(
-            FRAMEWORK_DARK_ICON_256_PNG,
-            FRAMEWORK_DARK_ICON_32_PNG,
-            [0x1E, 0x29, 0x3B, 0xFF],
-        )
-    }
-
-    fn decode_embedded_pair(png_256: &[u8], png_32: &[u8], fallback_rgba: [u8; 4]) -> Self {
-        let mut frames = Vec::with_capacity(2);
-        if let Ok(frame) = decode_png_frame(png_256) {
-            frames.push(frame);
-        }
-        if let Ok(frame) = decode_png_frame(png_32) {
-            frames.push(frame);
-        }
-        if frames.is_empty() {
-            let fallback = fallback_rgba.repeat(32 * 32);
-            if let Some(frame) = WindowIconFrame::new(32, 32, fallback) {
-                frames.push(frame);
-            }
-        }
         Self {
-            frames,
+            frames: IconVariant::lazy_embedded(
+                FRAMEWORK_DARK_ICON_256_PNG,
+                FRAMEWORK_DARK_ICON_32_PNG,
+                [0x1E, 0x29, 0x3B, 0xFF],
+            ),
             dark_frames: None,
         }
     }
@@ -80,7 +143,7 @@ impl AppIcon {
     pub fn from_png_bytes(bytes: &[u8]) -> Result<Self, String> {
         let frame = decode_png_frame(bytes)?;
         Ok(Self {
-            frames: vec![frame],
+            frames: IconVariant::Decoded(vec![frame]),
             dark_frames: None,
         })
     }
@@ -98,7 +161,7 @@ impl AppIcon {
             frames.push(decode_png_frame(bytes)?);
         }
         Ok(Self {
-            frames,
+            frames: IconVariant::Decoded(frames),
             dark_frames: None,
         })
     }
@@ -111,7 +174,7 @@ impl AppIcon {
         let frame = WindowIconFrame::new(width, height, rgba)
             .ok_or_else(|| format!("invalid RGBA icon buffer for dimensions {width}x{height}"))?;
         Ok(Self {
-            frames: vec![frame],
+            frames: IconVariant::Decoded(vec![frame]),
             dark_frames: None,
         })
     }
@@ -119,7 +182,7 @@ impl AppIcon {
     /// 绑定深色主题专用变体图标（未绑定时深色模式自动复用默认帧）。
     #[must_use]
     pub fn with_dark_variant(mut self, dark: Self) -> Self {
-        if !dark.frames.is_empty() {
+        if !dark.frames.is_empty_without_decoding() {
             self.dark_frames = Some(dark.frames);
         }
         self
@@ -137,20 +200,34 @@ impl AppIcon {
         self.dark_frames.is_some()
     }
 
-    /// 按深浅主题返回对应图标帧切片（深色无专用变体时自动回退默认帧）。
+    /// 返回指定主题变体是否已完成解码（用于验证启动期按主题按需解码）。
+    #[must_use]
+    pub fn is_theme_decoded(&self, dark: bool) -> bool {
+        if dark {
+            self.dark_frames
+                .as_ref()
+                .map_or_else(|| self.frames.is_decoded(), IconVariant::is_decoded)
+        } else {
+            self.frames.is_decoded()
+        }
+    }
+
+    /// 按深浅主题返回对应图标帧切片（深色无专用变体时自动回退默认帧，仅首次访问该主题时解码）。
     #[must_use]
     pub fn frames_for_theme(&self, dark: bool) -> &[WindowIconFrame] {
         if dark {
-            self.dark_frames.as_deref().unwrap_or(&self.frames)
+            self.dark_frames
+                .as_ref()
+                .map_or_else(|| self.frames.frames(), IconVariant::frames)
         } else {
-            &self.frames
+            self.frames.frames()
         }
     }
 
     /// 转换为平台层 [`WindowIcon`]（浅色/默认态）。
     #[must_use]
     pub fn to_window_icon(&self) -> WindowIcon {
-        WindowIcon::from_frames(self.frames.clone())
+        WindowIcon::from_frames(self.frames.frames().to_vec())
     }
 
     /// 若包含深色变体，返回深色态 [`WindowIcon`]。
@@ -158,7 +235,7 @@ impl AppIcon {
     pub fn to_dark_window_icon(&self) -> Option<WindowIcon> {
         self.dark_frames
             .as_ref()
-            .map(|frames| WindowIcon::from_frames(frames.clone()))
+            .map(|variant| WindowIcon::from_frames(variant.frames().to_vec()))
     }
 
     /// 按深浅主题返回对应的平台层 [`WindowIcon`]。
@@ -175,6 +252,24 @@ impl AppIcon {
         }
         if config.dark_window_icon.is_none() {
             config.dark_window_icon = self.to_dark_window_icon();
+        }
+        config
+    }
+
+    /// 按当前生效主题按需写入 [`WindowConfig`]，仅解码当前主题对应的图标帧，
+    /// 另一套主题图标推迟至实际主题切换时再解码。
+    #[must_use]
+    pub fn apply_to_window_config_for_theme(
+        &self,
+        mut config: WindowConfig,
+        dark: bool,
+    ) -> WindowConfig {
+        if dark {
+            if config.dark_window_icon.is_none() {
+                config.dark_window_icon = Some(self.to_window_icon_for_theme(true));
+            }
+        } else if config.window_icon.is_none() {
+            config.window_icon = Some(self.to_window_icon_for_theme(false));
         }
         config
     }
@@ -206,14 +301,35 @@ impl AppIcon {
     /// 返回默认/浅色态包含的全部图标帧切片。
     #[must_use]
     pub fn frames(&self) -> &[WindowIconFrame] {
-        &self.frames
+        self.frames.frames()
     }
 
     /// 图标是否不包含任何有效帧。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.frames.is_empty()
+        self.frames.is_empty_without_decoding()
     }
+}
+
+fn decode_embedded_pair_frames(
+    png_256: &[u8],
+    png_32: &[u8],
+    fallback_rgba: [u8; 4],
+) -> Vec<WindowIconFrame> {
+    let mut frames = Vec::with_capacity(2);
+    if let Ok(frame) = decode_png_frame(png_256) {
+        frames.push(frame);
+    }
+    if let Ok(frame) = decode_png_frame(png_32) {
+        frames.push(frame);
+    }
+    if frames.is_empty() {
+        let fallback = fallback_rgba.repeat(32 * 32);
+        if let Some(frame) = WindowIconFrame::new(32, 32, fallback) {
+            frames.push(frame);
+        }
+    }
+    frames
 }
 
 /// 将 PNG 字节流解码为直通 RGBA8 图标帧。
@@ -260,7 +376,7 @@ fn decode_png_frame(bytes: &[u8]) -> Result<WindowIconFrame, String> {
     };
     WindowIconFrame::new(info.width, info.height, rgba).ok_or_else(|| {
         format!(
-            "invalid decoded PNG dimensions {}x{}",
+            "decoded PNG dimensions {}x{} are invalid",
             info.width, info.height
         )
     })
@@ -301,5 +417,25 @@ mod tests {
             single.best_frame_for_theme(16, false),
             single.best_frame_for_theme(16, true)
         );
+    }
+
+    #[test]
+    fn framework_default_decodes_each_theme_lazily_on_demand() {
+        let icon = AppIcon::framework_default();
+        assert!(icon.has_dark_variant());
+        assert!(!icon.is_theme_decoded(false));
+        assert!(!icon.is_theme_decoded(true));
+
+        // 仅按浅色主题应用至 WindowConfig 时，只解码浅色 2 张 PNG，深色保持未解码。
+        let cfg = icon.apply_to_window_config_for_theme(WindowConfig::default(), false);
+        assert!(cfg.window_icon.is_some());
+        assert!(cfg.dark_window_icon.is_none());
+        assert!(icon.is_theme_decoded(false));
+        assert!(!icon.is_theme_decoded(true));
+
+        // 切换到深色主题时才按需解码深色变体。
+        let dark_frames = icon.frames_for_theme(true);
+        assert!(!dark_frames.is_empty());
+        assert!(icon.is_theme_decoded(true));
     }
 }

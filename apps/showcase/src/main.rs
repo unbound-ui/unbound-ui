@@ -8,6 +8,10 @@
 //! gallery 打印测量结果，无头校验器检查布局，showcase 则同时展示两者。
 //!
 
+/// 使用 mimalloc 接管 Rust 堆分配（仅限 Rust 堆，不接管 C/C++ CRT），加速冷启动小对象分配。
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -1927,6 +1931,7 @@ fn run_gallery(options: GalleryOptions) {
         decorations: false,
         min_width: 960,
         min_height: 600,
+        // ADR-0070：请求主窗最终可见，由框架自动以隐藏态创建并在首帧 Present 成功后零白屏显窗。
         visible: true,
         backdrop: Some(unbound_platform::WindowBackdropMaterial::Mica),
         ..Default::default()

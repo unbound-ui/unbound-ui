@@ -1359,6 +1359,14 @@ pub struct MultiWindowCoordinator<A: Application> {
     primary_splash: crate::splash::SplashConfig,
     primary_startup_handle: Option<crate::splash::StartupHandle>,
     primary_deferred_show: bool,
+    /// 启动期里程碑零侵入追踪器（未启用时零运行时开销）。
+    startup_trace: crate::startup_trace::StartupTrace,
+    /// 与原生建窗并发重叠的后台 `Gpu::new` 预热线程句柄（仅 Windows 窗口化路径使用）。
+    preloaded_gpu: Option<std::thread::JoinHandle<Result<Gpu, unbound_gpu::GpuError>>>,
+    /// 与原生建窗并发重叠的后台 `SharedFontDb` 核心字体预热线程句柄。
+    preloaded_font_db: Option<std::thread::JoinHandle<()>>,
+    /// 首帧呈现后一次性后台能力（Tier 1 管线预热与全量系统字体扫描）是否已触发。
+    post_present_warmup_triggered: bool,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
     /// 多窗口共享主题过渡单调时钟基准。
     theme_clock_epoch: Instant,
@@ -1509,6 +1517,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             primary_splash: crate::splash::SplashConfig::disabled(),
             primary_startup_handle: None,
             primary_deferred_show: false,
+            startup_trace: crate::startup_trace::StartupTrace::disabled(),
+            preloaded_gpu: None,
+            preloaded_font_db: None,
+            post_present_warmup_triggered: false,
             waker: None,
             theme_clock_epoch: Instant::now(),
             shared_theme_trigger: None,
@@ -5042,7 +5054,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ));
             }
         };
-        let mut renderer = match Renderer::new_shared(Arc::clone(&gpu), width, height) {
+        let mut renderer = match Renderer::new_shared_with_format(
+            Arc::clone(&gpu),
+            width,
+            height,
+            Some(swapchain.format()),
+        ) {
             Ok(r) => r,
             Err(err) => {
                 swapchain.destroy(&gpu);
@@ -5065,11 +5082,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ));
             }
         };
-        if let Err(err) = renderer.install_atlases(atlases) {
+        if let Err(err) = renderer.install_atlases(Arc::clone(&atlases)) {
             swapchain.destroy(&gpu);
             surface.destroy(&gpu);
             renderer.destroy();
             return Err(format!("atlas install failed: {}", err.diagnostic_report()));
+        }
+        if let Ok(mut batch) = gpu.begin_startup_upload_batch() {
+            atlases.record_init_first_pages(&gpu, &mut batch);
+            let _ = batch.finish();
         }
 
         let (chain_w, chain_h) = swapchain.extent();
@@ -5190,30 +5211,46 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let gpu = if let Some(existing) = &self.shared_gpu {
             Arc::clone(existing)
         } else {
-            let instance_extensions = match window_instance_extensions(window) {
-                Ok(extensions) => extensions,
-                Err(error) => {
-                    eprintln!("[unbound-app] Window display handle initialization failed: {error}");
-                    window.request_close();
-                    return;
-                }
+            let preloaded = self
+                .preloaded_gpu
+                .take()
+                .and_then(|handle| handle.join().ok())
+                .and_then(Result::ok);
+            let created = if let Some(gpu) = preloaded {
+                Ok(gpu)
+            } else {
+                let instance_extensions = match window_instance_extensions(window) {
+                    Ok(extensions) => extensions,
+                    Err(error) => {
+                        eprintln!(
+                            "[unbound-app] Window display handle initialization failed: {error}"
+                        );
+                        window.request_close();
+                        return;
+                    }
+                };
+                let gpu_config = GpuConfig {
+                    app_name: "Unbound Multi-Window App".to_string(),
+                    instance_extensions,
+                    device_extensions: vec![
+                        "VK_KHR_swapchain".to_string(),
+                        "VK_EXT_swapchain_maintenance1".to_string(),
+                        "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                        "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+                        "VK_KHR_present_wait".to_string(),
+                        "VK_KHR_dynamic_rendering".to_string(),
+                        "VK_KHR_synchronization2".to_string(),
+                    ],
+                    ..Default::default()
+                };
+                Gpu::new(gpu_config)
             };
-            let gpu_config = GpuConfig {
-                app_name: "Unbound Multi-Window App".to_string(),
-                instance_extensions,
-                device_extensions: vec![
-                    "VK_KHR_swapchain".to_string(),
-                    "VK_EXT_swapchain_maintenance1".to_string(),
-                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                    "VK_KHR_present_wait".to_string(),
-                    "VK_KHR_dynamic_rendering".to_string(),
-                    "VK_KHR_synchronization2".to_string(),
-                ],
-                ..Default::default()
-            };
-            match Gpu::new(gpu_config) {
+            match created {
                 Ok(gpu) => {
+                    self.startup_trace
+                        .set_pipeline_cache_hit(gpu.pipeline_cache_hit());
+                    self.startup_trace
+                        .mark(crate::startup_trace::StartupMilestone::GpuReady);
                     let shared = Arc::new(gpu);
                     self.shared_gpu = Some(Arc::clone(&shared));
                     shared
@@ -5265,7 +5302,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         };
 
         let device_extensions = gpu.enabled_device_extensions.clone();
-        let mut renderer = match Renderer::new_shared(Arc::clone(&gpu), width, height) {
+        let mut renderer = match Renderer::new_shared_with_format(
+            Arc::clone(&gpu),
+            width,
+            height,
+            Some(swapchain.format()),
+        ) {
             Ok(renderer) => renderer,
             Err(error) => {
                 eprintln!(
@@ -5296,7 +5338,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         };
 
-        if let Err(error) = renderer.install_atlases(atlases) {
+        if let Err(error) = renderer.install_atlases(Arc::clone(&atlases)) {
             eprintln!(
                 "[unbound-app] Could not install window atlases:\n{}",
                 error.diagnostic_report()
@@ -5306,6 +5348,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             renderer.destroy();
             window.request_close();
             return;
+        }
+        if let Ok(mut batch) = gpu.begin_startup_upload_batch() {
+            atlases.record_init_first_pages(&gpu, &mut batch);
+            let _ = batch.finish();
         }
 
         let (chain_w, chain_h) = swapchain.extent();
@@ -6322,6 +6368,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if window.is_popup() || self.resolve_popup_window(window).is_some() {
             return;
         }
+        self.startup_trace
+            .mark(crate::startup_trace::StartupMilestone::WindowCreated);
         let config = self.primary_config.clone();
         self.attach_window_gpu(state, window, config);
     }
@@ -7448,8 +7496,28 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 
-        let _ = ctx.runtime.tick_with_clock(dt, raw_dt);
-        let report = ctx.runtime.frame(0.0);
+        let mut should_exit_after_first_present = false;
+        if !ctx.first_frame_presented {
+            if let Some(handle) = self.preloaded_font_db.take() {
+                let _ = handle.join();
+            }
+            self.startup_trace
+                .mark(crate::startup_trace::StartupMilestone::TextReady);
+        }
+        let skip_underlying_frame = ctx
+            .splash
+            .as_ref()
+            .is_some_and(crate::splash::SplashController::should_skip_underlying_frame);
+        let report = if skip_underlying_frame {
+            crate::FrameReport::empty()
+        } else {
+            let _ = ctx.runtime.tick_with_clock(dt, raw_dt);
+            ctx.runtime.frame(0.0)
+        };
+        if !ctx.first_frame_presented {
+            self.startup_trace
+                .mark(crate::startup_trace::StartupMilestone::FirstFrameCpu);
+        }
         let now_secs = self.theme_clock_epoch.elapsed().as_secs_f64();
         let trigger_secs = {
             let app_ctx = ctx.runtime.context();
@@ -7883,6 +7951,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 }
                             };
                             if !device_lost {
+                                let was_first_present = present_ok && !ctx.first_frame_presented;
                                 if present_ok {
                                     if ctx.deferred_show_on_first_frame
                                         && !ctx.first_frame_presented
@@ -7952,6 +8021,26 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                             let _ = window.commit_software_present_surface();
                                             ctx.software_surface_committed = true;
                                         }
+                                    }
+                                }
+                                if was_first_present {
+                                    self.startup_trace
+                                        .mark(crate::startup_trace::StartupMilestone::FirstPresent);
+                                    if !self.post_present_warmup_triggered
+                                        && !self.startup_trace.exit_after_first_present()
+                                    {
+                                        self.post_present_warmup_triggered = true;
+                                        let _ = unbound_text::trigger_background_font_scan();
+                                        if let Some(renderer) = ctx.renderer.as_ref() {
+                                            let _ = renderer.spawn_tier1_warmup();
+                                        }
+                                    }
+                                    self.startup_trace.mark(
+                                        crate::startup_trace::StartupMilestone::InteractiveReady,
+                                    );
+                                    let _ = self.startup_trace.emit_to(&mut std::io::stderr());
+                                    if self.startup_trace.exit_after_first_present() {
+                                        should_exit_after_first_present = true;
                                     }
                                 }
                                 let presented_at = Instant::now();
@@ -8128,6 +8217,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if !self.drain_deferred_window_closes().is_empty() && self.registry.is_empty() {
             return Flow::Exit;
         }
+        if should_exit_after_first_present {
+            return Flow::Exit;
+        }
         Flow::Continue
     }
 }
@@ -8156,17 +8248,51 @@ where
     A: Application + 'static,
     F: MultiWindowFactory<A> + 'static,
 {
+    let mut startup_trace = crate::startup_trace::StartupTrace::from_env_and_args();
+    startup_trace.mark(crate::startup_trace::StartupMilestone::MainEntry);
+
     let launch = crate::launch::launch_options();
     if launch.is_headless() {
-        return run_multi_window_headless(config, factory, launch);
+        return run_multi_window_headless(config, factory, launch, startup_trace);
     }
+
+    // 启动期并发重叠：后台提前冷启核心 UI 字体库，Windows 下同步预热 Vulkan 设备与管线缓存。
+    let preloaded_font_db = Some(std::thread::spawn(|| {
+        let _ = unbound_text::global_shared_font_db();
+    }));
+    #[cfg(windows)]
+    let preloaded_gpu = Some(std::thread::spawn(|| {
+        let gpu_config = GpuConfig {
+            app_name: "Unbound Multi-Window App".to_string(),
+            instance_extensions: vec![
+                "VK_KHR_surface".to_string(),
+                "VK_KHR_win32_surface".to_string(),
+            ],
+            device_extensions: vec![
+                "VK_KHR_swapchain".to_string(),
+                "VK_EXT_swapchain_maintenance1".to_string(),
+                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+                "VK_KHR_present_wait".to_string(),
+                "VK_KHR_dynamic_rendering".to_string(),
+                "VK_KHR_synchronization2".to_string(),
+            ],
+            ..Default::default()
+        };
+        Gpu::new(gpu_config)
+    }));
+    #[cfg(not(windows))]
+    let preloaded_gpu = None;
 
     config.primary_config.decorations = false;
     let resolved_icon = config
         .app_icon
         .unwrap_or_else(crate::icon::AppIcon::framework_default);
-    let mut primary_config = resolved_icon.apply_to_window_config(config.primary_config.clone());
-    let deferred_show = config.splash.enabled && primary_config.visible;
+    let initial_dark = unbound_platform::system_prefers_dark_mode().unwrap_or(false);
+    let mut primary_config =
+        resolved_icon.apply_to_window_config_for_theme(config.primary_config.clone(), initial_dark);
+    // ADR-0070 演进：默认零白屏延迟显窗（创建隐藏态，首帧 Present 完成后再显窗）。
+    let deferred_show = primary_config.visible;
     if deferred_show {
         primary_config.visible = false;
     }
@@ -8177,6 +8303,9 @@ where
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
     coordinator.primary_deferred_show = deferred_show;
+    coordinator.startup_trace = startup_trace;
+    coordinator.preloaded_gpu = preloaded_gpu;
+    coordinator.preloaded_font_db = preloaded_font_db;
     #[cfg(feature = "control-plane")]
     {
         coordinator.control_config = config.control_plane_config;
@@ -8192,11 +8321,98 @@ fn run_multi_window_headless<A, F>(
     mut config: MultiWindowConfig<A>,
     factory: F,
     launch: crate::launch::LaunchOptions,
+    mut startup_trace: crate::startup_trace::StartupTrace,
 ) -> Result<(), PlatformError>
 where
     A: Application + 'static,
     F: MultiWindowFactory<A> + 'static,
 {
+    // 无头启动基准快路径：当开启 `UNBOUND_EXIT_AFTER_FIRST_PRESENT=1` 时，
+    // 并发重叠真实 Vulkan 离屏 GPU + `SharedFontDb` 冷启与主壳首帧构建/渲染，
+    // 完整采集 8 项 `StartupTrace` 里程碑后立即退出，供自动化 Cold/Warm 基准测试使用。
+    if startup_trace.exit_after_first_present()
+        && matches!(
+            launch.mode,
+            crate::launch::LaunchMode::HeadlessUi | crate::launch::LaunchMode::HeadlessSmoke
+        )
+    {
+        let (w, h) =
+            launch.resolve_viewport(config.primary_config.width, config.primary_config.height);
+        config.primary_config.width = w.max(1);
+        config.primary_config.height = h.max(1);
+
+        let gpu_handle = std::thread::spawn(|| {
+            let gpu_config = GpuConfig {
+                app_name: "Unbound Headless Startup Bench".to_string(),
+                ..Default::default()
+            };
+            Gpu::new(gpu_config)
+        });
+        let font_handle = std::thread::spawn(|| {
+            let _ = unbound_text::global_shared_font_db();
+        });
+
+        let mut harness =
+            crate::testing::VirtualDesktopHarness::new(config.primary_config.clone(), factory);
+        harness.coordinator_mut().on_before_render = config.on_before_render;
+        startup_trace.mark(crate::startup_trace::StartupMilestone::WindowCreated);
+
+        let gpu_opt = gpu_handle.join().ok().and_then(Result::ok).map(Arc::new);
+        if let Some(ref gpu) = gpu_opt {
+            startup_trace.set_pipeline_cache_hit(gpu.pipeline_cache_hit());
+        }
+        startup_trace.mark(crate::startup_trace::StartupMilestone::GpuReady);
+
+        let _ = font_handle.join();
+        startup_trace.mark(crate::startup_trace::StartupMilestone::TextReady);
+
+        let _ = harness.step_frame(1.0 / 60.0);
+        startup_trace.mark(crate::startup_trace::StartupMilestone::FirstFrameCpu);
+
+        if let Some(gpu) = gpu_opt {
+            if let Ok(mut renderer) = Renderer::new_shared_with_format(
+                Arc::clone(&gpu),
+                w.max(1),
+                h.max(1),
+                Some(unbound_gpu::pipeline::COLOR_FORMAT),
+            ) {
+                if let Ok(atlases) = AtlasSet::new(&gpu, 64).map(Arc::new) {
+                    if renderer.install_atlases(Arc::clone(&atlases)).is_ok() {
+                        if let Ok(mut batch) = gpu.begin_startup_upload_batch() {
+                            atlases.record_init_first_pages(&gpu, &mut batch);
+                            let _ = batch.finish();
+                        }
+                        let primary_id = harness.primary_window_id();
+                        if let Some(rt) = harness.runtime(primary_id) {
+                            let effective_scale = rt.context().effective_scale().max(0.25);
+                            let camera =
+                                Camera::ui((w.max(1) as f32, h.max(1) as f32), effective_scale);
+                            let canvas_camera = rt.resolved_canvas_gpu_camera();
+                            let scene = crate::scene_upload_with_canvas_camera(
+                                rt.scene(),
+                                &[],
+                                camera,
+                                canvas_camera,
+                                1,
+                                &[],
+                                true,
+                            );
+                            let _ = renderer.render(&scene);
+                        }
+                    }
+                }
+                renderer.destroy();
+            }
+            if let Ok(owned) = Arc::try_unwrap(gpu) {
+                owned.destroy();
+            }
+        }
+        startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
+        let _ = unbound_text::trigger_background_font_scan();
+        startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
+        let _ = startup_trace.emit_to(&mut std::io::stderr());
+        return Ok(());
+    }
     #[cfg(feature = "control-plane")]
     {
         let ctl_cfg = config.control_plane_config.apply_launch_options(launch);
@@ -11116,7 +11332,7 @@ mod tests {
                     events: Vec::new(),
                 }
             });
-        coord.primary_splash = crate::splash::SplashConfig::default();
+        coord.primary_splash = crate::splash::SplashConfig::enabled();
         coord.primary_deferred_show = true;
 
         // 模拟 Win32 原生 HWND 句柄对应的非 WindowId(1) 主窗口 ID。

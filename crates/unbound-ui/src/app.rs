@@ -1509,6 +1509,14 @@ struct RunnerHost<A: UnboundApp> {
     startup_handle: StartupHandle,
     first_frame_presented: bool,
     splash_timer_spawned: bool,
+    /// 启动期里程碑追踪器（未启用时零运行时开销）。
+    startup_trace: unbound_app::StartupTrace,
+    /// 与原生建窗并发重叠的后台 `Gpu::new` 预热线程句柄（仅 Windows）。
+    preloaded_gpu: Option<std::thread::JoinHandle<Result<Gpu, unbound_gpu::GpuError>>>,
+    /// 与原生建窗并发重叠的后台 `SharedFontDb` 核心字体预热线程句柄。
+    preloaded_font_db: Option<std::thread::JoinHandle<()>>,
+    /// 首帧呈现后一次性后台能力（Tier 1 管线预热与全量系统字体扫描）是否已触发。
+    post_present_warmup_triggered: bool,
     hovered_caption: Option<TitleBarHit>,
     pressed_caption: Option<TitleBarHit>,
     scale_osd_pointer_captured: bool,
@@ -2854,45 +2862,61 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         if self.gpu.is_some() {
             return;
         }
+        self.startup_trace
+            .mark(unbound_app::StartupMilestone::WindowCreated);
 
         if self.title_bar.enabled {
             let _ = window.install_custom_frame(Arc::clone(&self.frame_metrics));
         }
 
-        let _ = window.set_window_icon(&self.app_icon.to_window_icon());
-        window.set_dark_mode(matches!(self.ctx.theme, ThemeKind::Dark));
+        let initial_dark = matches!(self.ctx.theme, ThemeKind::Dark);
+        let _ = window.set_window_icon(&self.app_icon.to_window_icon_for_theme(initial_dark));
+        window.set_dark_mode(initial_dark);
 
-        let instance_extensions = window
-            .display_handle()
-            .map(|handle| {
-                unbound_gpu::surface_extensions::required_instance_extensions(handle.as_raw())
-            })
-            .map(|exts| exts.into_iter().map(str::to_owned).collect())
-            .unwrap_or_else(|_| vec![String::from("VK_KHR_surface")]);
+        let preloaded = self
+            .preloaded_gpu
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .and_then(Result::ok);
+        let gpu = if let Some(gpu) = preloaded {
+            Arc::new(gpu)
+        } else {
+            let instance_extensions = window
+                .display_handle()
+                .map(|handle| {
+                    unbound_gpu::surface_extensions::required_instance_extensions(handle.as_raw())
+                })
+                .map(|exts| exts.into_iter().map(str::to_owned).collect())
+                .unwrap_or_else(|_| vec![String::from("VK_KHR_surface")]);
 
-        let gpu_config = GpuConfig {
-            instance_extensions,
-            device_extensions: vec![
-                String::from("VK_KHR_swapchain"),
-                String::from("VK_EXT_swapchain_maintenance1"),
-                String::from("VK_KHR_present_wait"),
-            ],
-            ..Default::default()
-        };
+            let gpu_config = GpuConfig {
+                instance_extensions,
+                device_extensions: vec![
+                    String::from("VK_KHR_swapchain"),
+                    String::from("VK_EXT_swapchain_maintenance1"),
+                    String::from("VK_KHR_present_wait"),
+                ],
+                ..Default::default()
+            };
 
-        let gpu = match Gpu::new(gpu_config) {
-            Ok(gpu) => Arc::new(gpu),
-            Err(err) => {
-                let msg = format!(
-                    "failed to initialize Vulkan device: {err}\n{}",
-                    err.diagnostic_report()
-                );
-                eprintln!("{msg}");
-                self.record_error(msg);
-                window.request_close();
-                return;
+            match Gpu::new(gpu_config) {
+                Ok(gpu) => Arc::new(gpu),
+                Err(err) => {
+                    let msg = format!(
+                        "failed to initialize Vulkan device: {err}\n{}",
+                        err.diagnostic_report()
+                    );
+                    eprintln!("{msg}");
+                    self.record_error(msg);
+                    window.request_close();
+                    return;
+                }
             }
         };
+        self.startup_trace
+            .set_pipeline_cache_hit(gpu.pipeline_cache_hit());
+        self.startup_trace
+            .mark(unbound_app::StartupMilestone::GpuReady);
 
         let surface = match window.create_vulkan_surface(&gpu) {
             Ok(surface) => surface,
@@ -2956,7 +2980,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         };
 
-        let mut renderer = match Renderer::new_shared(Arc::clone(&gpu), width, height) {
+        let mut renderer = match Renderer::new_shared_with_format(
+            Arc::clone(&gpu),
+            width,
+            height,
+            Some(swapchain.format()),
+        ) {
             Ok(r) => r,
             Err(err) => {
                 let msg = format!(
@@ -3002,6 +3031,10 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         };
 
+        if let Ok(mut batch) = renderer.gpu.begin_startup_upload_batch() {
+            atlases.record_init_first_pages(&renderer.gpu, &mut batch);
+            let _ = batch.finish();
+        }
         if let Err(err) = renderer.install_atlases(Arc::clone(&atlases)) {
             let msg = format!("failed to bind glyph atlases: {err}");
             eprintln!("{msg}");
@@ -3603,7 +3636,21 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             inspector_params,
             backdrops,
             custom_viewports,
-        } = self.build_frame_scene(now, window.is_maximized());
+        } = {
+            if !self.first_frame_presented {
+                if let Some(handle) = self.preloaded_font_db.take() {
+                    let _ = handle.join();
+                }
+                self.startup_trace
+                    .mark(unbound_app::StartupMilestone::TextReady);
+            }
+            let built = self.build_frame_scene(now, window.is_maximized());
+            if !self.first_frame_presented {
+                self.startup_trace
+                    .mark(unbound_app::StartupMilestone::FirstFrameCpu);
+            }
+            built
+        };
         if self.title_bar.enabled {
             self.sync_frame_hit_metrics();
         }
@@ -3703,10 +3750,24 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         }
 
-        // 零白屏首帧保护：首帧提交完成后再显示窗口。
+        // 零白屏首帧保护：首帧提交完成后再显示窗口，并触发后置后台能力与启动追踪收口。
         if !self.first_frame_presented {
             self.first_frame_presented = true;
             window.set_visible(true);
+            self.startup_trace
+                .mark(unbound_app::StartupMilestone::FirstPresent);
+            if !self.post_present_warmup_triggered && !self.startup_trace.exit_after_first_present()
+            {
+                self.post_present_warmup_triggered = true;
+                let _ = unbound_text::trigger_background_font_scan();
+                let _ = renderer.spawn_tier1_warmup();
+            }
+            self.startup_trace
+                .mark(unbound_app::StartupMilestone::InteractiveReady);
+            let _ = self.startup_trace.emit_to(&mut std::io::stderr());
+            if self.startup_trace.exit_after_first_present() {
+                return Flow::Exit;
+            }
         }
 
         state.pacer.on_present(Instant::now());
@@ -4055,28 +4116,53 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         }
     };
 
-    let win_cfg = WindowConfig {
-        title: config.title,
-        width: config.width,
-        height: config.height,
-        resizable: true,
-        decorations: !title_bar.enabled,
-        min_width: config.min_width,
-        min_height: config.min_height,
-        // 零白屏首帧保护：初始隐藏窗口，待 DWM 属性设置与首帧呈现完成后自动显示。
-        visible: false,
-        surface_alpha: if wants_backdrop.is_some() {
-            SurfaceAlpha::PreMultiplied
-        } else {
-            SurfaceAlpha::Opaque
+    let mut startup_trace = unbound_app::StartupTrace::from_env_and_args();
+    startup_trace.mark(unbound_app::StartupMilestone::MainEntry);
+    let preloaded_font_db = Some(std::thread::spawn(|| {
+        let _ = unbound_text::global_shared_font_db();
+    }));
+    #[cfg(windows)]
+    let preloaded_gpu = Some(std::thread::spawn(|| {
+        let gpu_config = GpuConfig {
+            instance_extensions: vec![
+                String::from("VK_KHR_surface"),
+                String::from("VK_KHR_win32_surface"),
+            ],
+            device_extensions: vec![
+                String::from("VK_KHR_swapchain"),
+                String::from("VK_EXT_swapchain_maintenance1"),
+                String::from("VK_KHR_present_wait"),
+            ],
+            ..Default::default()
+        };
+        Gpu::new(gpu_config)
+    }));
+    #[cfg(not(windows))]
+    let preloaded_gpu = None;
+
+    let win_cfg = resolved_icon.apply_to_window_config_for_theme(
+        WindowConfig {
+            title: config.title,
+            width: config.width,
+            height: config.height,
+            resizable: true,
+            decorations: !title_bar.enabled,
+            min_width: config.min_width,
+            min_height: config.min_height,
+            // 零白屏首帧保护：初始隐藏窗口，待 DWM 属性设置与首帧呈现完成后自动显示。
+            visible: false,
+            surface_alpha: if wants_backdrop.is_some() {
+                SurfaceAlpha::PreMultiplied
+            } else {
+                SurfaceAlpha::Opaque
+            },
+            backdrop: wants_backdrop,
+            corner_preference: config.corner_preference,
+            borderless_shadow: config.borderless_shadow,
+            ..Default::default()
         },
-        backdrop: wants_backdrop,
-        window_icon: Some(resolved_icon.to_window_icon()),
-        dark_window_icon: resolved_icon.to_dark_window_icon(),
-        corner_preference: config.corner_preference,
-        borderless_shadow: config.borderless_shadow,
-        ..Default::default()
-    };
+        resolved_theme == ThemeKind::Dark,
+    );
 
     let window =
         PlatformWindow::new(&win_cfg).map_err(|err| format!("failed to open window: {err}"))?;
@@ -4131,6 +4217,10 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         startup_handle,
         first_frame_presented: false,
         splash_timer_spawned: false,
+        startup_trace,
+        preloaded_gpu,
+        preloaded_font_db,
+        post_present_warmup_triggered: false,
         hovered_caption: None,
         pressed_caption: None,
         scale_osd_pointer_captured: false,
@@ -4579,13 +4669,15 @@ mod tests {
     }
 
     #[test]
-    fn app_config_defaults_enable_mica_system_theme_and_splash() {
+    fn app_config_defaults_enable_mica_system_theme_and_direct_first_frame() {
         let cfg = AppConfig::default();
         assert!(cfg.custom_title_bar);
         assert!(cfg.show_title_bar_icon);
         assert_eq!(cfg.backdrop, BackdropPreference::Mica);
         assert_eq!(cfg.theme_preference, ThemePreference::System);
-        assert!(cfg.splash.enabled);
+        // ADR-0070 演进：默认关闭启动遮罩、首帧直出主壳，并保留显式 opt-in。
+        assert!(!cfg.splash.enabled);
+        assert!(SplashConfig::enabled().enabled);
         assert!(cfg.icon.is_none());
     }
 

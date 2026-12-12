@@ -465,6 +465,10 @@ pub struct WindowConfig {
     pub corner_preference: WindowCornerPreference,
     /// 无边框窗口是否扩展 1px 顶边 DWM 阴影帧（默认 `true`；幽灵窗默认 `false`）。
     pub borderless_shadow: bool,
+    /// 是否将重型原生宿主集成（Win32 OLE Drop 注册与 AccessKit A11y 树挂载）延迟至首帧呈现并显窗后执行。
+    ///
+    /// 当 `visible == false`（零白屏延迟显窗）时平台层会自动延迟挂载，无需显式开启此项。
+    pub defer_post_present_integrations: bool,
 }
 
 impl Default for WindowConfig {
@@ -495,11 +499,19 @@ impl Default for WindowConfig {
             dark_window_icon: None,
             corner_preference: WindowCornerPreference::Default,
             borderless_shadow: true,
+            defer_post_present_integrations: false,
         }
     }
 }
 
 impl WindowConfig {
+    /// 控制是否将 Win32 OLE Drop 与 AccessKit A11y 等重型集成推迟至首帧呈现后挂载。
+    #[must_use]
+    pub const fn with_defer_post_present_integrations(mut self, defer: bool) -> Self {
+        self.defer_post_present_integrations = defer;
+        self
+    }
+
     /// 设置窗口标题。
     #[must_use]
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
