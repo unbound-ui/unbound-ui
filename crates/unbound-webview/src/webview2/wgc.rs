@@ -17,6 +17,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
+use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
@@ -26,7 +27,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_SHARED_RESOURCE_READ, IDXGIAdapter, IDXGIDevice, IDXGIKeyedMutex, IDXGIResource1,
+    DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_SHARED_RESOURCE_READ, IDXGIAdapter, IDXGIAdapter1,
+    IDXGIDevice, IDXGIKeyedMutex, IDXGIResource1,
 };
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
@@ -34,11 +36,11 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows_core::{IInspectable, Interface, PCWSTR};
 
 use crate::capture_policy::{
-    CaptureTierDecision, L1InteropEligibility, OffscreenCaptureTier, SharedTextureExportInfo,
-    select_offscreen_capture_tier,
+    CaptureReadbackPolicy, CaptureTierDecision, L1InteropEligibility, OffscreenCaptureTier,
+    SharedTextureExportInfo, select_offscreen_capture_tier,
 };
 use crate::error::{WebViewError, WebViewResult};
-use crate::types::WebViewFrame;
+use crate::types::{WebViewFrame, WebViewWakeCallback};
 
 /// D3D11 设备及 LUID 元数据包。
 pub(crate) struct D3d11CaptureDevice {
@@ -51,12 +53,12 @@ pub(crate) struct D3d11CaptureDevice {
 }
 
 impl D3d11CaptureDevice {
-    /// 创建带 BGRA 支持的 D3D11 设备（优先物理硬件，无物理 GPU 时自动回退 WARP）。
+    /// 创建带 BGRA 支持与多线程保护的 D3D11 设备（优先物理硬件，排除软件渲染适配器后回退 WARP）。
     pub(crate) fn create() -> WebViewResult<Self> {
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
-        let mut is_hardware = false;
+        let mut hw_driver_selected = false;
 
         let hw_ok = unsafe {
             D3D11CreateDevice(
@@ -73,7 +75,7 @@ impl D3d11CaptureDevice {
             .is_ok()
         };
         if hw_ok && device.is_some() && context.is_some() {
-            is_hardware = true;
+            hw_driver_selected = true;
         } else {
             device = None;
             context = None;
@@ -101,12 +103,26 @@ impl D3d11CaptureDevice {
         let context = context.ok_or_else(|| WebViewError::BackendFailure {
             reason: String::from("D3D11CreateDevice returned no immediate context"),
         })?;
+
+        // 开启 D3D11 即时上下文多线程保护，防止 WGC 自由线程回调与 UI 线程并发访问产生竞争。
+        let multithread: ID3D10Multithread =
+            device.cast().map_err(|err| WebViewError::BackendFailure {
+                reason: format!("failed to cast ID3D11Device to ID3D10Multithread: {err}"),
+            })?;
+        // SAFETY: `multithread` 为刚创建的有效 D3D11 设备的多线程保护接口。
+        unsafe {
+            let _ = multithread.SetMultithreadProtected(true);
+        }
+
         let dxgi_device: IDXGIDevice =
             device.cast().map_err(|err| WebViewError::BackendFailure {
                 reason: format!("failed to cast ID3D11Device to IDXGIDevice: {err}"),
             })?;
 
-        let adapter_luid = query_dxgi_adapter_luid(&dxgi_device);
+        let (adapter_luid, adapter_is_software) = query_dxgi_adapter_info(&dxgi_device);
+        // 显式通过 `DXGI_ADAPTER_FLAG_SOFTWARE` 排除 Microsoft Basic Render Driver。
+        let is_hardware = hw_driver_selected && !adapter_is_software;
+
         let winrt_device: IDirect3DDevice = unsafe {
             CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)
                 .map_err(|err| WebViewError::BackendFailure {
@@ -129,18 +145,38 @@ impl D3d11CaptureDevice {
     }
 }
 
-/// 查询 DXGI 设备对应的 8 字节小端序适配器 LUID。
-fn query_dxgi_adapter_luid(dxgi_device: &IDXGIDevice) -> Option<[u8; 8]> {
-    let adapter: IDXGIAdapter = unsafe { dxgi_device.GetAdapter().ok()? };
-    let desc = unsafe { adapter.GetDesc().ok()? };
+/// 查询 DXGI 设备对应的 8 字节小端序适配器 LUID 与软件渲染标记。
+fn query_dxgi_adapter_info(dxgi_device: &IDXGIDevice) -> (Option<[u8; 8]>, bool) {
+    let Ok(adapter): Result<IDXGIAdapter, _> = (unsafe { dxgi_device.GetAdapter() }) else {
+        return (None, true);
+    };
+    if let Ok(adapter1) = adapter.cast::<IDXGIAdapter1>()
+        && let Ok(desc1) = unsafe { adapter1.GetDesc1() }
+    {
+        let mut bytes = [0u8; 8];
+        bytes[0..4].copy_from_slice(&desc1.AdapterLuid.LowPart.to_le_bytes());
+        bytes[4..8].copy_from_slice(&desc1.AdapterLuid.HighPart.to_le_bytes());
+        let luid = if u64::from_le_bytes(bytes) == 0 {
+            None
+        } else {
+            Some(bytes)
+        };
+        let is_software = (desc1.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+        return (luid, is_software);
+    }
+
+    let Ok(desc) = (unsafe { adapter.GetDesc() }) else {
+        return (None, true);
+    };
     let mut bytes = [0u8; 8];
     bytes[0..4].copy_from_slice(&desc.AdapterLuid.LowPart.to_le_bytes());
     bytes[4..8].copy_from_slice(&desc.AdapterLuid.HighPart.to_le_bytes());
-    if u64::from_le_bytes(bytes) == 0 {
+    let luid = if u64::from_le_bytes(bytes) == 0 {
         None
     } else {
         Some(bytes)
-    }
+    };
+    (luid, false)
 }
 
 /// 托管 L1 共享纹理及其 Win32 NT Handle 的资源持有者（Drop 时自动释放句柄）。
@@ -256,7 +292,8 @@ pub(crate) struct WgcCaptureSession {
 impl WgcCaptureSession {
     /// 启动针对离屏 WinRT `ContainerVisual` 的 WGC 捕获会话。
     ///
-    /// 自动根据 `L1InteropEligibility` 决定启用 L1 共享纹理或 L2 Staging CPU 回读。
+    /// 自动根据 `L1InteropEligibility` 决定启用 L1 共享纹理或 L2 Staging CPU 回读，
+    /// 并遵循 `readback_policy` 确保 `take_latest_frame()` 稳定产出 RGBA8 帧。
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn start(
         root_visual: &ContainerVisual,
@@ -266,11 +303,18 @@ impl WgcCaptureSession {
         vulkan_device_luid: Option<[u8; 8]>,
         vulkan_supports_ext_mem: bool,
         vulkan_supports_win32_sync: bool,
+        readback_policy: CaptureReadbackPolicy,
+        on_wake: Option<WebViewWakeCallback>,
         mailbox: Arc<Mutex<CaptureMailbox>>,
         generation_counter: Arc<AtomicU64>,
     ) -> WebViewResult<Self> {
+        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+            return Err(WebViewError::GraphicsCaptureUnavailable {
+                reason: String::from("GraphicsCaptureSession::IsSupported returned false"),
+            });
+        }
         let item = GraphicsCaptureItem::CreateFromVisual(root_visual).map_err(|err| {
-            WebViewError::BackendFailure {
+            WebViewError::GraphicsCaptureUnavailable {
                 reason: format!("GraphicsCaptureItem::CreateFromVisual failed: {err}"),
             }
         })?;
@@ -283,16 +327,15 @@ impl WgcCaptureSession {
                 Height: i32::try_from(height).unwrap_or(720),
             },
         )
-        .map_err(|err| WebViewError::BackendFailure {
+        .map_err(|err| WebViewError::GraphicsCaptureUnavailable {
             reason: format!("Direct3D11CaptureFramePool::CreateFreeThreaded failed: {err}"),
         })?;
 
-        let session =
-            frame_pool
-                .CreateCaptureSession(&item)
-                .map_err(|err| WebViewError::BackendFailure {
-                    reason: format!("CreateCaptureSession failed: {err}"),
-                })?;
+        let session = frame_pool.CreateCaptureSession(&item).map_err(|err| {
+            WebViewError::GraphicsCaptureUnavailable {
+                reason: format!("CreateCaptureSession failed: {err}"),
+            }
+        })?;
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
 
@@ -326,6 +369,8 @@ impl WgcCaptureSession {
                 None
             },
             adapter_luid: d3d.adapter_luid.unwrap_or([0u8; 8]),
+            readback_policy,
+            on_wake,
         }));
 
         let active_clone = Arc::clone(&active_flag);
@@ -351,14 +396,14 @@ impl WgcCaptureSession {
                 Ok(())
             });
 
-        frame_pool
-            .FrameArrived(&handler)
-            .map_err(|err| WebViewError::BackendFailure {
+        frame_pool.FrameArrived(&handler).map_err(|err| {
+            WebViewError::GraphicsCaptureUnavailable {
                 reason: format!("FrameArrived subscribe failed: {err}"),
-            })?;
+            }
+        })?;
         session
             .StartCapture()
-            .map_err(|err| WebViewError::BackendFailure {
+            .map_err(|err| WebViewError::GraphicsCaptureUnavailable {
                 reason: format!("GraphicsCaptureSession::StartCapture failed: {err}"),
             })?;
 
@@ -390,6 +435,8 @@ struct CaptureGpuState {
     staging: ID3D11Texture2D,
     shared_slot: Option<Arc<SharedTextureSlot>>,
     adapter_luid: [u8; 8],
+    readback_policy: CaptureReadbackPolicy,
+    on_wake: Option<WebViewWakeCallback>,
 }
 
 fn create_staging_texture(
@@ -425,7 +472,7 @@ fn create_staging_texture(
     })
 }
 
-/// 处理单帧 WGC 纹理：L1 成功时零拷贝导出并跳过每帧 CPU 回读；L1 不可用或失败时平滑降级至 L2 Staging 回读。
+/// 处理单帧 WGC 纹理：按 `CaptureReadbackPolicy` 同步保障 L2 RGBA8 帧可得，并在新帧就绪时触发 `on_wake`。
 fn process_captured_texture(
     state: &mut CaptureGpuState,
     src_tex: &ID3D11Texture2D,
@@ -471,13 +518,17 @@ fn process_captured_texture(
         }
     }
 
-    // L1 激活成功时直接跳过每帧全量 Staging CPU 回读，避免零拷贝模式下产生冗余 GPU->CPU 拷贝。
-    let rgba_frame = if l1_lease.is_some() {
-        None
-    } else {
+    // 按捕获回读策略决定是否产出 CPU 可消费的 RGBA8 帧，默认 `AlwaysRgba8` 防止 L1 激活时静默白屏。
+    let rgba_frame = if state
+        .readback_policy
+        .should_readback_rgba8(l1_lease.is_some())
+    {
         readback_staging_rgba8(state, src_tex, src_desc.Width, src_desc.Height, generation)
+    } else {
+        None
     };
 
+    let has_new_output = l1_lease.is_some() || rgba_frame.is_some();
     if let Ok(mut mb) = mailbox.lock() {
         if let Some(lease) = l1_lease {
             mb.latest_shared_lease = Some(lease);
@@ -489,6 +540,10 @@ fn process_captured_texture(
         if let Some(frame) = rgba_frame {
             mb.latest_rgba_frame = Some(frame);
         }
+    }
+
+    if has_new_output && let Some(ref on_wake) = state.on_wake {
+        on_wake();
     }
 }
 
