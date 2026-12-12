@@ -28,8 +28,9 @@ use crate::backdrop_blur::{
 };
 use crate::bc7_atlas::Bc7AtlasManager;
 use crate::custom_pass::{
-    CustomViewportPass, ViewportCamera3D, ViewportId, ViewportReadback, ViewportRenderPassDesc,
+    CustomViewportPass, ViewportId, ViewportReadback, ViewportRenderPassDesc,
 };
+use crate::custom_viewport::CustomViewportManager;
 use crate::data::{
     BlendMode, CLIP_NONE, FramePushConstants, GpuClipNode, GpuInspectorParams, GpuPayload,
     GpuPrimitiveInstance, GpuScatterPatch, GpuTransform, PassLayer, PrimType, PushConstants,
@@ -37,7 +38,6 @@ use crate::data::{
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
 use crate::external_texture::ExternalTextureManager;
-use crate::mesh_viewport::{MeshSubmesh, MeshVertex3D, MeshViewportParams};
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
@@ -46,7 +46,6 @@ use crate::ring::TransientRing;
 use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 use crate::tile_atlas::{TileAtlasConfig, TileAtlasLayout, TileAtlasManager};
 use crate::tlsf::TlsfTopologySnapshot;
-use crate::viewport_3d::Viewport3DManager;
 
 pub use crate::backdrop_blur::{
     BackdropBlurPyramidKey, BackdropBlurStats, BackdropPyramidGroup, BackdropRequest,
@@ -491,7 +490,7 @@ pub struct GpuMemoryLedger {
     /// 渲染器托管外部 RGBA8 纹理显存字节数。
     pub external_texture_bytes: u64,
     /// 离屏 3D 视口（Resolve + MSAA + Depth）显存字节数。
-    pub viewport_3d_bytes: u64,
+    pub custom_viewport_bytes: u64,
     /// 背景亚克力模糊池与中转附件显存字节数。
     pub backdrop_blur_bytes: u64,
     /// 视频表面目标纹理与源平面显存字节数。
@@ -512,7 +511,7 @@ impl GpuMemoryLedger {
             .saturating_add(self.tile_atlas_bytes)
             .saturating_add(self.bc7_atlas_bytes)
             .saturating_add(self.external_texture_bytes)
-            .saturating_add(self.viewport_3d_bytes)
+            .saturating_add(self.custom_viewport_bytes)
             .saturating_add(self.backdrop_blur_bytes)
             .saturating_add(self.video_surface_bytes)
             .saturating_add(self.swapchain_bytes)
@@ -735,7 +734,7 @@ pub struct Renderer {
     /// 双路径视频表面上传管理器（Tier 1 零拷贝导入 + Tier 2 异步 Staging 环 + 延迟销毁）。
     video: crate::video::VideoSurfaceManager,
     /// 自定义离屏 3D 视口渲染 Pass 子管理器。
-    viewport_3d: Viewport3DManager,
+    custom_viewport: CustomViewportManager,
     /// 动态多页 BC7 图集与持久化异步 Staging 上传管理器。
     bc7_atlas: Bc7AtlasManager,
     tile_atlas: TileAtlasManager,
@@ -1200,7 +1199,7 @@ impl Renderer {
             vram_preview_slot: None,
             external_textures: ExternalTextureManager::new(),
             video,
-            viewport_3d: Viewport3DManager::new(),
+            custom_viewport: CustomViewportManager::new(),
             bc7_atlas,
             tile_atlas,
             external_color: None,
@@ -1927,11 +1926,11 @@ impl Renderer {
         self.external_textures
             .reclaim_deferred(&self.gpu, completed_generation);
         self.video.reclaim_deferred(&self.gpu, completed_generation);
-        self.viewport_3d
+        self.custom_viewport
             .reclaim_deferred(&self.gpu, completed_generation);
         self.retired_snapshots
             .drain_ready_with(completed_generation, |res| res.destroy_now());
-        self.viewport_3d.promote_pending_attachments(
+        self.custom_viewport.promote_pending_attachments(
             &self.gpu,
             &self.pipelines,
             self.frame_index,
@@ -2386,7 +2385,7 @@ impl Renderer {
         };
 
         // 在 UI 主 Pass 开启前录制全部活跃的离屏 3D 视口 Pass，确保同帧 UI 可直接采样无黑帧。
-        self.viewport_3d.record_passes(
+        self.custom_viewport.record_passes(
             &self.gpu,
             cmd,
             self.frame_index,
@@ -3300,8 +3299,12 @@ impl Renderer {
         &mut self,
         pass: Box<dyn CustomViewportPass>,
     ) -> Result<u32, GpuError> {
-        self.viewport_3d
-            .register_pass(&self.gpu, &self.pipelines, &mut self.external_slots, pass)
+        self.custom_viewport.register_pass(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            pass,
+        )
     }
 
     /// 注销指定 3D 视口 Pass：解绑并归还 Bindless 槽位，旧离屏附件推入延迟销毁队列。
@@ -3309,7 +3312,7 @@ impl Renderer {
     /// # Errors
     /// 当 `id` 未注册或解绑描述符槽位失败时返回 [`GpuError`]。
     pub fn unregister_viewport_pass(&mut self, id: ViewportId) -> Result<(), GpuError> {
-        self.viewport_3d.unregister_pass(
+        self.custom_viewport.unregister_pass(
             &self.gpu,
             &self.pipelines,
             &mut self.external_slots,
@@ -3330,7 +3333,7 @@ impl Renderer {
         render_scale: f32,
         physical_extent: Option<(u32, u32)>,
     ) -> Result<Option<u32>, GpuError> {
-        self.viewport_3d
+        self.custom_viewport
             .sync_layout(&self.gpu, id, bounds, render_scale, physical_extent)
     }
 
@@ -3350,32 +3353,32 @@ impl Renderer {
         desc: ViewportRenderPassDesc,
         physical_extent: Option<(u32, u32)>,
     ) -> Result<Option<u32>, GpuError> {
-        self.viewport_3d
+        self.custom_viewport
             .sync_target(&self.gpu, id, desc, physical_extent)
     }
 
     /// 查询指定 3D 视口可供 UI 采样的 Bindless 槽位（仅在完成首帧渲染且附件就绪后返回 `Some`）。
     #[must_use]
     pub fn viewport_bindless_slot(&self, id: ViewportId) -> Option<u32> {
-        self.viewport_3d.bindless_slot(id)
+        self.custom_viewport.bindless_slot(id)
     }
 
     /// 取出并清零累计录制的自定义 3D 视口 Pass 调度次数。
     #[must_use]
     pub fn take_viewport_pass_dispatches(&mut self) -> u32 {
-        self.viewport_3d.take_pass_dispatches()
+        self.custom_viewport.take_pass_dispatches()
     }
 
     /// 返回当前全部已注册 3D 视口标识（按 [`ViewportId`] 升序排列）。
     #[must_use]
     pub fn viewport_ids(&self) -> Vec<ViewportId> {
-        self.viewport_3d.viewport_ids()
+        self.custom_viewport.viewport_ids()
     }
 
     /// 当前处于延迟销毁队列中等待在飞帧退役的 3D 视口附件数量。
     #[must_use]
     pub fn pending_viewport_destroys(&self) -> usize {
-        self.viewport_3d.pending_destroys()
+        self.custom_viewport.pending_destroys()
     }
 
     /// 将指定 3D 视口的解析后离屏颜色图像回读为紧凑 RGBA8 像素数组。
@@ -3386,111 +3389,7 @@ impl Renderer {
         &mut self,
         id: ViewportId,
     ) -> Result<ViewportReadback, GpuError> {
-        self.viewport_3d.readback_rgba8(&self.gpu, id)
-    }
-
-    /// 注册内置持久化 VBO/IBO 三维网格视口并返回分配的 Bindless 槽位。
-    ///
-    /// # Errors
-    /// 当外部 Bindless 槽位耗尽或底层着色器/管线初始化失败时返回 [`GpuError`]。
-    pub fn register_mesh_viewport(
-        &mut self,
-        id: ViewportId,
-        desc: ViewportRenderPassDesc,
-        params: MeshViewportParams,
-    ) -> Result<u32, GpuError> {
-        self.viewport_3d.register_mesh_viewport(
-            &self.gpu,
-            &self.pipelines,
-            &mut self.external_slots,
-            id,
-            desc,
-            params,
-        )
-    }
-
-    /// 上传或更新指定 3D 视口的持久化顶点、索引缓冲与可选多材质子网格列表（支持容量复用与边线索引自动构建）。
-    ///
-    /// # Errors
-    /// 当 `id` 未注册或 GPU 缓冲区分配失败时返回 [`GpuError`]。
-    pub fn upload_viewport_mesh(
-        &mut self,
-        id: ViewportId,
-        vertices: &[MeshVertex3D],
-        indices: Option<&[u32]>,
-        submeshes: &[MeshSubmesh],
-    ) -> Result<(), GpuError> {
-        self.viewport_3d.upload_mesh(
-            &self.gpu,
-            self.pipelines.set_layout,
-            self.frame_index,
-            id,
-            vertices,
-            indices,
-            submeshes,
-        )
-    }
-
-    /// 动画顶点零分配热更新：等待当前帧槽位前序围栏后原地覆写对应 VBO 环槽位，不重建索引缓冲。
-    ///
-    /// # Errors
-    /// 当 `id` 未注册、尚未上传基础网格或 GPU 缓冲区分配失败时返回 [`GpuError`]。
-    pub fn update_viewport_mesh_vertices(
-        &mut self,
-        id: ViewportId,
-        vertices: &[MeshVertex3D],
-        recompute_aabb: bool,
-    ) -> Result<(), GpuError> {
-        let frame_count = self.frames.len().max(1) as u32;
-        let frame_slot = (self.frame_index % u64::from(frame_count)) as usize;
-        self.wait_for_previous_frame()?;
-        self.viewport_3d.update_mesh_vertices(
-            &self.gpu,
-            self.pipelines.set_layout,
-            self.frame_index,
-            frame_slot,
-            id,
-            vertices,
-            recompute_aabb,
-        )
-    }
-
-    /// 更新指定 3D 视口的轨道相机参数。
-    ///
-    /// # Errors
-    /// 当 `id` 未注册时返回 [`GpuError`]。
-    pub fn update_viewport_camera(
-        &mut self,
-        id: ViewportId,
-        camera: ViewportCamera3D,
-    ) -> Result<(), GpuError> {
-        self.viewport_3d.update_mesh_camera(id, camera)
-    }
-
-    /// 更新指定内置网格视口的着色模式与辅助显示参数。
-    ///
-    /// # Errors
-    /// 当 `id` 未注册时返回 [`GpuError`]。
-    pub fn update_viewport_mesh_params(
-        &mut self,
-        id: ViewportId,
-        params: MeshViewportParams,
-    ) -> Result<(), GpuError> {
-        self.viewport_3d.update_mesh_params(id, params)
-    }
-
-    /// 清空指定 3D 视口的持久化网格缓冲并推入延迟销毁队列。
-    ///
-    /// # Errors
-    /// 当 `id` 未注册时返回 [`GpuError`]。
-    pub fn clear_viewport_mesh(&mut self, id: ViewportId) -> Result<(), GpuError> {
-        self.viewport_3d.clear_mesh(&self.gpu, self.frame_index, id)
-    }
-
-    /// 返回内置网格视口持久化 VBO/IBO 占用的显存总字节数。
-    #[must_use]
-    pub fn viewport_mesh_vram_bytes(&self) -> u64 {
-        self.viewport_3d.mesh_vram_bytes()
+        self.custom_viewport.readback_rgba8(&self.gpu, id)
     }
 
     /// 返回当前设备的压缩纹理（BC7）硬件能力与生效后端快照。
@@ -3741,8 +3640,8 @@ impl Renderer {
 
     /// 返回离屏 3D 视口（含 MSAA 与深度附件）当前占用的显存总字节数。
     #[must_use]
-    pub fn viewport_3d_vram_bytes(&self) -> u64 {
-        self.viewport_3d.vram_bytes()
+    pub fn custom_viewport_vram_bytes(&self) -> u64 {
+        self.custom_viewport.vram_bytes()
     }
 
     /// 返回背景亚克力模糊池与中转颜色附件当前占用的显存总字节数。
@@ -3795,7 +3694,7 @@ impl Renderer {
             tile_atlas_bytes: self.tile_atlas.vram_bytes(),
             bc7_atlas_bytes: self.bc7_atlas.vram_bytes(),
             external_texture_bytes: self.external_textures.vram_bytes(),
-            viewport_3d_bytes: self.viewport_3d.vram_bytes(),
+            custom_viewport_bytes: self.custom_viewport.vram_bytes(),
             backdrop_blur_bytes: self.backdrop_blur.vram_bytes(),
             video_surface_bytes: self.video.vram_bytes(),
             swapchain_bytes,
@@ -4185,13 +4084,13 @@ impl Renderer {
             });
         }
 
-        // 7. Viewport3D
-        let (vp_infos, vp_deferred) = self.viewport_3d.viewport_infos();
+        // 7. CustomViewport
+        let (vp_infos, vp_deferred) = self.custom_viewport.viewport_infos();
         for vp in vp_infos {
             resources.push(VramResourceSummary {
-                id: encode_vram_resource_id(VramCategory::Viewport3D, 0, vp.id.raw()),
-                kind: VramResourceKind::Viewport3D,
-                category: VramCategory::Viewport3D,
+                id: encode_vram_resource_id(VramCategory::CustomViewport, 0, vp.id.raw()),
+                kind: VramResourceKind::CustomViewport,
+                category: VramCategory::CustomViewport,
                 debug_label: vp.debug_label,
                 format: format!("RGBA8 + {:?} + {:?}", vp.sample_count, vp.depth_mode),
                 width: vp.width,
@@ -4225,9 +4124,9 @@ impl Renderer {
         }
         if vp_deferred > 0 {
             resources.push(VramResourceSummary {
-                id: encode_vram_resource_id(VramCategory::Viewport3D, 1, 0),
-                kind: VramResourceKind::Viewport3D,
-                category: VramCategory::Viewport3D,
+                id: encode_vram_resource_id(VramCategory::CustomViewport, 1, 0),
+                kind: VramResourceKind::CustomViewport,
+                category: VramCategory::CustomViewport,
                 debug_label: Some("Deferred Retired Viewports".to_string()),
                 format: "RGBA8/D32".to_string(),
                 width: 0,
@@ -4481,7 +4380,7 @@ impl Renderer {
                 .or_else(|| self.tile_atlas.slot_view(slot))
                 .or_else(|| self.bc7_atlas.slot_view_and_size(slot).map(|(v, _, _)| v))
                 .or_else(|| self.video.slot_view_and_size(slot).map(|(v, _, _)| v))
-                .or_else(|| self.viewport_3d.slot_view(slot)),
+                .or_else(|| self.custom_viewport.slot_view(slot)),
         }
     }
 
@@ -4574,7 +4473,7 @@ impl Renderer {
             || self.bc7_atlas.inventory().2 > 0
             || self.external_textures.entry_infos().1 > 0
             || self.video.surface_infos().1 > 0
-            || self.viewport_3d.viewport_infos().1 > 0
+            || self.custom_viewport.viewport_infos().1 > 0
     }
 
     /// 提交一次轻量离屏采样 Blit 读回任务到临时 `RGBA8_UNORM` 目标并拷贝至 host-visible staging buffer。
@@ -6360,7 +6259,7 @@ impl Renderer {
         }
         // 在管线布局销毁前确定性触发全部自定义 3D 视口 Pass 的 `on_detach`，
         // 确保外部持有的 Vulkan 管线/缓冲在有效 `bindless_set_layout` 下安全释放。
-        this.viewport_3d
+        this.custom_viewport
             .detach_all(&this.gpu, this.pipelines.set_layout);
         // 管线描述符集引用了外部纹理与 3D 视口视图；先销毁管线与描述符池，再释放底层图像与视图。
         // SAFETY: 设备处于空闲状态。
@@ -6375,7 +6274,7 @@ impl Renderer {
         // 清空全部存活、挂起及延迟销毁队列中的 3D 视口附件，避免任何显存或句柄泄漏。
         // SAFETY: 设备已空闲且管线描述符集已销毁。
         unsafe {
-            this.viewport_3d
+            this.custom_viewport
                 .destroy(&this.gpu, vk::DescriptorSetLayout::null());
         }
         // 清空全部存活及延迟销毁队列中的托管外部纹理，避免任何显存或句柄泄漏。
@@ -8040,7 +7939,7 @@ mod tests {
             tile_atlas_bytes: 8 * 1024 * 1024,
             bc7_atlas_bytes: 4 * 1024 * 1024,
             external_texture_bytes: 2 * 1024 * 1024,
-            viewport_3d_bytes: 32 * 1024 * 1024,
+            custom_viewport_bytes: 32 * 1024 * 1024,
             backdrop_blur_bytes: 6 * 1024 * 1024,
             video_surface_bytes: 10 * 1024 * 1024,
             swapchain_bytes: 24 * 1024 * 1024,

@@ -34,20 +34,13 @@ use unbound_widgets::ruler::{GuideAxis, RulerDesc, RulerState, emit_rulers};
 use unbound_widgets::swap_chain_panel::{SwapChainPanelDesc, emit_swap_chain_panel_with_shaper};
 
 use unbound_widgets::UiWidget;
-use unbound_widgets::light_direction_pad_3d::{
-    LightDirectionPad3DDesc, emit_light_direction_pad_3d_with_shaper,
-};
-use unbound_widgets::orientation_gizmo_3d::{
-    GizmoCorner, ORIENTATION_GIZMO_DEFAULT_Z, OrientationGizmo3DDesc, emit_orientation_gizmo_3d,
+use unbound_widgets::custom_viewport::{
+    CUSTOM_VIEWPORT_DEFAULT_Z, CustomViewportDesc, emit_custom_viewport,
 };
 use unbound_widgets::terminal_view::{
     ConsoleBuffer, LogLevel, LogStream, TERMINAL_LINE_HEIGHT, TerminalViewDesc,
 };
 use unbound_widgets::timeline_track::{Keyframe, TimelineTrackDesc, emit_timeline_track};
-use unbound_widgets::viewport_3d::{VIEWPORT_3D_DEFAULT_Z, Viewport3DDesc, emit_viewport_3d};
-use unbound_widgets::viewport_3d_camera_inspector::{
-    Viewport3DCameraInspectorDesc, emit_viewport_3d_camera_inspector_with_shaper,
-};
 use unbound_widgets::{PointerPhase, WidgetCatalogId};
 
 use crate::canvas::{AlignX, AlignY};
@@ -132,102 +125,35 @@ const KNOBS_TERMINAL_VIEW: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
 ];
 
-/// `Viewport3D` 旋钮索引：程序化几何体预设。
-pub const VP3D_KNOB_MESH: usize = 0;
-/// `Viewport3D` 旋钮索引：着色与图元模式（6 档）。
-pub const VP3D_KNOB_SHADING: usize = 1;
-/// `Viewport3D` 旋钮索引：透视 / 正交投影模式。
-pub const VP3D_KNOB_PROJECTION: usize = 2;
-/// `Viewport3D` 旋钮索引：抗锯齿多重采样档位（4x / 1x）。
-pub const VP3D_KNOB_MSAA: usize = 3;
-/// `Viewport3D` 旋钮索引：离屏渲染分辨率倍率。
-pub const VP3D_KNOB_RENDER_SCALE: usize = 4;
-/// `Viewport3D` 旋钮索引：地面参考网格开关。
-pub const VP3D_KNOB_GRID: usize = 5;
-/// `Viewport3D` 旋钮索引：AABB 包围盒线框开关。
-pub const VP3D_KNOB_AABB: usize = 6;
-/// `Viewport3D` 旋钮索引：自动旋转开关（默认关闭以保持 0 FPS 休眠基线）。
-pub const VP3D_KNOB_AUTO_ROTATE: usize = 7;
-/// `Viewport3D` 旋钮索引：透明清屏合成开关。
-pub const VP3D_KNOB_TRANSPARENT_BG: usize = 8;
-/// `Viewport3D` 旋钮索引：指针交互开关。
-pub const VP3D_KNOB_INTERACTIVE: usize = 9;
-/// `Viewport3D` 旋钮索引：禁用态开关。
-pub const VP3D_KNOB_DISABLED: usize = 10;
-/// `Viewport3D` 旋钮索引：视口不透明度。
-pub const VP3D_KNOB_OPACITY: usize = 11;
-/// `Viewport3D` 旋钮索引：视口边框宽度。
-pub const VP3D_KNOB_BORDER_WIDTH: usize = 12;
+/// `CustomViewport` 旋钮索引：自定义 Pass 色板预设（Aurora / Sunset / Emerald / Mono）。
+pub const CUSTOM_VP_KNOB_PALETTE: usize = 0;
+/// `CustomViewport` 旋钮索引：抗锯齿多重采样档位（4x / 1x）。
+pub const CUSTOM_VP_KNOB_MSAA: usize = 1;
+/// `CustomViewport` 旋钮索引：离屏渲染分辨率倍率。
+pub const CUSTOM_VP_KNOB_RENDER_SCALE: usize = 2;
+/// `CustomViewport` 旋钮索引：开启动画（默认关闭以严格遵守 0-FPS 休眠契约）。
+pub const CUSTOM_VP_KNOB_ANIMATE: usize = 3;
+/// `CustomViewport` 旋钮索引：透明清屏合成开关。
+pub const CUSTOM_VP_KNOB_TRANSPARENT_BG: usize = 4;
+/// `CustomViewport` 旋钮索引：指针交互开关。
+pub const CUSTOM_VP_KNOB_INTERACTIVE: usize = 5;
+/// `CustomViewport` 旋钮索引：禁用态开关。
+pub const CUSTOM_VP_KNOB_DISABLED: usize = 6;
+/// `CustomViewport` 旋钮索引：视口不透明度。
+pub const CUSTOM_VP_KNOB_OPACITY: usize = 7;
+/// `CustomViewport` 旋钮索引：视口边框宽度。
+pub const CUSTOM_VP_KNOB_BORDER_WIDTH: usize = 8;
 
-/// `Viewport3D` 旋钮索引：DCC 导航键位预设（Standard / Blender / Maya）。
-pub const VP3D_KNOB_NAV_PRESET: usize = 13;
-/// `Viewport3D` 旋钮索引：世界坐标系上轴方向（YUp / ZUp）。
-pub const VP3D_KNOB_UP_AXIS: usize = 14;
-/// `Viewport3D` 旋钮索引：单槽表面纹理模式（None / Albedo / MatCap）。
-pub const VP3D_KNOB_SURFACE_TEX: usize = 15;
-/// `Viewport3D` 旋钮索引：GGX 表面粗糙度。
-pub const VP3D_KNOB_ROUGHNESS: usize = 16;
-/// `Viewport3D` 旋钮索引：GGX 表面金属度。
-pub const VP3D_KNOB_METALLIC: usize = 17;
-/// `Viewport3D` 旋钮索引：线框叠加不透明度。
-pub const VP3D_KNOB_WIRE_OPACITY: usize = 18;
-/// `Viewport3D` 旋钮索引：反转 Y 轴轨道俯仰。
-pub const VP3D_KNOB_INVERT_Y: usize = 19;
-
-/// `Viewport3D` 侧边独立 `Viewport3DCameraInspector` 子节点基址。
-pub const VP3D_CAM_INSPECTOR_BASE: u16 = 100;
-/// `Viewport3D` 侧边独立 `LightDirectionPad3D` 子节点基址。
-pub const VP3D_LIGHT_PAD_BASE: u16 = 200;
-
-/// 独立 `OrientationGizmo3D` 展区旋钮索引：停靠角落。
-pub const GIZMO3D_KNOB_CORNER: usize = 0;
-/// 独立 `OrientationGizmo3D` 展区旋钮索引：指示器尺寸。
-pub const GIZMO3D_KNOB_SIZE: usize = 1;
-/// 独立 `OrientationGizmo3D` 展区旋钮索引：指针交互开关。
-pub const GIZMO3D_KNOB_INTERACTIVE: usize = 2;
-
-const KNOBS_VIEWPORT_3D: &[KnobSpec] = &[
-    KnobSpec::segmented("Mesh", &["Torus Knot", "UV Sphere", "Beveled Cube"], 0),
-    KnobSpec::segmented(
-        "Shading",
-        &[
-            "Solid Lit",
-            "Faceted",
-            "Normals",
-            "Wireframe",
-            "Solid + Wire",
-            "Point Cloud",
-        ],
-        0,
-    ),
-    KnobSpec::segmented("Projection", &["Perspective", "Orthographic"], 0),
+const KNOBS_CUSTOM_VIEWPORT: &[KnobSpec] = &[
+    KnobSpec::segmented("Palette", &["Aurora", "Sunset", "Emerald", "Mono"], 0),
     KnobSpec::segmented("MSAA", &["4x", "1x"], 0),
     KnobSpec::slider("Render Scale", 0.25, 1.0, 0.25, 1.0, "x"),
-    KnobSpec::toggle("Grid", true),
-    KnobSpec::toggle("AABB", false),
-    KnobSpec::toggle("Auto Rotate", false),
+    KnobSpec::toggle("Animate", false),
     KnobSpec::toggle("Transparent Bg", false),
     KnobSpec::toggle("Interactive", true),
     KnobSpec::toggle("Disabled", false),
     KnobSpec::slider("Opacity", 0.2, 1.0, 0.1, 1.0, ""),
     KnobSpec::slider("Border Width", 0.0, 4.0, 0.5, 1.0, "px"),
-    KnobSpec::segmented("Nav Preset", &["Standard", "Blender", "Maya"], 0),
-    KnobSpec::segmented("Up Axis", &["Y-Up", "Z-Up"], 0),
-    KnobSpec::segmented("Surface Tex", &["None", "Albedo", "MatCap"], 0),
-    KnobSpec::slider("Roughness", 0.04, 1.0, 0.04, 0.45, ""),
-    KnobSpec::slider("Metallic", 0.0, 1.0, 0.05, 0.10, ""),
-    KnobSpec::slider("Wire Opacity", 0.0, 1.0, 0.05, 0.85, ""),
-    KnobSpec::toggle("Invert Y", false),
-];
-
-const KNOBS_ORIENTATION_GIZMO_3D: &[KnobSpec] = &[
-    KnobSpec::segmented(
-        "Corner",
-        &["TopRight", "TopLeft", "BottomRight", "BottomLeft"],
-        0,
-    ),
-    KnobSpec::slider("Size", 64.0, 128.0, 8.0, 96.0, "px"),
-    KnobSpec::toggle("Interactive", true),
 ];
 
 const KNOBS_SWAP_CHAIN_PANEL: &[KnobSpec] = &[
@@ -288,8 +214,7 @@ pub const fn knobs_for(id: WidgetCatalogId) -> Option<&'static [KnobSpec]> {
         WidgetCatalogId::CodeBlock => Some(KNOBS_CODE_BLOCK),
         WidgetCatalogId::CodeEditor => Some(KNOBS_CODE_EDITOR),
         WidgetCatalogId::TerminalView => Some(KNOBS_TERMINAL_VIEW),
-        WidgetCatalogId::OrientationGizmo3D => Some(KNOBS_ORIENTATION_GIZMO_3D),
-        WidgetCatalogId::Viewport3D => Some(KNOBS_VIEWPORT_3D),
+        WidgetCatalogId::CustomViewport => Some(KNOBS_CUSTOM_VIEWPORT),
         WidgetCatalogId::SwapChainPanel => Some(KNOBS_SWAP_CHAIN_PANEL),
         WidgetCatalogId::InkCanvas => Some(KNOBS_INK_CANVAS),
         WidgetCatalogId::InkPresenter => Some(KNOBS_INK_PRESENTER),
@@ -389,31 +314,17 @@ let mut term_state = TerminalViewState::new();
 term_state.cursor_line = 4;
 let out = emit_terminal_view_with_glyphs(node, &desc, &term_state, state, &glyphs);"#,
         ),
-        WidgetCatalogId::OrientationGizmo3D => Some(
-            r#"let gizmo_desc = OrientationGizmo3DDesc::new(camera)
-    .with_corner(GizmoCorner::TopRight)
-    .with_size(84.0)
-    .with_hovered_axis(hovered_axis)
-    .with_interactive(true);
-let out = emit_orientation_gizmo_3d(node, viewport_rect, &gizmo_desc, state);
-if let Some(axis) = hit_test_gizmo_axis(gizmo_desc.gizmo_rect(viewport_rect), &camera, pos) {
-    transition.start(axis.view_preset());
-}"#,
-        ),
-        WidgetCatalogId::Viewport3D => Some(
-            r#"let mut vp_state = Viewport3DState::new(viewport_id)
-    .with_camera(camera)
-    .with_bounds(aabb_min, aabb_max);
-// In Application::reduce:
-vp_state.managed_update(&event, ctx);
-
-let vp_desc = Viewport3DDesc::new(viewport_id)
+        WidgetCatalogId::CustomViewport => Some(
+            r#"ctx.register_viewport_pass_factory(viewport_id, move || {
+    Box::new(MyCustomViewportPass::new(viewport_id, Arc::clone(&shared)))
+});
+let vp_desc = CustomViewportDesc::new(viewport_id)
     .with_size(rect.size)
-    .with_gizmo(vp_state.camera)
-    .with_toolbar(Viewport3DToolbarDesc::new())
-    .with_stats_overlay(Viewport3DStatsOverlayDesc::new(stats))
-    .with_scale_bar(Viewport3DScaleBarDesc::new(vp_state.camera));
-view.viewport_3d(ui_key!("vp3d"), vp_desc);"#,
+    .with_render_scale(1.0)
+    .with_radius(8.0);
+view.custom_viewport_with_overlay(ui_key!("custom_vp"), node_desc, vp_desc, |ov| {
+    ov.button(ui_key!("hud_btn"), ButtonDesc::new(btn_rect, "Cycle Palette"));
+});"#,
         ),
         WidgetCatalogId::SwapChainPanel => Some(
             r#"let desc = SwapChainPanelDesc::new(rect, "Vulkan 1.3 SwapChain");
@@ -477,10 +388,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             | WidgetCatalogId::CodeEditor
             | WidgetCatalogId::TerminalView
             | WidgetCatalogId::HexView
-            | WidgetCatalogId::OrientationGizmo3D
             | WidgetCatalogId::PixelInspector
             | WidgetCatalogId::Viewport2D
-            | WidgetCatalogId::Viewport3D
+            | WidgetCatalogId::CustomViewport
             | WidgetCatalogId::SwapChainPanel
             | WidgetCatalogId::InkCanvas
             | WidgetCatalogId::InkPresenter
@@ -1451,69 +1361,6 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, node, &out);
         }
 
-        WidgetCatalogId::OrientationGizmo3D => {
-            let corner_idx = ctx.knob(GIZMO3D_KNOB_CORNER).round().max(0.0) as usize;
-            let corner = match corner_idx {
-                1 => GizmoCorner::TopLeft,
-                2 => GizmoCorner::BottomRight,
-                3 => GizmoCorner::BottomLeft,
-                _ => GizmoCorner::TopRight,
-            };
-            let size = ctx.knob(GIZMO3D_KNOB_SIZE).clamp(64.0, 128.0);
-            let interactive = ctx.knob_on(GIZMO3D_KNOB_INTERACTIVE);
-
-            let stage_area = Rect::new(
-                stage.origin.x + 8.0,
-                stage.origin.y + 8.0,
-                (stage.size.x - 16.0).max(160.0),
-                (stage.size.y - 40.0).max(140.0),
-            );
-            let camera = ctx.state.viewport_3d.gizmo_demo_camera;
-            let state_c = ctx.canvas.control_state(node, !interactive, selected);
-            let desc = OrientationGizmo3DDesc::new(camera)
-                .with_corner(corner)
-                .with_size(size)
-                .with_margin(16.0)
-                .with_hovered_axis(ctx.state.viewport_3d.gizmo_demo_hovered_axis)
-                .with_interactive(interactive);
-            let gizmo_rect = desc.gizmo_rect(stage_area);
-            ctx.state.viewport_3d.gizmo_demo_rect.set(Some(gizmo_rect));
-
-            let mut out = emit_orientation_gizmo_3d(node, stage_area, &desc, state_c);
-            // 绘制舞台参考底板与实时 Yaw / Pitch 读数，指示拖拽旋转与点击轴端吸附。
-            out.primitives.insert(
-                0,
-                push_surface(
-                    stage_area,
-                    8.0,
-                    Token::SURFACE_SUNKEN,
-                    desc.z.saturating_sub(2),
-                ),
-            );
-            let yaw_deg = camera.orbit_yaw.to_degrees().rem_euclid(360.0);
-            let pitch_deg = camera.orbit_pitch.to_degrees();
-            let readout = format!(
-                "Yaw {yaw_deg:.1} deg | Pitch {pitch_deg:.1} deg | Drag to orbit | Click axis to snap"
-            );
-            let footer_rect = Rect::new(
-                stage.origin.x + 12.0,
-                stage_area.max().y + 6.0,
-                (stage.size.x - 24.0).max(120.0),
-                24.0,
-            );
-            let (glyphs, _) =
-                ctx.canvas
-                    .layout_text(&readout, footer_rect, 11.5, AlignX::Center, AlignY::Center);
-            push_glyphs(
-                &glyphs,
-                Token::TEXT_SECONDARY,
-                desc.z.saturating_add(4),
-                &mut out.primitives,
-                &mut out.payloads,
-            );
-            ctx.canvas.widget_output(id, node, &out);
-        }
-
         WidgetCatalogId::PixelInspector => {
             let state_c = ctx.canvas.control_state(node, false, selected);
             let desc = unbound_widgets::pixel_inspector::PixelInspectorDesc::new(stage);
@@ -1532,118 +1379,68 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, node, &out);
         }
 
-        WidgetCatalogId::Viewport3D => {
-            let knobs = ctx.state.viewport_3d_knobs();
+        WidgetCatalogId::CustomViewport => {
+            let knobs = ctx.state.custom_viewport_knobs();
             let mut state = ctx.canvas.control_state(node, knobs.disabled, selected);
             if knobs.disabled {
                 state.phase = PointerPhase::Idle;
             }
-
-            let gap = 10.0;
-            let cam_w = 216.0;
-            let light_w = 204.0;
-            let inspectors_w = cam_w + gap + light_w;
-            let stage_h = (stage.size.y - 8.0).clamp(240.0, 420.0);
-            let top_y = stage.origin.y + (stage.size.y - stage_h) * 0.5;
-            let wide_layout = stage.size.x >= 700.0;
-
-            let (vp_rect, cam_rect, light_rect) = if wide_layout {
-                let vp_w = (stage.size.x - inspectors_w - gap).max(260.0);
-                let vp_rect = Rect::new(stage.origin.x, top_y, vp_w, stage_h);
-                let cam_x = vp_rect.max().x + gap;
-                let cam_h = Viewport3DCameraInspectorDesc::preferred_height().min(stage_h);
-                let cam_rect = Rect::new(cam_x, top_y, cam_w, cam_h);
-                let light_x = cam_rect.max().x + gap;
-                let light_rect = Rect::new(light_x, top_y, light_w, stage_h);
-                (vp_rect, cam_rect, light_rect)
-            } else {
-                let vp_w = stage.size.x.clamp(240.0, 560.0);
-                let vp_h = (stage_h * 0.56).max(200.0);
-                let vp_rect = Rect::new(
-                    stage.origin.x + (stage.size.x - vp_w) * 0.5,
-                    top_y,
-                    vp_w,
-                    vp_h,
-                );
-                let row_y = vp_rect.max().y + gap;
-                let row_h = (stage_h - vp_h - gap).max(120.0);
-                let half_w = ((stage.size.x - gap) * 0.5).max(150.0);
-                let cam_rect = Rect::new(stage.origin.x, row_y, half_w, row_h);
-                let light_rect = Rect::new(cam_rect.max().x + gap, row_y, half_w, row_h);
-                (vp_rect, cam_rect, light_rect)
-            };
-
-            ctx.state.viewport_3d.last_viewport_rect.set(Some(vp_rect));
+            let footer_h = 26.0;
+            let vp_h = (stage.size.y - footer_h - 8.0).max(160.0);
+            let vp_rect = Rect::new(stage.origin.x, stage.origin.y, stage.size.x, vp_h);
             ctx.state
-                .viewport_3d
-                .camera_inspector_rect
-                .set(Some(cam_rect));
-            ctx.state.viewport_3d.light_pad_rect.set(Some(light_rect));
+                .custom_viewport
+                .last_viewport_rect
+                .set(Some(vp_rect));
 
-            // Emit a background placeholder via `emit_viewport_3d` so `Canvas::emitted_widgets`
-            // keeps 100% catalog coverage; the live 3D surface + built-in HUDs are mounted by
-            // `runtime_app.rs` via `ViewBuilder::viewport_3d_with_layout` at `VIEWPORT_3D_DEFAULT_Z + 1`.
             let placeholder_tok = if knobs.transparent_bg {
                 Token::NONE
             } else {
                 Token::SURFACE_SUNKEN
             };
-            let desc = Viewport3DDesc::new(ctx.state.viewport_3d.state.viewport_id)
+            let desc = CustomViewportDesc::new(ctx.state.custom_viewport.viewport_id)
                 .with_size(vp_rect.size)
                 .with_opacity(knobs.opacity)
-                .with_render_scale(ctx.state.viewport_3d.state.active_render_scale)
+                .with_render_scale(knobs.render_scale)
                 .with_border(knobs.border_width, Token::OUTLINE)
                 .with_placeholder_color(placeholder_tok)
                 .with_interactive(false)
-                .with_z(VIEWPORT_3D_DEFAULT_Z)
-                .with_alt("Interactive 3D mesh viewport");
-            let out = emit_viewport_3d(node, vp_rect, &desc, state);
+                .with_z(CUSTOM_VIEWPORT_DEFAULT_Z)
+                .with_alt("Custom GPU offscreen viewport");
+            let mut out = emit_custom_viewport(node, vp_rect, &desc, state);
+
+            let vram_kib = ctx.state.custom_viewport.reported_vram_bytes() / 1024;
+            let attaches = ctx.state.custom_viewport.attach_count();
+            let msaa_str = match knobs.msaa {
+                unbound_gpu::ViewportMsaa::X4 => "4x",
+                unbound_gpu::ViewportMsaa::X1 => "1x",
+            };
+            let readout = format!(
+                "Palette: {} | MSAA: {} | Scale: {:.2}x | Pass VRAM: {} KiB | Attaches: {} | HUD Clicks: {}",
+                knobs.palette.label(),
+                msaa_str,
+                knobs.render_scale,
+                vram_kib,
+                attaches,
+                ctx.state.custom_viewport.hud_clicks,
+            );
+            let footer_rect = Rect::new(
+                stage.origin.x + 8.0,
+                vp_rect.max().y + 4.0,
+                (stage.size.x - 16.0).max(120.0),
+                footer_h,
+            );
+            let (glyphs, _) =
+                ctx.canvas
+                    .layout_text(&readout, footer_rect, 11.5, AlignX::Start, AlignY::Center);
+            push_glyphs(
+                &glyphs,
+                Token::TEXT_SECONDARY,
+                CUSTOM_VIEWPORT_DEFAULT_Z.saturating_add(4),
+                &mut out.primitives,
+                &mut out.payloads,
+            );
             ctx.canvas.widget_output(id, node, &out);
-
-            // Side inspector 1: standalone `Viewport3DCameraInspector`.
-            let cam_base = ctx.part(VP3D_CAM_INSPECTOR_BASE);
-            let cam_state = ctx.canvas.control_state(cam_base, knobs.disabled, false);
-            let cam_desc = Viewport3DCameraInspectorDesc::new(ctx.state.viewport_3d.state.camera)
-                .with_labels(super::viewport_3d_camera_inspector_labels(ctx.state.locale))
-                .with_hovered_part(ctx.state.viewport_3d.camera_inspector_hovered)
-                .with_active_part(ctx.state.viewport_3d.camera_inspector_active)
-                .with_interactive(knobs.interactive && !knobs.disabled)
-                .with_width(cam_rect.size.x)
-                .with_z(ORIENTATION_GIZMO_DEFAULT_Z);
-            let cam_out = emit_viewport_3d_camera_inspector_with_shaper(
-                cam_base,
-                cam_rect,
-                &cam_desc,
-                cam_state,
-                |text, origin, font_size| ctx.canvas.shape(text, origin, font_size),
-            );
-            ctx.canvas.control_output(cam_base, &cam_out);
-
-            // Side inspector 2: standalone `LightDirectionPad3D` + GGX & surface texture controls.
-            let light_base = ctx.part(VP3D_LIGHT_PAD_BASE);
-            let light_state = ctx.canvas.control_state(light_base, knobs.disabled, false);
-            let mut light_desc =
-                LightDirectionPad3DDesc::from_params(&ctx.state.viewport_3d.state.params)
-                    .with_labels(super::viewport_3d_light_pad_labels(ctx.state.locale))
-                    .with_hovered_part(ctx.state.viewport_3d.light_pad_hovered)
-                    .with_active_part(ctx.state.viewport_3d.light_pad_active)
-                    .with_interactive(knobs.interactive && !knobs.disabled)
-                    .with_pad_size(104.0)
-                    .with_z(ORIENTATION_GIZMO_DEFAULT_Z);
-            if let Some(slot) = ctx.state.viewport_3d.albedo_slot {
-                light_desc = light_desc.with_albedo_slot(slot);
-            }
-            if let Some(slot) = ctx.state.viewport_3d.matcap_slot {
-                light_desc = light_desc.with_matcap_slot(slot);
-            }
-            let light_out = emit_light_direction_pad_3d_with_shaper(
-                light_base,
-                light_rect,
-                &light_desc,
-                light_state,
-                |text, origin, font_size| ctx.canvas.shape(text, origin, font_size),
-            );
-            ctx.canvas.control_output(light_base, &light_out);
         }
 
         WidgetCatalogId::SwapChainPanel => {

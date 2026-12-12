@@ -20,9 +20,9 @@ use unbound_theme::ThemeSet;
 
 use crate::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use crate::{
-    AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
-    ExternalTextureOp, FrameReport, ManagedExternalTextureOp, Modifiers, TileAtlasOp,
-    VideoSurfaceOp, Viewport3DFrameEntry,
+    AppKey, AppRuntime, Application, Bc7GpuOp, CustomViewportFrameEntry, DirtyFlags,
+    ExternalTextureHandle, ExternalTextureOp, FrameReport, ManagedExternalTextureOp, Modifiers,
+    TileAtlasOp, VideoSurfaceOp,
 };
 
 use super::{BeforeRenderHookFn, InteractionDriver};
@@ -469,7 +469,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             .asset_hub_mut()
             .invalidate_all_external_textures();
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
-        self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.invalidate_all_viewport_slots();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
         self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
@@ -523,7 +523,6 @@ impl<A: Application> OffscreenTestHarness<A> {
             self.renderer.as_mut(),
             &self.viewport_pass_factories,
         );
-        self.runtime.replay_mesh_viewports_after_device_lost();
         Ok(())
     }
 
@@ -635,7 +634,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                 self.runtime.asset_hub_mut(),
                 &report.texture_blurs,
             );
-            needs_rebuild |= self.sync_viewports_3d(&mut renderer, &report.viewports_3d);
+            needs_rebuild |= self.sync_custom_viewports(&mut renderer, &report.custom_viewports);
             needs_rebuild |=
                 self.process_bc7_ops(&mut renderer, std::mem::take(&mut report.bc7_ops));
             needs_rebuild |= self
@@ -672,7 +671,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                     self.runtime.asset_hub_mut(),
                     &follow.texture_blurs,
                 );
-                let _ = self.sync_viewports_3d(&mut renderer, &follow.viewports_3d);
+                let _ = self.sync_custom_viewports(&mut renderer, &follow.custom_viewports);
                 let _ = self.process_bc7_ops(&mut renderer, follow.bc7_ops.clone());
                 let _ = self.process_tile_atlas_ops(&mut renderer, follow.tile_atlas_ops.clone());
                 report = follow;
@@ -1134,61 +1133,17 @@ impl<A: Application> OffscreenTestHarness<A> {
         needs_rebuild
     }
 
-    fn sync_viewports_3d(
+    fn sync_custom_viewports(
         &mut self,
         renderer: &mut Renderer,
-        entries: &[Viewport3DFrameEntry],
+        entries: &[CustomViewportFrameEntry],
     ) -> bool {
         let (_device_lost, mut slot_changed) = crate::window_host_core::apply_viewport_pass_ops(
             &mut self.runtime,
             renderer,
             &mut self.viewport_pass_factories,
         );
-        let mesh_ops = self.runtime.drain_mesh_viewport_ops();
         let mut active_ids = FxHashSet::default();
-        for op in mesh_ops {
-            match op {
-                crate::MeshViewportOp::Register { id, desc, params } => {
-                    let _ = renderer.register_mesh_viewport(id, desc, params);
-                }
-                crate::MeshViewportOp::UploadMesh {
-                    id,
-                    vertices,
-                    indices,
-                    submeshes,
-                } => {
-                    let _ = renderer.upload_viewport_mesh(
-                        id,
-                        &vertices,
-                        indices.as_deref(),
-                        &submeshes,
-                    );
-                }
-                crate::MeshViewportOp::UpdateVertices {
-                    id,
-                    vertices,
-                    recompute_aabb,
-                } => {
-                    let _ = renderer.update_viewport_mesh_vertices(id, &vertices, recompute_aabb);
-                }
-                crate::MeshViewportOp::UpdateCamera { id, camera } => {
-                    let _ = renderer.update_viewport_camera(id, camera);
-                }
-                crate::MeshViewportOp::UpdateParams { id, params } => {
-                    let _ = renderer.update_viewport_mesh_params(id, params);
-                }
-                crate::MeshViewportOp::ClearMesh { id } => {
-                    let _ = renderer.clear_viewport_mesh(id);
-                }
-                crate::MeshViewportOp::Unregister { id } => {
-                    if self.runtime.viewport_3d_slot(id).is_some() {
-                        slot_changed = true;
-                    }
-                    self.runtime.commit_viewport_3d_slot(id, None);
-                    let _ = renderer.unregister_viewport_pass(id);
-                }
-            }
-        }
         for entry in entries {
             active_ids.insert(entry.viewport_id);
             let _ = renderer.sync_viewport_layout(
@@ -1198,11 +1153,11 @@ impl<A: Application> OffscreenTestHarness<A> {
                 entry.physical_size,
             );
             let committed = renderer.viewport_bindless_slot(entry.viewport_id);
-            if self.runtime.viewport_3d_slot(entry.viewport_id) != committed {
+            if self.runtime.viewport_slot(entry.viewport_id) != committed {
                 slot_changed = true;
             }
             self.runtime
-                .commit_viewport_3d_slot(entry.viewport_id, committed);
+                .commit_viewport_slot(entry.viewport_id, committed);
         }
         for id in renderer.viewport_ids() {
             if !active_ids.contains(&id) {

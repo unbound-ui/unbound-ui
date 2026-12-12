@@ -1574,7 +1574,7 @@ pub enum DevToolsHitTarget {
     VramPreviewCanvas,
     /// VRAM 预览区：叠加子项热区（携带 `sub_item_index`）。
     VramSubItemOverlay(u32),
-    /// VRAM 降级视图：Viewport3D 跳转预览 Resolve 目标按钮。
+    /// VRAM 降级视图：CustomViewport 跳转预览 Resolve 目标按钮。
     VramPreviewResolveButton,
     /// VRAM 属性卡：一键复制摘要按钮。
     VramPropsCopySummaryButton,
@@ -2162,7 +2162,7 @@ pub const fn devtools_vram_subitem_overlay_key(sub_item_index: u32) -> u64 {
         | ((sub_item_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
 }
 
-/// 构造 VRAM Viewport3D 跳转预览 Resolve 目标按钮热区键。
+/// 构造 VRAM CustomViewport 跳转预览 Resolve 目标按钮热区键。
 #[must_use]
 pub const fn devtools_vram_preview_resolve_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_PREVIEW_RESOLVE

@@ -55,7 +55,7 @@ pub const VRAM_CATEGORY_COLORS: [[u8; 4]; 12] = [
     [139, 92, 246, 235],  // 3 Bc7Atlas (Violet)
     [168, 85, 247, 235],  // 4 ExternalTexture (Purple)
     [236, 72, 153, 235],  // 5 VideoSurface (Pink)
-    [244, 63, 94, 235],   // 6 Viewport3D (Rose)
+    [244, 63, 94, 235],   // 6 CustomViewport (Rose)
     [249, 115, 22, 235],  // 7 BackdropBlur (Orange)
     [245, 158, 11, 235],  // 8 Swapchain (Amber)
     [34, 197, 94, 235],   // 9 PersistentPool (Green)
@@ -218,7 +218,7 @@ pub const fn vram_category_label(
         VramCategory::Bc7Atlas => strings.vram_cat_bc7_atlas,
         VramCategory::ExternalTexture => strings.vram_cat_external_texture,
         VramCategory::VideoSurface => strings.vram_cat_video_surface,
-        VramCategory::Viewport3D => strings.vram_cat_viewport_3d,
+        VramCategory::CustomViewport => strings.vram_cat_custom_viewport,
         VramCategory::BackdropBlur => strings.vram_cat_backdrop_blur,
         VramCategory::Swapchain => strings.vram_cat_swapchain,
         VramCategory::PersistentPool => strings.vram_cat_persistent_pool,
@@ -499,7 +499,7 @@ const fn vram_category_stable_key(cat: VramCategory) -> &'static str {
         VramCategory::Bc7Atlas => "Bc7Atlas",
         VramCategory::ExternalTexture => "ExternalTexture",
         VramCategory::VideoSurface => "VideoSurface",
-        VramCategory::Viewport3D => "Viewport3D",
+        VramCategory::CustomViewport => "CustomViewport",
         VramCategory::BackdropBlur => "BackdropBlur",
         VramCategory::Swapchain => "Swapchain",
         VramCategory::PersistentPool => "PersistentPool",
@@ -3636,7 +3636,7 @@ fn emit_vram_degraded_view(
                 y += 19.0;
             }
         }
-        VramCategory::Viewport3D => {
+        VramCategory::CustomViewport => {
             let btn_w = (strings.vram_preview_resolve_btn.chars().count() as f32 * 6.5 + 24.0)
                 .clamp(120.0, inner_w.max(120.0));
             let btn_rect = Rect::new(inner_x, y, btn_w, 26.0);

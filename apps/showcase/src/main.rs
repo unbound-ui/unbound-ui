@@ -1603,66 +1603,15 @@ impl Showcase {
     }
 }
 
-/// 同步离线截图帧中的内置 3D 网格视口命令、离屏目标尺寸与 Bindless 槽位回执。
-fn sync_shot_viewports_3d(
+/// 同步离线截图帧中的自定义视口 Pass 注册命令、离屏目标尺寸与 Bindless 槽位回执。
+fn sync_shot_custom_viewports(
     runtime: &mut AppRuntime<GalleryRuntime>,
     renderer: &mut Renderer,
-    entries: &[unbound_app::Viewport3DFrameEntry],
+    entries: &[unbound_app::CustomViewportFrameEntry],
 ) -> Result<bool, String> {
-    let mesh_ops = runtime.drain_mesh_viewport_ops();
-    let mut slot_changed = false;
-    for op in mesh_ops {
-        match op {
-            unbound_app::MeshViewportOp::Register { id, desc, params } => {
-                renderer
-                    .register_mesh_viewport(id, desc, params)
-                    .map_err(|e| e.to_string())?;
-            }
-            unbound_app::MeshViewportOp::UploadMesh {
-                id,
-                vertices,
-                indices,
-                submeshes,
-            } => {
-                renderer
-                    .upload_viewport_mesh(id, &vertices, indices.as_deref(), &submeshes)
-                    .map_err(|e| e.to_string())?;
-            }
-            unbound_app::MeshViewportOp::UpdateVertices {
-                id,
-                vertices,
-                recompute_aabb,
-            } => {
-                renderer
-                    .update_viewport_mesh_vertices(id, &vertices, recompute_aabb)
-                    .map_err(|e| e.to_string())?;
-            }
-            unbound_app::MeshViewportOp::UpdateCamera { id, camera } => {
-                renderer
-                    .update_viewport_camera(id, camera)
-                    .map_err(|e| e.to_string())?;
-            }
-            unbound_app::MeshViewportOp::UpdateParams { id, params } => {
-                renderer
-                    .update_viewport_mesh_params(id, params)
-                    .map_err(|e| e.to_string())?;
-            }
-            unbound_app::MeshViewportOp::ClearMesh { id } => {
-                renderer
-                    .clear_viewport_mesh(id)
-                    .map_err(|e| e.to_string())?;
-            }
-            unbound_app::MeshViewportOp::Unregister { id } => {
-                if runtime.viewport_3d_slot(id).is_some() {
-                    slot_changed = true;
-                }
-                runtime.commit_viewport_3d_slot(id, None);
-                renderer
-                    .unregister_viewport_pass(id)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-    }
+    let mut slot_changed = runtime
+        .apply_pending_viewport_pass_ops(renderer)
+        .map_err(|e| e.to_string())?;
     let mut active_ids = FxHashSet::default();
     for entry in entries {
         active_ids.insert(entry.viewport_id);
@@ -1675,10 +1624,10 @@ fn sync_shot_viewports_3d(
             )
             .map_err(|e| e.to_string())?;
         let committed = renderer.viewport_bindless_slot(entry.viewport_id);
-        if runtime.viewport_3d_slot(entry.viewport_id) != committed {
+        if runtime.viewport_slot(entry.viewport_id) != committed {
             slot_changed = true;
         }
-        runtime.commit_viewport_3d_slot(entry.viewport_id, committed);
+        runtime.commit_viewport_slot(entry.viewport_id, committed);
     }
     for id in renderer.viewport_ids() {
         if !active_ids.contains(&id) {
@@ -1815,7 +1764,7 @@ fn render_to_png(
         .map_err(|e| e.to_string())?;
 
     let mut slot_changed =
-        sync_shot_viewports_3d(&mut runtime, &mut renderer, &report.viewports_3d)?;
+        sync_shot_custom_viewports(&mut runtime, &mut renderer, report.custom_viewports())?;
     let mut generation = 1u64;
     render_shot_scene(
         &runtime,
@@ -1828,12 +1777,12 @@ fn render_to_png(
     )?;
 
     // 首帧离屏 3D 渲染完成后，检查新分配的 Bindless 槽位并回写运行时，再重绘一帧以合成真实 3D 纹理。
-    for entry in &report.viewports_3d {
+    for entry in report.custom_viewports() {
         let committed = renderer.viewport_bindless_slot(entry.viewport_id);
-        if runtime.viewport_3d_slot(entry.viewport_id) != committed {
+        if runtime.viewport_slot(entry.viewport_id) != committed {
             slot_changed = true;
         }
-        runtime.commit_viewport_3d_slot(entry.viewport_id, committed);
+        runtime.commit_viewport_slot(entry.viewport_id, committed);
     }
     if slot_changed {
         runtime.invalidate();
@@ -1843,7 +1792,7 @@ fn render_to_png(
                 .upload_batch(&renderer.gpu, &follow.atlas_uploads)
                 .map_err(|e| e.to_string())?;
         }
-        let _ = sync_shot_viewports_3d(&mut runtime, &mut renderer, &follow.viewports_3d)?;
+        let _ = sync_shot_custom_viewports(&mut runtime, &mut renderer, follow.custom_viewports())?;
         generation = generation.saturating_add(1);
         render_shot_scene(
             &runtime,
