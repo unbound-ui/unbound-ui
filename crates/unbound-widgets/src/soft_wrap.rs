@@ -253,8 +253,12 @@ pub fn wrap_line_bytes(bytes: &[u8], max_cols: usize, tab_width: usize) -> Vec<V
                 let valid_len = err.valid_up_to();
                 if valid_len > 0 {
                     // `valid_up_to()` 保证前缀严格为合法 UTF-8。
-                    if let Ok(valid) = core::str::from_utf8(&bytes[cur_byte_idx..cur_byte_idx + valid_len]) {
-                        for (rel_byte, grapheme) in UnicodeSegmentation::grapheme_indices(valid, true) {
+                    if let Ok(valid) =
+                        core::str::from_utf8(&bytes[cur_byte_idx..cur_byte_idx + valid_len])
+                    {
+                        for (rel_byte, grapheme) in
+                            UnicodeSegmentation::grapheme_indices(valid, true)
+                        {
                             let abs_byte = cur_byte_idx + rel_byte;
                             let g_chars = grapheme.chars().count();
                             let mut g_cols = grapheme_display_cols(grapheme, sub_visual_cols, tw);
@@ -421,7 +425,9 @@ impl SoftWrapLayout {
     /// 区间增量重算：将 `[start_line, start_line + old_count)` 替换为 `new_lines`，仅重算受影响行。
     pub fn replace_lines(&mut self, start_line: usize, old_count: usize, new_lines: &[&str]) {
         let clamped_start = start_line.min(self.lines.len());
-        let clamped_end = clamped_start.saturating_add(old_count).min(self.lines.len());
+        let clamped_end = clamped_start
+            .saturating_add(old_count)
+            .min(self.lines.len());
         let wrapped: Vec<Vec<VisualSubLine>> = new_lines
             .iter()
             .map(|l| wrap_line_str(l, self.max_cols, self.tab_width))
@@ -462,7 +468,9 @@ impl SoftWrapLayout {
             return None;
         }
         // 找到最大的 `i` 使得 `prefix_visual_rows[i] <= visual_row`。
-        let next = self.prefix_visual_rows.partition_point(|&p| p <= visual_row);
+        let next = self
+            .prefix_visual_rows
+            .partition_point(|&p| p <= visual_row);
         let logical_line = next.saturating_sub(1);
         if logical_line >= self.lines.len() {
             return None;
@@ -503,9 +511,7 @@ impl SoftWrapLayout {
         let (visual_row, sub_line_idx) =
             self.logical_col_to_sub_line(logical_line, char_col, trailing_affinity)?;
         let sub = self.lines.get(logical_line)?.get(sub_line_idx)?;
-        let sub_slice = line_text
-            .get(sub.byte_start..sub.byte_end)
-            .unwrap_or("");
+        let sub_slice = line_text.get(sub.byte_start..sub.byte_end).unwrap_or("");
         let local_char = char_col.saturating_sub(sub.char_start).min(sub.char_len());
         let visual_col = subline_visual_cols_up_to(sub_slice, local_char, self.tab_width);
         Some(VisualCursorPos {
@@ -527,9 +533,7 @@ impl SoftWrapLayout {
     ) -> Option<(usize, bool)> {
         let subs = self.lines.get(logical_line)?;
         let sub = subs.get(sub_line_idx)?;
-        let sub_slice = line_text
-            .get(sub.byte_start..sub.byte_end)
-            .unwrap_or("");
+        let sub_slice = line_text.get(sub.byte_start..sub.byte_end).unwrap_or("");
         let is_last_sub = sub_line_idx + 1 >= subs.len();
 
         let mut cur_vis = 0usize;
@@ -688,11 +692,20 @@ mod tests {
         let cjk = "\u{4e2d}\u{6587}\u{6d4b}\u{8bd5}\u{884c}";
         let cjk_subs = wrap_line_str(cjk, 4, 4);
         assert_eq!(cjk_subs.len(), 3);
-        assert_eq!(&cjk[cjk_subs[0].byte_start..cjk_subs[0].byte_end], "\u{4e2d}\u{6587}");
+        assert_eq!(
+            &cjk[cjk_subs[0].byte_start..cjk_subs[0].byte_end],
+            "\u{4e2d}\u{6587}"
+        );
         assert_eq!(cjk_subs[0].visual_cols, 4);
-        assert_eq!(&cjk[cjk_subs[1].byte_start..cjk_subs[1].byte_end], "\u{6d4b}\u{8bd5}");
+        assert_eq!(
+            &cjk[cjk_subs[1].byte_start..cjk_subs[1].byte_end],
+            "\u{6d4b}\u{8bd5}"
+        );
         assert_eq!(cjk_subs[1].visual_cols, 4);
-        assert_eq!(&cjk[cjk_subs[2].byte_start..cjk_subs[2].byte_end], "\u{884c}");
+        assert_eq!(
+            &cjk[cjk_subs[2].byte_start..cjk_subs[2].byte_end],
+            "\u{884c}"
+        );
         assert_eq!(cjk_subs[2].visual_cols, 2);
 
         // Emoji ZWJ 家庭、肤色修饰与国旗序列：每个扩展字素簇占 2 列且不被拦腰截断。
@@ -765,7 +778,8 @@ mod tests {
         let layout = SoftWrapLayout::new(line, 6);
         assert_eq!(layout.total_visual_lines(), 1);
 
-        let vwrap = layout.wrap_virtual_line(line, 6, "\u{4e2d}\u{6587}\u{8f93}\u{5165}", Some((6, 6)));
+        let vwrap =
+            layout.wrap_virtual_line(line, 6, "\u{4e2d}\u{6587}\u{8f93}\u{5165}", Some((6, 6)));
         assert_eq!(vwrap.combined, "abcdef\u{4e2d}\u{6587}\u{8f93}\u{5165}");
         assert_eq!(vwrap.sub_lines.len(), 3);
         assert_eq!(vwrap.caret_sub_line, 1);
@@ -789,7 +803,10 @@ mod tests {
         lines[target_line].push_str("_edited_with_extra_segment_1234567890");
         layout_30k.update_line(target_line, &lines[target_line]);
         let v_start = layout_30k.visual_row_start(target_line);
-        assert_eq!(layout_30k.visual_to_logical(v_start), Some((target_line, 0)));
+        assert_eq!(
+            layout_30k.visual_to_logical(v_start),
+            Some((target_line, 0))
+        );
 
         // 场景 2：2 MiB 单长行（压缩 JSON 类）全量构建与击键局部重折行零 panic。
         let unit = r#"{"k":"value_0123456789","n":42},"#;

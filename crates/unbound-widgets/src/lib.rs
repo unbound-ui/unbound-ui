@@ -1145,11 +1145,6 @@ pub use code_editor::{
     gutter_width_for_lines, line_visual_cols_up_to, monospace_col_advance,
     render_code_editor_with_blink, render_code_editor_with_colored_glyphs,
 };
-pub use soft_wrap::{
-    SOFT_WRAP_SAFETY_MARGIN_COLS, SoftWrapLayout, VirtualImeWrap, VisualCursorPos, VisualSubLine,
-    compute_soft_wrap_max_cols, grapheme_display_cols, subline_visual_cols_up_to, wrap_line_bytes,
-    wrap_line_str,
-};
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
     ColorFormat, ColorPart, ColorPickerDesc, ColorPickerLayout, ColorPickerState, Hsva,
@@ -1403,6 +1398,11 @@ pub use segmented::{
 pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
 pub use skeleton::{SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonDesc, SkeletonState, emit_skeleton};
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
+pub use soft_wrap::{
+    SOFT_WRAP_SAFETY_MARGIN_COLS, SoftWrapLayout, VirtualImeWrap, VisualCursorPos, VisualSubLine,
+    compute_soft_wrap_max_cols, grapheme_display_cols, subline_visual_cols_up_to, wrap_line_bytes,
+    wrap_line_str,
+};
 pub use spinner::{LoadingOverlayDesc, SpinnerDesc, emit_loading_overlay, emit_spinner};
 pub use split_button::{
     DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button,

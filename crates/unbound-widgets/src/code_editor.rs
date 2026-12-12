@@ -1451,13 +1451,24 @@ impl CodeEditorState {
             .wrap_layout
             .as_ref()
             .and_then(|layout| {
-                layout
-                    .logical_col_to_sub_line(
-                        self.cursor_line,
+                if let Some(preedit) = self.ime_preedit.as_deref().filter(|p| !p.is_empty()) {
+                    let line_text = self.line_str(self.cursor_line).unwrap_or("");
+                    let vwrap = layout.wrap_virtual_line(
+                        line_text,
                         self.cursor_col,
-                        self.cursor_wrap_end,
-                    )
-                    .map(|(vrow, _)| vrow)
+                        preedit,
+                        self.ime_cursor,
+                    );
+                    Some(layout.visual_row_start(self.cursor_line) + vwrap.caret_sub_line)
+                } else {
+                    layout
+                        .logical_col_to_sub_line(
+                            self.cursor_line,
+                            self.cursor_col,
+                            self.cursor_wrap_end,
+                        )
+                        .map(|(vrow, _)| vrow)
+                }
             })
             .unwrap_or(self.cursor_line);
         let cursor_top = cursor_vrow as f32 * line_h;
@@ -2479,6 +2490,36 @@ pub(crate) fn render_code_editor_with_line_lookup<'a>(
     )
 }
 
+/// 软换行模式下光标行存在活动 `ime_preedit` 时的局部虚拟折行覆盖参数。
+pub(crate) struct SoftWrapImeOverride {
+    /// 活动预编辑所在的 0-based 逻辑行。
+    pub cursor_line: usize,
+    /// 该逻辑行在主布局中的起始 0-based 视觉行号。
+    pub cursor_line_vstart: usize,
+    /// 虚拟局部重折行后的总视觉子行数（至少为 1）。
+    pub virtual_sub_count: usize,
+    /// 相比原逻辑行视觉子行数的净增量。
+    pub row_delta: isize,
+    /// 虚拟折行中组合光标所在的全局 0-based 视觉行号。
+    pub caret_vrow: usize,
+    /// 虚拟折行中组合光标在落点视觉子行内的局部字符列。
+    pub caret_local_col: usize,
+    /// 预编辑下划线分段列表：`(vrow, local_char_start, local_char_end)`。
+    pub underline_segments: Vec<(usize, usize, usize)>,
+}
+
+impl SoftWrapImeOverride {
+    /// 将主布局中的逻辑行视觉行号转换为计入局部虚拟行增量后的渲染视觉行号。
+    #[inline]
+    pub(crate) fn shift_vrow(&self, logical_line: usize, base_vrow: usize) -> usize {
+        if logical_line > self.cursor_line {
+            base_vrow.saturating_add_signed(self.row_delta)
+        } else {
+            base_vrow
+        }
+    }
+}
+
 /// 软换行渲染投影视图：将逻辑坐标覆盖层精确映射至可见视觉子行。
 pub(crate) struct SoftWrapRenderView<'a> {
     pub layout: &'a SoftWrapLayout,
@@ -2489,6 +2530,8 @@ pub(crate) struct SoftWrapRenderView<'a> {
     pub visible_sublines: &'a [&'a str],
     /// 可见视觉子行实测塑形坐标表（按 `vrow - first_vrow` 索引）。
     pub shaped_sublines: &'a [Option<ShapedLineLayout>],
+    /// 光标行活动 `ime_preedit` 的临时虚拟折行覆盖。
+    pub ime_override: Option<&'a SoftWrapImeOverride>,
 }
 
 /// 内部共享渲染入口：在视口行切片之外接入每行真实等宽塑形坐标查找表，供覆盖层真值对齐。
@@ -2699,21 +2742,25 @@ fn render_code_editor_chrome<'a>(
 
     // 槽位 2：当前行高亮（光标行滚出视口时置透明，严格避免 `% 16` 回绕并维持固定形状）。
     let (cursor_vrow, cursor_sub_local_col) = if let Some(wv) = wrap_view {
-        let (vrow, sub_idx) = wv
-            .layout
-            .logical_col_to_sub_line(desc.cursor_line, desc.cursor_col, wv.cursor_wrap_end)
-            .unwrap_or((0, 0));
-        let sub = wv
-            .layout
-            .sub_lines(desc.cursor_line)
-            .get(sub_idx)
-            .copied()
-            .unwrap_or(VisualSubLine::EMPTY);
-        let local = desc
-            .cursor_col
-            .saturating_sub(sub.char_start)
-            .min(sub.char_len());
-        (vrow, local)
+        if let Some(ov) = wv.ime_override {
+            (ov.caret_vrow, ov.caret_local_col)
+        } else {
+            let (vrow, sub_idx) = wv
+                .layout
+                .logical_col_to_sub_line(desc.cursor_line, desc.cursor_col, wv.cursor_wrap_end)
+                .unwrap_or((0, 0));
+            let sub = wv
+                .layout
+                .sub_lines(desc.cursor_line)
+                .get(sub_idx)
+                .copied()
+                .unwrap_or(VisualSubLine::EMPTY);
+            let local = desc
+                .cursor_col
+                .saturating_sub(sub.char_start)
+                .min(sub.char_len());
+            (vrow, local)
+        }
     } else {
         (desc.cursor_line, desc.cursor_col)
     };
@@ -2763,7 +2810,19 @@ fn render_code_editor_chrome<'a>(
                 if !is_line_visible(vrow) {
                     continue;
                 }
-                let Some((li, sub_idx)) = wv.layout.visual_to_logical(vrow) else {
+                let logical_pos = if let Some(ov) = wv.ime_override {
+                    if vrow < ov.cursor_line_vstart {
+                        wv.layout.visual_to_logical(vrow)
+                    } else if vrow < ov.cursor_line_vstart + ov.virtual_sub_count {
+                        None
+                    } else {
+                        wv.layout
+                            .visual_to_logical(vrow.saturating_add_signed(-ov.row_delta))
+                    }
+                } else {
+                    wv.layout.visual_to_logical(vrow)
+                };
+                let Some((li, sub_idx)) = logical_pos else {
                     continue;
                 };
                 if li < s_line || li > e_line {
@@ -2868,7 +2927,10 @@ fn render_code_editor_chrome<'a>(
         && let Some((bl, bc)) = desc.matching_bracket
     {
         let (target_vrow, bx, bx_end) = if let Some(wv) = wrap_view {
-            if let Some((bvrow, bsub_idx)) = wv.layout.logical_col_to_sub_line(bl, bc, false) {
+            if let Some((base_bvrow, bsub_idx)) = wv.layout.logical_col_to_sub_line(bl, bc, false) {
+                let bvrow = wv
+                    .ime_override
+                    .map_or(base_bvrow, |ov| ov.shift_vrow(bl, base_bvrow));
                 let sub = wv
                     .layout
                     .sub_lines(bl)
@@ -2955,6 +3017,8 @@ fn render_code_editor_chrome<'a>(
             } else {
                 text_origin_x + layout.x_for_col(cursor_sub_local_col)
             }
+        } else if wv.ime_override.is_some() {
+            x_for_vrow_col(wv, cursor_vrow, cursor_sub_local_col)
         } else {
             x_for_vrow_col(wv, cursor_vrow, cursor_sub_local_col)
                 + ime_offset_vis as f32 * col_w
@@ -3012,8 +3076,20 @@ fn render_code_editor_chrome<'a>(
     // 诊断/指令高亮行条带。
     for &hl_line in &desc.highlight_lines {
         let (v_start, v_end) = if let Some(wv) = wrap_view {
-            let start = wv.layout.visual_row_start(hl_line);
-            (start, start + wv.layout.visual_row_count(hl_line))
+            if let Some(ov) = wv.ime_override {
+                if hl_line == ov.cursor_line {
+                    (
+                        ov.cursor_line_vstart,
+                        ov.cursor_line_vstart + ov.virtual_sub_count,
+                    )
+                } else {
+                    let start = ov.shift_vrow(hl_line, wv.layout.visual_row_start(hl_line));
+                    (start, start + wv.layout.visual_row_count(hl_line))
+                }
+            } else {
+                let start = wv.layout.visual_row_start(hl_line);
+                (start, start + wv.layout.visual_row_count(hl_line))
+            }
         } else {
             (hl_line, hl_line + 1)
         };
@@ -3055,7 +3131,10 @@ fn render_code_editor_chrome<'a>(
         let alpha = if is_active { 0.45 } else { 0.35 };
         if let Some(wv) = wrap_view {
             let subs = wv.layout.sub_lines(m_line);
-            let v_start = wv.layout.visual_row_start(m_line);
+            let base_v_start = wv.layout.visual_row_start(m_line);
+            let v_start = wv
+                .ime_override
+                .map_or(base_v_start, |ov| ov.shift_vrow(m_line, base_v_start));
             for (sub_idx, sub) in subs.iter().enumerate() {
                 let vrow = v_start + sub_idx;
                 if !is_line_visible(vrow) {
@@ -3109,8 +3188,30 @@ fn render_code_editor_chrome<'a>(
         }
     }
 
-    // IME 预编辑下划线（`Token::PREEDIT_UNDERLINE`）。
-    if cursor_visible
+    // IME 预编辑下划线（`Token::PREEDIT_UNDERLINE`；软换行下按跨子行分段绘制）。
+    if let Some(wv) = wrap_view
+        && let Some(ov) = wv.ime_override
+    {
+        for &(seg_vrow, local_s, local_e) in &ov.underline_segments {
+            if !is_line_visible(seg_vrow) || local_s >= local_e {
+                continue;
+            }
+            let start_x = x_for_vrow_col(wv, seg_vrow, local_s);
+            let end_x = x_for_vrow_col(wv, seg_vrow, local_e)
+                .max(start_x + vrow_col_advance(wv, seg_vrow));
+            if let Some((ux, uw)) =
+                clip_horizontal_strip(start_x, end_x, text_clip_left, text_clip_right)
+            {
+                let seg_y = line_y_for(seg_vrow);
+                primitives.push(surface(
+                    Rect::new(ux, seg_y + line_h - 2.0, uw, 2.0),
+                    0.0,
+                    Token::PREEDIT_UNDERLINE,
+                    desc.z + 3,
+                ));
+            }
+        }
+    } else if cursor_visible
         && let Some(preedit) = desc.ime_preedit.as_deref()
         && !preedit.is_empty()
     {
@@ -3186,14 +3287,23 @@ fn render_code_editor_chrome<'a>(
     }
 
     let text_input_mode = if !state.disabled && !desc.read_only {
+        let clip_max_x = (text_clip_right - 2.0).max(text_clip_left);
+        let clamped_caret_x = if caret_x.is_finite() {
+            caret_x.clamp(text_clip_left, clip_max_x)
+        } else {
+            text_clip_left
+        };
+        let clip_min_y = desc.rect.origin.y;
+        let clamped_caret_h = line_h.min(desc.rect.height().max(1.0)).max(1.0);
+        let clip_max_y = (desc.rect.max().y - clamped_caret_h).max(clip_min_y);
+        let clamped_cursor_y = if cursor_line_y.is_finite() {
+            cursor_line_y.clamp(clip_min_y, clip_max_y)
+        } else {
+            clip_min_y
+        };
         unbound_input::TextInputMode::active_with_cursor_area(
             true,
-            [
-                desc.rect.origin.x,
-                desc.rect.origin.y,
-                desc.rect.size.x,
-                desc.rect.size.y,
-            ],
+            [clamped_caret_x, clamped_cursor_y, 2.0, clamped_caret_h],
         )
     } else {
         unbound_input::TextInputMode::None
