@@ -32,6 +32,33 @@ vec3 safe_normalize(vec3 v, vec3 fallback) {
     return (len > 1e-5) ? (v / len) : fallback;
 }
 
+// Decodes sRGB-encoded RGB into linear light (IEC 61966-2-1 EOTF).
+vec3 srgb_to_linear(vec3 c) {
+    vec3 x = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 lo = x / 12.92;
+    vec3 hi = pow((x + 0.055) / 1.055, vec3(2.4));
+    return mix(lo, hi, step(vec3(0.04045), x));
+}
+
+// Encodes linear light into sRGB (IEC 61966-2-1 OETF) for SrgbEncodedUnorm8 output.
+vec3 linear_to_srgb(vec3 c) {
+    vec3 x = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 lo = x * 12.92;
+    vec3 hi = 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), x));
+}
+
+// ACES Filmic tone mapping curve (Narkowicz fit) compressing linear HDR radiance into [0, 1].
+vec3 aces_filmic_tonemap(vec3 x) {
+    vec3 v = max(x, vec3(0.0));
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((v * (a * v + b)) / (v * (c * v + d) + e), vec3(0.0), vec3(1.0));
+}
+
 float grid_line_factor(vec2 coord, float step_size) {
     vec2 scaled = coord / max(step_size, 1e-5);
     vec2 deriv = max(fwidth(scaled), vec2(1e-4));
@@ -158,13 +185,14 @@ void main() {
         return;
     }
 
-    vec3 albedo = v_color.rgb * ubo.color.rgb;
+    // Decode sRGB vertex/base colors into linear space before GGX lighting.
+    vec3 albedo = srgb_to_linear(v_color.rgb) * srgb_to_linear(ubo.color.rgb);
     float alpha = v_color.a * ubo.color.a;
 
-    // Single-slot Albedo mode: multiply vertex/base color by sampled texture at v_uv.
+    // Single-slot Albedo mode: decode sampled sRGB texture and multiply in linear space.
     if (tex_mode == 1u && tex_slot < 560u) {
         vec4 tex_albedo = texture(u_atlas_rgba[nonuniformEXT(tex_slot)], v_uv);
-        albedo *= tex_albedo.rgb;
+        albedo *= srgb_to_linear(tex_albedo.rgb);
         alpha *= tex_albedo.a;
     }
 
@@ -227,5 +255,8 @@ void main() {
     float fill_ndotl = max(dot(n, fill_dir), 0.0);
     vec3 fill = albedo * (1.0 - metallic * 0.7) * vec3(0.14, 0.17, 0.22) * fill_ndotl;
 
-    out_color = vec4(direct + ambient_diff + ambient_spec + fill, alpha);
+    // Tone-map linear HDR lighting and encode as sRGB to match SrgbEncodedUnorm8 contract.
+    vec3 linear_color = direct + ambient_diff + ambient_spec + fill;
+    vec3 mapped = aces_filmic_tonemap(linear_color);
+    out_color = vec4(linear_to_srgb(mapped), alpha);
 }
