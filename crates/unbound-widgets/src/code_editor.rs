@@ -354,6 +354,58 @@ struct EditorSnapshot {
     cursor_col: usize,
 }
 
+/// `emit_laid_out` 阶段使用的内部可变软换行缓存载荷（保证布局宽度变化时仅重建一次，后续静帧零开销）。
+#[derive(Clone, Debug)]
+pub(crate) struct WrapRenderCacheInner {
+    pub(crate) layout: SoftWrapLayout,
+    pub(crate) revision: u64,
+    pub(crate) max_cols: usize,
+    pub(crate) initialized: bool,
+    pub(crate) build_count: u64,
+}
+
+impl Default for WrapRenderCacheInner {
+    fn default() -> Self {
+        Self {
+            layout: SoftWrapLayout::new("", 1),
+            revision: 0,
+            max_cols: 0,
+            initialized: false,
+            build_count: 0,
+        }
+    }
+}
+
+/// 线程安全的内部可变软换行渲染缓存包装（实现 `Clone + Debug + Default + Send + Sync`）。
+#[derive(Debug, Default)]
+pub(crate) struct WrapRenderCache(std::sync::Mutex<WrapRenderCacheInner>);
+
+impl Clone for WrapRenderCache {
+    fn clone(&self) -> Self {
+        let inner = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Self(std::sync::Mutex::new(inner))
+    }
+}
+
+impl WrapRenderCache {
+    pub(crate) fn lock_inner(&self) -> std::sync::MutexGuard<'_, WrapRenderCacheInner> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn invalidate(&self) {
+        let mut guard = self.lock_inner();
+        guard.initialized = false;
+        guard.max_cols = 0;
+        guard.revision = 0;
+    }
+}
+
 /// [`CodeEditorDesc`] 的交互状态。
 #[derive(Clone, Debug)]
 pub struct CodeEditorState {
@@ -407,6 +459,10 @@ pub struct CodeEditorState {
     pub(crate) wrap_layout_revision: u64,
     /// 缓存构建时对应的最大折行列数。
     pub(crate) wrap_layout_max_cols: usize,
+    /// 全量构建/重建软换行缓存的累计次数（用于验证静帧与局部编辑零全量重建）。
+    pub(crate) wrap_layout_build_count: u64,
+    /// 布局后渲染期内部可变软换行缓存（当布局实测宽度与描述符宽度不一致时避免每帧重建）。
+    pub(crate) emit_wrap_cache: WrapRenderCache,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
 }
@@ -439,6 +495,8 @@ impl Default for CodeEditorState {
             wrap_layout: None,
             wrap_layout_revision: 0,
             wrap_layout_max_cols: 0,
+            wrap_layout_build_count: 0,
+            emit_wrap_cache: WrapRenderCache::default(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -510,26 +568,47 @@ impl CodeEditorState {
         self.wrap_layout = None;
         self.wrap_layout_max_cols = 0;
         self.wrap_layout_revision = 0;
+        self.emit_wrap_cache.invalidate();
     }
 
-    /// 获取或按需构建/重建软换行布局缓存（仅在 `max_cols` 或 `revision` 变化时更新）。
+    /// 获取或按需构建/重建软换行布局缓存（仅在 `max_cols` 或 `revision` 变化时更新，无 `.expect`）。
     pub fn ensure_wrap_layout(&mut self, max_cols: usize) -> &SoftWrapLayout {
         let limit = max_cols.max(1);
-        let needs_rebuild = self.wrap_layout.is_none()
-            || self.wrap_layout_max_cols != limit
-            || self.wrap_layout_revision != self.revision;
-        if needs_rebuild {
-            if let Some(layout) = &mut self.wrap_layout {
-                layout.rebuild(&self.source, limit);
-            } else {
-                self.wrap_layout = Some(SoftWrapLayout::new(&self.source, limit));
-            }
+        let source = &self.source;
+        let revision = self.revision;
+        let mut just_created = false;
+        let layout = self.wrap_layout.get_or_insert_with(|| {
+            just_created = true;
+            SoftWrapLayout::new(source, limit)
+        });
+        if just_created {
             self.wrap_layout_max_cols = limit;
-            self.wrap_layout_revision = self.revision;
+            self.wrap_layout_revision = revision;
+            self.wrap_layout_build_count = self.wrap_layout_build_count.saturating_add(1);
+        } else if self.wrap_layout_max_cols != limit || self.wrap_layout_revision != revision {
+            layout.rebuild(source, limit);
+            self.wrap_layout_max_cols = limit;
+            self.wrap_layout_revision = revision;
+            self.wrap_layout_build_count = self.wrap_layout_build_count.saturating_add(1);
         }
-        self.wrap_layout
-            .as_ref()
-            .expect("wrap_layout initialized above")
+        layout
+    }
+
+    /// 在不可变渲染路径（`emit_laid_out`）中按需复用或刷新内部可变软换行缓存。
+    pub(crate) fn ensure_emit_wrap_cache(
+        &self,
+        max_cols: usize,
+    ) -> std::sync::MutexGuard<'_, WrapRenderCacheInner> {
+        let limit = max_cols.max(1);
+        let mut guard = self.emit_wrap_cache.lock_inner();
+        if !guard.initialized || guard.revision != self.revision || guard.max_cols != limit {
+            guard.layout.rebuild(&self.source, limit);
+            guard.revision = self.revision;
+            guard.max_cols = limit;
+            guard.initialized = true;
+            guard.build_count = guard.build_count.saturating_add(1);
+        }
+        guard
     }
 
     /// 返回当前已缓存的软换行布局（不触发重建）。
@@ -542,23 +621,62 @@ impl CodeEditorState {
         }
     }
 
+    /// 返回累计全量构建/重建软换行缓存的次数（含主缓存与渲染期内部缓存，用于静帧零重建校验）。
+    #[must_use]
+    pub fn wrap_layout_build_count(&self) -> u64 {
+        self.wrap_layout_build_count
+            .saturating_add(self.emit_wrap_cache.lock_inner().build_count)
+    }
+
     /// 单行编辑后若已有同步的软换行缓存，直接原地局部重折行并推进缓存版本号。
     pub(crate) fn incremental_update_wrap_line(&mut self, logical_line: usize) {
-        if self.wrap_layout.is_none() {
-            return;
-        }
-        // 仅当编辑前缓存与上一版本号对齐且逻辑行数未变化时走单行 O(1) 局部重算。
         let line_count = self.line_count();
-        let can_incremental = self.wrap_layout.as_ref().is_some_and(|l| {
-            l.logical_line_count() == line_count
-                && self.wrap_layout_revision.saturating_add(1) == self.revision
-        });
-        if can_incremental {
-            let line_owned = self.line_str(logical_line).unwrap_or("").to_owned();
-            if let Some(layout) = &mut self.wrap_layout {
-                layout.update_line(logical_line, &line_owned);
-                self.wrap_layout_revision = self.revision;
-            }
+        let line_owned = self.line_str(logical_line).unwrap_or("").to_owned();
+        if let Some(layout) = &mut self.wrap_layout
+            && layout.logical_line_count() == line_count
+            && self.wrap_layout_revision.saturating_add(1) == self.revision
+        {
+            layout.update_line(logical_line, &line_owned);
+            self.wrap_layout_revision = self.revision;
+        }
+        let mut guard = self.emit_wrap_cache.lock_inner();
+        if guard.initialized
+            && guard.layout.logical_line_count() == line_count
+            && guard.revision.saturating_add(1) == self.revision
+        {
+            guard.layout.update_line(logical_line, &line_owned);
+            guard.revision = self.revision;
+        }
+    }
+
+    /// 跨行插入、删除或选区替换后若已有同步的软换行缓存，通过 `replace_lines` 局部重算并推进缓存版本号。
+    pub(crate) fn incremental_replace_wrap_lines(
+        &mut self,
+        start_line: usize,
+        old_count: usize,
+        new_count: usize,
+    ) {
+        let new_lines_owned: Vec<String> = if self.source.is_empty() {
+            vec![String::new()]
+        } else {
+            self.source
+                .split('\n')
+                .skip(start_line)
+                .take(new_count)
+                .map(ToOwned::to_owned)
+                .collect()
+        };
+        let new_refs: Vec<&str> = new_lines_owned.iter().map(String::as_str).collect();
+        if let Some(layout) = &mut self.wrap_layout
+            && self.wrap_layout_revision.saturating_add(1) == self.revision
+        {
+            layout.replace_lines(start_line, old_count, &new_refs);
+            self.wrap_layout_revision = self.revision;
+        }
+        let mut guard = self.emit_wrap_cache.lock_inner();
+        if guard.initialized && guard.revision.saturating_add(1) == self.revision {
+            guard.layout.replace_lines(start_line, old_count, &new_refs);
+            guard.revision = self.revision;
         }
     }
 
@@ -1512,10 +1630,11 @@ impl CodeEditorState {
             return false;
         }
         self.push_undo_snapshot();
-        let edited_line = if let Some((a, b)) = self.selection {
-            a.0.min(b.0)
+        let (edited_line, old_line_count) = if let Some((a, b)) = self.selection {
+            let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            (start.0, end.0.saturating_sub(start.0) + 1)
         } else {
-            self.cursor_line
+            (self.cursor_line, 1)
         };
         let insert_at = if let Some((a, b)) = self.selection.take() {
             let (start, end) = if a <= b { (a, b) } else { (b, a) };
@@ -1531,18 +1650,21 @@ impl CodeEditorState {
 
         self.source.insert_str(insert_at, text);
         let added_lines: Vec<&str> = text.split('\n').collect();
-        if added_lines.len() == 1 {
+        let new_line_count = added_lines.len();
+        if new_line_count == 1 {
             self.cursor_col += added_lines[0].chars().count();
         } else {
-            self.cursor_line += added_lines.len() - 1;
+            self.cursor_line += new_line_count - 1;
             self.cursor_col = added_lines.last().map_or(0, |l| l.chars().count());
         }
         self.preferred_visual_col = None;
         self.cursor_wrap_end = false;
         self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(edited_line);
-        if added_lines.len() == 1 {
-            self.incremental_update_wrap_line(self.cursor_line);
+        if old_line_count == 1 && new_line_count == 1 {
+            self.incremental_update_wrap_line(edited_line);
+        } else {
+            self.incremental_replace_wrap_lines(edited_line, old_line_count, new_line_count);
         }
         true
     }
@@ -1554,6 +1676,7 @@ impl CodeEditorState {
         }
         if let Some((a, b)) = self.selection {
             let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            let old_count = end.0.saturating_sub(start.0) + 1;
             self.push_undo_snapshot();
             let sb = self.line_col_to_byte(start.0, start.1);
             let eb = self.line_col_to_byte(end.0, end.1);
@@ -1565,6 +1688,11 @@ impl CodeEditorState {
             self.cursor_wrap_end = false;
             self.revision = self.revision.saturating_add(1);
             self.highlight_cache.invalidate_from_line(start.0);
+            if old_count == 1 {
+                self.incremental_update_wrap_line(start.0);
+            } else {
+                self.incremental_replace_wrap_lines(start.0, old_count, 1);
+            }
             return true;
         }
         let end_byte = self.line_col_to_byte(self.cursor_line, self.cursor_col);
@@ -1576,9 +1704,9 @@ impl CodeEditorState {
             .char_indices()
             .next_back()
             .map_or(0, |(b, _)| b);
-        let removed = self.source[prev_char_byte..end_byte].to_owned();
+        let removed_newline = &self.source[prev_char_byte..end_byte] == "\n";
         self.source.replace_range(prev_char_byte..end_byte, "");
-        if removed == "\n" {
+        if removed_newline {
             self.cursor_line = self.cursor_line.saturating_sub(1);
             let line_prefix = self.source[..prev_char_byte]
                 .rsplit('\n')
@@ -1592,6 +1720,11 @@ impl CodeEditorState {
         self.cursor_wrap_end = false;
         self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(self.cursor_line);
+        if removed_newline {
+            self.incremental_replace_wrap_lines(self.cursor_line, 2, 1);
+        } else {
+            self.incremental_update_wrap_line(self.cursor_line);
+        }
         true
     }
 
@@ -1602,6 +1735,7 @@ impl CodeEditorState {
         }
         if let Some((a, b)) = self.selection {
             let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            let old_count = end.0.saturating_sub(start.0) + 1;
             self.push_undo_snapshot();
             let sb = self.line_col_to_byte(start.0, start.1);
             let eb = self.line_col_to_byte(end.0, end.1);
@@ -1613,6 +1747,11 @@ impl CodeEditorState {
             self.cursor_wrap_end = false;
             self.revision = self.revision.saturating_add(1);
             self.highlight_cache.invalidate_from_line(start.0);
+            if old_count == 1 {
+                self.incremental_update_wrap_line(start.0);
+            } else {
+                self.incremental_replace_wrap_lines(start.0, old_count, 1);
+            }
             return true;
         }
         let start_byte = self.line_col_to_byte(self.cursor_line, self.cursor_col);
@@ -1629,45 +1768,17 @@ impl CodeEditorState {
         self.cursor_wrap_end = false;
         self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(self.cursor_line);
+        if next_char == '\n' {
+            self.incremental_replace_wrap_lines(self.cursor_line, 2, 1);
+        } else {
+            self.incremental_update_wrap_line(self.cursor_line);
+        }
         true
     }
 
     /// 删除选区或光标后一个字符（只读模式下拒绝修改并返回 `false`）。
     pub fn delete_forward(&mut self) -> bool {
-        if self.read_only {
-            return false;
-        }
-        if let Some((a, b)) = self.selection {
-            let (start, end) = if a <= b { (a, b) } else { (b, a) };
-            self.push_undo_snapshot();
-            let sb = self.line_col_to_byte(start.0, start.1);
-            let eb = self.line_col_to_byte(end.0, end.1);
-            self.source.replace_range(sb..eb, "");
-            self.cursor_line = start.0;
-            self.cursor_col = start.1;
-            self.selection = None;
-            self.preferred_visual_col = None;
-            self.cursor_wrap_end = false;
-            self.revision = self.revision.saturating_add(1);
-            self.highlight_cache.invalidate_from_line(start.0);
-            return true;
-        }
-        let start_byte = self.line_col_to_byte(self.cursor_line, self.cursor_col);
-        if start_byte >= self.source.len() {
-            return false;
-        }
-        self.push_undo_snapshot();
-        let next_len = self.source[start_byte..]
-            .chars()
-            .next()
-            .map_or(0, char::len_utf8);
-        self.source
-            .replace_range(start_byte..start_byte + next_len, "");
-        self.preferred_visual_col = None;
-        self.cursor_wrap_end = false;
-        self.revision = self.revision.saturating_add(1);
-        self.highlight_cache.invalidate_from_line(self.cursor_line);
-        true
+        self.delete()
     }
 
     /// 更新 IME 预编辑文本与光标区间（只读模式下拒绝并返回 `false`）。
@@ -1993,6 +2104,8 @@ pub struct CodeEditorDesc {
     pub search_matches: Vec<(usize, usize, usize)>,
     /// 当前激活查找命中索引。
     pub active_match: Option<usize>,
+    /// 是否由宿主显式通过 [`Self::with_search_matches`] 注入了外部查找结果（区分未传参 vs 显式清空）。
+    pub(crate) search_matches_explicit: bool,
     /// 当前 IME 预编辑组合文本。
     pub ime_preedit: Option<String>,
     /// 当前 IME 预编辑光标字节区间。
@@ -2046,6 +2159,7 @@ impl CodeEditorDesc {
             search_match_count: 0,
             search_matches: Vec::new(),
             active_match: None,
+            search_matches_explicit: false,
             ime_preedit: None,
             ime_cursor: None,
             font_size: CODE_EDITOR_DEFAULT_FONT_SIZE,
@@ -2161,6 +2275,7 @@ impl CodeEditorDesc {
         self.search_match_count = matches.len();
         self.search_matches = matches;
         self.active_match = active_match;
+        self.search_matches_explicit = true;
         self
     }
 
@@ -3973,5 +4088,80 @@ mod tests {
         assert!(state.ime_cursor.is_none());
         assert!(!state.undo());
         assert!(!state.redo());
+    }
+
+    #[test]
+    fn soft_wrap_incremental_updates_keep_cache_synced_across_single_and_multiline_edits() {
+        let mut state = CodeEditorState::new("abcdefghij0123456789\nsecond_line_here\nthird_line");
+        let max_cols = 8usize;
+        let _ = state.ensure_wrap_layout(max_cols);
+        let baseline_builds = state.wrap_layout_build_count();
+        assert_eq!(baseline_builds, 1);
+
+        let assert_synced = |st: &CodeEditorState, label: &str| {
+            let cached = st
+                .cached_wrap_layout()
+                .unwrap_or_else(|| panic!("{label}: wrap_layout cache must remain synced"));
+            assert_eq!(
+                st.wrap_layout_revision, st.revision,
+                "{label}: wrap_layout_revision must match state.revision"
+            );
+            assert_eq!(
+                st.wrap_layout_build_count(),
+                baseline_builds,
+                "{label}: must not trigger full rebuild"
+            );
+            let reference = SoftWrapLayout::new(&st.source, max_cols);
+            assert_eq!(
+                cached.logical_line_count(),
+                reference.logical_line_count(),
+                "{label}: logical_line_count mismatch"
+            );
+            assert_eq!(
+                cached.total_visual_lines(),
+                reference.total_visual_lines(),
+                "{label}: total_visual_lines mismatch"
+            );
+        };
+
+        // 单行插入
+        state.move_cursor_to(0, 5, false);
+        assert!(state.insert_text("XYZ"));
+        assert_synced(&state, "single-line insert");
+
+        // 单行退格
+        assert!(state.backspace());
+        assert_synced(&state, "single-line backspace");
+
+        // 单行前向删除 (delete / delete_forward)
+        assert!(state.delete());
+        assert_synced(&state, "single-line delete");
+        assert!(state.delete_forward());
+        assert_synced(&state, "single-line delete_forward");
+
+        // 跨行插入（拆分为 3 行）
+        assert!(state.insert_text("lineA\nlineB_long_text_012345\nlineC"));
+        assert_synced(&state, "multiline insert");
+
+        // 行首退格合并相邻两行
+        state.move_cursor_to(1, 0, false);
+        assert!(state.backspace());
+        assert_synced(&state, "newline backspace merge");
+
+        // 行尾前向删除合并相邻两行
+        let line0_len = state.line_str(0).map_or(0, |l| l.chars().count());
+        state.move_cursor_to(0, line0_len, false);
+        assert!(state.delete());
+        assert_synced(&state, "newline delete merge");
+
+        // 跨行选区替换（插入多行）
+        state.selection = Some(((0, 2), (2, 3)));
+        assert!(state.insert_text("repl1\nrepl2"));
+        assert_synced(&state, "multiline selection replace");
+
+        // 跨行选区退格删除
+        state.selection = Some(((0, 1), (1, 2)));
+        assert!(state.backspace());
+        assert_synced(&state, "multiline selection backspace");
     }
 }

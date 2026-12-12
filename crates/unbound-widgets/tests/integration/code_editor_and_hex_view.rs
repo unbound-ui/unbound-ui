@@ -1862,3 +1862,150 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
         "ImeCommit must clear all PREEDIT_UNDERLINE primitives"
     );
 }
+
+#[test]
+fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let layout_rect = Rect::new(0.0, 0.0, 200.0, 160.0);
+    let doc: Arc<str> =
+        Arc::from("abcdefghijklmnopqrstuvwxyz0123456789\nsecond_long_line_0123456789abcdef\nshort");
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 场景 A：描述符宽度与布局实测宽度一致 -> sync_state 预热一次，连续静帧零重建。
+    let desc_same = CodeEditorDesc::new(layout_rect, 3, 0)
+        .with_source_epoch(81)
+        .with_initial_source(Arc::clone(&doc))
+        .with_word_wrap(true);
+    let mut state_a = desc_same.initial_state();
+    desc_same.sync_state(&mut state_a);
+    assert_eq!(state_a.wrap_layout_build_count(), 1);
+    assert!(state_a.cached_wrap_layout().is_some());
+    for i in 0..5u64 {
+        desc_same.sync_state(&mut state_a);
+        let _ = desc_same.emit_laid_out(
+            810 + i,
+            layout_rect,
+            ControlState::default(),
+            &state_a,
+            &mut text_ctx,
+        );
+    }
+    assert_eq!(
+        state_a.wrap_layout_build_count(),
+        1,
+        "static frames with matching rect width must never rebuild SoftWrapLayout"
+    );
+
+    // 单行输入后再次渲染静帧，仍走增量局部重折行，总全量构建次数维持 1。
+    assert!(desc_same.reduce(
+        &mut state_a,
+        layout_rect,
+        &WidgetInputEvent::TextInput("Z".to_owned()),
+    ));
+    let _ = desc_same.emit_laid_out(
+        819,
+        layout_rect,
+        ControlState::default(),
+        &state_a,
+        &mut text_ctx,
+    );
+    assert_eq!(
+        state_a.wrap_layout_build_count(),
+        1,
+        "single-line edit followed by emit_laid_out must remain incremental"
+    );
+
+    // 场景 B：声明式构建传入 Rect::ZERO，真实布局宽度在 emit_laid_out 才确定 -> 仅首帧构建一次，后续静帧零重建。
+    let desc_zero = CodeEditorDesc::new(Rect::ZERO, 3, 0)
+        .with_source_epoch(82)
+        .with_initial_source(doc)
+        .with_word_wrap(true);
+    let mut state_b = desc_zero.initial_state();
+    for i in 0..5u64 {
+        desc_zero.sync_state(&mut state_b);
+        let _ = desc_zero.emit_laid_out(
+            820 + i,
+            layout_rect,
+            ControlState::default(),
+            &state_b,
+            &mut text_ctx,
+        );
+    }
+    assert_eq!(
+        state_b.wrap_layout_build_count(),
+        1,
+        "static frames with Rect::ZERO desc and layout-assigned rect must cache after first build"
+    );
+}
+
+#[test]
+fn same_source_epoch_syncs_explicit_with_search_matches_without_breaking_internal_find() {
+    let rect = Rect::new(0.0, 0.0, 180.0, 180.0);
+    let long_line = "alpha_beta_gamma_delta_epsilon_zeta_eta_theta";
+    let doc: Arc<str> = Arc::from(long_line);
+
+    let base_desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_source_epoch(88)
+        .with_initial_source(doc)
+        .with_word_wrap(true);
+    let mut state = base_desc.initial_state();
+    base_desc.sync_state(&mut state);
+
+    // 1. 宿主未调用 with_search_matches 时，同代际 sync_state 不应覆写内部 state.find() 结果。
+    assert_eq!(state.find("alpha"), 1);
+    base_desc.sync_state(&mut state);
+    assert_eq!(state.search_matches, vec![(0, 0, 5)]);
+    assert_eq!(state.active_match, Some(0));
+
+    // 2. 宿主在同 source_epoch 下显式通过 with_search_matches 注入跨子行查找高亮，应立即生效并渲染。
+    let max_cols = base_desc.effective_wrap_max_cols(rect.width(), 1);
+    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    assert!(subs.len() >= 2, "need >= 2 wrapped sublines");
+    let m_start = subs[0].char_end.saturating_sub(2);
+    let m_end = subs[1].char_start + 2;
+    let host_search_desc = base_desc
+        .clone()
+        .with_search_matches(vec![(0, m_start, m_end)], Some(0));
+    host_search_desc.sync_state(&mut state);
+    assert_eq!(state.search_matches, vec![(0, m_start, m_end)]);
+    assert_eq!(state.active_match, Some(0));
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+    let out =
+        host_search_desc.emit_laid_out(880, rect, ControlState::default(), &state, &mut text_ctx);
+    let warning_strips = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::WARNING.index() as u32
+        })
+        .count();
+    assert_eq!(
+        warning_strips, 2,
+        "host-injected active search match spanning 2 wrapped sublines should emit 2 WARNING strips"
+    );
+
+    // 3. 宿主在同 source_epoch 下显式传入空列表清空查找高亮，应立即清空。
+    let clear_desc = base_desc.with_search_matches(Vec::new(), None);
+    clear_desc.sync_state(&mut state);
+    assert!(state.search_matches.is_empty());
+    assert_eq!(state.active_match, None);
+    let cleared_out =
+        clear_desc.emit_laid_out(881, rect, ControlState::default(), &state, &mut text_ctx);
+    let remaining_warning = cleared_out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::WARNING.index() as u32
+        })
+        .count();
+    assert_eq!(remaining_warning, 0);
+}

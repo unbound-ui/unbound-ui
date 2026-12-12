@@ -2877,10 +2877,14 @@ impl UiWidget for CodeEditorDesc {
                         self.scroll
                     },
                 );
+            } else if self.search_matches_explicit {
+                // 同代际下仅在宿主显式通过 `with_search_matches` 传入外部查找高亮时同步，不干扰内部 `state.find()`。
+                if state.search_matches != self.search_matches {
+                    state.search_matches = self.search_matches.clone();
+                }
+                state.active_match = self.active_match;
             }
-            return;
-        }
-        if self.read_only && !self.lines.is_empty() {
+        } else if self.read_only && !self.lines.is_empty() {
             let unchanged = state
                 .source
                 .split('\n')
@@ -2903,9 +2907,30 @@ impl UiWidget for CodeEditorDesc {
                 state.search_matches.clear();
                 state.active_match = None;
                 state.highlight_cache.invalidate_from_line(0);
+                state.invalidate_wrap_layout();
             }
-        } else if state.source.is_empty() && !self.lines.is_empty() {
-            state.source = self.lines.join("\n");
+            if self.search_matches_explicit {
+                if state.search_matches != self.search_matches {
+                    state.search_matches = self.search_matches.clone();
+                }
+                state.active_match = self.active_match;
+            }
+        } else {
+            if state.source.is_empty() && !self.lines.is_empty() {
+                state.source = self.lines.join("\n");
+                state.invalidate_wrap_layout();
+            }
+            if self.search_matches_explicit {
+                if state.search_matches != self.search_matches {
+                    state.search_matches = self.search_matches.clone();
+                }
+                state.active_match = self.active_match;
+            }
+        }
+        // 软换行开启且描述符已有有效宽度时在 `sync_state` 预热主缓存，保障静帧零重建。
+        if self.word_wrap && self.rect.width().is_finite() && self.rect.width() > 0.0 {
+            let max_cols = self.effective_wrap_max_cols(self.rect.width(), state.line_count());
+            let _ = state.ensure_wrap_layout(max_cols);
         }
     }
 
@@ -3267,12 +3292,17 @@ impl UiWidget for CodeEditorDesc {
                 owned_source = self.lines.join("\n");
                 &owned_source
             };
+            let emit_guard;
             let owned_layout;
-            let layout: &SoftWrapLayout = if use_state_source
-                && let Some(cached) = state.cached_wrap_layout()
-                && cached.max_cols() == max_cols
-            {
-                cached
+            let layout: &SoftWrapLayout = if use_state_source {
+                if let Some(cached) = state.cached_wrap_layout()
+                    && cached.max_cols() == max_cols
+                {
+                    cached
+                } else {
+                    emit_guard = state.ensure_emit_wrap_cache(max_cols);
+                    &emit_guard.layout
+                }
             } else {
                 owned_layout = SoftWrapLayout::new(source_str, max_cols);
                 &owned_layout

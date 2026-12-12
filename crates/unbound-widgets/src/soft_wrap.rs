@@ -210,6 +210,43 @@ pub fn wrap_line_str(line: &str, max_cols: usize, tab_width: usize) -> Vec<Visua
 ///
 /// 非法 UTF-8 字节序列按单列替换符（宽 1 列、计 1 个逻辑字符位置）推进。
 #[must_use]
+struct WrapCursorState {
+    sub_byte_start: usize,
+    sub_char_start: usize,
+    sub_visual_cols: usize,
+    cur_char_idx: usize,
+}
+
+fn push_valid_utf8_graphemes(
+    valid: &str,
+    base_byte_idx: usize,
+    limit: usize,
+    tw: usize,
+    state: &mut WrapCursorState,
+    result: &mut Vec<VisualSubLine>,
+) {
+    for (rel_byte, grapheme) in UnicodeSegmentation::grapheme_indices(valid, true) {
+        let abs_byte = base_byte_idx + rel_byte;
+        let g_chars = grapheme.chars().count();
+        let mut g_cols = grapheme_display_cols(grapheme, state.sub_visual_cols, tw);
+        if state.sub_visual_cols > 0 && state.sub_visual_cols + g_cols > limit {
+            result.push(VisualSubLine {
+                byte_start: state.sub_byte_start,
+                byte_end: abs_byte,
+                char_start: state.sub_char_start,
+                char_end: state.cur_char_idx,
+                visual_cols: state.sub_visual_cols,
+            });
+            state.sub_byte_start = abs_byte;
+            state.sub_char_start = state.cur_char_idx;
+            state.sub_visual_cols = 0;
+            g_cols = grapheme_display_cols(grapheme, 0, tw);
+        }
+        state.sub_visual_cols += g_cols;
+        state.cur_char_idx += g_chars;
+    }
+}
+
 pub fn wrap_line_bytes(bytes: &[u8], max_cols: usize, tab_width: usize) -> Vec<VisualSubLine> {
     let limit = max_cols.max(1);
     let tw = tab_width.max(1);
@@ -218,35 +255,18 @@ pub fn wrap_line_bytes(bytes: &[u8], max_cols: usize, tab_width: usize) -> Vec<V
     }
 
     let mut result = Vec::new();
-    let mut sub_byte_start = 0usize;
-    let mut sub_char_start = 0usize;
-    let mut sub_visual_cols = 0usize;
+    let mut state = WrapCursorState {
+        sub_byte_start: 0,
+        sub_char_start: 0,
+        sub_visual_cols: 0,
+        cur_char_idx: 0,
+    };
     let mut cur_byte_idx = 0usize;
-    let mut cur_char_idx = 0usize;
 
     while cur_byte_idx < bytes.len() {
         match core::str::from_utf8(&bytes[cur_byte_idx..]) {
             Ok(valid) => {
-                for (rel_byte, grapheme) in UnicodeSegmentation::grapheme_indices(valid, true) {
-                    let abs_byte = cur_byte_idx + rel_byte;
-                    let g_chars = grapheme.chars().count();
-                    let mut g_cols = grapheme_display_cols(grapheme, sub_visual_cols, tw);
-                    if sub_visual_cols > 0 && sub_visual_cols + g_cols > limit {
-                        result.push(VisualSubLine {
-                            byte_start: sub_byte_start,
-                            byte_end: abs_byte,
-                            char_start: sub_char_start,
-                            char_end: cur_char_idx,
-                            visual_cols: sub_visual_cols,
-                        });
-                        sub_byte_start = abs_byte;
-                        sub_char_start = cur_char_idx;
-                        sub_visual_cols = 0;
-                        g_cols = grapheme_display_cols(grapheme, 0, tw);
-                    }
-                    sub_visual_cols += g_cols;
-                    cur_char_idx += g_chars;
-                }
+                push_valid_utf8_graphemes(valid, cur_byte_idx, limit, tw, &mut state, &mut result);
                 cur_byte_idx = bytes.len();
             }
             Err(err) => {
@@ -256,28 +276,14 @@ pub fn wrap_line_bytes(bytes: &[u8], max_cols: usize, tab_width: usize) -> Vec<V
                     if let Ok(valid) =
                         core::str::from_utf8(&bytes[cur_byte_idx..cur_byte_idx + valid_len])
                     {
-                        for (rel_byte, grapheme) in
-                            UnicodeSegmentation::grapheme_indices(valid, true)
-                        {
-                            let abs_byte = cur_byte_idx + rel_byte;
-                            let g_chars = grapheme.chars().count();
-                            let mut g_cols = grapheme_display_cols(grapheme, sub_visual_cols, tw);
-                            if sub_visual_cols > 0 && sub_visual_cols + g_cols > limit {
-                                result.push(VisualSubLine {
-                                    byte_start: sub_byte_start,
-                                    byte_end: abs_byte,
-                                    char_start: sub_char_start,
-                                    char_end: cur_char_idx,
-                                    visual_cols: sub_visual_cols,
-                                });
-                                sub_byte_start = abs_byte;
-                                sub_char_start = cur_char_idx;
-                                sub_visual_cols = 0;
-                                g_cols = grapheme_display_cols(grapheme, 0, tw);
-                            }
-                            sub_visual_cols += g_cols;
-                            cur_char_idx += g_chars;
-                        }
+                        push_valid_utf8_graphemes(
+                            valid,
+                            cur_byte_idx,
+                            limit,
+                            tw,
+                            &mut state,
+                            &mut result,
+                        );
                     }
                     cur_byte_idx += valid_len;
                 }
@@ -287,31 +293,31 @@ pub fn wrap_line_bytes(bytes: &[u8], max_cols: usize, tab_width: usize) -> Vec<V
                     .unwrap_or_else(|| bytes.len().saturating_sub(cur_byte_idx))
                     .max(1);
                 let g_cols = 1usize;
-                if sub_visual_cols > 0 && sub_visual_cols + g_cols > limit {
+                if state.sub_visual_cols > 0 && state.sub_visual_cols + g_cols > limit {
                     result.push(VisualSubLine {
-                        byte_start: sub_byte_start,
+                        byte_start: state.sub_byte_start,
                         byte_end: cur_byte_idx,
-                        char_start: sub_char_start,
-                        char_end: cur_char_idx,
-                        visual_cols: sub_visual_cols,
+                        char_start: state.sub_char_start,
+                        char_end: state.cur_char_idx,
+                        visual_cols: state.sub_visual_cols,
                     });
-                    sub_byte_start = cur_byte_idx;
-                    sub_char_start = cur_char_idx;
-                    sub_visual_cols = 0;
+                    state.sub_byte_start = cur_byte_idx;
+                    state.sub_char_start = state.cur_char_idx;
+                    state.sub_visual_cols = 0;
                 }
-                sub_visual_cols += g_cols;
-                cur_char_idx += 1;
+                state.sub_visual_cols += g_cols;
+                state.cur_char_idx += 1;
                 cur_byte_idx = (cur_byte_idx + invalid_len).min(bytes.len());
             }
         }
     }
 
     result.push(VisualSubLine {
-        byte_start: sub_byte_start,
+        byte_start: state.sub_byte_start,
         byte_end: bytes.len(),
-        char_start: sub_char_start,
-        char_end: cur_char_idx,
-        visual_cols: sub_visual_cols,
+        char_start: state.sub_char_start,
+        char_end: state.cur_char_idx,
+        visual_cols: state.sub_visual_cols,
     });
     result
 }
