@@ -1252,6 +1252,9 @@ pub enum AppEvent {
         pressed: bool,
         modifiers: Modifiers,
     },
+    /// 键盘修饰键（`Shift`/`Ctrl`/`Alt`/`Meta`）状态发生实际变化。
+    /// 仅在拖拽或悬停协商态下由运行时主动派发，供应用即时刷新 HUD 与拖放协商状态。
+    ModifiersChanged { modifiers: Modifiers },
     /// 已键入文本（已经过 IME 提交）。
     Text { text: String },
     /// IME 组合输入状态变更。
@@ -13244,13 +13247,16 @@ impl DeferredRevealState {
 
 /// Composite visual content rendered inside the transparent `GhostPurpose::DragProxy` window
 /// via standard [`unbound_widgets::UiWidget`] + [`unbound_widgets::TextCtx`] shaping.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct DragProxyContent {
     /// Unified `DragFeedbackHud` specification (primary/secondary copy, tone, key hints, reject reason).
     pub hud_spec: unbound_widgets::DragFeedbackHudSpec,
-    /// Optional inline primitive snapshot replayed verbatim inside the transparent proxy surface.
+    /// Optional inline primitive snapshot (automatically rasterized offscreen on the source window
+    /// `Renderer` into a [`unbound_gpu::SharedSnapshotTexture`] when routed to a `DragProxy` window).
     pub preview_snapshot: Option<Arc<unbound_widgets::DragSnapshotComposite>>,
-    /// Optional registered external GPU texture slot rendered as the preview body.
+    /// 源窗离屏光栅化产出的共享快照纹理（跨窗零拷贝采样，由 `DragProxy` 窗口独立 `Renderer` 绑定本地槽位）。
+    pub preview_shared_snapshot: Option<Arc<unbound_gpu::SharedSnapshotTexture>>,
+    /// Optional registered external GPU texture slot local to the `DragProxy` window's `Renderer`.
     pub preview_texture_slot: Option<u32>,
     /// Logical size of the preview body in dp (`Vec2::ZERO` renders HUD/badge only).
     pub preview_size: Vec2,
@@ -13264,6 +13270,28 @@ pub struct DragProxyContent {
     pub layout: Option<unbound_widgets::DragCompositeLayout>,
 }
 
+impl PartialEq for DragProxyContent {
+    fn eq(&self, other: &Self) -> bool {
+        let shared_eq = match (
+            &self.preview_shared_snapshot,
+            &other.preview_shared_snapshot,
+        ) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.hud_spec == other.hud_spec
+            && self.preview_snapshot == other.preview_snapshot
+            && shared_eq
+            && self.preview_texture_slot == other.preview_texture_slot
+            && self.preview_size == other.preview_size
+            && self.total_count == other.total_count
+            && self.corner_radius == other.corner_radius
+            && self.opacity == other.opacity
+            && self.layout == other.layout
+    }
+}
+
 impl DragProxyContent {
     /// Creates a HUD-only payload with no preview body.
     #[must_use]
@@ -13271,6 +13299,7 @@ impl DragProxyContent {
         Self {
             hud_spec,
             preview_snapshot: None,
+            preview_shared_snapshot: None,
             preview_texture_slot: None,
             preview_size: Vec2::ZERO,
             total_count: 1,
@@ -13291,6 +13320,29 @@ impl DragProxyContent {
         Self {
             hud_spec,
             preview_snapshot: Some(snapshot),
+            preview_shared_snapshot: None,
+            preview_texture_slot: None,
+            preview_size,
+            total_count,
+            corner_radius: 8.0,
+            opacity: 0.94,
+            layout: None,
+        }
+    }
+
+    /// 使用源窗离屏光栅化产出的 [`unbound_gpu::SharedSnapshotTexture`] 构造透明代理窗复合载荷。
+    #[must_use]
+    pub fn with_shared_snapshot(
+        hud_spec: unbound_widgets::DragFeedbackHudSpec,
+        snapshot: Arc<unbound_gpu::SharedSnapshotTexture>,
+        total_count: usize,
+    ) -> Self {
+        let logical = snapshot.logical_size();
+        let preview_size = Vec2::new(logical[0].max(1.0), logical[1].max(1.0));
+        Self {
+            hud_spec,
+            preview_snapshot: None,
+            preview_shared_snapshot: Some(snapshot),
             preview_texture_slot: None,
             preview_size,
             total_count,
@@ -13311,6 +13363,7 @@ impl DragProxyContent {
         Self {
             hud_spec,
             preview_snapshot: None,
+            preview_shared_snapshot: None,
             preview_texture_slot: Some(tex_slot),
             preview_size,
             total_count,
@@ -14163,6 +14216,8 @@ pub struct AppRuntime<A: Application> {
     suppress_pointer_up_button: Option<PointerButton>,
     /// 当前窗口是否正处于原生外拖（`DoDragDrop`）模态接管期间；期间禁止失焦或 `CaptureLost` 误发 `PointerCancel`。
     outbound_drag_active: bool,
+    /// 当前窗口是否正处于外部系统文件/载荷拖拽悬停态（用于修饰键变更时实时重算拖放协商与 HUD）。
+    external_drag_hover_active: bool,
     /// 当前窗口作为 `GhostPurpose::DragProxy` 透明代理窗时的内置复合渲染载荷。
     drag_proxy_content: Option<DragProxyContent>,
     /// 本次左键按下是否已被运行时滚动条交互（滑块拖拽或轨道翻页/跳转）接管。
@@ -14470,6 +14525,7 @@ impl<A: Application> AppRuntime<A> {
             drag_arbitrator: DragSessionArbitrator::new(),
             suppress_pointer_up_button: None,
             outbound_drag_active: false,
+            external_drag_hover_active: false,
             drag_proxy_content: None,
             scrollbar_press_consumed: false,
             suppress_scrollbar_click: false,
@@ -17136,10 +17192,48 @@ impl<A: Application> AppRuntime<A> {
         self.dirty = self.dirty.merge(DirtyFlags::PAINT);
     }
 
-    /// 更新当前键盘修饰键状态，并同步至 [`AppContext::modifiers`]。
+    /// 返回当前运行时是否处于需要实时响应修饰键变化的拖拽或悬停协商态。
+    #[must_use]
+    pub fn is_drag_or_hover_active(&self) -> bool {
+        self.has_active_pointer_interaction()
+            || self.outbound_drag_active
+            || self.external_drag_hover_active
+            || self.drag_arbitrator.active() != unbound_workspace::ActiveDragKind::None
+            || self.ctx.cross_window_drag_target.is_some()
+            || self.drag_proxy_content.is_some()
+    }
+
+    /// 更新当前键盘修饰键状态并同步至 [`AppContext::modifiers`]；
+    /// 当修饰键状态确实发生变化且处于拖拽/悬停态时，主动派发 [`AppEvent::ModifiersChanged`] 并标记 [`DirtyFlags::PAINT`]。
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
+        let _ = self.notify_modifiers_changed(modifiers);
+    }
+
+    /// 响应键盘修饰键状态变更：若状态发生变化且处于拖拽/悬停态，则派发 [`AppEvent::ModifiersChanged`] 并标记重绘脏标；
+    /// 非拖拽且非悬停场景下仅更新修饰键快照，不触发多余全屏重绘。
+    pub fn notify_modifiers_changed(&mut self, modifiers: Modifiers) -> DirtyFlags {
+        self.notify_modifiers_changed_with_active_drag(modifiers, false)
+    }
+
+    /// 与 [`Self::notify_modifiers_changed`] 相同，允许宿主额外声明跨窗拖拽或 `DragProxy` 正处于活跃态。
+    pub fn notify_modifiers_changed_with_active_drag(
+        &mut self,
+        modifiers: Modifiers,
+        host_drag_active: bool,
+    ) -> DirtyFlags {
+        if self.current_modifiers == modifiers && self.ctx.modifiers == modifiers {
+            return DirtyFlags::NONE;
+        }
         self.current_modifiers = modifiers;
         self.ctx.modifiers = modifiers;
+        if !(host_drag_active || self.is_drag_or_hover_active()) {
+            return DirtyFlags::NONE;
+        }
+        let flags = self
+            .dispatch(AppEvent::ModifiersChanged { modifiers })
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
     }
 
     /// 查询指定 3D 视口当前已提交的 GPU Bindless 纹理槽位。
@@ -19477,6 +19571,9 @@ impl<A: Application> AppRuntime<A> {
         if self.window_content_overlay.blocks_workspace_file_drop() {
             return DirtyFlags::NONE;
         }
+        self.external_drag_hover_active = true;
+        self.current_modifiers = modifiers;
+        self.ctx.modifiers = modifiers;
         self.dispatch(AppEvent::FileHover {
             paths,
             pos,
@@ -19506,9 +19603,12 @@ impl<A: Application> AppRuntime<A> {
         pos: Option<Vec2>,
         modifiers: Modifiers,
     ) -> DirtyFlags {
+        self.external_drag_hover_active = false;
         if self.window_content_overlay.blocks_workspace_file_drop() {
             return DirtyFlags::NONE;
         }
+        self.current_modifiers = modifiers;
+        self.ctx.modifiers = modifiers;
         self.dispatch(AppEvent::FileDrop {
             paths,
             pos,
@@ -19518,6 +19618,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 系统文件悬停已取消。
     pub fn file_hover_cancelled(&mut self) -> DirtyFlags {
+        self.external_drag_hover_active = false;
         if self.window_content_overlay.blocks_workspace_file_drop() {
             return DirtyFlags::NONE;
         }
@@ -19531,8 +19632,12 @@ impl<A: Application> AppRuntime<A> {
         dropped: bool,
     ) -> DirtyFlags {
         if self.window_content_overlay.blocks_workspace_file_drop() {
+            if dropped {
+                self.external_drag_hover_active = false;
+            }
             return DirtyFlags::NONE;
         }
+        self.external_drag_hover_active = !dropped;
         let flags = self.dispatch(AppEvent::InboundDragPayload { payload, dropped });
         self.mark(flags);
         flags
@@ -19546,8 +19651,12 @@ impl<A: Application> AppRuntime<A> {
         cursor_screen: (i32, i32),
     ) -> DirtyFlags {
         if self.window_content_overlay.blocks_workspace_file_drop() {
+            if !hovering {
+                self.external_drag_hover_active = false;
+            }
             return DirtyFlags::NONE;
         }
+        self.external_drag_hover_active = hovering;
         let flags = self.dispatch(AppEvent::ElevatedDragHover {
             hovering,
             pos,
@@ -22006,15 +22115,16 @@ impl<A: Application> AppRuntime<A> {
                 return;
             }
 
-            let preview = if let Some(snapshot) = content.preview_snapshot {
-                unbound_widgets::DragCompositePreview::Snapshot(snapshot)
-            } else if let Some(tex_slot) = content.preview_texture_slot {
+            // 优先使用代理窗本地已注册的离屏快照外部纹理槽位，严禁跨窗复用源窗字形/外部纹理槽位。
+            let preview = if let Some(tex_slot) = content.preview_texture_slot {
                 unbound_widgets::DragCompositePreview::Texture {
                     tex_slot,
                     uv_rect: [0.0, 0.0, 1.0, 1.0],
                     corner_radius: content.corner_radius,
                     opacity: content.opacity,
                 }
+            } else if let Some(snapshot) = content.preview_snapshot {
+                unbound_widgets::DragCompositePreview::Snapshot(snapshot)
             } else {
                 unbound_widgets::DragCompositePreview::None
             };
@@ -22278,7 +22388,8 @@ impl<A: Application> AppRuntime<A> {
             let _ = self.ctx.on_scale_osd_window_focus_changed(focused);
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
-                self.set_modifiers(Modifiers::default());
+                self.current_modifiers = Modifiers::default();
+                self.ctx.modifiers = Modifiers::default();
                 self.shortcut_engine.clear_pending_sequence();
                 self.ctx.ime_preedit_active = false;
                 let closed_overlays = self.overlays.dismiss_all_light_dismiss(
@@ -22312,7 +22423,8 @@ impl<A: Application> AppRuntime<A> {
             flags
         } else {
             if !focused {
-                self.set_modifiers(Modifiers::default());
+                self.current_modifiers = Modifiers::default();
+                self.ctx.modifiers = Modifiers::default();
                 self.shortcut_engine.clear_pending_sequence();
                 self.ctx.ime_preedit_active = false;
                 if !self.outbound_drag_active && self.has_active_pointer_interaction() {
@@ -35935,6 +36047,174 @@ mod tests {
         assert!(
             duo_out.primitives.len() >= 2,
             "DuotonePreset sidebar icon must emit multi-layer R8 glyphs"
+        );
+    }
+
+    #[test]
+    fn modifiers_changed_dispatches_and_marks_paint_only_during_drag_or_hover() {
+        #[derive(Default)]
+        struct ModProbeApp {
+            seen_modifiers: Vec<Modifiers>,
+        }
+        impl Application for ModProbeApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::ModifiersChanged { modifiers } = event {
+                    self.seen_modifiers.push(modifiers);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, view: &mut crate::ViewBuilder<'_>) {
+                view.button(
+                    7001,
+                    unbound_widgets::ButtonDesc::new(
+                        Rect::new(0.0, 0.0, 200.0, 120.0),
+                        "DragTarget",
+                    ),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(ModProbeApp::default(), Vec2::new(320.0, 240.0));
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.dirty(), DirtyFlags::NONE);
+
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+
+        // 1. 非拖拽且非悬停场景下，修饰键变化仅更新快照，不派发事件且不标脏（杜绝全屏重绘风暴）。
+        assert_eq!(rt.notify_modifiers_changed(alt), DirtyFlags::NONE);
+        assert_eq!(rt.context().modifiers(), alt);
+        assert_eq!(rt.dirty(), DirtyFlags::NONE);
+        assert!(rt.app().seen_modifiers.is_empty());
+        assert_eq!(
+            rt.notify_modifiers_changed(Modifiers::default()),
+            DirtyFlags::NONE
+        );
+        assert_eq!(rt.dirty(), DirtyFlags::NONE);
+
+        // 2. 指针按下拖拽静止悬停期间，按放 Alt / Ctrl / Shift 必须派发 ModifiersChanged 并标 PAINT 脏。
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.dirty(), DirtyFlags::NONE);
+
+        let dirty_alt = rt.notify_modifiers_changed(alt);
+        assert!(dirty_alt.contains(DirtyFlags::PAINT));
+        assert!(rt.dirty().contains(DirtyFlags::PAINT));
+        let _ = rt.frame(0.0);
+
+        // 相同修饰键重复上报不得再次派发或标脏。
+        assert_eq!(rt.notify_modifiers_changed(alt), DirtyFlags::NONE);
+        assert_eq!(rt.dirty(), DirtyFlags::NONE);
+
+        let dirty_ctrl = rt.notify_modifiers_changed(ctrl);
+        assert!(dirty_ctrl.contains(DirtyFlags::PAINT));
+        let _ = rt.frame(0.0);
+
+        let dirty_shift = rt.notify_modifiers_changed(shift);
+        assert!(dirty_shift.contains(DirtyFlags::PAINT));
+        let _ = rt.frame(0.0);
+
+        let dirty_release = rt.notify_modifiers_changed(Modifiers::default());
+        assert!(dirty_release.contains(DirtyFlags::PAINT));
+        assert_eq!(
+            rt.app().seen_modifiers,
+            vec![alt, ctrl, shift, Modifiers::default()]
+        );
+
+        // 释放指针后退出拖拽态，再次切换修饰键不再触发重绘。
+        let _ = rt.pointer_up(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.notify_modifiers_changed(ctrl), DirtyFlags::NONE);
+        assert_eq!(rt.dirty(), DirtyFlags::NONE);
+
+        // 3. 外部系统文件悬停态下，指针静止按放修饰键同样立即派发并标脏，取消悬停后恢复静默。
+        let _ = rt.file_hover_at(
+            vec![std::path::PathBuf::from("demo.txt")],
+            Vec2::new(60.0, 60.0),
+            Modifiers::default(),
+        );
+        let _ = rt.frame(0.0);
+        let dirty_hover_alt = rt.notify_modifiers_changed(alt);
+        assert!(dirty_hover_alt.contains(DirtyFlags::PAINT));
+        assert_eq!(rt.app().seen_modifiers.last(), Some(&alt));
+
+        let _ = rt.file_hover_cancelled();
+        let _ = rt.frame(0.0);
+        assert_eq!(
+            rt.notify_modifiers_changed(Modifiers::default()),
+            DirtyFlags::NONE
+        );
+        assert_eq!(rt.dirty(), DirtyFlags::NONE);
+    }
+
+    #[test]
+    fn drag_proxy_view_prefers_local_texture_slot_over_inline_snapshot() {
+        let hud_spec = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+            effect: unbound_workspace::DropEffect::Copy,
+            item_count: 3,
+            target_label: Some("Archive".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let mut content =
+            DragProxyContent::with_texture_slot(hud_spec, 77, Vec2::new(140.0, 96.0), 3);
+        let mut rt = AppRuntime::new(DummyApp, Vec2::new(320.0, 180.0));
+        rt.set_drag_proxy_content(Some(content.clone()));
+        let _ = rt.frame(0.0);
+
+        let has_preview_image = rt
+            .host_primitives()
+            .iter()
+            .any(|p| p.prim_type() == unbound_gpu::PrimType::Image && p.border_token_or_tex == 77);
+        let has_hud_glyphs = rt
+            .host_primitives()
+            .iter()
+            .any(|p| p.prim_type() == unbound_gpu::PrimType::Glyph);
+        assert!(
+            has_preview_image,
+            "DragProxy must render local external texture slot 77 for offscreen snapshot preview"
+        );
+        assert!(
+            has_hud_glyphs,
+            "DragProxy must render real-time DragFeedbackHud glyphs alongside the snapshot texture"
+        );
+
+        // 同时保留 preview_snapshot 时，本地 preview_texture_slot 必须优先胜出。
+        content.preview_snapshot = Some(Arc::new(unbound_widgets::DragSnapshotComposite {
+            primitives: Vec::new(),
+            transforms: vec![unbound_gpu::GpuTransform::IDENTITY],
+            clips: Vec::new(),
+            payloads: Vec::new(),
+            content_size: Vec2::new(140.0, 96.0),
+            envelope_size: Vec2::new(140.0, 96.0),
+            feather: unbound_gpu::SnapshotFeather::NONE,
+            sampled_count: 1,
+            synthesized_backplate_count: 0,
+        }));
+        rt.set_drag_proxy_content(Some(content));
+        let _ = rt.frame(0.0);
+        assert!(
+            rt.host_primitives().iter().any(|p| {
+                p.prim_type() == unbound_gpu::PrimType::Image && p.border_token_or_tex == 77
+            }),
+            "local preview_texture_slot must take precedence over raw preview_snapshot"
         );
     }
 }
