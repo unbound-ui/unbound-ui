@@ -4,6 +4,7 @@ use super::EmitCtx;
 use crate::ActiveContextMenu;
 use crate::ActiveContextMenuItemMeta;
 use crate::ActiveContextMenuLevel;
+use crate::ActiveContextMenuQuickActionMeta;
 use crate::ActiveContextMenuSliderMeta;
 use crate::AppRuntime;
 use crate::Application;
@@ -196,10 +197,30 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
-        let quick_actions: Vec<(bool, unbound_widgets::MenuItemId)> = desc
+        let tooltip_delay_ms = unbound_widgets::TOOLTIP_DELAY_MS as u64;
+        let quick_actions: Vec<ActiveContextMenuQuickActionMeta> = desc
             .quick_actions
             .iter()
-            .map(|qa| (!state.disabled && qa.enabled, qa.id.clone()))
+            .enumerate()
+            .map(|(qa_idx, qa)| {
+                let enabled = !state.disabled && qa.enabled;
+                let rect = desc
+                    .quick_action_rect(qa_idx)
+                    .map(|r| r.translate(Vec2::new(0.0, -scroll_offset.y)))
+                    .unwrap_or(Rect::ZERO);
+                if enabled && qa.tooltip.as_deref().is_some_and(|t| !t.is_empty()) {
+                    let qa_key = unbound_widgets::menu_quick_action_node(entry.key, qa_idx);
+                    self.managed_tooltip
+                        .registered_anchors
+                        .insert(qa_key, tooltip_delay_ms);
+                }
+                ActiveContextMenuQuickActionMeta {
+                    enabled,
+                    id: qa.id.clone(),
+                    tooltip: qa.tooltip.clone(),
+                    rect,
+                }
+            })
             .collect();
         let mut levels = Vec::with_capacity(1 + open_submenu_path.len());
         levels.push(ActiveContextMenuLevel {
@@ -211,19 +232,31 @@ impl<A: Application> AppRuntime<A> {
                 .items
                 .iter()
                 .enumerate()
-                .map(|(idx, item)| ActiveContextMenuItemMeta {
-                    selectable: !state.disabled && item.selectable(),
-                    has_submenu: item.has_submenu(),
-                    keep_open: item.is_keep_open(),
-                    needs_lazy_load: item.needs_lazy_submenu_load(),
-                    id: item.id.clone(),
-                    slider: item.slider.as_ref().and_then(|spec| {
-                        desc.slider_track_rect_at(idx, scroll_offset.y)
-                            .map(|track_rect| ActiveContextMenuSliderMeta {
-                                track_rect,
-                                spec: spec.clone(),
-                            })
-                    }),
+                .map(|(idx, item)| {
+                    let selectable = !state.disabled && item.selectable();
+                    let rect = desc.item_rect(idx).translate(Vec2::new(0.0, -scroll_offset.y));
+                    if selectable && item.tooltip.as_deref().is_some_and(|t| !t.is_empty()) {
+                        let item_key = unbound_widgets::menu_item_node(entry.key, idx);
+                        self.managed_tooltip
+                            .registered_anchors
+                            .insert(item_key, tooltip_delay_ms);
+                    }
+                    ActiveContextMenuItemMeta {
+                        selectable,
+                        has_submenu: item.has_submenu(),
+                        keep_open: item.is_keep_open(),
+                        needs_lazy_load: item.needs_lazy_submenu_load(),
+                        id: item.id.clone(),
+                        tooltip: item.tooltip.clone(),
+                        rect,
+                        slider: item.slider.as_ref().and_then(|spec| {
+                            desc.slider_track_rect_at(idx, scroll_offset.y)
+                                .map(|track_rect| ActiveContextMenuSliderMeta {
+                                    track_rect,
+                                    spec: spec.clone(),
+                                })
+                        }),
+                    }
                 })
                 .collect(),
         });
@@ -323,20 +356,32 @@ impl<A: Application> AppRuntime<A> {
                     .items
                     .iter()
                     .enumerate()
-                    .map(|(idx, item)| ActiveContextMenuItemMeta {
-                        selectable: !state.disabled && item.selectable(),
-                        has_submenu: item.has_submenu(),
-                        keep_open: item.is_keep_open(),
-                        needs_lazy_load: item.needs_lazy_submenu_load(),
-                        id: item.id.clone(),
-                        slider: item.slider.as_ref().and_then(|spec| {
-                            sub_desc.slider_track_rect_at(idx, 0.0).map(|track_rect| {
-                                ActiveContextMenuSliderMeta {
-                                    track_rect,
-                                    spec: spec.clone(),
-                                }
-                            })
-                        }),
+                    .map(|(idx, item)| {
+                        let selectable = !state.disabled && item.selectable();
+                        let rect = sub_desc.item_rect(idx);
+                        if selectable && item.tooltip.as_deref().is_some_and(|t| !t.is_empty()) {
+                            let item_key = unbound_widgets::menu_item_node(panel_key, idx);
+                            self.managed_tooltip
+                                .registered_anchors
+                                .insert(item_key, tooltip_delay_ms);
+                        }
+                        ActiveContextMenuItemMeta {
+                            selectable,
+                            has_submenu: item.has_submenu(),
+                            keep_open: item.is_keep_open(),
+                            needs_lazy_load: item.needs_lazy_submenu_load(),
+                            id: item.id.clone(),
+                            tooltip: item.tooltip.clone(),
+                            rect,
+                            slider: item.slider.as_ref().and_then(|spec| {
+                                sub_desc.slider_track_rect_at(idx, 0.0).map(|track_rect| {
+                                    ActiveContextMenuSliderMeta {
+                                        track_rect,
+                                        spec: spec.clone(),
+                                    }
+                                })
+                            }),
+                        }
                     })
                     .collect(),
             });
@@ -354,6 +399,88 @@ impl<A: Application> AppRuntime<A> {
             inspect_item_index,
             inspect_origin,
         });
+    }
+
+    /// 当托管工具提示当前激活锚点命中活跃上下文菜单（含快捷栏与级联子菜单）时，
+    /// 发射置顶、鼠标穿透、不抢焦点且不触发外部点击误关闭的 `OverlayKind::Tooltip` 浮层；
+    /// 否则自动注销上一帧残留的上下文菜单工具提示浮层。
+    #[inline(never)]
+    pub(super) fn emit_active_context_menu_tooltip(&mut self) {
+        let active_tip = if self.ctx.window_focused {
+            self.managed_tooltip
+                .visible_anchor()
+                .filter(|&anchor| !self.has_tooltip_blocking_overlay_for_anchor(Some(anchor)))
+                .and_then(|anchor| {
+                    self.find_active_context_menu_tooltip_anchor(anchor)
+                        .map(|(_, text, rect)| (anchor, text.to_owned(), rect))
+                })
+        } else {
+            None
+        };
+
+        let Some((active_anchor, tooltip_text, anchor_rect)) = active_tip else {
+            if let Some(prev_key) = self.active_context_menu_tooltip_overlay.take() {
+                let _ = self
+                    .overlays
+                    .close(prev_key, &mut self.focus, self.collector.focus_tree());
+                self.overlays.clear_dismissed(prev_key);
+            }
+            return;
+        };
+
+        let tip_key = mix_key(active_anchor, 0x5454_4950);
+        if let Some(prev_key) = self.active_context_menu_tooltip_overlay {
+            if prev_key != tip_key {
+                let _ = self
+                    .overlays
+                    .close(prev_key, &mut self.focus, self.collector.focus_tree());
+                self.overlays.clear_dismissed(prev_key);
+            }
+        }
+
+        let viewport_rect = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
+        let raster_scale = self.ctx.effective_scale;
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale,
+            caret_blink_visible: true,
+        };
+        let mut tip_desc =
+            unbound_widgets::TooltipDesc::labeled(anchor_rect, viewport_rect, tooltip_text)
+                .measured_with_text_ctx(&mut text_ctx);
+        let tip_z_base = crate::ViewBuilder::overlay_layer_z(
+            unbound_widgets::overlay::OverlayKind::Tooltip,
+            0,
+        );
+        tip_desc.z = tip_z_base.saturating_add(tip_desc.z.min(100));
+        let bounds = tip_desc.rect();
+        let (mut tip_out, _) = tip_desc.render_with_text_ctx(
+            tip_key,
+            active_anchor,
+            unbound_widgets::ControlState::default(),
+            &mut text_ctx,
+        );
+        // 严格保证鼠标穿透与不可聚焦，绝不抢焦或触发菜单外部点击误关闭。
+        tip_out.hit = None;
+        tip_out.sub_hits.clear();
+        tip_out.focusable = false;
+        push_resolved_widget_output(
+            &mut self.collector,
+            tip_key,
+            tip_out,
+            &mut self.icon_atlas,
+            &mut text_ctx,
+            raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+        );
+        let mut entry =
+            unbound_widgets::overlay::OverlayEntry::tooltip(tip_key, active_anchor, bounds);
+        // 由 `active_context_menu_tooltip_overlay` 精确托管生命周期，避免声明式锚点裁剪误删。
+        entry.lifecycle_anchor = None;
+        let _ = self.overlays.open(entry, &mut self.focus);
+        self.active_context_menu_tooltip_overlay = Some(tip_key);
     }
 
     /// 发射全局命令面板及其结果项命中区。

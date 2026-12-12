@@ -37,10 +37,10 @@ pub const MENU_LAYER: u8 = PORTAL_LAYER;
 /// WinUI `MenuFlyoutItemThemePadding = 11,8,11,9` 叠加 20px 行高即 37px，
 /// 与下拉框选中项行高 [`crate::select::SELECT_ROW_HEIGHT`] 保持一致。
 pub const MENU_ITEM_HEIGHT: f32 = 37.0;
-/// Win11 上下文菜单默认项高（`32px`）。
-pub const CONTEXT_MENU_ITEM_HEIGHT: f32 = 32.0;
-/// 菜单面板四边内边距（`4px`）。
-pub const MENU_PANEL_PADDING: f32 = 4.0;
+/// Win11 上下文菜单默认项高（`36px`）。
+pub const CONTEXT_MENU_ITEM_HEIGHT: f32 = 36.0;
+/// 菜单面板四边内边距（`6px`）。
+pub const MENU_PANEL_PADDING: f32 = 6.0;
 /// 菜单项高亮胶囊圆角（`4px`）。
 pub const MENU_ITEM_RADIUS: f32 = 4.0;
 /// 菜单项前置图标槽尺寸（`16×16px`）。
@@ -78,13 +78,13 @@ pub const MENU_MIN_LABEL_WIDTH: f32 = 56.0;
 /// 左侧主文案与右侧快捷键提示之间的最小水平间距（逻辑像素）。
 pub const MENU_LABEL_SHORTCUT_GAP: f32 = 12.0;
 /// Win11 24H2 顶部横向快捷操作栏高度（逻辑像素）。
-pub const MENU_QUICK_BAR_HEIGHT: f32 = 48.0;
-/// 顶部快捷操作按钮图标尺寸（`16×16px`）。
-pub const MENU_QUICK_ACTION_ICON_SIZE: f32 = 16.0;
-/// 顶部快捷操作按钮文字标签字号（`11px`）。
-pub const MENU_QUICK_ACTION_LABEL_SIZE: f32 = 11.0;
+pub const MENU_QUICK_BAR_HEIGHT: f32 = 56.0;
+/// 顶部快捷操作按钮图标尺寸（`18×18px`）。
+pub const MENU_QUICK_ACTION_ICON_SIZE: f32 = 18.0;
+/// 顶部快捷操作按钮文字标签字号（`12px`）。
+pub const MENU_QUICK_ACTION_LABEL_SIZE: f32 = 12.0;
 /// 顶部快捷操作按钮最小逻辑宽度（逻辑像素）。
-pub const MENU_QUICK_ACTION_MIN_WIDTH: f32 = 44.0;
+pub const MENU_QUICK_ACTION_MIN_WIDTH: f32 = 60.0;
 /// 菜单嵌入式滑块行默认高度（`52px`：上半行 24px 标签与尾标 + 下半行 28px 轨道与拇指）。
 pub const MENU_SLIDER_ITEM_HEIGHT: f32 = 52.0;
 /// 菜单嵌入式滑块上半行标签区高度（`24px`）。
@@ -304,6 +304,21 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
         }
     }
     width.clamp(min_w, max_w)
+}
+
+/// 估算顶部快捷操作按钮单行短标签在 [`MENU_QUICK_ACTION_LABEL_SIZE`] 下的逻辑宽度（逻辑像素）。
+#[must_use]
+pub fn measure_quick_action_label_width(label: &str) -> f32 {
+    label
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii() {
+                MENU_QUICK_ACTION_LABEL_SIZE * 0.58
+            } else {
+                MENU_QUICK_ACTION_LABEL_SIZE
+            }
+        })
+        .sum()
 }
 
 /// 单个菜单项的预塑形字形与交互状态。
@@ -1222,8 +1237,8 @@ impl MenuDesc {
         }
     }
 
-    /// 创建符合 Win11 上下文菜单密度的描述符（无标题头、`item_height = CONTEXT_MENU_ITEM_HEIGHT (32.0)`、
-    /// 上下 `MENU_PANEL_PADDING (4.0)` 内边距、`MENU_SEPARATOR_HEIGHT (9.0)` 分隔线与 Win11 亚克力毛玻璃底板）。
+    /// 创建符合 Win11 上下文菜单密度的描述符（无标题头、`item_height = CONTEXT_MENU_ITEM_HEIGHT (36.0)`、
+    /// 上下 `MENU_PANEL_PADDING (6.0)` 内边距、`MENU_SEPARATOR_HEIGHT (9.0)` 分隔线与 Win11 亚克力毛玻璃底板）。
     #[must_use]
     pub fn context_menu(rect: Rect, items: Vec<MenuItem>) -> Self {
         Self {
@@ -2015,7 +2030,7 @@ pub fn emit_menu_with_rows_and_quick_actions(
                 let icon_y = if action.label.is_empty() {
                     pill.origin.y + (pill.height() - MENU_QUICK_ACTION_ICON_SIZE) * 0.5
                 } else {
-                    pill.origin.y + 5.0
+                    pill.origin.y + 7.0
                 };
                 let icon_rect = Rect::new(
                     pill.origin.x + (pill.width() - MENU_QUICK_ACTION_ICON_SIZE) * 0.5,
@@ -2649,7 +2664,7 @@ pub fn emit_menu_with_quick_actions_text_ctx(
             shaped_quick_labels.push(Vec::new());
             continue;
         }
-        let label_rect = Rect::new(pill_x + 2.0, pill_y + 24.0, max_w, 16.0);
+        let label_rect = Rect::new(pill_x + 2.0, pill_y + 28.0, max_w, 18.0);
         shaped_quick_labels.push(text_ctx.shape_line(
             &fitted,
             label_rect,
@@ -3740,5 +3755,20 @@ mod tests {
                 .any(|p| { p.fill_token_or_uv == u32::from(Token::SLIDER_THUMB_DISK.raw()) })
         );
         assert_eq!(desc.item_a11y(0).expect("slider a11y").role, Role::Slider);
+    }
+
+    #[test]
+    fn context_menu_win11_size_tokens_match_baseline() {
+        assert_eq!(CONTEXT_MENU_ITEM_HEIGHT, 36.0);
+        assert_eq!(MENU_PANEL_PADDING, 6.0);
+        assert_eq!(MENU_QUICK_BAR_HEIGHT, 56.0);
+        assert_eq!(MENU_QUICK_ACTION_ICON_SIZE, 18.0);
+        assert_eq!(MENU_QUICK_ACTION_LABEL_SIZE, 12.0);
+        assert_eq!(MENU_QUICK_ACTION_MIN_WIDTH, 60.0);
+        // 5 项快捷按钮最小保底总宽 = 5 * 60 + 6 * 2 = 312px。
+        assert_eq!(
+            5.0 * MENU_QUICK_ACTION_MIN_WIDTH + MENU_PANEL_PADDING * 2.0,
+            312.0
+        );
     }
 }

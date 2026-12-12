@@ -1423,6 +1423,15 @@ impl OverlayStack {
             .max_by_key(|entry| self.key_of(entry))
     }
 
+    /// 返回当前可见且非纯展示 `Tooltip` 的最顶层浮层条目。
+    #[must_use]
+    pub fn top_non_tooltip(&self) -> Option<&OverlayEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.anchor_clipped && entry.kind != OverlayKind::Tooltip)
+            .max_by_key(|entry| self.key_of(entry))
+    }
+
     /// 锚点仍在裁剪区域内的所有条目。
     ///
     /// 绘制时遍历此方法而非 [`Self::entries`]，以便锚点被裁剪时隐藏弹窗但保留在栈中。
@@ -1599,7 +1608,8 @@ impl OverlayStack {
     /// 返回当前最顶层可见浮层的外部点击穿透策略（默认 `false`）。
     #[must_use]
     pub fn top_pass_through_outside_pointer(&self) -> bool {
-        self.top()
+        self.top_non_tooltip()
+            .or_else(|| self.top())
             .is_some_and(|entry| entry.pass_through_outside_pointer)
     }
 

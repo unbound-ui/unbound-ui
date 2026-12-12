@@ -954,8 +954,16 @@ impl ContextMenuState {
         let max_w = max_width.max(min_w);
         let mut width = measure_menu_width(&desc.items, min_w, max_w);
         if !desc.quick_actions.is_empty() {
-            let qa_min_w = desc.quick_actions.len() as f32 * MENU_QUICK_ACTION_MIN_WIDTH
-                + MENU_PANEL_PADDING * 2.0;
+            let per_cell_min_w = desc
+                .quick_actions
+                .iter()
+                .map(|action| {
+                    let label_w = crate::menu::measure_quick_action_label_width(&action.label);
+                    MENU_QUICK_ACTION_MIN_WIDTH.max(label_w + 16.0)
+                })
+                .fold(MENU_QUICK_ACTION_MIN_WIDTH, f32::max);
+            let qa_min_w =
+                desc.quick_actions.len() as f32 * per_cell_min_w + MENU_PANEL_PADDING * 2.0;
             width = width.max(qa_min_w).clamp(min_w, max_w);
         }
         let size = Vec2::new(width, desc.content_height());
@@ -1536,6 +1544,85 @@ mod tests {
         assert_eq!(
             svc.last_dismiss_reason(),
             Some(ContextMenuDismissReason::Activated)
+        );
+    }
+
+    #[test]
+    fn desc_at_auto_width_enforces_win11_quick_bar_floor_and_label_padding() {
+        let mut state = ContextMenuState::new();
+        state.open_at(Vec2::new(40.0, 40.0), None);
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+        // 5 项短标签快捷按钮应保底 5 * 60 + 6 * 2 = 312px。
+        let short_actions = vec![
+            MenuQuickAction::new("qa.cut", "Cut", crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.copy", "Copy", crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.ren", "Edit", crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.pin", "Pin", crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.del", "Del", crate::WidgetIcon::None),
+        ];
+        let short_desc = state.desc_at_auto_width(
+            MenuDesc::context_menu(Rect::ZERO, vec![MenuItem::action("Open").with_id("open")])
+                .with_quick_actions(short_actions),
+            180.0,
+            480.0,
+            viewport,
+        );
+        assert!(
+            (short_desc.rect.width() - 312.0).abs() < 0.01,
+            "5 short quick actions must enforce 312px floor, got {}",
+            short_desc.rect.width()
+        );
+
+        // 4 字中文短标签（4 * 12 + 16 = 64px/格 -> 5 * 64 + 12 = 332px），单格可用文本宽严格大于标签宽，零截断。
+        let cjk_four = "\u{590D}\u{5236}\u{8DEF}\u{5F84}";
+        let cjk_actions = vec![
+            MenuQuickAction::new("qa.1", "\u{526A}\u{5207}", crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.2", "\u{590D}\u{5236}", crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.3", "\u{91CD}\u{547D}\u{540D}", crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.4", cjk_four, crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.5", "\u{5220}\u{9664}", crate::WidgetIcon::None),
+        ];
+        let cjk_desc = state.desc_at_auto_width(
+            MenuDesc::context_menu(Rect::ZERO, vec![MenuItem::action("Open").with_id("open")])
+                .with_quick_actions(cjk_actions),
+            180.0,
+            480.0,
+            viewport,
+        );
+        assert!(
+            cjk_desc.rect.width() >= 332.0 - 0.01,
+            "4-char CJK quick label must expand panel to >= 332px, got {}",
+            cjk_desc.rect.width()
+        );
+        let cjk_cell = cjk_desc.quick_action_rect(3).expect("4th quick action cell");
+        let usable_label_w = cjk_cell.width() - 8.0;
+        let measured_cjk_w = crate::menu::measure_quick_action_label_width(cjk_four);
+        assert!(
+            usable_label_w >= measured_cjk_w + 8.0 - 0.01,
+            "4-char CJK label must fit without ellipsis: usable={usable_label_w}, measured={measured_cjk_w}"
+        );
+
+        // 宽英文标签按实测宽 + 16px 自动扩张，同样不截断。
+        let wide_label = "Copy Full Path";
+        let wide_actions = vec![
+            MenuQuickAction::new("qa.a", "Cut", crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.b", wide_label, crate::WidgetIcon::None),
+            MenuQuickAction::new("qa.c", "Delete", crate::WidgetIcon::None),
+        ];
+        let wide_desc = state.desc_at_auto_width(
+            MenuDesc::context_menu(Rect::ZERO, vec![MenuItem::action("Open").with_id("open")])
+                .with_quick_actions(wide_actions),
+            180.0,
+            600.0,
+            viewport,
+        );
+        let wide_cell = wide_desc.quick_action_rect(1).expect("wide quick action cell");
+        let measured_wide_w = crate::menu::measure_quick_action_label_width(wide_label);
+        assert!(
+            wide_cell.width() >= measured_wide_w + 16.0 - 0.01,
+            "wide ASCII quick label must expand cell width: cell={}, measured={measured_wide_w}",
+            wide_cell.width()
         );
     }
 }

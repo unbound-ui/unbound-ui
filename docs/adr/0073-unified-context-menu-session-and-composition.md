@@ -2,7 +2,7 @@
 
 - **状态**：已采纳（Accepted）
 - **日期**：2026-12-04
-- **关联 Issue**：#679
+- **关联 Issue**：#679, #1287, #1289
 
 ## 背景与问题
 
@@ -30,6 +30,17 @@
 
 - 在 `unbound_widgets::context_menu` 中提供泛型 `MenuSection`、`MenuContribution`、`MenuContributor<Ctx>` 与 `MenuComposer<Ctx>`。
 - 任意宿主可按上下文类型 `Ctx` 注册共享贡献者与视图专属贡献者；`compose(&ctx)` 确定性排序、在非空相邻分组间自动插入分隔符，并递归清理首尾及连续重复分隔符。
+
+### 第三层：Win11 尺寸 Token 基准与双向托管工具提示契约（#1289）
+
+- **Win11 视觉尺寸基准与快捷标签防截断测宽**：
+  - 统一上下文菜单尺寸常量：`CONTEXT_MENU_ITEM_HEIGHT = 36.0`、`MENU_PANEL_PADDING = 6.0`、`MENU_QUICK_BAR_HEIGHT = 56.0`（同步适配快捷按钮图标顶距 `+7.0` 与标签顶距 `+28.0`）、`MENU_QUICK_ACTION_ICON_SIZE = 18.0`、`MENU_QUICK_ACTION_LABEL_SIZE = 12.0`、`MENU_QUICK_ACTION_MIN_WIDTH = 60.0`（5 项快捷按钮保底面板宽 `312.0` px）。
+  - `ContextMenuState::desc_at_auto_width` 在保底最小宽之上，结合 `measure_quick_action_label_width(&action.label) + 16.0` 计算单格最小宽，确保 4 字中文短标签及宽英文标签在面板中完整展示不截断。
+- **上下文菜单双向托管工具提示全链路**：
+  - `layout_pending/overlays.rs` 在发射根菜单及全部展开的级联子菜单时透传 `MenuQuickAction.tooltip` / `MenuItem.tooltip` 与锚点矩形，并将携带非空提示的启用快捷按钮节点（`menu_quick_action_node`）与可选菜单项节点（`menu_item_node`）登记至 `managed_tooltip.registered_anchors`。
+  - `has_tooltip_blocking_overlay_for_anchor` 在存在活跃上下文菜单时仅放行归属于当前活跃菜单（含级联子菜单）且未被更高非 Tooltip 浮层遮挡的子热区锚点，对菜单外部所有底层主窗控件继续严格屏蔽。
+  - 命中显示时由运行时发射 `OverlayKind::Tooltip` 浮层：`z` 严格位于 `ZBand::TOP_MOST_BASE`（高于活跃 `OverlayKind::Menu` 顶层）、`click_through = true`、剥离命中区与不可聚焦、不抢焦点，且 `pointer_hits_top_light_dismiss_overlay_subtree` / `top_pass_through_outside_pointer` 跳过纯展示 Tooltip，确保点击菜单项、级联子菜单或 `keep_open` 开关行绝不触发 `ClickOutside` 误关闭。
+  - 菜单关闭、滚轮滚动或切换级联子菜单时同步隐藏当前工具提示并注销对应浮层。
 
 ## 权衡与兼容性
 

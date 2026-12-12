@@ -13860,6 +13860,18 @@ struct ActiveContextMenuSliderDrag {
     last_value: f32,
 }
 
+/// 顶部快捷操作按钮的交互与工具提示元数据快照。
+struct ActiveContextMenuQuickActionMeta {
+    /// 是否启用可交互。
+    enabled: bool,
+    /// 稳定语义标识。
+    id: unbound_widgets::MenuItemId,
+    /// 可选悬停工具提示文本。
+    tooltip: Option<String>,
+    /// 快捷按钮在视口中的锚点矩形（已计入滚动偏移）。
+    rect: Rect,
+}
+
 /// 单条上下文菜单项的交互元数据快照。
 struct ActiveContextMenuItemMeta {
     /// 是否可交互选中。
@@ -13872,6 +13884,10 @@ struct ActiveContextMenuItemMeta {
     needs_lazy_load: bool,
     /// 稳定语义标识（供懒加载事件派发）。
     id: Option<unbound_widgets::MenuItemId>,
+    /// 可选悬停工具提示文本。
+    tooltip: Option<String>,
+    /// 菜单项在视口中的锚点矩形（已计入滚动偏移）。
+    rect: Rect,
     /// 若为嵌入式滑块行，记录其轨道几何与规格快照。
     slider: Option<ActiveContextMenuSliderMeta>,
 }
@@ -13898,8 +13914,8 @@ struct ActiveContextMenu {
     session_token: unbound_widgets::SessionToken,
     /// 根菜单面板的节点键（用于反解顶部快捷操作按钮热区）。
     root_panel_key: u64,
-    /// 顶部快捷操作按钮状态列表：`(enabled, id)`。
-    quick_actions: Vec<(bool, unbound_widgets::MenuItemId)>,
+    /// 顶部快捷操作按钮交互与工具提示元数据列表。
+    quick_actions: Vec<ActiveContextMenuQuickActionMeta>,
     /// 当前展开的级联子菜单路径（支持多级嵌套）。
     open_submenu_path: Vec<usize>,
     /// 所有已展开层级的面板快照（索引 0 为根菜单，索引 `d` 为第 `d` 级子菜单）。
@@ -14208,6 +14224,8 @@ pub struct AppRuntime<A: Application> {
     dismissed_select_popups: FxHashSet<u64>,
     /// 本帧已挂载的上下文菜单项与级联子菜单面板表，用于悬停展开与点击反解。
     active_context_menus: Vec<ActiveContextMenu>,
+    /// 本帧由上下文菜单托管工具提示管线挂载的 `OverlayKind::Tooltip` 浮层键。
+    active_context_menu_tooltip_overlay: Option<u64>,
     /// 跨帧持久化的上下文菜单级联子菜单展开路径（按 `owner_key` 索引）。
     context_menu_submenu_paths: FxHashMap<u64, Vec<usize>>,
     /// 当前正在拖拽的上下文菜单嵌入式滑块捕获会话（拖拽期间阻止外点关闭）。
@@ -14482,6 +14500,7 @@ impl<A: Application> AppRuntime<A> {
             search_box_hover_popovers: FxHashMap::default(),
             dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
+            active_context_menu_tooltip_overlay: None,
             context_menu_submenu_paths: FxHashMap::default(),
             active_context_menu_slider_drag: None,
             suppress_context_menu_slider_click: false,
@@ -16166,9 +16185,56 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    fn has_tooltip_blocking_overlay_for_anchor(&self, anchor: Option<u64>) -> bool {
-        if !self.active_select_popups.is_empty() || !self.active_context_menus.is_empty() {
+    /// 查找锚点是否属于当前活跃上下文菜单（含顶部快捷操作栏与级联子菜单）且携带非空工具提示。
+    pub(crate) fn find_active_context_menu_tooltip_anchor(
+        &self,
+        anchor: u64,
+    ) -> Option<(u64, &str, Rect)> {
+        for menu in self.active_context_menus.iter().rev() {
+            for (idx, qa) in menu.quick_actions.iter().enumerate() {
+                if qa.enabled
+                    && unbound_widgets::menu_quick_action_node(menu.root_panel_key, idx) == anchor
+                {
+                    if let Some(text) = qa.tooltip.as_deref().filter(|t| !t.is_empty()) {
+                        return Some((menu.owner_key, text, qa.rect));
+                    }
+                    return None;
+                }
+            }
+            for level in menu.levels.iter().rev() {
+                for (idx, meta) in level.items.iter().enumerate() {
+                    if meta.selectable
+                        && unbound_widgets::menu_item_node(level.panel_key, idx) == anchor
+                    {
+                        if let Some(text) = meta.tooltip.as_deref().filter(|t| !t.is_empty()) {
+                            return Some((menu.owner_key, text, meta.rect));
+                        }
+                        return None;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn has_tooltip_blocking_overlay_for_anchor(&self, anchor: Option<u64>) -> bool {
+        if !self.active_select_popups.is_empty() {
             return true;
+        }
+        if !self.active_context_menus.is_empty() {
+            let Some((menu_owner_key, _, _)) =
+                anchor.and_then(|a| self.find_active_context_menu_tooltip_anchor(a))
+            else {
+                // 上下文菜单打开期间，继续屏蔽菜单外部所有底层主窗控件的工具提示。
+                return true;
+            };
+            let entries = self.overlays.stack().entries();
+            let Some(menu_idx) = entries.iter().position(|e| e.node == menu_owner_key) else {
+                return true;
+            };
+            return entries[menu_idx + 1..]
+                .iter()
+                .any(|e| e.kind != unbound_widgets::overlay::OverlayKind::Tooltip);
         }
         for entry in self.overlays.stack().entries() {
             if entry.kind == unbound_widgets::overlay::OverlayKind::Tooltip {
@@ -17941,6 +18007,9 @@ impl<A: Application> AppRuntime<A> {
                 for &node in &closed_nodes {
                     self.context_menu_submenu_paths.remove(&node);
                     self.context_menu_lazy_dispatched.remove(&node);
+                    if self.active_context_menu_tooltip_overlay == Some(node) {
+                        self.active_context_menu_tooltip_overlay = None;
+                    }
                 }
                 self.sync_focus_context();
                 self.sync_overlay_context();
@@ -20357,7 +20426,6 @@ impl<A: Application> AppRuntime<A> {
                 &workspace_pending_ranges,
             );
             // 帧级声明式排除区统一在 `layout_pending` 首趟 Taffy 求解后实时解析并无条件刷新。
-            self.reconcile_managed_tooltip_after_view();
             let vanished: Vec<(u64, NodeId)> = self
                 .node_keys
                 .iter()
@@ -20387,6 +20455,8 @@ impl<A: Application> AppRuntime<A> {
             self.viewport_3d_toolbar_nodes.clear();
             self.viewport_3d_stats_toggle_nodes.clear();
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
+            // 上下文菜单（含级联子菜单）的托管工具提示锚点在 `layout_pending` 阶段登记，因此统一在布局发射后对账。
+            self.reconcile_managed_tooltip_after_view();
             // 原生越界弹出窗检测放在 `layout_pending` 之后，确保直接使用本帧单帧自适应测量落位后的精确边界。
             self.sync_native_popups();
             self.register_docked_devtools_focus_scope();
@@ -22337,7 +22407,7 @@ impl<A: Application> AppRuntime<A> {
     /// 当浮层内部控件的实际布局区域超出声明的 `OverlayEntry::bounds` 时，
     /// 指针按下若仍落在该浮层的渲染子树内，不应被误判为外部点击而提前关闭浮层。
     fn pointer_hits_top_light_dismiss_overlay_subtree(&self, pos: Vec2) -> bool {
-        let Some(top) = self.overlays.stack().top() else {
+        let Some(top) = self.overlays.stack().top_non_tooltip() else {
             return false;
         };
         if !top.kind.light_dismiss() {
@@ -24316,6 +24386,13 @@ impl<A: Application> AppRuntime<A> {
             self.sync_focus_context();
         }
         self.sync_overlay_context();
+        let _ = self.dismiss_managed_tooltip(false);
+        if let Some(tip_key) = self.active_context_menu_tooltip_overlay.take() {
+            let _ = self
+                .overlays
+                .close(tip_key, &mut self.focus, self.collector.focus_tree());
+            self.overlays.clear_dismissed(tip_key);
+        }
         for &node in &closed {
             self.context_menu_submenu_paths.remove(&node);
             if self
@@ -24339,11 +24416,11 @@ impl<A: Application> AppRuntime<A> {
         target: u64,
     ) -> Option<(u64, unbound_widgets::MenuItemId)> {
         for menu in self.active_context_menus.iter().rev() {
-            for (idx, (enabled, id)) in menu.quick_actions.iter().enumerate() {
-                if *enabled
+            for (idx, qa) in menu.quick_actions.iter().enumerate() {
+                if qa.enabled
                     && target == unbound_widgets::menu_quick_action_node(menu.root_panel_key, idx)
                 {
-                    return Some((menu.owner_key, id.clone()));
+                    return Some((menu.owner_key, qa.id.clone()));
                 }
             }
         }
@@ -24417,6 +24494,8 @@ impl<A: Application> AppRuntime<A> {
         };
         if let Some((owner_key, _)) = self.resolve_context_menu_quick_action(target) {
             if self.context_menu_submenu_paths.remove(&owner_key).is_some() {
+                let _ = self.dismiss_managed_tooltip(false);
+                self.managed_tooltip.last_hidden_ms = None;
                 self.force_rebuild = true;
                 let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
                 self.mark(dirty);
@@ -24454,6 +24533,8 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 self.context_menu_submenu_paths.insert(owner_key, next_path);
             }
+            let _ = self.dismiss_managed_tooltip(false);
+            self.managed_tooltip.last_hidden_ms = None;
             self.force_rebuild = true;
             dirty = dirty.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
         }
