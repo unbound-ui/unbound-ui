@@ -113,6 +113,22 @@ fn facade_reexports_custom_viewport_pass_v2_and_collects_factories() {
 #[test]
 fn facade_viewport_pass_factory_survives_device_lost_recovery() {
     use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use unbound_gpu::{Camera, PassLayer, SceneUpload};
+
+    let empty_scene = |generation: u64| SceneUpload {
+        primitives: &[],
+        transforms: &[],
+        clips: &[],
+        payloads: &[],
+        generation,
+        camera: Camera::ui((160.0, 120.0), 1.0),
+        key_prefix: (PassLayer::Ui as u64) << 56,
+        dirty_ranges: &[],
+        aux_changed: false,
+        backdrops: &[],
+        canvas_camera: None,
+        canvas_primitive_count: 0,
+    };
 
     let events = Arc::new(Mutex::new(Vec::<String>::new()));
     let next_gen = Arc::new(AtomicU32::new(0));
@@ -146,12 +162,8 @@ fn facade_viewport_pass_factory_survives_device_lost_recovery() {
         renderer
             .sync_viewport_target(id, desc, Some((32, 24)))
             .expect("sync before recovery");
-    }
-    let _ = harness.render_frame(1.0 / 60.0).expect("render before");
-    {
-        let (_, renderer) = harness.runtime_and_renderer_mut();
+        renderer.render(&empty_scene(1)).expect("render before");
         let rb = renderer
-            .expect("renderer")
             .readback_viewport_rgba8(id)
             .expect("readback before");
         let px = &rb.rgba8[0..4];
@@ -179,12 +191,8 @@ fn facade_viewport_pass_factory_survives_device_lost_recovery() {
         renderer
             .sync_viewport_target(id, desc, Some((32, 24)))
             .expect("sync after recovery");
-    }
-    let _ = harness.render_frame(1.0 / 60.0).expect("render after");
-    {
-        let (_, renderer) = harness.runtime_and_renderer_mut();
+        renderer.render(&empty_scene(2)).expect("render after");
         let rb = renderer
-            .expect("renderer")
             .readback_viewport_rgba8(id)
             .expect("readback after");
         let px = &rb.rgba8[0..4];

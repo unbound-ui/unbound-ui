@@ -422,8 +422,8 @@ mod l3_offscreen {
                     .usage(ash::vk::BufferUsageFlags::UNIFORM_BUFFER)
                     .sharing_mode(ash::vk::SharingMode::EXCLUSIVE);
                 // SAFETY: `dev.device` 在宿主生命周期内有效，创建的缓冲在 `on_detach` 中配对销毁。
-                let buf = unsafe { dev.device.create_buffer(&info, None) }
-                    .map_err(GpuError::Vulkan)?;
+                let buf =
+                    unsafe { dev.device.create_buffer(&info, None) }.map_err(GpuError::Vulkan)?;
                 dev.with_single_time_cmd(|_device, _cmd| Ok(()))?;
                 self.scratch_buf = Some(buf);
                 self.events.lock().expect("lock").push(format!(
