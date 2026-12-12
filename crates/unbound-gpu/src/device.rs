@@ -857,6 +857,8 @@ pub struct GpuConfig {
     pub gpu_assisted_validation: bool,
     /// 物理设备路由模式（默认 `Auto`，可由 `UNBOUND_TEST_GPU` 覆盖）。
     pub test_gpu_mode: TestGpuMode,
+    /// 磁盘 `VkPipelineCache` 持久化路径；为 `None` 时默认落盘至操作系统标准本地缓存目录下的 `unbound-ui` 专属路径。
+    pub pipeline_cache_path: Option<std::path::PathBuf>,
 }
 
 impl Default for GpuConfig {
@@ -867,11 +869,12 @@ impl Default for GpuConfig {
             instance_extensions: Vec::new(),
             device_extensions: Vec::new(),
             frames_in_flight: 2,
-            pool_capacity: 64 << 20,
+            pool_capacity: 8 << 20,
             ring_capacity: 4 << 20,
             prefer_discrete: true,
             gpu_assisted_validation: false,
             test_gpu_mode: TestGpuMode::Auto,
+            pipeline_cache_path: None,
         }
     }
 }
@@ -1050,6 +1053,16 @@ pub struct Gpu {
     graphics_queue_lock: std::sync::Mutex<()>,
     /// 保护设备级一次性命令池分配与释放的互斥锁。
     single_time_lock: std::sync::Mutex<()>,
+    /// 进程级磁盘持久化 `VkPipelineCache` 句柄，供所有 Tier 0 / Tier 1 管线共享。
+    pipeline_cache: vk::PipelineCache,
+    /// 当前物理设备与编译期着色器对应的五元组管线缓存失效键。
+    pipeline_cache_key: crate::pipeline_cache::PipelineCacheKey,
+    /// 磁盘管线缓存落盘路径（`None` 表示跳过磁盘持久化）。
+    pipeline_cache_path: Option<std::path::PathBuf>,
+    /// 启动阶段是否成功命中有效的磁盘管线缓存。
+    pipeline_cache_hit: bool,
+    /// 串行化 `flush_pipeline_cache` 原子写盘，避免后台预热与退出路径并发写盘冲突。
+    pipeline_cache_save_lock: std::sync::Mutex<()>,
     /// 标记设备是否已执行销毁，保证显式 `destroy` 与 `Drop` 路径均幂等。
     destroyed: std::sync::atomic::AtomicBool,
     pub config: GpuConfig,
@@ -2234,6 +2247,39 @@ impl Gpu {
         #[cfg(not(windows))]
         let device_luid: Option<PhysicalDeviceLuid> = None;
 
+        let pipeline_cache_key = crate::pipeline_cache::PipelineCacheKey::from_properties(
+            &properties,
+            crate::pipeline_cache::spirv_fingerprint(),
+        );
+        let pipeline_cache_path = config
+            .pipeline_cache_path
+            .clone()
+            .or_else(crate::pipeline_cache::default_pipeline_cache_path);
+        let loaded_cache = pipeline_cache_path
+            .as_deref()
+            .map_or(crate::pipeline_cache::CacheLoadOutcome::Miss, |path| {
+                crate::pipeline_cache::load_pipeline_cache_blob(path, &pipeline_cache_key)
+            });
+        let (pipeline_cache, pipeline_cache_hit) = if loaded_cache.is_hit() {
+            let create_info =
+                vk::PipelineCacheCreateInfo::default().initial_data(loaded_cache.as_bytes());
+            match device.create_pipeline_cache(&create_info, None) {
+                Ok(cache) => (cache, true),
+                // 驱动拒绝已加载数据时静默丢弃并重建空缓存，避免阻塞启动。
+                Err(_) => {
+                    let fallback = device
+                        .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
+                        .map_err(GpuError::Vulkan)?;
+                    (fallback, false)
+                }
+            }
+        } else {
+            let cache = device
+                .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
+                .map_err(GpuError::Vulkan)?;
+            (cache, false)
+        };
+
         let lifetime = DeviceLifetime {
             device: device.clone(),
             alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -2267,6 +2313,11 @@ impl Gpu {
             command_pool,
             graphics_queue_lock: std::sync::Mutex::new(()),
             single_time_lock: std::sync::Mutex::new(()),
+            pipeline_cache,
+            pipeline_cache_key,
+            pipeline_cache_path,
+            pipeline_cache_hit,
+            pipeline_cache_save_lock: std::sync::Mutex::new(()),
             destroyed: std::sync::atomic::AtomicBool::new(false),
             config,
             lifetime,
@@ -2776,17 +2827,88 @@ impl Gpu {
         }
     }
 
+    /// 返回设备共享的 `VkPipelineCache` 句柄，供所有图形与计算管线复用。
+    #[must_use]
+    pub const fn pipeline_cache(&self) -> vk::PipelineCache {
+        self.pipeline_cache
+    }
+
+    /// 启动阶段是否成功命中有效的磁盘 `VkPipelineCache`（供 `StartupTrace` 记录）。
+    #[must_use]
+    pub const fn pipeline_cache_hit(&self) -> bool {
+        self.pipeline_cache_hit
+    }
+
+    /// 返回当前设备对应的五元组管线缓存失效键。
+    #[must_use]
+    pub const fn pipeline_cache_key(&self) -> crate::pipeline_cache::PipelineCacheKey {
+        self.pipeline_cache_key
+    }
+
+    /// 返回当前生效的磁盘管线缓存路径（若有）。
+    #[must_use]
+    pub fn pipeline_cache_path(&self) -> Option<&std::path::Path> {
+        self.pipeline_cache_path.as_deref()
+    }
+
+    /// 将当前驱动 `VkPipelineCache` 数据以原子写盘方式持久化到磁盘。
+    ///
+    /// 返回 `Ok(true)` 表示实际写盘，`Ok(false)` 表示无有效路径或驱动返回空缓存。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 读取或磁盘写入错误。
+    pub fn flush_pipeline_cache(&self) -> Result<bool, GpuError> {
+        let Some(path) = self.pipeline_cache_path.as_deref() else {
+            return Ok(false);
+        };
+        if self.pipeline_cache == vk::PipelineCache::null() || !self.lifetime.is_alive() {
+            return Ok(false);
+        }
+        let _save_guard = self
+            .pipeline_cache_save_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // SAFETY: 设备存活且 `self.pipeline_cache` 为有效管线缓存句柄。
+        let data = unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }
+            .map_err(GpuError::Vulkan)?;
+        if data.is_empty() {
+            return Ok(false);
+        }
+        crate::pipeline_cache::save_pipeline_cache_blob(path, &self.pipeline_cache_key, &data)
+            .map_err(|err| GpuError::Allocation(format!("failed to persist pipeline cache: {err}")))
+    }
+
+    /// 开启一次启动期合并上传批次，将多项初始化资源上传录制进同一命令缓冲区并单次提交。
+    ///
+    /// # Errors
+    /// 透传一次性命令缓冲区分配与开始录制错误。
+    pub fn begin_startup_upload_batch(&self) -> Result<StartupUploadBatch<'_>, GpuError> {
+        let cmd = self.begin_single_time()?;
+        Ok(StartupUploadBatch {
+            gpu: self,
+            cmd: Some(cmd),
+            staging_buffers: Vec::new(),
+            recorded_ops: 0,
+        })
+    }
+
     /// 内部幂等销毁逻辑：确保显式 [`Self::destroy`] 与 `Arc<Gpu>` 末尾 `Drop` 均只销毁一次。
     fn destroy_inner(&mut self) {
         if self.destroyed.swap(true, Ordering::AcqRel) {
             return;
         }
+        // 在使设备句柄失效前尝试将最新管线缓存原子落盘（静默忽略磁盘 I/O 错误）。
+        let _ = self.flush_pipeline_cache();
         // 生命周期可能长于 `Gpu` 的对象（如图集）在此之后不得再触碰设备，
         // 因此在销毁设备句柄前先使共享状态失效。
         self.lifetime.invalidate();
         // SAFETY: 本方法至多执行一次，且在此前无其他存活引用或外部提交正在使用设备。
         unsafe {
             let _ = self.device.device_wait_idle();
+            if self.pipeline_cache != vk::PipelineCache::null() {
+                self.device
+                    .destroy_pipeline_cache(self.pipeline_cache, None);
+            }
             for f in &self.frames {
                 self.device.destroy_fence(f.in_flight, None);
             }
@@ -3090,6 +3212,90 @@ impl Drop for SingleTimeCommand<'_> {
                 self.gpu
                     .device
                     .free_command_buffers(self.gpu.command_pool, &[self.cmd]);
+            }
+        }
+    }
+}
+
+/// 启动期初始化资源合并上传批次。
+///
+/// 将占位纹理清白、图集首页布局转换与初始字形/图标拷贝合并录制到同一条命令缓冲区中，
+/// 结束时仅执行单次队列提交，彻底消灭多次中间 `queue_wait_idle` 同步停顿。
+#[allow(missing_debug_implementations)]
+pub struct StartupUploadBatch<'a> {
+    gpu: &'a Gpu,
+    cmd: Option<SingleTimeCommand<'a>>,
+    staging_buffers: Vec<Buffer>,
+    recorded_ops: usize,
+}
+
+impl<'a> StartupUploadBatch<'a> {
+    /// 获取当前批次共享的底层命令缓冲区句柄。
+    #[must_use]
+    pub fn cmd(&self) -> vk::CommandBuffer {
+        self.cmd
+            .as_ref()
+            .map_or(vk::CommandBuffer::null(), SingleTimeCommand::raw)
+    }
+
+    /// 托管本次批次中使用的临时暂存缓冲区，待单次提交完成后自动销毁。
+    pub fn track_staging(&mut self, buffer: Buffer) {
+        self.staging_buffers.push(buffer);
+    }
+
+    /// 批量托管多个临时暂存缓冲区。
+    pub fn track_stagings(&mut self, buffers: Vec<Buffer>) {
+        self.staging_buffers.extend(buffers);
+    }
+
+    /// 递增本批次已录制的初始化操作计数。
+    pub fn mark_recorded(&mut self) {
+        self.recorded_ops += 1;
+    }
+
+    /// 返回本批次已录制的初始化操作数量。
+    #[must_use]
+    pub const fn recorded_ops(&self) -> usize {
+        self.recorded_ops
+    }
+
+    /// 提交整批初始化上传命令并回收所有托管的临时暂存缓冲区。
+    ///
+    /// 若本批次未录制任何操作，则直接释放空命令缓冲区且不触发队列提交或等待。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 队列提交或等待错误。
+    pub fn finish(mut self) -> Result<usize, GpuError> {
+        let ops = self.recorded_ops;
+        let submit_res = if let Some(cmd) = self.cmd.take() {
+            if ops > 0 {
+                cmd.finish()
+            } else {
+                drop(cmd);
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
+        for buf in self.staging_buffers.drain(..) {
+            // SAFETY: 单次提交已完成或未提交，临时暂存缓冲不再被 GPU 引用。
+            unsafe {
+                self.gpu.destroy_buffer(&buf);
+            }
+        }
+        submit_res?;
+        Ok(ops)
+    }
+}
+
+impl Drop for StartupUploadBatch<'_> {
+    fn drop(&mut self) {
+        // 先释放未提交的命令缓冲区，再回收未提交的暂存缓冲区。
+        let _ = self.cmd.take();
+        for buf in self.staging_buffers.drain(..) {
+            // SAFETY: 命令缓冲区未提交，暂存缓冲未被 GPU 引用。
+            unsafe {
+                self.gpu.destroy_buffer(&buf);
             }
         }
     }

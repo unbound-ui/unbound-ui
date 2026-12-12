@@ -59,6 +59,14 @@ pub use crate::external_texture::{ExternalTextureFormat, ManagedExternalTextureD
 const RADIX_PASSES: u32 = 8;
 /// 每个基数排序块的元素数；必须与排序着色器中的 `BLOCK` 一致。
 const RADIX_BLOCK: u32 = 256;
+/// 启动期排序/索引缓冲的轻量初始图元容量（64K 图元），超限时按 2 的幂次动态倍增扩容。
+const INITIAL_CAPACITY_PRIMITIVES: u32 = 65_536;
+/// 运行期排序/索引缓冲允许动态扩容的图元上限（1M 图元）。
+const MAX_CAPACITY_PRIMITIVES: u32 = 1 << 20;
+/// 运行期持久化显存池允许动态扩容的字节上限（128 MiB）。
+const MAX_POOL_CAPACITY_BYTES: u64 = 128 << 20;
+/// 回读暂存缓冲区的轻量启动初始容量（256 KiB）。
+const INITIAL_STAGING_BYTES: u64 = 256 << 10;
 /// 每个图层 Pass 允许的间接绘制批次上限。
 pub const MAX_DRAW_RUNS: u32 = 16;
 /// 单帧内允许的 `cull → sort → indirect` 多 Pass 独立计数器切片上限（覆盖 Canvas + 多段 Backdrop + Overlay）。
@@ -696,6 +704,10 @@ pub struct Renderer {
     staging: Buffer,
     /// 按在飞帧槽位隔离的缓冲切片步长布局。
     frame_slices: FrameBufferSlices,
+    /// `idx_a` 动态倍增扩容代次；每次扩容递增，供各槽位在围栏退役后安全重绑描述符。
+    idx_binding_generation: u64,
+    /// 各在飞帧槽位已绑定的 `idx_a` 代次，避免修改在途帧正在使用的描述符集。
+    idx_slot_generations: Vec<u64>,
     /// 每个在飞帧槽位独占一份深度附件，防止双帧飞行并发读写踩踏。
     frame_depths: Vec<DepthAttachment>,
 
@@ -949,8 +961,23 @@ impl Renderer {
     /// # Errors
     /// 透传 Vulkan 调用错误。
     pub fn new_shared(gpu: Arc<Gpu>, width: u32, height: u32) -> Result<Self, GpuError> {
+        Self::new_shared_with_format(gpu, width, height, Some(COLOR_FORMAT))
+    }
+
+    /// 基于共享的 `Arc<Gpu>` 与可选初始交换链颜色格式构建独立渲染器实例。
+    ///
+    /// 传入实际交换链格式（或 `None` 延迟至首帧确定）可让 Tier 0 仅编译首帧必需的最小图形管线集。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 调用错误。
+    pub fn new_shared_with_format(
+        gpu: Arc<Gpu>,
+        width: u32,
+        height: u32,
+        initial_format: Option<vk::Format>,
+    ) -> Result<Self, GpuError> {
         let (command_pool, frames) = create_renderer_frames(&gpu)?;
-        let pipelines = Pipelines::new(&gpu)?;
+        let pipelines = Pipelines::new_for_format(&gpu, initial_format)?;
         let video = crate::video::VideoSurfaceManager::new(&gpu, &pipelines)?;
         let target = RenderTarget::new(&gpu, width, height)?;
         // 标记“帧已完全绘制完成”的二值信号量，供呈现引擎等待。
@@ -1010,8 +1037,9 @@ impl Renderer {
             "theme-lut",
         )?;
 
-        // 最坏情况下的图元数量受持久化池与瞬态环容量共同约束。
-        let capacity_primitives = (pool_bytes / 64).min(1 << 20) as u32;
+        // 启动期按轻量初始规格（64K 图元）分配排序缓冲，运行期按帧峰值安全倍增扩容至 1M 上限。
+        let capacity_primitives =
+            (pool_bytes / 64).clamp(4096, u64::from(INITIAL_CAPACITY_PRIMITIVES)) as u32;
         let max = capacity_primitives as u64;
         let blocks = max.div_ceil(RADIX_BLOCK as u64);
         let frame_slices = FrameBufferSlices::new(
@@ -1080,8 +1108,9 @@ impl Renderer {
             MemoryKind::HostVisible,
             "scatter-patches",
         )?;
+        // 像素回读暂存缓冲按轻量规格（256 KiB）起步，仅在 `read_pixels` 时按需扩容。
         let staging = gpu.create_buffer(
-            16 << 20,
+            INITIAL_STAGING_BYTES,
             vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
             MemoryKind::HostVisible,
             "staging",
@@ -1155,6 +1184,8 @@ impl Renderer {
             patches,
             staging,
             frame_slices,
+            idx_binding_generation: 0,
+            idx_slot_generations: vec![0; lut_slot_count],
             frame_depths,
             capacity_primitives,
             generation: UploadGeneration::empty(),
@@ -1427,6 +1458,46 @@ impl Renderer {
         self.capacity_primitives
     }
 
+    /// 返回当前持久化显存池总容量（字节）。
+    #[must_use]
+    pub fn pool_capacity_bytes(&self) -> u64 {
+        self.pool_buffer.size
+    }
+
+    /// 返回当前等待在飞帧退役的延迟销毁缓冲数量（供动态扩容生命周期测试验证）。
+    #[must_use]
+    pub fn pending_deferred_buffer_destroys(&self) -> usize {
+        self.deferred_ring_destroys.len()
+    }
+
+    /// 线程安全预热当前活跃表面格式对应的全部 Tier 1 管线（供 First Present 后空闲调用）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub fn warmup_tier1_pipelines(&self) -> Result<(), GpuError> {
+        let active_format = if self.external_color.is_some() {
+            self.external_color_format
+        } else {
+            COLOR_FORMAT
+        };
+        self.pipelines
+            .warmup_tier1_pipelines(&self.gpu, active_format)
+    }
+
+    /// 在后台线程启动 Tier 1 管线空闲预热（与主线程按需懒编译共享 `VkPipelineCache` 且无重复编译）。
+    #[must_use]
+    pub fn spawn_tier1_warmup(&self) -> std::thread::JoinHandle<Result<(), GpuError>> {
+        let active_format = if self.external_color.is_some() {
+            self.external_color_format
+        } else {
+            COLOR_FORMAT
+        };
+        let handle = self
+            .pipelines
+            .tier1_warmup_handle(Arc::clone(&self.gpu), active_format);
+        std::thread::spawn(move || handle.run())
+    }
+
     /// 当前渲染目标尺寸。
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
@@ -1513,7 +1584,178 @@ impl Renderer {
         Ok(())
     }
 
-    /// 确保支撑 `which` 数组的池块可容纳 `len` 个元素。
+    /// 若当前槽位已退役且 `idx_a` 曾发生动态扩容，则将该槽位主描述符集 `binding 2` 重绑至最新 `idx_a` 切片。
+    ///
+    /// 仅更新已通过围栏退役的 `frame_slot`，确保其余在途帧的描述符集与旧 `idx_a` 缓冲零竞争、零验证报错。
+    fn sync_sorted_indices_slot(&mut self, frame_slot: usize) {
+        if self.idx_slot_generations.get(frame_slot).copied() == Some(self.idx_binding_generation) {
+            return;
+        }
+        // SAFETY: 本槽位围栏已等待完成，且 `self.idx_a` 在至少 `frames_in_flight` 帧内保持存活。
+        unsafe {
+            self.pipelines.bind_sorted_indices_range(
+                &self.gpu,
+                frame_slot,
+                &self.idx_a,
+                self.frame_slices.idx_offset(frame_slot),
+                self.frame_slices.idx_stride,
+            );
+        }
+        if let Some(slot_gen) = self.idx_slot_generations.get_mut(frame_slot) {
+            *slot_gen = self.idx_binding_generation;
+        }
+    }
+
+    /// 确保排序与索引缓冲组（`keys_a/b`、`idx_a/b`、`sort_scratch`）可容纳 `needed_primitives` 个图元。
+    ///
+    /// 超出当前容量时按 2 的幂次安全倍增扩容至 [`MAX_CAPACITY_PRIMITIVES`]，
+    /// 并将全部 5 个旧缓冲推入延迟销毁队列，保证所有在途帧安全退役后释放。
+    fn ensure_primitive_buffers_capacity(
+        &mut self,
+        needed_primitives: usize,
+    ) -> Result<(), GpuError> {
+        let clamped_need = needed_primitives.min(MAX_CAPACITY_PRIMITIVES as usize);
+        if clamped_need <= self.capacity_primitives as usize {
+            return Ok(());
+        }
+        let mut new_cap = self.capacity_primitives.max(4096);
+        while (new_cap as usize) < clamped_need && new_cap < MAX_CAPACITY_PRIMITIVES {
+            new_cap = new_cap.saturating_mul(2).min(MAX_CAPACITY_PRIMITIVES);
+        }
+        if new_cap <= self.capacity_primitives {
+            return Ok(());
+        }
+
+        let max = u64::from(new_cap);
+        let blocks = max.div_ceil(u64::from(RADIX_BLOCK));
+        let new_slices = FrameBufferSlices::new(
+            self.frames.len(),
+            max,
+            blocks,
+            MAX_DRAW_RUNS,
+            self.gpu
+                .properties
+                .limits
+                .min_storage_buffer_offset_alignment,
+            self.gpu.properties.limits.non_coherent_atom_size,
+        );
+        let bda_usage = vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::TRANSFER_DST
+            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+        let new_keys_a = self.gpu.create_buffer(
+            new_slices.total_keys(),
+            bda_usage,
+            MemoryKind::DeviceLocal,
+            "keys-a",
+        )?;
+        let new_keys_b = self.gpu.create_buffer(
+            new_slices.total_keys(),
+            bda_usage,
+            MemoryKind::DeviceLocal,
+            "keys-b",
+        )?;
+        let new_idx_a = self.gpu.create_buffer(
+            new_slices.total_idx(),
+            bda_usage,
+            MemoryKind::DeviceLocal,
+            "idx-a",
+        )?;
+        let new_idx_b = self.gpu.create_buffer(
+            new_slices.total_idx(),
+            bda_usage,
+            MemoryKind::DeviceLocal,
+            "idx-b",
+        )?;
+        let new_sort_scratch = self.gpu.create_buffer(
+            new_slices.total_sort_scratch(),
+            bda_usage,
+            MemoryKind::DeviceLocal,
+            "sort-scratch",
+        )?;
+
+        let frames_in_flight = self.frames.len().max(1) as u32;
+        let old_keys_a = core::mem::replace(&mut self.keys_a, new_keys_a);
+        let old_keys_b = core::mem::replace(&mut self.keys_b, new_keys_b);
+        let old_idx_a = core::mem::replace(&mut self.idx_a, new_idx_a);
+        let old_idx_b = core::mem::replace(&mut self.idx_b, new_idx_b);
+        let old_scratch = core::mem::replace(&mut self.sort_scratch, new_sort_scratch);
+        for old_buf in [old_keys_a, old_keys_b, old_idx_a, old_idx_b, old_scratch] {
+            self.deferred_ring_destroys
+                .defer(self.frame_index, frames_in_flight, old_buf);
+        }
+        self.frame_slices = new_slices;
+        self.capacity_primitives = new_cap;
+        self.idx_binding_generation = self.idx_binding_generation.wrapping_add(1);
+        Ok(())
+    }
+
+    /// 按 2 的幂次倍增扩容持久化显存池，并将旧 `pool_buffer` 推入延迟销毁队列保护在途帧。
+    fn grow_persistent_pool(
+        &mut self,
+        min_required_bytes: u64,
+        prim_bytes: usize,
+        transform_bytes: usize,
+        clip_bytes: usize,
+        payload_bytes: usize,
+    ) -> Result<(), GpuError> {
+        let current_bytes = self.pool_buffer.size;
+        let mut target_bytes = current_bytes.max(8 << 20);
+        while target_bytes < min_required_bytes && target_bytes < MAX_POOL_CAPACITY_BYTES {
+            target_bytes = target_bytes.saturating_mul(2).min(MAX_POOL_CAPACITY_BYTES);
+        }
+        if target_bytes < min_required_bytes || target_bytes <= current_bytes {
+            return Err(GpuError::Allocation(format!(
+                "persistent pool exhausted: {min_required_bytes} bytes needed, max {MAX_POOL_CAPACITY_BYTES} bytes"
+            )));
+        }
+
+        let bda_usage = vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::TRANSFER_DST
+            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+        let new_pool_buffer =
+            self.gpu
+                .create_buffer(target_bytes, bda_usage, MemoryKind::DeviceLocal, "pool")?;
+        let mut new_pool = PersistentPool::new(target_bytes as usize);
+        let to_u32 = |n: usize| -> Result<u32, GpuError> {
+            u32::try_from(n).map_err(|_| GpuError::Allocation("pool allocation exceeds u32".into()))
+        };
+        let prim_handle = new_pool
+            .allocate(to_u32(prim_bytes.max(64 * 1024))?)
+            .map_err(|e| GpuError::Allocation(e.to_string()))?;
+        let transform_handle = new_pool
+            .allocate(to_u32(transform_bytes.max(16 * 1024))?)
+            .map_err(|e| GpuError::Allocation(e.to_string()))?;
+        let clip_handle = new_pool
+            .allocate(to_u32(clip_bytes.max(16 * 1024))?)
+            .map_err(|e| GpuError::Allocation(e.to_string()))?;
+        let payload_handle = new_pool
+            .allocate(to_u32(payload_bytes.max(16 * 1024))?)
+            .map_err(|e| GpuError::Allocation(e.to_string()))?;
+
+        let prim_capacity = u64::from(new_pool.capacity_of(prim_handle).unwrap_or(0));
+        let transform_capacity = u64::from(new_pool.capacity_of(transform_handle).unwrap_or(0));
+        let clip_capacity = u64::from(new_pool.capacity_of(clip_handle).unwrap_or(0));
+        let payload_capacity = u64::from(new_pool.capacity_of(payload_handle).unwrap_or(0));
+
+        let frames_in_flight = self.frames.len().max(1) as u32;
+        let old_pool_buffer = core::mem::replace(&mut self.pool_buffer, new_pool_buffer);
+        self.deferred_ring_destroys
+            .defer(self.frame_index, frames_in_flight, old_pool_buffer);
+        new_pool.begin_frame(self.pool.current_epoch(), self.current_frame_slot as u32);
+        self.pool = new_pool;
+        self.prim_handle = prim_handle;
+        self.transform_handle = transform_handle;
+        self.clip_handle = clip_handle;
+        self.payload_handle = payload_handle;
+        self.prim_capacity = prim_capacity;
+        self.transform_capacity = transform_capacity;
+        self.clip_capacity = clip_capacity;
+        self.payload_capacity = payload_capacity;
+        self.generation.invalidate();
+        Ok(())
+    }
+
+    /// 确保支撑 `which` 数组的池块可容纳 `len` 个元素；若池空间不足则自动倍增扩容持久化显存池。
     ///
     /// 比较容量前先按元素步长将元素数换算为字节，防止单位混淆导致越界覆写相邻数组。
     fn ensure_pool_capacity(&mut self, len: usize, which: Which) -> Result<(), GpuError> {
@@ -1525,34 +1767,74 @@ impl Renderer {
         };
         // 退役块需隔离等待的 epoch（即当前帧将触发的时间线值）。
         let epoch = self.pool.current_epoch();
-        let (new_handle, capacity) = self
+        match self
             .pool
             .ensure_capacity(handle, len as u64, which.stride() as u64, epoch)
-            .map_err(|e| GpuError::Allocation(e.to_string()))?;
-        let moved = new_handle != handle;
-        match which {
-            Which::Primitives => {
-                self.prim_handle = new_handle;
-                self.prim_capacity = u64::from(capacity);
+        {
+            Ok((new_handle, capacity)) => {
+                let moved = new_handle != handle;
+                match which {
+                    Which::Primitives => {
+                        self.prim_handle = new_handle;
+                        self.prim_capacity = u64::from(capacity);
+                    }
+                    Which::Transforms => {
+                        self.transform_handle = new_handle;
+                        self.transform_capacity = u64::from(capacity);
+                    }
+                    Which::Clips => {
+                        self.clip_handle = new_handle;
+                        self.clip_capacity = u64::from(capacity);
+                    }
+                    Which::Payloads => {
+                        self.payload_handle = new_handle;
+                        self.payload_capacity = u64::from(capacity);
+                    }
+                }
+                if moved {
+                    // 数组发生搬迁：强制本帧执行全量重传。
+                    self.generation.invalidate();
+                }
+                Ok(())
             }
-            Which::Transforms => {
-                self.transform_handle = new_handle;
-                self.transform_capacity = u64::from(capacity);
+            Err(crate::tlsf::AllocError::OutOfMemory { .. }) => {
+                let req_bytes = len.saturating_mul(which.stride()).max(which.stride());
+                let prim_bytes = if matches!(which, Which::Primitives) {
+                    req_bytes
+                } else {
+                    self.prim_capacity as usize
+                };
+                let transform_bytes = if matches!(which, Which::Transforms) {
+                    req_bytes
+                } else {
+                    self.transform_capacity as usize
+                };
+                let clip_bytes = if matches!(which, Which::Clips) {
+                    req_bytes
+                } else {
+                    self.clip_capacity as usize
+                };
+                let payload_bytes = if matches!(which, Which::Payloads) {
+                    req_bytes
+                } else {
+                    self.payload_capacity as usize
+                };
+                // 预留 2 倍余量以覆盖 TLSF 元数据头与后续帧增量分配。
+                let sum = (prim_bytes as u64)
+                    .saturating_add(transform_bytes as u64)
+                    .saturating_add(clip_bytes as u64)
+                    .saturating_add(payload_bytes as u64);
+                let min_required = sum.saturating_mul(2).max(16 << 20);
+                self.grow_persistent_pool(
+                    min_required,
+                    prim_bytes,
+                    transform_bytes,
+                    clip_bytes,
+                    payload_bytes,
+                )
             }
-            Which::Clips => {
-                self.clip_handle = new_handle;
-                self.clip_capacity = u64::from(capacity);
-            }
-            Which::Payloads => {
-                self.payload_handle = new_handle;
-                self.payload_capacity = u64::from(capacity);
-            }
+            Err(err) => Err(GpuError::Allocation(err.to_string())),
         }
-        if moved {
-            // 数组发生搬迁：强制下一帧执行全量重传。
-            self.generation.invalidate();
-        }
-        Ok(())
     }
 
     /// 确保宿主可见瞬态上传环的单帧槽位至少可容纳 `needed_slot_bytes` 字节。
@@ -1698,6 +1980,8 @@ impl Renderer {
             self.pool.reclaim(retired_timeline);
         }
 
+        self.ensure_primitive_buffers_capacity(scene.primitives.len())?;
+        self.sync_sorted_indices_slot(frame_slot);
         let upload = self.prepare_upload(scene, frame_slot)?;
         self.stats.patches = upload.patch_count;
         self.stats.bytes_uploaded = upload.bytes;
@@ -2093,9 +2377,13 @@ impl Renderer {
         } else {
             COLOR_FORMAT
         };
-        let active_graphics = self
-            .pipelines
-            .graphics_for_format(&self.gpu, active_format)?;
+        let active_graphics = if self.external_alpha_erase || !scene.backdrops.is_empty() {
+            self.pipelines
+                .ensure_tier1_graphics_for_format(&self.gpu, active_format)?
+        } else {
+            self.pipelines
+                .graphics_tier0_for_format(&self.gpu, active_format)?
+        };
 
         // 在 UI 主 Pass 开启前录制全部活跃的离屏 3D 视口 Pass，确保同帧 UI 可直接采样无黑帧。
         self.viewport_3d.record_passes(
@@ -2368,6 +2656,9 @@ impl Renderer {
         } else {
             None
         };
+        if !scene.backdrops.is_empty() {
+            self.pipelines.ensure_blur_pipelines(&self.gpu)?;
+        }
         self.backdrop_blur.record_backdrop(
             &self.gpu,
             &mut self.pipelines,
@@ -2409,6 +2700,9 @@ impl Renderer {
         } else {
             None
         };
+        if !scene.backdrops.is_empty() {
+            self.pipelines.ensure_blur_pipelines(&self.gpu)?;
+        }
         self.backdrop_blur.record_backdrop_for_tier(
             &self.gpu,
             &mut self.pipelines,
@@ -2868,6 +3162,7 @@ impl Renderer {
         target_slot: Option<u32>,
         frame: &unbound_asset::video::VideoFramePayload,
     ) -> Result<crate::video::VideoFrameUploadResult, GpuError> {
+        self.pipelines.ensure_video_pipeline(&self.gpu)?;
         self.video.upload_video_frame(
             &self.gpu,
             &self.pipelines,
@@ -2977,6 +3272,7 @@ impl Renderer {
             dst_w,
             dst_h,
         )?;
+        self.pipelines.ensure_blur_pipelines(&self.gpu)?;
         self.backdrop_blur.enqueue_texture_blur(
             source_slot,
             uv_rect,
@@ -5848,7 +6144,7 @@ impl Renderer {
             scene.transforms
         };
 
-        let full = self.generation.needs_full(scene.generation);
+        let mut full = self.generation.needs_full(scene.generation);
         let partial = !full && (!scene.dirty_ranges.is_empty() || scene.aux_changed);
         if !full && !partial {
             return Ok(UploadPlan::default());
@@ -5863,10 +6159,16 @@ impl Renderer {
             // 此处暂不提交版本号：后续录制或提交仍可能失败，待提交真正成功后才确认。
             self.generation.stage(scene.generation);
         } else if scene.aux_changed {
-            // 辅助表体积较小，刷新它们时无需连带重传整个图元池。
+            // 辅助表体积较小，刷新它们时无需连带重传整个图元池；
+            // 若期间触发了持久化池整池扩容重建，则自动升级为全量上传以补齐新池中的图元数组。
             self.ensure_pool_capacity(transforms.len(), Which::Transforms)?;
             self.ensure_pool_capacity(scene.clips.len(), Which::Clips)?;
             self.ensure_pool_capacity(scene.payloads.len(), Which::Payloads)?;
+            if self.generation.needs_full(scene.generation) {
+                self.ensure_pool_capacity(scene.primitives.len(), Which::Primitives)?;
+                self.generation.stage(scene.generation);
+                full = true;
+            }
         }
 
         // 分配前先轮转瞬态环：`begin_frame` 选定本帧槽位并重置游标。
