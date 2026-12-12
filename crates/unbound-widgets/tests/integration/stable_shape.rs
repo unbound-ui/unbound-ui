@@ -348,10 +348,9 @@ fn component_name(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::HeaderedContentControl => "headered_content",
         WidgetCatalogId::ImageCropper => "image_cropper",
         WidgetCatalogId::HexView => "hex_view",
-        WidgetCatalogId::OrientationGizmo3D => "orientation_gizmo_3d",
         WidgetCatalogId::PixelInspector => "pixel_inspector",
         WidgetCatalogId::Viewport2D => "viewport_2d",
-        WidgetCatalogId::Viewport3D => "viewport_3d",
+        WidgetCatalogId::CustomViewport => "custom_viewport",
         WidgetCatalogId::SettingsCard => "settings_card",
         WidgetCatalogId::SettingsExpander => "settings_expander",
         WidgetCatalogId::Grid => "grid_panel",
@@ -522,7 +521,7 @@ fn the_probe_covers_every_component() {
     );
     // 控件目录的条目数：这个数字是门禁——新增控件必须同步更新，
     // 否则「每个控件都被探针覆盖」这句话就不再成立。
-    assert_eq!(WidgetCatalogId::COUNT, 233);
+    assert_eq!(WidgetCatalogId::COUNT, 232);
 }
 
 #[test]

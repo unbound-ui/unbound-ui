@@ -327,34 +327,26 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 在运行期切换深浅色、产品预设或品牌强调色时，通过按帧在 Oklab 空间插值 4 KiB 语义颜色 LUT 并协同双路径后景完成的框架级平滑配色切换，全程不触发布局重算、不重传图元实例，且在首帧、减弱动画与差分采集下强制瞬切。它不是控件局部几何微动画，也不是依赖离屏快照的整帧转场。
 *避免使用*：换肤动画、全屏淡入淡出、主题转场特效
 
-## 自定义 3D 离屏渲染与视口容器
+## 自定义 GPU 离屏渲染与通用视口容器
 
-**自定义离屏渲染通道（Custom Offscreen Pass）**：
-由 `unbound-gpu` 在 UI 主渲染通道之前统一托管离屏颜色、深度与可选 MSAA Resolve 附件、同步屏障及 Bindless 外部纹理槽的受控 Vulkan Dynamic Rendering 扩展点；外部回调仅在受控上下文内录制 3D 绘制命令，完成后自动以常规图像图层参与 UI 合成。它不是内置固定 3D 引擎，也禁止绕过渲染器屏障操作主交换链。
-*避免使用*：裸 Vulkan 钩子、独立 3D 窗口
+**自定义离屏渲染通道（Custom Offscreen Pass / `CustomViewportPass` v2）**：
+由 `unbound-gpu`（`CustomViewportManager`）在 UI 主渲染通道之前统一托管离屏颜色、深度与可选 MSAA Resolve 附件、同步屏障及 Bindless 外部纹理槽的领域无关受控 Vulkan Dynamic Rendering 扩展点（含 `on_attach` / `on_detach` 生命周期、`pre_render` + `record_pass` 两阶段录制与 `vram_bytes` / `debug_label` 显存归因）；外部渲染器仅在受控上下文内录制绘制命令，完成后自动以常规图像图层参与 UI 合成。它不内置固定 3D 引擎，也禁止绕过渲染器屏障操作主交换链。
+*避免使用*：裸 Vulkan 钩子、内置 3D 引擎、独立 3D 窗口
 
-**三维视口容器（Viewport3D）**：
-嵌入声明式 UI 布局树的通用 3D 视口控件与 `ViewBuilder::viewport_3d` 原语，负责物理像素尺寸同步、多实例 `ViewportId` 绑定、多键手势桥接（轨道/平移/缩放增量）、上层 HUD 命中优先以及无 GPU 环境下的外部帧降级展示。它不包含特定 3D 文件格式解析器或业务场景图。
-*避免使用*：3D 模型查看器控件、画布视口
+**自定义 GPU 视口（CustomViewport）**：
+嵌入声明式 UI 布局树的领域无关外部 GPU 视口控件与 `ViewBuilder::custom_viewport` / `custom_viewport_with_layout` / `custom_viewport_with_overlay` 原语，负责物理像素尺寸同步（`CustomViewportFrameEntry`）、多实例 `ViewportId` 绑定、输入仲裁策略（`consume_wheel` / `suppress_middle_auto_scroll` / `stop_pointer_propagation`）、叠加子视图 Z 抬升以及无 GPU 环境下的外部纹理降级展示。它不包含任何 3D 相机、3D HUD 或特定领域渲染逻辑。
+*避免使用*：三维视口容器（Viewport3D）、3D 模型查看器控件
+
+**通用布局回调控件（CustomLayoutWidget）**：
+`ViewBuilder::custom_layout_widget` 提供的领域无关布局后发射逃生舱原语：在 Taffy 完成布局求解后将只读 `CustomLayoutEmitContext`（最终矩形、实时 `ControlState`、当前主题与基准 Z 层级）与 `TextCtx` 交由外部闭包发射 `WidgetOutput`，并无缝纳入通用命中、指针捕获与无障碍管线，使独立 3D 生态及其他领域库无需侵入 `unbound-ui` 核心即可构建高性能矢量 HUD 与自定义控件。
+*避免使用*：硬编码领域控件、裸图元后门
 
 **动态渲染缩放（Dynamic Render Scale）**：
 独立于视口布局物理尺寸的离屏渲染分辨率倍率（`render_scale ∈ [0.25, 1.0]`），允许在高负载交互期临时降低离屏绘制像素数并由 UI 主通道双线性放大，交互结束后瞬时恢复原生分辨率，全过程不触发布局重算且通过延迟销毁与槽位保帧保持零闪烁。
 *避免使用*：布局缩放、CSS 缩放
 
-**三维视口状态机（Viewport3D State）**：
-统一承载 3D 视口相机、视角预设过渡、转盘旋转、交互期动态渲染缩放与轻量表面着色参数的单一权威状态体（`Viewport3DState`），由 `AppEvent::Viewport3D` 与托管更新闭环共同驱动。
-*避免使用*：双相机同步、视口散装状态
-
-**三维视口套件（Viewport3D Suite）**：
-以`三维视口容器（Viewport3D）`为核心、内置可组合 HUD 装饰（6 轴导航球、悬浮工具栏、信息浮层、世界空间比例尺）并提供可拆用外部检视控件（相机检视器、虚拟光球）的标准 3D 交互控件族。它不包含 3D 场景图或模型文件解析器。
-*避免使用*：3D 编辑器套件、内置 3D 引擎
-
-**轻量网格表面着色（Lightweight Mesh Surface Shading）**：
-`MeshViewportRenderer` 基于 Uniform Buffer 提供的单网格调试着色能力（含轻量 GGX 粗糙度/金属度、可调主光、背景渐变、主/次自适应网格及单槽 Albedo/MatCap 采样），明确不含多贴图 PBR 材质图或场景阴影管线。
-*避免使用*：完整 PBR 管线、通用材质系统
-
 **视口设备上下文（ViewportDeviceContext）**：
-宿主在 `CustomViewportPass::on_attach` / `on_detach` 生命周期回调期间向自定义 3D Pass 提供的受控 Vulkan 设备视图，提供只读 `ash::Instance`/`PhysicalDevice`/`Device`、队列族索引、管线缓存、并发帧数（`frames_in_flight`）以及内部持锁封装的一次性命令提交入口 `with_single_time_cmd`。它严禁裸露 `vk::Queue`、`Swapchain` 或宿主主命令池。
+宿主在 `CustomViewportPass::on_attach` / `on_detach` 生命周期回调期间向自定义 GPU 视口 Pass 提供的受控 Vulkan 设备视图，提供只读 `ash::Instance`/`PhysicalDevice`/`Device`、队列族索引、管线缓存、并发帧数（`frames_in_flight`）以及内部持锁封装的一次性命令提交入口 `with_single_time_cmd`。它严禁裸露 `vk::Queue`、`Swapchain` 或宿主主命令池。
 *避免使用*：裸设备上下文、Vulkan 队列句柄
 
 **视口帧上下文信息（ViewportFrameInfo）**：
@@ -1172,7 +1164,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 ## 显存资源盘点与零拷贝预览（ADR-0083）
 
 **显存资源只读盘点（VRAM Resource Inventory）**：
-在不修改运行时纹理 `ImageUsageFlags`、不阻断主渲染帧的前提下，将 GPU 端 12 类显存资源（含 Bindless 图集页、外部纹理、瓦片页、BC7 压缩页与独立槽、视频表面、3D 视口附件、后景模糊、交换链、TLSF 持久化池、瞬态环形缓冲及 Staging 临时缓冲）统一盘点为精确 `requirements.size` 字节归因视图的只读诊断能力，且 L1 分类求和与 `GpuMemoryLedger` 12 核心字段严格一致。
+在不修改运行时纹理 `ImageUsageFlags`、不阻断主渲染帧的前提下，将 GPU 端 12 类显存资源（含 Bindless 图集页、外部纹理、瓦片页、BC7 压缩页与独立槽、视频表面、自定义 GPU 视口附件、后景模糊、交换链、TLSF 持久化池、瞬态环形缓冲及 Staging 临时缓冲）统一盘点为精确 `requirements.size` 字节归因视图的只读诊断能力，且 L1 分类求和与 `GpuMemoryLedger` 12 核心字段严格一致。
 *避免使用*：用逻辑宽高×4 粗略估算显存、绕过 `requirements.size` 猜字节
 
 **L1/L2 分级显存快照（Two-Tier L1/L2 VRAM Snapshot）**：

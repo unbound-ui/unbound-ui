@@ -471,8 +471,8 @@ pub struct DevToolsStrings {
     pub vram_cat_external_texture: &'static str,
     /// VRAM 12 类：VideoSurface。
     pub vram_cat_video_surface: &'static str,
-    /// VRAM 12 类：Viewport3D。
-    pub vram_cat_viewport_3d: &'static str,
+    /// VRAM 12 类：CustomViewport。
+    pub vram_cat_custom_viewport: &'static str,
     /// VRAM 12 类：BackdropBlur。
     pub vram_cat_backdrop_blur: &'static str,
     /// VRAM 12 类：Swapchain。
@@ -857,7 +857,7 @@ impl DevToolsStrings {
         vram_cat_bc7_atlas: "BC7 Atlas",
         vram_cat_external_texture: "External Texture",
         vram_cat_video_surface: "Video Surface",
-        vram_cat_viewport_3d: "3D Viewport",
+        vram_cat_custom_viewport: "Custom Viewport",
         vram_cat_backdrop_blur: "Backdrop Blur",
         vram_cat_swapchain: "Swapchain",
         vram_cat_persistent_pool: "Persistent Pool",
@@ -1159,7 +1159,7 @@ impl DevToolsStrings {
         vram_cat_bc7_atlas: "BC7 图集",
         vram_cat_external_texture: "外部纹理",
         vram_cat_video_surface: "视频表面",
-        vram_cat_viewport_3d: "3D 视口",
+        vram_cat_custom_viewport: "自定义 GPU 视口",
         vram_cat_backdrop_blur: "背景模糊",
         vram_cat_swapchain: "交换链",
         vram_cat_persistent_pool: "持久显存池",

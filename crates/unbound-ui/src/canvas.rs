@@ -3,11 +3,14 @@
 //! 为外部应用提供直观的圆角矩形、边框、图像、文本与 `unbound-widgets` 组件绘制入口，
 //! 自动维护裁剪栈、深度递增与文本图元转换，无需手写 `GpuPrimitiveInstance`。
 
-use unbound_gpu::GpuInspectorParams;
+use std::collections::HashMap;
+
+use unbound_app::prelude::CursorKind;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform,
     ImageChannelMask, PrimFlags, PrimType, SubElement,
 };
+use unbound_gpu::{GpuInspectorParams, ViewportId};
 use unbound_icons::{IconAtlas, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::{CornerContext, Token};
@@ -18,6 +21,29 @@ use unbound_widgets::{ControlState, IconEmitContext, OverlaySurface, TextCtx, Wi
 
 use crate::text::TextSystem;
 
+/// 单帧通过 [`UiCanvas::custom_viewport`] 声明的外部 GPU 视口挂载条目。
+#[derive(Debug, Clone)]
+pub(crate) struct CanvasCustomViewport {
+    pub viewport_id: ViewportId,
+    pub rect: Rect,
+    pub radius: [f32; 4],
+    pub border_width: f32,
+    pub border_color: Token,
+    pub tint: Token,
+    pub opacity: f32,
+    pub render_scale: f32,
+    pub placeholder_color: Token,
+    pub fallback_external_texture: Option<u64>,
+    pub texture_slot: Option<u32>,
+    pub interactive: bool,
+    pub suppress_middle_auto_scroll: bool,
+    pub consume_wheel: bool,
+    pub cursor: CursorKind,
+    pub alt: String,
+    pub z: u16,
+    pub prim_range: core::ops::Range<usize>,
+}
+
 /// 单个应用帧的场景收集器。
 pub struct UiCanvas<'a> {
     pub(crate) primitives: Vec<GpuPrimitiveInstance>,
@@ -27,6 +53,8 @@ pub struct UiCanvas<'a> {
     pub(crate) inspector_params: Vec<GpuInspectorParams>,
     pub(crate) backdrops: Vec<BackdropRequest>,
     pub(crate) semantic_regions: Vec<unbound_app::SemanticRegion>,
+    pub(crate) custom_viewports: Vec<CanvasCustomViewport>,
+    viewport_slots: Option<&'a HashMap<ViewportId, u32>>,
     clip_stack: Vec<u32>,
     next_depth: u16,
     scale: f32,
@@ -57,6 +85,8 @@ impl<'a> UiCanvas<'a> {
             inspector_params: Vec::new(),
             backdrops: Vec::new(),
             semantic_regions: Vec::new(),
+            custom_viewports: Vec::new(),
+            viewport_slots: None,
             clip_stack: Vec::new(),
             next_depth: 10,
             scale: if scale > 0.0 { scale } else { 1.0 },
@@ -141,6 +171,13 @@ impl<'a> UiCanvas<'a> {
             clip.radii_1 = f16::pack_radii(self.corner_context.apply_to_radii(r1, false));
         }
         clip.set_corner_n_pair(effective_n, effective_n);
+    }
+
+    /// 注入宿主当前帧已绑定的外部 GPU 视口 Bindless 纹理槽位表。
+    #[must_use]
+    pub(crate) fn with_viewport_slots(mut self, slots: &'a HashMap<ViewportId, u32>) -> Self {
+        self.viewport_slots = Some(slots);
+        self
     }
 
     /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（[`Self::new`] 的兼容别名）。
@@ -362,6 +399,80 @@ impl<'a> UiCanvas<'a> {
         };
         self.apply_corner_to_prim(&mut prim);
         self.primitives.push(prim);
+    }
+
+    /// 在指定逻辑矩形内挂载一个领域无关的外部 GPU 视口容器。
+    ///
+    /// 自动解析已提交的 Bindless 纹理槽位（未绑定时渲染占位表面），并向宿主登记本帧的
+    /// 离屏视口尺寸与布局同步请求；配合 [`crate::UnboundApp::register_viewport_pass_factory`]
+    /// 即可在简化门面下完成外部 GPU 渲染目标的零拷贝合成。
+    pub fn custom_viewport(&mut self, rect: Rect, desc: &unbound_widgets::CustomViewportDesc<'_>) {
+        let valid_rect = rect.origin.x.is_finite()
+            && rect.origin.y.is_finite()
+            && rect.size.x.is_finite()
+            && rect.size.y.is_finite()
+            && rect.size.x > 0.0
+            && rect.size.y > 0.0;
+        if !valid_rect {
+            return;
+        }
+        let resolved_slot = desc.texture_slot.or_else(|| {
+            self.viewport_slots
+                .and_then(|slots| slots.get(&desc.viewport_id).copied())
+        });
+        let node_key = 0x4356_5000_0000_0000_u64 ^ desc.viewport_id.raw();
+        let resolved_desc = unbound_widgets::CustomViewportDesc {
+            viewport_id: desc.viewport_id,
+            size: rect.size,
+            radius: desc.radius,
+            border_width: desc.border_width,
+            border_color: desc.border_color,
+            tint: desc.tint,
+            opacity: desc.opacity,
+            render_scale: desc.render_scale,
+            placeholder_color: desc.placeholder_color,
+            fallback_external_texture: desc.fallback_external_texture,
+            texture_slot: resolved_slot,
+            interactive: desc.interactive,
+            suppress_middle_auto_scroll: desc.suppress_middle_auto_scroll,
+            consume_wheel: desc.consume_wheel,
+            cursor: desc.cursor,
+            alt: desc.alt,
+            z: 0,
+        };
+        let out = unbound_widgets::emit_custom_viewport(
+            node_key,
+            rect,
+            &resolved_desc,
+            ControlState::default(),
+        );
+        let prim_start = self.primitives.len();
+        self.widget(out);
+        let prim_end = self.primitives.len();
+        let assigned_z = self
+            .primitives
+            .get(prim_start)
+            .map_or(self.next_depth, GpuPrimitiveInstance::depth_u16);
+        self.custom_viewports.push(CanvasCustomViewport {
+            viewport_id: desc.viewport_id,
+            rect,
+            radius: desc.radius,
+            border_width: desc.border_width,
+            border_color: desc.border_color,
+            tint: desc.tint,
+            opacity: desc.opacity,
+            render_scale: desc.render_scale,
+            placeholder_color: desc.placeholder_color,
+            fallback_external_texture: desc.fallback_external_texture,
+            texture_slot: resolved_slot,
+            interactive: desc.interactive,
+            suppress_middle_auto_scroll: desc.suppress_middle_auto_scroll,
+            consume_wheel: desc.consume_wheel,
+            cursor: desc.cursor,
+            alt: desc.alt.to_owned(),
+            z: assigned_z,
+            prim_range: prim_start..prim_end,
+        });
     }
 
     /// 在指定矩形内以统一图标管线绘制任意 [`IconSource`]（默认使用单色前景色 `color`）。
@@ -620,16 +731,40 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 将当前画布收集到的图元、载荷、裁剪与背板请求打包为普通 [`WidgetOutput`] 及背板列表（供 `Application` 适配器使用）。
-    pub(crate) fn into_widget_output(self) -> (WidgetOutput, Vec<BackdropRequest>) {
+    /// 将当前画布收集到的图元、载荷、裁剪、背板请求与外部 GPU 视口条目打包供 `Application` 适配器使用。
+    ///
+    /// 外部 GPU 视口由适配器改交 `ViewBuilder::custom_viewport_with_layout` 托管以参与完整的
+    /// 离屏目标同步、槽位回写与输入仲裁，因此此处剔除画布内联占位图元以避免重复绘制。
+    pub(crate) fn into_widget_output(
+        self,
+    ) -> (
+        WidgetOutput,
+        Vec<BackdropRequest>,
+        Vec<CanvasCustomViewport>,
+    ) {
+        let primitives = if self.custom_viewports.is_empty() {
+            self.primitives
+        } else {
+            self.primitives
+                .into_iter()
+                .enumerate()
+                .filter_map(|(idx, prim)| {
+                    let is_vp = self
+                        .custom_viewports
+                        .iter()
+                        .any(|vp| vp.prim_range.contains(&idx));
+                    (!is_vp).then_some(prim)
+                })
+                .collect()
+        };
         let out = WidgetOutput {
-            primitives: self.primitives,
+            primitives,
             payloads: self.payloads,
             clips: self.clips,
             inspector_params: self.inspector_params,
             ..Default::default()
         };
-        (out, self.backdrops)
+        (out, self.backdrops, self.custom_viewports)
     }
 
     /// 将当前画布收集到的内容打包为 `ZBand::TopMost` 顶层浮层 [`WidgetOutput`]（供 `draw_scale_osd` 自定义外观使用）。

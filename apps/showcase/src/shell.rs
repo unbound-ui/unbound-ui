@@ -2030,7 +2030,7 @@ impl GalleryApp {
         let demo_moving = self.state.tick(dt);
         let curtain_moving = self.state.active_page == PageId::Parity
             && self.state.parity_inspector.tick_curtain(dt);
-        let vp3d_moving = self.state.tick_viewport_3d(dt);
+        let custom_vp_moving = self.state.tick_custom_viewport(dt);
         let tooltip_hover = if !self.state.search.focused
             && !self.state.lang_dropdown_open
             && !self.state.zoom_dropdown_open
@@ -2062,34 +2062,27 @@ impl GalleryApp {
         }
         let tooltip_pending = self.tooltip.delay().is_some() && !self.tooltip.visible();
         let layout_moving = nav_moving || demo_moving || curtain_moving || tooltip_changed;
-        if nav_moving || demo_moving || curtain_moving || vp3d_moving {
+        if nav_moving || demo_moving || curtain_moving || custom_vp_moving {
             self.state.bump();
         }
-        let any_moving = layout_moving || tooltip_pending || vp3d_moving;
+        let any_moving = layout_moving || tooltip_pending || custom_vp_moving;
         (any_moving, layout_moving)
     }
 
-    /// 当前是否正处于 `Viewport3D` 组件详情页。
+    /// 当前是否正处于 `CustomViewport` 组件详情页。
     #[must_use]
-    pub fn is_viewport_3d_active(&self) -> bool {
+    pub fn is_custom_viewport_active(&self) -> bool {
         self.state.active_page == PageId::Components
-            && self.state.active_component == Some(WidgetCatalogId::Viewport3D)
+            && self.state.active_component == Some(WidgetCatalogId::CustomViewport)
     }
 
-    /// 当前是否正处于独立 `OrientationGizmo3D` 组件详情页。
+    /// 判断给定坐标是否命中当前活跃的 `CustomViewport` 区域。
     #[must_use]
-    pub fn is_orientation_gizmo_3d_active(&self) -> bool {
-        self.state.active_page == PageId::Components
-            && self.state.active_component == Some(WidgetCatalogId::OrientationGizmo3D)
-    }
-
-    /// 判断给定坐标是否命中当前活跃的 3D 视口区域。
-    #[must_use]
-    pub fn is_viewport_3d_hit(&self, position: Vec2) -> bool {
-        self.is_viewport_3d_active()
+    pub fn is_custom_viewport_hit(&self, position: Vec2) -> bool {
+        self.is_custom_viewport_active()
             && self
                 .state
-                .viewport_3d
+                .custom_viewport
                 .last_viewport_rect
                 .get()
                 .is_some_and(|rect| rect.contains_point(position))
@@ -2232,58 +2225,6 @@ impl GalleryApp {
                         {
                             self.state.bump();
                         }
-                    }
-                }
-                Some(WidgetCatalogId::OrientationGizmo3D) => {
-                    let card = pages::components::component_card_index(
-                        WidgetCatalogId::OrientationGizmo3D,
-                    );
-                    let example = &PageId::Components.examples()[card];
-                    let interactive = example
-                        .knobs
-                        .get(pages::components::canvas_graph_and_devtools::GIZMO3D_KNOB_INTERACTIVE)
-                        .is_none_or(|spec| {
-                            self.state.knob(
-                                PageId::Components,
-                                card,
-                                pages::components::canvas_graph_and_devtools::GIZMO3D_KNOB_INTERACTIVE,
-                                spec,
-                            ) > 0.5
-                        });
-                    if interactive && self.state.viewport_3d.gizmo_demo_dragging {
-                        if let Some(last) = self.state.viewport_3d.gizmo_demo_last_pos {
-                            let dx = position.x - last.x;
-                            let dy = position.y - last.y;
-                            self.state.viewport_3d.gizmo_demo_last_pos = Some(position);
-                            if dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0) {
-                                self.state
-                                    .viewport_3d
-                                    .gizmo_demo_camera
-                                    .orbit(Vec2::new(-dx, dy), 0.01);
-                                self.state.viewport_3d.gizmo_demo_transition = None;
-                                self.state.bump();
-                            }
-                        }
-                    } else if interactive {
-                        let next_axis =
-                            self.state
-                                .viewport_3d
-                                .gizmo_demo_rect
-                                .get()
-                                .and_then(|gizmo_rect| {
-                                    unbound_widgets::orientation_gizmo_3d::hit_test_gizmo_axis(
-                                        gizmo_rect,
-                                        &self.state.viewport_3d.gizmo_demo_camera,
-                                        position,
-                                    )
-                                });
-                        if next_axis != self.state.viewport_3d.gizmo_demo_hovered_axis {
-                            self.state.viewport_3d.gizmo_demo_hovered_axis = next_axis;
-                            self.state.bump();
-                        }
-                    } else if self.state.viewport_3d.gizmo_demo_hovered_axis.is_some() {
-                        self.state.viewport_3d.gizmo_demo_hovered_axis = None;
-                        self.state.bump();
                     }
                 }
                 _ => {}
@@ -2528,54 +2469,6 @@ impl GalleryApp {
             self.state.blur_editors();
             self.state.bump();
         }
-        if self.is_orientation_gizmo_3d_active() && button == PointerButton::Left {
-            let card = pages::components::component_card_index(WidgetCatalogId::OrientationGizmo3D);
-            let example = &PageId::Components.examples()[card];
-            let interactive = example
-                .knobs
-                .get(pages::components::canvas_graph_and_devtools::GIZMO3D_KNOB_INTERACTIVE)
-                .is_none_or(|spec| {
-                    self.state.knob(
-                        PageId::Components,
-                        card,
-                        pages::components::canvas_graph_and_devtools::GIZMO3D_KNOB_INTERACTIVE,
-                        spec,
-                    ) > 0.5
-                });
-            if interactive {
-                let hit_axis = self
-                    .state
-                    .viewport_3d
-                    .gizmo_demo_rect
-                    .get()
-                    .and_then(|rect| {
-                        unbound_widgets::orientation_gizmo_3d::hit_test_gizmo_axis(
-                            rect,
-                            &self.state.viewport_3d.gizmo_demo_camera,
-                            position,
-                        )
-                    });
-                if let Some(axis) = hit_axis {
-                    self.state
-                        .viewport_3d
-                        .start_gizmo_demo_transition(axis.view_preset());
-                    self.state.bump();
-                    return;
-                }
-                if self
-                    .state
-                    .sandbox
-                    .stage_rect(WidgetCatalogId::OrientationGizmo3D)
-                    .is_some_and(|stage_rect| stage_rect.contains_point(position))
-                {
-                    self.state.viewport_3d.gizmo_demo_dragging = true;
-                    self.state.viewport_3d.gizmo_demo_last_pos = Some(position);
-                    self.state.viewport_3d.gizmo_demo_transition = None;
-                    self.state.bump();
-                    return;
-                }
-            }
-        }
         // 右键与中键不聚焦、不进入拖拽：右键的编辑器定位由上下文菜单事件完成，
         // 若在此处走 `begin_press_target`，选区会在菜单打开前就被折叠。
         if button == PointerButton::Left {
@@ -2614,10 +2507,6 @@ impl GalleryApp {
         self.sandbox_scroll_drag = None;
         self.dragging_range = None;
         self.panning = None;
-        self.state.viewport_3d.camera_inspector_active = None;
-        self.state.viewport_3d.light_pad_active = None;
-        self.state.viewport_3d.gizmo_demo_dragging = false;
-        self.state.viewport_3d.gizmo_demo_last_pos = None;
         if self.state.demo.curve_editor.active().is_some() {
             self.state.demo.curve_editor.end();
             self.state.bump();
@@ -2641,10 +2530,6 @@ impl GalleryApp {
         self.dragging_range = None;
         self.panning = None;
         self.shift_held = false;
-        self.state.viewport_3d.camera_inspector_active = None;
-        self.state.viewport_3d.light_pad_active = None;
-        self.state.viewport_3d.gizmo_demo_dragging = false;
-        self.state.viewport_3d.gizmo_demo_last_pos = None;
         // 编辑器拖拽也必须释放：否则失焦后仍会跟随指针拖动选区。
         self.drag_editor = None;
         // 失焦时折叠编辑器选区并丢弃未提交的输入法组合。

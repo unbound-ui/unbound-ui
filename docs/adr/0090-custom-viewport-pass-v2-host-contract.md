@@ -14,6 +14,7 @@
 
 1. **原地演进 `CustomViewportPass` v2（首期不拆独立 ABI crate）**：
    - 继续在 `unbound-gpu::custom_pass` 内演进宿主契约，守住 `unbound-ui` 永不反向依赖外部 3D 引擎的单向无环拓扑；`Viewport3D` 容器套件与 `Viewport3DState` 保留在 UI 框架层，保障纯 2D 桌面应用保持零重型 3D 编译负担。
+   - **ADR-0093 修订注记**：经 [ADR-0093](0093-custom-viewport-boundary-and-3d-decoupling.md) 裁决，3D 专属控件套件（`Viewport3D` 等 7 个控件）、`Viewport3DState`、`AppEvent::Viewport3D` 与内置网格渲染器（`MeshViewportRenderer` 及着色器）均已整体剥离至独立 3D 生态；`ViewportRenderPassDesc` 已移除 `camera` / `wireframe_overlay` / `show_grid` 三字段，`Viewport3DManager` 与 `VramCategory::Viewport3D` 更名为领域无关的 `CustomViewportManager` 与 `VramCategory::CustomViewport`；本文档确立的 `CustomViewportPass` v2 受控设备上下文、两阶段录制、确定性生命周期、显存归因与 `DeviceLost` 工厂重放契约保持有效并作为唯一离屏 GPU 视口宿主契约继续演进。
 
 2. **受控设备上下文（`ViewportDeviceContext`）**：
    - 仅向生命周期钩子暴露 `instance`、`physical`、`device`、`properties`、`memory_properties`、`graphics_queue_family`、`frames_in_flight`、`khr_dynamic_rendering`、`khr_synchronization2`、`bindless_set_layout`、`memory_type_index_for_bits(...)` 与加锁的 `with_single_time_cmd(...)`。

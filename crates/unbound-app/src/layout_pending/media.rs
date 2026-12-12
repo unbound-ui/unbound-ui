@@ -5,13 +5,13 @@ use crate::AppRuntime;
 use crate::Application;
 use crate::ImageEmitCtx;
 use crate::PendingWidget;
-use crate::Viewport3DFrameEntry;
 use crate::WidgetSpec;
 use crate::emit_non_tiled_image_widget;
 use crate::make_blur_darken_primitive;
 use crate::push_resolved_widget_output;
 use crate::record_texture_blur_request;
 use crate::resolve_tiling_viewport;
+use crate::{CustomLayoutEmitContext, CustomViewportFrameEntry, CustomViewportNodePolicy};
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_abi::PORTAL_Z_BASE;
@@ -627,9 +627,10 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 发射 3D 视口控件并登记本帧视口同步元数据。
+    /// 发射领域无关的通用外部 GPU 视口控件并登记本帧视口同步元数据与输入仲裁策略。
     #[inline(never)]
-    pub(super) fn emit_viewport_3d(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Viewport3D {
+    pub(super) fn emit_custom_viewport(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::CustomViewport {
             viewport_id,
             size,
             radius,
@@ -642,13 +643,11 @@ impl<A: Application> AppRuntime<A> {
             fallback_external_texture,
             texture_slot,
             interactive,
+            suppress_middle_auto_scroll,
+            consume_wheel,
+            cursor,
             alt,
             z,
-            gizmo,
-            toolbar,
-            stats_overlay,
-            scale_bar,
-            hud,
         } = &entry.spec
         else {
             return;
@@ -665,7 +664,7 @@ impl<A: Application> AppRuntime<A> {
         };
         let effective_scale = self.ctx.effective_scale();
         let effective_render_scale = unbound_gpu::clamp_render_scale(
-            self.viewport_3d_render_scale_overrides
+            self.custom_viewport_render_scale_overrides
                 .get(viewport_id)
                 .copied()
                 .unwrap_or(*render_scale),
@@ -678,7 +677,7 @@ impl<A: Application> AppRuntime<A> {
         );
         if let Some(phys) = physical_size {
             let resolved_slot = self
-                .viewport_3d_slots
+                .custom_viewport_slots
                 .get(viewport_id)
                 .copied()
                 .or(*texture_slot)
@@ -689,81 +688,7 @@ impl<A: Application> AppRuntime<A> {
                             .map(|(slot, _, _)| slot)
                     })
                 });
-            let resolved_gizmo = gizmo.as_ref().map(|g| {
-                let auto_hovered = self.viewport_3d_gizmo_hovered.get(&entry.key).copied();
-                unbound_widgets::OrientationGizmo3DDesc {
-                    camera: g.camera,
-                    corner: g.corner,
-                    size: g.size,
-                    margin: g.margin,
-                    hovered_axis: g.hovered_axis.or(auto_hovered),
-                    interactive: g.interactive,
-                    alt: g.alt.as_str(),
-                    z: entry.z_base.saturating_add(g.z),
-                }
-            });
-            let resolved_toolbar = toolbar.as_ref().map(|t| {
-                let auto_hovered = self.viewport_3d_toolbar_hovered.get(&entry.key).copied();
-                unbound_widgets::Viewport3DToolbarDesc {
-                    shading_mode: t.shading_mode,
-                    projection: t.projection,
-                    show_grid: t.show_grid,
-                    show_aabb: t.show_aabb,
-                    turntable_enabled: t.turntable_enabled,
-                    anchor: t.anchor,
-                    margin: t.margin,
-                    z: entry.z_base.saturating_add(t.z),
-                    hovered_action: t.hovered_action.or(auto_hovered),
-                    active_action: t.active_action,
-                    interactive: t.interactive,
-                    labels: unbound_widgets::Viewport3DToolbarLabels::default(),
-                    alt: t.alt.as_str(),
-                }
-            });
-            let stats_extra_rows: Vec<(&str, &str)> = stats_overlay
-                .as_ref()
-                .map(|s| {
-                    s.extra_rows
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v.as_str()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let resolved_stats = stats_overlay.as_ref().map(|s| {
-                let auto_hovered = self
-                    .viewport_3d_stats_hovered
-                    .get(&entry.key)
-                    .copied()
-                    .unwrap_or(false);
-                let user_expanded = self.viewport_3d_stats_expanded.get(&entry.key).copied();
-                unbound_widgets::Viewport3DStatsOverlayDesc {
-                    stats: s.stats,
-                    collapse_width: s.collapse_width,
-                    expanded_override: s.expanded_override.or(user_expanded),
-                    anchor: s.anchor,
-                    margin: s.margin,
-                    z: entry.z_base.saturating_add(s.z),
-                    hovered_toggle: s.hovered_toggle || auto_hovered,
-                    interactive: s.interactive,
-                    labels: unbound_widgets::Viewport3DStatsOverlayLabels::default(),
-                    extra_rows: &stats_extra_rows,
-                    alt: s.alt.as_str(),
-                }
-            });
-            let resolved_scale_bar =
-                scale_bar
-                    .as_ref()
-                    .map(|sb| unbound_widgets::Viewport3DScaleBarDesc {
-                        camera: sb.camera,
-                        target_width_px: sb.target_width_px,
-                        unit_label: sb.unit_label.as_str(),
-                        anchor: sb.anchor,
-                        margin: sb.margin,
-                        z: entry.z_base.saturating_add(sb.z),
-                        interactive: sb.interactive,
-                        alt: sb.alt.as_str(),
-                    });
-            let resolved_desc = unbound_widgets::Viewport3DDesc {
+            let resolved_desc = unbound_widgets::CustomViewportDesc {
                 viewport_id: *viewport_id,
                 size: *size,
                 radius: *radius,
@@ -776,30 +701,14 @@ impl<A: Application> AppRuntime<A> {
                 fallback_external_texture: fallback_external_texture.map(|h| h.0),
                 texture_slot: resolved_slot,
                 interactive: *interactive,
+                suppress_middle_auto_scroll: *suppress_middle_auto_scroll,
+                consume_wheel: *consume_wheel,
+                cursor: *cursor,
                 alt: alt.as_str(),
                 z: entry.z_base.saturating_add(*z),
-                gizmo: resolved_gizmo,
-                toolbar: resolved_toolbar,
-                stats_overlay: resolved_stats,
-                scale_bar: resolved_scale_bar,
-                hud: *hud,
             };
-            let mut out = unbound_widgets::emit_viewport_3d_with_shaper(
-                entry.key,
-                rect,
-                &resolved_desc,
-                state,
-                |text, origin, font_size| {
-                    text_ctx.shape_line(
-                        text,
-                        Rect::new(origin.x, origin.y, 400.0, font_size * 1.4),
-                        font_size,
-                        400,
-                        unbound_widgets::AlignX::Left,
-                        unbound_widgets::AlignY::Top,
-                    )
-                },
-            );
+            let mut out =
+                unbound_widgets::emit_custom_viewport(entry.key, rect, &resolved_desc, state);
             if i32::from(entry.z_base) >= PORTAL_Z_BASE {
                 if let Some(hit) = out.hit.as_mut() {
                     hit.layer = unbound_input::PORTAL_LAYER;
@@ -817,50 +726,97 @@ impl<A: Application> AppRuntime<A> {
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
-            self.viewport_3d_nodes
-                .insert(entry.key, (*viewport_id, *interactive));
-            if let Some(g) = gizmo.as_ref() {
-                if g.interactive && !state.disabled {
-                    for axis in unbound_widgets::GizmoAxis::ALL {
-                        self.viewport_3d_gizmo_nodes.insert(
-                            axis.hit_node(entry.key),
-                            (entry.key, *viewport_id, axis, g.camera.up_axis),
-                        );
-                    }
-                }
+            self.custom_viewport_nodes.insert(
+                entry.key,
+                CustomViewportNodePolicy {
+                    viewport_id: *viewport_id,
+                    interactive: *interactive,
+                    suppress_middle_auto_scroll: *suppress_middle_auto_scroll,
+                    consume_wheel: *consume_wheel,
+                },
+            );
+            self.custom_viewport_last_entries
+                .push(CustomViewportFrameEntry {
+                    viewport_id: *viewport_id,
+                    logical_rect: rect,
+                    physical_size: Some(phys),
+                    render_scale: effective_render_scale,
+                    effective_scale,
+                    fallback_external_texture: *fallback_external_texture,
+                });
+            let prev = self
+                .custom_viewport_last_physical
+                .insert(*viewport_id, phys);
+            if prev != Some(phys) {
+                self.custom_viewport_frame_resize_count =
+                    self.custom_viewport_frame_resize_count.saturating_add(1);
             }
-            if let Some(t) = toolbar.as_ref() {
-                if t.interactive && !state.disabled {
-                    for action in unbound_widgets::Viewport3DToolbarAction::ALL {
-                        self.viewport_3d_toolbar_nodes.insert(
-                            action.hit_node(entry.key),
-                            (entry.key, *viewport_id, action, t.shading_mode),
-                        );
-                    }
-                }
-            }
-            if let Some(s) = resolved_stats.as_ref() {
-                if s.interactive && !state.disabled {
-                    self.viewport_3d_stats_toggle_nodes.insert(
-                        unbound_widgets::Viewport3DStatsOverlayDesc::toggle_hit_node(entry.key),
-                        (entry.key, *viewport_id, s.is_expanded(rect)),
+        }
+    }
+
+    /// 发射通用布局回调自定义控件（在 Taffy 求解出矩形后回调外部闭包产出 `WidgetOutput`）。
+    #[inline(never)]
+    pub(super) fn emit_custom_layout_widget(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::CustomLayoutWidget { emitter, z_offset } = &entry.spec else {
+            return;
+        };
+        let raster_scale = ctx.raster_scale;
+        let effective_z_base = entry.z_base.saturating_add(*z_offset);
+        let emit_ctx = CustomLayoutEmitContext {
+            key: entry.key,
+            rect: ctx.rect,
+            state: ctx.state,
+            theme: self.ctx.theme,
+            effective_scale: self.ctx.effective_scale(),
+            z_base: effective_z_base,
+        };
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale,
+            caret_blink_visible: true,
+        };
+        let mut out = emitter.emit(&emit_ctx, &mut text_ctx);
+        if *z_offset > 0 && i32::from(entry.z_base) < PORTAL_Z_BASE {
+            let max_flow_z = (PORTAL_Z_BASE as u16).saturating_sub(1);
+            let floor_z = effective_z_base.min(max_flow_z);
+            for prim in &mut out.primitives {
+                if prim.depth_u16() < floor_z {
+                    prim.z_and_opacity = unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(
+                        floor_z,
+                        prim.opacity(),
                     );
                 }
             }
-            self.viewport_3d_last_entries.push(Viewport3DFrameEntry {
-                viewport_id: *viewport_id,
-                logical_rect: rect,
-                physical_size: Some(phys),
-                render_scale: effective_render_scale,
-                effective_scale,
-                fallback_external_texture: *fallback_external_texture,
-            });
-            let prev = self.viewport_3d_last_physical.insert(*viewport_id, phys);
-            if prev != Some(phys) {
-                self.viewport_3d_frame_resize_count =
-                    self.viewport_3d_frame_resize_count.saturating_add(1);
+            if let Some(hit) = out.hit.as_mut() {
+                if hit.z < u32::from(floor_z) {
+                    hit.z = u32::from(floor_z);
+                }
+            }
+            for sub_hit in &mut out.sub_hits {
+                if sub_hit.z < u32::from(floor_z) {
+                    sub_hit.z = u32::from(floor_z);
+                }
             }
         }
+        if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+            if let Some(hit) = out.hit.as_mut() {
+                hit.layer = unbound_input::PORTAL_LAYER;
+            }
+            for sub_hit in &mut out.sub_hits {
+                sub_hit.layer = unbound_input::PORTAL_LAYER;
+            }
+        }
+        push_resolved_widget_output(
+            &mut self.collector,
+            entry.key,
+            out,
+            &mut self.icon_atlas,
+            &mut text_ctx,
+            raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+        );
     }
 }
 

@@ -535,7 +535,7 @@ pub const BASELINE_COUNT: usize = 110;
 pub const COMMUNITY_COUNT: usize = 72;
 
 /// Unbound 自有独有控件总数。
-pub const EXCLUSIVE_COUNT: usize = 51;
+pub const EXCLUSIVE_COUNT: usize = 50;
 
 /// 具备 WinUI 3 / 社区 8.x 原生真机参考配方覆盖的控件总数（Baseline 70 + Community 20）。
 pub const REFERENCE_BACKED_COUNT: usize = 139;
@@ -550,7 +550,7 @@ pub const INTERNAL_PRIMITIVE_COUNT: usize = 5;
 pub const HOST_OR_HARDWARE_DEPENDENT_COUNT: usize = 8;
 
 /// Unbound 自有独有控件的 Parity 边界总数（与 `EXCLUSIVE_COUNT` 一致）。
-pub const EXCLUSIVE_NATIVE_COUNT: usize = 51;
+pub const EXCLUSIVE_NATIVE_COUNT: usize = 50;
 
 impl WidgetCatalogId {
     /// 返回该控件所属的功能分类（编译期穷举，禁止通配符）。
@@ -781,10 +781,9 @@ impl WidgetCatalogId {
             | Self::CodeEditor
             | Self::TerminalView
             | Self::HexView
-            | Self::OrientationGizmo3D
             | Self::PixelInspector
             | Self::Viewport2D
-            | Self::Viewport3D
+            | Self::CustomViewport
             | Self::SwapChainPanel
             | Self::InkCanvas
             | Self::InkPresenter
@@ -980,10 +979,9 @@ impl WidgetCatalogId {
             | Self::SplitPane
             | Self::TimelineTrack
             | Self::HexView
-            | Self::OrientationGizmo3D
             | Self::PixelInspector
             | Self::Viewport2D
-            | Self::Viewport3D
+            | Self::CustomViewport
             | Self::Watermark
             | Self::Grid
             | Self::Canvas
@@ -1211,10 +1209,9 @@ impl WidgetCatalogId {
             | Self::Popconfirm
             | Self::Tour
             | Self::HexView
-            | Self::OrientationGizmo3D
             | Self::PixelInspector
             | Self::Viewport2D
-            | Self::Viewport3D => ControlClass::Exclusive,
+            | Self::CustomViewport => ControlClass::Exclusive,
 
             // 其余全部为 WinUI 3 基准对齐控件。
             Self::ExpanderGroup
@@ -1460,10 +1457,9 @@ impl WidgetCatalogId {
             | Self::Popconfirm
             | Self::Tour
             | Self::HexView
-            | Self::OrientationGizmo3D
             | Self::PixelInspector
             | Self::Viewport2D
-            | Self::Viewport3D => ParityCoverage::ExclusiveNative,
+            | Self::CustomViewport => ParityCoverage::ExclusiveNative,
 
             // 4. 具备真实 WinUI 3 官方或社区 8.x NuGet 真机参考配方的控件（Baseline 70 + Community 20）。
             Self::ExpanderGroup
@@ -1724,10 +1720,9 @@ impl WidgetCatalogId {
             Self::Transfer => "Transfer",
             Self::TreeTable => "TreeTable",
             Self::HexView => "HexView",
-            Self::OrientationGizmo3D => "OrientationGizmo3D",
             Self::PixelInspector => "PixelInspector",
             Self::Viewport2D => "Viewport2D",
-            Self::Viewport3D => "Viewport3D",
+            Self::CustomViewport => "CustomViewport",
             Self::Watermark => "Watermark",
 
             // P1：后续补齐的 WinUI 3 官方控件。
@@ -2158,7 +2153,7 @@ mod tests {
 
     #[test]
     fn capability_matrix_covers_all_134_variants_and_adr_0031_contracts() {
-        assert_eq!(WidgetCatalogId::COUNT, 233);
+        assert_eq!(WidgetCatalogId::COUNT, 232);
 
         assert_eq!(
             WidgetCatalogId::ScrollView.capabilities().overflow,

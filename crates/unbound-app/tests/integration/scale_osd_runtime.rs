@@ -9,15 +9,16 @@ use unbound_widgets::overlay::OverlayEntry;
 
 const BG_BUTTON_KEY: u64 = 0x5343_414C_4501;
 const CANVAS_KEY: u64 = 0x5343_414C_4502;
-const VIEWPORT_3D_KEY: u64 = 0x5343_414C_4503;
+const CUSTOM_VIEWPORT_KEY: u64 = 0x5343_414C_4503;
 const MODAL_OVERLAY_KEY: u64 = 0x5343_414C_4504;
 
 #[derive(Default)]
 struct TestState {
     bg_clicks: u32,
     canvas_wheel_events: u32,
+    viewport_wheel_events: u32,
     consume_canvas_wheel: bool,
-    show_3d_viewport: bool,
+    show_custom_viewport: bool,
     scale_changed_events: Vec<f32>,
 }
 
@@ -25,7 +26,7 @@ struct TestState {
 struct ScaleOsdTestApp {
     consume_canvas_wheel: bool,
     custom_draw_takeover: bool,
-    show_3d_viewport: bool,
+    show_custom_viewport: bool,
 }
 
 impl Application for ScaleOsdTestApp {
@@ -34,7 +35,7 @@ impl Application for ScaleOsdTestApp {
     fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
         TestState {
             consume_canvas_wheel: self.consume_canvas_wheel,
-            show_3d_viewport: self.show_3d_viewport,
+            show_custom_viewport: self.show_custom_viewport,
             ..Default::default()
         }
     }
@@ -67,17 +68,23 @@ impl Application for ScaleOsdTestApp {
                     EventOutcome::default()
                 }
             }
+            AppEvent::Wheel {
+                target: Some(node), ..
+            } if node == CUSTOM_VIEWPORT_KEY => {
+                state.viewport_wheel_events += 1;
+                EventOutcome::stopping(DirtyFlags::PAINT)
+            }
             _ => EventOutcome::default(),
         }
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-        // 可选交互式 3D 视口（位于左上 300x300 区域）。
-        if state.show_3d_viewport {
-            let desc = Viewport3DDesc::new(ViewportId::new(1))
+        // 可选交互式自定义 GPU 视口（位于左上 300x300 区域）。
+        if state.show_custom_viewport {
+            let desc = CustomViewportDesc::new(ViewportId::new(1))
                 .with_size(Vec2::new(300.0, 300.0))
                 .with_interactive(true);
-            view.viewport_3d(VIEWPORT_3D_KEY, desc);
+            view.custom_viewport(CUSTOM_VIEWPORT_KEY, desc);
             return;
         }
         if state.consume_canvas_wheel {
@@ -380,19 +387,19 @@ fn ctrl_wheel_canvas_and_3d_viewport_priority_and_config_toggle() {
     assert!((rt_canvas.context().ui_scale - 1.0).abs() < 1e-4);
     assert!(!rt_canvas.context().is_scale_osd_visible());
 
-    // 2. 交互式 3D 视口消费 Ctrl+滚轮：不触发全局 UI 缩放与 ScaleOsd。
-    let mut rt_3d = new_runtime(ScaleOsdTestApp {
-        show_3d_viewport: true,
+    // 2. 交互式自定义 GPU 视口消费 Ctrl+滚轮：不触发全局 UI 缩放与 ScaleOsd。
+    let mut rt_vp = new_runtime(ScaleOsdTestApp {
+        show_custom_viewport: true,
         ..Default::default()
     });
-    rt_3d.set_modifiers(ctrl);
-    let _ = rt_3d.wheel(Vec2::new(150.0, 150.0), Vec2::new(0.0, 1.0));
-    assert!((rt_3d.context().ui_scale - 1.0).abs() < 1e-4);
-    assert!(!rt_3d.context().is_scale_osd_visible());
-    let report_3d = rt_3d.frame(0.0);
-    assert!(
-        !report_3d.viewport_gesture_events.is_empty(),
-        "interactive 3D viewport must receive wheel gesture"
+    rt_vp.set_modifiers(ctrl);
+    let _ = rt_vp.wheel(Vec2::new(150.0, 150.0), Vec2::new(0.0, 1.0));
+    assert!((rt_vp.context().ui_scale - 1.0).abs() < 1e-4);
+    assert!(!rt_vp.context().is_scale_osd_visible());
+    assert_eq!(
+        rt_vp.state().viewport_wheel_events,
+        1,
+        "interactive custom viewport must receive wheel event"
     );
 
     // 3. 普通区域未消费 Ctrl+滚轮：回落全局 UI 缩放并唤醒 ScaleOsd。

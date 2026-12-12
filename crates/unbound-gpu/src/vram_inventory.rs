@@ -28,7 +28,7 @@ pub enum VramCategory {
     /// 视频表面目标 RGBA8 纹理与 YUV 源平面。
     VideoSurface = 5,
     /// 离屏 3D 视口（Resolve + MSAA + Depth）。
-    Viewport3D = 6,
+    CustomViewport = 6,
     /// 背景亚克力模糊池与中转附件。
     BackdropBlur = 7,
     /// 窗口交换链后备缓冲（估算值）。
@@ -50,7 +50,7 @@ impl VramCategory {
         Self::Bc7Atlas,
         Self::ExternalTexture,
         Self::VideoSurface,
-        Self::Viewport3D,
+        Self::CustomViewport,
         Self::BackdropBlur,
         Self::Swapchain,
         Self::PersistentPool,
@@ -85,7 +85,7 @@ pub enum VramResourceKind {
     /// 视频表面（含 `target_rgba` 与 YUV 原始平面）。
     VideoSurface,
     /// 离屏 3D 视口附件集合（Resolve + MSAA + Depth）。
-    Viewport3D,
+    CustomViewport,
     /// 背景模糊金字塔桶纹理。
     BackdropBlurTarget,
     /// 交换链无 `SAMPLED` 用途时的离屏中转附件。
@@ -318,7 +318,7 @@ impl GpuVramInventorySnapshot {
             ledger.bc7_atlas_bytes,
             ledger.external_texture_bytes,
             ledger.video_surface_bytes,
-            ledger.viewport_3d_bytes,
+            ledger.custom_viewport_bytes,
             ledger.backdrop_blur_bytes,
             ledger.swapchain_bytes,
             ledger.persistent_pool_bytes,
@@ -335,7 +335,7 @@ pub enum ReadbackTextureSource {
     AtlasR8Layer(u32),
     /// 内部 `AtlasSet` RGBA8 图集页（层索引 `0..48`）。
     AtlasRgba8Layer(u32),
-    /// 外部 Bindless 槽位（`48..560`，覆盖 ExternalTexture / TileAtlas / BC7 / Video / Viewport3D Resolve）。
+    /// 外部 Bindless 槽位（`48..560`，覆盖 ExternalTexture / TileAtlas / BC7 / Video / CustomViewport Resolve）。
     ExternalSlot(u32),
 }
 
@@ -457,7 +457,7 @@ mod tests {
             tile_atlas_bytes: 600,
             bc7_atlas_bytes: 700,
             external_texture_bytes: 800,
-            viewport_3d_bytes: 900,
+            custom_viewport_bytes: 900,
             backdrop_blur_bytes: 1000,
             video_surface_bytes: 1100,
             swapchain_bytes: 1200,

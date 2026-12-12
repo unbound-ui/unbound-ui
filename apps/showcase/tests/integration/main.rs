@@ -8,6 +8,7 @@ pub(crate) static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod backdrop;
 mod ctl_e2e;
+mod custom_viewport_offscreen;
 mod frame_plan;
 mod gallery;
 mod i18n_regression;
@@ -18,4 +19,3 @@ mod text_render;
 mod theme;
 mod tray;
 mod updater;
-mod viewport_3d_offscreen;

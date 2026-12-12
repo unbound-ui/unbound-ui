@@ -20,6 +20,7 @@ mod control_plane;
 mod control_plane_l3;
 #[cfg(feature = "control-plane")]
 mod ctl_cli;
+mod custom_viewport_primitives;
 mod declarative_ergonomics;
 mod devtools_inspector_l2;
 #[cfg(feature = "offscreen-test")]
@@ -76,7 +77,6 @@ mod tooltip_rich;
 mod transform_obb_rdrag;
 mod tray;
 mod video_surface;
-mod viewport_3d;
 mod viewport_clip_and_hover_subtree;
 mod virtual_desktop_harness;
 mod virtual_viewport;
