@@ -192,6 +192,8 @@ pub struct WindowContext<A: Application> {
     deferred_show_on_first_frame: bool,
     /// 隐藏态复显保护：从隐藏态恢复可见时先渲染并提交一帧新画面，再显式显示与按需激活窗口。
     deferred_reveal: crate::DeferredRevealState,
+    /// 净帧隐藏保护（`HideAfterCleanPresent`）：关闭模态弹窗后先提交一帧干净画面，再隐藏窗口并休眠。
+    deferred_hide: crate::DeferredHideState,
     /// 是否已完成至少一次交换链呈现。
     first_frame_presented: bool,
     /// 软光栅窗口在本次可见周期内是否已完成首次 DWM 重定向表面提交。
@@ -287,6 +289,7 @@ impl<A: Application> WindowContext<A> {
             startup_handle: None,
             deferred_show_on_first_frame: false,
             deferred_reveal: crate::DeferredRevealState::new(),
+            deferred_hide: crate::DeferredHideState::new(),
             first_frame_presented: false,
             software_surface_committed: false,
             viewport_pass_factories: Vec::new(),
@@ -531,6 +534,7 @@ impl<A: Application> WindowContext<A> {
             swapchain_dirty: &mut self.swapchain_dirty,
             residency: &mut self.residency,
             deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
         .should_skip_frame_for_throttle(&self.pacer);
@@ -549,6 +553,7 @@ impl<A: Application> WindowContext<A> {
             swapchain_dirty: &mut self.swapchain_dirty,
             residency: &mut self.residency,
             deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
         .apply_minimized_event(&mut self.pacer, minimized);
@@ -575,6 +580,7 @@ impl<A: Application> WindowContext<A> {
             swapchain_dirty: &mut self.swapchain_dirty,
             residency: &mut self.residency,
             deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
         .arm_deferred_reveal(
@@ -605,6 +611,7 @@ impl<A: Application> WindowContext<A> {
             swapchain_dirty: &mut self.swapchain_dirty,
             residency: &mut self.residency,
             deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
         .finish_deferred_reveal(
@@ -616,6 +623,70 @@ impl<A: Application> WindowContext<A> {
         )
     }
 
+    /// 若当前窗口可见或已在等待净帧隐藏，则保持窗口可见并立即驱动一帧无弹窗干净画面重绘。
+    pub(crate) fn arm_deferred_hide(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> bool {
+        let currently_visible = self.residency.is_visible()
+            && !(self.deferred_show_on_first_frame && !self.first_frame_presented);
+        WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            runtime: &mut self.runtime,
+        }
+        .arm_deferred_hide(
+            currently_visible,
+            Instant::now(),
+            &mut self.pacer,
+            Some(&mut state.pacer),
+            Some(window),
+        )
+    }
+
+    /// 消费挂起净帧隐藏状态并在原生窗口上执行真实隐藏与节流/驻留态休眠。
+    pub(crate) fn finish_deferred_hide_on_window(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        fallback: bool,
+    ) -> bool {
+        WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            runtime: &mut self.runtime,
+        }
+        .finish_deferred_hide(state, Some(&mut self.pacer), window, fallback)
+    }
+
+    /// 轮询净帧隐藏极短兜底超时；超时后消费挂起态并立即完成隐藏与休眠。
+    pub(crate) fn poll_deferred_hide_timeout_on_window(
+        &mut self,
+        now: Instant,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> bool {
+        WindowThrottleLifecycle {
+            was_suspended: &mut self.was_suspended,
+            frame_dropped: &mut self.frame_dropped,
+            swapchain_dirty: &mut self.swapchain_dirty,
+            residency: &mut self.residency,
+            deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
+            runtime: &mut self.runtime,
+        }
+        .poll_deferred_hide_timeout(now, state, Some(&mut self.pacer), window)
+    }
+
     /// 处理窗口可见性切换；恢复可见时吸附主题、强制全量失效并标记交换链重建，返回是否应立即请求重绘。
     pub(crate) fn apply_visibility_changed_event(&mut self, visible: bool) -> bool {
         let needs_redraw = WindowThrottleLifecycle {
@@ -624,6 +695,7 @@ impl<A: Application> WindowContext<A> {
             swapchain_dirty: &mut self.swapchain_dirty,
             residency: &mut self.residency,
             deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
         .apply_visibility_changed_event(&mut self.pacer, visible);
@@ -641,6 +713,7 @@ impl<A: Application> WindowContext<A> {
             swapchain_dirty: &mut self.swapchain_dirty,
             residency: &mut self.residency,
             deferred_reveal: &mut self.deferred_reveal,
+            deferred_hide: &mut self.deferred_hide,
             runtime: &mut self.runtime,
         }
         .apply_occluded_event(&mut self.pacer, occluded);
@@ -3883,10 +3956,19 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
-    /// 结合待延迟显窗状态判断是否应因无可见窗口且无存活托盘而退出事件循环。
+    /// 判断是否存在正等待净帧隐藏提交完成的窗口。
+    #[must_use]
+    pub(crate) fn has_pending_deferred_hide(&self) -> bool {
+        self.registry
+            .iter()
+            .any(|slot| slot.context.deferred_hide.is_pending())
+    }
+
+    /// 结合待延迟显隐状态判断是否应因无可见窗口且无存活托盘而退出事件循环。
     #[must_use]
     pub(crate) fn should_exit_windowless_now(&self) -> bool {
         !self.has_pending_deferred_show()
+            && !self.has_pending_deferred_hide()
             && crate::should_exit_windowless(self.visible_window_count(), self.has_live_tray())
     }
 
@@ -4511,12 +4593,19 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
         self.registry.set_visible(target, visible);
         if let Some(target_ctx) = self.registry.get_mut(target) {
+            let _ = target_ctx.deferred_hide.cancel();
+            if !visible {
+                let _ = target_ctx.deferred_reveal.cancel();
+            }
             target_ctx.pacer.set_visible(visible);
+            target_ctx.residency.set_visible(visible);
             if visible {
                 target_ctx.pacer.set_occluded(false);
                 target_ctx.pacer.set_minimized(false);
                 target_ctx.pacer.request_immediate(Instant::now());
                 target_ctx.runtime.mark(crate::DirtyFlags::ALL);
+            } else {
+                target_ctx.was_suspended = true;
             }
         }
         self.geometries_dirty = true;
@@ -4530,6 +4619,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let Some(target_ctx) = self.registry.get_mut(target) else {
             return false;
         };
+        let _ = target_ctx.deferred_hide.cancel();
         target_ctx.pacer.set_visible(true);
         target_ctx.pacer.set_occluded(false);
         target_ctx.pacer.set_minimized(false);
@@ -4643,6 +4733,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::SetVisible(visible) => {
                     if let Some(ctx) = self.registry.get_mut(source_id) {
+                        let _ = ctx.deferred_hide.cancel();
+                        if !visible {
+                            let _ = ctx.deferred_reveal.cancel();
+                        }
                         ctx.pacer.set_visible(visible);
                         ctx.residency.set_visible(visible);
                         if visible {
@@ -4654,6 +4748,37 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         }
                     }
                     self.registry.set_visible(source_id, visible);
+                }
+                WindowCommand::HideAfterCleanPresent => {
+                    let mut stay_visible = false;
+                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                        let currently_visible = ctx.residency.is_visible();
+                        let now = Instant::now();
+                        stay_visible = WindowThrottleLifecycle {
+                            was_suspended: &mut ctx.was_suspended,
+                            frame_dropped: &mut ctx.frame_dropped,
+                            swapchain_dirty: &mut ctx.swapchain_dirty,
+                            residency: &mut ctx.residency,
+                            deferred_reveal: &mut ctx.deferred_reveal,
+                            deferred_hide: &mut ctx.deferred_hide,
+                            runtime: &mut ctx.runtime,
+                        }
+                        .arm_deferred_hide(
+                            currently_visible,
+                            now,
+                            &mut ctx.pacer,
+                            None,
+                            None,
+                        );
+                        if !stay_visible {
+                            ctx.pacer.set_visible(false);
+                            ctx.residency.set_visible(false);
+                            ctx.was_suspended = true;
+                        }
+                    }
+                    if !stay_visible {
+                        self.registry.set_visible(source_id, false);
+                    }
                 }
                 WindowCommand::SetOuterRect(rect) => {
                     let _ = self.apply_headless_standard_outer_rect(source_id, rect, true, true);
@@ -4759,9 +4884,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 | WindowCommand::BeginExternalFileDrag(_)
                 | WindowCommand::BeginExternalDrag(_)
                 | WindowCommand::SetImeCursorArea { .. }
-                | WindowCommand::ActivateForeground
                 | WindowCommand::SetWindowRegion(_)
                 | WindowCommand::SetTaskbarProgress { .. } => {}
+                WindowCommand::ActivateForeground => {
+                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                        let _ = ctx.deferred_hide.cancel();
+                    }
+                }
                 WindowCommand::BeginCrossWindowDrag {
                     source,
                     title,
@@ -5465,6 +5594,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     WindowCommand::SetVisible(visible) => {
                         explicit_visible = Some(visible);
                         if visible {
+                            let _ = ctx.deferred_hide.cancel();
                             if ctx.arm_deferred_reveal(state, window, false) {
                                 deferred_visible = true;
                             } else {
@@ -5483,6 +5613,20 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             }
                         } else {
                             let _ = ctx.deferred_reveal.cancel();
+                            let _ = ctx.deferred_hide.cancel();
+                            window.set_visible(false);
+                            ctx.pacer.set_visible(false);
+                            state.pacer.set_visible(false);
+                            ctx.residency.set_visible(false);
+                            ctx.was_suspended = true;
+                            deferred_visible = false;
+                        }
+                    }
+                    WindowCommand::HideAfterCleanPresent => {
+                        explicit_visible = Some(false);
+                        if ctx.arm_deferred_hide(state, window) {
+                            deferred_visible = true;
+                        } else {
                             window.set_visible(false);
                             ctx.pacer.set_visible(false);
                             state.pacer.set_visible(false);
@@ -5492,6 +5636,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         }
                     }
                     WindowCommand::ActivateForeground => {
+                        let _ = ctx.deferred_hide.cancel();
                         if !ctx.deferred_reveal.note_activate_foreground() {
                             window.activate_foreground();
                         }
@@ -5899,6 +6044,49 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
+    /// 在帧跳过、最小化、零尺寸或渲染/呈现失败时立即兜底隐藏窗口，防止窗口卡在可见态。
+    fn flush_deferred_hide_fallback(
+        &mut self,
+        id: WindowId,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> bool {
+        let hidden = self
+            .registry
+            .get_mut(id)
+            .is_some_and(|ctx| ctx.finish_deferred_hide_on_window(state, window, true));
+        if hidden {
+            self.registry.set_visible(id, false);
+            if self.focused_window_id == Some(id) {
+                self.focused_window_id = None;
+            }
+            self.geometries_dirty = true;
+        }
+        hidden
+    }
+
+    /// 轮询指定窗口的净帧隐藏极短超时；超时后立即完成兜底隐藏并同步注册表状态。
+    fn poll_deferred_hide_timeout(
+        &mut self,
+        id: WindowId,
+        now: Instant,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> bool {
+        let hidden = self
+            .registry
+            .get_mut(id)
+            .is_some_and(|ctx| ctx.poll_deferred_hide_timeout_on_window(now, state, window));
+        if hidden {
+            self.registry.set_visible(id, false);
+            if self.focused_window_id == Some(id) {
+                self.focused_window_id = None;
+            }
+            self.geometries_dirty = true;
+        }
+        hidden
+    }
+
     /// 排空指定窗口托管托盘事件、上报心跳，并同步 `HideToTray` 唤醒恢复与无托盘防僵尸退出。
     fn drain_tray_and_sync_residency(
         &mut self,
@@ -5930,13 +6118,22 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         if saw_activated && explicit_visible != Some(false) {
             if let Some(ctx) = self.registry.get_mut(id) {
-                let policy = ctx.runtime.window_close_policy();
-                if !ctx.deferred_reveal.is_pending()
-                    && ctx.residency.should_restore_on_tray_activate(policy)
-                {
-                    // 先保持不可见直到新帧完成 present，避免托盘唤醒先闪现隐藏前的旧帧。
-                    ctx.residency.set_visible(false);
-                    let _ = ctx.arm_deferred_reveal(state, window, true);
+                if ctx.deferred_hide.cancel() {
+                    // 等待净帧隐藏期间收到托盘激活：取消挂起隐藏并直接将当前可见窗口置顶前台。
+                    window.activate_foreground();
+                    let now = Instant::now();
+                    ctx.pacer.request_immediate(now);
+                    state.pacer.request_immediate(now);
+                    window.request_redraw();
+                } else {
+                    let policy = ctx.runtime.window_close_policy();
+                    if !ctx.deferred_reveal.is_pending()
+                        && ctx.residency.should_restore_on_tray_activate(policy)
+                    {
+                        // 先保持不可见直到新帧完成 present，避免托盘唤醒先闪现隐藏前的旧帧。
+                        ctx.residency.set_visible(false);
+                        let _ = ctx.arm_deferred_reveal(state, window, true);
+                    }
                 }
             }
         }
@@ -6098,11 +6295,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
     fn next_wake(&self) -> Option<Instant> {
         let now = Instant::now();
-        if self
-            .registry
-            .iter()
-            .any(|slot| slot.context.deferred_reveal.is_pending())
-        {
+        if self.registry.iter().any(|slot| {
+            slot.context.deferred_reveal.is_pending() || slot.context.deferred_hide.is_pending()
+        }) {
             return Some(now);
         }
         let window_wake = self
@@ -6825,6 +7020,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 if ctx.apply_minimized_event(minimized) {
                     window.request_redraw();
                 }
+                if minimized
+                    && ctx.deferred_hide.is_pending()
+                    && ctx.finish_deferred_hide_on_window(state, window, true)
+                {
+                    visibility_changed = Some(false);
+                }
             }
             PlatformEvent::VisibilityChanged(visible) => {
                 visibility_changed = Some(visible);
@@ -6863,6 +7064,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 {
                     crate::CloseAction::HideToTray => {
                         let _ = ctx.deferred_reveal.cancel();
+                        let _ = ctx.deferred_hide.cancel();
                         window.set_visible(false);
                         ctx.pacer.set_visible(false);
                         state.pacer.set_visible(false);
@@ -6953,14 +7155,20 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if self.drain_window_commands_live(id, state, window) == Flow::Exit {
             return Flow::Exit;
         }
+        let _ = self.poll_deferred_hide_timeout(id, Instant::now(), state, window);
         if self.should_exit_windowless_now() {
             return Flow::Exit;
         }
-        // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒或隐藏态延迟复显立即触发出帧。
-        let (suspended, pending_reveal) = self.registry.get(id).map_or((false, false), |ctx| {
-            (ctx.pacer.is_suspended(), ctx.deferred_reveal.is_pending())
-        });
-        if (dirty && !suspended) || pending_reveal {
+        // 在托盘事件与窗口命令同步完成后重新求值挂起态，确保托盘唤醒或延迟显隐立即触发出帧。
+        let (suspended, pending_reveal, pending_hide) =
+            self.registry.get(id).map_or((false, false, false), |ctx| {
+                (
+                    ctx.pacer.is_suspended(),
+                    ctx.deferred_reveal.is_pending(),
+                    ctx.deferred_hide.is_pending(),
+                )
+            });
+        if (dirty && !suspended) || pending_reveal || pending_hide {
             state.pacer.request_immediate(Instant::now());
             window.request_redraw();
         }
@@ -7070,6 +7278,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if tray_flow == Flow::Exit {
             return Flow::Exit;
         }
+        if self.poll_deferred_hide_timeout(id, Instant::now(), state, window) {
+            if self.should_exit_windowless_now() {
+                return Flow::Exit;
+            }
+            return Flow::Continue;
+        }
         let needs_reattach = self
             .registry
             .get(id)
@@ -7091,6 +7305,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     return Flow::Exit;
                 }
                 self.flush_deferred_reveal_fallback(id, state, window);
+                if self.flush_deferred_hide_fallback(id, state, window)
+                    && self.should_exit_windowless_now()
+                {
+                    return Flow::Exit;
+                }
                 return Flow::Continue;
             }
         }
@@ -7119,6 +7338,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             state.pacer.set_animating(false);
             self.flush_deferred_reveal_fallback(id, state, window);
+            if self.flush_deferred_hide_fallback(id, state, window)
+                && self.should_exit_windowless_now()
+            {
+                return Flow::Exit;
+            }
             return Flow::Continue;
         }
         let size = window.inner_size();
@@ -7126,6 +7350,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             sync_platform_pacer(&ctx.pacer, &mut state.pacer);
             state.pacer.set_animating(false);
             self.flush_deferred_reveal_fallback(id, state, window);
+            if self.flush_deferred_hide_fallback(id, state, window)
+                && self.should_exit_windowless_now()
+            {
+                return Flow::Exit;
+            }
             return Flow::Continue;
         }
         let (width, height) = (size.width.max(1), size.height.max(1));
@@ -7166,6 +7395,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     eprintln!("[unbound-app] Could not recreate swapchain: {error:?}");
                     ctx.swapchain_dirty = true;
                     self.flush_deferred_reveal_fallback(id, state, window);
+                    if self.flush_deferred_hide_fallback(id, state, window)
+                        && self.should_exit_windowless_now()
+                    {
+                        return Flow::Exit;
+                    }
                     return Flow::Continue;
                 }
                 ctx.runtime.set_premultiplied_surface(
@@ -7178,6 +7412,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     window.request_redraw();
                     if actual_w == 0 || actual_h == 0 {
                         self.flush_deferred_reveal_fallback(id, state, window);
+                        if self.flush_deferred_hide_fallback(id, state, window)
+                            && self.should_exit_windowless_now()
+                        {
+                            return Flow::Exit;
+                        }
                         return Flow::Continue;
                     }
                 } else {
@@ -7286,6 +7525,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
             self.flush_deferred_reveal_fallback(id, state, window);
+            let _ = self.flush_deferred_hide_fallback(id, state, window);
             return Flow::Continue;
         }
         if wait_failed {
@@ -7297,6 +7537,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 window.request_redraw();
             }
             self.flush_deferred_reveal_fallback(id, state, window);
+            if self.flush_deferred_hide_fallback(id, state, window)
+                && self.should_exit_windowless_now()
+            {
+                return Flow::Exit;
+            }
             return Flow::Continue;
         }
 
@@ -7773,11 +8018,22 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
         }
 
+        // 干净帧成功 present 后立即隐藏窗口并休眠；若未能正常 present 则走兜底路径强制完成隐藏。
+        let hid_deferred_window = ctx.deferred_hide.is_pending()
+            && ctx.finish_deferred_hide_on_window(state, window, !frame_presented);
+
         if device_lost {
             if revealed_deferred_window {
                 self.registry.set_visible(id, true);
                 if should_focus_revealed && self.focused_window_id.is_none() {
                     self.focused_window_id = Some(id);
+                }
+                self.geometries_dirty = true;
+            }
+            if hid_deferred_window {
+                self.registry.set_visible(id, false);
+                if self.focused_window_id == Some(id) {
+                    self.focused_window_id = None;
                 }
                 self.geometries_dirty = true;
             }
@@ -7819,10 +8075,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         let pointer_local = ctx.pointer;
-        let keep_animating = ctx.runtime.context().is_scale_osd_animating()
-            || report.dirty.needs_rebuild()
-            || before_render_dirty != DirtyFlags::NONE
-            || splash_keep_animating;
+        let keep_animating = !hid_deferred_window
+            && (ctx.runtime.context().is_scale_osd_animating()
+                || report.dirty.needs_rebuild()
+                || before_render_dirty != DirtyFlags::NONE
+                || splash_keep_animating);
         ctx.pacer.set_animating(keep_animating);
         sync_platform_pacer(&ctx.pacer, &mut state.pacer);
         if keep_animating {
@@ -7833,6 +8090,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             self.registry.set_visible(id, true);
             if should_focus_revealed && self.focused_window_id.is_none() {
                 self.focused_window_id = Some(id);
+            }
+            self.geometries_dirty = true;
+        }
+        if hid_deferred_window {
+            self.registry.set_visible(id, false);
+            if self.focused_window_id == Some(id) {
+                self.focused_window_id = None;
             }
             self.geometries_dirty = true;
         }
@@ -11023,6 +11287,130 @@ mod tests {
         coord.registry.set_visible(WindowId(1), true);
         assert!(!coord.has_pending_deferred_show());
         assert!(!coord.should_exit_windowless_now());
+    }
+
+    #[test]
+    fn deferred_hide_state_machine_covers_present_cancel_fallback_and_timeout() {
+        use std::time::Duration;
+
+        let mut hide = crate::DeferredHideState::new();
+        let t0 = Instant::now();
+        assert!(!hide.is_pending());
+        assert_eq!(hide.deadline(), None);
+
+        // 已隐藏窗口请求净帧隐藏走空操作，不进入挂起态。
+        assert!(!hide.request_hide(false, t0));
+        assert!(!hide.is_pending());
+
+        // 可见窗口请求净帧隐藏进入挂起态，并记录极短兜底截止时间；重复请求不得推迟截止时间。
+        assert!(hide.request_hide(true, t0));
+        assert!(hide.is_pending());
+        let expected_deadline = t0 + Duration::from_millis(crate::DEFAULT_DEFERRED_HIDE_TIMEOUT_MS);
+        assert_eq!(hide.deadline(), Some(expected_deadline));
+        assert!(hide.request_hide(true, t0 + Duration::from_millis(20)));
+        assert_eq!(hide.deadline(), Some(expected_deadline));
+
+        // 干净帧 present 消费挂起隐藏动作（仅消费一次）。
+        assert!(hide.on_frame_presented());
+        assert!(!hide.is_pending());
+        assert!(!hide.on_frame_presented());
+
+        // 等待期间收到显窗/激活请求取消挂起，后续 present 不得再误隐藏。
+        assert!(hide.request_hide(true, t0));
+        assert!(hide.cancel());
+        assert!(!hide.is_pending());
+        assert!(!hide.cancel());
+        assert!(!hide.on_frame_presented());
+
+        // 最小化 / 0x0 / 帧跳过 / 呈现失败兜底路径立即消费挂起隐藏。
+        assert!(hide.request_hide(true, t0));
+        assert!(hide.fallback_hide());
+        assert!(!hide.is_pending());
+        assert!(!hide.fallback_hide());
+
+        // 超过极短超时上限时，poll_timeout 确定性消费挂起隐藏，防止卡死。
+        assert!(hide.request_hide_with_timeout(true, t0, Duration::from_millis(60)));
+        assert!(!hide.is_timed_out(t0 + Duration::from_millis(59)));
+        assert!(!hide.poll_timeout(t0 + Duration::from_millis(59)));
+        assert!(hide.is_pending());
+        assert!(hide.is_timed_out(t0 + Duration::from_millis(60)));
+        assert!(hide.poll_timeout(t0 + Duration::from_millis(60)));
+        assert!(!hide.is_pending());
+    }
+
+    #[test]
+    fn coordinator_deferred_hide_waits_for_clean_present_cancels_on_show_and_blocks_premature_exit()
+    {
+        let cfg = WindowConfig::default();
+        let mut coord =
+            MultiWindowCoordinator::new(cfg.clone(), |id: WindowId, _: &WindowConfig| TaggedApp {
+                window_id: id,
+                events: Vec::new(),
+            });
+        coord.register_headless_window(WindowId(1), cfg);
+
+        // 1. 发射 HideAfterCleanPresent：窗口保持可见等待净帧、立即安排唤醒且不触发无窗退出。
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            ctx.runtime.context_mut().hide_window_after_present();
+        }
+        let _ = coord.route_window_commands(WindowId(1));
+        assert!(coord.has_pending_deferred_hide());
+        assert_eq!(coord.visible_window_count(), 1);
+        assert!(
+            coord
+                .registry
+                .get(WindowId(1))
+                .unwrap()
+                .residency
+                .is_visible()
+        );
+        assert!(!coord.should_exit_windowless_now());
+        assert!(coord.next_wake().is_some());
+
+        // 2. 挂起期间收到 SetVisible(true) 或 ActivateForeground / activate_target_window 均立即取消挂起隐藏。
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            ctx.runtime.context_mut().activate_window_foreground();
+        }
+        let _ = coord.route_window_commands(WindowId(1));
+        assert!(!coord.has_pending_deferred_hide());
+
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            ctx.runtime.context_mut().hide_window_after_present();
+        }
+        let _ = coord.route_window_commands(WindowId(1));
+        assert!(coord.has_pending_deferred_hide());
+        assert!(coord.activate_target_window(WindowId(1)));
+        assert!(!coord.has_pending_deferred_hide());
+
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            ctx.runtime.context_mut().hide_window_after_present();
+        }
+        let _ = coord.route_window_commands(WindowId(1));
+        assert!(coord.has_pending_deferred_hide());
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            ctx.runtime.context_mut().set_window_visible(true);
+        }
+        let _ = coord.route_window_commands(WindowId(1));
+        assert!(!coord.has_pending_deferred_hide());
+
+        // 3. 再次挂起净帧隐藏：即使注册表在挂起期间短暂无可见窗，也不得误触发无窗退出；
+        //    直到干净帧 present 或兜底消费隐藏后才真正落入隐藏态。
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            ctx.runtime.context_mut().hide_window_after_present();
+        }
+        let _ = coord.route_window_commands(WindowId(1));
+        assert!(coord.has_pending_deferred_hide());
+        coord.registry.set_visible(WindowId(1), false);
+        assert!(!coord.should_exit_windowless_now());
+
+        if let Some(ctx) = coord.registry.get_mut(WindowId(1)) {
+            assert!(ctx.deferred_hide.on_frame_presented());
+            ctx.residency.set_visible(false);
+            ctx.pacer.set_visible(false);
+            ctx.was_suspended = true;
+        }
+        assert!(!coord.has_pending_deferred_hide());
+        assert!(coord.should_exit_windowless_now());
     }
 
     #[test]

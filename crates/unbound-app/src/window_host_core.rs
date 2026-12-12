@@ -1595,13 +1595,14 @@ impl WindowAppearanceHost<'_> {
     }
 }
 
-/// 每窗节流与延迟复显生命周期状态机借用视图。
+/// 每窗节流与延迟显隐（复显/净帧隐藏）生命周期状态机借用视图。
 pub(crate) struct WindowThrottleLifecycle<'a, A: Application> {
     pub(crate) was_suspended: &'a mut bool,
     pub(crate) frame_dropped: &'a mut bool,
     pub(crate) swapchain_dirty: &'a mut bool,
     pub(crate) residency: &'a mut crate::WindowResidencyState,
     pub(crate) deferred_reveal: &'a mut crate::DeferredRevealState,
+    pub(crate) deferred_hide: &'a mut crate::DeferredHideState,
     pub(crate) runtime: &'a mut AppRuntime<A>,
 }
 
@@ -1656,6 +1657,7 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         let _ = self.runtime.set_window_visible(visible);
         if visible {
             let _ = self.deferred_reveal.cancel();
+            let _ = self.deferred_hide.cancel();
             *self.was_suspended = false;
             *self.frame_dropped = true;
             *self.swapchain_dirty = true;
@@ -1663,6 +1665,7 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
             pacer.request_immediate(Instant::now());
             true
         } else {
+            let _ = self.deferred_hide.cancel();
             *self.was_suspended = true;
             false
         }
@@ -1754,6 +1757,97 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         state.occlusion.set_visible(true);
         Some(action)
     }
+
+    /// 若窗口当前可见或已在等待净帧隐藏，则取消挂起复显、挂起净帧隐藏并驱动 1 帧干净画面重绘。
+    pub(crate) fn arm_deferred_hide(
+        &mut self,
+        currently_visible: bool,
+        now: Instant,
+        pacer: &mut FramePacer,
+        extra_pacer: Option<&mut FramePacer>,
+        window: Option<&NativeWindow>,
+    ) -> bool {
+        let _ = self.deferred_reveal.cancel();
+        if !self.deferred_hide.request_hide(currently_visible, now) {
+            return false;
+        }
+        pacer.set_visible(true);
+        pacer.set_occluded(false);
+        pacer.set_minimized(false);
+        *self.was_suspended = false;
+        *self.frame_dropped = true;
+        self.runtime.invalidate();
+        pacer.request_immediate(now);
+        if let Some(extra) = extra_pacer {
+            extra.set_visible(true);
+            extra.set_occluded(false);
+            extra.set_minimized(false);
+            extra.request_immediate(now);
+        }
+        if let Some(window) = window {
+            window.request_redraw();
+        }
+        true
+    }
+
+    /// 在净帧隐藏状态被消费后，同步执行真实隐藏与节流/驻留态休眠。
+    pub(crate) fn apply_deferred_hide_completion(
+        &mut self,
+        state: Option<&mut PlatformState>,
+        local_pacer: Option<&mut FramePacer>,
+        window: Option<&NativeWindow>,
+    ) {
+        if let Some(window) = window {
+            window.set_visible(false);
+        }
+        self.residency.set_visible(false);
+        *self.was_suspended = true;
+        if let Some(pacer) = local_pacer {
+            pacer.set_visible(false);
+            pacer.set_animating(false);
+        }
+        if let Some(state) = state {
+            state.visible = false;
+            state.pacer.set_visible(false);
+            state.pacer.set_animating(false);
+            state.occlusion.set_visible(false);
+        }
+    }
+
+    /// 在干净帧成功 `present` 或进入兜底路径时消费挂起净帧隐藏状态，立刻隐藏窗口并切入休眠态。
+    pub(crate) fn finish_deferred_hide(
+        &mut self,
+        state: &mut PlatformState,
+        local_pacer: Option<&mut FramePacer>,
+        window: &NativeWindow,
+        fallback: bool,
+    ) -> bool {
+        let consumed = if fallback {
+            self.deferred_hide.fallback_hide()
+        } else {
+            self.deferred_hide.on_frame_presented()
+        };
+        if !consumed {
+            return false;
+        }
+        self.apply_deferred_hide_completion(Some(state), local_pacer, Some(window));
+        true
+    }
+
+    /// 轮询净帧隐藏极短兜底超时；若已超时则消费挂起态并立即完成隐藏与休眠。
+    pub(crate) fn poll_deferred_hide_timeout(
+        &mut self,
+        now: Instant,
+        state: &mut PlatformState,
+        local_pacer: Option<&mut FramePacer>,
+        window: &NativeWindow,
+    ) -> bool {
+        if !self.deferred_hide.poll_timeout(now) {
+            return false;
+        }
+        self.apply_deferred_hide_completion(Some(state), local_pacer, Some(window));
+        true
+    }
 }
 
 #[cfg(test)]
@@ -1773,8 +1867,8 @@ mod tests {
         translate_tray_context_key,
     };
     use crate::{
-        AppContext, AppEvent, AppKey, AppRuntime, AppWaker, Application, DeferredRevealState,
-        DirtyFlags, EventOutcome, ViewBuilder, WindowResidencyState,
+        AppContext, AppEvent, AppKey, AppRuntime, AppWaker, Application, DeferredHideState,
+        DeferredRevealState, DirtyFlags, EventOutcome, ViewBuilder, WindowResidencyState,
     };
 
     struct DummyApp;
@@ -1874,6 +1968,7 @@ mod tests {
         let mut residency = WindowResidencyState::new();
         residency.set_visible(true);
         let mut deferred_reveal = DeferredRevealState::new();
+        let mut deferred_hide = DeferredHideState::new();
 
         {
             let mut lifecycle = WindowThrottleLifecycle {
@@ -1882,6 +1977,7 @@ mod tests {
                 swapchain_dirty: &mut swapchain_dirty,
                 residency: &mut residency,
                 deferred_reveal: &mut deferred_reveal,
+                deferred_hide: &mut deferred_hide,
                 runtime: &mut runtime,
             };
 
@@ -1916,6 +2012,7 @@ mod tests {
                 swapchain_dirty: &mut swapchain_dirty,
                 residency: &mut residency,
                 deferred_reveal: &mut deferred_reveal,
+                deferred_hide: &mut deferred_hide,
                 runtime: &mut runtime,
             };
             assert!(!lifecycle.apply_minimized_event(&mut pacer, true));
@@ -1930,6 +2027,79 @@ mod tests {
         assert!(swapchain_dirty);
         assert!(residency.is_visible());
         assert_eq!(runtime.dirty(), DirtyFlags::ALL);
+    }
+
+    #[test]
+    fn throttle_lifecycle_deferred_hide_arms_cancels_and_completes_sleep() {
+        let mut runtime = AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0));
+        let _ = runtime.frame(0.0);
+        let mut pacer = FramePacer::new(Duration::from_millis(16));
+        let mut was_suspended = true;
+        let mut frame_dropped = false;
+        let mut swapchain_dirty = false;
+        let mut residency = WindowResidencyState::new();
+        residency.set_visible(true);
+        let mut deferred_reveal = DeferredRevealState::new();
+        let mut deferred_hide = DeferredHideState::new();
+        let now = std::time::Instant::now();
+
+        // 挂起净帧隐藏：取消任何挂起复显、保持可见、解除节流并请求重绘。
+        assert!(deferred_reveal.request_show(false, true));
+        {
+            let mut lifecycle = WindowThrottleLifecycle {
+                was_suspended: &mut was_suspended,
+                frame_dropped: &mut frame_dropped,
+                swapchain_dirty: &mut swapchain_dirty,
+                residency: &mut residency,
+                deferred_reveal: &mut deferred_reveal,
+                deferred_hide: &mut deferred_hide,
+                runtime: &mut runtime,
+            };
+            assert!(lifecycle.arm_deferred_hide(true, now, &mut pacer, None, None));
+        }
+        assert!(!deferred_reveal.is_pending());
+        assert!(deferred_hide.is_pending());
+        assert!(residency.is_visible());
+        assert!(!was_suspended);
+        assert!(frame_dropped);
+        assert!(pacer.is_visible());
+        assert_eq!(runtime.dirty(), DirtyFlags::ALL);
+
+        // 外部显窗事件到达时立即取消挂起净帧隐藏。
+        {
+            let mut lifecycle = WindowThrottleLifecycle {
+                was_suspended: &mut was_suspended,
+                frame_dropped: &mut frame_dropped,
+                swapchain_dirty: &mut swapchain_dirty,
+                residency: &mut residency,
+                deferred_reveal: &mut deferred_reveal,
+                deferred_hide: &mut deferred_hide,
+                runtime: &mut runtime,
+            };
+            assert!(lifecycle.apply_visibility_changed_event(&mut pacer, true));
+        }
+        assert!(!deferred_hide.is_pending());
+
+        // 再次挂起并在干净帧 present 消费后切入隐藏与休眠态。
+        {
+            let mut lifecycle = WindowThrottleLifecycle {
+                was_suspended: &mut was_suspended,
+                frame_dropped: &mut frame_dropped,
+                swapchain_dirty: &mut swapchain_dirty,
+                residency: &mut residency,
+                deferred_reveal: &mut deferred_reveal,
+                deferred_hide: &mut deferred_hide,
+                runtime: &mut runtime,
+            };
+            assert!(lifecycle.arm_deferred_hide(true, now, &mut pacer, None, None));
+            assert!(lifecycle.deferred_hide.on_frame_presented());
+            lifecycle.apply_deferred_hide_completion(None, Some(&mut pacer), None);
+        }
+        assert!(!deferred_hide.is_pending());
+        assert!(!residency.is_visible());
+        assert!(was_suspended);
+        assert!(!pacer.is_visible());
+        assert!(!pacer.animating());
     }
 
     #[test]
