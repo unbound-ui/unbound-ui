@@ -193,9 +193,9 @@ mod l3_offscreen {
         }
 
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-            let desc = unbound_widgets::Viewport3DDesc::new(ViewportId::new(1))
+            let desc = unbound_widgets::CustomViewportDesc::new(ViewportId::new(1))
                 .with_size(Vec2::new(160.0, 120.0));
-            view.viewport_3d(301, desc);
+            view.custom_viewport(301, desc);
         }
     }
 
@@ -376,7 +376,7 @@ mod l3_offscreen {
         assert!(
             vp_harness
                 .last_report()
-                .is_some_and(|r| r.active_viewports_3d >= 1),
+                .is_some_and(|r| r.active_custom_viewports >= 1),
             "3D viewport must be active in FrameReport"
         );
         assert!(

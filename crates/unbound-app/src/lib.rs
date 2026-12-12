@@ -21,7 +21,6 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell, RefMut};
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -151,7 +150,6 @@ pub mod tray;
 pub mod tray_menu_host;
 pub mod video;
 pub mod viewport_2d_state;
-pub mod viewport_3d_state;
 pub mod window_content_overlay;
 pub mod window_geometry_debouncer;
 mod window_host_core;
@@ -337,10 +335,7 @@ pub use unbound_devtools::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
     DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
 };
-pub use unbound_gpu::{
-    MeshAlphaMode, MeshShadingMode, MeshSubmesh, MeshSurfaceTextureSlot, MeshVertex3D,
-    MeshViewportParams, ProjectionMode, ViewPreset, ViewportCamera3D, ViewportId, ViewportUpAxis,
-};
+pub use unbound_gpu::ViewportId;
 pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
 pub use unbound_widgets::{
@@ -366,10 +361,6 @@ pub use unbound_widgets::{
     PerformanceMonitorAction, PerformanceMonitorCorner, PerformanceMonitorDesc,
     PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
-pub use unbound_widgets::{
-    Viewport3DDragMode, Viewport3DEvent, Viewport3DHudAnchor, Viewport3DHudConfig,
-    Viewport3DNavigationConfig, Viewport3DNavigationPreset,
-};
 pub use unbound_workspace::{
     ActiveDragKind, DragConflict, DragGatePhase, DragImageData, DragModifiers, DragMoveOutcome,
     DragPayload, DragReleaseOutcome, DragSessionArbitrator, DragSourceGate, DragStartSurface,
@@ -380,9 +371,6 @@ pub use unbound_workspace::{
 pub use viewport_2d_state::{
     PanConstraint, PixelZoomToggleState, ProgressiveTextureResolve, ProgressiveTextureTransition,
     TextureQualityTier, TextureSource, TextureTransitionEntry, ViewportFitMode, ViewportSnapshot,
-};
-pub use viewport_3d_state::{
-    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, MeshSubmeshMaterial, MeshSurfaceTexture, Viewport3DState,
 };
 pub use window_content_overlay::{
     ActiveWindowContentOverlay, OcclusionCullingStats, WINDOW_CONTENT_OVERLAY_Z_BASE,
@@ -1414,13 +1402,6 @@ pub enum AppEvent {
     },
     /// 托管系统托盘交互与生命周期事件。
     Tray(unbound_platform::TrayEvent),
-    /// Unified 3D viewport interaction, shortcut, and HUD control event.
-    Viewport3D {
-        /// Target 3D viewport identifier.
-        id: unbound_gpu::ViewportId,
-        /// Interaction or control event emitted for the viewport.
-        event: unbound_widgets::Viewport3DEvent,
-    },
 }
 
 impl AppEvent {
@@ -2080,19 +2061,14 @@ pub struct AppContext {
     text_input_key_context: bool,
     /// 当前正在分发的事件是否已被框架内置挂载控件消费（仅在 `reduce` 回调期间有效）。
     widget_consumed: bool,
-    /// 已提交的 3D 视口 GPU Bindless 纹理槽位镜像（由运行时同步，供应用只读查询）。
-    viewport_3d_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
-    /// 应用通过 [`AppContext`] 排队等待运行时执行的内置 3D 网格视口命令队列。
-    pending_mesh_viewport_ops: Vec<PendingMeshViewportOp>,
-    /// 应用通过 [`AppContext`] 排队等待运行时同步的 3D 视口渲染倍率覆写队列。
+    /// 应用层是否在当前事件回调中显式调用了 [`Self::stop_pointer_propagation`]。
+    pointer_propagation_stopped: bool,
+    /// 已提交的自定义 GPU 视口 Bindless 纹理槽位镜像（由运行时同步，供应用只读查询）。
+    custom_viewport_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
+    /// 应用通过 [`AppContext`] 排队等待运行时同步的自定义 GPU 视口渲染倍率覆写队列。
     pending_viewport_render_scales: Vec<(unbound_gpu::ViewportId, f32)>,
-    /// Queued per-viewport 3D navigation configurations waiting to sync into `AppRuntime`.
-    pending_viewport_3d_nav_configs: Vec<(
-        unbound_gpu::ViewportId,
-        unbound_widgets::Viewport3DNavigationConfig,
-    )>,
-    /// Queued single-slot surface texture bindings waiting to resolve against `AssetHub`.
-    pending_viewport_3d_surface_textures: Vec<(unbound_gpu::ViewportId, MeshSurfaceTexture)>,
+    /// 应用通过 [`AppContext`] 排队等待运行时执行的自定义视口 Pass 注册与注销队列。
+    pending_viewport_pass_ops: Vec<ViewportPassOp>,
 }
 
 impl core::fmt::Debug for AppContext {
@@ -2264,11 +2240,10 @@ impl AppContext {
             layout_parent_keys: Rc::new(RefCell::new(FxHashMap::default())),
             text_input_key_context: false,
             widget_consumed: false,
-            viewport_3d_slots: FxHashMap::default(),
-            pending_mesh_viewport_ops: Vec::new(),
+            pointer_propagation_stopped: false,
+            custom_viewport_slots: FxHashMap::default(),
             pending_viewport_render_scales: Vec::new(),
-            pending_viewport_3d_nav_configs: Vec::new(),
-            pending_viewport_3d_surface_textures: Vec::new(),
+            pending_viewport_pass_ops: Vec::new(),
         }
     }
 
@@ -4680,121 +4655,40 @@ impl AppContext {
             .push(WindowCommand::ActivateTargetWindow { target });
     }
 
-    /// 查询指定 3D 视口当前已提交的 GPU Bindless 纹理槽位。
+    /// 只读查询指定外部 GPU 视口当前已绑定的 Bindless 纹理槽位索引。
     #[must_use]
-    pub fn viewport_3d_slot(&self, id: unbound_gpu::ViewportId) -> Option<u32> {
-        self.viewport_3d_slots.get(&id).copied()
+    pub fn viewport_slot(&self, id: unbound_gpu::ViewportId) -> Option<u32> {
+        self.custom_viewport_slots.get(&id).copied()
     }
 
-    /// 动态调整指定 3D 视口的渲染分辨率倍率，由运行时在下一帧轻量同步。
+    /// 请求停止当前指针或滚轮事件继续传播，可靠抑制中键自动滚动与父级 `ScrollArea` 滚轮冒泡。
+    pub fn stop_pointer_propagation(&mut self) {
+        self.pointer_propagation_stopped = true;
+    }
+
+    /// 动态调整指定自定义 GPU 视口的渲染分辨率倍率，由运行时在下一帧轻量同步。
     pub fn set_viewport_render_scale(&mut self, id: unbound_gpu::ViewportId, render_scale: f32) {
         self.pending_viewport_render_scales.push((id, render_scale));
     }
 
-    /// Sets the pointer navigation configuration for a 3D viewport.
-    pub fn set_viewport_3d_navigation_config(
+    /// 在运行期动态注册指定自定义视口的 [`unbound_gpu::CustomViewportPass`] 工厂
+    /// （单窗、多窗与离屏宿主通用，且自动参与 `DeviceLost` 确定性重放）。
+    pub fn register_viewport_pass_factory(
         &mut self,
         id: unbound_gpu::ViewportId,
-        config: unbound_widgets::Viewport3DNavigationConfig,
+        factory: impl Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync + 'static,
     ) {
-        self.pending_viewport_3d_nav_configs.push((id, config));
-    }
-
-    /// Queues a single-slot external surface texture binding to be resolved via `AssetHub`.
-    pub fn set_viewport_3d_surface_texture(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        surface_texture: MeshSurfaceTexture,
-    ) {
-        self.pending_viewport_3d_surface_textures
-            .push((id, surface_texture));
-    }
-
-    /// 入队注册内置持久化 VBO/IBO 三维网格视口（由运行时同步至 `Renderer`）。
-    pub fn register_mesh_viewport(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        desc: unbound_gpu::ViewportRenderPassDesc,
-        params: unbound_gpu::MeshViewportParams,
-    ) {
-        self.pending_mesh_viewport_ops
-            .push(PendingMeshViewportOp::Register { id, desc, params });
-    }
-
-    /// 入队上传或更新指定 3D 视口的持久化顶点与索引缓冲（单材质兼容路径）。
-    pub fn upload_viewport_mesh(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        indices: Option<Vec<u32>>,
-    ) {
-        self.upload_viewport_mesh_with_submeshes(id, vertices, indices, Vec::new());
-    }
-
-    /// 入队上传或更新指定 3D 视口的持久化顶点、索引缓冲及多材质子网格列表。
-    ///
-    /// 每个子网格中的 [`MeshSurfaceTexture`] 句柄在同步至 GPU 时由运行时自动解析为 Bindless 槽位。
-    pub fn upload_viewport_mesh_with_submeshes(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        indices: Option<Vec<u32>>,
-        submeshes: Vec<MeshSubmeshMaterial>,
-    ) {
-        self.pending_mesh_viewport_ops
-            .push(PendingMeshViewportOp::UploadMesh {
+        self.pending_viewport_pass_ops
+            .push(ViewportPassOp::RegisterFactory {
                 id,
-                vertices,
-                indices,
-                submeshes,
+                factory: std::sync::Arc::new(factory),
             });
     }
 
-    /// 入队动画顶点零分配热更新命令（原地覆写当帧 VBO 环槽位，不重建索引缓冲）。
-    pub fn update_viewport_mesh_vertices(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        recompute_aabb: bool,
-    ) {
-        self.pending_mesh_viewport_ops
-            .push(PendingMeshViewportOp::UpdateVertices {
-                id,
-                vertices,
-                recompute_aabb,
-            });
-    }
-
-    /// 入队更新指定 3D 视口的轨道相机参数。
-    pub fn update_viewport_camera(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        camera: unbound_gpu::ViewportCamera3D,
-    ) {
-        self.pending_mesh_viewport_ops
-            .push(PendingMeshViewportOp::UpdateCamera { id, camera });
-    }
-
-    /// 入队更新指定内置网格视口的着色模式与辅助显示参数。
-    pub fn update_viewport_mesh_params(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        params: unbound_gpu::MeshViewportParams,
-    ) {
-        self.pending_mesh_viewport_ops
-            .push(PendingMeshViewportOp::UpdateParams { id, params });
-    }
-
-    /// 入队清空指定 3D 视口的持久化网格缓冲。
-    pub fn clear_viewport_mesh(&mut self, id: unbound_gpu::ViewportId) {
-        self.pending_mesh_viewport_ops
-            .push(PendingMeshViewportOp::ClearMesh { id });
-    }
-
-    /// 入队注销指定 3D 视口并释放对应 Bindless 槽位。
-    pub fn unregister_mesh_viewport(&mut self, id: unbound_gpu::ViewportId) {
-        self.pending_mesh_viewport_ops
-            .push(PendingMeshViewportOp::Unregister { id });
+    /// 在运行期动态注销指定自定义视口的 [`unbound_gpu::CustomViewportPass`]，触发 `on_detach` 并从重放列表移除。
+    pub fn unregister_viewport_pass(&mut self, id: unbound_gpu::ViewportId) {
+        self.pending_viewport_pass_ops
+            .push(ViewportPassOp::Unregister { id });
     }
 }
 
@@ -5764,63 +5658,69 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
-/// Owned configuration for a built-in [`unbound_widgets::OrientationGizmo3DDesc`] inside `WidgetSpec::Viewport3D`.
-#[derive(Debug, Clone)]
-pub struct Viewport3DGizmoSpec {
-    pub camera: unbound_gpu::ViewportCamera3D,
-    pub corner: unbound_widgets::GizmoCorner,
-    pub size: f32,
-    pub margin: f32,
-    pub hovered_axis: Option<unbound_widgets::GizmoAxis>,
-    pub interactive: bool,
-    pub alt: String,
-    pub z: u16,
+/// 通用布局回调控件在 Taffy 求解出最终矩形后传递给外部闭包的只读上下文。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CustomLayoutEmitContext {
+    /// 当前控件在场景树中的唯一节点键。
+    pub key: u64,
+    /// Taffy 布局求解完成后分配给该控件的逻辑像素矩形。
+    pub rect: Rect,
+    /// 由输入路由器实时计算的控件交互状态（悬停、按下、聚焦、禁用）。
+    pub state: unbound_widgets::ControlState,
+    /// 当前激活主题种类。
+    pub theme: unbound_theme::ThemeKind,
+    /// 当前生效的物理光栅化缩放因子（DPI × UI 缩放）。
+    pub effective_scale: f32,
+    /// 当前控件的基准绘制顺序键（已叠加容器或覆盖层 Z 抬升）。
+    pub z_base: u16,
 }
 
-#[derive(Clone, Debug)]
-pub struct Viewport3DToolbarSpec {
-    pub shading_mode: unbound_gpu::MeshShadingMode,
-    pub projection: unbound_gpu::ProjectionMode,
-    pub show_grid: bool,
-    pub show_aabb: bool,
-    pub turntable_enabled: bool,
-    pub anchor: unbound_widgets::Viewport3DHudAnchor,
-    pub margin: f32,
-    pub z: u16,
-    pub hovered_action: Option<unbound_widgets::Viewport3DToolbarAction>,
-    pub active_action: Option<unbound_widgets::Viewport3DToolbarAction>,
-    pub interactive: bool,
-    pub alt: String,
+type CustomLayoutEmitFn = dyn FnMut(
+    &CustomLayoutEmitContext,
+    &mut unbound_widgets::TextCtx<'_>,
+) -> unbound_widgets::WidgetOutput;
+
+/// 包装外部布局回调闭包的可克隆发射器句柄。
+#[derive(Clone)]
+pub struct CustomLayoutEmitter(Rc<RefCell<CustomLayoutEmitFn>>);
+
+impl CustomLayoutEmitter {
+    fn new(
+        emit: impl FnMut(
+            &CustomLayoutEmitContext,
+            &mut unbound_widgets::TextCtx<'_>,
+        ) -> unbound_widgets::WidgetOutput
+        + 'static,
+    ) -> Self {
+        Self(Rc::new(RefCell::new(emit)))
+    }
+
+    pub(crate) fn emit(
+        &self,
+        ctx: &CustomLayoutEmitContext,
+        text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    ) -> unbound_widgets::WidgetOutput {
+        (self.0.borrow_mut())(ctx, text_ctx)
+    }
 }
 
-#[derive(Clone, Debug)]
-pub struct Viewport3DStatsOverlaySpec {
-    pub stats: unbound_widgets::Viewport3DStatsData,
-    pub collapse_width: f32,
-    pub expanded_override: Option<bool>,
-    pub anchor: unbound_widgets::Viewport3DHudAnchor,
-    pub margin: f32,
-    pub z: u16,
-    pub hovered_toggle: bool,
-    pub interactive: bool,
-    pub extra_rows: Vec<(String, String)>,
-    pub alt: String,
+impl core::fmt::Debug for CustomLayoutEmitter {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("CustomLayoutEmitter(..)")
+    }
 }
 
-#[derive(Clone, Debug)]
-pub struct Viewport3DScaleBarSpec {
-    pub camera: unbound_gpu::ViewportCamera3D,
-    pub target_width_px: f32,
-    pub unit_label: String,
-    pub anchor: unbound_widgets::Viewport3DHudAnchor,
-    pub margin: f32,
-    pub z: u16,
+/// 通用外部 GPU 视口节点在运行时的声明式输入仲裁策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CustomViewportNodePolicy {
+    pub viewport_id: unbound_gpu::ViewportId,
     pub interactive: bool,
-    pub alt: String,
+    pub suppress_middle_auto_scroll: bool,
+    pub consume_wheel: bool,
 }
 
-fn build_viewport_3d_spec(desc: &unbound_widgets::Viewport3DDesc<'_>) -> WidgetSpec {
-    WidgetSpec::Viewport3D {
+fn build_custom_viewport_spec(desc: &unbound_widgets::CustomViewportDesc<'_>) -> WidgetSpec {
+    WidgetSpec::CustomViewport {
         viewport_id: desc.viewport_id,
         size: desc.size,
         radius: desc.radius,
@@ -5833,62 +5733,11 @@ fn build_viewport_3d_spec(desc: &unbound_widgets::Viewport3DDesc<'_>) -> WidgetS
         fallback_external_texture: desc.fallback_external_texture.map(ExternalTextureHandle),
         texture_slot: desc.texture_slot,
         interactive: desc.interactive,
+        suppress_middle_auto_scroll: desc.suppress_middle_auto_scroll,
+        consume_wheel: desc.consume_wheel,
+        cursor: desc.cursor,
         alt: desc.alt.to_owned(),
         z: desc.z,
-        gizmo: desc.gizmo.as_ref().map(|g| Viewport3DGizmoSpec {
-            camera: g.camera,
-            corner: g.corner,
-            size: g.size,
-            margin: g.margin,
-            hovered_axis: g.hovered_axis,
-            interactive: g.interactive,
-            alt: g.alt.to_owned(),
-            z: g.z,
-        }),
-        toolbar: desc.toolbar.as_ref().map(|t| Viewport3DToolbarSpec {
-            shading_mode: t.shading_mode,
-            projection: t.projection,
-            show_grid: t.show_grid,
-            show_aabb: t.show_aabb,
-            turntable_enabled: t.turntable_enabled,
-            anchor: t.anchor,
-            margin: t.margin,
-            z: t.z,
-            hovered_action: t.hovered_action,
-            active_action: t.active_action,
-            interactive: t.interactive,
-            alt: t.alt.to_owned(),
-        }),
-        stats_overlay: desc
-            .stats_overlay
-            .as_ref()
-            .map(|s| Viewport3DStatsOverlaySpec {
-                stats: s.stats,
-                collapse_width: s.collapse_width,
-                expanded_override: s.expanded_override,
-                anchor: s.anchor,
-                margin: s.margin,
-                z: s.z,
-                hovered_toggle: s.hovered_toggle,
-                interactive: s.interactive,
-                extra_rows: s
-                    .extra_rows
-                    .iter()
-                    .map(|&(k, v)| (k.to_owned(), v.to_owned()))
-                    .collect(),
-                alt: s.alt.to_owned(),
-            }),
-        scale_bar: desc.scale_bar.as_ref().map(|sb| Viewport3DScaleBarSpec {
-            camera: sb.camera,
-            target_width_px: sb.target_width_px,
-            unit_label: sb.unit_label.to_owned(),
-            anchor: sb.anchor,
-            margin: sb.margin,
-            z: sb.z,
-            interactive: sb.interactive,
-            alt: sb.alt.to_owned(),
-        }),
-        hud: desc.hud,
     }
 }
 
@@ -6057,47 +5906,6 @@ pub enum WidgetSpec {
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
-    /// 3D viewport widget binding an offscreen Vulkan target or software fallback texture.
-    Viewport3D {
-        /// Logical 3D viewport identifier.
-        viewport_id: unbound_gpu::ViewportId,
-        /// Preferred layout placeholder size in logical pixels.
-        size: Vec2,
-        /// Per-corner border radii.
-        radius: [f32; 4],
-        /// Border stroke width in logical pixels.
-        border_width: f32,
-        /// Border color token.
-        border_color: unbound_theme::Token,
-        /// Texture tint token.
-        tint: unbound_theme::Token,
-        /// Overall opacity.
-        opacity: f32,
-        /// Offscreen render resolution scale.
-        render_scale: f32,
-        /// Placeholder background token.
-        placeholder_color: unbound_theme::Token,
-        /// Optional external texture handle for no-GPU software fallback.
-        fallback_external_texture: Option<ExternalTextureHandle>,
-        /// Explicit Bindless texture slot override.
-        texture_slot: Option<u32>,
-        /// Whether pointer and wheel gestures are enabled.
-        interactive: bool,
-        /// Accessible alternative description text.
-        alt: String,
-        /// Local draw order offset.
-        z: u16,
-        /// Optional built-in 6-axis orientation gizmo configuration.
-        gizmo: Option<Viewport3DGizmoSpec>,
-        /// Optional built-in floating toolbar configuration.
-        toolbar: Option<Viewport3DToolbarSpec>,
-        /// Optional built-in statistics overlay configuration.
-        stats_overlay: Option<Viewport3DStatsOverlaySpec>,
-        /// Optional built-in scale bar configuration.
-        scale_bar: Option<Viewport3DScaleBarSpec>,
-        /// Declarative built-in HUD slot anchors and visibility configuration.
-        hud: unbound_widgets::Viewport3DHudConfig,
-    },
     /// 虚拟树形视图。
     TreeView {
         /// 树形视图描述符。
@@ -6173,6 +5981,31 @@ pub enum WidgetSpec {
     FocusScopeEnd,
     /// 已预布局完成的原始控件输出（按声明顺序在 `layout_pending` 中写入收集器）。
     RawOutput(Box<WidgetOutput>),
+    /// 领域无关的通用外部 GPU 视口容器控件。
+    CustomViewport {
+        viewport_id: unbound_gpu::ViewportId,
+        size: Vec2,
+        radius: [f32; 4],
+        border_width: f32,
+        border_color: unbound_theme::Token,
+        tint: unbound_theme::Token,
+        opacity: f32,
+        render_scale: f32,
+        placeholder_color: unbound_theme::Token,
+        fallback_external_texture: Option<ExternalTextureHandle>,
+        texture_slot: Option<u32>,
+        interactive: bool,
+        suppress_middle_auto_scroll: bool,
+        consume_wheel: bool,
+        cursor: unbound_input::CursorKind,
+        alt: String,
+        z: u16,
+    },
+    /// 通用布局回调自定义控件（在 Taffy 求解出矩形后回调外部闭包发射 `WidgetOutput`）。
+    CustomLayoutWidget {
+        emitter: CustomLayoutEmitter,
+        z_offset: u16,
+    },
 }
 
 /// 单个延迟控件及其由布局引擎求解的节点。
@@ -7940,7 +7773,10 @@ impl<'a> ViewBuilder<'a> {
                 Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
             }
             WidgetSpec::SettingsPreviewCard(desc) => Some(desc.effective_size()),
-            WidgetSpec::Viewport3D { size, .. } => (size.x > 0.0 && size.y > 0.0).then_some(*size),
+            WidgetSpec::CustomViewport { size, .. } => {
+                (size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0)
+                    .then_some(*size)
+            }
             WidgetSpec::CanvasDrawList { bounds_hint, .. } => {
                 bounds_hint.filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0)
             }
@@ -7992,6 +7828,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::FocusScopeBegin(_)
             | WidgetSpec::FocusScopeEnd
             | WidgetSpec::RawOutput(_)
+            | WidgetSpec::CustomLayoutWidget { .. }
             | WidgetSpec::MarqueeOverlay { .. }
             | WidgetSpec::SurfaceChrome(_)
             | WidgetSpec::TransformScopeBegin { .. }
@@ -9154,11 +8991,12 @@ impl<'a> ViewBuilder<'a> {
         });
     }
 
-    /// 声明式 3D 视口控件。
-    pub fn viewport_3d(
+    /// 声明式领域无关外部 GPU 视口容器控件。
+    #[track_caller]
+    pub fn custom_viewport(
         &mut self,
         key: impl KeyDiscriminator,
-        desc: unbound_widgets::Viewport3DDesc<'_>,
+        desc: unbound_widgets::CustomViewportDesc<'_>,
     ) -> NodeId {
         let width = if desc.size.x.is_finite() {
             desc.size.x.max(0.0)
@@ -9171,34 +9009,33 @@ impl<'a> ViewBuilder<'a> {
             0.0
         };
         let node_desc = RawNodeDesc::container().size(width, height);
-        self.viewport_3d_with_layout(key, node_desc, desc)
+        self.custom_viewport_with_layout(key, node_desc, desc)
     }
 
-    /// Declarative 3D viewport widget with custom container layout constraints.
+    /// 带自定义容器布局约束的声明式外部 GPU 视口控件。
     #[track_caller]
-    pub fn viewport_3d_with_layout(
+    pub fn custom_viewport_with_layout(
         &mut self,
         key: impl KeyDiscriminator,
         node_desc: RawNodeDesc,
-        desc: unbound_widgets::Viewport3DDesc<'_>,
+        desc: unbound_widgets::CustomViewportDesc<'_>,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let spec = build_viewport_3d_spec(&desc);
+        let spec = build_custom_viewport_spec(&desc);
         self.widget(raw_key, node_desc, spec)
     }
 
-    /// Unified single-container 3D viewport hosting built-in HUD slots and arbitrary custom overlay children.
+    /// 统一单容器外部 GPU 视口，支持在同一布局容器内挂载任意覆盖层子控件。
     ///
-    /// Renders the 3D offscreen surface (or software fallback texture) plus any built-in
-    /// orientation gizmo on the container node itself, while laying out `overlay` children
-    /// inside the same container with elevated z-order so upper HUD controls intercept
-    /// pointer hits before underlying 3D orbit/pan gestures.
+    /// 容器本身负责承载离屏 GPU 表面与命中边界，同时将 `overlay` 子树的绘制与命中顺序
+    /// 统一抬升至视口表面之上（保持在 `PORTAL_Z_BASE` 以下），确保上层 HUD 按钮与控件
+    /// 优先拦截指针点击而不被底层视口抢占。
     #[track_caller]
-    pub fn viewport_3d_with_overlay(
+    pub fn custom_viewport_with_overlay(
         &mut self,
         key: impl KeyDiscriminator,
         mut node_desc: RawNodeDesc,
-        desc: unbound_widgets::Viewport3DDesc<'_>,
+        desc: unbound_widgets::CustomViewportDesc<'_>,
         overlay: impl FnOnce(&mut Self),
     ) -> NodeId {
         let raw_key = key.into_u64();
@@ -9210,7 +9047,7 @@ impl<'a> ViewBuilder<'a> {
         if node_desc.height == Dim::AUTO && desc.size.y.is_finite() && desc.size.y > 0.0 {
             node_desc.height = Dim::px(desc.size.y);
         }
-        let spec = build_viewport_3d_spec(&desc);
+        let spec = build_custom_viewport_spec(&desc);
         let (effective_key, node) =
             self.reconcile_node(raw_key, node_desc, core::panic::Location::caller());
         if desc.size.x.is_finite()
@@ -9235,24 +9072,37 @@ impl<'a> ViewBuilder<'a> {
         overlay(self);
         self.depth = prev_depth;
         self.parent = prev_parent;
-        self.lift_viewport_3d_overlay_z(overlay_pending_start, vp_abs_z);
+        self.lift_custom_viewport_overlay_z(overlay_pending_start, vp_abs_z);
         node
     }
 
-    /// Convenience alias for [`Self::viewport_3d_with_overlay`].
+    /// 通用布局回调自定义控件原语。
+    ///
+    /// 在 Taffy 求解出最终布局矩形后回调 `emit`，传入 [`CustomLayoutEmitContext`]
+    /// （含最终矩形、实时 [`unbound_widgets::ControlState`]、当前主题与基准 Z 层级）
+    /// 与 [`unbound_widgets::TextCtx`]，并将返回的 [`WidgetOutput`] 纳入通用命中、
+    /// 指针捕获与无障碍管线。
     #[track_caller]
-    pub fn viewport_3d_container(
+    pub fn custom_layout_widget(
         &mut self,
         key: impl KeyDiscriminator,
         node_desc: RawNodeDesc,
-        desc: unbound_widgets::Viewport3DDesc<'_>,
-        overlay: impl FnOnce(&mut Self),
+        emit: impl FnMut(
+            &CustomLayoutEmitContext,
+            &mut unbound_widgets::TextCtx<'_>,
+        ) -> unbound_widgets::WidgetOutput
+        + 'static,
     ) -> NodeId {
-        self.viewport_3d_with_overlay(key, node_desc, desc, overlay)
+        let raw_key = key.into_u64();
+        let spec = WidgetSpec::CustomLayoutWidget {
+            emitter: CustomLayoutEmitter::new(emit),
+            z_offset: 0,
+        };
+        self.widget(raw_key, node_desc, spec)
     }
 
-    /// Lifts custom overlay child widgets above `vp_abs_z` while staying within the flow z-band.
-    fn lift_viewport_3d_overlay_z(&mut self, start_idx: usize, vp_abs_z: u16) {
+    /// 将自定义视口叠加子控件提升至 `vp_abs_z` 之上，同时保持在常规流 Z 区间内。
+    fn lift_custom_viewport_overlay_z(&mut self, start_idx: usize, vp_abs_z: u16) {
         let max_flow_z = (PORTAL_Z_BASE as u16).saturating_sub(1);
         let surface_floor = vp_abs_z.saturating_add(3).min(max_flow_z);
         let control_floor = vp_abs_z.saturating_add(10).min(max_flow_z);
@@ -9319,6 +9169,34 @@ impl<'a> ViewBuilder<'a> {
                     if z_base.saturating_add(desc.z) < control_floor =>
                 {
                     desc.z = control_floor.saturating_sub(z_base);
+                }
+                WidgetSpec::CustomLayoutWidget { z_offset, .. } => {
+                    if z_base.saturating_add(*z_offset) < control_floor {
+                        *z_offset = control_floor.saturating_sub(z_base);
+                    }
+                }
+                WidgetSpec::RawOutput(out) => {
+                    for prim in &mut out.primitives {
+                        let cur_z = prim.depth_u16();
+                        if z_base.saturating_add(cur_z) < control_floor {
+                            let lifted = control_floor.saturating_sub(z_base);
+                            prim.z_and_opacity =
+                                unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(
+                                    lifted,
+                                    prim.opacity(),
+                                );
+                        }
+                    }
+                    if let Some(hit) = out.hit.as_mut() {
+                        if hit.z < u32::from(control_floor) {
+                            hit.z = u32::from(control_floor);
+                        }
+                    }
+                    for sub_hit in &mut out.sub_hits {
+                        if sub_hit.z < u32::from(control_floor) {
+                            sub_hit.z = u32::from(control_floor);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -13951,10 +13829,10 @@ impl BubbleTrace {
     }
 }
 
-/// 单帧中活跃 3D 视口控件的几何与目标尺寸同步条目。
+/// 单帧中活跃自定义 GPU 视口控件的几何与目标尺寸同步条目。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Viewport3DFrameEntry {
-    /// 3D 视口逻辑标识。
+pub struct CustomViewportFrameEntry {
+    /// 自定义 GPU 视口逻辑标识。
     pub viewport_id: unbound_gpu::ViewportId,
     /// 布局求解后的逻辑像素矩形。
     pub logical_rect: Rect,
@@ -13968,101 +13846,16 @@ pub struct Viewport3DFrameEntry {
     pub fallback_external_texture: Option<ExternalTextureHandle>,
 }
 
-/// 应用侧通过 [`AppContext`] 排队的 3D 网格视口待解析命令（携带逻辑纹理句柄）。
-#[derive(Debug, Clone)]
-enum PendingMeshViewportOp {
-    Register {
-        id: unbound_gpu::ViewportId,
-        desc: unbound_gpu::ViewportRenderPassDesc,
-        params: unbound_gpu::MeshViewportParams,
-    },
-    UploadMesh {
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        indices: Option<Vec<u32>>,
-        submeshes: Vec<MeshSubmeshMaterial>,
-    },
-    UpdateVertices {
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        recompute_aabb: bool,
-    },
-    UpdateCamera {
-        id: unbound_gpu::ViewportId,
-        camera: unbound_gpu::ViewportCamera3D,
-    },
-    UpdateParams {
-        id: unbound_gpu::ViewportId,
-        params: unbound_gpu::MeshViewportParams,
-    },
-    ClearMesh {
-        id: unbound_gpu::ViewportId,
-    },
-    Unregister {
-        id: unbound_gpu::ViewportId,
-    },
-}
-
-/// 宿主渲染器消费的动态自定义 3D 视口 Pass 生命周期命令。
+/// 宿主渲染器消费的动态自定义 GPU 视口 Pass 生命周期命令。
+#[derive(Clone)]
 pub(crate) enum ViewportPassOp {
     /// 动态注册或替换指定视口的自定义 Pass 工厂。
     RegisterFactory {
         id: unbound_gpu::ViewportId,
-        factory: crate::window_runner::ViewportPassFactory,
+        factory: std::sync::Arc<dyn Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync>,
     },
     /// 注销指定视口的自定义 Pass 并从设备恢复重放表中移除。
     Unregister { id: unbound_gpu::ViewportId },
-}
-
-/// 挂起等待主渲染器同步执行的内置 3D 网格视口命令。
-#[derive(Debug, Clone, PartialEq)]
-pub enum MeshViewportOp {
-    /// 注册内置持久化 VBO/IBO 三维网格视口。
-    Register {
-        id: unbound_gpu::ViewportId,
-        desc: unbound_gpu::ViewportRenderPassDesc,
-        params: unbound_gpu::MeshViewportParams,
-    },
-    /// 上传或更新指定 3D 视口的持久化顶点、索引缓冲及已解析 Bindless 槽位的子网格列表。
-    UploadMesh {
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        indices: Option<Vec<u32>>,
-        submeshes: Vec<unbound_gpu::MeshSubmesh>,
-    },
-    /// 动画顶点零分配热更新：原地覆写当帧 VBO 环槽位，不重建索引缓冲。
-    UpdateVertices {
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        recompute_aabb: bool,
-    },
-    /// 更新指定 3D 视口的轨道相机参数。
-    UpdateCamera {
-        id: unbound_gpu::ViewportId,
-        camera: unbound_gpu::ViewportCamera3D,
-    },
-    /// 更新指定内置网格视口的着色模式与辅助显示参数。
-    UpdateParams {
-        id: unbound_gpu::ViewportId,
-        params: unbound_gpu::MeshViewportParams,
-    },
-    /// 清空指定 3D 视口的持久化网格缓冲。
-    ClearMesh { id: unbound_gpu::ViewportId },
-    /// 注销指定 3D 视口并释放对应 Bindless 槽位。
-    Unregister { id: unbound_gpu::ViewportId },
-}
-
-/// 持久化记录已注册内置 3D 网格视口的最新状态，供 `DeviceLost` 重建渲染器后自动重放。
-#[derive(Debug, Clone)]
-struct MeshViewportShadow {
-    desc: unbound_gpu::ViewportRenderPassDesc,
-    register_params: unbound_gpu::MeshViewportParams,
-    vertices: Option<Vec<unbound_gpu::MeshVertex3D>>,
-    indices: Option<Vec<u32>>,
-    submeshes: Vec<MeshSubmeshMaterial>,
-    camera: Option<unbound_gpu::ViewportCamera3D>,
-    params: Option<unbound_gpu::MeshViewportParams>,
-    render_scale: Option<f32>,
 }
 
 /// 重建单帧的结果。
@@ -14107,18 +13900,14 @@ pub struct FrameReport {
     pub video_eviction_count: u64,
     /// 当前激活的视频帧上传档位（无头运行时默认为 `VideoUploadTier::HeadlessStub`）。
     pub video_upload_tier: VideoUploadTier,
-    /// 本帧活跃的 3D 视口同步条目列表（不含退化零尺寸视口）。
-    pub viewports_3d: Vec<Viewport3DFrameEntry>,
-    /// 本帧活跃的 3D 视口数量。
-    pub active_viewports_3d: usize,
-    /// 本帧已执行的 3D 视口自定义渲染通道派发次数。
+    /// 本帧活跃的自定义 GPU 视口同步条目列表（不含退化零尺寸视口）。
+    pub custom_viewports: Vec<CustomViewportFrameEntry>,
+    /// 本帧活跃的自定义 GPU 视口数量。
+    pub active_custom_viewports: usize,
+    /// 本帧已执行的自定义 GPU 视口渲染通道派发次数。
     pub viewport_pass_dispatches: u32,
-    /// 本帧发生物理目标尺寸变更的 3D 视口次数。
+    /// 本帧发生物理目标尺寸变更的自定义 GPU 视口次数。
     pub viewport_resize_count: u32,
-    /// 本帧收集到的 3D 视口交互手势事件列表。
-    pub viewport_gesture_events: Vec<unbound_widgets::Viewport3DGestureEvent>,
-    /// Unified 3D viewport events collected during this frame for `AppEvent::Viewport3D` dispatch.
-    pub viewport_3d_events: Vec<(unbound_gpu::ViewportId, unbound_widgets::Viewport3DEvent)>,
     /// 当前活跃的 BC7 动态多页图集页数量。
     pub bc7_active_pages: usize,
     /// 当前已驻留 BC7 压缩资产占用的真实显存字节数（1 B/px）。
@@ -14135,6 +13924,14 @@ pub struct FrameReport {
     pub bc7_ops: Vec<Bc7GpuOp>,
     /// 本帧待窗口运行器执行的固定格 RGBA8 瓦片图集 GPU 操作队列。
     pub tile_atlas_ops: Vec<TileAtlasOp>,
+}
+
+impl FrameReport {
+    /// 只读访问本帧活跃的外部 GPU 视口同步条目列表（领域无关通用入口）。
+    #[must_use]
+    pub fn custom_viewports(&self) -> &[CustomViewportFrameEntry] {
+        &self.custom_viewports
+    }
 }
 
 /// 上下文菜单嵌入式滑块条目的实时轨道几何与规格快照。
@@ -14593,67 +14390,24 @@ pub struct AppRuntime<A: Application> {
     managed_tooltip: ManagedTooltipState,
     /// 应用层在指针事件归约中显式覆写的光标形态（跨重绘帧保活，避免帧末 `sync_router_context` 冲刷导致闪烁）。
     app_cursor_override: Option<CursorKind>,
-    /// 已提交的 3D 视口 GPU Bindless 纹理槽位表。
-    viewport_3d_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
-    /// 上一次观测到的 3D 视口物理像素尺寸表（用于统计 resize 次数）。
-    viewport_3d_last_physical: FxHashMap<unbound_gpu::ViewportId, (u32, u32)>,
-    /// Mounted 3D viewport node mapping: `node_key -> (viewport_id, interactive)`.
-    viewport_3d_nodes: FxHashMap<u64, (unbound_gpu::ViewportId, bool)>,
-    /// Active built-in orientation gizmo sub-hit mapping: `sub_hit_node -> (viewport_node_key, viewport_id, axis, up_axis)`.
-    viewport_3d_gizmo_nodes: FxHashMap<
-        u64,
-        (
-            u64,
-            unbound_gpu::ViewportId,
-            unbound_widgets::GizmoAxis,
-            unbound_gpu::ViewportUpAxis,
-        ),
-    >,
-    /// Auto-tracked hovered gizmo axis per mounted 3D viewport container node key.
-    viewport_3d_gizmo_hovered: FxHashMap<u64, unbound_widgets::GizmoAxis>,
-    /// Active built-in toolbar sub-hit mapping: `sub_hit_node -> (viewport_node_key, viewport_id, action, current_shading)`.
-    viewport_3d_toolbar_nodes: FxHashMap<
-        u64,
-        (
-            u64,
-            unbound_gpu::ViewportId,
-            unbound_widgets::Viewport3DToolbarAction,
-            unbound_gpu::MeshShadingMode,
-        ),
-    >,
-    /// Auto-tracked hovered toolbar action per mounted 3D viewport container node key.
-    viewport_3d_toolbar_hovered: FxHashMap<u64, unbound_widgets::Viewport3DToolbarAction>,
-    /// Active built-in stats overlay toggle sub-hit mapping: `sub_hit_node -> (viewport_node_key, viewport_id, currently_expanded)`.
-    viewport_3d_stats_toggle_nodes: FxHashMap<u64, (u64, unbound_gpu::ViewportId, bool)>,
-    /// Persisted user expand/collapse toggle state per mounted 3D viewport container node key.
-    viewport_3d_stats_expanded: FxHashMap<u64, bool>,
-    /// Auto-tracked hovered stats toggle badge per mounted 3D viewport container node key.
-    viewport_3d_stats_hovered: FxHashMap<u64, bool>,
-    /// 3D 视口多按键拖拽与滚轮手势跟踪器。
-    viewport_3d_tracker: unbound_widgets::Viewport3DPointerTracker,
-    /// 本帧待输出的 3D 视口手势事件队列。
-    viewport_3d_pending_gestures: Vec<unbound_widgets::Viewport3DGestureEvent>,
-    /// Unified 3D viewport events queued for frame dispatch.
-    viewport_3d_pending_events: Vec<(unbound_gpu::ViewportId, unbound_widgets::Viewport3DEvent)>,
-    /// Per-viewport 3D pointer navigation configurations.
-    viewport_3d_nav_configs:
-        FxHashMap<unbound_gpu::ViewportId, unbound_widgets::Viewport3DNavigationConfig>,
-    /// 最近一帧活跃的 3D 视口同步条目快照。
-    viewport_3d_last_entries: Vec<Viewport3DFrameEntry>,
+    /// 已提交的自定义 GPU 视口 Bindless 纹理槽位表。
+    custom_viewport_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
+    /// 上一次观测到的自定义 GPU 视口物理像素尺寸表（用于统计 resize 次数）。
+    custom_viewport_last_physical: FxHashMap<unbound_gpu::ViewportId, (u32, u32)>,
+    /// 本帧活跃的通用外部 GPU 视口节点及其输入仲裁策略映射。
+    custom_viewport_nodes: FxHashMap<u64, CustomViewportNodePolicy>,
+    /// 最近一帧活跃的自定义 GPU 视口同步条目快照。
+    custom_viewport_last_entries: Vec<CustomViewportFrameEntry>,
     last_texture_blurs: Vec<TextureBlurRequest>,
     last_blur_primitive_targets: Vec<BlurPrimitiveTarget>,
-    /// 窗口运行器上报的待结算 3D 视口通道派发次数。
-    viewport_3d_pending_dispatches: u32,
-    /// 运行时动态覆写的 3D 视口渲染倍率表（不触发布局脏标志）。
-    viewport_3d_render_scale_overrides: FxHashMap<unbound_gpu::ViewportId, f32>,
-    /// 是否有 3D 视口渲染倍率覆写待在下一帧快路径同步。
-    viewport_3d_scale_dirty: bool,
-    /// 本帧累计的 3D 视口物理目标尺寸变更次数。
-    viewport_3d_frame_resize_count: u32,
-    /// 挂起等待主渲染器同步执行的内置 3D 网格视口命令队列。
-    mesh_viewport_ops: Vec<MeshViewportOp>,
-    /// 已注册内置 3D 网格视口的持久化影子状态表（供 `DeviceLost` 后完整重放）。
-    mesh_viewport_shadow: BTreeMap<unbound_gpu::ViewportId, MeshViewportShadow>,
+    /// 窗口运行器上报的待结算自定义 GPU 视口通道派发次数。
+    custom_viewport_pending_dispatches: u32,
+    /// 运行时动态覆写的自定义 GPU 视口渲染倍率表（不触发布局脏标志）。
+    custom_viewport_render_scale_overrides: FxHashMap<unbound_gpu::ViewportId, f32>,
+    /// 是否有自定义 GPU 视口渲染倍率覆写待在下一帧快路径同步。
+    custom_viewport_scale_dirty: bool,
+    /// 本帧累计的自定义 GPU 视口物理目标尺寸变更次数。
+    custom_viewport_frame_resize_count: u32,
     /// 最近一次观测到的键盘修饰键状态。
     current_modifiers: Modifiers,
     /// 与 `AppContext` 共享的托管系统托盘宿主。
@@ -14849,29 +14603,16 @@ impl<A: Application> AppRuntime<A> {
             last_frame_split_z_tiers: 0,
             managed_tooltip: ManagedTooltipState::default(),
             app_cursor_override: None,
-            viewport_3d_slots: FxHashMap::default(),
-            viewport_3d_last_physical: FxHashMap::default(),
-            viewport_3d_nodes: FxHashMap::default(),
-            viewport_3d_gizmo_nodes: FxHashMap::default(),
-            viewport_3d_gizmo_hovered: FxHashMap::default(),
-            viewport_3d_toolbar_nodes: FxHashMap::default(),
-            viewport_3d_toolbar_hovered: FxHashMap::default(),
-            viewport_3d_stats_toggle_nodes: FxHashMap::default(),
-            viewport_3d_stats_expanded: FxHashMap::default(),
-            viewport_3d_stats_hovered: FxHashMap::default(),
-            viewport_3d_tracker: unbound_widgets::Viewport3DPointerTracker::new(),
-            viewport_3d_pending_gestures: Vec::new(),
-            viewport_3d_pending_events: Vec::new(),
-            viewport_3d_nav_configs: FxHashMap::default(),
-            viewport_3d_last_entries: Vec::new(),
+            custom_viewport_slots: FxHashMap::default(),
+            custom_viewport_last_physical: FxHashMap::default(),
+            custom_viewport_nodes: FxHashMap::default(),
+            custom_viewport_last_entries: Vec::new(),
             last_texture_blurs: Vec::new(),
             last_blur_primitive_targets: Vec::new(),
-            viewport_3d_pending_dispatches: 0,
-            viewport_3d_render_scale_overrides: FxHashMap::default(),
-            viewport_3d_scale_dirty: false,
-            viewport_3d_frame_resize_count: 0,
-            mesh_viewport_ops: Vec::new(),
-            mesh_viewport_shadow: BTreeMap::new(),
+            custom_viewport_pending_dispatches: 0,
+            custom_viewport_render_scale_overrides: FxHashMap::default(),
+            custom_viewport_scale_dirty: false,
+            custom_viewport_frame_resize_count: 0,
             current_modifiers: Modifiers::default(),
             tray_host,
             waker,
@@ -14881,7 +14622,7 @@ impl<A: Application> AppRuntime<A> {
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队，并同步 `init` 期间入队的 3D 网格视口命令。
         runtime.collect_timer_requests();
-        runtime.collect_mesh_viewport_requests();
+        runtime.collect_custom_viewport_requests();
         runtime
     }
 
@@ -17524,23 +17265,23 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 查询指定 3D 视口当前已提交的 GPU Bindless 纹理槽位。
+    /// 只读查询指定外部 GPU 视口当前已绑定的 Bindless 纹理槽位索引。
     #[must_use]
-    pub fn viewport_3d_slot(&self, id: unbound_gpu::ViewportId) -> Option<u32> {
-        self.viewport_3d_slots.get(&id).copied()
+    pub fn viewport_slot(&self, id: unbound_gpu::ViewportId) -> Option<u32> {
+        self.custom_viewport_slots.get(&id).copied()
     }
 
-    /// 回写指定 3D 视口的 GPU Bindless 纹理槽位；槽位变更时仅标记绘制脏标志。
-    pub fn commit_viewport_3d_slot(&mut self, id: unbound_gpu::ViewportId, slot: Option<u32>) {
-        let prev = self.viewport_3d_slots.get(&id).copied();
+    /// 回写指定外部 GPU 视口的 GPU Bindless 纹理槽位；槽位变更时仅标记绘制脏标志。
+    pub fn commit_viewport_slot(&mut self, id: unbound_gpu::ViewportId, slot: Option<u32>) {
+        let prev = self.custom_viewport_slots.get(&id).copied();
         match slot {
             Some(s) => {
-                self.viewport_3d_slots.insert(id, s);
-                self.ctx.viewport_3d_slots.insert(id, s);
+                self.custom_viewport_slots.insert(id, s);
+                self.ctx.custom_viewport_slots.insert(id, s);
             }
             None => {
-                self.viewport_3d_slots.remove(&id);
-                self.ctx.viewport_3d_slots.remove(&id);
+                self.custom_viewport_slots.remove(&id);
+                self.ctx.custom_viewport_slots.remove(&id);
             }
         }
         if prev != slot {
@@ -17548,192 +17289,36 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 清空全部已提交的 3D 视口 GPU Bindless 槽位（用于 Vulkan 销毁或设备恢复）。
-    pub fn invalidate_all_viewport_3d_slots(&mut self) {
-        if !self.viewport_3d_slots.is_empty() {
-            self.viewport_3d_slots.clear();
-            self.ctx.viewport_3d_slots.clear();
+    /// 失效全部已缓存的外部 GPU 视口纹理槽位（供 `DeviceLost` 恢复调用）。
+    pub fn invalidate_all_viewport_slots(&mut self) {
+        if !self.custom_viewport_slots.is_empty() {
+            self.custom_viewport_slots.clear();
+            self.ctx.custom_viewport_slots.clear();
             self.mark(DirtyFlags::PAINT);
-        } else if !self.ctx.viewport_3d_slots.is_empty() {
-            self.ctx.viewport_3d_slots.clear();
+        } else if !self.ctx.custom_viewport_slots.is_empty() {
+            self.ctx.custom_viewport_slots.clear();
         }
     }
 
-    /// 累加窗口运行器上报的 3D 视口自定义渲染通道派发次数。
+    /// 累加窗口运行器上报的自定义 GPU 视口渲染通道派发次数。
     pub fn record_viewport_pass_dispatches(&mut self, count: u32) {
-        self.viewport_3d_pending_dispatches =
-            self.viewport_3d_pending_dispatches.saturating_add(count);
+        self.custom_viewport_pending_dispatches = self
+            .custom_viewport_pending_dispatches
+            .saturating_add(count);
     }
 
-    /// 动态调整指定 3D 视口的渲染分辨率倍率，不标记布局脏标志，仅在下一帧触发轻量目标同步。
+    /// 动态调整指定自定义 GPU 视口的渲染分辨率倍率，不标记布局脏标志，仅在下一帧触发轻量目标同步。
     pub fn set_viewport_render_scale(&mut self, id: unbound_gpu::ViewportId, render_scale: f32) {
         let clamped = unbound_gpu::clamp_render_scale(render_scale);
-        let prev = self.viewport_3d_render_scale_overrides.insert(id, clamped);
-        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
-            shadow.render_scale = Some(clamped);
-        }
+        let prev = self
+            .custom_viewport_render_scale_overrides
+            .insert(id, clamped);
         if prev.is_none_or(|old| (old - clamped).abs() > 1e-6) {
-            self.viewport_3d_scale_dirty = true;
+            self.custom_viewport_scale_dirty = true;
         }
     }
 
-    /// 入队注册内置持久化 VBO/IBO 三维网格视口（在渲染前由宿主提交至 `Renderer`）。
-    pub fn register_mesh_viewport(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        desc: unbound_gpu::ViewportRenderPassDesc,
-        params: unbound_gpu::MeshViewportParams,
-    ) {
-        let render_scale = self.viewport_3d_render_scale_overrides.get(&id).copied();
-        match self.mesh_viewport_shadow.get_mut(&id) {
-            Some(existing) => {
-                // 与 `Renderer::register_mesh_viewport` 语义一致：覆盖 `desc` 与初始 `params`，保留已上传网格与倍率覆写。
-                existing.desc = desc;
-                existing.register_params = params;
-                existing.camera = None;
-                existing.params = None;
-                if existing.render_scale.is_none() {
-                    existing.render_scale = render_scale;
-                }
-            }
-            None => {
-                self.mesh_viewport_shadow.insert(
-                    id,
-                    MeshViewportShadow {
-                        desc,
-                        register_params: params,
-                        vertices: None,
-                        indices: None,
-                        submeshes: Vec::new(),
-                        camera: None,
-                        params: None,
-                        render_scale,
-                    },
-                );
-            }
-        }
-        self.mesh_viewport_ops
-            .push(MeshViewportOp::Register { id, desc, params });
-        self.mark(DirtyFlags::PAINT);
-    }
-
-    /// 将应用层多材质子网格列表解析为 GPU 侧 Bindless 槽位列表。
-    fn resolve_submesh_materials(
-        &self,
-        submeshes: &[MeshSubmeshMaterial],
-    ) -> Vec<unbound_gpu::MeshSubmesh> {
-        submeshes
-            .iter()
-            .map(|sub| {
-                sub.resolve_with(|handle| {
-                    self.asset_hub
-                        .external_texture_slot(handle)
-                        .map(|(slot, _, _)| slot)
-                })
-            })
-            .collect()
-    }
-
-    /// 入队上传或更新指定 3D 视口的持久化顶点与索引缓冲（单材质兼容路径）。
-    pub fn upload_viewport_mesh(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        indices: Option<Vec<u32>>,
-    ) {
-        self.upload_viewport_mesh_with_submeshes(id, vertices, indices, Vec::new());
-    }
-
-    /// 入队上传或更新指定 3D 视口的持久化顶点、索引缓冲及多材质子网格列表。
-    pub fn upload_viewport_mesh_with_submeshes(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        indices: Option<Vec<u32>>,
-        submeshes: Vec<MeshSubmeshMaterial>,
-    ) {
-        let resolved = self.resolve_submesh_materials(&submeshes);
-        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
-            shadow.vertices = Some(vertices.clone());
-            shadow.indices = indices.clone();
-            shadow.submeshes = submeshes;
-        }
-        self.mesh_viewport_ops.push(MeshViewportOp::UploadMesh {
-            id,
-            vertices,
-            indices,
-            submeshes: resolved,
-        });
-        self.mark(DirtyFlags::PAINT);
-    }
-
-    /// 入队动画顶点零分配热更新命令，并同步刷新影子表中的最新顶点快照以支持 `DeviceLost` 恢复。
-    pub fn update_viewport_mesh_vertices(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        vertices: Vec<unbound_gpu::MeshVertex3D>,
-        recompute_aabb: bool,
-    ) {
-        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
-            shadow.vertices = Some(vertices.clone());
-        }
-        self.mesh_viewport_ops.push(MeshViewportOp::UpdateVertices {
-            id,
-            vertices,
-            recompute_aabb,
-        });
-        self.mark(DirtyFlags::PAINT);
-    }
-
-    /// 入队更新指定 3D 视口的轨道相机参数。
-    pub fn update_viewport_camera(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        camera: unbound_gpu::ViewportCamera3D,
-    ) {
-        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
-            shadow.camera = Some(camera);
-        }
-        self.mesh_viewport_ops
-            .push(MeshViewportOp::UpdateCamera { id, camera });
-        self.mark(DirtyFlags::PAINT);
-    }
-
-    /// 入队更新指定内置网格视口的着色模式与辅助显示参数。
-    pub fn update_viewport_mesh_params(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        params: unbound_gpu::MeshViewportParams,
-    ) {
-        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
-            shadow.params = Some(params);
-        }
-        self.mesh_viewport_ops
-            .push(MeshViewportOp::UpdateParams { id, params });
-        self.mark(DirtyFlags::PAINT);
-    }
-
-    /// 入队清空指定 3D 视口的持久化网格缓冲。
-    pub fn clear_viewport_mesh(&mut self, id: unbound_gpu::ViewportId) {
-        if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
-            shadow.vertices = None;
-            shadow.indices = None;
-            shadow.submeshes.clear();
-        }
-        self.mesh_viewport_ops
-            .push(MeshViewportOp::ClearMesh { id });
-        self.mark(DirtyFlags::PAINT);
-    }
-
-    /// 入队注销指定 3D 视口并释放对应 Bindless 槽位。
-    pub fn unregister_mesh_viewport(&mut self, id: unbound_gpu::ViewportId) {
-        self.mesh_viewport_shadow.remove(&id);
-        self.mesh_viewport_ops
-            .push(MeshViewportOp::Unregister { id });
-        self.mark(DirtyFlags::PAINT);
-    }
-
-    /// 在运行期动态注册指定 3D 视口的自定义 [`CustomViewportPass`] 工厂（单窗、多窗与离屏宿主通用，且自动参与 `DeviceLost` 确定性重放）。
+    /// 在运行期动态注册指定自定义 GPU 视口的 [`unbound_gpu::CustomViewportPass`] 工厂（单窗、多窗与离屏宿主通用，且自动参与 `DeviceLost` 确定性重放）。
     pub fn register_viewport_pass_factory(
         &mut self,
         id: unbound_gpu::ViewportId,
@@ -17742,225 +17327,69 @@ impl<A: Application> AppRuntime<A> {
         self.pending_viewport_pass_ops
             .push(ViewportPassOp::RegisterFactory {
                 id,
-                factory: Box::new(factory),
+                factory: std::sync::Arc::new(factory),
             });
         self.mark(DirtyFlags::PAINT);
     }
 
-    /// 在运行期动态注销指定 3D 视口的自定义 [`CustomViewportPass`]，触发 `on_detach` 并从 `DeviceLost` 重放列表移除。
+    /// 在运行期动态注销指定自定义 GPU 视口的 [`unbound_gpu::CustomViewportPass`]，触发 `on_detach` 并从 `DeviceLost` 重放列表移除。
     pub fn unregister_viewport_pass(&mut self, id: unbound_gpu::ViewportId) {
         self.pending_viewport_pass_ops
             .push(ViewportPassOp::Unregister { id });
         self.mark(DirtyFlags::PAINT);
     }
 
-    /// 排空本帧排队的动态自定义 3D 视口 Pass 注册与注销操作。
+    /// 排空本帧排队的动态自定义 GPU 视口 Pass 注册与注销操作。
     pub(crate) fn drain_viewport_pass_ops(&mut self) -> Vec<ViewportPassOp> {
         core::mem::take(&mut self.pending_viewport_pass_ops)
     }
 
-    /// 将应用通过 [`AppContext`] 排队的 3D 网格视口命令与渲染倍率覆写同步回运行时队列及影子表。
-    fn collect_mesh_viewport_requests(&mut self) {
-        if !self.ctx.pending_mesh_viewport_ops.is_empty() {
-            let ops = core::mem::take(&mut self.ctx.pending_mesh_viewport_ops);
-            for op in ops {
-                match op {
-                    PendingMeshViewportOp::Register { id, desc, params } => {
-                        self.register_mesh_viewport(id, desc, params);
+    /// 将当前运行时排队的自定义视口 Pass 注册/注销操作应用到离屏 [`unbound_gpu::Renderer`]。
+    ///
+    /// 返回是否发生了 Bindless 槽位状态变化。
+    ///
+    /// # Errors
+    /// 透传底层 Vulkan Pass 注册或注销错误。
+    pub fn apply_pending_viewport_pass_ops(
+        &mut self,
+        renderer: &mut unbound_gpu::Renderer,
+    ) -> Result<bool, unbound_gpu::GpuError> {
+        self.collect_custom_viewport_requests();
+        let ops = self.drain_viewport_pass_ops();
+        let mut slot_changed = false;
+        for op in ops {
+            match op {
+                ViewportPassOp::RegisterFactory { id, factory } => {
+                    let pass = factory();
+                    let slot = renderer.register_viewport_pass(pass)?;
+                    if self.viewport_slot(id) != Some(slot) {
+                        slot_changed = true;
                     }
-                    PendingMeshViewportOp::UploadMesh {
-                        id,
-                        vertices,
-                        indices,
-                        submeshes,
-                    } => {
-                        self.upload_viewport_mesh_with_submeshes(id, vertices, indices, submeshes);
+                    self.commit_viewport_slot(id, Some(slot));
+                }
+                ViewportPassOp::Unregister { id } => {
+                    if self.viewport_slot(id).is_some() {
+                        slot_changed = true;
                     }
-                    PendingMeshViewportOp::UpdateVertices {
-                        id,
-                        vertices,
-                        recompute_aabb,
-                    } => {
-                        self.update_viewport_mesh_vertices(id, vertices, recompute_aabb);
-                    }
-                    PendingMeshViewportOp::UpdateCamera { id, camera } => {
-                        self.update_viewport_camera(id, camera);
-                    }
-                    PendingMeshViewportOp::UpdateParams { id, params } => {
-                        self.update_viewport_mesh_params(id, params);
-                    }
-                    PendingMeshViewportOp::ClearMesh { id } => {
-                        self.clear_viewport_mesh(id);
-                    }
-                    PendingMeshViewportOp::Unregister { id } => {
-                        self.unregister_mesh_viewport(id);
-                    }
+                    self.commit_viewport_slot(id, None);
+                    renderer.unregister_viewport_pass(id)?;
                 }
             }
         }
-        if !self.ctx.pending_viewport_3d_surface_textures.is_empty() {
-            let textures = core::mem::take(&mut self.ctx.pending_viewport_3d_surface_textures);
-            for (id, surface_texture) in textures {
-                let resolved = match surface_texture {
-                    MeshSurfaceTexture::None => unbound_gpu::MeshSurfaceTextureSlot::None,
-                    MeshSurfaceTexture::Albedo(handle) => self
-                        .asset_hub
-                        .external_texture_slot(handle)
-                        .map_or(unbound_gpu::MeshSurfaceTextureSlot::None, |(slot, _, _)| {
-                            unbound_gpu::MeshSurfaceTextureSlot::Albedo(slot)
-                        }),
-                    MeshSurfaceTexture::MatCap(handle) => self
-                        .asset_hub
-                        .external_texture_slot(handle)
-                        .map_or(unbound_gpu::MeshSurfaceTextureSlot::None, |(slot, _, _)| {
-                            unbound_gpu::MeshSurfaceTextureSlot::MatCap(slot)
-                        }),
-                };
-                if let Some(shadow) = self.mesh_viewport_shadow.get_mut(&id) {
-                    let mut params = shadow.params.unwrap_or(shadow.register_params);
-                    params.surface_texture = resolved;
-                    shadow.params = Some(params);
-                }
-                let mut patched = false;
-                for op in self.mesh_viewport_ops.iter_mut().rev() {
-                    if let MeshViewportOp::UpdateParams { id: op_id, params } = op
-                        && *op_id == id
-                    {
-                        params.surface_texture = resolved;
-                        patched = true;
-                        break;
-                    }
-                }
-                if !patched {
-                    if let Some(shadow) = self.mesh_viewport_shadow.get(&id) {
-                        let mut params = shadow.params.unwrap_or(shadow.register_params);
-                        params.surface_texture = resolved;
-                        self.mesh_viewport_ops
-                            .push(MeshViewportOp::UpdateParams { id, params });
-                    }
-                }
-            }
-        }
+        Ok(slot_changed)
+    }
+
+    /// 将应用通过 [`AppContext`] 排队的自定义视口渲染倍率覆写与 Pass 生命周期命令同步回运行时。
+    fn collect_custom_viewport_requests(&mut self) {
         if !self.ctx.pending_viewport_render_scales.is_empty() {
             let scales = core::mem::take(&mut self.ctx.pending_viewport_render_scales);
             for (id, render_scale) in scales {
                 self.set_viewport_render_scale(id, render_scale);
             }
         }
-        self.sync_viewport_3d_nav_configs_from_ctx();
-    }
-
-    /// Synchronizes queued 3D navigation configurations from [`AppContext`] into the runtime.
-    fn sync_viewport_3d_nav_configs_from_ctx(&mut self) {
-        if !self.ctx.pending_viewport_3d_nav_configs.is_empty() {
-            let configs = core::mem::take(&mut self.ctx.pending_viewport_3d_nav_configs);
-            for (id, config) in configs {
-                self.set_viewport_3d_navigation_config(id, config);
-            }
-        }
-    }
-
-    /// Sets the pointer navigation configuration for a specific 3D viewport.
-    pub fn set_viewport_3d_navigation_config(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        config: unbound_widgets::Viewport3DNavigationConfig,
-    ) {
-        self.viewport_3d_nav_configs.insert(id, config);
-        if self.viewport_3d_tracker.active_viewport() == Some(id) {
-            self.viewport_3d_tracker.set_config(config);
-        }
-    }
-
-    /// Returns the active pointer navigation configuration for `id` (or the default config).
-    #[must_use]
-    pub fn viewport_3d_navigation_config(
-        &self,
-        id: unbound_gpu::ViewportId,
-    ) -> unbound_widgets::Viewport3DNavigationConfig {
-        self.viewport_3d_nav_configs
-            .get(&id)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// Enqueues a unified [`unbound_widgets::Viewport3DEvent`] for the target 3D viewport.
-    pub fn push_viewport_3d_event(
-        &mut self,
-        id: unbound_gpu::ViewportId,
-        event: unbound_widgets::Viewport3DEvent,
-    ) {
-        self.viewport_3d_pending_events.push((id, event));
-    }
-
-    /// Drains all queued unified 3D viewport events.
-    pub fn drain_viewport_3d_events(
-        &mut self,
-    ) -> Vec<(unbound_gpu::ViewportId, unbound_widgets::Viewport3DEvent)> {
-        core::mem::take(&mut self.viewport_3d_pending_events)
-    }
-
-    /// Returns the currently auto-tracked hovered gizmo axis for the given viewport node key, if any.
-    #[must_use]
-    pub fn viewport_3d_gizmo_hovered_axis(
-        &self,
-        viewport_node_key: u64,
-    ) -> Option<unbound_widgets::GizmoAxis> {
-        self.viewport_3d_gizmo_hovered
-            .get(&viewport_node_key)
-            .copied()
-    }
-
-    /// 取出并清空全部挂起的内置 3D 网格视口命令。
-    pub fn drain_mesh_viewport_ops(&mut self) -> Vec<MeshViewportOp> {
-        self.collect_mesh_viewport_requests();
-        core::mem::take(&mut self.mesh_viewport_ops)
-    }
-
-    /// 在 `DeviceLost` 设备恢复后清空旧槽位，并按 `Register -> UploadMesh -> UpdateCamera -> UpdateParams` 顺序重放全部已注册 3D 网格视口。
-    pub fn replay_mesh_viewports_after_device_lost(&mut self) {
-        self.collect_mesh_viewport_requests();
-        self.invalidate_all_viewport_3d_slots();
-        self.mesh_viewport_ops.clear();
-        for (&id, shadow) in &self.mesh_viewport_shadow {
-            self.mesh_viewport_ops.push(MeshViewportOp::Register {
-                id,
-                desc: shadow.desc,
-                params: shadow.register_params,
-            });
-            if let Some(vertices) = shadow.vertices.as_ref() {
-                let resolved_submeshes = shadow
-                    .submeshes
-                    .iter()
-                    .map(|sub| {
-                        sub.resolve_with(|handle| {
-                            self.asset_hub
-                                .external_texture_slot(handle)
-                                .map(|(slot, _, _)| slot)
-                        })
-                    })
-                    .collect();
-                self.mesh_viewport_ops.push(MeshViewportOp::UploadMesh {
-                    id,
-                    vertices: vertices.clone(),
-                    indices: shadow.indices.clone(),
-                    submeshes: resolved_submeshes,
-                });
-            }
-            if let Some(camera) = shadow.camera {
-                self.mesh_viewport_ops
-                    .push(MeshViewportOp::UpdateCamera { id, camera });
-            }
-            if let Some(params) = shadow.params {
-                self.mesh_viewport_ops
-                    .push(MeshViewportOp::UpdateParams { id, params });
-            }
-            if let Some(scale) = shadow.render_scale {
-                self.viewport_3d_render_scale_overrides.insert(id, scale);
-                self.viewport_3d_scale_dirty = true;
-            }
-        }
-        if !self.mesh_viewport_ops.is_empty() {
+        if !self.ctx.pending_viewport_pass_ops.is_empty() {
+            let ops = core::mem::take(&mut self.ctx.pending_viewport_pass_ops);
+            self.pending_viewport_pass_ops.extend(ops);
             self.mark(DirtyFlags::PAINT);
         }
     }
@@ -17993,89 +17422,12 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::PAINT;
         }
         let mut flags = DirtyFlags::PAINT;
-        if self.viewport_3d_tracker.active_viewport().is_some() {
-            if let Some(gesture_event) = self.viewport_3d_tracker.on_pointer_move(pos, 1.0) {
-                self.viewport_3d_pending_gestures.push(gesture_event);
-                self.viewport_3d_pending_events.push((
-                    gesture_event.viewport_id,
-                    unbound_widgets::Viewport3DEvent::Gesture(gesture_event.gesture),
-                ));
-            }
-        }
         let event = self.router.pointer_move(pos);
         if self.router.pointer().capture().is_none() {
             self.app_cursor_override = None;
         }
         // Sync router hover state to `ctx` so `reduce_pointer` and rendering see the latest hover target.
         self.sync_router_context();
-        let next_gizmo_hover = self
-            .router
-            .hover()
-            .and_then(|hovered| self.viewport_3d_gizmo_nodes.get(&hovered).copied());
-        let mut gizmo_hover_changed = false;
-        match next_gizmo_hover {
-            Some((vp_node, _, axis, _)) => {
-                if self.viewport_3d_gizmo_hovered.len() != 1
-                    || self.viewport_3d_gizmo_hovered.get(&vp_node).copied() != Some(axis)
-                {
-                    self.viewport_3d_gizmo_hovered.clear();
-                    self.viewport_3d_gizmo_hovered.insert(vp_node, axis);
-                    gizmo_hover_changed = true;
-                }
-            }
-            None => {
-                if !self.viewport_3d_gizmo_hovered.is_empty() {
-                    self.viewport_3d_gizmo_hovered.clear();
-                    gizmo_hover_changed = true;
-                }
-            }
-        }
-        let next_toolbar_hover = self
-            .router
-            .hover()
-            .and_then(|hovered| self.viewport_3d_toolbar_nodes.get(&hovered).copied());
-        match next_toolbar_hover {
-            Some((vp_node, _, action, _)) => {
-                if self.viewport_3d_toolbar_hovered.len() != 1
-                    || self.viewport_3d_toolbar_hovered.get(&vp_node).copied() != Some(action)
-                {
-                    self.viewport_3d_toolbar_hovered.clear();
-                    self.viewport_3d_toolbar_hovered.insert(vp_node, action);
-                    gizmo_hover_changed = true;
-                }
-            }
-            None => {
-                if !self.viewport_3d_toolbar_hovered.is_empty() {
-                    self.viewport_3d_toolbar_hovered.clear();
-                    gizmo_hover_changed = true;
-                }
-            }
-        }
-        let next_stats_hover = self
-            .router
-            .hover()
-            .and_then(|hovered| self.viewport_3d_stats_toggle_nodes.get(&hovered).copied());
-        match next_stats_hover {
-            Some((vp_node, _, _)) => {
-                if self.viewport_3d_stats_hovered.len() != 1
-                    || self.viewport_3d_stats_hovered.get(&vp_node).copied() != Some(true)
-                {
-                    self.viewport_3d_stats_hovered.clear();
-                    self.viewport_3d_stats_hovered.insert(vp_node, true);
-                    gizmo_hover_changed = true;
-                }
-            }
-            None => {
-                if !self.viewport_3d_stats_hovered.is_empty() {
-                    self.viewport_3d_stats_hovered.clear();
-                    gizmo_hover_changed = true;
-                }
-            }
-        }
-        if gizmo_hover_changed {
-            self.force_rebuild = true;
-            flags = flags.merge(DirtyFlags::PAINT);
-        }
         let synced_cursor = self.ctx.cursor;
         if let Some(event) = event {
             flags = flags.merge(self.reduce_pointer(event));
@@ -18525,26 +17877,6 @@ impl<A: Application> AppRuntime<A> {
                 return flags;
             }
         }
-        if let Some(hit) = self.router.pick(pos) {
-            if let Some(&(viewport_id, true)) = self.viewport_3d_nodes.get(&hit.node) {
-                self.sync_viewport_3d_nav_configs_from_ctx();
-                let nav_config = self.viewport_3d_navigation_config(viewport_id);
-                self.viewport_3d_tracker.set_config(nav_config);
-                if let Some(mode) = self.viewport_3d_tracker.on_pointer_down_with_modifiers(
-                    viewport_id,
-                    button,
-                    self.current_modifiers.shift,
-                    self.current_modifiers.ctrl,
-                    self.current_modifiers.alt,
-                    pos,
-                ) {
-                    self.viewport_3d_pending_events.push((
-                        viewport_id,
-                        unbound_widgets::Viewport3DEvent::DragStart { mode },
-                    ));
-                }
-            }
-        }
         let event = self.router.pointer_down_button(pos, button, self.time);
         self.ctx.pointer = pos;
         self.app_cursor_override = None;
@@ -18574,8 +17906,12 @@ impl<A: Application> AppRuntime<A> {
                 .router
                 .pick(pos)
                 .is_some_and(|hit| self.resolve_tab_middle_close_target(hit.node).is_some());
-            let viewport_3d_claimed = self.viewport_3d_tracker.active_viewport().is_some();
-            if !tab_close_claimed && !viewport_3d_claimed {
+            let custom_viewport_claimed = self.router.pick(pos).is_some_and(|hit| {
+                self.custom_viewport_nodes
+                    .get(&hit.node)
+                    .is_some_and(|policy| policy.interactive && policy.suppress_middle_auto_scroll)
+            });
+            if !tab_close_claimed && !custom_viewport_claimed {
                 if let Some((area, axes)) = self.find_auto_scroll_target(pos) {
                     let _ = self.router.cancel();
                     if let Some(leave_event) = self.local_hover.clear() {
@@ -18710,13 +18046,6 @@ impl<A: Application> AppRuntime<A> {
             }
             return DirtyFlags::NONE;
         }
-        let prev_active_vp = self.viewport_3d_tracker.active_viewport();
-        if self.viewport_3d_tracker.on_pointer_up(button) {
-            if let Some(viewport_id) = prev_active_vp {
-                self.viewport_3d_pending_events
-                    .push((viewport_id, unbound_widgets::Viewport3DEvent::DragEnd));
-            }
-        }
         let events = self.router.pointer_up_button(pos, button, self.time);
         self.ctx.pointer = pos;
         self.suppress_context_menu_on_up = events.iter().any(|event| {
@@ -18779,20 +18108,6 @@ impl<A: Application> AppRuntime<A> {
         self.exit_auto_scroll();
         self.clear_edge_autoscroll();
         let _ = self.cancel_marquee_select();
-        if let Some(viewport_id) = self.viewport_3d_tracker.active_viewport() {
-            self.viewport_3d_tracker.on_capture_lost();
-            self.viewport_3d_pending_events
-                .push((viewport_id, unbound_widgets::Viewport3DEvent::DragEnd));
-        }
-        if !self.viewport_3d_gizmo_hovered.is_empty()
-            || !self.viewport_3d_toolbar_hovered.is_empty()
-            || !self.viewport_3d_stats_hovered.is_empty()
-        {
-            self.viewport_3d_gizmo_hovered.clear();
-            self.viewport_3d_toolbar_hovered.clear();
-            self.viewport_3d_stats_hovered.clear();
-            self.force_rebuild = true;
-        }
         let cancelled = self.router.cancel();
         self.sync_router_context();
         let mut flags = DirtyFlags::LAYOUT;
@@ -18877,30 +18192,29 @@ impl<A: Application> AppRuntime<A> {
         if self.dismiss_managed_tooltip(false) {
             scroll_dirty = scroll_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
+        let mut pre_dispatched_wheel_node: Option<u64> = None;
         if let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node) {
-            if let Some(&(viewport_id, true)) = self.viewport_3d_nodes.get(&hit_node) {
-                self.sync_viewport_3d_nav_configs_from_ctx();
-                let nav_config = self.viewport_3d_navigation_config(viewport_id);
-                if let Some(gesture_event) =
-                    unbound_widgets::Viewport3DPointerTracker::on_wheel_with_config(
-                        viewport_id,
-                        delta.y,
-                        1.0,
-                        nav_config,
-                    )
-                {
-                    self.viewport_3d_pending_gestures.push(gesture_event);
-                    self.viewport_3d_pending_events.push((
-                        gesture_event.viewport_id,
-                        unbound_widgets::Viewport3DEvent::Gesture(gesture_event.gesture),
-                    ));
-                    // 交互式 3D 视口消费滚轮缩放手势：派发给目标节点/应用归约后提前返回，防止外层 `ScrollView` 或全局 UI 缩放同时触发。
-                    let wheel_dirty = self.dispatch(AppEvent::Wheel {
+            if let Some(policy) = self.custom_viewport_nodes.get(&hit_node).copied() {
+                if policy.interactive {
+                    self.ctx.scroll_consumed = Vec2::ZERO;
+                    self.ctx.event_target = Some(hit_node);
+                    let outcome = self.dispatch_outcome(AppEvent::Wheel {
                         pos,
                         delta,
                         target: Some(hit_node),
                     });
-                    return (wheel_dirty.merge(scroll_dirty), true);
+                    self.ctx.event_target = None;
+                    scroll_dirty = scroll_dirty.merge(outcome.dirty);
+                    let stopped_or_consumed = policy.consume_wheel
+                        || outcome.propagation == Propagation::Stop
+                        || self.ctx.scroll_consumed.length() > 0.01;
+                    if stopped_or_consumed {
+                        if scroll_dirty != DirtyFlags::NONE {
+                            self.mark(scroll_dirty);
+                        }
+                        return (scroll_dirty, true);
+                    }
+                    pre_dispatched_wheel_node = Some(hit_node);
                 }
             }
         }
@@ -19100,6 +18414,9 @@ impl<A: Application> AppRuntime<A> {
             let mut stopped = false;
             let mut trace = BubbleTrace::new("Wheel", self.inspector.enabled());
             for node in path {
+                if Some(node) == pre_dispatched_wheel_node {
+                    continue;
+                }
                 if remaining.length() <= 0.01 {
                     break;
                 }
@@ -19656,58 +18973,6 @@ impl<A: Application> AppRuntime<A> {
             );
             if !matches.is_empty() {
                 flags = self.dispatch_shortcut_matches(matches).merge(flags);
-            }
-        }
-
-        if pressed
-            && !self.ctx.ime_preedit_active
-            && !modifiers.alt
-            && !modifiers.meta
-            && !modifiers.shift
-        {
-            if let Some(focused_node) = self.ctx.focused_raw() {
-                if let Some(&(viewport_id, true)) = self.viewport_3d_nodes.get(&focused_node) {
-                    let vp_event = match key {
-                        AppKey::Character(c) if c.eq_ignore_ascii_case(&'f') && !modifiers.ctrl => {
-                            Some(unbound_widgets::Viewport3DEvent::FocusBounds)
-                        }
-                        AppKey::Character(c) if c.eq_ignore_ascii_case(&'r') && !modifiers.ctrl => {
-                            Some(unbound_widgets::Viewport3DEvent::ResetCamera)
-                        }
-                        AppKey::Character('5') if !modifiers.ctrl => {
-                            Some(unbound_widgets::Viewport3DEvent::ToggleProjection)
-                        }
-                        AppKey::Character('1') => Some(
-                            unbound_widgets::Viewport3DEvent::SnapPreset(if modifiers.ctrl {
-                                unbound_gpu::ViewPreset::Back
-                            } else {
-                                unbound_gpu::ViewPreset::Front
-                            }),
-                        ),
-                        AppKey::Character('3') => Some(
-                            unbound_widgets::Viewport3DEvent::SnapPreset(if modifiers.ctrl {
-                                unbound_gpu::ViewPreset::Left
-                            } else {
-                                unbound_gpu::ViewPreset::Right
-                            }),
-                        ),
-                        AppKey::Character('7') => Some(
-                            unbound_widgets::Viewport3DEvent::SnapPreset(if modifiers.ctrl {
-                                unbound_gpu::ViewPreset::Bottom
-                            } else {
-                                unbound_gpu::ViewPreset::Top
-                            }),
-                        ),
-                        _ => None,
-                    };
-                    if let Some(vp_event) = vp_event {
-                        self.viewport_3d_pending_events
-                            .push((viewport_id, vp_event));
-                        flags = flags.merge(DirtyFlags::PAINT);
-                        self.mark(flags);
-                        return (flags, true);
-                    }
-                }
             }
         }
 
@@ -20647,16 +19912,16 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
         }
-        self.collect_mesh_viewport_requests();
+        self.collect_custom_viewport_requests();
         let dirty = core::mem::replace(&mut self.dirty, DirtyFlags::NONE);
         if dirty == DirtyFlags::NONE && !self.force_rebuild {
             let video_metrics = self.asset_hub.video_surface_metrics();
             let mut viewport_resize_count = 0u32;
-            if self.viewport_3d_scale_dirty {
-                self.viewport_3d_scale_dirty = false;
-                for entry in &mut self.viewport_3d_last_entries {
+            if self.custom_viewport_scale_dirty {
+                self.custom_viewport_scale_dirty = false;
+                for entry in &mut self.custom_viewport_last_entries {
                     if let Some(&override_scale) = self
-                        .viewport_3d_render_scale_overrides
+                        .custom_viewport_render_scale_overrides
                         .get(&entry.viewport_id)
                     {
                         let clamped = unbound_gpu::clamp_render_scale(override_scale);
@@ -20670,7 +19935,7 @@ impl<A: Application> AppRuntime<A> {
                         entry.physical_size = new_phys;
                         if let Some(phys) = new_phys {
                             let prev = self
-                                .viewport_3d_last_physical
+                                .custom_viewport_last_physical
                                 .insert(entry.viewport_id, phys);
                             if prev != Some(phys) {
                                 viewport_resize_count = viewport_resize_count.saturating_add(1);
@@ -20679,12 +19944,10 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            let viewports_3d = self.viewport_3d_last_entries.clone();
-            let active_viewports_3d = viewports_3d.len();
+            let custom_viewports = self.custom_viewport_last_entries.clone();
+            let active_custom_viewports = custom_viewports.len();
             let viewport_pass_dispatches =
-                core::mem::take(&mut self.viewport_3d_pending_dispatches);
-            let viewport_gesture_events = core::mem::take(&mut self.viewport_3d_pending_gestures);
-            let viewport_3d_events = core::mem::take(&mut self.viewport_3d_pending_events);
+                core::mem::take(&mut self.custom_viewport_pending_dispatches);
             if self.asset_hub.finish_bc7_frame_lru() {
                 self.dirty = self.dirty.merge(DirtyFlags::PAINT);
             }
@@ -20706,12 +19969,10 @@ impl<A: Application> AppRuntime<A> {
                 video_vram_bytes: video_metrics.vram_bytes,
                 video_eviction_count: video_metrics.eviction_count,
                 video_upload_tier: video_metrics.upload_tier,
-                viewports_3d,
-                active_viewports_3d,
+                custom_viewports,
+                active_custom_viewports,
                 viewport_pass_dispatches,
                 viewport_resize_count,
-                viewport_gesture_events,
-                viewport_3d_events,
                 bc7_active_pages: self.asset_hub.bc7_active_pages(),
                 bc7_vram_bytes: self.asset_hub.bc7_vram_bytes(),
                 bc7_uploads_this_frame: self.asset_hub.bc7_uploads_this_frame(),
@@ -20954,9 +20215,6 @@ impl<A: Application> AppRuntime<A> {
                 format!("nodes={}", self.world.len()),
             );
             let layout_started = Instant::now();
-            self.viewport_3d_gizmo_nodes.clear();
-            self.viewport_3d_toolbar_nodes.clear();
-            self.viewport_3d_stats_toggle_nodes.clear();
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
             // 上下文菜单（含级联子菜单）的托管工具提示锚点在 `layout_pending` 阶段登记，因此统一在布局发射后对账。
             self.reconcile_managed_tooltip_after_view();
@@ -21528,12 +20786,11 @@ impl<A: Application> AppRuntime<A> {
 
         let video_surface_ops = self.asset_hub.drain_video_surface_ops(self.frame_count);
         let video_metrics = self.asset_hub.video_surface_metrics();
-        let viewports_3d = self.viewport_3d_last_entries.clone();
-        let active_viewports_3d = viewports_3d.len();
-        let viewport_pass_dispatches = core::mem::take(&mut self.viewport_3d_pending_dispatches);
-        let viewport_resize_count = core::mem::take(&mut self.viewport_3d_frame_resize_count);
-        let viewport_gesture_events = core::mem::take(&mut self.viewport_3d_pending_gestures);
-        let viewport_3d_events = core::mem::take(&mut self.viewport_3d_pending_events);
+        let custom_viewports = self.custom_viewport_last_entries.clone();
+        let active_custom_viewports = custom_viewports.len();
+        let viewport_pass_dispatches =
+            core::mem::take(&mut self.custom_viewport_pending_dispatches);
+        let viewport_resize_count = core::mem::take(&mut self.custom_viewport_frame_resize_count);
         if self.asset_hub.finish_bc7_frame_lru() {
             self.dirty = self.dirty.merge(DirtyFlags::PAINT);
         }
@@ -21559,12 +20816,10 @@ impl<A: Application> AppRuntime<A> {
             video_vram_bytes: video_metrics.vram_bytes,
             video_eviction_count: video_metrics.eviction_count,
             video_upload_tier: video_metrics.upload_tier,
-            viewports_3d,
-            active_viewports_3d,
+            custom_viewports,
+            active_custom_viewports,
             viewport_pass_dispatches,
             viewport_resize_count,
-            viewport_gesture_events,
-            viewport_3d_events,
             bc7_active_pages: self.asset_hub.bc7_active_pages(),
             bc7_vram_bytes: self.asset_hub.bc7_vram_bytes(),
             bc7_uploads_this_frame: self.asset_hub.bc7_uploads_this_frame(),
@@ -23534,8 +22789,9 @@ impl<A: Application> AppRuntime<A> {
                         Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
                     }
                     WidgetSpec::SettingsPreviewCard(desc) => Some(desc.effective_size()),
-                    WidgetSpec::Viewport3D { size, .. } => {
-                        (size.x > 0.0 && size.y > 0.0).then_some(*size)
+                    WidgetSpec::CustomViewport { size, .. } => {
+                        (size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0)
+                            .then_some(*size)
                     }
                     WidgetSpec::CanvasDrawList { bounds_hint, .. } => bounds_hint
                         .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0),
@@ -23586,6 +22842,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::FocusScopeBegin(_)
                     | WidgetSpec::FocusScopeEnd
                     | WidgetSpec::RawOutput(_)
+                    | WidgetSpec::CustomLayoutWidget { .. }
                     | WidgetSpec::MarqueeOverlay { .. }
                     | WidgetSpec::SurfaceChrome(_)
                     | WidgetSpec::TransformScopeBegin { .. }
@@ -24355,33 +23612,6 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }));
                 }
-                if let Some(&(_, viewport_id, axis, up_axis)) =
-                    self.viewport_3d_gizmo_nodes.get(&target)
-                {
-                    self.viewport_3d_pending_events.push((
-                        viewport_id,
-                        unbound_widgets::Viewport3DEvent::SnapPreset(
-                            axis.view_preset_for_axis(up_axis),
-                        ),
-                    ));
-                }
-                if let Some(&(_, viewport_id, action, current_shading)) =
-                    self.viewport_3d_toolbar_nodes.get(&target)
-                {
-                    self.viewport_3d_pending_events.push((
-                        viewport_id,
-                        unbound_widgets::toolbar_action_to_event(action, current_shading),
-                    ));
-                }
-                let mut stats_toggle_dirty = DirtyFlags::NONE;
-                if let Some(&(vp_node, _, currently_expanded)) =
-                    self.viewport_3d_stats_toggle_nodes.get(&target)
-                {
-                    self.viewport_3d_stats_expanded
-                        .insert(vp_node, !currently_expanded);
-                    self.force_rebuild = true;
-                    stats_toggle_dirty = DirtyFlags::PAINT;
-                }
                 let (dirty, stopped_at) =
                     self.dispatch_bubbling_inner("Click", target, |ancestor| AppEvent::Click {
                         node: ancestor,
@@ -24389,7 +23619,7 @@ impl<A: Application> AppRuntime<A> {
                         count,
                     });
                 self.last_click_consumed_target = stopped_at;
-                dirty.merge(stats_toggle_dirty)
+                dirty
             }
             PointerEvent::DoubleClick { target, position } => {
                 let suppressed = core::mem::take(&mut self.suppress_scrollbar_double_click)
@@ -24400,10 +23630,6 @@ impl<A: Application> AppRuntime<A> {
                     || self.is_select_popup_target(target)
                 {
                     return DirtyFlags::NONE;
-                }
-                if let Some(&(viewport_id, true)) = self.viewport_3d_nodes.get(&target) {
-                    self.viewport_3d_pending_events
-                        .push((viewport_id, unbound_widgets::Viewport3DEvent::FocusBounds));
                 }
                 let mut path = self.ancestors_of(target);
                 // 内嵌独立表单/动作控件（Checkbox/Switch/Button/Slider/TextInput/SearchBox/Select/Radio 等）
@@ -25535,6 +24761,7 @@ impl<A: Application> AppRuntime<A> {
 
     fn dispatch_outcome(&mut self, event: AppEvent) -> EventOutcome {
         self.ctx.modifiers = self.current_modifiers;
+        self.ctx.pointer_propagation_stopped = false;
         let mut widget_dirty = DirtyFlags::NONE;
         let mut widget_consumed = false;
         let mut ime_absorbed = false;
@@ -26126,7 +25353,7 @@ impl<A: Application> AppRuntime<A> {
         };
         self.ctx.widget_consumed = false;
         outcome.dirty = outcome.dirty.merge(widget_dirty);
-        if widget_consumed {
+        if widget_consumed || core::mem::take(&mut self.ctx.pointer_propagation_stopped) {
             outcome.propagation = Propagation::Stop;
         }
         if let Some(backdrop) = self.ctx.pending_backdrop.take() {
@@ -26175,7 +25402,7 @@ impl<A: Application> AppRuntime<A> {
         }
         self.sync_focus_context();
         self.collect_timer_requests();
-        self.collect_mesh_viewport_requests();
+        self.collect_custom_viewport_requests();
         self.mark(outcome.dirty);
         outcome
     }
@@ -35929,455 +35156,6 @@ mod tests {
         assert!(rw_area_node.text_input.is_active());
         assert!(!ro_code_node.text_input.is_active());
         assert!(rw_code_node.text_input.is_active());
-    }
-
-    #[test]
-    fn mesh_viewport_op_queue_preserves_order_and_marks_paint_dirty() {
-        struct DummyMeshApp;
-        impl Application for DummyMeshApp {
-            type State = ();
-            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: AppEvent,
-                _ctx: &mut AppContext,
-            ) -> EventOutcome {
-                EventOutcome::new(DirtyFlags::NONE)
-            }
-            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
-        }
-
-        let mut rt = AppRuntime::new(DummyMeshApp, Vec2::new(320.0, 200.0));
-        let _ = rt.frame(0.0);
-        assert!(rt.drain_mesh_viewport_ops().is_empty());
-
-        let id = unbound_gpu::ViewportId::new(42);
-        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
-        let params = unbound_gpu::MeshViewportParams::default()
-            .with_shading_mode(unbound_gpu::MeshShadingMode::Wireframe);
-        let cam = unbound_gpu::ViewportCamera3D::default();
-        let verts = vec![unbound_gpu::MeshVertex3D::new(
-            [0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-        )];
-
-        rt.register_mesh_viewport(id, desc, params);
-        rt.upload_viewport_mesh(id, verts.clone(), Some(vec![0]));
-        rt.update_viewport_camera(id, cam);
-        rt.update_viewport_mesh_params(id, params);
-        rt.clear_viewport_mesh(id);
-        rt.unregister_mesh_viewport(id);
-
-        assert!(rt.dirty.contains(DirtyFlags::PAINT));
-        let ops = rt.drain_mesh_viewport_ops();
-        assert_eq!(
-            ops,
-            vec![
-                MeshViewportOp::Register { id, desc, params },
-                MeshViewportOp::UploadMesh {
-                    id,
-                    vertices: verts,
-                    indices: Some(vec![0]),
-                    submeshes: Vec::new(),
-                },
-                MeshViewportOp::UpdateCamera { id, camera: cam },
-                MeshViewportOp::UpdateParams { id, params },
-                MeshViewportOp::ClearMesh { id },
-                MeshViewportOp::Unregister { id },
-            ]
-        );
-        assert!(rt.drain_mesh_viewport_ops().is_empty());
-    }
-
-    #[test]
-    fn app_context_forwards_mesh_viewport_ops_render_scale_and_slot_queries() {
-        struct ContextMeshApp;
-        impl Application for ContextMeshApp {
-            type State = ();
-            fn init(&mut self, _ctx: &mut AppContext) {}
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: AppEvent,
-                _ctx: &mut AppContext,
-            ) -> EventOutcome {
-                EventOutcome::new(DirtyFlags::NONE)
-            }
-            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
-        }
-
-        let mut rt = AppRuntime::new(ContextMeshApp, Vec2::new(320.0, 200.0));
-        let _ = rt.frame(0.0);
-
-        let id = unbound_gpu::ViewportId::new(101);
-        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
-        let init_params = unbound_gpu::MeshViewportParams::default();
-        let next_params = unbound_gpu::MeshViewportParams::default()
-            .with_shading_mode(unbound_gpu::MeshShadingMode::Wireframe);
-        let cam = unbound_gpu::ViewportCamera3D::default();
-        let verts = vec![unbound_gpu::MeshVertex3D::new(
-            [1.0, 2.0, 3.0],
-            [0.0, 1.0, 0.0],
-        )];
-
-        {
-            let ctx = rt.context_mut();
-            ctx.register_mesh_viewport(id, desc, init_params);
-            ctx.upload_viewport_mesh(id, verts.clone(), Some(vec![0, 0, 0]));
-            ctx.update_viewport_camera(id, cam);
-            ctx.update_viewport_mesh_params(id, next_params);
-            ctx.set_viewport_render_scale(id, 0.75);
-        }
-
-        let ops = rt.drain_mesh_viewport_ops();
-        assert_eq!(
-            ops,
-            vec![
-                MeshViewportOp::Register {
-                    id,
-                    desc,
-                    params: init_params,
-                },
-                MeshViewportOp::UploadMesh {
-                    id,
-                    vertices: verts,
-                    indices: Some(vec![0, 0, 0]),
-                    submeshes: Vec::new(),
-                },
-                MeshViewportOp::UpdateCamera { id, camera: cam },
-                MeshViewportOp::UpdateParams {
-                    id,
-                    params: next_params,
-                },
-            ]
-        );
-        assert_eq!(
-            rt.viewport_3d_render_scale_overrides.get(&id).copied(),
-            Some(unbound_gpu::clamp_render_scale(0.75))
-        );
-        assert!(rt.viewport_3d_scale_dirty);
-
-        assert_eq!(rt.context().viewport_3d_slot(id), None);
-        rt.commit_viewport_3d_slot(id, Some(9));
-        assert_eq!(rt.context().viewport_3d_slot(id), Some(9));
-        rt.invalidate_all_viewport_3d_slots();
-        assert_eq!(rt.context().viewport_3d_slot(id), None);
-    }
-
-    #[test]
-    fn replay_mesh_viewports_after_device_lost_replays_full_state_in_order() {
-        struct ReplayMeshApp;
-        impl Application for ReplayMeshApp {
-            type State = ();
-            fn init(&mut self, _ctx: &mut AppContext) {}
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: AppEvent,
-                _ctx: &mut AppContext,
-            ) -> EventOutcome {
-                EventOutcome::new(DirtyFlags::NONE)
-            }
-            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
-        }
-
-        let mut rt = AppRuntime::new(ReplayMeshApp, Vec2::new(320.0, 200.0));
-        let _ = rt.frame(0.0);
-
-        let id = unbound_gpu::ViewportId::new(202);
-        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
-        let init_params = unbound_gpu::MeshViewportParams::default();
-        let updated_params = unbound_gpu::MeshViewportParams::default()
-            .with_shading_mode(unbound_gpu::MeshShadingMode::Wireframe);
-        let cam = unbound_gpu::ViewportCamera3D::default();
-        let verts = vec![
-            unbound_gpu::MeshVertex3D::new([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            unbound_gpu::MeshVertex3D::new([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            unbound_gpu::MeshVertex3D::new([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
-        ];
-        let indices = Some(vec![0, 1, 2]);
-
-        rt.register_mesh_viewport(id, desc, init_params);
-        rt.upload_viewport_mesh(id, verts.clone(), indices.clone());
-        rt.update_viewport_camera(id, cam);
-        rt.update_viewport_mesh_params(id, updated_params);
-        rt.set_viewport_render_scale(id, 1.25);
-        rt.commit_viewport_3d_slot(id, Some(7));
-        assert_eq!(rt.drain_mesh_viewport_ops().len(), 4);
-        assert!(rt.drain_mesh_viewport_ops().is_empty());
-
-        // 模拟 DeviceLost 恢复重放：旧槽位清空，渲染倍率脏标志置位，且完整命令按顺序重入队。
-        rt.viewport_3d_scale_dirty = false;
-        rt.replay_mesh_viewports_after_device_lost();
-
-        assert_eq!(rt.viewport_3d_slot(id), None);
-        assert_eq!(rt.context().viewport_3d_slot(id), None);
-        assert!(rt.viewport_3d_scale_dirty);
-        assert_eq!(
-            rt.viewport_3d_render_scale_overrides.get(&id).copied(),
-            Some(unbound_gpu::clamp_render_scale(1.25))
-        );
-        let replayed = rt.drain_mesh_viewport_ops();
-        assert_eq!(
-            replayed,
-            vec![
-                MeshViewportOp::Register {
-                    id,
-                    desc,
-                    params: init_params,
-                },
-                MeshViewportOp::UploadMesh {
-                    id,
-                    vertices: verts,
-                    indices,
-                    submeshes: Vec::new(),
-                },
-                MeshViewportOp::UpdateCamera { id, camera: cam },
-                MeshViewportOp::UpdateParams {
-                    id,
-                    params: updated_params,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn submesh_material_resolves_bindless_slots_and_device_lost_replays_latest_vertices() {
-        struct SubmeshReplayApp;
-        impl Application for SubmeshReplayApp {
-            type State = ();
-            fn init(&mut self, _ctx: &mut AppContext) {}
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: AppEvent,
-                _ctx: &mut AppContext,
-            ) -> EventOutcome {
-                EventOutcome::new(DirtyFlags::NONE)
-            }
-            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
-        }
-
-        let mut rt = AppRuntime::new(SubmeshReplayApp, Vec2::new(320.0, 200.0));
-        let _ = rt.frame(0.0);
-
-        let tex_handle =
-            rt.asset_hub_mut()
-                .upload_external_rgba8(4, 4, true, vec![255u8; 4 * 4 * 4]);
-        rt.asset_hub_mut()
-            .commit_external_texture_slot(tex_handle, Ok(61));
-
-        let id = unbound_gpu::ViewportId::new(209);
-        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
-        let init_params = unbound_gpu::MeshViewportParams::default();
-        let initial_verts = vec![
-            unbound_gpu::MeshVertex3D::new([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            unbound_gpu::MeshVertex3D::new([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            unbound_gpu::MeshVertex3D::new([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
-        ];
-        let animated_verts = vec![
-            unbound_gpu::MeshVertex3D::new([0.0, 0.5, 0.0], [0.0, 1.0, 0.0]),
-            unbound_gpu::MeshVertex3D::new([1.0, 0.5, 0.0], [0.0, 1.0, 0.0]),
-            unbound_gpu::MeshVertex3D::new([0.0, 1.5, 0.0], [0.0, 1.0, 0.0]),
-        ];
-        let indices = Some(vec![0, 1, 2]);
-        let materials = vec![
-            MeshSubmeshMaterial::new(0, 3)
-                .with_base_color([0.9, 0.2, 0.1, 1.0])
-                .with_roughness(0.3)
-                .with_metallic(0.2)
-                .with_surface_texture(MeshSurfaceTexture::Albedo(tex_handle))
-                .with_alpha_mode(MeshAlphaMode::Mask { cutoff: 0.5 })
-                .with_double_sided(false),
-        ];
-
-        rt.context_mut()
-            .register_mesh_viewport(id, desc, init_params);
-        rt.context_mut().upload_viewport_mesh_with_submeshes(
-            id,
-            initial_verts.clone(),
-            indices.clone(),
-            materials,
-        );
-        rt.context_mut()
-            .update_viewport_mesh_vertices(id, animated_verts.clone(), false);
-
-        let ops = rt.drain_mesh_viewport_ops();
-        let expected_sub = MeshSubmesh::new(0, 3)
-            .with_base_color([0.9, 0.2, 0.1, 1.0])
-            .with_roughness(0.3)
-            .with_metallic(0.2)
-            .with_surface_texture(MeshSurfaceTextureSlot::Albedo(61))
-            .with_alpha_mode(MeshAlphaMode::Mask { cutoff: 0.5 })
-            .with_double_sided(false);
-        assert_eq!(
-            ops,
-            vec![
-                MeshViewportOp::Register {
-                    id,
-                    desc,
-                    params: init_params,
-                },
-                MeshViewportOp::UploadMesh {
-                    id,
-                    vertices: initial_verts,
-                    indices: indices.clone(),
-                    submeshes: vec![expected_sub],
-                },
-                MeshViewportOp::UpdateVertices {
-                    id,
-                    vertices: animated_verts.clone(),
-                    recompute_aabb: false,
-                },
-            ]
-        );
-
-        // Simulate DeviceLost recovery: external texture re-bound to a new slot 73;
-        // shadow replay must restore the latest animated vertices AND re-resolved submeshes.
-        rt.asset_hub_mut()
-            .commit_external_texture_slot(tex_handle, Ok(73));
-        rt.replay_mesh_viewports_after_device_lost();
-        let replayed = rt.drain_mesh_viewport_ops();
-        let replayed_sub = expected_sub.with_surface_texture(MeshSurfaceTextureSlot::Albedo(73));
-        assert_eq!(
-            replayed,
-            vec![
-                MeshViewportOp::Register {
-                    id,
-                    desc,
-                    params: init_params,
-                },
-                MeshViewportOp::UploadMesh {
-                    id,
-                    vertices: animated_verts,
-                    indices,
-                    submeshes: vec![replayed_sub],
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn replay_mesh_viewports_after_clear_mesh_and_unregister_avoids_stale_memory() {
-        struct CleanupMeshApp;
-        impl Application for CleanupMeshApp {
-            type State = ();
-            fn init(&mut self, _ctx: &mut AppContext) {}
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: AppEvent,
-                _ctx: &mut AppContext,
-            ) -> EventOutcome {
-                EventOutcome::new(DirtyFlags::NONE)
-            }
-            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
-        }
-
-        let mut rt = AppRuntime::new(CleanupMeshApp, Vec2::new(320.0, 200.0));
-        let _ = rt.frame(0.0);
-
-        let id = unbound_gpu::ViewportId::new(303);
-        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
-        let params = unbound_gpu::MeshViewportParams::default();
-        let cam = unbound_gpu::ViewportCamera3D::default();
-        let verts = vec![unbound_gpu::MeshVertex3D::new(
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-        )];
-
-        rt.register_mesh_viewport(id, desc, params);
-        rt.upload_viewport_mesh(id, verts, Some(vec![0]));
-        rt.update_viewport_camera(id, cam);
-        rt.clear_viewport_mesh(id);
-        let _ = rt.drain_mesh_viewport_ops();
-
-        // `clear_viewport_mesh` 后重放仅保留注册与相机，不再携带旧网格顶点/索引数据。
-        rt.replay_mesh_viewports_after_device_lost();
-        assert_eq!(
-            rt.drain_mesh_viewport_ops(),
-            vec![
-                MeshViewportOp::Register { id, desc, params },
-                MeshViewportOp::UpdateCamera { id, camera: cam },
-            ]
-        );
-
-        // `unregister_mesh_viewport` 后影子表彻底清理，重放结果为空。
-        rt.unregister_mesh_viewport(id);
-        let _ = rt.drain_mesh_viewport_ops();
-        assert!(rt.mesh_viewport_shadow.is_empty());
-        rt.replay_mesh_viewports_after_device_lost();
-        assert!(rt.drain_mesh_viewport_ops().is_empty());
-    }
-
-    #[test]
-    fn replay_mesh_viewports_after_device_lost_preserves_ubo_shading_up_axis_and_texture_slot() {
-        struct UboReplayApp;
-        impl Application for UboReplayApp {
-            type State = ();
-            fn init(&mut self, _ctx: &mut AppContext) {}
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: AppEvent,
-                _ctx: &mut AppContext,
-            ) -> EventOutcome {
-                EventOutcome::new(DirtyFlags::NONE)
-            }
-            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
-        }
-
-        let mut rt = AppRuntime::new(UboReplayApp, Vec2::new(320.0, 200.0));
-        let _ = rt.frame(0.0);
-
-        let id = unbound_gpu::ViewportId::new(404);
-        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
-        let init_params = unbound_gpu::MeshViewportParams::default();
-        let rich_params = unbound_gpu::MeshViewportParams::default()
-            .with_shading_mode(unbound_gpu::MeshShadingMode::SolidWithWireframe)
-            .with_roughness(0.18)
-            .with_metallic(0.92)
-            .with_key_light([-0.4, 0.85, 0.3], 1.6, [0.95, 0.92, 1.0])
-            .with_background_gradient([0.12, 0.16, 0.24, 1.0], [0.03, 0.04, 0.06, 1.0])
-            .with_wireframe_color([0.95, 0.35, 0.15, 1.0])
-            .with_wireframe_opacity(0.6)
-            .with_grid_highlight_axes(false)
-            .with_up_axis(unbound_gpu::ViewportUpAxis::ZUp)
-            .with_surface_texture(unbound_gpu::MeshSurfaceTextureSlot::MatCap(55));
-        let cam =
-            unbound_gpu::ViewportCamera3D::default().with_up_axis(unbound_gpu::ViewportUpAxis::ZUp);
-
-        rt.register_mesh_viewport(id, desc, init_params);
-        rt.update_viewport_camera(id, cam);
-        rt.update_viewport_mesh_params(id, rich_params);
-        rt.set_viewport_render_scale(id, 0.5);
-        assert_eq!(rt.drain_mesh_viewport_ops().len(), 3);
-
-        rt.viewport_3d_scale_dirty = false;
-        rt.replay_mesh_viewports_after_device_lost();
-
-        assert!(rt.viewport_3d_scale_dirty);
-        assert_eq!(
-            rt.viewport_3d_render_scale_overrides.get(&id).copied(),
-            Some(0.5)
-        );
-        let replayed = rt.drain_mesh_viewport_ops();
-        assert_eq!(
-            replayed,
-            vec![
-                MeshViewportOp::Register {
-                    id,
-                    desc,
-                    params: init_params,
-                },
-                MeshViewportOp::UpdateCamera { id, camera: cam },
-                MeshViewportOp::UpdateParams {
-                    id,
-                    params: rich_params,
-                },
-            ]
-        );
     }
 
     #[test]

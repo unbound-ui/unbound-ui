@@ -202,12 +202,12 @@ impl<A: Application> AppRuntime<A> {
             && self.scroll_areas.is_empty()
             && self.logical_viewports.is_empty()
         {
-            self.viewport_3d_nodes.clear();
-            self.viewport_3d_last_entries.clear();
+            self.custom_viewport_nodes.clear();
+            self.custom_viewport_last_entries.clear();
             self.last_texture_blurs.clear();
             self.last_blur_primitive_targets.clear();
-            self.viewport_3d_frame_resize_count = 0;
-            self.viewport_3d_scale_dirty = false;
+            self.custom_viewport_frame_resize_count = 0;
+            self.custom_viewport_scale_dirty = false;
             let boundaries = self.world.dirty_boundaries();
             if boundaries.is_empty() {
                 self.last_layout_stats = LayoutStats::default();
@@ -287,12 +287,12 @@ impl<A: Application> AppRuntime<A> {
         self.scroll_areas.clear();
         self.logical_viewports.clear();
         self.active_context_menus.clear();
-        self.viewport_3d_nodes.clear();
-        self.viewport_3d_last_entries.clear();
+        self.custom_viewport_nodes.clear();
+        self.custom_viewport_last_entries.clear();
         self.last_texture_blurs.clear();
         self.last_blur_primitive_targets.clear();
-        self.viewport_3d_frame_resize_count = 0;
-        self.viewport_3d_scale_dirty = false;
+        self.custom_viewport_frame_resize_count = 0;
+        self.custom_viewport_scale_dirty = false;
         let (hidden_node_ids, hidden_node_keys) =
             self.inspector.collect_hidden_subtree(&self.world);
         self.active_address_bars.clear();
@@ -422,7 +422,8 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::VideoSurface(..) => self.emit_video_surface(entry, ctx),
                 WidgetSpec::SettingsPreviewCard(..) => self.emit_settings_preview_card(entry, ctx),
-                WidgetSpec::Viewport3D { .. } => self.emit_viewport_3d(entry, ctx),
+                WidgetSpec::CustomViewport { .. } => self.emit_custom_viewport(entry, ctx),
+                WidgetSpec::CustomLayoutWidget { .. } => self.emit_custom_layout_widget(entry, ctx),
                 WidgetSpec::TreeView { .. } => self.emit_tree_view(entry, ctx),
                 WidgetSpec::AddressBar { .. } => self.emit_address_bar(entry, ctx),
                 WidgetSpec::ColumnHeaderBar { .. } => self.emit_column_header_bar(entry, ctx),

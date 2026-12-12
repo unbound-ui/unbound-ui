@@ -28,7 +28,6 @@ pub mod ergonomics;
 pub mod icon_renderer;
 pub mod input_dropdown;
 pub mod inventory;
-pub mod light_direction_pad_3d;
 pub mod marquee;
 pub mod path_picker;
 pub mod primitive;
@@ -48,10 +47,6 @@ pub mod tree_search_filter;
 pub mod update_banner;
 pub mod update_status_badge;
 pub mod vertical_tab_strip;
-pub mod viewport_3d_camera_inspector;
-pub mod viewport_3d_scale_bar;
-pub mod viewport_3d_stats_overlay;
-pub mod viewport_3d_toolbar;
 pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
 
@@ -342,6 +337,7 @@ define_widget_catalog! {
         command_palette,
         containers,
         context_menu,
+        custom_viewport,
         curve_editor,
         data_grid,
         date_picker,
@@ -451,9 +447,7 @@ define_widget_catalog! {
         preset_number_input,
         kbd,
         virtual_grid,
-        orientation_gizmo_3d,
         viewport_2d,
-        viewport_3d,
         settings_card,
         settings_expander,
         settings_preview_card,
@@ -686,10 +680,9 @@ define_widget_catalog! {
         SwipeControl => swipe_control,
         TeachingTip => teaching_tip,
         HexView => hex_view,
-        OrientationGizmo3D => orientation_gizmo_3d,
         PixelInspector => pixel_inspector,
         Viewport2D => viewport_2d,
-        Viewport3D => viewport_3d,
+        CustomViewport => custom_viewport,
         SettingsCard => settings_card,
         SettingsExpander => settings_expander,
         Grid => grid_panel,
@@ -1432,7 +1425,7 @@ pub use split_pane::{
     emit_split_pane, emit_split_pane_panes, reduce_split_key,
 };
 pub use stepper::{StepItem, StepStatus, StepperDesc, StepperOrientation, emit_stepper};
-pub use switch::{SwitchDesc, SwitchLayout, SwitchTokens};
+pub use switch::{CONTROL_LAYER, SwitchDesc, SwitchLayout, SwitchTokens};
 pub use table::{
     AlignX as TableAlignX, ColumnSpec, RowWindow, SortDir, TableDesc, TableRow, TableState,
     TableTokens, emit_table,
@@ -1643,26 +1636,16 @@ pub use app_bar::{
 };
 pub use blade_view::{BladeViewDesc, emit_blade_view};
 pub use command_bar_flyout::{CommandBarFlyoutDesc, emit_command_bar_flyout};
+pub use custom_viewport::{
+    CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, ViewportId,
+    clamp_render_scale, compute_viewport_physical_extent, emit_custom_viewport,
+};
 pub use grid_view::{GridViewDesc, emit_grid_view};
 pub use headered_content::{HeaderedContentDesc, emit_headered_content};
 pub use image_cropper::{ImageCropperDesc, emit_image_cropper};
 pub use items_view::{ItemsLayout, ItemsViewDesc, emit_items_view};
-pub use light_direction_pad_3d::{
-    LIGHT_PAD_3D_DEFAULT_PAD_SIZE, LIGHT_PAD_3D_DEFAULT_WIDTH, LIGHT_PAD_3D_DEFAULT_Z,
-    LIGHT_PAD_MAX_ROUGHNESS, LIGHT_PAD_MIN_ROUGHNESS, LIGHT_PAD_MIN_Z_COMPONENT,
-    LightDirectionPad3DDesc, LightDirectionPad3DLabels, LightDirectionPadLayout,
-    LightDirectionPadPart, WIREFRAME_COLOR_SWATCHES, compute_light_pad_layout,
-    emit_light_direction_pad_3d, emit_light_direction_pad_3d_with_shaper,
-    hemisphere_point_to_light_dir, light_dir_to_hemisphere_point, light_pad_event_for_interaction,
-    light_pad_event_for_part,
-};
 pub use list_box::{ListBoxDesc, emit_list_box};
 pub use orbit_view::{OrbitViewDesc, emit_orbit_view};
-pub use orientation_gizmo_3d::{
-    GizmoAxis, GizmoCorner, ORIENTATION_GIZMO_DEFAULT_MARGIN, ORIENTATION_GIZMO_DEFAULT_SIZE,
-    ORIENTATION_GIZMO_DEFAULT_Z, OrientationGizmo3DDesc, ProjectedGizmoAxis,
-    emit_orientation_gizmo_3d, hit_test_gizmo_axis, project_gizmo_axes,
-};
 pub use pixel_inspector::{
     PixelInspectorDesc, PixelSample, emit_pixel_inspector, emit_pixel_inspector_with_shaper,
 };
@@ -1679,44 +1662,6 @@ pub use viewport_2d::{
     VIEWPORT_2D_DEFAULT_Z, VIEWPORT_2D_PIXEL_GRID_MIN_ZOOM, VIEWPORT_2D_TRANSITION_SECS,
     Viewport2DController, Viewport2DDesc, Viewport2DSnapshot, compute_viewport_2d_min_zoom,
     emit_viewport_2d, emit_viewport_2d_with_shaper,
-};
-pub use viewport_3d::{
-    CameraPresetTransition, MeshShadingMode, MeshSurfaceTextureSlot, ProjectionMode,
-    VIEWPORT_3D_DEFAULT_Z, VIEWPORT_3D_RADIUS, ViewPreset, Viewport3DDesc, Viewport3DDragMode,
-    Viewport3DEvent, Viewport3DGesture, Viewport3DGestureEvent, Viewport3DHudAnchor,
-    Viewport3DHudConfig, Viewport3DNavigationConfig, Viewport3DNavigationPreset,
-    Viewport3DPointerTracker, ViewportCamera3D, ViewportCameraConstraints, ViewportId,
-    ViewportUpAxis, clamp_render_scale, compute_viewport_physical_extent, emit_viewport_3d,
-    emit_viewport_3d_with_shaper,
-};
-pub use viewport_3d_camera_inspector::{
-    CAMERA_INSPECTOR_DEFAULT_TARGET_RANGE, CAMERA_INSPECTOR_DEFAULT_WIDTH,
-    CAMERA_INSPECTOR_DEFAULT_Z, CAMERA_INSPECTOR_MAX_FOV_DEG, CAMERA_INSPECTOR_MIN_FOV_DEG,
-    CameraInspectorLayout, CameraInspectorParamRowLayout, CameraInspectorPart,
-    Viewport3DCameraInspectorDesc, Viewport3DCameraInspectorLabels, camera_inspector_drag_event,
-    camera_inspector_drag_event_with_target_range, camera_inspector_event_for_hit,
-    compute_camera_inspector_layout, emit_viewport_3d_camera_inspector,
-    emit_viewport_3d_camera_inspector_with_shaper,
-};
-pub use viewport_3d_scale_bar::{
-    VIEWPORT_3D_SCALE_BAR_BG_SUB_OFFSET, VIEWPORT_3D_SCALE_BAR_DEFAULT_MARGIN,
-    VIEWPORT_3D_SCALE_BAR_DEFAULT_WIDTH_PX, VIEWPORT_3D_SCALE_BAR_DEFAULT_Z,
-    Viewport3DScaleBarDesc, Viewport3DScaleBarMetrics, compute_world_scale_bar,
-    compute_world_scale_bar_with_unit, emit_viewport_3d_scale_bar,
-    emit_viewport_3d_scale_bar_with_shaper,
-};
-pub use viewport_3d_stats_overlay::{
-    VIEWPORT_3D_STATS_BG_SUB_OFFSET, VIEWPORT_3D_STATS_DEFAULT_COLLAPSE_WIDTH,
-    VIEWPORT_3D_STATS_DEFAULT_MARGIN, VIEWPORT_3D_STATS_DEFAULT_Z,
-    VIEWPORT_3D_STATS_TOGGLE_SUB_OFFSET, Viewport3DStatsData, Viewport3DStatsOverlayDesc,
-    Viewport3DStatsOverlayLabels, emit_viewport_3d_stats_overlay,
-    emit_viewport_3d_stats_overlay_with_shaper,
-};
-pub use viewport_3d_toolbar::{
-    VIEWPORT_3D_TOOLBAR_BG_SUB_OFFSET, VIEWPORT_3D_TOOLBAR_DEFAULT_MARGIN,
-    VIEWPORT_3D_TOOLBAR_DEFAULT_Z, Viewport3DToolbarAction, Viewport3DToolbarDesc,
-    Viewport3DToolbarLabels, cycle_shading_mode, emit_viewport_3d_toolbar,
-    emit_viewport_3d_toolbar_with_shaper, toolbar_action_to_event,
 };
 
 // ---------------------------------------------------------------------------

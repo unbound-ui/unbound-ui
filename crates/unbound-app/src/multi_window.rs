@@ -890,8 +890,7 @@ impl<A: Application> WindowContext<A> {
             .asset_hub_mut()
             .invalidate_all_external_textures();
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
-        self.runtime.invalidate_all_viewport_3d_slots();
-        self.runtime.replay_mesh_viewports_after_device_lost();
+        self.runtime.invalidate_all_viewport_slots();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
         self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
@@ -967,12 +966,13 @@ impl<A: Application> WindowContext<A> {
 
     /// 同步本窗口活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
     /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方须立即短路并触发共享设备恢复。
-    fn sync_viewports_3d(
+    fn sync_custom_viewports(
         &mut self,
-        entries: &[crate::Viewport3DFrameEntry],
+        entries: &[crate::CustomViewportFrameEntry],
         window: &NativeWindow,
     ) -> bool {
-        self.gpu_ops_context().sync_viewports_3d(entries, window)
+        self.gpu_ops_context()
+            .sync_custom_viewports(entries, window)
     }
 
     fn process_bc7_ops(&mut self, ops: Vec<Bc7GpuOp>, window: &NativeWindow) {
@@ -1744,12 +1744,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         // 使用无 GPU 消费方的逻辑帧推进，将字形/图标/纹理上传批次暂存至 `deferred_*`，
         // 避免随后离屏 `render_window` 调用 `runtime.frame(0.0)` 时因图集脏块已被吞掉而缺字。
         let report = ctx.runtime.step_logic_frame(0.0);
-        for (vp_id, event) in &report.viewport_3d_events {
-            let _ = ctx.runtime.dispatch(crate::AppEvent::Viewport3D {
-                id: *vp_id,
-                event: event.clone(),
-            });
-        }
         Some((before_render_dirty, report))
     }
 
@@ -5101,7 +5095,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.surface = Some(surface);
         ctx.renderer = Some(renderer);
         ctx.register_all_viewport_passes();
-        ctx.runtime.replay_mesh_viewports_after_device_lost();
         state.set_present_extensions(&gpu.enabled_device_extensions);
         ctx.sync_appearance(window);
         window.request_redraw();
@@ -7457,18 +7450,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
         let _ = ctx.runtime.tick_with_clock(dt, raw_dt);
         let report = ctx.runtime.frame(0.0);
-        if !report.viewport_3d_events.is_empty() {
-            let mut vp_dirty = DirtyFlags::NONE;
-            for (vp_id, event) in &report.viewport_3d_events {
-                vp_dirty = vp_dirty.merge(ctx.runtime.dispatch(crate::AppEvent::Viewport3D {
-                    id: *vp_id,
-                    event: event.clone(),
-                }));
-            }
-            if vp_dirty != DirtyFlags::NONE {
-                window.request_redraw();
-            }
-        }
         let now_secs = self.theme_clock_epoch.elapsed().as_secs_f64();
         let trigger_secs = {
             let app_ctx = ctx.runtime.context();
@@ -7559,7 +7540,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             || !report.video_surface_ops.is_empty()
             || !report.bc7_ops.is_empty()
             || !report.tile_atlas_ops.is_empty()
-            || !report.viewports_3d.is_empty()
+            || !report.custom_viewports.is_empty()
             || ctx
                 .renderer
                 .as_ref()
@@ -7587,7 +7568,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         let blur_backfilled = if !device_lost {
             let backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
-            if ctx.sync_viewports_3d(&report.viewports_3d, window) {
+            if ctx.sync_custom_viewports(&report.custom_viewports, window) {
                 ctx.frame_dropped = true;
                 device_lost = true;
             }

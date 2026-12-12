@@ -189,7 +189,7 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
     assert!(events.lock().expect("lock").is_empty());
 
     // 2. 注册 Pass A 并核验 VRAM 汇总与快照盘点。
-    let base_vram = renderer.viewport_3d_vram_bytes();
+    let base_vram = renderer.custom_viewport_vram_bytes();
     let id = ViewportId::new(100);
     let buf_bytes = 256 * 1024;
     let _slot = renderer
@@ -201,16 +201,19 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
             Arc::clone(&events),
         )))
         .expect("register pass-a");
-    let after_a_vram = renderer.viewport_3d_vram_bytes();
+    let after_a_vram = renderer.custom_viewport_vram_bytes();
     assert!(after_a_vram >= base_vram + buf_bytes);
-    assert_eq!(renderer.memory_ledger(0).viewport_3d_bytes, after_a_vram);
+    assert_eq!(
+        renderer.memory_ledger(0).custom_viewport_bytes,
+        after_a_vram
+    );
 
     let snapshot = renderer.vram_inventory_snapshot(SwapchainVramMeta::default());
     let vp_entry = snapshot
         .resources
         .iter()
         .find(|r| {
-            r.category == VramCategory::Viewport3D && r.debug_label.as_deref() == Some("pass-a")
+            r.category == VramCategory::CustomViewport && r.debug_label.as_deref() == Some("pass-a")
         })
         .expect("pass-a in vram snapshot");
     assert!(vp_entry.allocation_bytes >= buf_bytes);
@@ -234,7 +237,7 @@ fn lifecycle_attach_detach_replace_vram_and_destroy_are_deterministic() {
     renderer
         .unregister_viewport_pass(id)
         .expect("unregister pass-b");
-    assert_eq!(renderer.viewport_3d_vram_bytes(), base_vram);
+    assert_eq!(renderer.custom_viewport_vram_bytes(), base_vram);
     assert_eq!(
         *events.lock().expect("lock"),
         vec![

@@ -236,7 +236,7 @@ fn build_resource_previews(ledger: GpuMemoryLedger) -> Vec<CapturedResourcePrevi
         ("tile_atlas", "atlas", ledger.tile_atlas_bytes),
         ("bc7_atlas", "atlas", ledger.bc7_atlas_bytes),
         ("external_texture", "texture", ledger.external_texture_bytes),
-        ("viewport_3d", "surface", ledger.viewport_3d_bytes),
+        ("custom_viewport", "surface", ledger.custom_viewport_bytes),
         ("backdrop_blur", "surface", ledger.backdrop_blur_bytes),
         ("video_surface", "surface", ledger.video_surface_bytes),
         ("swapchain", "surface", ledger.swapchain_bytes),

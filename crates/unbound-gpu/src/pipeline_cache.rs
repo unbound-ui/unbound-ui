@@ -99,7 +99,7 @@ impl CacheLoadOutcome {
 /// 返回编译期全部内嵌 SPIR-V 模块的聚合 SHA-256 指纹（进程内缓存计算一次）。
 ///
 /// 按固定顺序哈希每个着色器的名称长度、名称、SPIR-V 字节长度与字节内容，
-/// 覆盖 `shader::all()` 以及 `mesh_viewport` 内嵌着色器。
+/// 覆盖 `shader::all()` 中的全部内嵌着色器。
 #[must_use]
 pub fn spirv_fingerprint() -> [u8; 32] {
     static FINGERPRINT: OnceLock<[u8; 32]> = OnceLock::new();
@@ -111,17 +111,6 @@ pub fn spirv_fingerprint() -> [u8; 32] {
             hasher.update(name_bytes);
             hasher.update(&(module.spirv.len() as u64).to_le_bytes());
             hasher.update(module.spirv);
-        }
-        let [mesh_vert, mesh_frag] = crate::mesh_viewport::mesh_viewport_spirv_blobs();
-        for (name, bytes) in [
-            ("mesh_viewport.vert", mesh_vert),
-            ("mesh_viewport.frag", mesh_frag),
-        ] {
-            let name_bytes = name.as_bytes();
-            hasher.update(&(name_bytes.len() as u64).to_le_bytes());
-            hasher.update(name_bytes);
-            hasher.update(&(bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
         }
         hasher.finalize()
     })

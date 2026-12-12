@@ -73,7 +73,9 @@ use unbound_widgets::title_bar::{
 };
 use unbound_widgets::{AlignX, AlignY, ControlState, PointerPhase, UiWidget, emit_scale_osd};
 
-use crate::canvas::UiCanvas;
+use std::collections::HashMap;
+
+use crate::canvas::{CanvasCustomViewport, UiCanvas};
 use crate::text::TextSystem;
 
 /// 交换链图像获取超时时间（1 秒）。
@@ -1489,6 +1491,7 @@ struct BuiltFrameScene {
     payloads: Vec<GpuPayload>,
     inspector_params: Vec<GpuInspectorParams>,
     backdrops: Vec<BackdropRequest>,
+    custom_viewports: Vec<CanvasCustomViewport>,
 }
 
 struct RunnerHost<A: UnboundApp> {
@@ -1542,6 +1545,7 @@ struct RunnerHost<A: UnboundApp> {
     console_drawer_content_height: f32,
     console_drawer_viewport_height: f32,
     viewport_pass_factories: Vec<ViewportPassFactory>,
+    viewport_slots: HashMap<unbound_gpu::ViewportId, u32>,
 }
 
 impl<A: UnboundApp> RunnerHost<A> {
@@ -1850,6 +1854,67 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
     }
 
+    /// 同步本帧通过 `UiCanvas::custom_viewport` 声明的离屏 GPU 视口目标，
+    /// 并在首帧分配出 Bindless 槽位后原地升级内容图元，实现零延迟首帧合成。
+    fn sync_canvas_custom_viewports(
+        renderer: &mut Renderer,
+        viewport_slots: &mut HashMap<unbound_gpu::ViewportId, u32>,
+        custom_viewports: &[CanvasCustomViewport],
+        primitives: &mut [GpuPrimitiveInstance],
+        payloads: &mut Vec<GpuPayload>,
+        scale: f32,
+    ) {
+        for vp in custom_viewports {
+            let phys = unbound_gpu::compute_viewport_physical_extent(
+                vp.rect.size.x,
+                vp.rect.size.y,
+                scale,
+                vp.render_scale,
+            );
+            match renderer.sync_viewport_layout(vp.viewport_id, vp.rect, vp.render_scale, phys) {
+                Ok(Some(slot)) => {
+                    viewport_slots.insert(vp.viewport_id, slot);
+                    if let Some(prim) = primitives.get_mut(vp.prim_range.start)
+                        && (prim.prim_type() != unbound_gpu::data::PrimType::Image
+                            || prim.border_token_or_tex != slot)
+                    {
+                        let payload_idx = payloads.len() as u32;
+                        payloads.push(GpuPayload {
+                            p0: [0.0, 0.0],
+                            p1: [1.0, 1.0],
+                            p2: [0.0, 0.0],
+                            line_width: 0.0,
+                            extra: 0,
+                            flags: 0,
+                            _reserved: [0; 3],
+                        });
+                        prim.fill_token_or_uv = u32::from(vp.tint.raw());
+                        prim.border_token_or_tex = slot;
+                        prim.extra_payload_idx = payload_idx;
+                        prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                            unbound_gpu::data::PrimType::Image,
+                            unbound_gpu::data::BlendMode::Normal,
+                            unbound_gpu::data::PrimFlags::with_sub(
+                                unbound_gpu::data::SubElement::Content,
+                                unbound_gpu::data::PrimFlags::EMPTY,
+                            )
+                            .bits(),
+                        );
+                    }
+                }
+                Ok(None) => {
+                    viewport_slots.remove(&vp.viewport_id);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[unbound-ui] Could not sync custom viewport {:?}: {err:?}",
+                        vp.viewport_id
+                    );
+                }
+            }
+        }
+    }
+
     fn build_frame_scene(&mut self, now: Instant, window_maximized: bool) -> BuiltFrameScene {
         let scale = self.ctx.effective_scale();
         let splash_phase = self.splash.phase();
@@ -1870,7 +1935,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         self.icon_atlas.begin_frame(self.icon_frame_counter);
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast)
-            .with_corner_context(self.ctx.corner_context());
+            .with_corner_context(self.ctx.corner_context())
+            .with_viewport_slots(&self.viewport_slots);
 
         match splash_phase {
             SplashPhase::Showing => {
@@ -1974,6 +2040,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             payloads: canvas.payloads,
             inspector_params: canvas.inspector_params,
             backdrops: canvas.backdrops,
+            custom_viewports: canvas.custom_viewports,
         }
     }
 
@@ -2551,7 +2618,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             }
         }
 
-        let scene_data = self.build_frame_scene(Instant::now(), window.is_maximized());
+        let mut scene_data = self.build_frame_scene(Instant::now(), window.is_maximized());
         self.upload_pending_glyphs();
         self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
 
@@ -2567,6 +2634,15 @@ impl<A: UnboundApp> RunnerHost<A> {
             renderer
                 .resize(w, h)
                 .map_err(|err| format!("offscreen renderer resize failed: {err}"))?;
+            Self::sync_canvas_custom_viewports(
+                renderer,
+                &mut self.viewport_slots,
+                &scene_data.custom_viewports,
+                &mut scene_data.primitives,
+                &mut scene_data.payloads,
+                scale,
+            );
+
             let gpu_backdrops = unbound_app::collect_backdrops_for_theme(
                 &scene_data.backdrops,
                 scale,
@@ -3520,12 +3596,13 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         // 在借用 GPU 之前构建本帧场景并光栅化所需字形。
         let scale = self.ctx.effective_scale();
         let BuiltFrameScene {
-            primitives,
+            mut primitives,
             transforms,
             clips,
-            payloads,
+            mut payloads,
             inspector_params,
             backdrops,
+            custom_viewports,
         } = self.build_frame_scene(now, window.is_maximized());
         if self.title_bar.enabled {
             self.sync_frame_hit_metrics();
@@ -3554,6 +3631,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             eprintln!("warning: wait_for_previous_frame failed: {err}");
             return Flow::Continue;
         }
+
+        Self::sync_canvas_custom_viewports(
+            renderer,
+            &mut self.viewport_slots,
+            &custom_viewports,
+            &mut primitives,
+            &mut payloads,
+            scale,
+        );
 
         let image = match swapchain.acquire_outcome(ACQUIRE_TIMEOUT_NS) {
             Ok(AcquireOutcome::Ready { image, suboptimal }) => {
@@ -4086,6 +4172,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         console_drawer_content_height: 0.0,
         console_drawer_viewport_height: 0.0,
         viewport_pass_factories,
+        viewport_slots: HashMap::new(),
     };
 
     window
@@ -4314,10 +4401,41 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast);
         self.app.draw(&self.ui_ctx, &mut canvas);
-        let (out, backdrops) = canvas.into_widget_output();
+        let (out, backdrops, custom_viewports) = canvas.into_widget_output();
         view.push(FACADE_CONTENT_NODE_KEY, out);
         for req in backdrops {
             view.request_backdrop(req);
+        }
+        for (idx, vp) in custom_viewports.into_iter().enumerate() {
+            let mut node_desc = unbound_app::prelude::RawNodeDesc::container()
+                .absolute()
+                .size(vp.rect.size.x, vp.rect.size.y);
+            node_desc.inset.left = vp.rect.origin.x;
+            node_desc.inset.top = vp.rect.origin.y;
+            let key = FACADE_CONTENT_NODE_KEY
+                .wrapping_add(1)
+                .wrapping_add((idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                ^ vp.viewport_id.raw();
+            let desc = unbound_widgets::CustomViewportDesc {
+                viewport_id: vp.viewport_id,
+                size: vp.rect.size,
+                radius: vp.radius,
+                border_width: vp.border_width,
+                border_color: vp.border_color,
+                tint: vp.tint,
+                opacity: vp.opacity,
+                render_scale: vp.render_scale,
+                placeholder_color: vp.placeholder_color,
+                fallback_external_texture: vp.fallback_external_texture,
+                texture_slot: vp.texture_slot,
+                interactive: vp.interactive,
+                suppress_middle_auto_scroll: vp.suppress_middle_auto_scroll,
+                consume_wheel: vp.consume_wheel,
+                cursor: vp.cursor,
+                alt: vp.alt.as_str(),
+                z: vp.z,
+            };
+            view.custom_viewport_with_layout(key, node_desc, desc);
         }
     }
 

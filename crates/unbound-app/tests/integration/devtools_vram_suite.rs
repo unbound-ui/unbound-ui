@@ -477,7 +477,7 @@ mod control_plane_vram_tests {
     use unbound_math::Vec2;
     use unbound_theme::{ThemeKind, Token};
     use unbound_widgets::{
-        ButtonDesc, ButtonVariant, MetricAvailability, ObjectFit, Viewport3DDesc,
+        ButtonDesc, ButtonVariant, CustomViewportDesc, MetricAvailability, ObjectFit,
     };
 
     #[derive(Default)]
@@ -541,11 +541,11 @@ mod control_plane_vram_tests {
                             ),
                         );
                     }
-                    root.viewport_3d(
+                    root.custom_viewport(
                         9204,
-                        Viewport3DDesc::new(ViewportId::new(77))
+                        CustomViewportDesc::new(ViewportId::new(77))
                             .with_size(Vec2::new(160.0, 120.0))
-                            .with_alt("Labeled 3D Scene"),
+                            .with_alt("Labeled Custom Viewport"),
                     );
                 },
             );
@@ -808,20 +808,20 @@ mod control_plane_vram_tests {
             let (st, vp_body) = raw_http_request(
                 &addr_bg,
                 "GET",
-                "/perf/vram/resources?category=Viewport3D",
+                "/perf/vram/resources?category=CustomViewport",
                 &addr_bg,
                 &auth_bg,
                 None,
             );
-            assert_eq!(st, 200, "Viewport3D query failed: {vp_body}");
+            assert_eq!(st, 200, "CustomViewport query failed: {vp_body}");
             let vp_resp: PerfVramResourcesResponse =
-                serde_json::from_str(&vp_body).expect("deserialize Viewport3D response");
+                serde_json::from_str(&vp_body).expect("deserialize CustomViewport response");
             assert!(
                 vp_resp
                     .resources
                     .iter()
                     .any(|r| r.debug_label.as_deref() == Some("scene_viewport_main")),
-                "expected Viewport3D debug_label `scene_viewport_main`"
+                "expected CustomViewport debug_label `scene_viewport_main`"
             );
 
             // E. 验证 TileAtlasPool::set_tile_label 与 includeSubItems=true L2 子项采集。

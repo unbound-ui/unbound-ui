@@ -1315,7 +1315,7 @@ fn emit_vram_card(
         format_bytes(
             ledger
                 .external_texture_bytes
-                .saturating_add(ledger.viewport_3d_bytes)
+                .saturating_add(ledger.custom_viewport_bytes)
                 .saturating_add(ledger.backdrop_blur_bytes)
                 .saturating_add(ledger.video_surface_bytes)
                 .saturating_add(ledger.swapchain_bytes),

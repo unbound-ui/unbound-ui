@@ -1739,7 +1739,9 @@ fn parse_vram_category_query(raw: &str) -> Option<VramCategory> {
             Some(VramCategory::ExternalTexture)
         }
         "videosurface" | "video_surface" | "video-surface" => Some(VramCategory::VideoSurface),
-        "viewport3d" | "viewport_3d" | "viewport-3d" => Some(VramCategory::Viewport3D),
+        "customviewport" | "custom_viewport" | "custom-viewport" => {
+            Some(VramCategory::CustomViewport)
+        }
         "backdropblur" | "backdrop_blur" | "backdrop-blur" => Some(VramCategory::BackdropBlur),
         "swapchain" => Some(VramCategory::Swapchain),
         "persistentpool" | "persistent_pool" | "persistent-pool" => {
@@ -1759,7 +1761,7 @@ const fn vram_category_key(cat: VramCategory) -> &'static str {
         VramCategory::Bc7Atlas => "Bc7Atlas",
         VramCategory::ExternalTexture => "ExternalTexture",
         VramCategory::VideoSurface => "VideoSurface",
-        VramCategory::Viewport3D => "Viewport3D",
+        VramCategory::CustomViewport => "CustomViewport",
         VramCategory::BackdropBlur => "BackdropBlur",
         VramCategory::Swapchain => "Swapchain",
         VramCategory::PersistentPool => "PersistentPool",
@@ -1778,7 +1780,7 @@ const fn vram_resource_kind_key(kind: VramResourceKind) -> &'static str {
         VramResourceKind::ExternalTexture => "ExternalTexture",
         VramResourceKind::ExternalBlurTexture => "ExternalBlurTexture",
         VramResourceKind::VideoSurface => "VideoSurface",
-        VramResourceKind::Viewport3D => "Viewport3D",
+        VramResourceKind::CustomViewport => "CustomViewport",
         VramResourceKind::BackdropBlurTarget => "BackdropBlurTarget",
         VramResourceKind::BackdropScratch => "BackdropScratch",
         VramResourceKind::Swapchain => "Swapchain",

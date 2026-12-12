@@ -203,7 +203,9 @@ fn a_background_task_is_reduced_without_polling_the_loop_by_hand() {
 
     for _ in 0..200 {
         runtime.frame(0.016);
-        if runtime.state().async_hits == 1 {
+        // `AppContext::spawn` 先向通道投递事件再调用 `waker.wake()`，
+        // 主线程可能在后台线程执行 `wake()` 之前就先消费掉事件，需同时等待两者完成。
+        if runtime.state().async_hits == 1 && woke.load(Ordering::SeqCst) >= 1 {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));

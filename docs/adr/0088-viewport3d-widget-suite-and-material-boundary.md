@@ -1,6 +1,8 @@
 # 三维视口套件、单一权威状态机与轻量网格表面着色边界（承接 ADR-0041）
 
-- **Status**: accepted
+- **Status**: superseded (by [ADR-0093](0093-custom-viewport-boundary-and-3d-decoupling.md))
+
+> **替代说明（ADR-0093）**：本文档确立的 `Viewport3D` 套件、`Viewport3DState`、`AppEvent::Viewport3D` 及内置轻量网格着色器（`MeshViewportRenderer`）均已由 [ADR-0093](0093-custom-viewport-boundary-and-3d-decoupling.md) 正式剥离至独立 3D 生态；`unbound-ui` 仅保留领域无关的 `CustomViewport`、`CustomViewportPass` v2 与通用布局回调控件原语。
 
 在 ADR-0041 确立`自定义离屏渲染通道（Custom Offscreen Pass）`、`MeshViewportRenderer` 与`三维视口容器（Viewport3D）`之后，真实消费方（`dunting` 资产预览器与 `chahu-render-debugger` 渲染调试器）暴露出四类结构性缺口：其一，`unbound-app` 虽然采集了视口手势却未经 `AppEvent` 回灌至 `Application::reduce`，迫使下游各自维护“业务相机 ↔ `ViewportCamera3D`”双向防抖同步；其二，`ViewBuilder::viewport_3d_with_layout` 仅输出图像节点，下游为叠加导航球与 HUD 命中不得不双节点同坐标叠放或自研拖拽状态机与工具栏；其三，`MeshViewportParams` 受限于 128B Push Constants 且采用固定 Blinn-Phong 与硬编码三点光，缺乏粗糙度/金属度、可调主光、自适应主/次网格与基础贴图采样，迫使调试器用 `base_color` 灰度模拟粗糙度；其四，缺少统一的 Y-up/Z-up 坐标系约定、DCC 导航键位预设与可拆用的相机/光照检视控件。
 

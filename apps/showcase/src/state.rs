@@ -36,13 +36,16 @@ use unbound_workspace::{
 };
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
 
-use crate::mesh_presets::{ShowcaseMeshPreset, build_preset_mesh};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::custom_viewport_pass::{
+    SHOWCASE_CUSTOM_VIEWPORT_ID, ShowcaseViewportPalette, ShowcaseViewportPassState,
+};
 use crate::pages::components::canvas_graph_and_devtools::{
-    VP3D_KNOB_AABB, VP3D_KNOB_AUTO_ROTATE, VP3D_KNOB_BORDER_WIDTH, VP3D_KNOB_DISABLED,
-    VP3D_KNOB_GRID, VP3D_KNOB_INTERACTIVE, VP3D_KNOB_INVERT_Y, VP3D_KNOB_MESH, VP3D_KNOB_METALLIC,
-    VP3D_KNOB_MSAA, VP3D_KNOB_NAV_PRESET, VP3D_KNOB_OPACITY, VP3D_KNOB_PROJECTION,
-    VP3D_KNOB_RENDER_SCALE, VP3D_KNOB_ROUGHNESS, VP3D_KNOB_SHADING, VP3D_KNOB_SURFACE_TEX,
-    VP3D_KNOB_TRANSPARENT_BG, VP3D_KNOB_UP_AXIS, VP3D_KNOB_WIRE_OPACITY,
+    CUSTOM_VP_KNOB_ANIMATE, CUSTOM_VP_KNOB_BORDER_WIDTH, CUSTOM_VP_KNOB_DISABLED,
+    CUSTOM_VP_KNOB_INTERACTIVE, CUSTOM_VP_KNOB_MSAA, CUSTOM_VP_KNOB_OPACITY,
+    CUSTOM_VP_KNOB_PALETTE, CUSTOM_VP_KNOB_RENDER_SCALE, CUSTOM_VP_KNOB_TRANSPARENT_BG,
 };
 use crate::pages::parity_report::ParityInspectorState;
 use crate::pages::{ExampleDef, KnobSpec, PageId, PageTemplate};
@@ -899,43 +902,20 @@ pub enum NavTreeMode {
     ByOrigin,
 }
 
-/// 展厅主 3D 视口使用的固定稳定视口标识（`"SH3D"`）。
-pub const SHOWCASE_VIEWPORT_3D_ID: unbound_gpu::ViewportId = unbound_gpu::ViewportId(0x5348_3344);
-
-/// 3D 视口演示页单槽表面纹理预览模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ShowcaseSurfaceTextureMode {
-    /// 不绑定表面纹理（纯 GGX 顶点色着色）。
-    #[default]
-    None,
-    /// 绑定程序化棋盘格 UV 反照率（Albedo）纹理。
-    Albedo,
-    /// 绑定程序化工作室球面 MatCap 纹理。
-    MatCap,
-}
-
-/// `Viewport3D` 组件页全部旋钮的强类型解析快照。
+/// `CustomViewport` 组件页全部旋钮的强类型解析快照。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Viewport3dKnobValues {
-    /// 当前选中的程序化 3D 几何体预设。
-    pub mesh_preset: ShowcaseMeshPreset,
-    /// 当前着色与图元模式。
-    pub shading_mode: unbound_gpu::MeshShadingMode,
-    /// 当前相机投影模式（透视 / 正交）。
-    pub projection: unbound_gpu::ProjectionMode,
+pub struct CustomViewportKnobValues {
+    /// 当前自定义 Pass 渐变色板预设。
+    pub palette: ShowcaseViewportPalette,
     /// 离屏渲染多重采样抗锯齿档位（4x / 1x）。
     pub msaa: unbound_gpu::ViewportMsaa,
     /// 离屏渲染分辨率倍率（`0.25..=1.0`）。
     pub render_scale: f32,
-    /// 是否绘制 3D 地面参考网格。
-    pub show_grid: bool,
-    /// 是否绘制网格 AABB 包围盒线框。
-    pub show_aabb: bool,
-    /// 是否开启自动慢速旋转（默认关闭以保持 0 FPS 休眠基线）。
-    pub auto_rotate: bool,
+    /// 是否开启动态相位动画（默认关闭以严格遵守 0-FPS 休眠契约）。
+    pub animate: bool,
     /// 是否启用透明清屏合成（`alpha = 0.0`）。
     pub transparent_bg: bool,
-    /// 是否接受轨道/平移/缩放指针交互。
+    /// 是否接受指针交互。
     pub interactive: bool,
     /// 是否处于禁用态。
     pub disabled: bool,
@@ -943,178 +923,77 @@ pub struct Viewport3dKnobValues {
     pub opacity: f32,
     /// 视口边框宽度（逻辑像素）。
     pub border_width: f32,
-    /// DCC 导航键位预设（Standard / Blender / Maya）。
-    pub nav_preset: unbound_widgets::Viewport3DNavigationPreset,
-    /// 世界坐标系上轴方向（YUp / ZUp）。
-    pub up_axis: unbound_gpu::ViewportUpAxis,
-    /// 单槽表面纹理预览模式（None / Albedo / MatCap）。
-    pub surface_texture: ShowcaseSurfaceTextureMode,
-    /// GGX 表面粗糙度（`0.04..=1.0`）。
-    pub roughness: f32,
-    /// GGX 表面金属度（`0.0..=1.0`）。
-    pub metallic: f32,
-    /// 线框叠加不透明度（`0.0..=1.0`）。
-    pub wireframe_opacity: f32,
-    /// 是否反转 Y 轴轨道俯仰。
-    pub invert_y: bool,
 }
 
-impl Viewport3dKnobValues {
-    /// 构造对应的 `Viewport3DNavigationConfig` 导航配置。
-    #[must_use]
-    pub fn navigation_config(self) -> unbound_widgets::Viewport3DNavigationConfig {
-        let mut cfg =
-            unbound_widgets::Viewport3DNavigationConfig::default().with_preset(self.nav_preset);
-        cfg.invert_y = self.invert_y;
-        cfg.dynamic_render_scale = self.render_scale;
-        cfg
-    }
-}
-
-/// 展厅 3D 视口与独立方向轴指示器的实景渲染、单一权威 `Viewport3DState` 与 GPU 同步状态。
+/// 展厅 `CustomViewport` 演示页的共享 Pass 参数、HUD 交互计数与 GPU 同步状态。
 #[derive(Debug, Clone)]
-pub struct Viewport3dDemoState {
-    /// 单一权威 3D 视口状态机（承载相机、坐标系、着色参数、转盘、动态降采与惯性）。
-    pub state: unbound_app::Viewport3DState,
-    /// 最近一帧主 3D 视口的舞台内容矩形（供滚轮拦截与 `ViewBuilder::viewport_3d_with_layout` 定位）。
+pub struct CustomViewportDemoState {
+    /// 展厅演示视口的唯一标识。
+    pub viewport_id: unbound_gpu::ViewportId,
+    /// 跨 UI 与 Vulkan 渲染 Pass 共享的参数快照。
+    pub pass_state: Arc<Mutex<ShowcaseViewportPassState>>,
+    /// 外部 Pass `on_attach` 上报的实时设备本地显存占用（字节）。
+    pub vram_bytes: Arc<AtomicU64>,
+    /// 外部 Pass `on_attach` 累计调用次数（可用于观测 `DeviceLost` 重建恢复）。
+    pub attach_count: Arc<AtomicU64>,
+    /// 最近一帧主视口的舞台内容矩形（供 `ViewBuilder::custom_viewport_with_overlay` 定位）。
     pub last_viewport_rect: Cell<Option<Rect>>,
-    /// 侧边独立 `Viewport3DCameraInspector` 面板绘制矩形。
-    pub camera_inspector_rect: Cell<Option<Rect>>,
-    /// 侧边相机检视器当前悬停的子控件部位。
-    pub camera_inspector_hovered: Option<unbound_widgets::CameraInspectorPart>,
-    /// 侧边相机检视器当前按压/拖拽中的子控件部位。
-    pub camera_inspector_active: Option<unbound_widgets::CameraInspectorPart>,
-    /// 侧边独立 `LightDirectionPad3D` 面板绘制矩形。
-    pub light_pad_rect: Cell<Option<Rect>>,
-    /// 侧边虚拟光球当前悬停的子控件部位。
-    pub light_pad_hovered: Option<unbound_widgets::LightDirectionPadPart>,
-    /// 侧边虚拟光球当前按压/拖拽中的子控件部位。
-    pub light_pad_active: Option<unbound_widgets::LightDirectionPadPart>,
-    /// 展厅程序化 Albedo 外部纹理句柄。
-    pub albedo_texture: Option<unbound_app::ExternalTextureHandle>,
-    /// 展厅程序化 MatCap 外部纹理句柄。
-    pub matcap_texture: Option<unbound_app::ExternalTextureHandle>,
-    /// 已解析的 Albedo Bindless 槽位。
-    pub albedo_slot: Option<u32>,
-    /// 已解析的 MatCap Bindless 槽位。
-    pub matcap_slot: Option<u32>,
-    /// 当前加载网格的 `(顶点数, 三角面数)` 统计。
-    pub mesh_stats: (u32, u32),
-    /// 上一次同步至 `Viewport3DState` 的旋钮快照，仅在旋钮实际改动时增量应用。
-    pub last_applied_knobs: Option<Viewport3dKnobValues>,
-    /// 独立 `OrientationGizmo3D` 展示页的轨道相机。
-    pub gizmo_demo_camera: unbound_gpu::ViewportCamera3D,
-    /// 独立 `OrientationGizmo3D` 展示页的预设视角平滑过渡。
-    pub gizmo_demo_transition: Option<unbound_gpu::CameraPresetTransition>,
-    /// 独立 `OrientationGizmo3D` 展示页的悬停轴端。
-    pub gizmo_demo_hovered_axis: Option<unbound_widgets::orientation_gizmo_3d::GizmoAxis>,
-    /// 独立 `OrientationGizmo3D` 展示页是否处于左键拖拽旋转中。
-    pub gizmo_demo_dragging: bool,
-    /// 独立 `OrientationGizmo3D` 展示页最近一次拖拽指针位置。
-    pub gizmo_demo_last_pos: Option<Vec2>,
-    /// 最近一帧独立 `OrientationGizmo3D` 展示页的实际绘制矩形。
-    pub gizmo_demo_rect: Cell<Option<Rect>>,
+    /// 覆盖层 HUD 按钮累计点击次数。
+    pub hud_clicks: u32,
+    /// 视口未遮挡空白区累计点击次数。
+    pub viewport_clicks: u32,
     /// 已注册至 GPU 的 `(msaa, transparent_bg, is_dark_theme)` 配置快照。
     pub registered_config: Option<(unbound_gpu::ViewportMsaa, bool, bool)>,
-    /// 已上传至 GPU 的几何体预设。
-    pub uploaded_mesh: Option<ShowcaseMeshPreset>,
-    /// 当前是否已向 GPU 注册该 3D 视口。
+    /// 当前是否已向 GPU 注册该自定义视口 Pass。
     pub registered: bool,
 }
 
-impl Default for Viewport3dDemoState {
+impl Default for CustomViewportDemoState {
     fn default() -> Self {
-        let default_preset = ShowcaseMeshPreset::default();
-        let mesh = build_preset_mesh(default_preset);
-        let bounds = unbound_gpu::compute_mesh_aabb(&mesh.vertices);
-        let mut camera = unbound_gpu::ViewportCamera3D::default();
-        camera.set_projection(unbound_gpu::ProjectionMode::Perspective);
-        camera.focus_bounds(bounds.0, bounds.1);
-        let stats = (mesh.vertices.len() as u32, (mesh.indices.len() / 3) as u32);
-        let state = unbound_app::Viewport3DState::new(SHOWCASE_VIEWPORT_3D_ID)
-            .with_camera(camera)
-            .with_bounds(bounds.0, bounds.1);
         Self {
-            state,
+            viewport_id: SHOWCASE_CUSTOM_VIEWPORT_ID,
+            pass_state: Arc::new(Mutex::new(ShowcaseViewportPassState::default())),
+            vram_bytes: Arc::new(AtomicU64::new(0)),
+            attach_count: Arc::new(AtomicU64::new(0)),
             last_viewport_rect: Cell::new(None),
-            camera_inspector_rect: Cell::new(None),
-            camera_inspector_hovered: None,
-            camera_inspector_active: None,
-            light_pad_rect: Cell::new(None),
-            light_pad_hovered: None,
-            light_pad_active: None,
-            albedo_texture: None,
-            matcap_texture: None,
-            albedo_slot: None,
-            matcap_slot: None,
-            mesh_stats: stats,
-            last_applied_knobs: None,
-            gizmo_demo_camera: unbound_gpu::ViewportCamera3D::default(),
-            gizmo_demo_transition: None,
-            gizmo_demo_hovered_axis: None,
-            gizmo_demo_dragging: false,
-            gizmo_demo_last_pos: None,
-            gizmo_demo_rect: Cell::new(None),
+            hud_clicks: 0,
+            viewport_clicks: 0,
             registered_config: None,
-            uploaded_mesh: None,
             registered: false,
         }
     }
 }
 
-impl Viewport3dDemoState {
-    /// 构造并自动聚焦到指定几何体预设 AABB 的默认 3/4 观察相机。
+impl CustomViewportDemoState {
+    /// 读取外部 Pass 当前上报的设备本地显存占用（字节）。
     #[must_use]
-    pub fn focused_camera_for(
-        preset: ShowcaseMeshPreset,
-        projection: unbound_gpu::ProjectionMode,
-    ) -> unbound_gpu::ViewportCamera3D {
-        let mesh = build_preset_mesh(preset);
-        let (aabb_min, aabb_max) = unbound_gpu::compute_mesh_aabb(&mesh.vertices);
-        let mut camera = unbound_gpu::ViewportCamera3D::default();
-        camera.set_projection(projection);
-        camera.focus_bounds(aabb_min, aabb_max);
-        camera
+    pub fn reported_vram_bytes(&self) -> u64 {
+        self.vram_bytes.load(Ordering::Relaxed)
     }
 
-    /// 复位主 3D 视口相机至指定几何体预设的默认聚焦视角并中止过渡动画。
-    pub fn reset_camera(
-        &mut self,
-        preset: ShowcaseMeshPreset,
-        projection: unbound_gpu::ProjectionMode,
-    ) {
-        let mut cam = Self::focused_camera_for(preset, projection);
-        cam.set_up_axis(self.state.camera.up_axis);
-        self.state.default_camera = cam;
-        let _ = self
-            .state
-            .apply_event(&unbound_widgets::Viewport3DEvent::ResetCamera);
+    /// 读取外部 Pass 累计挂载次数。
+    #[must_use]
+    pub fn attach_count(&self) -> u64 {
+        self.attach_count.load(Ordering::Relaxed)
     }
 
-    /// 启动主 3D 视口向六向预设视角的平滑过渡。
-    pub fn start_preset_transition(&mut self, preset: unbound_gpu::ViewPreset) {
-        let _ = self
-            .state
-            .apply_event(&unbound_widgets::Viewport3DEvent::SnapPreset(preset));
+    /// 按指定步长推进动态几何相位（弧度）。
+    pub fn advance_phase(&self, delta_rad: f32) {
+        if let Ok(mut guard) = self.pass_state.lock() {
+            guard.phase = (guard.phase + delta_rad).rem_euclid(core::f32::consts::TAU);
+        }
     }
 
-    /// 启动独立 `OrientationGizmo3D` 展示页向六向预设视角的平滑过渡。
-    pub fn start_gizmo_demo_transition(&mut self, preset: unbound_gpu::ViewPreset) {
-        let mut transition = unbound_gpu::CameraPresetTransition {
-            target: preset,
-            speed: 12.0,
-            active: true,
-        };
-        transition.start(preset);
-        self.gizmo_demo_transition = Some(transition);
+    /// 读取当前相位角（弧度）。
+    #[must_use]
+    pub fn phase(&self) -> f32 {
+        self.pass_state.lock().map(|g| g.phase).unwrap_or(0.0)
     }
 
-    /// 注销 3D 视口后清空全部 GPU 同步缓存与脏标，便于下次进入页面完整重建。
+    /// 注销自定义视口后清空 GPU 同步缓存，便于下次进入页面重新注册。
     pub fn reset_gpu_sync(&mut self) {
         self.registered = false;
         self.registered_config = None;
-        self.uploaded_mesh = None;
-        self.last_applied_knobs = None;
     }
 }
 
@@ -1233,7 +1112,7 @@ pub struct GalleryState {
     /// 托管系统托盘演示与系统集成页控台状态。
     pub tray: TrayDemoState,
     /// 3D 视口与方向轴指示器的实景渲染与交互状态。
-    pub viewport_3d: Viewport3dDemoState,
+    pub custom_viewport: CustomViewportDemoState,
     /// 每次状态变更时递增，使窗口可跳过完全相同的帧。
     pub revision: u64,
     /// 将演示动画重建节流到约 30 Hz 的累加器。
@@ -1312,7 +1191,7 @@ impl Default for GalleryState {
             sandbox: ComponentSandboxState::default(),
             text_render: crate::pages::text_render::TextRenderPageState::default(),
             tray: TrayDemoState::default(),
-            viewport_3d: Viewport3dDemoState::default(),
+            custom_viewport: CustomViewportDemoState::default(),
             revision: 1,
             animation_clock: 0.0,
         }
@@ -1948,38 +1827,17 @@ impl GalleryState {
                 } if knob == 1 => {
                     self.sandbox.split_pane_ratio = value.clamp(0.15, 0.85);
                 }
-                crate::pages::DemoKind::Component {
-                    id: WidgetCatalogId::Viewport3D,
-                } => match knob {
-                    VP3D_KNOB_MESH => {
-                        let preset =
-                            ShowcaseMeshPreset::from_index(value.round().max(0.0) as usize);
-                        let projection = self.viewport_3d.state.camera.projection;
-                        self.viewport_3d.reset_camera(preset, projection);
-                    }
-                    VP3D_KNOB_PROJECTION => {
-                        let mode = if value.round() as usize == 1 {
-                            unbound_gpu::ProjectionMode::Orthographic
-                        } else {
-                            unbound_gpu::ProjectionMode::Perspective
-                        };
-                        let _ = self
-                            .viewport_3d
-                            .state
-                            .apply_event(&unbound_widgets::Viewport3DEvent::SetProjection(mode));
-                    }
-                    _ => {}
-                },
+
                 _ => {}
             }
         }
         self.bump();
     }
 
-    /// 解析 `Viewport3D` 组件页当前所有旋钮的强类型配置。
+    /// 解析 `CustomViewport` 组件页当前所有旋钮的强类型配置。
     #[must_use]
-    pub fn viewport_3d_knobs(&self) -> Viewport3dKnobValues {
-        let card = crate::pages::components::component_card_index(WidgetCatalogId::Viewport3D);
+    pub fn custom_viewport_knobs(&self) -> CustomViewportKnobValues {
+        let card = crate::pages::components::component_card_index(WidgetCatalogId::CustomViewport);
         let example = &PageId::Components.examples()[card];
         let read = |idx: usize| -> f32 {
             example
@@ -1987,79 +1845,38 @@ impl GalleryState {
                 .get(idx)
                 .map_or(0.0, |spec| self.knob(PageId::Components, card, idx, spec))
         };
-        let mesh_preset =
-            ShowcaseMeshPreset::from_index(read(VP3D_KNOB_MESH).round().max(0.0) as usize);
-        let shading_mode = match read(VP3D_KNOB_SHADING).round().max(0.0) as usize {
-            1 => unbound_gpu::MeshShadingMode::Faceted,
-            2 => unbound_gpu::MeshShadingMode::Normals,
-            3 => unbound_gpu::MeshShadingMode::Wireframe,
-            4 => unbound_gpu::MeshShadingMode::SolidWithWireframe,
-            5 => unbound_gpu::MeshShadingMode::PointCloud,
-            _ => unbound_gpu::MeshShadingMode::SolidLit,
-        };
-        let projection = if read(VP3D_KNOB_PROJECTION).round().max(0.0) as usize == 1 {
-            unbound_gpu::ProjectionMode::Orthographic
-        } else {
-            unbound_gpu::ProjectionMode::Perspective
-        };
-        let msaa = if read(VP3D_KNOB_MSAA).round().max(0.0) as usize == 1 {
+        let palette = ShowcaseViewportPalette::from_index(
+            read(CUSTOM_VP_KNOB_PALETTE).round().max(0.0) as usize,
+        );
+        let msaa = if read(CUSTOM_VP_KNOB_MSAA).round().max(0.0) as usize == 1 {
             unbound_gpu::ViewportMsaa::X1
         } else {
             unbound_gpu::ViewportMsaa::X4
         };
-        let nav_preset = match read(VP3D_KNOB_NAV_PRESET).round().max(0.0) as usize {
-            1 => unbound_widgets::Viewport3DNavigationPreset::Blender,
-            2 => unbound_widgets::Viewport3DNavigationPreset::Maya,
-            _ => unbound_widgets::Viewport3DNavigationPreset::Standard,
-        };
-        let up_axis = if read(VP3D_KNOB_UP_AXIS).round().max(0.0) as usize == 1 {
-            unbound_gpu::ViewportUpAxis::ZUp
-        } else {
-            unbound_gpu::ViewportUpAxis::YUp
-        };
-        let surface_texture = match read(VP3D_KNOB_SURFACE_TEX).round().max(0.0) as usize {
-            1 => ShowcaseSurfaceTextureMode::Albedo,
-            2 => ShowcaseSurfaceTextureMode::MatCap,
-            _ => ShowcaseSurfaceTextureMode::None,
-        };
-        Viewport3dKnobValues {
-            mesh_preset,
-            shading_mode,
-            projection,
+        CustomViewportKnobValues {
+            palette,
             msaa,
-            render_scale: unbound_gpu::clamp_render_scale(read(VP3D_KNOB_RENDER_SCALE)),
-            show_grid: read(VP3D_KNOB_GRID) > 0.5,
-            show_aabb: read(VP3D_KNOB_AABB) > 0.5,
-            auto_rotate: read(VP3D_KNOB_AUTO_ROTATE) > 0.5,
-            transparent_bg: read(VP3D_KNOB_TRANSPARENT_BG) > 0.5,
-            interactive: read(VP3D_KNOB_INTERACTIVE) > 0.5,
-            disabled: read(VP3D_KNOB_DISABLED) > 0.5,
-            opacity: read(VP3D_KNOB_OPACITY).clamp(0.2, 1.0),
-            border_width: read(VP3D_KNOB_BORDER_WIDTH).clamp(0.0, 4.0),
-            nav_preset,
-            up_axis,
-            surface_texture,
-            roughness: read(VP3D_KNOB_ROUGHNESS).clamp(0.04, 1.0),
-            metallic: read(VP3D_KNOB_METALLIC).clamp(0.0, 1.0),
-            wireframe_opacity: read(VP3D_KNOB_WIRE_OPACITY).clamp(0.0, 1.0),
-            invert_y: read(VP3D_KNOB_INVERT_Y) > 0.5,
+            render_scale: unbound_gpu::clamp_render_scale(read(CUSTOM_VP_KNOB_RENDER_SCALE)),
+            animate: read(CUSTOM_VP_KNOB_ANIMATE) > 0.5,
+            transparent_bg: read(CUSTOM_VP_KNOB_TRANSPARENT_BG) > 0.5,
+            interactive: read(CUSTOM_VP_KNOB_INTERACTIVE) > 0.5,
+            disabled: read(CUSTOM_VP_KNOB_DISABLED) > 0.5,
+            opacity: read(CUSTOM_VP_KNOB_OPACITY).clamp(0.2, 1.0),
+            border_width: read(CUSTOM_VP_KNOB_BORDER_WIDTH).clamp(0.0, 4.0),
         }
     }
 
-    /// 按当前选中的几何体预设 AABB 复位主 3D 视口相机。
-    pub fn reset_viewport_3d_camera(&mut self) {
-        let knobs = self.viewport_3d_knobs();
-        self.viewport_3d
-            .reset_camera(knobs.mesh_preset, knobs.projection);
-        self.bump();
-    }
-
-    /// 按 0-FPS 休眠契约推进 3D 视口自动旋转与 Gizmo 视角平滑过渡。
+    /// 按 0-FPS 休眠契约推进 `CustomViewport` 演示动画相位。
     ///
-    /// 仅在当前处于 `PageId::Components` 且激活 `Viewport3D`（自动旋转或过渡中）
-    /// 或 `OrientationGizmo3D`（过渡中）时推进并返回 `true`。
-    pub fn tick_viewport_3d(&mut self, dt: f32) -> bool {
-        if self.active_page != PageId::Components {
+    /// 仅在当前处于 `PageId::Components`、激活 `CustomViewport` 且用户显式开启 `Animate` 旋钮时推进并返回 `true`。
+    pub fn tick_custom_viewport(&mut self, dt: f32) -> bool {
+        if self.active_page != PageId::Components
+            || self.active_component != Some(WidgetCatalogId::CustomViewport)
+        {
+            return false;
+        }
+        let knobs = self.custom_viewport_knobs();
+        if !knobs.animate {
             return false;
         }
         let safe_dt = if dt.is_finite() && dt > 0.0 {
@@ -2067,21 +1884,10 @@ impl GalleryState {
         } else {
             0.0
         };
-        match self.active_component {
-            Some(WidgetCatalogId::Viewport3D) => self.viewport_3d.state.tick(safe_dt, false),
-            Some(WidgetCatalogId::OrientationGizmo3D) => {
-                if let Some(mut transition) = self.viewport_3d.gizmo_demo_transition {
-                    let still_active =
-                        transition.step(&mut self.viewport_3d.gizmo_demo_camera, safe_dt);
-                    self.viewport_3d.gizmo_demo_transition =
-                        if still_active { Some(transition) } else { None };
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => false,
+        if safe_dt > 0.0 {
+            self.custom_viewport.advance_phase(safe_dt * 1.6);
         }
+        true
     }
 
     /// 切换代码面板的展开/收起。
@@ -4100,10 +3906,9 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::RefreshContainer
         | WidgetCatalogId::RadialGauge
         | WidgetCatalogId::HexView
-        | WidgetCatalogId::OrientationGizmo3D
         | WidgetCatalogId::PixelInspector
         | WidgetCatalogId::Viewport2D
-        | WidgetCatalogId::Viewport3D => false,
+        | WidgetCatalogId::CustomViewport => false,
         // `TagInput`：点击芯片关闭按钮删除该标签，点击芯片选中，点击空白区聚焦真实输入框。
         WidgetCatalogId::TagInput => {
             if let (Some(pos), Some(rect)) =

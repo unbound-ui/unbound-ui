@@ -4425,13 +4425,6 @@ where
                 ]);
             crate::hex_view::emit_hex_view(node, &desc, state, &[])
         }
-        WidgetCatalogId::OrientationGizmo3D => {
-            let vp_r = Rect::new(o.x, o.y, rect.size.x.min(320.0), rect.size.y.max(120.0));
-            let desc = crate::orientation_gizmo_3d::OrientationGizmo3DDesc::new(
-                crate::viewport_3d::ViewportCamera3D::default(),
-            );
-            crate::orientation_gizmo_3d::emit_orientation_gizmo_3d(node, vp_r, &desc, state)
-        }
         WidgetCatalogId::PixelInspector => {
             let pi_r = Rect::new(o.x, o.y, rect.size.x.min(220.0), 72.0);
             let desc = crate::pixel_inspector::PixelInspectorDesc::new(pi_r);
@@ -4457,24 +4450,15 @@ where
             }
             out
         }
-        WidgetCatalogId::Viewport3D => {
+        WidgetCatalogId::CustomViewport => {
             let vp_r = Rect::new(o.x, o.y, rect.size.x.min(320.0), rect.size.y.max(120.0));
-            let desc =
-                crate::viewport_3d::Viewport3DDesc::new(crate::viewport_3d::ViewportId::new(1))
-                    .with_size(vp_r.size)
-                    .with_interactive(params.active)
-                    .with_alt("3D viewport");
-            if variant_idx % 2 == 0 {
-                crate::viewport_3d::emit_viewport_3d(node, vp_r, &desc, state)
-            } else {
-                crate::viewport_3d::emit_viewport_3d_with_shaper(
-                    node,
-                    vp_r,
-                    &desc,
-                    state,
-                    |s, p, fs| shape(s, p, fs),
-                )
-            }
+            let desc = crate::custom_viewport::CustomViewportDesc::new(
+                crate::custom_viewport::ViewportId::new(1),
+            )
+            .with_size(vp_r.size)
+            .with_interactive(params.active)
+            .with_alt("Custom GPU viewport");
+            crate::custom_viewport::emit_custom_viewport(node, vp_r, &desc, state)
         }
         WidgetCatalogId::SettingsCard => {
             let sc_r = Rect::new(

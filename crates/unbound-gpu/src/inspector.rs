@@ -8,10 +8,9 @@
 //!   分配器），并在 UI 矩形内嵌入自定义 3D 网格/材质球预览 Pass。
 
 pub use crate::custom_pass::{
-    CustomViewportPass, RenderTargetMode, ViewportCamera3D, ViewportCameraConstraints,
-    ViewportColorSpace, ViewportDepthMode, ViewportDeviceContext, ViewportFrameInfo, ViewportId,
-    ViewportMsaa, ViewportPassContext, ViewportPrePassContext, ViewportReadback,
-    ViewportRenderPassDesc,
+    CustomViewportPass, RenderTargetMode, ViewportColorSpace, ViewportDepthMode,
+    ViewportDeviceContext, ViewportFrameInfo, ViewportId, ViewportMsaa, ViewportPassContext,
+    ViewportPrePassContext, ViewportReadback, ViewportRenderPassDesc,
 };
 
 /// 扩展外部纹理槽位容量（支持下游资产应用的大规模缩略图与下游渲染工具的多 Pass RT 检视）。
@@ -1614,15 +1613,6 @@ mod tests {
             ..valid
         };
         assert!(invalid.validate().is_err());
-    }
-
-    #[test]
-    fn viewport_camera_orbit_clamps_pitch_and_computes_eye() {
-        let mut cam = ViewportCamera3D::default();
-        cam.orbit(unbound_math::Vec2::new(1.0, 100.0), 0.1);
-        assert!(cam.orbit_pitch <= cam.constraints.max_pitch_rad + 1e-6);
-        let eye = cam.eye_position();
-        assert!(eye.iter().all(|v| v.is_finite()));
     }
 
     #[test]

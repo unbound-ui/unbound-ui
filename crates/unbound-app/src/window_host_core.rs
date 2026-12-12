@@ -873,9 +873,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
 
     /// 同步本帧活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
     /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方应短路并触发设备恢复。
-    pub(crate) fn sync_viewports_3d(
+    pub(crate) fn sync_custom_viewports(
         &mut self,
-        entries: &[crate::Viewport3DFrameEntry],
+        entries: &[crate::CustomViewportFrameEntry],
         window: &NativeWindow,
     ) -> bool {
         let Some(renderer) = self.renderer.as_mut() else {
@@ -886,100 +886,8 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         if pass_device_lost {
             return true;
         }
-        let mesh_ops = self.runtime.drain_mesh_viewport_ops();
         let mut active_ids = HashSet::with_capacity(entries.len());
         let mut awaiting_first_render = false;
-        for op in mesh_ops {
-            match op {
-                crate::MeshViewportOp::Register { id, desc, params } => {
-                    if let Err(error) = renderer.register_mesh_viewport(id, desc, params) {
-                        eprintln!(
-                            "[unbound-app] Could not register mesh viewport {id:?}: {error:?}"
-                        );
-                        if is_device_lost(&error) {
-                            return true;
-                        }
-                    }
-                }
-                crate::MeshViewportOp::UploadMesh {
-                    id,
-                    vertices,
-                    indices,
-                    submeshes,
-                } => {
-                    if let Err(error) =
-                        renderer.upload_viewport_mesh(id, &vertices, indices.as_deref(), &submeshes)
-                    {
-                        eprintln!(
-                            "[unbound-app] Could not upload mesh for viewport {id:?}: {error:?}"
-                        );
-                        if is_device_lost(&error) {
-                            return true;
-                        }
-                    }
-                }
-                crate::MeshViewportOp::UpdateVertices {
-                    id,
-                    vertices,
-                    recompute_aabb,
-                } => {
-                    if let Err(error) =
-                        renderer.update_viewport_mesh_vertices(id, &vertices, recompute_aabb)
-                    {
-                        eprintln!(
-                            "[unbound-app] Could not update mesh vertices for viewport {id:?}: {error:?}"
-                        );
-                        if is_device_lost(&error) {
-                            return true;
-                        }
-                    }
-                }
-                crate::MeshViewportOp::UpdateCamera { id, camera } => {
-                    if let Err(error) = renderer.update_viewport_camera(id, camera) {
-                        eprintln!(
-                            "[unbound-app] Could not update camera for viewport {id:?}: {error:?}"
-                        );
-                        if is_device_lost(&error) {
-                            return true;
-                        }
-                    }
-                }
-                crate::MeshViewportOp::UpdateParams { id, params } => {
-                    if let Err(error) = renderer.update_viewport_mesh_params(id, params) {
-                        eprintln!(
-                            "[unbound-app] Could not update params for viewport {id:?}: {error:?}"
-                        );
-                        if is_device_lost(&error) {
-                            return true;
-                        }
-                    }
-                }
-                crate::MeshViewportOp::ClearMesh { id } => {
-                    if let Err(error) = renderer.clear_viewport_mesh(id) {
-                        eprintln!(
-                            "[unbound-app] Could not clear mesh for viewport {id:?}: {error:?}"
-                        );
-                        if is_device_lost(&error) {
-                            return true;
-                        }
-                    }
-                }
-                crate::MeshViewportOp::Unregister { id } => {
-                    if self.runtime.viewport_3d_slot(id).is_some() {
-                        slot_changed = true;
-                    }
-                    self.runtime.commit_viewport_3d_slot(id, None);
-                    if let Err(error) = renderer.unregister_viewport_pass(id) {
-                        eprintln!(
-                            "[unbound-app] Could not unregister mesh viewport {id:?}: {error:?}"
-                        );
-                        if is_device_lost(&error) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
         for entry in entries {
             active_ids.insert(entry.viewport_id);
             if let Err(error) = renderer.sync_viewport_layout(
@@ -997,14 +905,14 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                 }
             }
             let committed = renderer.viewport_bindless_slot(entry.viewport_id);
-            if self.runtime.viewport_3d_slot(entry.viewport_id) != committed {
+            if self.runtime.viewport_slot(entry.viewport_id) != committed {
                 slot_changed = true;
             }
             if committed.is_none() && entry.physical_size.is_some() {
                 awaiting_first_render = true;
             }
             self.runtime
-                .commit_viewport_3d_slot(entry.viewport_id, committed);
+                .commit_viewport_slot(entry.viewport_id, committed);
         }
         // 本帧未挂载或退化为零尺寸的已注册视口需显式暂停，避免继续离屏渲染。
         for id in renderer.viewport_ids() {
@@ -1360,7 +1268,7 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
             .asset_hub_mut()
             .invalidate_all_external_textures();
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
-        self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.invalidate_all_viewport_slots();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
         self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
@@ -1427,7 +1335,7 @@ pub(crate) fn register_viewport_pass_factory<A: Application>(
         match renderer.register_viewport_pass(pass) {
             Ok(_slot) => {
                 let committed = renderer.viewport_bindless_slot(viewport_id);
-                runtime.commit_viewport_3d_slot(viewport_id, committed);
+                runtime.commit_viewport_slot(viewport_id, committed);
             }
             Err(error) => {
                 eprintln!(
@@ -1460,13 +1368,13 @@ pub(crate) fn apply_viewport_pass_ops<A: Application>(
                 match renderer.register_viewport_pass(pass) {
                     Ok(_slot) => {
                         let committed = renderer.viewport_bindless_slot(actual_id);
-                        if runtime.viewport_3d_slot(actual_id) != committed {
+                        if runtime.viewport_slot(actual_id) != committed {
                             slot_changed = true;
                         }
-                        runtime.commit_viewport_3d_slot(actual_id, committed);
+                        runtime.commit_viewport_slot(actual_id, committed);
                         factories.push(RegisteredViewportPassFactory {
                             id: Some(actual_id),
-                            factory,
+                            factory: Box::new(move || factory()),
                         });
                     }
                     Err(error) => {
@@ -1475,7 +1383,7 @@ pub(crate) fn apply_viewport_pass_ops<A: Application>(
                         );
                         factories.push(RegisteredViewportPassFactory {
                             id: Some(actual_id),
-                            factory,
+                            factory: Box::new(move || factory()),
                         });
                         if is_device_lost(&error) {
                             return (true, slot_changed);
@@ -1485,10 +1393,10 @@ pub(crate) fn apply_viewport_pass_ops<A: Application>(
             }
             crate::ViewportPassOp::Unregister { id } => {
                 factories.retain(|entry| entry.id != Some(id));
-                if runtime.viewport_3d_slot(id).is_some() {
+                if runtime.viewport_slot(id).is_some() {
                     slot_changed = true;
                 }
-                runtime.commit_viewport_3d_slot(id, None);
+                runtime.commit_viewport_slot(id, None);
                 if let Err(error) = renderer.unregister_viewport_pass(id) {
                     eprintln!(
                         "[unbound-app] Could not unregister dynamic 3D viewport pass {id:?}: {error:?}"
@@ -1518,7 +1426,7 @@ pub(crate) fn register_all_viewport_passes<A: Application>(
         match renderer.register_viewport_pass(pass) {
             Ok(_slot) => {
                 let committed = renderer.viewport_bindless_slot(viewport_id);
-                runtime.commit_viewport_3d_slot(viewport_id, committed);
+                runtime.commit_viewport_slot(viewport_id, committed);
             }
             Err(error) => {
                 eprintln!(

@@ -1954,7 +1954,7 @@ impl<A: Application> AppRuntime<A> {
                 } else if let Some(res_id) = self.inspector.vram_inventory().and_then(|inv| {
                     inv.resources
                         .iter()
-                        .find(|r| r.category == unbound_gpu::VramCategory::Viewport3D)
+                        .find(|r| r.category == unbound_gpu::VramCategory::CustomViewport)
                         .map(|r| r.id)
                 }) {
                     let _ = self.handle_devtools_action(

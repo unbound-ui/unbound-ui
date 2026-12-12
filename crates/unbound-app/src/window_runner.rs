@@ -1797,12 +1797,13 @@ impl<A: Application> WindowedRunner<A> {
 
     /// 同步本帧活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
     /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方应立即短路并触发设备恢复。
-    fn sync_viewports_3d(
+    fn sync_custom_viewports(
         &mut self,
-        entries: &[crate::Viewport3DFrameEntry],
+        entries: &[crate::CustomViewportFrameEntry],
         window: &NativeWindow,
     ) -> bool {
-        self.gpu_ops_context().sync_viewports_3d(entries, window)
+        self.gpu_ops_context()
+            .sync_custom_viewports(entries, window)
     }
 
     fn process_bc7_ops(&mut self, ops: Vec<Bc7GpuOp>, window: &NativeWindow) {
@@ -1892,8 +1893,7 @@ impl<A: Application> WindowedRunner<A> {
             .asset_hub_mut()
             .invalidate_all_external_textures();
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
-        self.runtime.invalidate_all_viewport_3d_slots();
-        self.runtime.replay_mesh_viewports_after_device_lost();
+        self.runtime.invalidate_all_viewport_slots();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
         self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
@@ -2034,7 +2034,6 @@ impl<A: Application> WindowedRunner<A> {
                 self.surface = Some(surface);
                 self.atlases = Some(atlases);
                 self.register_all_viewport_passes();
-                self.runtime.replay_mesh_viewports_after_device_lost();
                 self.runtime.set_premultiplied_surface(premultiplied);
                 self.swapchain_dirty = true;
                 self.frame_dropped = true;
@@ -3167,18 +3166,6 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
         let _ = self.runtime.tick_with_clock(dt, raw_dt);
         let report = self.runtime.frame(0.0);
-        if !report.viewport_3d_events.is_empty() {
-            let mut vp_dirty = crate::DirtyFlags::NONE;
-            for (vp_id, event) in &report.viewport_3d_events {
-                vp_dirty = vp_dirty.merge(self.runtime.dispatch(crate::AppEvent::Viewport3D {
-                    id: *vp_id,
-                    event: event.clone(),
-                }));
-            }
-            if vp_dirty != crate::DirtyFlags::NONE {
-                window.request_redraw();
-            }
-        }
         if self.drain_runtime_commands(state, window) == Flow::Exit {
             return Flow::Exit;
         }
@@ -3228,7 +3215,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             || !report.video_surface_ops.is_empty()
             || !report.bc7_ops.is_empty()
             || !report.tile_atlas_ops.is_empty()
-            || !report.viewports_3d.is_empty()
+            || !report.custom_viewports.is_empty()
             || self
                 .renderer
                 .as_ref()
@@ -3244,11 +3231,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.process_managed_external_texture_ops(report.managed_external_texture_ops, window);
         self.process_video_surface_ops(report.video_surface_ops, window);
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
-        if self.sync_viewports_3d(&report.viewports_3d, window) {
+        if self.sync_custom_viewports(&report.custom_viewports, window) {
             self.frame_dropped = true;
             let _ = self.finish_deferred_reveal(state, window, true);
             let _ = self.finish_deferred_hide(state, window, true);
-            return self.recover_gpu_or_trip_breaker(window, "sync_viewports_3d: DeviceLost");
+            return self.recover_gpu_or_trip_breaker(window, "sync_custom_viewports: DeviceLost");
         }
         self.process_bc7_ops(report.bc7_ops, window);
         self.process_tile_atlas_ops(report.tile_atlas_ops, window);
