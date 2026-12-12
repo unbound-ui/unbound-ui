@@ -8276,6 +8276,7 @@ impl<'a> ViewBuilder<'a> {
         let input_key = unbound_widgets::PathPickerDesc::input_key(effective_root);
         let browse_key = unbound_widgets::PathPickerDesc::browse_key(effective_root);
         let mode = desc.mode;
+        let disabled = desc.disabled;
         self.form_bindings.insert_text::<S>(input_key, on_change);
         self.managed_path_pickers.insert(
             browse_key,
@@ -8284,6 +8285,7 @@ impl<'a> ViewBuilder<'a> {
                 input_key,
                 mode,
                 options,
+                disabled,
             },
         );
         self.path_picker(key, desc)
@@ -24328,6 +24330,9 @@ impl<A: Application> AppRuntime<A> {
         let Some(binding) = self.managed_path_pickers.get(&browse_key).cloned() else {
             return false;
         };
+        if binding.disabled {
+            return false;
+        }
         if self.in_flight_path_pickers.contains_key(&binding.root_key) {
             return true;
         }
@@ -25903,6 +25908,23 @@ impl<A: Application> AppRuntime<A> {
                 && self.commit_text_input(prev_key, false)
             {
                 self.force_rebuild = true;
+                self.mark(DirtyFlags::ALL);
+            }
+        }
+        if let Some(fid) = focused
+            && prev_focused != focused
+        {
+            let focused_key = fid.raw();
+            if !self.path_picker_inputs.contains_key(&focused_key)
+                && self.form_bindings.contains_commit(focused_key)
+            {
+                let baseline = self
+                    .widget_state
+                    .borrow()
+                    .get::<unbound_widgets::TextEditState>(focused_key)
+                    .map(|st| st.text().to_owned())
+                    .unwrap_or_default();
+                self.text_input_last_committed.insert(focused_key, baseline);
             }
         }
     }

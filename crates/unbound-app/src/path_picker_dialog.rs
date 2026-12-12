@@ -93,6 +93,8 @@ pub(crate) struct ManagedPathPickerBinding {
     pub mode: PathPickerMode,
     /// 对话框配置与目录补全选项。
     pub options: PathPickerDialogOptions,
+    /// 控件是否处于禁用态（禁用时禁止唤起异步对话框）。
+    pub disabled: bool,
 }
 
 /// 零磁盘 I/O 解析原生对话框的初始目录。
@@ -564,5 +566,101 @@ mod tests {
         assert_eq!(rt.state().completed_events[1], (77, None));
         assert_eq!(rt.context().focused_raw(), Some(browse_key));
         unbound_platform::set_mock_dialog_path(None);
+    }
+
+    #[test]
+    fn plain_text_input_blur_baseline_and_disabled_managed_picker_guard() {
+        use crate::{
+            AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
+            FocusCause, Modifiers, ViewBuilder,
+        };
+        use unbound_abi::{Dim, RawNodeDesc};
+        use unbound_math::{Rect, Vec2};
+        use unbound_widgets::{ButtonDesc, PathPickerDesc, TextInputDesc};
+
+        struct GuardState {
+            commits: Vec<String>,
+        }
+
+        struct GuardApp;
+        impl Application for GuardApp {
+            type State = GuardState;
+
+            fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+                ctx.set_text_input_value(301, "initial");
+                GuardState {
+                    commits: Vec::new(),
+                }
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let wrap = RawNodeDesc::container().column().width(Dim::px(420.0));
+                ui.container(300, wrap, |col| {
+                    col.bind_text_commit::<GuardState>(301, |s, v| {
+                        s.commits.push(v.to_owned());
+                    });
+                    col.add(301, TextInputDesc::new(Rect::ZERO));
+                    col.add(302, ButtonDesc::new(Rect::ZERO, "Other"));
+                    col.path_picker_managed::<GuardState>(
+                        310,
+                        PathPickerDesc::directory(r"C:\Locked").with_disabled(true),
+                        PathPickerDialogOptions::new(),
+                        |_s, _v| {},
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(GuardApp, Vec2::new(500.0, 240.0));
+        let _ = rt.frame(0.0);
+
+        // 1. 普通 TextInput 首次获焦后未编辑直接 Blur，不应误触发 on_commit。
+        rt.context_mut().request_focus = Some((301, FocusCause::Programmatic));
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 0,
+            payload: String::new(),
+        });
+        rt.sync_focus_context();
+        rt.context_mut().request_focus = Some((302, FocusCause::Programmatic));
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 1,
+            payload: String::new(),
+        });
+        rt.sync_focus_context();
+        assert!(
+            rt.state().commits.is_empty(),
+            "blur without editing must not fire on_commit, got {:?}",
+            rt.state().commits
+        );
+
+        // 2. 再次获焦并修改文本后 Blur，应触发一次 on_commit 并标脏。
+        rt.context_mut().request_focus = Some((301, FocusCause::Programmatic));
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 2,
+            payload: String::new(),
+        });
+        rt.sync_focus_context();
+        let _ = rt.text("!");
+        let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+        assert_eq!(rt.state().commits, vec!["initial!".to_owned()]);
+        assert!(rt.dirty().contains(DirtyFlags::LAYOUT));
+
+        // 3. 禁用态 path_picker_managed 点击浏览按钮绝不唤起异步对话框。
+        let disabled_browse = PathPickerDesc::browse_key(310);
+        let _ = rt.dispatch(AppEvent::Click {
+            node: disabled_browse,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert!(!rt.in_flight_path_pickers.contains_key(&310));
     }
 }

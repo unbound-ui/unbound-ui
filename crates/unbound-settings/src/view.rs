@@ -3266,8 +3266,10 @@ fn render_background_path_picker_row(
                     typography::weight::REGULAR,
                 );
             }
-            stack.bind_action(PathPickerDesc::browse_key(picker_key), browse_event);
-            stack.path_picker(picker_key, picker_desc);
+            stack.unscoped(|ui| {
+                ui.bind_action(PathPickerDesc::browse_key(picker_key), browse_event);
+                ui.path_picker(picker_key, picker_desc);
+            });
         });
     });
 }
@@ -5396,16 +5398,18 @@ fn render_updates_module(
                                     )
                                     .with_allow_empty(true)
                                     .with_disabled(is_busy || is_read_only);
-                                row.bind_action(
-                                    PathPickerDesc::browse_key(
+                                row.unscoped(|ui| {
+                                    ui.bind_action(
+                                        PathPickerDesc::browse_key(
+                                            SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+                                        ),
+                                        SettingsEvent::UpdateBrowseLocalPackageRequested,
+                                    );
+                                    ui.path_picker(
                                         SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
-                                    ),
-                                    SettingsEvent::UpdateBrowseLocalPackageRequested,
-                                );
-                                row.path_picker(
-                                    SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
-                                    picker_desc,
-                                );
+                                        picker_desc,
+                                    );
+                                });
                             });
                             body.custom_row(mix_key(mod_key, 0x33), |row| {
                                 let mut row_desc = RawNodeDesc::container()
@@ -6708,5 +6712,133 @@ mod tests {
                     .is_some()
             );
         }
+    }
+
+    #[test]
+    fn non_root_key_scope_path_picker_browse_clicks_decode_settings_actions() {
+        use super::{
+            BackgroundMode, SETTINGS_BG_PICTURE_PICKER_KEY,
+            SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SettingsActionDecoder, SettingsViewConfig,
+            SettingsViewState, render_builtin_module_cards,
+        };
+        use crate::{BuiltinSettingsModule, SettingsEvent, SettingsRegistry, SettingsState};
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        };
+        use unbound_math::Vec2;
+        use unbound_widgets::PathPickerDesc;
+
+        struct ScopedSettingsState {
+            settings: SettingsState,
+            view_state: SettingsViewState,
+            registry: SettingsRegistry,
+            decoded: Vec<SettingsEvent>,
+        }
+
+        struct ScopedSettingsApp {
+            module: BuiltinSettingsModule,
+        }
+
+        impl Application for ScopedSettingsApp {
+            type State = ScopedSettingsState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                let mut settings = SettingsState::default();
+                settings.background.mode = BackgroundMode::Picture;
+                settings.updates.local_package_expanded = true;
+                ScopedSettingsState {
+                    settings,
+                    view_state: SettingsViewState::default(),
+                    registry: SettingsRegistry::with_default_modules(),
+                    decoded: Vec::new(),
+                }
+            }
+
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event {
+                    let bound = ctx.action::<SettingsEvent>(node);
+                    let decoded = SettingsActionDecoder::decode(
+                        node,
+                        &state.settings,
+                        &mut state.view_state,
+                        &state.registry,
+                    );
+                    assert_eq!(
+                        bound, decoded,
+                        "bind_action and SettingsActionDecoder must agree"
+                    );
+                    if let Some(ev) = decoded {
+                        state.decoded.push(ev);
+                    }
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let cfg = SettingsViewConfig::default();
+                ui.scope("outer_settings_scope", |scoped| {
+                    render_builtin_module_cards(
+                        scoped,
+                        0x5E77_0000,
+                        self.module,
+                        &cfg,
+                        &state.settings,
+                        &state.view_state,
+                        &state.registry,
+                    );
+                });
+            }
+        }
+
+        // 1. 背景模块图片路径选择器在非根 KeyScope 内渲染，点击浏览按钮应命中 SettingsActionDecoder。
+        let mut bg_rt = AppRuntime::new(
+            ScopedSettingsApp {
+                module: BuiltinSettingsModule::Background,
+            },
+            Vec2::new(1000.0, 800.0),
+        );
+        let _ = bg_rt.frame(0.0);
+        let bg_browse_key = PathPickerDesc::browse_key(SETTINGS_BG_PICTURE_PICKER_KEY);
+        assert!(
+            bg_rt.widget_rect(bg_browse_key).is_some(),
+            "background picture browse button must mount at unscoped key"
+        );
+        let _ = bg_rt.dispatch(AppEvent::Click {
+            node: bg_browse_key,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert_eq!(
+            bg_rt.state().decoded,
+            vec![SettingsEvent::BrowsePictureRequested]
+        );
+
+        // 2. 更新模块本地安装包路径选择器在非根 KeyScope 内渲染，点击浏览按钮应命中 SettingsActionDecoder。
+        let mut upd_rt = AppRuntime::new(
+            ScopedSettingsApp {
+                module: BuiltinSettingsModule::Updates,
+            },
+            Vec2::new(1000.0, 800.0),
+        );
+        let _ = upd_rt.frame(0.0);
+        let upd_browse_key = PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY);
+        assert!(
+            upd_rt.widget_rect(upd_browse_key).is_some(),
+            "updates local package browse button must mount at unscoped key"
+        );
+        let _ = upd_rt.dispatch(AppEvent::Click {
+            node: upd_browse_key,
+            pos: Vec2::ZERO,
+            count: 1,
+        });
+        assert_eq!(
+            upd_rt.state().decoded,
+            vec![SettingsEvent::UpdateBrowseLocalPackageRequested]
+        );
     }
 }
