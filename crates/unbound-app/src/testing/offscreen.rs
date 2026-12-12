@@ -262,7 +262,7 @@ pub struct OffscreenTestHarness<A: Application> {
     atlases: Arc<AtlasSet>,
     theme_driver: ThemeTransitionDriver,
     on_before_render: Option<BeforeRenderHookFn<A>>,
-    viewport_pass_factories: Vec<crate::window_runner::ViewportPassFactory>,
+    viewport_pass_factories: Vec<crate::window_host_core::RegisteredViewportPassFactory>,
     external_gpu_slots: FxHashMap<
         ExternalTextureHandle,
         (
@@ -443,7 +443,10 @@ impl<A: Application> OffscreenTestHarness<A> {
             return Err("offscreen renderer already destroyed".to_string());
         }
         let start = self.viewport_pass_factories.len();
-        self.viewport_pass_factories.extend(factories);
+        self.viewport_pass_factories
+            .extend(factories.into_iter().map(|factory| {
+                crate::window_host_core::RegisteredViewportPassFactory { id: None, factory }
+            }));
         crate::window_host_core::register_all_viewport_passes(
             &mut self.runtime,
             self.renderer.as_mut(),
@@ -1136,9 +1139,13 @@ impl<A: Application> OffscreenTestHarness<A> {
         renderer: &mut Renderer,
         entries: &[Viewport3DFrameEntry],
     ) -> bool {
+        let (_device_lost, mut slot_changed) = crate::window_host_core::apply_viewport_pass_ops(
+            &mut self.runtime,
+            renderer,
+            &mut self.viewport_pass_factories,
+        );
         let mesh_ops = self.runtime.drain_mesh_viewport_ops();
         let mut active_ids = FxHashSet::default();
-        let mut slot_changed = false;
         for op in mesh_ops {
             match op {
                 crate::MeshViewportOp::Register { id, desc, params } => {
