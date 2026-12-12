@@ -209,9 +209,10 @@ pub use win32_frame::{
     accent_policy_export_available, apply_borderless_dwm, apply_borderless_dwm_with_config,
     backdrop_dwm_frame_margins, backdrop_dwm_frame_margins_with_shadow, clear_window_accent_tint,
     evaluate_frame_nchittest, install_custom_frame, probe_immersive_backdrop,
-    resolve_borderless_dwm_margins, set_window_accent_tint, set_window_backdrop,
-    set_window_corner_preference, set_window_dark_mode, set_window_icon, system_prefers_dark_mode,
-    system_prefers_transparency,
+    resolve_borderless_dwm_margins, resolve_borderless_dwm_margins_with_history,
+    resolve_dwm_frame_margins, set_window_accent_tint, set_window_backdrop,
+    set_window_corner_preference, set_window_dark_mode, set_window_dwm_frame_extension_disabled,
+    set_window_icon, system_prefers_dark_mode, system_prefers_transparency,
 };
 pub use win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window, WindowId as NativeWindowId,
