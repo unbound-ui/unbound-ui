@@ -384,6 +384,28 @@ impl NativeWindow {
         }
     }
 
+    /// 运行时动态更新窗口最小逻辑尺寸（传入 `None` 表示取消最小尺寸限制）。
+    pub fn set_min_size(&self, min_size: Option<(u32, u32)>) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_min_size(min_size),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.set_min_size(min_size),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.set_min_size(min_size),
+        }
+    }
+
+    /// 运行时动态更新窗口最大逻辑尺寸（传入 `None` 表示取消最大尺寸限制）。
+    pub fn set_max_size(&self, max_size: Option<(u32, u32)>) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_max_size(max_size),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(w) => w.set_max_size(max_size),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::X11(w) => w.set_max_size(max_size),
+        }
+    }
+
     /// 运行时设置窗口外框在屏幕坐标系中的物理矩形（不激活窗口）。
     pub fn set_outer_rect(&self, rect: ScreenRect) {
         match &self.inner {
@@ -405,6 +427,15 @@ impl NativeWindow {
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
             NativeWindowInner::X11(w) => w.capabilities(),
         }
+    }
+
+    /// 当前窗口后端是否支持客户端显式指定全局屏幕坐标定位。
+    ///
+    /// - Win32 与 X11 返回 `true`；
+    /// - Wayland 返回 `false`（协议不暴露全局屏幕坐标，上层应安全降级为仅尺寸调整）。
+    #[must_use]
+    pub fn supports_global_window_positioning(&self) -> bool {
+        self.capabilities().supports_global_positioning
     }
 
     /// 查询当前窗口所在显示器的工作区与 DPI 信息。
@@ -773,5 +804,38 @@ impl HasDisplayHandle for NativeWindow {
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
             NativeWindowInner::X11(w) => w.display_handle(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::win32_window::Win32WindowGeometryControl;
+
+    #[test]
+    fn native_window_global_positioning_capability_and_constraints_are_headless_safe() {
+        assert!(FloatingWindowCapabilities::win32_full().supports_global_positioning);
+        assert!(FloatingWindowCapabilities::x11_default().supports_global_positioning);
+        assert!(!FloatingWindowCapabilities::wayland_xdg_fallback().supports_global_positioning);
+
+        let win = NativeWindow::from_win32(Win32Window::new(
+            0,
+            0,
+            false,
+            Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Win32WindowGeometryControl::default())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        ));
+        assert!(win.supports_global_window_positioning());
+        win.set_min_size(Some((400, 300)));
+        win.set_max_size(Some((1600, 900)));
+        win.set_max_size(None);
+        win.set_min_size(None);
     }
 }

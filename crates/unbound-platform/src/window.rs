@@ -416,6 +416,10 @@ pub struct WindowConfig {
     pub min_width: u32,
     /// 用户可将窗口缩小的最小逻辑高度。
     pub min_height: u32,
+    /// 用户可将窗口拉大的最大逻辑宽度（`None` 或 `Some(0)` 表示不限制）。
+    pub max_width: Option<u32>,
+    /// 用户可将窗口拉大的最大逻辑高度（`None` 或 `Some(0)` 表示不限制）。
+    pub max_height: Option<u32>,
     /// 窗口启动时是否立即可见。
     pub visible: bool,
     /// 目标刷新间隔。
@@ -473,6 +477,8 @@ impl Default for WindowConfig {
             decorations: true,
             min_width: 320,
             min_height: 240,
+            max_width: None,
+            max_height: None,
             visible: true,
             refresh: crate::pacing::REFRESH_120,
             position: WindowPosition::CenterPrimary,
@@ -514,6 +520,14 @@ impl WindowConfig {
     pub const fn with_min_size(mut self, min_width: u32, min_height: u32) -> Self {
         self.min_width = min_width;
         self.min_height = min_height;
+        self
+    }
+
+    /// 设置窗口最大逻辑宽高（`None` 表示不限制对应轴）。
+    #[must_use]
+    pub const fn with_max_size(mut self, max_width: Option<u32>, max_height: Option<u32>) -> Self {
+        self.max_width = max_width;
+        self.max_height = max_height;
         self
     }
 
@@ -722,6 +736,24 @@ impl WindowConfig {
         };
         (min_w, min_h)
     }
+
+    /// 计算生效的最大逻辑尺寸（`None` 表示不限制对应轴）。
+    ///
+    /// `Some(0)` 视为不限制；若显式上限小于 [`Self::effective_min_size`]，
+    /// 则钳制至不低于生效最小尺寸，避免向平台窗口管理器下发非法的 `min > max` 约束。
+    #[must_use]
+    pub const fn effective_max_size(&self) -> (Option<u32>, Option<u32>) {
+        let (min_w, min_h) = self.effective_min_size();
+        let max_w = match self.max_width {
+            Some(w) if w > 0 => Some(if w < min_w { min_w } else { w }),
+            _ => None,
+        };
+        let max_h = match self.max_height {
+            Some(h) if h > 0 => Some(if h < min_h { min_h } else { h }),
+            _ => None,
+        };
+        (max_w, max_h)
+    }
 }
 
 /// 根据 [`WindowConfig`]、目标显示器工作区物理矩形 `(left, top, right, bottom)` 与 DPI 缩放因子，
@@ -738,8 +770,15 @@ pub fn resolve_window_placement(
         1.0
     };
     let (eff_min_w, eff_min_h) = config.effective_min_size();
-    let logical_w = config.width.max(eff_min_w).max(1);
-    let logical_h = config.height.max(eff_min_h).max(1);
+    let (eff_max_w, eff_max_h) = config.effective_max_size();
+    let mut logical_w = config.width.max(eff_min_w).max(1);
+    let mut logical_h = config.height.max(eff_min_h).max(1);
+    if let Some(max_w) = eff_max_w {
+        logical_w = logical_w.min(max_w);
+    }
+    if let Some(max_h) = eff_max_h {
+        logical_h = logical_h.min(max_h);
+    }
 
     let width = (f64::from(logical_w) * scale).round().max(1.0) as i32;
     let height = (f64::from(logical_h) * scale).round().max(1.0) as i32;
@@ -1338,6 +1377,34 @@ mod tests {
         assert_eq!(placement.height, 900);
         assert_eq!(placement.min_track_width, 1200);
         assert_eq!(placement.min_track_height, 900);
+    }
+
+    /// `WindowConfig::effective_max_size` 应将 `Some(0)` 视为无上限、将小于生效最小尺寸的上限
+    /// 钳制到不低于最小尺寸，并在 `resolve_window_placement` 中正确约束初始物理尺寸。
+    #[test]
+    fn effective_max_size_normalizes_bounds_and_clamps_initial_placement() {
+        let default_cfg = WindowConfig::default();
+        assert_eq!(default_cfg.effective_max_size(), (None, None));
+
+        let zero_cfg = WindowConfig::default().with_max_size(Some(0), Some(0));
+        assert_eq!(zero_cfg.effective_max_size(), (None, None));
+
+        let inverted_cfg = WindowConfig::default()
+            .with_size(800, 600)
+            .with_min_size(500, 400)
+            .with_max_size(Some(300), Some(1000));
+        assert_eq!(inverted_cfg.effective_max_size(), (Some(500), Some(1000)));
+        let placement = resolve_window_placement(&inverted_cfg, (0, 0, 1920, 1040), 1.5);
+        assert_eq!(placement.width, 750);
+        assert_eq!(placement.height, 900);
+
+        let capped_cfg = WindowConfig::default()
+            .with_size(1600, 1200)
+            .with_min_size(400, 300)
+            .with_max_size(Some(1000), Some(700));
+        let capped = resolve_window_placement(&capped_cfg, (0, 0, 2560, 1440), 1.0);
+        assert_eq!(capped.width, 1000);
+        assert_eq!(capped.height, 700);
     }
 
     /// 窗口位置策略支持逻辑坐标、物理坐标与主屏/活动显示器居中配置。

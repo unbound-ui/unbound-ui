@@ -820,7 +820,8 @@ mod win32 {
     };
     use ::windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use ::windows::Win32::UI::HiDpi::{
-        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
+        AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
+        SetProcessDpiAwarenessContext,
     };
     use ::windows::Win32::UI::Input::Ime::{
         GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IME_COMPOSITION_STRING, IMECHARPOSITION,
@@ -837,27 +838,28 @@ mod win32 {
     use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CREATESTRUCTW, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
-        DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GWLP_USERDATA, GetClientRect,
-        GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, MA_NOACTIVATE,
-        MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS,
-        PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassExW, SC_KEYMENU,
-        SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-        SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
-        WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
-        WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT,
-        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
-        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT,
-        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
-        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND,
-        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN,
-        WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
+        DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
+        GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
+        HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsIconic, IsZoomed,
+        LoadCursorW, MA_NOACTIVATE, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
+        MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS, PM_REMOVE, PeekMessageW, PostMessageW,
+        QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
+        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR,
+        WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP,
+        WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+        WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
+        WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
+        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+        WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+        WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
+        WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED,
+        WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW,
+        WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1402,6 +1404,28 @@ mod win32 {
         }
     }
 
+    /// 使用 `AdjustWindowRectExForDpi` 计算指定 DPI 下原生装饰窗口的非客户区边框增量。
+    fn compute_win32_frame_extra_for_dpi(hwnd: HWND, decorated: bool, dpi: u32) -> (i32, i32) {
+        if !decorated {
+            return (0, 0);
+        }
+        let effective_dpi = if dpi == 0 { 96 } else { dpi };
+        let style = WINDOW_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32);
+        let ex_style = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32);
+        let mut rc = RECT::default();
+        if unsafe { AdjustWindowRectExForDpi(&mut rc, style, false, ex_style, effective_dpi) }
+            .is_ok()
+        {
+            crate::win32_window::compute_non_client_frame_extra(
+                true,
+                (rc.left, rc.top, rc.right, rc.bottom),
+                (0, 0),
+            )
+        } else {
+            (0, 0)
+        }
+    }
+
     struct WindowUserData {
         decorations: bool,
         resizable: bool,
@@ -1409,9 +1433,9 @@ mod win32 {
         is_popup: bool,
         /// 是否启用无激活策略（点击时不抢占前台焦点）。
         no_activate: bool,
-        min_width: u32,
-        min_height: u32,
-        /// 原生装饰窗口的非客户区边框增量（用于 `WM_GETMINMAXINFO` 保证客户区最小尺寸准确）。
+        /// 与 `Window` 共享的逻辑 min/max 约束与跨 DPI 一次性防覆写守卫。
+        geometry_control: Arc<std::sync::Mutex<crate::win32_window::Win32WindowGeometryControl>>,
+        /// 原生装饰窗口的非客户区边框增量（用于 `WM_GETMINMAXINFO` 保证客户区最小/最大尺寸准确）。
         frame_extra_w: std::cell::Cell<i32>,
         frame_extra_h: std::cell::Cell<i32>,
         cursor: Arc<AtomicU32>,
@@ -1741,32 +1765,42 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_GETMINMAXINFO => {
-                if data.min_width > 0 || data.min_height > 0 {
+                let constraints = data
+                    .geometry_control
+                    .lock()
+                    .map(|ctrl| ctrl.constraints)
+                    .unwrap_or_default();
+                let scale = crate::win32_window::win32::scale_factor(hwnd.0 as isize);
+                let track = crate::win32_window::compute_win32_minmax_track_sizes(
+                    constraints,
+                    scale,
+                    data.decorations,
+                    data.frame_extra_w.get(),
+                    data.frame_extra_h.get(),
+                );
+                if track.has_any() {
                     let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                    let scale = crate::win32_window::win32::scale_factor(hwnd.0 as isize);
-                    let extra_w = if data.decorations {
-                        data.frame_extra_w.get().max(0)
-                    } else {
-                        0
-                    };
-                    let extra_h = if data.decorations {
-                        data.frame_extra_h.get().max(0)
-                    } else {
-                        0
-                    };
-                    if data.min_width > 0 {
-                        info.ptMinTrackSize.x =
-                            (f64::from(data.min_width) * scale).round() as i32 + extra_w;
+                    if let Some(min_x) = track.min_track_x {
+                        info.ptMinTrackSize.x = min_x;
                     }
-                    if data.min_height > 0 {
-                        info.ptMinTrackSize.y =
-                            (f64::from(data.min_height) * scale).round() as i32 + extra_h;
+                    if let Some(min_y) = track.min_track_y {
+                        info.ptMinTrackSize.y = min_y;
+                    }
+                    if let Some(max_x) = track.max_track_x {
+                        info.ptMaxTrackSize.x = max_x;
+                    }
+                    if let Some(max_y) = track.max_track_y {
+                        info.ptMaxTrackSize.y = max_y;
                     }
                     return LRESULT(0);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_ENTERSIZEMOVE => {
+                // 用户开始手动拖拽/缩放时主动失效程序化跨 DPI 防覆写守卫，确保原生拖拽缩放体验不受影响。
+                if let Ok(mut ctrl) = data.geometry_control.lock() {
+                    ctrl.programmatic_bounds_guard.invalidate();
+                }
                 data.nc_mouse_down_or_sizemove.set(true);
                 MainLoopHeartbeat::global().push_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1888,27 +1922,57 @@ mod win32 {
                 } else {
                     f64::from(new_dpi) / 96.0
                 };
+                // 跨 DPI 时通过 `AdjustWindowRectExForDpi` 同步刷新有装饰窗口的非客户区边框差值。
+                let (extra_w, extra_h) =
+                    compute_win32_frame_extra_for_dpi(hwnd, data.decorations, new_dpi);
+                data.frame_extra_w.set(extra_w);
+                data.frame_extra_h.set(extra_h);
+
                 data.events
                     .borrow_mut()
                     .push(PlatformEvent::ScaleFactorChanged(scale));
                 data.redraw_requested.store(true, Ordering::Release);
-                let suggested = unsafe { &*(lparam.0 as *const RECT) };
-                let sug_w = (suggested.right - suggested.left).max(0) as u32;
-                let sug_h = (suggested.bottom - suggested.top).max(0) as u32;
-                unsafe {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        suggested.left,
-                        suggested.top,
-                        suggested.right - suggested.left,
-                        suggested.bottom - suggested.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                    let in_modal =
-                        MainLoopHeartbeat::global().snapshot().phase == MainLoopPhase::ModalLoop;
-                    if super::should_post_wake_on_size_change(sug_w.max(1), sug_h.max(1), in_modal)
-                    {
+
+                let decision = data
+                    .geometry_control
+                    .lock()
+                    .map(|mut ctrl| {
+                        ctrl.programmatic_bounds_guard.on_dpi_changed(
+                            Instant::now(),
+                            crate::win32_window::DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL,
+                        )
+                    })
+                    .unwrap_or(crate::win32_window::DpiChangeBoundsDecision::UseSystemSuggested);
+
+                let (wake_w, wake_h) = match decision {
+                    crate::win32_window::DpiChangeBoundsDecision::PreserveProgrammaticRect(
+                        target_rect,
+                    ) => {
+                        // 守卫命中：拒收系统 `suggested` 矩形，保持程序化目标外框并已在上方消费守卫。
+                        (target_rect.width.max(1), target_rect.height.max(1))
+                    }
+                    crate::win32_window::DpiChangeBoundsDecision::UseSystemSuggested => {
+                        let suggested = unsafe { &*(lparam.0 as *const RECT) };
+                        let sug_w = (suggested.right - suggested.left).max(0) as u32;
+                        let sug_h = (suggested.bottom - suggested.top).max(0) as u32;
+                        unsafe {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                None,
+                                suggested.left,
+                                suggested.top,
+                                suggested.right - suggested.left,
+                                suggested.bottom - suggested.top,
+                                SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                        (sug_w.max(1), sug_h.max(1))
+                    }
+                };
+                let in_modal =
+                    MainLoopHeartbeat::global().snapshot().phase == MainLoopPhase::ModalLoop;
+                if super::should_post_wake_on_size_change(wake_w, wake_h, in_modal) {
+                    unsafe {
                         let _ = PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
                     }
                 }
@@ -2594,6 +2658,14 @@ mod win32 {
                 && config.floating_policy.click_through,
         ));
         let fullscreen = Arc::new(AtomicBool::new(false));
+        let (eff_max_w, eff_max_h) = config.effective_max_size();
+        let geometry_control = Arc::new(std::sync::Mutex::new(
+            crate::win32_window::Win32WindowGeometryControl::new(
+                crate::win32_window::Win32WindowSizeConstraints::new(
+                    eff_min_w, eff_min_h, eff_max_w, eff_max_h,
+                ),
+            ),
+        ));
         let user_data = Rc::new(WindowUserData {
             decorations: config.decorations,
             resizable: config.resizable,
@@ -2602,8 +2674,7 @@ mod win32 {
                 config.role,
                 config.floating_policy.no_activate,
             ),
-            min_width: eff_min_w,
-            min_height: eff_min_h,
+            geometry_control: Arc::clone(&geometry_control),
             frame_extra_w: std::cell::Cell::new(0),
             frame_extra_h: std::cell::Cell::new(0),
             cursor: Arc::clone(&cursor),
@@ -2799,6 +2870,7 @@ mod win32 {
             cursor,
             click_through,
             fullscreen,
+            geometry_control,
             redraw_requested,
             destroyed,
         ));
@@ -2959,13 +3031,15 @@ mod win32 {
         let cursor = Arc::new(AtomicU32::new(CursorIcon::Default.to_u32()));
         let click_through = Arc::new(AtomicBool::new(false));
         let fullscreen = Arc::new(AtomicBool::new(false));
+        let geometry_control = Arc::new(std::sync::Mutex::new(
+            crate::win32_window::Win32WindowGeometryControl::default(),
+        ));
         let user_data = Rc::new(WindowUserData {
             decorations: false,
             resizable: false,
             is_popup: true,
             no_activate: true,
-            min_width: 0,
-            min_height: 0,
+            geometry_control: Arc::clone(&geometry_control),
             frame_extra_w: std::cell::Cell::new(0),
             frame_extra_h: std::cell::Cell::new(0),
             cursor: Arc::clone(&cursor),
@@ -3030,6 +3104,7 @@ mod win32 {
                 cursor,
                 click_through,
                 fullscreen,
+                geometry_control,
                 redraw_requested,
                 destroyed,
             )

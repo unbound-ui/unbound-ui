@@ -36,6 +36,17 @@ impl LinuxBackendKind {
             Self::X11 => "x11",
         }
     }
+
+    /// 该 Linux 后端是否支持客户端显式指定全局屏幕坐标定位。
+    ///
+    /// X11 返回 `true`；Wayland 返回 `false`（`xdg_toplevel` 协议不暴露全局屏幕坐标）。
+    #[must_use]
+    pub const fn supports_global_window_positioning(self) -> bool {
+        match self {
+            Self::X11 => true,
+            Self::Wayland => false,
+        }
+    }
 }
 
 /// 进程环境变量快照（用于无头单测，无需篡改全局进程环境）。
@@ -186,6 +197,161 @@ pub fn place_x11_popup_in_work_area(
     clamp_popup_to_work_area(rect, work_area)
 }
 
+/// ICCCM `WM_SIZE_HINTS.flags`：`PMinSize`（最小尺寸提示位）。
+pub const X11_WM_SIZE_HINT_P_MIN_SIZE: u32 = 1 << 4;
+
+/// ICCCM `WM_SIZE_HINTS.flags`：`PMaxSize`（最大尺寸提示位）。
+pub const X11_WM_SIZE_HINT_P_MAX_SIZE: u32 = 1 << 5;
+
+/// 将窗口逻辑 min/max 尺寸约束编码为 ICCCM 18 字（32-bit）`WM_NORMAL_HINTS`（`WM_SIZE_HINTS`）载荷。
+///
+/// - 字段布局严格遵循 ICCCM 4.1.2.3：`[flags, x, y, w, h, min_w, min_h, max_w, max_h, ...]`；
+/// - 仅当对应约束有效（`> 0`）时置位 `PMinSize` / `PMaxSize`；
+/// - 单轴指定上限而另一轴为 `None` 时，无上限轴填充 `i32::MAX as u32`；
+/// - 若同时启用最小与最大约束且上限小于下限，则将上限钳制至不低于下限。
+#[must_use]
+pub fn encode_x11_wm_normal_hints(
+    min_width: u32,
+    min_height: u32,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    scale_factor: f64,
+) -> [u32; 18] {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let mut hints = [0u32; 18];
+    let mut flags = 0u32;
+
+    let mut phys_min_w = 0u32;
+    let mut phys_min_h = 0u32;
+    if min_width > 0 || min_height > 0 {
+        flags |= X11_WM_SIZE_HINT_P_MIN_SIZE;
+        phys_min_w = if min_width > 0 {
+            (f64::from(min_width) * scale)
+                .round()
+                .clamp(1.0, f64::from(i32::MAX)) as u32
+        } else {
+            1
+        };
+        phys_min_h = if min_height > 0 {
+            (f64::from(min_height) * scale)
+                .round()
+                .clamp(1.0, f64::from(i32::MAX)) as u32
+        } else {
+            1
+        };
+        hints[5] = phys_min_w;
+        hints[6] = phys_min_h;
+    }
+
+    let eff_max_w = max_width.filter(|&w| w > 0);
+    let eff_max_h = max_height.filter(|&h| h > 0);
+    if eff_max_w.is_some() || eff_max_h.is_some() {
+        flags |= X11_WM_SIZE_HINT_P_MAX_SIZE;
+        let raw_max_w = eff_max_w.map_or(i32::MAX as u32, |w| {
+            (f64::from(w) * scale)
+                .round()
+                .clamp(1.0, f64::from(i32::MAX)) as u32
+        });
+        let raw_max_h = eff_max_h.map_or(i32::MAX as u32, |h| {
+            (f64::from(h) * scale)
+                .round()
+                .clamp(1.0, f64::from(i32::MAX)) as u32
+        });
+        hints[7] = raw_max_w.max(phys_min_w);
+        hints[8] = raw_max_h.max(phys_min_h);
+    }
+
+    hints[0] = flags;
+    hints
+}
+
+/// 根据起始窗口矩形、拖拽边缘方向、指针位移 `(dx, dy)` 与最小/最大尺寸计算实时交互缩放后的目标矩形。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn compute_interactive_resize_rect_clamped(
+    start: ScreenRect,
+    dir: ResizeDirection,
+    dx: i32,
+    dy: i32,
+    min_w: u32,
+    min_h: u32,
+    max_w: Option<u32>,
+    max_h: Option<u32>,
+) -> ScreenRect {
+    let min_w = i64::from(min_w.max(1));
+    let min_h = i64::from(min_h.max(1));
+    let max_w = max_w.filter(|&w| w > 0).map(|w| i64::from(w).max(min_w));
+    let max_h = max_h.filter(|&h| h > 0).map(|h| i64::from(h).max(min_h));
+
+    let mut left = i64::from(start.x);
+    let mut top = i64::from(start.y);
+    let mut right = left + i64::from(start.width.max(1));
+    let mut bottom = top + i64::from(start.height.max(1));
+
+    let clamp_east = |r: i64, l: i64| {
+        let lo = l + min_w;
+        let clamped = r.max(lo);
+        max_w.map_or(clamped, |mw| clamped.min(l + mw))
+    };
+    let clamp_south = |b: i64, t: i64| {
+        let lo = t + min_h;
+        let clamped = b.max(lo);
+        max_h.map_or(clamped, |mh| clamped.min(t + mh))
+    };
+    let clamp_west = |l: i64, r: i64| {
+        let hi = r - min_w;
+        let clamped = l.min(hi);
+        max_w.map_or(clamped, |mw| clamped.max(r - mw))
+    };
+    let clamp_north = |t: i64, b: i64| {
+        let hi = b - min_h;
+        let clamped = t.min(hi);
+        max_h.map_or(clamped, |mh| clamped.max(b - mh))
+    };
+
+    match dir {
+        ResizeDirection::East => {
+            right = clamp_east(right + i64::from(dx), left);
+        }
+        ResizeDirection::South => {
+            bottom = clamp_south(bottom + i64::from(dy), top);
+        }
+        ResizeDirection::SouthEast => {
+            right = clamp_east(right + i64::from(dx), left);
+            bottom = clamp_south(bottom + i64::from(dy), top);
+        }
+        ResizeDirection::West => {
+            left = clamp_west(left + i64::from(dx), right);
+        }
+        ResizeDirection::North => {
+            top = clamp_north(top + i64::from(dy), bottom);
+        }
+        ResizeDirection::NorthWest => {
+            left = clamp_west(left + i64::from(dx), right);
+            top = clamp_north(top + i64::from(dy), bottom);
+        }
+        ResizeDirection::NorthEast => {
+            right = clamp_east(right + i64::from(dx), left);
+            top = clamp_north(top + i64::from(dy), bottom);
+        }
+        ResizeDirection::SouthWest => {
+            left = clamp_west(left + i64::from(dx), right);
+            bottom = clamp_south(bottom + i64::from(dy), top);
+        }
+    }
+
+    ScreenRect::new(
+        left.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        top.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        (right - left).clamp(1, i64::from(u32::MAX)) as u32,
+        (bottom - top).clamp(1, i64::from(u32::MAX)) as u32,
+    )
+}
+
 /// 根据起始窗口矩形、拖拽边缘方向、指针位移 `(dx, dy)` 与最小尺寸计算实时交互缩放后的目标矩形。
 ///
 /// 供 X11 即时 `grab_pointer + configure_window` 缩放以及 Wayland（WSLg Weston 忽略
@@ -199,50 +365,7 @@ pub fn compute_interactive_resize_rect(
     min_w: u32,
     min_h: u32,
 ) -> ScreenRect {
-    let min_w = i64::from(min_w.max(1));
-    let min_h = i64::from(min_h.max(1));
-    let mut left = i64::from(start.x);
-    let mut top = i64::from(start.y);
-    let mut right = left + i64::from(start.width.max(1));
-    let mut bottom = top + i64::from(start.height.max(1));
-
-    match dir {
-        ResizeDirection::East => {
-            right = (right + i64::from(dx)).max(left + min_w);
-        }
-        ResizeDirection::South => {
-            bottom = (bottom + i64::from(dy)).max(top + min_h);
-        }
-        ResizeDirection::SouthEast => {
-            right = (right + i64::from(dx)).max(left + min_w);
-            bottom = (bottom + i64::from(dy)).max(top + min_h);
-        }
-        ResizeDirection::West => {
-            left = (left + i64::from(dx)).min(right - min_w);
-        }
-        ResizeDirection::North => {
-            top = (top + i64::from(dy)).min(bottom - min_h);
-        }
-        ResizeDirection::NorthWest => {
-            left = (left + i64::from(dx)).min(right - min_w);
-            top = (top + i64::from(dy)).min(bottom - min_h);
-        }
-        ResizeDirection::NorthEast => {
-            right = (right + i64::from(dx)).max(left + min_w);
-            top = (top + i64::from(dy)).min(bottom - min_h);
-        }
-        ResizeDirection::SouthWest => {
-            left = (left + i64::from(dx)).min(right - min_w);
-            bottom = (bottom + i64::from(dy)).max(top + min_h);
-        }
-    }
-
-    ScreenRect::new(
-        left.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-        top.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-        (right - left).clamp(1, i64::from(u32::MAX)) as u32,
-        (bottom - top).clamp(1, i64::from(u32::MAX)) as u32,
-    )
+    compute_interactive_resize_rect_clamped(start, dir, dx, dy, min_w, min_h, None, None)
 }
 
 #[cfg(test)]
@@ -350,6 +473,78 @@ mod tests {
         assert_eq!(
             compute_interactive_resize_rect(start, ResizeDirection::East, -700, 50, 400, 300),
             ScreenRect::new(100, 200, 400, 600)
+        );
+    }
+
+    #[test]
+    fn x11_wm_normal_hints_encoding_covers_min_max_scaling_and_clearing() {
+        // 同时设置 min 与 max 并按 1.5x DPI 缩放
+        let both = encode_x11_wm_normal_hints(640, 400, Some(1600), Some(1000), 1.5);
+        assert_eq!(
+            both[0],
+            X11_WM_SIZE_HINT_P_MIN_SIZE | X11_WM_SIZE_HINT_P_MAX_SIZE
+        );
+        assert_eq!(both[5], 960);
+        assert_eq!(both[6], 600);
+        assert_eq!(both[7], 2400);
+        assert_eq!(both[8], 1500);
+
+        // 仅设置 min 时不置位 PMaxSize
+        let min_only = encode_x11_wm_normal_hints(320, 240, None, None, 1.0);
+        assert_eq!(min_only[0], X11_WM_SIZE_HINT_P_MIN_SIZE);
+        assert_eq!(min_only[5], 320);
+        assert_eq!(min_only[6], 240);
+        assert_eq!(min_only[7], 0);
+        assert_eq!(min_only[8], 0);
+
+        // 单轴设置 max 且另一轴无上限，同时验证 max < min 钳制
+        let partial_max = encode_x11_wm_normal_hints(800, 600, Some(500), None, 1.0);
+        assert_eq!(
+            partial_max[0],
+            X11_WM_SIZE_HINT_P_MIN_SIZE | X11_WM_SIZE_HINT_P_MAX_SIZE
+        );
+        assert_eq!(partial_max[7], 800);
+        assert_eq!(partial_max[8], i32::MAX as u32);
+
+        // 全清除后 flags 与尺寸均为 0
+        let cleared = encode_x11_wm_normal_hints(0, 0, None, None, 1.0);
+        assert_eq!(cleared, [0u32; 18]);
+    }
+
+    #[test]
+    fn linux_backend_global_positioning_capability_matches_protocol() {
+        assert!(LinuxBackendKind::X11.supports_global_window_positioning());
+        assert!(!LinuxBackendKind::Wayland.supports_global_window_positioning());
+    }
+
+    #[test]
+    fn interactive_resize_rect_clamped_respects_max_bounds() {
+        let start = ScreenRect::new(100, 200, 800, 600);
+        assert_eq!(
+            compute_interactive_resize_rect_clamped(
+                start,
+                ResizeDirection::SouthEast,
+                1000,
+                1000,
+                400,
+                300,
+                Some(1200),
+                Some(900),
+            ),
+            ScreenRect::new(100, 200, 1200, 900)
+        );
+        assert_eq!(
+            compute_interactive_resize_rect_clamped(
+                start,
+                ResizeDirection::NorthWest,
+                -1000,
+                -1000,
+                400,
+                300,
+                Some(1000),
+                Some(800),
+            ),
+            ScreenRect::new(-100, 0, 1000, 800)
         );
     }
 }

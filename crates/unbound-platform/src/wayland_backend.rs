@@ -109,6 +109,14 @@ enum WaylandCommand {
         id: isize,
         click_through: bool,
     },
+    SetMinSize {
+        id: isize,
+        min_size: Option<(u32, u32)>,
+    },
+    SetMaxSize {
+        id: isize,
+        max_size: Option<(u32, u32)>,
+    },
     SetCursor {
         cursor: CursorIcon,
     },
@@ -462,6 +470,20 @@ impl WaylandWindowHandle {
         let _ = rect;
     }
 
+    pub(crate) fn set_min_size(&self, min_size: Option<(u32, u32)>) {
+        self.send(WaylandCommand::SetMinSize {
+            id: self.shared.id,
+            min_size,
+        });
+    }
+
+    pub(crate) fn set_max_size(&self, max_size: Option<(u32, u32)>) {
+        self.send(WaylandCommand::SetMaxSize {
+            id: self.shared.id,
+            max_size,
+        });
+    }
+
     pub(crate) fn capabilities(&self) -> FloatingWindowCapabilities {
         FloatingWindowCapabilities::wayland_xdg_fallback()
     }
@@ -714,6 +736,8 @@ struct ToplevelEntry {
     resizable: bool,
     min_width: u32,
     min_height: u32,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
     throttle: WaylandFrameThrottle,
     was_suspended: bool,
     csd_edge_active: bool,
@@ -746,6 +770,8 @@ struct WaylandActiveResize {
     start_h: u32,
     min_w: u32,
     min_h: u32,
+    max_w: Option<u32>,
+    max_h: Option<u32>,
 }
 
 /// Wayland 事件循环主状态（实现所有 `sctk` Handler trait）。
@@ -912,7 +938,13 @@ impl WaylandState {
         sctk_window.set_title(&config.title);
         sctk_window.set_app_id("unbound-ui");
         let (min_w, min_h) = config.effective_min_size();
+        let (max_w, max_h) = config.effective_max_size();
         sctk_window.set_min_size(Some((min_w, min_h)));
+        if max_w.is_some() || max_h.is_some() {
+            sctk_window.set_max_size(Some((max_w.unwrap_or(0), max_h.unwrap_or(0))));
+        } else {
+            sctk_window.set_max_size(None);
+        }
         sctk_window.xdg_surface().set_window_geometry(
             0,
             0,
@@ -975,6 +1007,8 @@ impl WaylandState {
             resizable: config.resizable,
             min_width: min_w,
             min_height: min_h,
+            max_width: max_w,
+            max_height: max_h,
             throttle: WaylandFrameThrottle::default(),
             was_suspended: false,
             csd_edge_active: false,
@@ -1214,6 +1248,32 @@ impl WaylandState {
                 } else if let Some(entry) = self.window_by_id_mut(id) {
                     entry.sctk_window.wl_surface().set_input_region(None);
                     entry.sctk_window.wl_surface().commit();
+                }
+            }
+            WaylandCommand::SetMinSize { id, min_size } => {
+                if let Some(entry) = self.window_by_id_mut(id) {
+                    let (w, h) = min_size.unwrap_or((0, 0));
+                    entry.min_width = w;
+                    entry.min_height = h;
+                    entry.sctk_window.set_min_size(min_size);
+                    entry.sctk_window.commit();
+                }
+            }
+            WaylandCommand::SetMaxSize { id, max_size } => {
+                if let Some(entry) = self.window_by_id_mut(id) {
+                    let (max_w, max_h) = match max_size {
+                        Some((w, h)) => ((w > 0).then_some(w), (h > 0).then_some(h)),
+                        None => (None, None),
+                    };
+                    entry.max_width = max_w;
+                    entry.max_height = max_h;
+                    let sctk_max = if max_w.is_some() || max_h.is_some() {
+                        Some((max_w.unwrap_or(0), max_h.unwrap_or(0)))
+                    } else {
+                        None
+                    };
+                    entry.sctk_window.set_max_size(sctk_max);
+                    entry.sctk_window.commit();
                 }
             }
             WaylandCommand::SetCursor { cursor } => {
@@ -1823,6 +1883,7 @@ impl PointerHandler for WaylandState {
                 .map(|r| {
                     (
                         r.dir, r.start_lx, r.start_ly, r.start_w, r.start_h, r.min_w, r.min_h,
+                        r.max_w, r.max_h,
                     )
                 });
             {
@@ -1850,19 +1911,31 @@ impl PointerHandler for WaylandState {
                     PointerEventKind::Leave { .. } => {}
                     PointerEventKind::Motion { .. } => {
                         entry.cursor_logical = (lx, ly);
-                        if let Some((dir, start_lx, start_ly, start_w, start_h, min_w, min_h)) =
-                            active_resize_snap
+                        if let Some((
+                            dir,
+                            start_lx,
+                            start_ly,
+                            start_w,
+                            start_h,
+                            min_w,
+                            min_h,
+                            max_w,
+                            max_h,
+                        )) = active_resize_snap
                         {
                             let dx = (lx - start_lx).round() as i32;
                             let dy = (ly - start_ly).round() as i32;
-                            let target = crate::linux_backend::compute_interactive_resize_rect(
-                                ScreenRect::new(0, 0, start_w, start_h),
-                                dir,
-                                dx,
-                                dy,
-                                min_w,
-                                min_h,
-                            );
+                            let target =
+                                crate::linux_backend::compute_interactive_resize_rect_clamped(
+                                    ScreenRect::new(0, 0, start_w, start_h),
+                                    dir,
+                                    dx,
+                                    dy,
+                                    min_w,
+                                    min_h,
+                                    max_w,
+                                    max_h,
+                                );
                             let phys_w = (f64::from(target.width) * scale).round().max(1.0) as u32;
                             let phys_h = (f64::from(target.height) * scale).round().max(1.0) as u32;
                             if phys_w != size.width || phys_h != size.height {
@@ -1932,6 +2005,8 @@ impl PointerHandler for WaylandState {
                                         start_h: logical_h.round().max(1.0) as u32,
                                         min_w: entry.min_width,
                                         min_h: entry.min_height,
+                                        max_w: entry.max_width,
+                                        max_h: entry.max_height,
                                     });
                                 }
                             }
