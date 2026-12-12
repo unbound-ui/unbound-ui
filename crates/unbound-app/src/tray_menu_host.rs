@@ -1197,28 +1197,37 @@ mod tests {
             None
         );
 
-        // 第 0 行为合成返回头（y = 4..36）：悬停返回头不应误高亮子菜单第 0 项
-        assert!(custom_host.handle_pointer_move(Vec2::new(24.0, 18.0)));
+        // 第 0 行为合成返回头：悬停返回头不应误高亮子菜单第 0 项
+        let back_header_y = MENU_PANEL_PADDING + CONTEXT_MENU_ITEM_HEIGHT * 0.5;
+        assert!(custom_host.handle_pointer_move(Vec2::new(24.0, back_header_y)));
         assert_eq!(
             custom_host.active_state().and_then(|s| s.menu.highlighted),
             None
         );
-        // 移至子菜单真实首项 "Default"（位于返回头 32px + 分隔线 9px + 4px 顶边距之后，y = 45..77）
-        assert!(custom_host.handle_pointer_move(Vec2::new(24.0, 60.0)));
+        // 移至子菜单真实首项 "Default"（位于返回头 + 分隔线 + 顶边距之后）
+        let first_sub_item_y = MENU_PANEL_PADDING
+            + CONTEXT_MENU_ITEM_HEIGHT
+            + MENU_SEPARATOR_HEIGHT
+            + CONTEXT_MENU_ITEM_HEIGHT * 0.5;
+        assert!(custom_host.handle_pointer_move(Vec2::new(24.0, first_sub_item_y)));
         assert_eq!(
             custom_host.active_state().and_then(|s| s.menu.highlighted),
             Some(0)
         );
-        // 第 2 个真实项为分隔线（y = 77..86），移入后高亮清空
-        assert!(custom_host.handle_pointer_move(Vec2::new(24.0, 81.0)));
+        // 第 2 个真实项为分隔线，移入后高亮清空
+        let sub_separator_y = MENU_PANEL_PADDING
+            + CONTEXT_MENU_ITEM_HEIGHT * 2.0
+            + MENU_SEPARATOR_HEIGHT
+            + MENU_SEPARATOR_HEIGHT * 0.5;
+        assert!(custom_host.handle_pointer_move(Vec2::new(24.0, sub_separator_y)));
         assert_eq!(
             custom_host.active_state().and_then(|s| s.menu.highlighted),
             None
         );
 
-        // 点击顶部返回头（y = 18）应平滑收起子菜单并恢复至顶层尺寸
+        // 点击顶部返回头应平滑收起子菜单并恢复至顶层尺寸
         assert_eq!(
-            custom_host.handle_pointer_click(&tray_host, Vec2::new(24.0, 18.0)),
+            custom_host.handle_pointer_click(&tray_host, Vec2::new(24.0, back_header_y)),
             None
         );
         assert!(custom_host.is_open());
