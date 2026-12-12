@@ -210,6 +210,8 @@ impl<A: Application> AppRuntime<A> {
             let boundaries = self.world.dirty_boundaries();
             if boundaries.is_empty() {
                 self.last_layout_stats = LayoutStats::default();
+                self.resolve_frame_avoidance_exclusion_zones();
+                self.has_active_avoidance_animations = false;
                 self.caret_blink.end_frame(self.ctx.window_focused);
                 return;
             }
@@ -217,6 +219,8 @@ impl<A: Application> AppRuntime<A> {
                 self.layout
                     .solve_boundaries(&mut self.world, &boundaries, self.ctx.viewport);
             self.world.clear_dirty();
+            self.resolve_frame_avoidance_exclusion_zones();
+            self.has_active_avoidance_animations = false;
             self.caret_blink.end_frame(self.ctx.window_focused);
             return;
         }

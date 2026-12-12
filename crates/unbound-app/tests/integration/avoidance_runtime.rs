@@ -38,6 +38,7 @@ enum Mode {
     AnimatedAvoidance,
     SafeMarginNoDoubleSubtract,
     SnapshotConsistency,
+    EmptyContainerOnly,
 }
 
 struct AvoidanceIntegrationApp;
@@ -234,6 +235,18 @@ impl Application for AvoidanceIntegrationApp {
                         body.text(90_012, "Dragging", TextStyle::default());
                     },
                 );
+            }
+            Mode::EmptyContainerOnly => {
+                // 纯容器帧（无 pending 控件、无浮层），用于验证 layout_pending 早退路径仍能同步刷新/清空帧级排除区。
+                if state.with_frame_exclusion {
+                    ui.register_avoidance_exclusion_zone(
+                        ExclusionZone::new(Rect::new(0.0, 500.0, 800.0, 100.0)).with_gap(8.0),
+                    );
+                }
+                let root = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0));
+                ui.container(50_099, root, |_| {});
             }
         }
     }
@@ -513,5 +526,24 @@ fn runtime_drag_barrier_snapshot_matches_live_frame_obstacles() {
         res.rect.max().y <= 532.0 + 1e-3,
         "drag must be hard-blocked before bottom bar with gap, got {:?}",
         res.rect
+    );
+}
+
+#[test]
+fn pure_container_early_return_frame_clears_stale_frame_exclusion_zones() {
+    let mut rt = AppRuntime::new(AvoidanceIntegrationApp, Vec2::new(800.0, 600.0));
+    rt.state_mut().mode = Mode::EmptyContainerOnly;
+    rt.state_mut().with_frame_exclusion = true;
+    rt.invalidate();
+    rt.frame(0.016);
+    assert_eq!(rt.avoidance_session().frame_exclusion_zones().len(), 1);
+
+    // 下一帧不再声明任何排除区且走纯容器早退分支：旧帧级排除区必须立即清空。
+    rt.state_mut().with_frame_exclusion = false;
+    rt.invalidate();
+    rt.frame(0.016);
+    assert!(
+        rt.avoidance_session().frame_exclusion_zones().is_empty(),
+        "early-return pure container frame must clear stale frame exclusion zones"
     );
 }

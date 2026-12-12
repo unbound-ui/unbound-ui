@@ -85,6 +85,9 @@ impl Default for DragBarrierSnapshot {
 impl DragBarrierSnapshot {
     /// 汇总全部硬障碍矩形（同层 `Fixed` 障碍与所有有效 `ExclusionZone` 矩形），
     /// 可直接传给 [`unbound_widgets::avoidance::solve_drag_constraint`]。
+    ///
+    /// 若某条 `ExclusionZone` 的自定义 `gap` 大于 `default_gap`，则提前将差值外扩到
+    /// 对应硬障碍矩形四边，保证扫掠硬阻挡与避让求解器的留白契约一致、松手零回弹。
     #[must_use]
     pub fn hard_obstacles(&self) -> Vec<Rect> {
         let mut out = Vec::with_capacity(self.fixed_obstacles.len() + self.exclusion_zones.len());
@@ -94,12 +97,24 @@ impl DragBarrierSnapshot {
                 .copied()
                 .filter(|r| !r.is_empty() && r.is_finite()),
         );
-        out.extend(
-            self.exclusion_zones
-                .iter()
-                .map(|z| z.rect)
-                .filter(|r| !r.is_empty() && r.is_finite()),
-        );
+        let base_gap = self.default_gap.max(0.0);
+        for z in &self.exclusion_zones {
+            if z.rect.is_empty() || !z.rect.is_finite() {
+                continue;
+            }
+            let extra = (z.gap.unwrap_or(self.default_gap).max(0.0) - base_gap).max(0.0);
+            let rect = if extra > 0.0 {
+                Rect::new(
+                    z.rect.origin.x - extra,
+                    z.rect.origin.y - extra,
+                    z.rect.size.x + extra * 2.0,
+                    z.rect.size.y + extra * 2.0,
+                )
+            } else {
+                z.rect
+            };
+            out.push(rect);
+        }
         out
     }
 }
@@ -590,8 +605,10 @@ impl AvoidanceSession {
                         }
                     }
                 } else {
-                    // 同档位：检查 `+16.0dp` 换边粘性，消除临界对称抖动。
-                    let side_changed = raw_side.is_some()
+                    // 同档位：检查 `+16.0dp` 换边粘性，消除临界对称抖动（拖拽中节点跳过以保持跟手）。
+                    let is_dragging = item_opt.is_some_and(|it| it.role == AvoidanceRole::Dragging);
+                    let side_changed = !is_dragging
+                        && raw_side.is_some()
                         && prev.last_side.is_some()
                         && raw_side != prev.last_side;
                     if side_changed
@@ -1197,6 +1214,51 @@ mod tests {
             vec![Rect::new(650.0, 50.0, 120.0, 40.0)]
         );
         assert_eq!(snap.hard_obstacles().len(), 3);
+    }
+
+    #[test]
+    fn hard_obstacles_preserves_custom_exclusion_zone_gap_with_zero_release_snapback() {
+        let mut session = AvoidanceSession::default();
+        let bottom_bar = ExclusionZone::new(Rect::new(0.0, 520.0, 800.0, 80.0)).with_gap(16.0);
+        session.register_exclusion_zone(bottom_bar);
+
+        let cfg = AvoidanceLayoutConfig::new(Rect::new(8.0, 8.0, 784.0, 584.0));
+        let start = Rect::new(200.0, 360.0, 160.0, 60.0);
+        let item = AvoidanceItem::dragging(10, AvoidanceLayerId::CHROME, start);
+        let _ = session.solve(&[item], &cfg, 0, 0.016, true);
+
+        let snap = session.drag_barrier_snapshot(AvoidanceLayerId::CHROME, Some(10));
+        let hard = snap.hard_obstacles();
+        assert_eq!(hard.len(), 1);
+        // extra = 16.0 - 8.0 = 8.0，顶边应预外扩至 520.0 - 8.0 = 512.0。
+        assert!((hard[0].origin.y - 512.0).abs() < 1e-3);
+
+        // 沿 Y 轴拖入底栏：solve_drag_constraint 叠加 default_gap=8.0 后总留白恰好为 16.0（max.y <= 504.0）。
+        let drag_res = unbound_widgets::avoidance::solve_drag_constraint(
+            start,
+            Vec2::new(200.0, 500.0),
+            snap.safe_area,
+            snap.default_gap,
+            &hard,
+            unbound_widgets::avoidance::DragBarrierPolicy::HardSlide,
+        );
+        assert!(drag_res.blocked_y);
+        assert!(
+            drag_res.rect.max().y <= 504.0 + 1e-3,
+            "drag must stop 16dp above bottom bar, got {:?}",
+            drag_res.rect
+        );
+
+        // 松手切回 Movable 提交给 AvoidanceSession：落位应零回弹。
+        let released = AvoidanceItem::movable(10, AvoidanceLayerId::CHROME, 50, drag_res.rect);
+        let after = session.solve(&[released], &cfg, 16, 0.016, true);
+        let solved = after.solution.get(10).expect("solved released item");
+        assert!(
+            (solved.resolved_rect.origin - drag_res.rect.origin).length() < 1e-2,
+            "release after custom-gap drag must have zero snap-back: drag={:?}, solved={:?}",
+            drag_res.rect,
+            solved.resolved_rect
+        );
     }
 
     #[test]

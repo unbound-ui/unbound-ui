@@ -822,6 +822,13 @@ pub fn solve_drag_constraint(
     }
 
     // 第 1 步：检测起手是否越界或已与硬障碍重叠；若存在冲突则执行最小位移投影脱困。
+    let sweep_ctx = SweepContext {
+        size,
+        min_bound: Vec2::new(min_x, min_y),
+        max_bound: Vec2::new(max_x, max_y),
+        gap: g,
+        obstacles: hard_obstacles,
+    };
     let start_in_safe = fits_inside_safe_area(raw_start, safe);
     let start_conflicts = conflicts_any_obstacle_with_gap(raw_start, g, hard_obstacles);
     let (mut cur, escaped_initial_overlap) = if start_in_safe && !start_conflicts {
@@ -838,11 +845,7 @@ pub fn solve_drag_constraint(
                 raw_start_x.clamp(min_x, max_x),
                 raw_start_y.clamp(min_y, max_y),
             ),
-            size,
-            Vec2::new(min_x, min_y),
-            Vec2::new(max_x, max_y),
-            g,
-            hard_obstacles,
+            sweep_ctx,
         );
         (escaped, true)
     };
@@ -857,7 +860,7 @@ pub fn solve_drag_constraint(
                 break;
             }
             let iter_start = cur;
-            let hit = sweep_segment(cur, rem, size, g, hard_obstacles);
+            let hit = sweep_segment(cur, rem, sweep_ctx);
             match hit.axis {
                 SweepHitAxis::None => {
                     let cand =
@@ -873,11 +876,7 @@ pub fn solve_drag_constraint(
                         cur = try_axis_sweep_slide(
                             cur,
                             target,
-                            size,
-                            Vec2::new(min_x, min_y),
-                            Vec2::new(max_x, max_y),
-                            g,
-                            hard_obstacles,
+                            sweep_ctx,
                             rem.x.abs() >= rem.y.abs(),
                         );
                     }
@@ -897,7 +896,7 @@ pub fn solve_drag_constraint(
                         cur = Vec2::new(hit_x, hit_y);
                     }
                     // X 轴受阻后沿 Y 轴贴边滑移。
-                    cur = sweep_1d_y(cur, target.y, size, min_y, max_y, g, hard_obstacles);
+                    cur = sweep_1d_y(cur, target.y, sweep_ctx);
                 }
                 SweepHitAxis::Y => {
                     let hit_x = (cur.x + rem.x * hit.t).clamp(min_x, max_x);
@@ -913,7 +912,7 @@ pub fn solve_drag_constraint(
                         cur = Vec2::new(hit_x, hit_y);
                     }
                     // Y 轴受阻后沿 X 轴贴边滑移。
-                    cur = sweep_1d_x(cur, target.x, size, min_x, max_x, g, hard_obstacles);
+                    cur = sweep_1d_x(cur, target.x, sweep_ctx);
                 }
                 SweepHitAxis::Both => {
                     let hit_x = hit
@@ -932,16 +931,7 @@ pub fn solve_drag_constraint(
                         cur = Vec2::new(hit_x, hit_y);
                     }
                     // 拐角同时受阻：优先沿剩余分量更大的轴尝试贴边滑移。
-                    cur = try_axis_sweep_slide(
-                        cur,
-                        target,
-                        size,
-                        Vec2::new(min_x, min_y),
-                        Vec2::new(max_x, max_y),
-                        g,
-                        hard_obstacles,
-                        rem.x.abs() >= rem.y.abs(),
-                    );
+                    cur = try_axis_sweep_slide(cur, target, sweep_ctx, rem.x.abs() >= rem.y.abs());
                 }
             }
 
@@ -991,37 +981,37 @@ fn f32_step_down(v: f32) -> f32 {
     }
 }
 
-#[inline]
-fn f32_step_up(v: f32) -> f32 {
-    if !v.is_finite() {
-        return v;
-    }
-    let bits = v.to_bits();
-    if v == 0.0 {
-        f32::from_bits(1)
-    } else if v > 0.0 {
-        f32::from_bits(bits + 1)
-    } else {
-        f32::from_bits(bits - 1)
-    }
+/// 连续扫掠与脱困共享只读上下文（避免多层辅助函数传递过长参数列表）。
+#[derive(Copy, Clone)]
+struct SweepContext<'a> {
+    size: Vec2,
+    min_bound: Vec2,
+    max_bound: Vec2,
+    gap: f32,
+    obstacles: &'a [Rect],
 }
 
 #[inline]
 fn snap_left_of(obs_min: f32, size: f32, gap: f32) -> f32 {
-    let mut v = obs_min - size - gap;
-    while v + size + gap > obs_min {
-        v = f32_step_down(v);
+    let mut v = (f64::from(obs_min) - f64::from(size) - f64::from(gap)) as f32;
+    if !v.is_finite() {
+        return v;
+    }
+    if v + size + gap > obs_min {
+        let scale = obs_min.abs().max(size).max(gap).max(1.0);
+        for _ in 0..8 {
+            if v + size + gap <= obs_min {
+                break;
+            }
+            v = f32_step_down(v).min(v - scale * f32::EPSILON);
+        }
     }
     v
 }
 
 #[inline]
 fn snap_right_of(obs_max: f32, gap: f32) -> f32 {
-    let mut v = obs_max + gap;
-    while obs_max + gap > v {
-        v = f32_step_up(v);
-    }
-    v
+    obs_max + gap
 }
 
 #[inline]
@@ -1055,7 +1045,7 @@ fn total_overlap_area_with_gap_slice(rect: Rect, gap: f32, obstacles: &[Rect]) -
         .sum()
 }
 
-fn sweep_segment(start: Vec2, delta: Vec2, size: Vec2, gap: f32, obstacles: &[Rect]) -> SweepHit {
+fn sweep_segment(start: Vec2, delta: Vec2, ctx: SweepContext<'_>) -> SweepHit {
     let mut best = SweepHit {
         t: 1.0,
         axis: SweepHitAxis::None,
@@ -1064,14 +1054,14 @@ fn sweep_segment(start: Vec2, delta: Vec2, size: Vec2, gap: f32, obstacles: &[Re
     };
     const TIE_EPS: f32 = 1e-5;
 
-    for &obs in obstacles {
+    for &obs in ctx.obstacles {
         if !obs.is_finite() || obs.is_empty() {
             continue;
         }
-        let fx0 = snap_left_of(obs.origin.x, size.x, gap);
-        let fx1 = snap_right_of(obs.max().x, gap);
-        let fy0 = snap_left_of(obs.origin.y, size.y, gap);
-        let fy1 = snap_right_of(obs.max().y, gap);
+        let fx0 = snap_left_of(obs.origin.x, ctx.size.x, ctx.gap);
+        let fx1 = snap_right_of(obs.max().x, ctx.gap);
+        let fy0 = snap_left_of(obs.origin.y, ctx.size.y, ctx.gap);
+        let fy1 = snap_right_of(obs.max().y, ctx.gap);
 
         let (tx_enter, tx_exit, cand_snap_x) = if delta.x > 0.0 {
             if start.x >= fx1 {
@@ -1198,128 +1188,70 @@ fn merge_restrictive_snap(a: Option<f32>, b: Option<f32>, delta: f32) -> Option<
     }
 }
 
-fn sweep_1d_x(
-    cur: Vec2,
-    target_x: f32,
-    size: Vec2,
-    min_x: f32,
-    max_x: f32,
-    gap: f32,
-    obstacles: &[Rect],
-) -> Vec2 {
+fn sweep_1d_x(cur: Vec2, target_x: f32, ctx: SweepContext<'_>) -> Vec2 {
     let dx = target_x - cur.x;
     if dx.abs() <= 1e-4 {
         return cur;
     }
-    let hit = sweep_segment(cur, Vec2::new(dx, 0.0), size, gap, obstacles);
+    let hit = sweep_segment(cur, Vec2::new(dx, 0.0), ctx);
     let next_x = match hit.axis {
         SweepHitAxis::None => target_x,
         _ => hit.snapped_x.unwrap_or(cur.x + dx * hit.t),
     }
-    .clamp(min_x, max_x);
-    let cand = Rect::new(next_x, cur.y, size.x, size.y);
-    if !conflicts_any_obstacle_with_gap(cand, gap, obstacles) {
+    .clamp(ctx.min_bound.x, ctx.max_bound.x);
+    let cand = Rect::new(next_x, cur.y, ctx.size.x, ctx.size.y);
+    if !conflicts_any_obstacle_with_gap(cand, ctx.gap, ctx.obstacles) {
         Vec2::new(next_x, cur.y)
     } else {
         cur
     }
 }
 
-fn sweep_1d_y(
-    cur: Vec2,
-    target_y: f32,
-    size: Vec2,
-    min_y: f32,
-    max_y: f32,
-    gap: f32,
-    obstacles: &[Rect],
-) -> Vec2 {
+fn sweep_1d_y(cur: Vec2, target_y: f32, ctx: SweepContext<'_>) -> Vec2 {
     let dy = target_y - cur.y;
     if dy.abs() <= 1e-4 {
         return cur;
     }
-    let hit = sweep_segment(cur, Vec2::new(0.0, dy), size, gap, obstacles);
+    let hit = sweep_segment(cur, Vec2::new(0.0, dy), ctx);
     let next_y = match hit.axis {
         SweepHitAxis::None => target_y,
         _ => hit.snapped_y.unwrap_or(cur.y + dy * hit.t),
     }
-    .clamp(min_y, max_y);
-    let cand = Rect::new(cur.x, next_y, size.x, size.y);
-    if !conflicts_any_obstacle_with_gap(cand, gap, obstacles) {
+    .clamp(ctx.min_bound.y, ctx.max_bound.y);
+    let cand = Rect::new(cur.x, next_y, ctx.size.x, ctx.size.y);
+    if !conflicts_any_obstacle_with_gap(cand, ctx.gap, ctx.obstacles) {
         Vec2::new(cur.x, next_y)
     } else {
         cur
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn try_axis_sweep_slide(
-    cur: Vec2,
-    target: Vec2,
-    size: Vec2,
-    min_bound: Vec2,
-    max_bound: Vec2,
-    gap: f32,
-    obstacles: &[Rect],
-    x_first: bool,
-) -> Vec2 {
+fn try_axis_sweep_slide(cur: Vec2, target: Vec2, ctx: SweepContext<'_>, x_first: bool) -> Vec2 {
     if x_first {
-        let after_x = sweep_1d_x(
-            cur,
-            target.x,
-            size,
-            min_bound.x,
-            max_bound.x,
-            gap,
-            obstacles,
-        );
+        let after_x = sweep_1d_x(cur, target.x, ctx);
         if (after_x - cur).length_squared() > 1e-8 {
             return after_x;
         }
-        sweep_1d_y(
-            cur,
-            target.y,
-            size,
-            min_bound.y,
-            max_bound.y,
-            gap,
-            obstacles,
-        )
+        sweep_1d_y(cur, target.y, ctx)
     } else {
-        let after_y = sweep_1d_y(
-            cur,
-            target.y,
-            size,
-            min_bound.y,
-            max_bound.y,
-            gap,
-            obstacles,
-        );
+        let after_y = sweep_1d_y(cur, target.y, ctx);
         if (after_y - cur).length_squared() > 1e-8 {
             return after_y;
         }
-        sweep_1d_x(
-            cur,
-            target.x,
-            size,
-            min_bound.x,
-            max_bound.x,
-            gap,
-            obstacles,
-        )
+        sweep_1d_x(cur, target.x, ctx)
     }
 }
 
 /// 初始重叠最小位移投影脱困（零堆分配）：优先寻找安全区内距离 `p0` 最近的无冲突合法位，
 /// 若整个安全区均无法无冲突容纳，则回退至最小外扩重叠面积位置。
-fn escape_initial_overlap(
-    p0: Vec2,
-    size: Vec2,
-    min_bound: Vec2,
-    max_bound: Vec2,
-    gap: f32,
-    obstacles: &[Rect],
-) -> Vec2 {
+fn escape_initial_overlap(p0: Vec2, ctx: SweepContext<'_>) -> Vec2 {
+    let SweepContext {
+        size,
+        min_bound,
+        max_bound,
+        gap,
+        obstacles,
+    } = ctx;
     if !conflicts_any_obstacle_with_gap(Rect::new(p0.x, p0.y, size.x, size.y), gap, obstacles) {
         return p0;
     }
@@ -3264,5 +3196,47 @@ mod floating_panel_tests {
         for (edge, expected) in pairs {
             assert_eq!(RectAnchor::from(edge), expected);
         }
+    }
+
+    #[test]
+    fn snap_left_of_converges_in_bounded_steps_near_zero() {
+        let cases = [
+            (30.755_117_f32, 14.754_909_f32, 16.0_f32),
+            (32.0_f32, 16.0_f32, 16.0_f32),
+            (100.0_f32, 92.0_f32, 8.0_f32),
+            (100.000_01_f32, 92.0_f32, 8.0_f32),
+            (100.0_f32, 92.000_01_f32, 8.0_f32),
+            (0.0_f32, 120.0_f32, 8.0_f32),
+        ];
+        for (obs_min, size, gap) in cases {
+            let v = super::snap_left_of(obs_min, size, gap);
+            assert!(
+                v.is_finite(),
+                "snap_left_of must stay finite for {obs_min}/{size}/{gap}"
+            );
+            assert!(
+                v + size + gap <= obs_min,
+                "snap_left_of violated invariant: {v} + {size} + {gap} > {obs_min}"
+            );
+        }
+
+        // 端到端扫掠回归：贴近 0.0 零点边界的障碍物不会触发 ULP 退化死循环且无冲突。
+        let safe = Rect::new(-20.0, 0.0, 400.0, 200.0);
+        let obs = Rect::new(30.755_117, 20.0, 40.0, 40.0);
+        let prev = Rect::new(-10.0, 20.0, 14.754_909, 40.0);
+        let res = super::solve_drag_constraint(
+            prev,
+            Vec2::new(60.0, 20.0),
+            safe,
+            16.0,
+            &[obs],
+            super::DragBarrierPolicy::HardSlide,
+        );
+        assert!(res.blocked_x);
+        assert!(
+            !super::conflicts_with_gap(res.rect, obs, 16.0),
+            "drag result must stay conflict-free near zero: {:?}",
+            res.rect
+        );
     }
 }
