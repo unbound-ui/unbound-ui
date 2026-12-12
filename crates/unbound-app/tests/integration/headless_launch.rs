@@ -336,3 +336,140 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
     assert!(!manifest_path.exists());
     let _ = std::fs::remove_dir_all(&runtime_dir);
 }
+
+
+#[test]
+fn headless_multi_window_step_frame_preserves_glyph_atlas_uploads_for_render() {
+    use unbound_app::testing::VirtualDesktopHarness;
+
+    struct DynamicTextApp {
+        label: String,
+    }
+    impl Application for DynamicTextApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> unbound_app::EventOutcome {
+            unbound_app::EventOutcome::default()
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.text_primary(1, self.label.clone(), 14.0, 400);
+        }
+    }
+
+    let primary_cfg = WindowConfig {
+        title: "Atlas Preserve".to_owned(),
+        width: 800,
+        height: 600,
+        ..WindowConfig::default()
+    };
+    let mut harness = VirtualDesktopHarness::new(
+        primary_cfg,
+        |_id: WindowId, _cfg: &WindowConfig| DynamicTextApp {
+            label: "initial".to_owned(),
+        },
+    );
+    let win_id = harness.primary_window_id();
+
+    // 模拟首帧已被 GPU 渲染消费。
+    let _ = harness.runtime_mut(win_id).expect("primary runtime").frame(0.0);
+
+    // 切换为全新 ASCII 字符后，由 `step_frame` 推进逻辑帧（不带 GPU 消费方）。
+    {
+        let rt = harness.runtime_mut(win_id).expect("primary runtime");
+        rt.application_mut().label = "sample_animated_apng_xyz123".to_owned();
+        rt.invalidate();
+    }
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    // 随后的真实渲染帧调用 `runtime.frame(0.0)` 必须仍能取到新光栅化字形的图集上传批次。
+    let render_report = harness.runtime_mut(win_id).expect("primary runtime").frame(0.0);
+    assert!(
+        !render_report.atlas_uploads.is_empty(),
+        "step_frame 不得吞掉新光栅化字形的 atlas_uploads，否则离屏复用会缺字"
+    );
+}
+
+#[test]
+fn headless_multi_window_host_resize_updates_window_summary_bounds() {
+    let runtime_dir = temp_runtime_dir("mw-resize");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let dir_bg = runtime_dir.clone();
+
+    let host_thread = std::thread::spawn(move || {
+        let primary_cfg = WindowConfig {
+            title: "MW Resize Host".to_owned(),
+            width: 1280,
+            height: 800,
+            ..WindowConfig::default()
+        };
+        let cfg = ControlPlaneConfig::default()
+            .with_app_name("mw-resize-test")
+            .with_runtime_dir(dir_bg)
+            .with_transport(ControlPlaneTransport::LocalIpc);
+        run_headless_multi_window_host_with_hooks(
+            primary_cfg,
+            |_id: WindowId, _cfg: &WindowConfig| HeadlessHookApp {
+                before_render_seen: 0,
+            },
+            cfg,
+            HeadlessMultiWindowHooks::default(),
+            Some(stop_bg),
+        )
+        .expect("run_headless_multi_window_host_with_hooks");
+    });
+
+    let (manifest, manifest_path) = (0..100)
+        .find_map(|_| {
+            if let Ok(found) = select_manifest_with_path(
+                &runtime_dir.join("instances"),
+                Some("mw-resize-test"),
+                None,
+            ) {
+                return Some(found);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            None
+        })
+        .expect("mw resize host manifest discovered");
+
+    let endpoint = manifest.ipc_endpoint.as_deref().expect("ipc endpoint");
+    let token = manifest.token.as_deref();
+
+    let (rz_code, _rz_json) = ipc_json_request(
+        endpoint,
+        "POST",
+        "/resize",
+        token,
+        Some(r#"{"width":640,"height":480}"#),
+    );
+    assert_eq!(rz_code, 200);
+
+    // 等待宿主循环同步窗口外框尺寸至控制面状态。
+    let mut synced = false;
+    for _ in 0..50 {
+        let (st_code, st_json) = ipc_json_request(endpoint, "GET", "/status", token, None);
+        if st_code == 200
+            && st_json["windows"][0]["width"] == 640
+            && st_json["windows"][0]["height"] == 480
+        {
+            synced = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        synced,
+        "multi-window headless host 应在 /resize 后将窗口物理尺寸同步至 640x480"
+    );
+
+    stop.store(true, Ordering::SeqCst);
+    host_thread.join().expect("mw resize host thread join");
+    let _ = std::fs::remove_file(manifest_path);
+    let _ = std::fs::remove_dir_all(runtime_dir);
+}

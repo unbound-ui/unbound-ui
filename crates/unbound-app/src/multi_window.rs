@@ -1518,7 +1518,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 
         let _ = ctx.runtime.tick(dt);
-        let report = ctx.runtime.frame(0.0);
+        // 使用无 GPU 消费方的逻辑帧推进，将字形/图标/纹理上传批次暂存至 `deferred_*`，
+        // 避免随后离屏 `render_window` 调用 `runtime.frame(0.0)` 时因图集脏块已被吞掉而缺字。
+        let report = ctx.runtime.step_logic_frame(0.0);
         for (vp_id, event) in &report.viewport_3d_events {
             let _ = ctx.runtime.dispatch(crate::AppEvent::Viewport3D {
                 id: *vp_id,
