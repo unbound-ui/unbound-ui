@@ -153,23 +153,7 @@ impl<A: Application> AppRuntime<A> {
             return;
         };
         let rect = ctx.rect;
-        let mut state = ctx.state;
-        // 文本输入类控件无论经指针、键盘还是程序化聚焦，只要持有焦点即应呈现聚焦态与闪烁光标。
-        let is_text_entry_widget = widget
-            .as_any()
-            .downcast_ref::<unbound_widgets::TextInputDesc>()
-            .is_some()
-            || widget
-                .as_any()
-                .downcast_ref::<unbound_widgets::SearchBoxDesc>()
-                .is_some()
-            || widget
-                .as_any()
-                .downcast_ref::<unbound_widgets::CodeEditorDesc>()
-                .is_some();
-        if is_text_entry_widget && self.ctx.is_focused(entry.key) {
-            state.focused = true;
-        }
+        let state = ctx.state;
         let raster_scale = ctx.raster_scale;
         let scrolled_rect = rect.translate(self.collector.active_offset());
         self.mounted_widgets
@@ -231,10 +215,9 @@ impl<A: Application> AppRuntime<A> {
                 .get::<unbound_widgets::TabsState>(entry.key)
                 .cloned()
                 .unwrap_or_default();
-            let focused_key = self
-                .ctx
-                .focused_raw()
-                .filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
+            let logical_focused_key = self.ctx.focused_raw();
+            let visual_focused_key =
+                logical_focused_key.filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
             let hovered_key = self.ctx.hovered;
             let pressed_key = self.ctx.pressed;
             let resolve_sub = |sub_key: u64| -> ControlState {
@@ -247,7 +230,8 @@ impl<A: Application> AppRuntime<A> {
                 };
                 ControlState {
                     phase: sub_phase,
-                    focused: focused_key == Some(sub_key),
+                    focused: logical_focused_key == Some(sub_key),
+                    focus_visible: visual_focused_key == Some(sub_key),
                     disabled: state.disabled,
                     selected: false,
                 }
@@ -361,10 +345,9 @@ impl<A: Application> AppRuntime<A> {
                 .get::<unbound_widgets::ToggleSplitButtonState>(entry.key)
                 .copied()
                 .unwrap_or_else(|| unbound_widgets::UiWidget::initial_state(&resolved));
-            let focused_key = self
-                .ctx
-                .focused_raw()
-                .filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
+            let logical_focused_key = self.ctx.focused_raw();
+            let visual_focused_key =
+                logical_focused_key.filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
             let hovered_key = self.ctx.hovered;
             let pressed_key = self.ctx.pressed;
             let main_key = unbound_widgets::toggle_split_main_node(entry.key);
@@ -380,10 +363,14 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     unbound_widgets::PointerPhase::Idle
                 };
+                let part_focused = logical_focused_key == Some(part_key)
+                    || (root_focus && logical_focused_key == Some(entry.key));
+                let part_focus_visible = visual_focused_key == Some(part_key)
+                    || (root_focus && visual_focused_key == Some(entry.key));
                 ControlState {
                     phase,
-                    focused: focused_key == Some(part_key)
-                        || (root_focus && focused_key == Some(entry.key)),
+                    focused: part_focused,
+                    focus_visible: part_focus_visible,
                     disabled,
                     selected: tsb_state.checked,
                 }

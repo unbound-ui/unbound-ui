@@ -16,7 +16,7 @@ use crate::number_input::{NUMBER_RADIUS, NumberInputDesc, NumberInputState};
 use crate::overlay::{
     OverlayEntry, OverlayStack, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
 };
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -434,14 +434,6 @@ pub fn emit_preset_number_input(
         }
     }
 
-    primitives.push(focus_ring(
-        r.inflate(3.0),
-        NUMBER_RADIUS + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        state.focused && !state.disabled,
-    ));
 
     if !text_glyphs.is_empty() {
         let text_tok = if state.disabled {
@@ -678,6 +670,7 @@ mod tests {
                         let st = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

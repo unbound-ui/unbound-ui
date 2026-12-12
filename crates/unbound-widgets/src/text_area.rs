@@ -19,7 +19,7 @@ use unbound_text::GlyphQuad;
 use unbound_text::selection::RoundedSlot;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
@@ -574,14 +574,6 @@ pub fn emit_text_area(
     };
     emit_glyphs(glyphs, ink, desc.z, &mut primitives, &mut payloads);
 
-    primitives.push(focus_ring(
-        rect.inflate(3.0),
-        radius + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
 
     // 按需叠加垂直滚动条：宿主在 `text_rect()` 右缘，未溢出零图元。
     let mut bar = state.scrollbar_desc(desc);
@@ -760,8 +752,8 @@ mod tests {
         let a11y = output.a11y.expect("reachable");
         assert_eq!(a11y.role, Role::MultilineTextInput);
         assert_eq!(a11y.value, "one\ntwo");
-        // 表面、边框、聚焦强调条、焦点环以及始终存在的光标槽位。
-        assert_eq!(output.primitives.len(), 5 + visual.selection.len());
+        // 表面、边框、聚焦强调条以及始终存在的光标槽位（文本输入不发射外围焦点框）。
+        assert_eq!(output.primitives.len(), 4 + visual.selection.len());
         assert_eq!(
             output.hit.as_ref().map(|hit| hit.cursor),
             Some(Some(CursorKind::Text))
@@ -793,6 +785,7 @@ mod tests {
                             let control = ControlState {
                                 phase,
                                 focused,
+                                focus_visible: focused,
                                 disabled,
                                 selected,
                             };
@@ -833,7 +826,7 @@ mod tests {
             &visual,
             &mut [],
         );
-        assert_eq!(short_out.primitives.len(), 5);
+        assert_eq!(short_out.primitives.len(), 4);
         assert!(short_out.sub_hits.is_empty());
 
         // 溢出：15 行（300px > text_rect 109px）发射 2 个稳定槽位与轨道/滑块命中区。
@@ -850,7 +843,7 @@ mod tests {
             &visual,
             &mut [],
         );
-        assert_eq!(idle_out.primitives.len(), 7);
+        assert_eq!(idle_out.primitives.len(), 6);
         let track_hit = idle_out
             .sub_hits
             .iter()
@@ -863,8 +856,8 @@ mod tests {
             .expect("text area thumb hit");
         assert!(desc.text_rect().contains_rect(&track_hit.bounds));
         assert!(desc.text_rect().contains_rect(&thumb_hit.bounds));
-        assert_eq!(idle_out.primitives[5].opacity(), 0.0);
-        assert!((idle_out.primitives[6].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
+        assert_eq!(idle_out.primitives[4].opacity(), 0.0);
+        assert!((idle_out.primitives[5].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
 
         // 悬停展开为 6px 粗滑块与半透明轨道胶囊，图元总数恒定。
         tall_state.set_scrollbar_hovered(true);
@@ -876,9 +869,9 @@ mod tests {
             &visual,
             &mut [],
         );
-        assert_eq!(hovered_out.primitives.len(), 7);
-        assert!(hovered_out.primitives[5].opacity() > 0.0);
-        assert!((hovered_out.primitives[6].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
+        assert_eq!(hovered_out.primitives.len(), 6);
+        assert!(hovered_out.primitives[4].opacity() > 0.0);
+        assert!((hovered_out.primitives[5].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
 
         // 点击轨道翻页与拖拽滑块。
         let content_h = tall_state.effective_content_height(&desc);

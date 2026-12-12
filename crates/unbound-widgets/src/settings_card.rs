@@ -21,7 +21,7 @@ use unbound_theme::Token;
 use unbound_theme::typography::geometry as theme_geo;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface, surface_colored};
+use crate::primitive::{glyphs as emit_glyphs, surface, surface_colored};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
@@ -886,15 +886,9 @@ pub fn emit_settings_card(
         );
     }
 
-    // 5. 键盘焦点环（始终输出，未聚焦或禁用时透明度为 0）
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        desc.corner_radius + 1.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 10,
-        control.focused && !disabled && desc.is_click_enabled,
-    ));
+    // 5. 声明式键盘焦点视觉（由统一 Focus Adorner Pass 在顶层绘制双层焦点框）。
+    let focus_visual = (control.focus_visible && !disabled && desc.is_click_enabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.corner_radius));
 
     let hit = (!disabled && desc.is_click_enabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z + 1), rect)
@@ -923,6 +917,7 @@ pub fn emit_settings_card(
         hit,
         a11y: Some(a11y),
         focusable: desc.is_click_enabled && !disabled,
+        focus_visual,
         ..Default::default()
     }
     .with_surface(chrome)
@@ -1138,6 +1133,7 @@ mod tests {
                         states.push(ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         });
@@ -1251,7 +1247,7 @@ mod tests {
             u32::from(Token::CARD_BORDER.raw())
         );
         assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0);
-        assert_eq!(hovered.primitives[2].z_and_opacity & 0xFFFF, 0);
+        assert!(hovered.focus_visual.is_none());
     }
 
     #[test]

@@ -31,7 +31,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::ergonomics::AlignX;
-use crate::primitive::{focus_ring, instance, outlined, surface};
+use crate::primitive::{instance, outlined, surface};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
 /// 文本输入框命中区域所在的界面层。
@@ -81,8 +81,6 @@ const FOCUS_BAR_HEIGHT: f32 = 2.0;
 const INNER_BUTTON_WIDTH: f32 = 30.0;
 /// 内嵌按钮的外边距。对齐 WinUI `TextBoxInnerButtonMargin = 0,4,4,4`。
 const INNER_BUTTON_MARGIN: f32 = 4.0;
-/// 焦点环向输入框外侧延伸的距离。
-const FOCUS_RING_GAP: f32 = 3.0;
 
 /// 文本输入框可识别的用户操作。
 ///
@@ -1367,14 +1365,6 @@ pub fn emit_text_input(
     bottom_stroke.clip_idx = corner_clip_idx;
     primitives.push(bottom_stroke);
 
-    primitives.push(focus_ring(
-        rect.inflate(FOCUS_RING_GAP),
-        desc.radius + FOCUS_RING_GAP,
-        Token::FOCUS_RING,
-        2.0,
-        z,
-        state.focused && !desc.borderless,
-    ));
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, TEXT_INPUT_LAYER, u32::from(z), rect)
@@ -1995,6 +1985,7 @@ mod tests {
                             let state = ControlState {
                                 phase,
                                 focused,
+                                focus_visible: focused,
                                 disabled,
                                 selected,
                             };
@@ -2109,8 +2100,8 @@ mod tests {
             u32::from(Token::NONE.raw())
         );
         assert_eq!(out_borderless.primitives[2].opacity(), 0.0);
-        let ring = out_borderless.primitives.last().expect("focus ring slot");
-        assert_eq!(ring.opacity(), 0.0);
+        assert!(out_regular.focus_visual.is_none());
+        assert!(out_borderless.focus_visual.is_none());
     }
 
     #[test]

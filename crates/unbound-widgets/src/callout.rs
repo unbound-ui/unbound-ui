@@ -13,7 +13,7 @@ use crate::copy_button::{
     NOTICE_COPY_BUTTON_SIZE, NoticeCopyState, emit_compact_copy_button,
     format_copyable_notice_text,
 };
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
 /// 提示框圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（TeachingTip 的 `CornerRadius`）。
@@ -314,14 +314,9 @@ pub fn emit_callout_with_glyphs(
 
     // 4. 焦点环
     let interactive = !control.disabled && !state.closed;
-    out.primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused && interactive,
-    ));
+    if control.focus_visible && interactive {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
+    }
 
     // 5. 左侧前置语义圆形图标（按容器高度垂直居中）
     if !state.closed {
@@ -579,6 +574,7 @@ mod tests {
                         let control = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

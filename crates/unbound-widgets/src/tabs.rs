@@ -17,10 +17,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{
-    concave_corner_with_opacity, curve_stroke, focus_ring, glyphs_with_opacity, instance, outlined,
-    surface,
-};
+use crate::primitive::{concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined, surface};
 use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -1455,14 +1452,8 @@ pub fn emit_tab(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        2.0,
-        tokens.focus_ring,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, 1.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(item.id, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -1481,6 +1472,7 @@ pub fn emit_tab(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -1574,14 +1566,8 @@ pub fn emit_tab_close(
             &mut payloads,
         );
     }
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        4.0,
-        tokens.focus_ring,
-        1.5,
-        close_z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(close_z), rect)
@@ -1603,6 +1589,7 @@ pub fn emit_tab_close(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -1689,14 +1676,8 @@ fn emit_tabs_add_scrolled(
         color,
         desc.z,
     ));
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        4.0,
-        tokens.focus_ring,
-        1.5,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit_radii = if desc.add_dropdown {
         [4.0, 0.0, 0.0, 4.0]
@@ -1718,6 +1699,7 @@ fn emit_tabs_add_scrolled(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -1821,14 +1803,8 @@ pub fn emit_tabs_add_dropdown(
     ));
 
     // 4. 键盘焦点环（始终发射以保持 24 态图元数恒定）。
-    primitives.push(focus_ring(
-        rect.inflate(1.0),
-        4.0,
-        tokens.focus_ring,
-        1.5,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, 3.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -1848,6 +1824,7 @@ pub fn emit_tabs_add_dropdown(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -2338,6 +2315,7 @@ mod tests {
                         let control = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected: active == 0,
                         };
@@ -2763,6 +2741,7 @@ mod tests {
                     let ctrl = ControlState {
                         phase,
                         focused,
+                        focus_visible: focused,
                         disabled,
                         selected: false,
                     };

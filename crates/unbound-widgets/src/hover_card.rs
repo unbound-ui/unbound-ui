@@ -375,17 +375,13 @@ pub fn emit_empty_state(
     );
 
     let action = desc.action_rect();
+    let mut focus_visual = None;
     if let Some(action) = action {
         // 空状态行动按钮沿用 WinUI `ControlCornerRadius = 4`。
         primitives.push(surface(action, 4.0, Token::PRIMARY_SOFT, desc.z + 1));
-        primitives.push(crate::primitive::focus_ring(
-            action,
-            4.0,
-            Token::FOCUS_RING,
-            2.0,
-            desc.z + 2,
-            control.focused,
-        ));
+        focus_visual = control
+            .focus_visible
+            .then(|| crate::FocusVisualSpec::standard(action, 4.0));
     }
 
     let mut a11y = A11yNode::new(Role::Group, desc.title.clone(), desc.rect);
@@ -398,6 +394,7 @@ pub fn emit_empty_state(
             hit: None,
             a11y: Some(a11y),
             focusable: false,
+            focus_visual,
             ..Default::default()
         },
         action: action.map(|action| {
@@ -544,6 +541,7 @@ mod tests {
                         let control = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

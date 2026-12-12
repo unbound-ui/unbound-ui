@@ -141,6 +141,7 @@ pub fn dark() -> Palette {
         (Token::SECONDARY, c(153, 235, 255, 255)),
         (Token::SECONDARY_SOFT, c(27, 42, 51, 255)),
         (Token::FOCUS_RING, c(255, 255, 255, 255)),
+        (Token::FOCUS_RING_INNER, c(0, 0, 0, 0xB3)),
         (Token::INDETERMINATE_FILL, c(96, 205, 255, 255)),
         (Token::PREEDIT_UNDERLINE, c(96, 205, 255, 255)),
         // ---- 选区与控件状态（Win11 一律是白色薄纱） ----------------------
@@ -344,7 +345,8 @@ pub fn light() -> Palette {
         (Token::ACCENT_SOFT, c(232, 240, 250, 255)),
         (Token::SECONDARY, c(0, 103, 192, 255)),
         (Token::SECONDARY_SOFT, c(232, 240, 250, 255)),
-        (Token::FOCUS_RING, c(26, 26, 26, 255)),
+        (Token::FOCUS_RING, c(0, 0, 0, 0xE4)),
+        (Token::FOCUS_RING_INNER, c(255, 255, 255, 0xB3)),
         (Token::INDETERMINATE_FILL, c(0, 95, 184, 255)),
         (Token::PREEDIT_UNDERLINE, c(0, 95, 184, 255)),
         (Token::SELECTION, c(0, 95, 184, 64)),

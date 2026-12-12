@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -205,14 +205,8 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        desc.rect,
-        BUTTON_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, BUTTON_RADIUS));
 
     let a11y_name = if desc.label.is_empty() {
         desc.selected_color_hex.clone()
@@ -233,6 +227,7 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
         }),
         a11y: Some(A11yNode::new(Role::Button, a11y_name, desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -249,7 +244,7 @@ mod tests {
         let desc = ColorPickerButtonDesc::default_parity(Rect::new(0.0, 0.0, 72.0, 32.0));
         assert_eq!(desc.selected_color_hex, "#0078D4");
         let output = emit_color_picker_button(1, &desc, ControlState::default());
-        assert_eq!(output.primitives.len(), 5);
+        assert_eq!(output.primitives.len(), 4);
         assert_eq!(output.payloads.len(), 2);
     }
 
@@ -268,6 +263,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

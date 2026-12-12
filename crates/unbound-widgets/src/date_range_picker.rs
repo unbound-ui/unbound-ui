@@ -9,7 +9,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::date_picker::NaiveDate;
-use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -200,14 +200,8 @@ pub fn emit_date_range_picker(
         desc.z + 2,
     ));
 
-    primitives.push(focus_ring(
-        desc.rect,
-        DATE_RANGE_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, DATE_RANGE_RADIUS));
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -231,6 +225,7 @@ pub fn emit_date_range_picker(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
 

@@ -5,7 +5,7 @@
 //! `TimePicker`、`PersonPicture`、`FontIcon`、`AppBarButton`、`AppBarToggleButton`、
 //! `Pivot`、`Image` 在正常态、禁用态、聚焦态与选中态下的几何尺寸、图元类型与颜色令牌衰减。
 
-use unbound_gpu::data::{CLIP_NONE, PrimType, SubElement};
+use unbound_gpu::data::{CLIP_NONE, PrimType};
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, TextEngine};
 use unbound_theme::Token;
@@ -71,12 +71,10 @@ fn info_bar_normal_and_disabled_and_focused_states() {
         // 2. 聚焦态校验
         let focused_fixture =
             emit_canonical_info_bar_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused_fixture
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused InfoBar must emit focus ring");
+        assert!(
+            focused_fixture.output.focus_visual.is_some(),
+            "focused InfoBar must emit focus visual"
+        );
 
         // 3. 禁用态校验
         let disabled_fixture =
@@ -124,14 +122,9 @@ fn expander_normal_and_disabled_and_focused_states() {
         // 2. 聚焦态校验
         let focused_fixture =
             emit_canonical_expander_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused_fixture
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
         assert!(
-            has_focus_ring,
-            "focused Expander must emit focus ring on header"
+            focused_fixture.output.focus_visual.is_some(),
+            "focused Expander must emit focus visual on header"
         );
 
         // 3. 禁用态校验
@@ -269,22 +262,16 @@ fn calendar_view_normal_and_disabled_states() {
             );
         }
 
-        // 3. focused 态校验：外框焦点环可见（opacity == 1.0）
+        // 3. focused 态校验：键盘聚焦通过声明式 FocusVisualSpec 上报
         let focused_ctrl = ControlState {
             focused: true,
+            focus_visible: true,
             ..ControlState::default()
         };
         let focused_out = emit_calendar_view(1, &desc, &normal_state, focused_ctrl, text_ctx);
         assert!(
-            focused_out.primitives.iter().any(|p| {
-                unbound_gpu::data::PrimFlags(
-                    unbound_gpu::data::GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags).2,
-                )
-                .sub_element()
-                    == SubElement::FocusRing as u8
-                    && p.opacity() > 0.9
-            }),
-            "focused CalendarView must show visible focus ring"
+            focused_out.focus_visual.is_some(),
+            "focused CalendarView must emit declarative focus visual"
         );
 
         // 4. today_highlighted 态校验：固定 today 下渲染实心强调圆与 ON_PRIMARY 字形
@@ -440,12 +427,10 @@ fn time_picker_normal_and_disabled_and_focused_states() {
         // 2. 聚焦态校验
         let focused_fixture =
             emit_canonical_time_picker_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused_fixture
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused TimePicker must emit focus ring");
+        assert!(
+            focused_fixture.output.focus_visual.is_some(),
+            "focused TimePicker must emit focus visual"
+        );
 
         // 3. 禁用态校验
         let disabled_fixture =
@@ -616,14 +601,9 @@ fn pivot_normal_and_disabled_and_focused_states() {
         // 2. 聚焦态校验
         let focused_fixture =
             emit_canonical_pivot_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused_fixture
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
         assert!(
-            has_focus_ring,
-            "focused Pivot must emit focus ring on active item"
+            focused_fixture.output.focus_visual.is_some(),
+            "focused Pivot must emit focus visual on active item"
         );
 
         // 3. 禁用态校验

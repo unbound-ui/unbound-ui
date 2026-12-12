@@ -20,7 +20,7 @@ use unbound_text::search::{SearchField, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, instance, surface};
+use crate::primitive::{glyphs, instance, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -639,14 +639,8 @@ pub fn emit_property_grid(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        desc.rect,
-        0.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 5,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 0.0));
 
     let mut a11y = A11yNode::new(Role::Group, desc.label.clone(), desc.rect).clickable();
     a11y.description = format!("{} properties", desc.row_count());
@@ -662,6 +656,7 @@ pub fn emit_property_grid(
         ),
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     };
 
@@ -866,6 +861,7 @@ mod tests {
                             let control = ControlState {
                                 phase,
                                 focused,
+                                focus_visible: focused,
                                 disabled,
                                 selected,
                             };

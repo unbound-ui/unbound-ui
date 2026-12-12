@@ -304,6 +304,7 @@ fn settings_expander_header_hover_zero_size_delta_borders_stable_shape_and_smoot
                     let ctrl = ControlState {
                         phase,
                         focused,
+                        focus_visible: focused,
                         disabled,
                         selected,
                     };

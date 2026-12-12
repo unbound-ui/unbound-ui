@@ -92,12 +92,10 @@ fn tree_view_normal_and_disabled_and_focused_states() {
 
         // 2. 聚焦态契约
         let focused = emit_canonical_tree_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused TreeView must emit focus ring");
+        assert!(
+            focused.output.focus_visual.is_some(),
+            "focused TreeView must emit focus visual"
+        );
 
         // 3. 禁用态契约：按 WinUI 3 参考保留根节点胶囊指示条，文本与箭头仍变灰。
         let disabled = emit_canonical_tree_fixture(rect, FixtureState::disabled(), text_ctx, 100);
@@ -154,12 +152,10 @@ fn list_view_normal_and_disabled_and_focused_states() {
         // 2. 聚焦态契约
         let focused =
             emit_canonical_list_rows_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused ListView must emit focus ring");
+        assert!(
+            focused.output.focus_visual.is_some(),
+            "focused ListView must emit focus visual"
+        );
 
         // 3. 禁用态契约：抑制胶囊指示条且文本变灰
         let disabled =
@@ -221,12 +217,10 @@ fn grid_view_normal_and_disabled_and_focused_states() {
 
         // 2. 聚焦态契约
         let focused = emit_canonical_grid_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused GridView must emit focus ring");
+        assert!(
+            focused.output.focus_visual.is_some(),
+            "focused GridView must emit focus visual"
+        );
 
         // 3. 禁用态契约：抑制强调色边框与徽章
         let disabled = emit_canonical_grid_fixture(rect, FixtureState::disabled(), text_ctx, 100);

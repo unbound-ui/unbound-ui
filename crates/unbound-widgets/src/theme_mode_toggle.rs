@@ -15,7 +15,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::{ThemeKind, ThemePreference, Token};
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, IconDrawCommand, PointerPhase, WidgetOutput};
 
@@ -74,6 +74,7 @@ impl ThemeModeToggleDesc {
             state: ControlState {
                 phase: PointerPhase::Idle,
                 focused: false,
+                focus_visible: false,
                 disabled: false,
                 selected: false,
             },
@@ -298,14 +299,8 @@ pub fn emit_theme_mode_toggle(
     }
 
     // 5. 键盘焦点环（始终输出，未聚焦或禁用时透明度为 0）
-    primitives.push(focus_ring(
-        rect.inflate(2.0),
-        radius + 2.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 4,
-        state.focused && !state.disabled,
-    ));
+    let focus_visual = (state.focus_visible && !state.disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, radius));
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
@@ -328,6 +323,7 @@ pub fn emit_theme_mode_toggle(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..WidgetOutput::default()
     }
 }
@@ -482,9 +478,9 @@ mod tests {
             None,
         );
 
-        assert_eq!(idle.primitives.len(), 3);
-        assert_eq!(hovered.primitives.len(), 3);
-        assert_eq!(pressed.primitives.len(), 3);
+        assert_eq!(idle.primitives.len(), 2);
+        assert_eq!(hovered.primitives.len(), 2);
+        assert_eq!(pressed.primitives.len(), 2);
         assert_eq!(idle.icons.len(), 1);
         assert_eq!(hovered.icons.len(), 1);
         assert_eq!(pressed.icons.len(), 1);
@@ -515,7 +511,7 @@ mod tests {
                 ..ControlState::default()
             });
         let out = emit_theme_mode_toggle(2, &desc, rect, None);
-        assert_eq!(out.primitives.len(), 3);
+        assert_eq!(out.primitives.len(), 2);
         assert!(out.hit.is_none());
         assert!(!out.focusable);
         // 非 System 模式下角标点透明隐藏。

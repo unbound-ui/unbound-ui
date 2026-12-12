@@ -9,7 +9,7 @@ use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, outlined, surface};
+use crate::primitive::{curve_stroke, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -177,14 +177,8 @@ pub fn emit_ink_presenter(
         tip_z,
     ));
 
-    primitives.push(focus_ring(
-        desc.rect,
-        LAYER_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(3),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, LAYER_RADIUS));
 
     WidgetOutput {
         primitives,
@@ -199,6 +193,7 @@ pub fn emit_ink_presenter(
         }),
         a11y: Some(A11yNode::new(Role::Canvas, "InkPresenter", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -214,7 +209,7 @@ mod tests {
     fn default_parity_emits_three_ink_segments() {
         let desc = InkPresenterDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 100.0));
         let output = emit_ink_presenter(1, &desc, ControlState::default());
-        assert_eq!(output.primitives.len(), 6);
+        assert_eq!(output.primitives.len(), 5);
         assert_eq!(output.payloads.len(), 3);
     }
 
@@ -233,6 +228,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

@@ -16,8 +16,8 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::elided_text::{ElideMode, ElideResult, elide_text_with_measure};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::selectable_text::ReadOnlyTextSelection;
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TEXT_INPUT_RADIUS, TextEditState};
 use crate::tooltip::TooltipDesc;
@@ -468,14 +468,8 @@ pub fn emit_copy_button(
         );
     }
 
-    primitives.push(focus_ring(
-        r.inflate(3.0),
-        COPY_CONTROL_RADIUS + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        state.focused && !state.disabled,
-    ));
+    let focus_visual = (state.focus_visible && !state.disabled)
+        .then(|| crate::FocusVisualSpec::standard(r, COPY_CONTROL_RADIUS));
 
     if !label_glyphs.is_empty() {
         emit_glyphs(
@@ -510,6 +504,7 @@ pub fn emit_copy_button(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -918,14 +913,8 @@ pub fn emit_read_only_input(
     );
     primitives.push(underline);
 
-    primitives.push(focus_ring(
-        r.inflate(3.0),
-        TEXT_INPUT_RADIUS + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        state.focused && !state.disabled,
-    ));
+    let focus_visual = (state.focus_visible && !state.disabled)
+        .then(|| crate::FocusVisualSpec::standard(r, TEXT_INPUT_RADIUS));
 
     if !text_glyphs.is_empty() {
         let text_tok = if state.disabled {
@@ -959,6 +948,7 @@ pub fn emit_read_only_input(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
 
@@ -1108,6 +1098,7 @@ mod tests {
                         let st = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

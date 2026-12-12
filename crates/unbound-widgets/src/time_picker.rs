@@ -7,7 +7,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined};
+use crate::primitive::{glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::focus_underline;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -201,14 +201,8 @@ pub fn emit_time_picker(
         if state.focused { 1.0 } else { 0.0 },
     ));
 
-    primitives.push(focus_ring(
-        desc.rect,
-        TIME_PICKER_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, TIME_PICKER_RADIUS));
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -234,6 +228,7 @@ pub fn emit_time_picker(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
 

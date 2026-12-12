@@ -196,7 +196,6 @@ impl ThemeSet {
             set_tok(entries, Token::PRIMARY_HOVER, h);
             set_tok(entries, Token::PRIMARY_PRESSED, pr);
             set_tok(entries, Token::PRIMARY_SOFT, soft);
-            set_tok(entries, Token::FOCUS_RING, h);
             set_tok(entries, Token::SELECTION, p.with_alpha(0.22));
             set_tok(entries, Token::INDETERMINATE_FILL, p);
             set_tok(entries, Token::PREEDIT_UNDERLINE, p);
@@ -300,7 +299,6 @@ impl ThemeSet {
         set_tok(&mut entries, Token::ACCENT, p);
         set_tok(&mut entries, Token::ON_ACCENT, on);
         set_tok(&mut entries, Token::ACCENT_SOFT, soft);
-        set_tok(&mut entries, Token::FOCUS_RING, h);
         set_tok(&mut entries, Token::SELECTION, p.with_alpha(0.22));
         set_tok(&mut entries, Token::INDETERMINATE_FILL, p);
         set_tok(&mut entries, Token::PREEDIT_UNDERLINE, p);
@@ -551,9 +549,22 @@ mod tests {
             themed_dark.color(Token::INDETERMINATE_FILL),
             themed_dark.color(Token::PRIMARY)
         );
+        // Win11 双层高对比度焦点令牌严禁被系统强调色覆写。
         assert_eq!(
             themed_dark.color(Token::FOCUS_RING),
-            themed_dark.color(Token::PRIMARY_HOVER)
+            Color::from_srgb8(255, 255, 255, 255)
+        );
+        assert_eq!(
+            themed_dark.color(Token::FOCUS_RING_INNER),
+            Color::from_srgb8(0, 0, 0, 0xB3)
+        );
+        assert_eq!(
+            themed_light.color(Token::FOCUS_RING),
+            Color::from_srgb8(0, 0, 0, 0xE4)
+        );
+        assert_eq!(
+            themed_light.color(Token::FOCUS_RING_INNER),
+            Color::from_srgb8(255, 255, 255, 0xB3)
         );
         assert!(themed_dark.color(Token::SELECTION).a > 0.15);
         assert!(themed_light.color(Token::PRIMARY).is_finite());
@@ -598,5 +609,61 @@ mod tests {
             themed.palette(ThemeKind::HighContrast),
             base.palette(ThemeKind::HighContrast)
         );
+        // Win11 AccentPalette 注入同样不得覆写双层黑白焦点令牌。
+        assert_eq!(
+            dark.color(Token::FOCUS_RING),
+            Color::from_srgb8(255, 255, 255, 255)
+        );
+        assert_eq!(
+            dark.color(Token::FOCUS_RING_INNER),
+            Color::from_srgb8(0, 0, 0, 0xB3)
+        );
+        assert_eq!(
+            light.color(Token::FOCUS_RING),
+            Color::from_srgb8(0, 0, 0, 0xE4)
+        );
+        assert_eq!(
+            light.color(Token::FOCUS_RING_INNER),
+            Color::from_srgb8(255, 255, 255, 0xB3)
+        );
+    }
+
+    #[test]
+    fn all_product_presets_and_brands_preserve_high_visibility_focus_tokens() {
+        for preset in [
+            ProductPreset::Win11,
+            ProductPreset::Standard,
+            ProductPreset::AssetManager,
+            ProductPreset::RenderWorkbench,
+        ] {
+            for brand in AccentBrand::ALL {
+                let set = ThemeSet::for_product(preset, brand);
+                let dark = set.palette(ThemeKind::Dark);
+                let light = set.palette(ThemeKind::Light);
+                let hc = set.palette(ThemeKind::HighContrast);
+                assert_eq!(
+                    dark.color(Token::FOCUS_RING),
+                    Color::from_srgb8(255, 255, 255, 255),
+                    "dark FOCUS_RING must stay white for {preset:?}/{brand:?}"
+                );
+                assert_eq!(
+                    dark.color(Token::FOCUS_RING_INNER),
+                    Color::from_srgb8(0, 0, 0, 0xB3),
+                    "dark FOCUS_RING_INNER must stay 70% black for {preset:?}/{brand:?}"
+                );
+                assert_eq!(
+                    light.color(Token::FOCUS_RING),
+                    Color::from_srgb8(0, 0, 0, 0xE4),
+                    "light FOCUS_RING must stay #E4000000 for {preset:?}/{brand:?}"
+                );
+                assert_eq!(
+                    light.color(Token::FOCUS_RING_INNER),
+                    Color::from_srgb8(255, 255, 255, 0xB3),
+                    "light FOCUS_RING_INNER must stay #B3FFFFFF for {preset:?}/{brand:?}"
+                );
+                assert_eq!(hc.color(Token::FOCUS_RING).a, 1.0);
+                assert_eq!(hc.color(Token::FOCUS_RING_INNER), Color::BLACK);
+            }
+        }
     }
 }

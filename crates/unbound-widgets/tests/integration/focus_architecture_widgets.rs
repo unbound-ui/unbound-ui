@@ -538,3 +538,176 @@ fn overlay_stack_uses_scope_id_and_pass_through_outside_pointer_policy() {
     );
     assert_eq!(focus.focused(), Some(FocusId::new(21)));
 }
+
+#[test]
+fn declarative_focus_visual_tiers_and_text_input_suppression_contract() {
+    use unbound_widgets::FocusVisualMargin;
+    use unbound_widgets::checkbox::{CheckboxDesc, CheckboxTokens, emit_checkbox};
+    use unbound_widgets::code_editor::{CodeEditorDesc, emit_code_editor};
+    use unbound_widgets::radio::{RadioDesc, RadioTokens, emit_radio};
+    use unbound_widgets::search_box::{
+        SearchBoxDesc, SearchBoxState, SearchBoxVisual, emit_search_box,
+    };
+    use unbound_widgets::slider::{SliderDesc, SliderTokens, emit_slider};
+    use unbound_widgets::switch::{SwitchDesc, SwitchTokens, emit_switch};
+
+    let kb_focused = ControlState {
+        focused: true,
+        focus_visible: true,
+        ..ControlState::default()
+    };
+    let ptr_focused = ControlState {
+        focused: true,
+        focus_visible: false,
+        ..ControlState::default()
+    };
+    let rect = Rect::new(20.0, 20.0, 240.0, 32.0);
+    let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+    // 1. 文本输入家族（TextInput、展开态 SearchBox、TextArea、PasswordBox、CodeEditor、NumberInput）
+    //    即使 focus_visible=true 也不发射外围双层焦点框。
+    let ti = emit_text_input(
+        101,
+        &TextInputDesc::new(rect),
+        kb_focused,
+        &TextEditState::with_text("abc"),
+        &TextInputVisual::default(),
+        &mut [],
+    );
+    assert!(
+        ti.focus_visual.is_none(),
+        "TextInput must suppress outer focus visual"
+    );
+
+    let mut sb_state = SearchBoxState::default();
+    let sb_expanded = emit_search_box(
+        102,
+        &SearchBoxDesc::new(rect),
+        &mut sb_state,
+        kb_focused,
+        viewport,
+        &SearchBoxVisual::default(),
+    );
+    assert!(
+        sb_expanded.focus_visual.is_none(),
+        "expanded SearchBox must suppress outer focus visual"
+    );
+
+    // 折叠态（窄宽度触发按钮形态）的 SearchBox 按钮保留 Standard 双层焦点框。
+    let mut sb_collapsed_state = SearchBoxState::default();
+    let collapsed_rect = Rect::new(20.0, 20.0, 36.0, 32.0);
+    let sb_collapsed_desc = SearchBoxDesc::new(collapsed_rect);
+    assert!(sb_collapsed_desc.is_collapsed_width());
+    let sb_collapsed = emit_search_box(
+        103,
+        &sb_collapsed_desc,
+        &mut sb_collapsed_state,
+        kb_focused,
+        viewport,
+        &SearchBoxVisual::default(),
+    );
+    assert_eq!(
+        sb_collapsed.focus_visual.map(|f| f.margin),
+        Some(FocusVisualMargin::Standard),
+        "collapsed SearchBox button must emit Standard focus visual"
+    );
+
+    let ta = emit_text_area(
+        104,
+        &TextAreaDesc::new(Rect::new(0.0, 0.0, 240.0, 80.0)),
+        &TextAreaState::with_text("hi"),
+        kb_focused,
+        &TextAreaVisual::default(),
+        &mut [],
+    );
+    assert!(
+        ta.focus_visual.is_none(),
+        "TextArea must suppress outer focus visual"
+    );
+
+    let pw = emit_password_box(
+        105,
+        &PasswordBoxDesc::new(rect),
+        &PasswordBoxState::new(),
+        kb_focused,
+        &mut [],
+    );
+    assert!(
+        pw.focus_visual.is_none(),
+        "PasswordBox must suppress outer focus visual"
+    );
+
+    let ce = emit_code_editor(
+        106,
+        &CodeEditorDesc::new(Rect::new(0.0, 0.0, 320.0, 160.0), 2, 0),
+        kb_focused,
+        &[],
+    );
+    assert!(
+        ce.focus_visual.is_none(),
+        "CodeEditor must suppress outer focus visual"
+    );
+
+    let num = emit_number_input(
+        107,
+        &NumberInputDesc::new(rect, 0.0, 100.0),
+        &NumberInputState::new(1.0),
+        kb_focused,
+        &mut [],
+    );
+    assert!(
+        num.focus_visual.is_none(),
+        "NumberInput must suppress outer focus visual"
+    );
+
+    // 2. 复合图文控件（Switch / Radio / Checkbox）：使用 Composite(-7,-3) 与 4px 基准圆角，且指针聚焦不显示。
+    let sw_desc = SwitchDesc::new(rect, "Wi-Fi");
+    let sw_kb = emit_switch(201, &sw_desc, kb_focused, &[], SwitchTokens::standard());
+    let sw_fv = sw_kb
+        .focus_visual
+        .expect("keyboard-focused Switch must emit focus visual");
+    assert_eq!(sw_fv.margin, FocusVisualMargin::Composite);
+    assert_eq!(sw_fv.rect, sw_desc.rect);
+    assert_eq!(sw_fv.base_radius, 4.0);
+    assert!(
+        emit_switch(201, &sw_desc, ptr_focused, &[], SwitchTokens::standard())
+            .focus_visual
+            .is_none()
+    );
+
+    let radio_desc = RadioDesc::new(rect, "Option A");
+    let radio_fv = emit_radio(202, &radio_desc, kb_focused, &[], RadioTokens::standard())
+        .focus_visual
+        .expect("keyboard-focused Radio must emit focus visual");
+    assert_eq!(radio_fv.margin, FocusVisualMargin::Composite);
+    assert_eq!(radio_fv.rect, radio_desc.rect);
+    assert_eq!(radio_fv.base_radius, 4.0);
+
+    let cb_desc = CheckboxDesc::new(rect, "Enable");
+    let cb_fv = emit_checkbox(
+        203,
+        &cb_desc,
+        kb_focused,
+        &[],
+        &[],
+        CheckboxTokens::standard(),
+    )
+    .focus_visual
+    .expect("keyboard-focused Checkbox must emit focus visual");
+    assert_eq!(cb_fv.margin, FocusVisualMargin::Composite);
+    assert_eq!(cb_fv.rect, cb_desc.rect);
+    assert_eq!(cb_fv.base_radius, 4.0);
+
+    // 3. Slider：使用 Slider(-7,0) 包围整条轨道容器而非仅 thumb。
+    let sl_desc = SliderDesc::new(rect, "Volume", 50.0, 0.0, 100.0);
+    let sl_fv = emit_slider(204, &sl_desc, kb_focused, &[], SliderTokens::standard())
+        .focus_visual
+        .expect("keyboard-focused Slider must emit focus visual");
+    assert_eq!(sl_fv.margin, FocusVisualMargin::Slider);
+    assert_eq!(sl_fv.rect, sl_desc.rect);
+    assert!(
+        emit_slider(204, &sl_desc, ptr_focused, &[], SliderTokens::standard())
+            .focus_visual
+            .is_none()
+    );
+}

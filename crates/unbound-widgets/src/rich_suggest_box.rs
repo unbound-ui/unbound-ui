@@ -12,7 +12,7 @@ use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutco
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::search_box::{SearchBoxState, SearchItem};
 use crate::text_input::TextEditState;
 use crate::switch::CONTROL_LAYER;
@@ -198,14 +198,6 @@ pub fn emit_rich_suggest_box_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        desc.rect,
-        BOX_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
 
     WidgetOutput {
         primitives,
@@ -383,6 +375,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

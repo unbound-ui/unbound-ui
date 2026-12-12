@@ -12,7 +12,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TEXT_INPUT_RADIUS, TextEditState, ValidationState};
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -499,14 +499,6 @@ pub fn emit_inline_editable_text(
     primitives.push(err_bg);
 
     // 5. 键盘焦点环（按 WinUI Fluent 规范外扩 3px）。
-    primitives.push(focus_ring(
-        r.inflate(3.0),
-        TEXT_INPUT_RADIUS + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        state.focused && !state.disabled,
-    ));
 
     // 5. 文本字形。
     if !label_glyphs.is_empty() {
@@ -674,6 +666,7 @@ mod tests {
                         let st = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

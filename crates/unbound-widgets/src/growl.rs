@@ -13,7 +13,7 @@ use unbound_theme::Token;
 use crate::copy_button::{
     NOTICE_COPY_BUTTON_SIZE, emit_compact_copy_button, format_copyable_notice_text,
 };
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -475,14 +475,8 @@ pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         );
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        CARD_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, CARD_RADIUS));
 
     let mut out = WidgetOutput {
         primitives,
@@ -497,6 +491,7 @@ pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         }),
         a11y: Some(A11yNode::new(Role::Status, desc.title.clone(), desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     };
     if !disabled {
@@ -553,6 +548,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

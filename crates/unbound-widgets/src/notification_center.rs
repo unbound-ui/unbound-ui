@@ -9,7 +9,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::alert::Severity;
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{AlignX, AlignY, ControlState, PointerPhase, SceneCollector, TextCtx, WidgetOutput};
 
@@ -298,14 +298,8 @@ pub fn emit_notification_center(
         primitives.push(dot);
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        PANEL_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, PANEL_RADIUS));
 
     let text_max_w = desc.item_text_max_width();
     if !label_glyphs.is_empty()
@@ -355,6 +349,7 @@ pub fn emit_notification_center(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
 
@@ -562,8 +557,8 @@ mod tests {
             &[inside_glyph, dot_crossing_glyph, card_overflow_glyph],
         );
 
-        // 10 个固定结构图元 + 仅 1 个合法范围内的字形图元；越界字形均被过滤。
-        assert_eq!(out.primitives.len(), 11);
+        // 9 个固定结构图元 + 仅 1 个合法范围内的字形图元；越界字形均被过滤。
+        assert_eq!(out.primitives.len(), 10);
         assert_eq!(out.payloads.len(), 1);
     }
 }

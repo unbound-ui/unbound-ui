@@ -307,6 +307,7 @@ mod tests {
             ControlState {
                 phase: PointerPhase::Hovered,
                 focused: true,
+                focus_visible: true,
                 disabled: false,
                 selected: false,
             },

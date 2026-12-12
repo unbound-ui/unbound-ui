@@ -12,7 +12,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 控件圆角。对齐 WinUI `ControlCornerRadius = 4`。
@@ -188,14 +188,6 @@ pub fn emit_rich_edit_box(
     );
 
     // 3. 焦点环
-    primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused && !disabled,
-    ));
 
     WidgetOutput {
         primitives,
@@ -282,6 +274,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };
@@ -295,8 +288,8 @@ mod tests {
             "{counts:?}"
         );
         assert_eq!(
-            counts[0], 3,
-            "3 primitives: outlined surface, bottom hairline, and focus ring"
+            counts[0], 2,
+            "2 primitives: outlined surface and bottom hairline"
         );
     }
 

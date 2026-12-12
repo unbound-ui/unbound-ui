@@ -17,7 +17,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, focus_underline, reduce_text_input,
@@ -589,14 +589,6 @@ pub fn emit_number_input(
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        rect.inflate(3.0),
-        NUMBER_RADIUS + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)

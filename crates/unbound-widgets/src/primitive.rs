@@ -178,35 +178,6 @@ pub fn outlined(
     )
 }
 
-/// 向外描边，用于键盘焦点环。
-///
-/// 无论控件是否聚焦都会输出焦点环，`focused` 仅决定其不透明度。
-/// 这样获得或失去焦点只是一次*绘制*变更（图元池中的单个图元），
-/// 而非会使其后所有索引失效并触发全量重传的*结构*变更。
-pub fn focus_ring(
-    rect: Rect,
-    radius: f32,
-    color: Token,
-    width: f32,
-    z: u16,
-    focused: bool,
-) -> GpuPrimitiveInstance {
-    let mut ring = instance(
-        rect,
-        [radius; 4],
-        Token::NONE,
-        color,
-        width,
-        0.0,
-        PrimType::Stroke,
-        SubElement::FocusRing,
-        z,
-    );
-    ring.z_and_opacity =
-        GpuPrimitiveInstance::pack_z_opacity(ring.depth_u16(), if focused { 1.0 } else { 0.0 });
-    ring
-}
-
 /// Emit positioned glyph quads with full opacity (`1.0`).
 ///
 /// Callers shape text with their own text engine so emitters remain decoupled
@@ -726,8 +697,19 @@ mod stroke_tests {
     fn is_filled_with_ignores_same_sized_focus_ring() {
         let rect = Rect::new(10.0, 20.0, 140.0, 32.0);
         let bg = surface(rect, 4.0, Token::ACCENT, 10);
-        let ring_focused = focus_ring(rect, 4.0, Token::FOCUS_RING, 2.0, 11, true);
-        let ring_unfocused = focus_ring(rect, 4.0, Token::FOCUS_RING, 2.0, 11, false);
+        let ring_focused = instance(
+            rect,
+            [4.0; 4],
+            Token::NONE,
+            Token::FOCUS_RING,
+            2.0,
+            0.0,
+            PrimType::Stroke,
+            SubElement::FocusRing,
+            11,
+        );
+        let mut ring_unfocused = ring_focused;
+        ring_unfocused.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(11, 0.0);
         let prims = [ring_focused, ring_unfocused, bg];
 
         let matched: Vec<_> = prims

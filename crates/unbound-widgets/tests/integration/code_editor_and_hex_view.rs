@@ -229,14 +229,14 @@ fn code_editor_highlight_lines_emit_diagnostic_strips() {
         ControlState::default(),
         &[],
     );
-    assert_eq!(out_plain.primitives.len(), 7);
+    assert_eq!(out_plain.primitives.len(), 6);
 
     let desc_diag = desc_plain.with_highlight_lines(vec![1]);
     let out_diag =
         unbound_widgets::code_editor::emit_code_editor(1, &desc_diag, ControlState::default(), &[]);
-    assert_eq!(out_diag.primitives.len(), 8);
+    assert_eq!(out_diag.primitives.len(), 7);
     assert_eq!(
-        out_diag.primitives[7].fill_token_or_uv,
+        out_diag.primitives[6].fill_token_or_uv,
         u32::from(Token::WARNING_SOFT.raw())
     );
 }
@@ -543,7 +543,7 @@ fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
     let search_prim = out_overlays
         .primitives
         .iter()
-        .skip(7)
+        .skip(6)
         .find(|p| p.fill_token_or_uv == u32::from(Token::WARNING.raw()))
         .expect("active search match primitive missing");
     assert!(
@@ -573,7 +573,7 @@ fn code_editor_overlays_align_with_shaped_tab_and_cjk_glyphs() {
     let ime_underline = out_ime
         .primitives
         .iter()
-        .skip(7)
+        .skip(6)
         .find(|p| p.fill_token_or_uv == u32::from(Token::PREEDIT_UNDERLINE.raw()))
         .expect("IME preedit underline primitive missing");
     let expected_ime_end_w = text_ctx

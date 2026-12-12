@@ -7,7 +7,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{focus_ring, outlined, surface};
+use crate::primitive::{outlined, surface};
 use crate::{ControlState, WidgetOutput};
 
 /// 拉框多选叠加模式。
@@ -267,14 +267,9 @@ pub fn emit_virtual_masonry(
     ));
 
     // 4. 焦点环
-    out.primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 9,
-        control.focused && !control.disabled,
-    ));
+    if control.focus_visible && !control.disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
+    }
 
     // 5. 活跃拉框橡皮筋选区（优先使用显式描述符矩形，否则自动从状态投影）
     let active_marquee = desc

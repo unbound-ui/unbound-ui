@@ -17,7 +17,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, surface};
+use crate::primitive::{glyphs as emit_glyphs, instance, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -260,14 +260,8 @@ pub fn emit_file_drop(
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        rect.inflate(3.0),
-        DROP_RADIUS + 3.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, DROP_RADIUS));
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -288,6 +282,7 @@ pub fn emit_file_drop(
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -439,6 +434,7 @@ mod tests {
                             let control = ControlState {
                                 phase,
                                 focused,
+                                focus_visible: focused,
                                 disabled,
                                 selected,
                             };

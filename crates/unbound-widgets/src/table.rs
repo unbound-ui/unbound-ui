@@ -21,7 +21,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::{
     emit_scrollbar, ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc,
 };
@@ -762,14 +762,8 @@ pub fn emit_table(
         ));
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        0.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 5,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 0.0));
 
     // 按需叠加垂直滚动条：严格宿主在 `body_rect()` 内，绝不覆盖固定表头。
     let inferred_rows = rows
@@ -801,6 +795,7 @@ pub fn emit_table(
         ),
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     };
     out.scroll_areas
@@ -1035,6 +1030,7 @@ mod tests {
                         let control = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

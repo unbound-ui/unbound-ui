@@ -7,7 +7,7 @@ use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, outlined};
+use crate::primitive::outlined;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -166,14 +166,8 @@ pub fn emit_masonry(node: u64, desc: &MasonryDesc, state: ControlState) -> Widge
         primitives.push(tile_inst);
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        6.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 6.0));
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
@@ -187,6 +181,7 @@ pub fn emit_masonry(node: u64, desc: &MasonryDesc, state: ControlState) -> Widge
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     }
 }

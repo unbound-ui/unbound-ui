@@ -320,7 +320,7 @@ fn code_editor_matching_bracket_and_hotkey_recording() {
         .with_selection(Some((0, 7)))
         .with_matching_bracket(Some((0, 8)));
     let out = emit_code_editor(8008, &desc, ControlState::default(), &[]);
-    assert_eq!(out.primitives.len(), 7);
+    assert_eq!(out.primitives.len(), 6);
 
     let mut hk = HotkeyInputState::default();
     hk.start_recording();

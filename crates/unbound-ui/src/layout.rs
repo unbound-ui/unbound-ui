@@ -182,6 +182,7 @@ impl<A> WidgetRouter<A> {
         ControlState {
             phase,
             focused: false,
+            focus_visible: false,
             disabled,
             selected,
         }

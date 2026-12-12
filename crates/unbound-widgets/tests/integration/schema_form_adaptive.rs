@@ -214,6 +214,7 @@ fn trailing_action_slot_shrinks_control_without_overlap_and_is_clickable() {
                     let st = ControlState {
                         phase,
                         focused,
+                        focus_visible: focused,
                         disabled,
                         selected,
                     };

@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{focus_ring, outlined, surface};
+use crate::primitive::{outlined, surface};
 use crate::scroll::ScrollAxis;
 use crate::{ControlState, WidgetOutput};
 
@@ -586,14 +586,9 @@ pub fn emit_multi_split(
     ));
 
     // 4. 焦点环
-    out.primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        overlay_z + 2,
-        control.focused && !control.disabled,
-    ));
+    if control.focus_visible && !control.disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, desc.radius));
+    }
 
     let cursor = if desc.is_horizontal() {
         CursorKind::ResizeEastWest
@@ -629,8 +624,8 @@ mod tests {
             assert_eq!(gutters.len(), n - 1);
 
             let out = emit_multi_split(1, &desc, &state, ControlState::default());
-            // 1 背景 + (n - 1) 分隔线 + 1 轮廓线 + 1 焦点环。
-            assert_eq!(out.primitives.len(), n + 2);
+            // 1 背景 + (n - 1) 分隔线 + 1 轮廓线。
+            assert_eq!(out.primitives.len(), n + 1);
         }
     }
 

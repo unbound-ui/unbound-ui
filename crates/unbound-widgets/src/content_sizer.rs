@@ -9,7 +9,7 @@ use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, surface};
+use crate::primitive::surface;
 use crate::property_sizer::SizerOrientation;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -151,14 +151,6 @@ pub fn emit_content_sizer(
     let primitives = vec![
         surface(desc.rect, THUMB_RADIUS, track_bg, base_z),
         surface(thumb_rect, THUMB_RADIUS, thumb_color, base_z.saturating_add(1)),
-        focus_ring(
-            desc.rect,
-            THUMB_RADIUS,
-            Token::FOCUS_RING,
-            2.0,
-            base_z.saturating_add(3),
-            state.focused && !disabled,
-        ),
     ];
 
     let cursor = match desc.orientation {
@@ -182,6 +174,8 @@ pub fn emit_content_sizer(
         hit,
         a11y,
         focusable: !disabled,
+        focus_visual: (state.focus_visible && !disabled)
+            .then(|| crate::FocusVisualSpec::standard(desc.rect, THUMB_RADIUS)),
         ..Default::default()
     }
 }

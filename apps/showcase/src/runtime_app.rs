@@ -610,6 +610,7 @@ impl Application for GalleryApp {
             hovered: view.ctx.hovered,
             pressed: view.ctx.pressed,
             focused: view.ctx.focused,
+            focus_visible: view.ctx.focus_visible,
         };
         // 云母纹理在后台生成、解码：先提交/绘制，再用最新可见性决定根背景。
         // 可见性翻转本身必须触发重建，否则不透明底色会一直盖着已经就绪的纹理。
@@ -691,10 +692,18 @@ impl Application for GalleryApp {
         // 这里采用拷贝而非移动，以便检查上一帧的调用方仍能看到它们。
         //
         collector.regions.extend_from_slice(&self.regions);
-        for &focus_id in &self.focus_order {
-            collector.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
-                focus_id,
-            )));
+        for emit in &self.focus_emits {
+            match emit {
+                unbound_widgets::FocusEmit::BeginScope(scope) => {
+                    collector.begin_focus_scope(*scope);
+                }
+                unbound_widgets::FocusEmit::Node(focus_node) => {
+                    collector.push_focus_node(*focus_node);
+                }
+                unbound_widgets::FocusEmit::EndScope => {
+                    collector.end_focus_scope();
+                }
+            }
         }
         collector
             .node_spans
@@ -1296,5 +1305,116 @@ const fn default_tray_backend_label() -> &'static str {
     )))]
     {
         "noop"
+    }
+}
+
+#[cfg(test)]
+mod focus_navigation_tests {
+    use super::*;
+    use crate::pages::PageId;
+    use crate::shell::{
+        NAV_VIEW_NODE, SHOWCASE_CONTENT_LANDMARK_SCOPE, SHOWCASE_TOP_BAR_LANDMARK_SCOPE,
+    };
+    use crate::target::{self, Target};
+    use unbound_app::{AppKey, AppRuntime, Modifiers as AppModifiers};
+    use unbound_input::ScopeId;
+    use unbound_math::Vec2;
+    use unbound_theme::Token;
+
+    #[test]
+    fn showcase_sidebar_roving_tab_once_and_f6_landmark_cycle() {
+        let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1440.0, 900.0));
+        let _ = rt.frame(0.0);
+
+        let top_bar_scope = ScopeId::from_raw(SHOWCASE_TOP_BAR_LANDMARK_SCOPE);
+        let nav_scope = ScopeId::from_raw(NAV_VIEW_NODE);
+        let content_scope = ScopeId::from_raw(SHOWCASE_CONTENT_LANDMARK_SCOPE);
+        let home_nav = target::id(Target::NavPage(PageId::Home.index() as u8));
+        let components_nav = target::id(Target::NavPage(PageId::Components.index() as u8));
+
+        // 1. F6 按「标题栏/工具栏 → 侧边栏导航 → 主内容区 → 标题栏/工具栏」顺序确定性循环。
+        let _ = rt.key(AppKey::F(6), true, AppModifiers::default());
+        let _ = rt.frame(0.0);
+        assert!(rt.context().is_focus_within(top_bar_scope));
+
+        let _ = rt.key(AppKey::F(6), true, AppModifiers::default());
+        let _ = rt.frame(0.0);
+        assert!(rt.context().is_focus_within(nav_scope));
+        assert_eq!(rt.context().focused_raw(), Some(home_nav));
+
+        let _ = rt.key(AppKey::F(6), true, AppModifiers::default());
+        let _ = rt.frame(0.0);
+        assert!(rt.context().is_focus_within(content_scope));
+
+        let _ = rt.key(AppKey::F(6), true, AppModifiers::default());
+        let _ = rt.frame(0.0);
+        assert!(rt.context().is_focus_within(top_bar_scope));
+
+        // 2. Shift+F6 反向循环：标题栏 → 主内容区 → 侧边栏导航。
+        let shift = AppModifiers {
+            shift: true,
+            ..AppModifiers::default()
+        };
+        let _ = rt.key(AppKey::F(6), true, shift);
+        let _ = rt.frame(0.0);
+        assert!(rt.context().is_focus_within(content_scope));
+
+        let _ = rt.key(AppKey::F(6), true, shift);
+        let _ = rt.frame(0.0);
+        assert!(rt.context().is_focus_within(nav_scope));
+        assert_eq!(rt.context().focused_raw(), Some(home_nav));
+
+        // 3. 侧边栏内下方向键垂直漫游至 Components，选中态仍为 Home 且双层焦点框与 Accent 竖条独立共存。
+        let _ = rt.key(AppKey::Down, true, AppModifiers::default());
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.context().focused_raw(), Some(components_nav));
+        assert_eq!(rt.application().state.active_page, PageId::Home);
+        assert_eq!(rt.application().nav_view.selected_item_id, Some(home_nav));
+        assert_eq!(
+            rt.application().nav_view.focused_item_id,
+            Some(components_nav)
+        );
+        assert!(
+            rt.application()
+                .scene
+                .primitives
+                .iter()
+                .any(|p| p.border_token_or_tex == u32::from(Token::FOCUS_RING_INNER.raw())),
+            "focused sidebar item must emit inner focus adorner layer"
+        );
+        assert!(
+            rt.application()
+                .scene
+                .primitives
+                .iter()
+                .any(|p| p.border_token_or_tex == u32::from(Token::FOCUS_RING.raw())),
+            "focused sidebar item must emit outer focus adorner layer"
+        );
+        assert!(
+            rt.application()
+                .scene
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                    && (p.size[0] - 3.0).abs() < 0.5),
+            "selected sidebar item must keep Accent vertical indicator bar"
+        );
+
+        // 4. Enter 激活漫游聚焦项，切换当前页至 Components。
+        let _ = rt.key(AppKey::Enter, true, AppModifiers::default());
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.application().state.active_page, PageId::Components);
+
+        // 5. Tab 单停点折叠（TabNavigationMode::Once）：一次 Tab 即离开侧边栏进入主内容区。
+        let _ = rt.key(AppKey::Tab, true, AppModifiers::default());
+        let _ = rt.frame(0.0);
+        assert!(
+            rt.context().focused_raw().is_some(),
+            "Tab from showcase sidebar must advance to next landmark"
+        );
+        assert!(
+            !rt.context().is_focus_within(nav_scope),
+            "TabNavigationMode::Once must exit showcase sidebar in a single Tab press"
+        );
     }
 }

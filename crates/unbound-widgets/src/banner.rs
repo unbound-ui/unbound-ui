@@ -11,7 +11,7 @@ use crate::alert::Severity;
 use crate::copy_button::{
     NOTICE_COPY_BUTTON_SIZE, emit_compact_copy_button, format_copyable_notice_text,
 };
-use crate::primitive::{curve_stroke, focus_ring, glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -296,14 +296,8 @@ pub fn emit_banner(
         );
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -327,6 +321,7 @@ pub fn emit_banner(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
     if let Some(copy_r) = copy_rect

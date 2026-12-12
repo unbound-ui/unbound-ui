@@ -15,9 +15,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{
-    curve_stroke, focus_ring, glyphs as emit_glyphs, instance, outlined, surface,
-};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::IconDrawCommand;
@@ -1681,14 +1679,9 @@ pub fn emit_calendar_view(
     }
 
     // 5. 外框键盘焦点环（置于裁剪之外，避免外扩 2px 被切边）
-    out.primitives.push(focus_ring(
-        rect.inflate(2.0),
-        CALENDAR_RADIUS + 2.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 5,
-        control.focused && !disabled,
-    ));
+    if control.focus_visible && !disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, CALENDAR_RADIUS));
+    }
 
     // 6. 命中区域与无障碍语义树
     if !disabled {
@@ -1916,15 +1909,10 @@ fn emit_month_grid(
             z + 3,
         ));
 
-        // 层 4：单元格级键盘焦点环（恒定发射，未聚焦时透明度 0）
-        out.primitives.push(focus_ring(
-            pill_rect,
-            pill_r,
-            Token::FOCUS_RING,
-            1.5,
-            z + 4,
-            cell.focused && control.focused && !disabled,
-        ));
+        // 层 4：单元格级键盘焦点视觉（由 Focus Adorner 分层合成）
+        if cell.focused && control.focus_visible && !disabled {
+            out.focus_visual = Some(crate::FocusVisualSpec::standard(pill_rect, pill_r));
+        }
 
         // 层 5：日期文本
         let day_ink = if disabled || cell.disabled || cell.blackout {
@@ -2341,14 +2329,9 @@ pub fn emit_calendar(
         prim.clip_idx = clip_idx;
     }
 
-    out.primitives.push(focus_ring(
-        rect.inflate(2.0),
-        CALENDAR_RADIUS + 2.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 5,
-        control.focused && !disabled,
-    ));
+    if control.focus_visible && !disabled {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, CALENDAR_RADIUS));
+    }
 
     out.hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)

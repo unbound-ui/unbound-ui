@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -166,14 +166,8 @@ pub fn emit_items_repeater_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQua
         emit_glyphs(&quads, text_color, text_z, &mut primitives, &mut payloads);
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        CARD_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(2),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, CARD_RADIUS));
 
     WidgetOutput {
         primitives,
@@ -188,6 +182,7 @@ pub fn emit_items_repeater_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQua
         }),
         a11y: Some(A11yNode::new(Role::List, "ItemsRepeater", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -221,6 +216,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

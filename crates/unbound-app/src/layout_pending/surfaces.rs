@@ -348,6 +348,8 @@ impl<A: Application> AppRuntime<A> {
             cursor,
             receive_ancestor_hover,
             block_ancestor_hover,
+            focusable,
+            focus_radius,
         } = &entry.spec
         else {
             return;
@@ -373,13 +375,24 @@ impl<A: Application> AppRuntime<A> {
                 .with_ancestor_hover(*receive_ancestor_hover)
                 .with_block_ancestor_hover(*block_ancestor_hover),
             );
+            let mut output = WidgetOutput {
+                hit,
+                ..Default::default()
+            };
+            if *focusable {
+                self.focusable_containers.insert(entry.key);
+                output.focusable = true;
+                if ctx.state.focus_visible {
+                    output.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(
+                        rect,
+                        *focus_radius,
+                    ));
+                }
+            }
             push_resolved_widget_output(
                 &mut self.collector,
                 entry.key,
-                WidgetOutput {
-                    hit,
-                    ..Default::default()
-                },
+                output,
                 &mut self.icon_atlas,
                 &mut text_ctx,
                 raster_scale,

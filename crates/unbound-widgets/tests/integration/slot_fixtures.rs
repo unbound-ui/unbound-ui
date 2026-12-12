@@ -929,19 +929,16 @@ fn breadcrumb_bar_focused_renders_focus_ring() {
             text_ctx,
             100,
         );
-        let focused_prim_count = focused_fixture.output.primitives.len();
-
-        // 聚焦态必须增加焦点环图元
-        assert!(
-            focused_prim_count > normal_prim_count,
-            "focused state must emit focus ring primitive"
+        // 聚焦态保持图元数恒定，并通过声明式 FocusVisualSpec 上报焦点框
+        assert_eq!(
+            focused_fixture.output.primitives.len(),
+            normal_prim_count,
+            "focused state must keep primitive count constant"
         );
-        let has_focus_ring = focused_fixture
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focus ring must use Token::FOCUS_RING");
+        assert!(
+            focused_fixture.output.focus_visual.is_some(),
+            "focused state must emit declarative focus visual"
+        );
     });
 }
 
@@ -1017,12 +1014,10 @@ fn pips_pager_disabled_and_focused_states() {
 
     // 2. 聚焦态校验：选中圆点处必须绘制焦点环
     let focused_fixture = emit_canonical_pips_pager_fixture(rect, FixtureState::focused(), 100);
-    let has_focus_ring = focused_fixture
-        .output
-        .primitives
-        .iter()
-        .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-    assert!(has_focus_ring, "focused state must emit focus ring");
+    assert!(
+        focused_fixture.output.focus_visual.is_some(),
+        "focused state must emit focus visual"
+    );
 }
 
 #[test]
@@ -1105,14 +1100,9 @@ fn command_bar_disabled_and_focused_states() {
         // 2. 聚焦态校验：首个命令按钮处必须绘制焦点环
         let focused_fixture =
             emit_canonical_command_bar_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused_fixture
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
         assert!(
-            has_focus_ring,
-            "focused state must emit focus ring on first button"
+            focused_fixture.output.focus_visual.is_some(),
+            "focused state must emit focus visual on first button"
         );
     });
 }
@@ -1173,14 +1163,9 @@ fn menu_bar_disabled_and_focused_states() {
         // 2. 聚焦态校验
         let focused_fixture =
             emit_canonical_menu_bar_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused_fixture
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
         assert!(
-            has_focus_ring,
-            "focused state must emit focus ring on first menu item"
+            focused_fixture.output.focus_visual.is_some(),
+            "focused state must emit focus visual on first menu item"
         );
     });
 }
@@ -1364,14 +1349,9 @@ fn tab_view_disabled_and_focused_states() {
             text_ctx,
             100,
         );
-        let has_focus_ring = focused_fixture
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
         assert!(
-            has_focus_ring,
-            "focused state must emit focus ring on active tab"
+            focused_fixture.output.focus_visual.is_some(),
+            "focused state must emit focus visual on active tab"
         );
     });
 }

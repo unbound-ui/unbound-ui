@@ -19,7 +19,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{focus_ring, glyphs, instance, outlined};
+use crate::primitive::{glyphs, instance, outlined};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -888,14 +888,8 @@ pub fn emit_toolbar_item(
                 &mut primitives,
                 &mut payloads,
             );
-            primitives.push(focus_ring(
-                rect.inflate(1.0),
-                5.0,
-                tokens.focus_ring,
-                2.0,
-                desc.z,
-                control.focused,
-            ));
+            let focus_visual = (control.focus_visible)
+                .then(|| crate::FocusVisualSpec::standard(rect, 4.0));
 
             let hit = (!disabled).then(|| {
                 HitRegion::new(
@@ -919,6 +913,7 @@ pub fn emit_toolbar_item(
                 hit,
                 a11y: Some(a11y),
                 focusable: !disabled,
+                focus_visual,
                 ..Default::default()
             }
         }
@@ -1510,6 +1505,7 @@ mod tests {
                         let control = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

@@ -474,6 +474,7 @@ fn paint_button(
     let visual = ButtonVisualState {
         phase,
         focused: false,
+        focus_visible: false,
         disabled: false,
         selected: false,
     };
@@ -557,6 +558,7 @@ fn a_patched_upload_paints_the_same_pixels_as_a_full_one() {
     let visual = |phase| ButtonVisualState {
         phase,
         focused: false,
+        focus_visible: false,
         disabled: false,
         selected: false,
     };

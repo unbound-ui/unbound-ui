@@ -22,7 +22,7 @@ use crate::badge::BadgeVariant;
 use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -401,14 +401,8 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
         desc.z + 1,
         &mut icons,
     );
-    primitives.push(focus_ring(
-        desc.rect.inflate(1.0),
-        desc.radius + 1.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        control.focused,
-    ));
+    let focus_visual =
+        (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, desc.radius));
 
     let mut a11y = A11yNode::new(Role::Button, desc.label.clone(), desc.rect).clickable();
     a11y.selected = active_selected;
@@ -423,6 +417,7 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
         }),
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -781,14 +776,8 @@ pub fn emit_feature_card(
     ));
 
     // 焦点环
-    primitives.push(focus_ring(
-        desc.rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        control.focused,
-    ));
+    let focus_visual =
+        (control.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, desc.radius));
 
     let mut a11y = A11yNode::new(
         Role::Link,
@@ -808,6 +797,7 @@ pub fn emit_feature_card(
         }),
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
     .with_surface(chrome)
@@ -1197,6 +1187,7 @@ mod tests {
                             let control = ControlState {
                                 phase,
                                 focused,
+                                focus_visible: focused,
                                 disabled,
                                 selected,
                             };
@@ -1433,8 +1424,8 @@ mod tests {
         atlas.begin_frame(1);
 
         for (desc, expected_prim_type, expected_resolved_prims) in [
-            (&color_btn, PrimType::Image, 3usize),
-            (&duotone_btn, PrimType::Glyph, 4usize),
+            (&color_btn, PrimType::Image, 2usize),
+            (&duotone_btn, PrimType::Glyph, 3usize),
         ] {
             let mut raw_counts = Vec::with_capacity(24);
             let mut icon_counts = Vec::with_capacity(24);
@@ -1451,6 +1442,7 @@ mod tests {
                             let state = ControlState {
                                 phase,
                                 focused,
+                                focus_visible: focused,
                                 disabled,
                                 selected,
                             };
@@ -1466,12 +1458,12 @@ mod tests {
                             }
                             IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
                             resolved_counts.push(out.primitives.len());
-                            assert_eq!(out.primitives[2].prim_type(), expected_prim_type);
+                            assert_eq!(out.primitives[1].prim_type(), expected_prim_type);
                         }
                     }
                 }
             }
-            assert!(raw_counts.iter().all(|&c| c == 2));
+            assert!(raw_counts.iter().all(|&c| c == 1));
             assert!(icon_counts.iter().all(|&c| c == 1));
             assert!(
                 resolved_counts

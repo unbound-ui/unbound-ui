@@ -116,14 +116,10 @@ pub fn emit_wct_wrap_panel_fixture(
         primitive::glyphs(&quads, ink, z + 1, &mut out.primitives, &mut out.payloads);
     }
 
-    if control.focused && !disabled {
-        out.primitives.push(primitive::focus_ring(
+    if control.focus_visible && !disabled {
+        out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(
             Rect::new(rect.origin.x, rect.origin.y, width, height),
             4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 2,
-            true,
         ));
     }
 
@@ -540,15 +536,8 @@ pub fn emit_wct_shimmer_fixture(
     desc.z = z;
     let state = SkeletonState::new();
     let mut out = emit_skeleton(&desc, &state);
-    if control.focused && !control.disabled {
-        out.primitives.push(primitive::focus_ring(
-            skel_rect,
-            4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 2,
-            true,
-        ));
+    if control.focus_visible && !control.disabled {
+        out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(skel_rect, 4.0));
     }
     CommunityFixtureOutput {
         output: out,
@@ -690,14 +679,10 @@ pub fn emit_wct_color_palette_fixture(
         }
     }
 
-    if control.focused && !control.disabled {
-        out.primitives.push(primitive::focus_ring(
+    if control.focus_visible && !control.disabled {
+        out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(
             Rect::new(rect.origin.x, rect.origin.y, INTRINSIC_W, INTRINSIC_H),
             4.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 2,
-            true,
         ));
     }
 
@@ -807,14 +792,10 @@ pub fn emit_wct_image_cropper_fixture(
         &mut out.payloads,
     );
 
-    if control.focused && !control.disabled {
-        out.primitives.push(primitive::focus_ring(
+    if control.focus_visible && !control.disabled {
+        out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(
             cropper_rect,
             0.0,
-            Token::FOCUS_RING,
-            2.0,
-            z + 4,
-            true,
         ));
     }
 

@@ -231,6 +231,7 @@ fn viewport_2d_integrates_checkerboard_pixel_grid_and_pixel_inspector() {
         ControlState {
             phase: PointerPhase::Hovered,
             focused: false,
+            focus_visible: false,
             disabled: false,
             selected: false,
         },

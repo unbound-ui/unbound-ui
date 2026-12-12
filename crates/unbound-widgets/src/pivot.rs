@@ -19,7 +19,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_theme::typography::{font_size, geometry, weight};
 
-use crate::primitive::{focus_ring, glyphs, outlined};
+use crate::primitive::{glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
 
@@ -248,14 +248,8 @@ pub fn emit_pivot_item(
     };
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
 
-    primitives.push(focus_ring(
-        item.inflate(-2.0),
-        unbound_theme::CornerRole::Control.base_radius(),
-        Token::FOCUS_RING,
-        2.0,
-        z,
-        state.focused && active,
-    ));
+    let focus_visual = (state.focus_visible && active)
+        .then(|| crate::FocusVisualSpec::standard(item, unbound_theme::CornerRole::Control.base_radius()));
 
     // 指示器在图元池中始终存在：未选中时填充透明令牌。
     let indicator = desc.indicator_rect(index);
@@ -294,6 +288,7 @@ pub fn emit_pivot_item(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

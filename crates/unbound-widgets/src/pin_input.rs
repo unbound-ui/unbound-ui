@@ -8,7 +8,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -186,14 +186,6 @@ pub fn emit_pin_input(
         primitives.push(dot);
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        CELL_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 2,
-        state.focused,
-    ));
 
     if !label_glyphs.is_empty() {
         glyphs(

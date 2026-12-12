@@ -1004,7 +1004,19 @@ pub fn build_interactive(
     }
     scene.primitives.extend(primitives);
     scene.payloads.extend(artifacts.payloads);
-
+    if let Some(spec) = artifacts.focus_visual {
+        let [inner, outer] = unbound_widgets::build_focus_adorner_primitives(
+            spec,
+            709,
+            710,
+            unbound_gpu::data::CLIP_NONE,
+            1.0,
+        );
+        if spec.double_layer {
+            scene.primitives.push(inner);
+        }
+        scene.primitives.push(outer);
+    }
     let button_hint = labels.layout(
         "hover / press / click · Tab to focus · Space to activate",
         Vec2::new(60.0, 524.0),

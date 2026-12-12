@@ -12,7 +12,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -204,14 +204,8 @@ pub fn emit_app_bar_button(
         );
     }
     emit_glyphs(label_glyphs, ink, z + 1, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     WidgetOutput {
         primitives,
@@ -231,6 +225,7 @@ pub fn emit_app_bar_button(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -313,14 +308,8 @@ pub fn emit_app_bar_toggle_button(
         );
     }
     emit_glyphs(label_glyphs, ink, z + 2, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        rect,
-        desc.radius,
-        Token::FOCUS_RING,
-        2.0,
-        z + 3,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     let mut a11y = A11yNode::new(Role::CheckBox, desc.label.clone(), rect)
         .clickable()
@@ -341,6 +330,7 @@ pub fn emit_app_bar_toggle_button(
         }),
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -433,6 +423,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };
@@ -474,6 +465,7 @@ mod tests {
                         let control = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

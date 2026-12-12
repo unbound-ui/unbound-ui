@@ -9,7 +9,7 @@ use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs, outlined, surface};
 use crate::search_box::SearchBoxState;
 use crate::text_input::TextEditState;
 use crate::switch::CONTROL_LAYER;
@@ -300,14 +300,8 @@ pub fn emit_cascader(
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        desc.rect,
-        4.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -332,6 +326,7 @@ pub fn emit_cascader(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     };
 

@@ -79,12 +79,10 @@ fn breadcrumb_bar_normal_and_disabled_and_focused_states() {
             text_ctx,
             100,
         );
-        let has_focus_ring = focused
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused BreadcrumbBar must emit focus ring");
+        assert!(
+            focused.output.focus_visual.is_some(),
+            "focused BreadcrumbBar must emit focus visual"
+        );
 
         // 3. 禁用态契约：WinUI 只衰减前序可点条目，末项与分隔符保持主文本色
         let disabled = emit_canonical_path_fixture(rect, FixtureState::disabled(), text_ctx, 100);
@@ -191,12 +189,10 @@ fn pips_pager_normal_and_disabled_and_focused_states() {
 
     // 2. 聚焦态契约：选中圆点带焦点外圈
     let focused = emit_canonical_pips_pager_fixture(rect, FixtureState::focused(), 100);
-    let has_focus_ring = focused
-        .output
-        .primitives
-        .iter()
-        .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-    assert!(has_focus_ring, "focused PipsPager must emit focus ring");
+    assert!(
+        focused.output.focus_visual.is_some(),
+        "focused PipsPager must emit focus visual"
+    );
 
     // 3. 禁用态契约：圆点降到 WinUI 的 SliderTrackValueFillDisabled 且抑制高亮
     let disabled = emit_canonical_pips_pager_fixture(rect, FixtureState::disabled(), 100);
@@ -228,12 +224,10 @@ fn command_bar_normal_and_disabled_and_focused_states() {
         // 2. 聚焦态契约
         let focused =
             emit_canonical_command_bar_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused CommandBar must emit focus ring");
+        assert!(
+            focused.output.focus_visual.is_some(),
+            "focused CommandBar must emit focus visual"
+        );
 
         // 3. 禁用态契约：命令矢量图标降级为 TEXT_DISABLED
         let disabled =
@@ -272,12 +266,10 @@ fn menu_bar_normal_and_disabled_and_focused_states() {
 
         // 2. 聚焦态契约
         let focused = emit_canonical_menu_bar_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused MenuBar must emit focus ring");
+        assert!(
+            focused.output.focus_visual.is_some(),
+            "focused MenuBar must emit focus visual"
+        );
 
         // 3. 禁用态契约
         let disabled =
@@ -390,18 +382,13 @@ fn navigation_view_normal_and_disabled_and_focused_states() {
             &desc,
             ControlState {
                 focused: true,
+                focus_visible: true,
                 ..ControlState::default()
             },
             &nav_state,
             text_ctx,
         );
-        assert!(
-            focused
-                .output
-                .primitives
-                .iter()
-                .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw())
-        );
+        assert!(focused.output.focus_visual.is_some());
 
         // 3. 禁用态契约：保持恒定图元数量
         let disabled = emit_navigation_view(
@@ -437,12 +424,10 @@ fn tab_view_normal_and_disabled_and_focused_states() {
 
         // 2. 聚焦态契约
         let focused = emit_canonical_tab_view_fixture(rect, FixtureState::focused(), text_ctx, 100);
-        let has_focus_ring = focused
-            .output
-            .primitives
-            .iter()
-            .any(|p| p.border_token_or_tex as u16 == Token::FOCUS_RING.raw());
-        assert!(has_focus_ring, "focused TabView must emit focus ring");
+        assert!(
+            focused.output.focus_visual.is_some(),
+            "focused TabView must emit focus visual"
+        );
 
         // 3. 禁用态契约
         let disabled =

@@ -62,6 +62,7 @@ pub struct CanvasOutput {
     pub regions: Vec<HitRegion>,
     pub semantics: Semantics,
     pub focus_order: Vec<u64>,
+    pub focus_emits: Vec<unbound_widgets::FocusEmit>,
     pub scroll_zones: Vec<(Rect, u8)>,
     pub ranges: Vec<RangeZone>,
     pub glyph_count: usize,
@@ -106,11 +107,14 @@ pub struct Canvas<'a> {
     regions: Vec<HitRegion>,
     semantics: Semantics,
     focus_order: Vec<u64>,
+    focus_emits: Vec<unbound_widgets::FocusEmit>,
+    focus_visuals: Vec<unbound_widgets::FocusVisualSpec>,
     a11y_nodes: Vec<u64>,
     scroll_zones: Vec<(Rect, u8)>,
     ranges: Vec<RangeZone>,
     glyphs_emitted: usize,
     focused: Option<u64>,
+    focus_visible: bool,
     hover: Option<u64>,
     pressed: Option<u64>,
     z: u16,
@@ -168,11 +172,14 @@ impl<'a> Canvas<'a> {
             regions: Vec::new(),
             semantics,
             focus_order: Vec::new(),
+            focus_emits: Vec::new(),
+            focus_visuals: Vec::new(),
             a11y_nodes: Vec::new(),
             scroll_zones: Vec::new(),
             ranges: Vec::new(),
             glyphs_emitted: 0,
             focused,
+            focus_visible: true,
             hover,
             pressed,
             z: 1,
@@ -193,6 +200,53 @@ impl<'a> Canvas<'a> {
     pub fn with_high_contrast(mut self, high_contrast: bool) -> Self {
         self.high_contrast = high_contrast;
         self
+    }
+
+    /// 配置当前帧是否应显示键盘焦点可见态（由运行时焦点策略门控）。
+    #[must_use]
+    pub fn with_focus_visible(mut self, focus_visible: bool) -> Self {
+        self.focus_visible = focus_visible;
+        self
+    }
+
+    /// 开启一个声明式焦点作用域并写入 `focus_emits`。
+    pub fn begin_focus_scope(&mut self, scope: unbound_input::FocusScope) {
+        self.focus_emits
+            .push(unbound_widgets::FocusEmit::BeginScope(scope));
+    }
+
+    /// 关闭当前声明式焦点作用域。
+    pub fn end_focus_scope(&mut self) {
+        self.focus_emits.push(unbound_widgets::FocusEmit::EndScope);
+    }
+
+    /// 声明一个参与 `F6` / `Shift+F6` 区域循环的地标焦点作用域。
+    pub fn landmark_scope(&mut self, id: unbound_input::ScopeId, build: impl FnOnce(&mut Self)) {
+        self.begin_focus_scope(unbound_input::FocusScope::new(id).with_landmark(true));
+        build(self);
+        self.end_focus_scope();
+    }
+
+    /// 返回当前已记录的焦点发射指令数与焦点顺序长度，供壳层在保持绘制 Z 序的同时重排逻辑焦点段。
+    #[must_use]
+    pub fn focus_cursor(&self) -> (usize, usize) {
+        (self.focus_emits.len(), self.focus_order.len())
+    }
+
+    /// 将 `[first_start..second_start]` 与 `[second_start..end]` 两段焦点发射与焦点顺序互换位置。
+    pub fn swap_focus_segments(
+        &mut self,
+        first_start: (usize, usize),
+        second_start: (usize, usize),
+    ) {
+        let (e1, o1) = first_start;
+        let (e2, o2) = second_start;
+        if e1 < e2 && e2 < self.focus_emits.len() {
+            self.focus_emits[e1..].rotate_left(e2 - e1);
+        }
+        if o1 < o2 && o2 < self.focus_order.len() {
+            self.focus_order[o1..].rotate_left(o2 - o1);
+        }
     }
 
     /// 查询当前画布是否处于高对比度模式。
@@ -746,6 +800,7 @@ impl<'a> Canvas<'a> {
         ControlState {
             phase,
             focused: self.focused == Some(node),
+            focus_visible: self.focused == Some(node) && self.focus_visible,
             disabled,
             selected,
         }
@@ -949,6 +1004,11 @@ impl<'a> Canvas<'a> {
         if let Some(a11y) = output.a11y.clone() {
             if output.focusable {
                 self.focus_order.push(node);
+                if output.focus_emits.is_empty() {
+                    self.focus_emits.push(unbound_widgets::FocusEmit::Node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(node)),
+                    ));
+                }
             }
             self.semantics.upsert(node, a11y);
             self.a11y_nodes.push(node);
@@ -961,9 +1021,13 @@ impl<'a> Canvas<'a> {
             self.a11y_nodes.push(sub_key);
         }
         for emit in &output.focus_emits {
+            self.focus_emits.push(*emit);
             if let unbound_widgets::FocusEmit::Node(focus_node) = emit {
                 self.focus_order.push(focus_node.id.raw());
             }
+        }
+        if let Some(spec) = output.focus_visual {
+            self.focus_visuals.push(spec);
         }
     }
 
@@ -1288,6 +1352,9 @@ impl<'a> Canvas<'a> {
             self.regions.push(region);
             if !disabled {
                 self.focus_order.push(node);
+                self.focus_emits.push(unbound_widgets::FocusEmit::Node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(node)),
+                ));
             }
             self.semantics.upsert(node, a11y);
             self.a11y_nodes.push(node);
@@ -1400,6 +1467,9 @@ impl<'a> Canvas<'a> {
             self.regions.push(region);
             if !disabled {
                 self.focus_order.push(node);
+                self.focus_emits.push(unbound_widgets::FocusEmit::Node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(node)),
+                ));
             }
             self.semantics.upsert(node, a11y);
             self.a11y_nodes.push(node);
@@ -1592,12 +1662,26 @@ impl<'a> Canvas<'a> {
     /// 完成绘制并交回交互数据。
     #[must_use]
     pub fn finish(mut self) -> CanvasOutput {
+        // 在画布顶层统一发射所有声明式 Win11 双层高对比度 Focus Adorner（逃逸普通布局裁剪）。
+        let specs = core::mem::take(&mut self.focus_visuals);
+        for spec in specs {
+            let z_inner = self.next_z();
+            let z_outer = self.next_z();
+            let [inner, outer] = unbound_widgets::build_focus_adorner_primitives(
+                spec, z_inner, z_outer, CLIP_NONE, 1.0,
+            );
+            if spec.double_layer {
+                self.scene.primitives.push(inner);
+            }
+            self.scene.primitives.push(outer);
+        }
         self.semantics.set_children(ROOT, &self.a11y_nodes);
         self.semantics.set_focus(self.focused.unwrap_or(ROOT));
         CanvasOutput {
             regions: self.regions,
             semantics: self.semantics,
             focus_order: self.focus_order,
+            focus_emits: self.focus_emits,
             scroll_zones: self.scroll_zones,
             ranges: self.ranges,
             glyph_count: self.glyphs_emitted,

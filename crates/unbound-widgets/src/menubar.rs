@@ -11,7 +11,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -355,14 +355,8 @@ pub fn emit_menubar_item(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        pill.inflate(1.0),
-        5.0,
-        tokens.focus_ring,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(pill, 4.0));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(item.id, CONTROL_LAYER, u32::from(desc.z), clipped_rect)
@@ -381,6 +375,7 @@ pub fn emit_menubar_item(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }

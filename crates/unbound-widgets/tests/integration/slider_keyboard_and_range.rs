@@ -109,8 +109,8 @@ fn ticks_and_the_tooltip_add_their_own_primitives() {
         .with_ticks(true);
     assert_eq!(plain.tick_ratios().len(), 5);
     let output = emit_slider(1, &plain, ControlState::default(), &[], tokens);
-    // 轨道、填充、五个刻度、拇指外盘、拇指内圆点、焦点环。
-    assert_eq!(output.primitives.len(), 10);
+    // 轨道、填充、五个刻度、拇指外盘、拇指内圆点（焦点框由声明式 FocusVisualSpec 承担）。
+    assert_eq!(output.primitives.len(), 9);
 
     let with_tooltip = desc().with_value_tooltip(true);
     let tooltip = with_tooltip.tooltip_rect();

@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -220,14 +220,8 @@ pub fn emit_shortcut_key_visual_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
         }
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        CAP_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, CAP_RADIUS));
 
     WidgetOutput {
         primitives,
@@ -244,6 +238,7 @@ pub fn emit_shortcut_key_visual_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
             A11yNode::new(Role::Group, desc.keys.join(" + "), desc.rect).disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -261,7 +256,7 @@ mod tests {
         assert_eq!(desc.keys, vec!["Win", "Shift", "T"]);
         let output = emit_shortcut_key_visual(1, &desc, ControlState::default());
         assert_eq!(output.payloads.len(), 4);
-        assert_eq!(output.primitives.len(), 12);
+        assert_eq!(output.primitives.len(), 11);
     }
 
     #[test]
@@ -279,6 +274,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

@@ -15,7 +15,7 @@ use unbound_theme::Token;
 
 use crate::code_editor::monospace_col_advance;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
 
@@ -942,14 +942,8 @@ pub fn emit_hex_view(
         }
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 3,
-        state.focused,
-    ));
+    let focus_visual = (state.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, radius));
 
     for (token, quads) in colored_glyphs {
         if !quads.is_empty() {
@@ -1001,6 +995,7 @@ pub fn emit_hex_view(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual,
         ..Default::default()
     }
 }

@@ -44,7 +44,11 @@ fn with_checked_keeps_the_boolean_api() {
 #[test]
 fn an_unchecked_box_paints_no_mark() {
     let output = emit(&desc(), ControlState::default(), &[]);
-    assert_eq!(output.primitives.len(), 2, "box plus the focus ring");
+    assert_eq!(
+        output.primitives.len(),
+        1,
+        "box only (focus visual is declarative)"
+    );
     assert!(
         !output
             .primitives
@@ -68,7 +72,7 @@ fn a_checked_box_paints_two_vector_strokes() {
         2,
         "each stroke carries its control points"
     );
-    assert_eq!(output.primitives.len(), 4, "box, two strokes, ring");
+    assert_eq!(output.primitives.len(), 3, "box plus two strokes");
     for curve in curves {
         assert_eq!(curve.fill_token_or_uv, Token::ON_PRIMARY.raw() as u32);
         assert_eq!(sub_element(curve), SubElement::Content as u8);
@@ -82,7 +86,7 @@ fn an_indeterminate_box_paints_a_dash_and_reports_mixed() {
         ControlState::default(),
         &[],
     );
-    assert_eq!(output.primitives.len(), 3, "box, dash, ring");
+    assert_eq!(output.primitives.len(), 2, "box plus dash");
     assert!(
         !output
             .primitives

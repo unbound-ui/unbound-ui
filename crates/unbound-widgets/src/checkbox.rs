@@ -8,7 +8,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, instance, outlined};
+use crate::primitive::{glyphs, instance, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -262,16 +262,7 @@ pub fn emit_checkbox(
     };
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
 
-    // 焦点环始终发射：聚焦仅改变其不透明度而非池结构，
-    // 因此聚焦仅是绘制属性变化，不会触发重新上传。
-    primitives.push(focus_ring(
-        box_rect.inflate(3.0),
-        7.0,
-        tokens.focus_ring,
-        2.0,
-        z,
-        state.focused,
-    ));
+    // 声明式键盘焦点视觉由统一 Focus Adorner Pass 在顶层绘制双层焦点框。
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
@@ -293,6 +284,8 @@ pub fn emit_checkbox(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual: (state.focus_visible && !disabled)
+            .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),
         ..Default::default()
     }
 }

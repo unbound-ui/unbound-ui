@@ -18,9 +18,7 @@ use unbound_text::{GlyphQuad, SpanColor, TextStyle};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
-use crate::primitive::{
-    focus_ring, glyphs as emit_glyphs, glyphs_colored, outlined, surface, surface_colored,
-};
+use crate::primitive::{glyphs as emit_glyphs, glyphs_colored, outlined, surface, surface_colored};
 use crate::rich_text::{HEADING_SCALE, RICH_TEXT_SIZE};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::switch::CONTROL_LAYER;
@@ -1593,14 +1591,8 @@ pub fn emit_markdown_text_block_colored(
             &mut payloads,
         );
     }
-    primitives.push(focus_ring(
-        desc.rect,
-        radius,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 5,
-        control.focused && !control.disabled,
-    ));
+    let focus_visual = (control.focus_visible && !control.disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, radius));
 
     let a11y = A11yNode::new(Role::Document, desc.label.clone(), desc.rect)
         .with_description(format!(
@@ -1633,6 +1625,7 @@ pub fn emit_markdown_text_block_colored(
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
+        focus_visual,
     };
 
     // 5. 注册链接独立命中区域与无障碍节点。
@@ -1664,6 +1657,7 @@ mod tests {
         ControlState {
             phase: PointerPhase::Idle,
             focused: false,
+            focus_visible: false,
             disabled: false,
             selected: false,
         }
@@ -1862,6 +1856,7 @@ let answer = 42;
                         let control = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

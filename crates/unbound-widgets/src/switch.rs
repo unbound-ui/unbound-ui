@@ -11,7 +11,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined};
+use crate::primitive::{glyphs, outlined};
 use crate::{ControlState, WidgetOutput};
 
 /// 控件命中区域所在的界面层。
@@ -432,17 +432,8 @@ pub fn emit_switch(
     };
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
 
-    // 焦点环。始终输出：焦点变化仅改变其不透明度而非图元池结构，因此聚焦只是绘制变更而非重传。
+    // 声明式键盘焦点视觉由统一 Focus Adorner Pass 在顶层绘制双层焦点框。
     //
-    primitives.push(focus_ring(
-        knob.inflate(3.0),
-        desc.knob_size * 0.5 + 3.0,
-        tokens.focus_ring,
-        2.0,
-        z,
-        state.focused,
-    )
-    .with_corner_exempt());
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
@@ -463,6 +454,8 @@ pub fn emit_switch(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual: (state.focus_visible && !state.disabled)
+            .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),
         ..Default::default()
     }
 }
@@ -551,15 +544,17 @@ mod tests {
             &desc(),
             ControlState {
                 focused: true,
+                focus_visible: true,
                 ..ControlState::default()
             },
             &[],
             tokens,
         );
-        assert!(output
-            .primitives
-            .iter()
-            .any(|primitive| primitive.prim_type() == unbound_gpu::data::PrimType::Stroke));
+        let fv = output
+            .focus_visual
+            .expect("keyboard-focused switch must emit declarative FocusVisualSpec");
+        assert_eq!(fv.margin, crate::FocusVisualMargin::Composite);
+        assert_eq!(fv.rect, desc().rect);
     }
 
     #[test]

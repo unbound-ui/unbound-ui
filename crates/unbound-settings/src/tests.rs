@@ -2498,6 +2498,179 @@ fn prompts_and_behavior_bilingual_search_covers_builtin_and_registered_descripto
 }
 
 #[test]
+fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_expander_keyboard() {
+    use super::NoopSettingsHooks;
+    use super::event::apply_event;
+    use super::view::{
+        SETTINGS_EXPANDER_ACCENT_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsActionDecoder,
+        SettingsViewConfig, encode_action_key, render_settings_view,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+        mix_key,
+    };
+    use unbound_input::{FocusId, ScopeId};
+    use unbound_math::Vec2;
+    use unbound_theme::Token;
+
+    const ROOT_KEY: u64 = 0x9201_f601;
+
+    struct SettingsFocusApp;
+    impl Application for SettingsFocusApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                if let Some(ev) =
+                    SettingsActionDecoder::decode(node, &state.0, &mut state.1, &state.2)
+                {
+                    apply_event(&mut state.0, &ev);
+                }
+                return EventOutcome::new(DirtyFlags::LAYOUT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(SettingsFocusApp, Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(0.0);
+
+    let nav0 = encode_action_key(0x0001, 0); // Appearance
+    let nav1 = encode_action_key(0x0001, 1); // Background
+    let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
+    let header_landmark = ScopeId::from_raw(mix_key(sidebar_key, 0x10f6));
+    let nav_landmark = ScopeId::from_raw(mix_key(sidebar_key, 0x20f6));
+    let content_landmark = ScopeId::from_raw(mix_key(ROOT_KEY, 0xc017_f600));
+
+    // 1. Tab 进入顶部搜索框，再按一次 Tab 进入侧边栏第一项，焦点环与选中态 Accent 竖条独立共存。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
+
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.context().focused_raw(), Some(nav0));
+    assert!(rt.focus().focus_visual(FocusId::new(nav0)).show_focus_ring);
+    let adorner_nav0 = rt
+        .scene()
+        .focus_adorner_span(nav0)
+        .expect("focused sidebar item must emit dual-layer focus adorner");
+    assert_eq!(adorner_nav0.len(), 2);
+    assert_eq!(
+        adorner_nav0[0].border_token_or_tex,
+        u32::from(Token::FOCUS_RING_INNER.raw())
+    );
+    assert_eq!(
+        adorner_nav0[1].border_token_or_tex,
+        u32::from(Token::FOCUS_RING.raw())
+    );
+    assert!(
+        rt.scene()
+            .primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                && (p.size[0] - 3.0).abs() < 0.5
+                && (p.size[1] - 16.0).abs() < 0.5),
+        "selected sidebar item must keep 3x16 Accent vertical indicator bar alongside focus adorner"
+    );
+
+    // 2. 下方向键在侧边栏导航项间垂直漫游，选中态仍停留在 Appearance，焦点框移至 Background。
+    let _ = rt.key(AppKey::Down, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.context().focused_raw(), Some(nav1));
+    assert_eq!(
+        rt.state().1.active_module,
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
+    );
+    assert!(
+        rt.scene().focus_adorner_span(nav1).is_some(),
+        "roved sidebar item must render independent focus adorner"
+    );
+
+    // 3. Enter 激活当前漫游项并切换模块至 Background。
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_eq!(
+        rt.state().1.active_module,
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
+    );
+
+    // 4. Tab 单停点折叠（TabNavigationMode::Once）：从侧边栏一次 Tab 即离开侧边栏进入主内容区。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.context().focused_raw().is_some(),
+        "Tab from sidebar must enter main content pane"
+    );
+    assert!(
+        !rt.context().is_focus_within(nav_landmark),
+        "TabNavigationMode::Once must exit sidebar in a single Tab press"
+    );
+
+    // 5. F6 / Shift+F6 在顶部搜索、侧边栏导航与主内容区三个地标之间确定性循环跳转。
+    let _ = rt.key(AppKey::F(6), true, Modifiers::default());
+    assert!(rt.context().is_focus_within(header_landmark));
+
+    let _ = rt.key(AppKey::F(6), true, Modifiers::default());
+    assert!(rt.context().is_focus_within(nav_landmark));
+
+    let _ = rt.key(AppKey::F(6), true, Modifiers::default());
+    assert!(rt.context().is_focus_within(content_landmark));
+
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let _ = rt.key(AppKey::F(6), true, shift);
+    assert!(rt.context().is_focus_within(nav_landmark));
+
+    // 6. 切回 Appearance 模块，键盘聚焦 Accent SettingsExpander 后 Enter/Space 可展开与折叠。
+    let _ = rt.key(AppKey::Up, true, Modifiers::default());
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_eq!(
+        rt.state().1.active_module,
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
+    );
+    let initial_expanded = rt.state().1.is_section_expanded("appearance.accent");
+    rt.focus_node(Some(SETTINGS_EXPANDER_ACCENT_KEY));
+    let _ = rt.frame(0.0);
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_ne!(
+        rt.state().1.is_section_expanded("appearance.accent"),
+        initial_expanded,
+        "Enter on focused SettingsExpander must toggle expanded state"
+    );
+    let _ = rt.key(AppKey::Space, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_eq!(
+        rt.state().1.is_section_expanded("appearance.accent"),
+        initial_expanded,
+        "Space on focused SettingsExpander must toggle expanded state back"
+    );
+}
+
+#[test]
 fn standalone_theme_preview_card_selector_renders_four_cards_and_binds_actions() {
     use unbound_app::prelude::{
         AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,

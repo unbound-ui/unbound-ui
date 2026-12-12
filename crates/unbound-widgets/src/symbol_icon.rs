@@ -19,7 +19,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface};
+use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -217,14 +217,8 @@ pub fn emit_symbol_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         );
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        ICON_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(2),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, ICON_RADIUS));
 
     WidgetOutput {
         primitives,
@@ -240,6 +234,7 @@ pub fn emit_symbol_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         }),
         a11y: Some(A11yNode::new(Role::Image, "SymbolIcon", desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -261,7 +256,7 @@ mod tests {
         assert_eq!(desc.font_size, 20.0);
 
         let mut output = emit_symbol_icon(1, &desc, ControlState::default());
-        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.primitives.len(), 1);
         assert_eq!(output.icons.len(), 1);
         let cmd = &output.icons[0];
         assert_eq!(
@@ -277,7 +272,7 @@ mod tests {
         let mut ctx = IconEmitContext::new(&mut atlas, 1.5);
         ctx.resolve_widget_output(&mut output);
         assert!(output.icons.is_empty());
-        assert_eq!(output.primitives.len(), 3);
+        assert_eq!(output.primitives.len(), 2);
         assert_eq!(output.payloads.len(), 1);
     }
 
@@ -300,6 +295,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

@@ -7,7 +7,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -312,17 +312,8 @@ pub fn emit_radio(
     };
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
 
-    // 焦点环始终输出：焦点变化仅改变其不透明度而非图元池结构，因此聚焦只是绘制变更而非重传。
+    // 声明式键盘焦点视觉由统一 Focus Adorner Pass 在顶层绘制双层焦点框。
     //
-    primitives.push(focus_ring(
-        circle.inflate(3.0),
-        desc.size * 0.5 + 3.0,
-        tokens.focus_ring,
-        2.0,
-        z,
-        state.focused,
-    )
-    .with_corner_exempt());
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
@@ -343,6 +334,8 @@ pub fn emit_radio(
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        focus_visual: (state.focus_visible && !state.disabled)
+            .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),
         ..Default::default()
     }
 }
@@ -363,9 +356,8 @@ mod tests {
             output.primitives[0].border_token_or_tex,
             tokens.border.raw() as u32
         );
-        // 圆圈及其焦点环——焦点环始终输出，仅在控件聚焦时不透明。
-        //
-        assert_eq!(output.primitives.len(), 2);
+        // 仅圆圈底板（焦点框由声明式 FocusVisualSpec 承担）。
+        assert_eq!(output.primitives.len(), 1);
         assert!(
             output
                 .primitives
@@ -389,8 +381,8 @@ mod tests {
             output.primitives[0].border_token_or_tex,
             tokens.border_selected.raw() as u32
         );
-        // 圆圈、圆点与焦点环。
-        assert_eq!(output.primitives.len(), 3);
+        // 圆圈与圆点（焦点框由声明式 FocusVisualSpec 承担）。
+        assert_eq!(output.primitives.len(), 2);
         assert_eq!(
             output.primitives[1].fill_token_or_uv,
             tokens.dot.raw() as u32

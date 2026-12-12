@@ -10,7 +10,7 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -192,14 +192,8 @@ pub fn emit_grid_view(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        rect,
-        8.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 4,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, 8.0));
 
     let mut out = WidgetOutput {
         primitives,
@@ -215,6 +209,7 @@ pub fn emit_grid_view(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     };
 
@@ -280,6 +275,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

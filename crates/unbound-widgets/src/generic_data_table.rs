@@ -9,7 +9,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::marquee::{rects_strictly_intersect, MarqueeMode, MarqueeSession};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollPointerEvent};
 use crate::search_box::SearchBoxState;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -1100,14 +1100,8 @@ pub fn emit_generic_data_table(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        r.inflate(2.0),
-        10.0,
-        Token::FOCUS_RING,
-        2.0,
-        z + 4,
-        control.focused && !control.disabled,
-    ));
+    let focus_visual = (control.focus_visible && !control.disabled)
+        .then(|| crate::FocusVisualSpec::standard(r, 8.0));
 
     // 框选拖拽时将内容坐标选区投影并裁剪至数据区视口后叠加绘制。
     if let Some(mrect) = state.marquee_viewport_rect(desc) {
@@ -1140,6 +1134,7 @@ pub fn emit_generic_data_table(
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
         a11y: Some(A11yNode::new(Role::Table, "Data Table", r).disabled(control.disabled)),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     };
     out.scroll_areas

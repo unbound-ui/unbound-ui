@@ -1288,3 +1288,829 @@ fn unmasked_modal_trap_blocks_outside_pointer_down_to_mounted_widgets() {
     let _ = rt.pointer_up(outside_pos, PointerButton::Left);
     assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
 }
+
+// ============================================================================
+// 8. 焦点视觉模态门控、滚动裁剪、container_dyn 可聚焦与设置卡片键盘接入 (#1334)
+// ============================================================================
+
+#[test]
+fn control_state_splits_logical_focus_and_focus_visible_and_pointer_resets_visual() {
+    const INPUT_KEY: u64 = 10_901;
+    const BTN_KEY: u64 = 10_902;
+
+    #[derive(Default)]
+    struct ModalityApp {
+        last_input_state: Option<unbound_widgets::ControlState>,
+        last_btn_state: Option<unbound_widgets::ControlState>,
+    }
+
+    impl Application for ModalityApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            self.last_input_state = Some(view.ctx.control_state(INPUT_KEY, false, false));
+            self.last_btn_state = Some(view.ctx.control_state(BTN_KEY, false, false));
+            view.column(10_900, |col| {
+                col.text_input(INPUT_KEY, TextInputDesc::text("hello"));
+                col.button(BTN_KEY, ButtonDesc::label("Action"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ModalityApp::default(), Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 鼠标点击文本输入框：逻辑焦点为 true，focus_visible 必须为 false。
+    let input_rect = rt
+        .widget_rect(INPUT_KEY)
+        .expect("text input must be laid out");
+    let input_center = Vec2::new(
+        input_rect.origin.x + input_rect.size.x * 0.5,
+        input_rect.origin.y + input_rect.size.y * 0.5,
+    );
+    let _ = rt.pointer_down(input_center, PointerButton::Left);
+    let _ = rt.pointer_up(input_center, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
+    let input_state = rt
+        .application()
+        .last_input_state
+        .expect("input control_state recorded");
+    assert!(
+        input_state.focused,
+        "pointer-focused text input must carry logical focused == true"
+    );
+    assert!(
+        !input_state.focus_visible,
+        "pointer-focused text input must keep focus_visible == false"
+    );
+
+    // 2. 键盘 Tab 切到按钮：focused == true 且 focus_visible == true。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.032);
+    assert_eq!(rt.context().focused_raw(), Some(BTN_KEY));
+    let btn_state = rt
+        .application()
+        .last_btn_state
+        .expect("button control_state recorded");
+    assert!(btn_state.focused);
+    assert!(
+        btn_state.focus_visible,
+        "keyboard Tab must activate focus_visible == true"
+    );
+
+    // 3. 鼠标点击同一个已聚焦按钮：逻辑焦点保留，focus_visible 必须立即复位为 false。
+    let btn_rect = rt.widget_rect(BTN_KEY).expect("button must be laid out");
+    let btn_center = Vec2::new(
+        btn_rect.origin.x + btn_rect.size.x * 0.5,
+        btn_rect.origin.y + btn_rect.size.y * 0.5,
+    );
+    let _ = rt.pointer_down(btn_center, PointerButton::Left);
+    let _ = rt.pointer_up(btn_center, PointerButton::Left);
+    let _ = rt.frame(0.048);
+
+    assert_eq!(rt.context().focused_raw(), Some(BTN_KEY));
+    let btn_state_after_click = rt
+        .application()
+        .last_btn_state
+        .expect("button control_state recorded after click");
+    assert!(btn_state_after_click.focused);
+    assert!(
+        !btn_state_after_click.focus_visible,
+        "pointer clicking the already-focused control must immediately hide focus_visible"
+    );
+
+    // 4. 键盘再次 Tab 激活 focus_visible，随后点击空白处立即失焦且隐藏 focus_visible。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.064);
+    assert!(rt.context().focus_visual(INPUT_KEY).show_focus_ring);
+    let _ = rt.pointer_down(Vec2::new(780.0, 580.0), PointerButton::Left);
+    let _ = rt.pointer_up(Vec2::new(780.0, 580.0), PointerButton::Left);
+    let _ = rt.frame(0.080);
+    assert_eq!(rt.context().focused_raw(), None);
+    assert!(!rt.context().focus_visual(INPUT_KEY).show_focus_ring);
+}
+
+#[test]
+fn container_dyn_focusable_registers_focus_node_adorner_and_keyboard_activation() {
+    use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
+
+    const CARD_KEY: u64 = 10_911;
+
+    #[derive(Default)]
+    struct FocusableContainerApp {
+        clicks: Vec<u64>,
+    }
+
+    impl Application for FocusableContainerApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                self.clicks.push(node);
+                return EventOutcome::stopping(DirtyFlags::PAINT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_910, |col| {
+                let desc = RawNodeDesc::container()
+                    .width(Dim::px(240.0))
+                    .height(Dim::px(48.0))
+                    .radius(4.0)
+                    .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+                col.container(CARD_KEY, desc, |_| {});
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(FocusableContainerApp::default(), Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 初始未聚焦：FocusTree 中已注册该容器，但无双层 Focus Adorner 图元。
+    assert!(
+        rt.scene().focus_tree().is_focusable(FocusId::new(CARD_KEY)),
+        "container_dyn with NodeFlags::FOCUSABLE must register a FocusNode"
+    );
+    assert!(rt.scene().focus_adorner_span(CARD_KEY).is_none());
+
+    // Tab 抵达后：生成双层 Focus Adorner（外层 2px + 内层 1px）。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(CARD_KEY));
+    assert!(rt.context().focus_visual(CARD_KEY).show_focus_ring);
+    let adorner = rt
+        .scene()
+        .focus_adorner_span(CARD_KEY)
+        .expect("focused container_dyn must emit dual-layer Focus Adorner primitives");
+    assert_eq!(adorner.len(), 2);
+    assert!(adorner[0].opacity() > 0.5 && adorner[1].opacity() > 0.5);
+
+    // Enter 与 Space 均激活点击回调。
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.key(AppKey::Space, true, Modifiers::default());
+    assert_eq!(rt.application().clicks, vec![CARD_KEY, CARD_KEY]);
+}
+
+#[test]
+fn scroll_viewport_clips_focus_adorner_while_layout_clip_escapes() {
+    use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
+    use unbound_gpu::data::CLIP_NONE;
+
+    const LAYOUT_CLIP_CARD: u64 = 10_921;
+    const SCROLL_CLIP_CARD: u64 = 10_922;
+
+    struct ClipFocusApp;
+
+    impl Application for ClipFocusApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_920, |col| {
+                // 普通布局裁剪容器（NodeFlags::CLIP）
+                let layout_clip = RawNodeDesc::container()
+                    .width(Dim::px(220.0))
+                    .height(Dim::px(56.0))
+                    .flags(NodeFlags::CLIP);
+                col.container(10_925, layout_clip, |inner| {
+                    let card = RawNodeDesc::container()
+                        .width(Dim::px(220.0))
+                        .height(Dim::px(40.0))
+                        .radius(4.0)
+                        .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+                    inner.container(LAYOUT_CLIP_CARD, card, |_| {});
+                });
+
+                // 滚动视口容器（ScrollScopeBegin -> ClipKind::ScrollViewport）
+                let scroll_host = RawNodeDesc::container()
+                    .width(Dim::px(220.0))
+                    .height(Dim::px(100.0));
+                col.container(10_927, scroll_host, |host| {
+                    host.scroll_view(10_926, false, |scroll| {
+                        let card = RawNodeDesc::container()
+                            .width(Dim::px(220.0))
+                            .height(Dim::px(40.0))
+                            .radius(4.0)
+                            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+                        scroll.container(SCROLL_CLIP_CARD, card, |_| {});
+                    });
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ClipFocusApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // Tab 1 -> 聚焦在普通 NodeFlags::CLIP 容器内的卡片：Focus Adorner 逃逸布局裁剪（clip_idx == CLIP_NONE）。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(LAYOUT_CLIP_CARD));
+    let layout_rings = rt
+        .scene()
+        .focus_adorner_span(LAYOUT_CLIP_CARD)
+        .expect("layout-clipped card must emit Focus Adorner");
+    assert_eq!(layout_rings.len(), 2);
+    assert!(
+        layout_rings.iter().all(|p| p.clip_idx == CLIP_NONE),
+        "Focus Adorner inside plain ClipKind::Layout container must escape layout clip"
+    );
+
+    // Tab 2 -> 聚焦在 ScrollView 内的卡片：Focus Adorner 绑定到 ScrollViewport 裁剪槽（clip_idx != CLIP_NONE）。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.032);
+    assert_eq!(rt.context().focused_raw(), Some(SCROLL_CLIP_CARD));
+    let scroll_rings = rt
+        .scene()
+        .focus_adorner_span(SCROLL_CLIP_CARD)
+        .expect("scroll-clipped card must emit Focus Adorner");
+    assert_eq!(scroll_rings.len(), 2);
+    assert!(
+        scroll_rings.iter().all(|p| p.clip_idx != CLIP_NONE),
+        "Focus Adorner inside ScrollView must bind to ClipKind::ScrollViewport"
+    );
+}
+
+#[test]
+fn settings_expander_sidebar_and_drill_in_card_keyboard_focus_and_activation() {
+    const SIDEBAR_ITEM: u64 = 10_931;
+    const EXPANDER_KEY: u64 = 10_932;
+    const HEADER_CTRL_BTN: u64 = 10_933;
+    const DRILL_CARD_KEY: u64 = 10_934;
+
+    #[derive(Default)]
+    struct SettingsFocusState {
+        expanded: bool,
+        sidebar_clicks: usize,
+        drill_clicks: usize,
+    }
+
+    struct SettingsFocusApp;
+
+    impl Application for SettingsFocusApp {
+        type State = SettingsFocusState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            SettingsFocusState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                if node == EXPANDER_KEY {
+                    state.expanded = !state.expanded;
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+                if node == SIDEBAR_ITEM {
+                    state.sidebar_clicks += 1;
+                    return EventOutcome::stopping(DirtyFlags::PAINT);
+                }
+                if node == DRILL_CARD_KEY {
+                    state.drill_clicks += 1;
+                    return EventOutcome::stopping(DirtyFlags::PAINT);
+                }
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_930, |col| {
+                col.win11_nav_sidebar_item(
+                    SIDEBAR_ITEM,
+                    unbound_widgets::WidgetIcon::None,
+                    "Appearance",
+                    true,
+                );
+                col.settings_expander_with_header_control(
+                    EXPANDER_KEY,
+                    None,
+                    "Advanced Options",
+                    "Expand to view more settings",
+                    state.expanded,
+                    |header_ctrl| {
+                        header_ctrl.button(HEADER_CTRL_BTN, ButtonDesc::label("Reset"));
+                    },
+                    |_body| {},
+                );
+                col.win11_drill_in_card(
+                    DRILL_CARD_KEY,
+                    None,
+                    "Proxy & Network",
+                    "Configure network options",
+                    Some("Auto"),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(SettingsFocusApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 1. Tab -> 侧边栏项，按 Enter 激活。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(SIDEBAR_ITEM));
+    assert!(rt.context().focus_visual(SIDEBAR_ITEM).show_focus_ring);
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    assert_eq!(rt.state().sidebar_clicks, 1);
+
+    // 2. Tab -> SettingsExpander 全宽 Header，生成双层焦点框，按 Space 展开、按 Enter 折叠。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.032);
+    assert_eq!(rt.context().focused_raw(), Some(EXPANDER_KEY));
+    assert!(rt.context().focus_visual(EXPANDER_KEY).show_focus_ring);
+    let exp_rings = rt
+        .scene()
+        .focus_adorner_span(EXPANDER_KEY)
+        .expect("SettingsExpander header must emit Focus Adorner");
+    assert_eq!(exp_rings.len(), 2);
+    let _ = rt.key(AppKey::Space, true, Modifiers::default());
+    let _ = rt.frame(0.048);
+    assert!(
+        rt.state().expanded,
+        "Space on SettingsExpander header must expand"
+    );
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.frame(0.064);
+    assert!(
+        !rt.state().expanded,
+        "Enter on SettingsExpander header must collapse"
+    );
+
+    // 3. Tab -> Header 右侧内嵌的独立交互控件紧随其后作为独立 Tab 停点。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.080);
+    assert_eq!(rt.context().focused_raw(), Some(HEADER_CTRL_BTN));
+
+    // 4. Tab -> 下钻卡片，按 Enter 触发下钻点击。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.096);
+    assert_eq!(rt.context().focused_raw(), Some(DRILL_CARD_KEY));
+    assert!(rt.context().focus_visual(DRILL_CARD_KEY).show_focus_ring);
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    assert_eq!(rt.state().drill_clicks, 1);
+}
+
+#[test]
+fn overlay_close_restores_focus_visibility_strictly_by_input_modality() {
+    const TRIGGER_KEY: u64 = 10_941;
+    const POPUP_SCOPE_KEY: u64 = 10_942;
+    const POPUP_ITEM_KEY: u64 = 10_943;
+
+    #[derive(Default)]
+    struct OverlayRestoreApp;
+
+    impl Application for OverlayRestoreApp {
+        type State = bool;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            false
+        }
+
+        fn reduce(
+            &mut self,
+            open: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::OverlayDismissed { node } if node == POPUP_SCOPE_KEY => {
+                    *open = false;
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, open: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_940, |col| {
+                col.button(TRIGGER_KEY, ButtonDesc::label("Open Menu"));
+                if *open {
+                    col.focus_scope(FocusScope::new(ScopeId::from_raw(POPUP_SCOPE_KEY)), |s| {
+                        s.button(POPUP_ITEM_KEY, ButtonDesc::label("Menu Item"));
+                    });
+                }
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(OverlayRestoreApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 路径 A：鼠标聚焦触发器 -> 打开浮层 -> 关闭浮层 -> 焦点恢复回触发器且 focus_visible == false。
+    let trig_rect = rt.widget_rect(TRIGGER_KEY).expect("trigger laid out");
+    let trig_center = Vec2::new(
+        trig_rect.origin.x + trig_rect.size.x * 0.5,
+        trig_rect.origin.y + trig_rect.size.y * 0.5,
+    );
+    let _ = rt.pointer_down(trig_center, PointerButton::Left);
+    let _ = rt.pointer_up(trig_center, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
+    assert!(!rt.context().focus_visual(TRIGGER_KEY).show_focus_ring);
+
+    *rt.state_mut() = true;
+    rt.open_overlay(
+        OverlayEntry::menu(
+            POPUP_SCOPE_KEY,
+            TRIGGER_KEY,
+            Rect::new(10.0, 60.0, 160.0, 80.0),
+        )
+        .with_focus_scope(ScopeId::from_raw(POPUP_SCOPE_KEY)),
+    );
+    let _ = rt.frame(0.032);
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.048);
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
+    assert!(
+        !rt.context().focus_visual(TRIGGER_KEY).show_focus_ring,
+        "mouse-opened overlay closed must keep focus_visible == false"
+    );
+
+    // 路径 B：键盘聚焦触发器 -> 打开浮层 -> Escape 键盘关闭 -> 焦点恢复回触发器且 focus_visible == true。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.064);
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
+    assert!(rt.context().focus_visual(TRIGGER_KEY).show_focus_ring);
+
+    *rt.state_mut() = true;
+    rt.open_overlay(
+        OverlayEntry::menu(
+            POPUP_SCOPE_KEY,
+            TRIGGER_KEY,
+            Rect::new(10.0, 60.0, 160.0, 80.0),
+        )
+        .with_focus_scope(ScopeId::from_raw(POPUP_SCOPE_KEY)),
+    );
+    let _ = rt.frame(0.080);
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.096);
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
+    assert!(
+        rt.context().focus_visual(TRIGGER_KEY).show_focus_ring,
+        "keyboard-opened overlay closed by Escape must restore focus_visible == true"
+    );
+
+    // 路径 C：键盘聚焦触发器 -> 打开浮层 -> 鼠标点击外部关闭 -> 不残留焦点框（focus_visible == false）。
+    *rt.state_mut() = true;
+    rt.open_overlay(
+        OverlayEntry::menu(
+            POPUP_SCOPE_KEY,
+            TRIGGER_KEY,
+            Rect::new(10.0, 60.0, 160.0, 80.0),
+        )
+        .with_focus_scope(ScopeId::from_raw(POPUP_SCOPE_KEY)),
+    );
+    let _ = rt.frame(0.112);
+    let _ = rt.pointer_down(Vec2::new(700.0, 500.0), PointerButton::Left);
+    let _ = rt.pointer_up(Vec2::new(700.0, 500.0), PointerButton::Left);
+    let _ = rt.frame(0.128);
+    assert!(
+        !rt.context().focus_visual(TRIGGER_KEY).show_focus_ring,
+        "pointer-dismissed overlay must never leave a lingering focus ring"
+    );
+}
+
+// ============================================================================
+// 8. L2/L3 焦点视觉、分层裁剪、贴边轻推与 ZBand 隔离全链路回归矩阵（#1336）
+// ============================================================================
+
+#[test]
+fn focus_visual_dual_layer_theme_accent_isolation_and_pointer_reset_e2e() {
+    use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
+    use unbound_math::color::Color;
+    use unbound_theme::{ThemeKind, ThemeSet, Token};
+
+    // 1. 深/浅主题叠加鲜明系统强调色时，Win11 双层高对比度黑白焦点令牌绝不被强调色覆写。
+    let vivid_accent = Color::from_srgb8(217, 51, 26, 255);
+    let themed = ThemeSet::default_set().with_system_accent(vivid_accent);
+
+    let dark = themed.palette(ThemeKind::Dark);
+    assert_eq!(
+        dark.color(Token::FOCUS_RING),
+        Color::from_srgb8(255, 255, 255, 255),
+        "dark theme outer focus ring must remain pure white under custom system accent"
+    );
+    assert_eq!(
+        dark.color(Token::FOCUS_RING_INNER),
+        Color::from_srgb8(0, 0, 0, 0xB3),
+        "dark theme inner focus ring must remain black under custom system accent"
+    );
+    assert_ne!(dark.color(Token::PRIMARY), dark.color(Token::FOCUS_RING));
+
+    let light = themed.palette(ThemeKind::Light);
+    assert_eq!(
+        light.color(Token::FOCUS_RING),
+        Color::from_srgb8(0, 0, 0, 0xE4),
+        "light theme outer focus ring must remain near-black under custom system accent"
+    );
+    assert_eq!(
+        light.color(Token::FOCUS_RING_INNER),
+        Color::from_srgb8(255, 255, 255, 0xB3),
+        "light theme inner focus ring must remain white under custom system accent"
+    );
+    assert_ne!(light.color(Token::PRIMARY), light.color(Token::FOCUS_RING));
+
+    // 2. Tab 键盘聚焦发射双层 Focus Adorner，鼠标点击立即隐藏并复位 focus_visible。
+    const BTN_KEY: u64 = 10_961;
+    struct SingleBtnApp;
+    impl Application for SingleBtnApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_960, |col| {
+                col.button(BTN_KEY, ButtonDesc::label("Confirm"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(SingleBtnApp, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.0);
+    assert!(rt.scene().focus_adorner_span(BTN_KEY).is_none());
+
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(BTN_KEY));
+    assert!(rt.context().focus_visual(BTN_KEY).show_focus_ring);
+    let span = rt
+        .scene()
+        .focus_adorner_span(BTN_KEY)
+        .expect("keyboard Tab must emit dual-layer Focus Adorner");
+    assert_eq!(span.len(), 2);
+    assert_eq!(span[0].prim_type(), PrimType::Stroke);
+    assert_eq!(
+        PrimFlags(GpuPrimitiveInstance::unpack_type(span[0].prim_type_and_flags).2).sub_element(),
+        SubElement::FocusRing as u8
+    );
+    assert_eq!(
+        span[0].border_token_or_tex,
+        u32::from(Token::FOCUS_RING_INNER.raw())
+    );
+    assert_eq!(span[1].prim_type(), PrimType::Stroke);
+    assert_eq!(
+        PrimFlags(GpuPrimitiveInstance::unpack_type(span[1].prim_type_and_flags).2).sub_element(),
+        SubElement::FocusRing as u8
+    );
+    assert_eq!(
+        span[1].border_token_or_tex,
+        u32::from(Token::FOCUS_RING.raw())
+    );
+
+    let btn_rect = rt.widget_rect(BTN_KEY).expect("button laid out");
+    let center = Vec2::new(
+        btn_rect.origin.x + btn_rect.size.x * 0.5,
+        btn_rect.origin.y + btn_rect.size.y * 0.5,
+    );
+    let _ = rt.pointer_down(center, PointerButton::Left);
+    let _ = rt.pointer_up(center, PointerButton::Left);
+    let _ = rt.frame(0.032);
+    assert!(!rt.context().focus_visual(BTN_KEY).show_focus_ring);
+    assert!(
+        rt.scene().focus_adorner_span(BTN_KEY).is_none(),
+        "pointer click must hide Focus Adorner immediately"
+    );
+}
+
+#[test]
+fn focus_visual_text_input_no_outer_ring_and_composite_slider_bounds_e2e() {
+    use unbound_widgets::{CheckboxDesc, SliderDesc, SwitchDesc};
+
+    const INPUT_KEY: u64 = 10_971;
+    const SWITCH_KEY: u64 = 10_972;
+    const CHECKBOX_KEY: u64 = 10_973;
+    const SLIDER_KEY: u64 = 10_974;
+
+    struct ControlsApp;
+    impl Application for ControlsApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_970, |col| {
+                col.text_input(
+                    INPUT_KEY,
+                    TextInputDesc::new(Rect::ZERO).placeholder("Name"),
+                );
+                col.switch(SWITCH_KEY, SwitchDesc::new(Rect::ZERO, "Dark mode"));
+                col.checkbox(CHECKBOX_KEY, CheckboxDesc::new(Rect::ZERO, "Enable logs"));
+                col.slider(
+                    SLIDER_KEY,
+                    SliderDesc::new(Rect::ZERO, "Volume", 0.5, 0.0, 1.0),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ControlsApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 文本输入家族：键盘聚焦仅显示光标与底部 2px 强调条，不发射外围双层 Focus Adorner。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
+    assert!(
+        rt.scene().focus_adorner_span(INPUT_KEY).is_none(),
+        "TextInput must not emit outer Focus Adorner"
+    );
+
+    // 2. Switch / Checkbox / Slider：发射双层 Focus Adorner，且外框完整包围整控边界。
+    for (key, name) in [
+        (SWITCH_KEY, "Switch"),
+        (CHECKBOX_KEY, "Checkbox"),
+        (SLIDER_KEY, "Slider"),
+    ] {
+        let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+        let _ = rt.frame(0.032);
+        assert_eq!(rt.context().focused_raw(), Some(key));
+        let rect = rt.widget_rect(key).expect("widget laid out");
+        let span = rt
+            .scene()
+            .focus_adorner_span(key)
+            .unwrap_or_else(|| panic!("{name} must emit dual-layer Focus Adorner"));
+        assert_eq!(span.len(), 2, "{name} Focus Adorner must have 2 layers");
+        let outer = span[1];
+        assert!(
+            outer.size[0] >= rect.size.x + 10.0,
+            "{name} outer focus frame width ({}) must enclose full composite rect width ({}) with horizontal margin",
+            outer.size[0],
+            rect.size.x
+        );
+    }
+}
+
+#[test]
+fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e() {
+    use unbound_abi::{Dim, NodeFlags, RawNodeDesc, ZBand};
+    use unbound_gpu::data::{CLIP_NONE, GpuPrimitiveInstance, PrimFlags, SubElement};
+    use unbound_widgets::SelectDesc;
+
+    const LAYOUT_CLIP_CONTAINER: u64 = 10_981;
+    const FLUSH_SELECT_KEY: u64 = 10_982;
+    const SCROLL_KEY: u64 = 10_983;
+    const SCROLL_TOP_BTN: u64 = 10_984;
+    const POPUP_SCOPE_KEY: u64 = 10_985;
+
+    struct ClipZBandApp;
+    impl Application for ClipZBandApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            let root = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(420.0))
+                .height(Dim::px(360.0))
+                .gap(16.0);
+            view.container(10_980, root, |col| {
+                // 1. 贴边布局裁剪容器（ClipKind::Layout）：内部 Select 紧贴容器边缘，Focus Adorner 须逃逸裁剪。
+                let clip_box = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(220.0))
+                    .height(Dim::px(40.0))
+                    .flags(NodeFlags::CLIP);
+                col.container(LAYOUT_CLIP_CONTAINER, clip_box, |clipped| {
+                    clipped.select(
+                        FLUSH_SELECT_KEY,
+                        SelectDesc::new(Rect::ZERO, vec!["System".to_owned(), "Light".to_owned()]),
+                    );
+                });
+
+                // 2. 滚动视口容器（ClipKind::ScrollViewport）：贴顶按钮触发轻推并继承滚动裁剪，滚出视口即被裁剪。
+                let scroll_box = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(260.0))
+                    .height(Dim::px(80.0))
+                    .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+                col.scroll_view_with(SCROLL_KEY, scroll_box, true, |scroll| {
+                    scroll.button(SCROLL_TOP_BTN, ButtonDesc::label("Top Scrolled Button"));
+                    for i in 0..8u64 {
+                        scroll.button(10_990 + i, ButtonDesc::label(format!("Filler Row {i}")));
+                    }
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ClipZBandApp, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 聚焦贴边布局裁剪容器内的 Select：Focus Adorner 逃逸 ClipKind::Layout（clip_idx == CLIP_NONE）。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(FLUSH_SELECT_KEY));
+    let select_span = rt
+        .scene()
+        .focus_adorner_span(FLUSH_SELECT_KEY)
+        .expect("Select inside ClipKind::Layout must emit Focus Adorner");
+    assert_eq!(select_span.len(), 2);
+    assert_eq!(
+        select_span[1].clip_idx, CLIP_NONE,
+        "Focus Adorner must escape non-scroll ClipKind::Layout"
+    );
+
+    // 2. 打开 Popup 浮层时，Flow 层 Focus Adorner 的 Z 值仍严格封顶在 ZBand::Flow 内，绝不穿透 Popup/Modal。
+    rt.open_overlay(
+        OverlayEntry::menu(
+            POPUP_SCOPE_KEY,
+            FLUSH_SELECT_KEY,
+            Rect::new(0.0, 44.0, 220.0, 120.0),
+        )
+        .with_focus_scope(ScopeId::from_raw(POPUP_SCOPE_KEY)),
+    );
+    let _ = rt.frame(0.032);
+    for prim in &rt.scene().primitives {
+        if PrimFlags(GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags).2).sub_element()
+            == SubElement::FocusRing as u8
+        {
+            let depth = prim.depth_u16();
+            assert!(
+                depth <= ZBand::Flow.max(),
+                "Flow-layer Focus Adorner depth ({depth}) must stay inside ZBand::Flow (<= {}) and never pierce Popup ({})",
+                ZBand::Flow.max(),
+                ZBand::Popup.base()
+            );
+        }
+    }
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.048);
+
+    // 3. Tab 至滚动视口顶部贴边按钮：继承滚动视口裁剪（clip_idx != CLIP_NONE）并贴边轻推保持外框不越出视口顶沿。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.064);
+    assert_eq!(rt.context().focused_raw(), Some(SCROLL_TOP_BTN));
+    let scroll_rect = rt
+        .widget_rect(SCROLL_KEY)
+        .expect("scroll viewport laid out");
+    let scroll_span = rt
+        .scene()
+        .focus_adorner_span(SCROLL_TOP_BTN)
+        .expect("Button inside ScrollViewport must emit Focus Adorner");
+    assert_eq!(scroll_span.len(), 2);
+    assert_ne!(
+        scroll_span[1].clip_idx, CLIP_NONE,
+        "Focus Adorner inside ScrollViewport must inherit scroll clip"
+    );
+    assert!(
+        scroll_span[1].local_pos[1] >= scroll_rect.origin.y - 0.5,
+        "flush-top Focus Adorner ({}) must be nudged inside ScrollViewport top ({})",
+        scroll_span[1].local_pos[1],
+        scroll_rect.origin.y
+    );
+}

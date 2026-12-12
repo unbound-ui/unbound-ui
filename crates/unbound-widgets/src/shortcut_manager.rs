@@ -18,7 +18,7 @@ use unbound_theme::Token;
 
 use crate::hotkey_input::HotkeyInputState;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface};
 use crate::shortcut_hint::{emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
@@ -1192,14 +1192,9 @@ where
         cur_y += desc.row_height + 4.0;
     }
 
-    primitives.push(focus_ring(
-        desc.rect,
-        PANEL_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z + 5,
-        control.focused,
-    ));
+    if control.focus_visible {
+        out.focus_visual = Some(crate::FocusVisualSpec::standard(desc.rect, PANEL_RADIUS));
+    }
 
     out.primitives = primitives;
     out.payloads = payloads;

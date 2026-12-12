@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -247,15 +247,6 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
         &mut payloads,
     );
 
-    primitives.push(focus_ring(
-        desc.rect,
-        BOX_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
-
     WidgetOutput {
         primitives,
         payloads,
@@ -269,6 +260,8 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
         }),
         a11y: Some(A11yNode::new(Role::CheckBox, desc.title.clone(), desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual: (state.focus_visible && !disabled)
+            .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),
         ..Default::default()
     }
 }
@@ -305,6 +298,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

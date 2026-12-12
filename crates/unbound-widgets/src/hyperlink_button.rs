@@ -13,7 +13,7 @@ use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface};
+use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 链接按钮的标准控件高度。对齐 WinUI `HyperlinkButton` 的 32px。
@@ -134,14 +134,8 @@ pub fn emit_hyperlink_button(
     // 槽位始终写入，仅令牌随状态变化，确保图元数量恒定。
     primitives.push(surface(rect, HYPERLINK_RADIUS, fill, z));
     emit_glyphs(glyphs, ink, z + 1, &mut primitives, &mut payloads);
-    primitives.push(focus_ring(
-        rect,
-        HYPERLINK_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        z + 2,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, HYPERLINK_RADIUS));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
@@ -165,6 +159,7 @@ pub fn emit_hyperlink_button(
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -299,6 +294,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

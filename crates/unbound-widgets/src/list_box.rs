@@ -13,7 +13,7 @@ use unbound_theme::Token;
 
 use crate::ergonomics::TextCtx;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::shortcut_hint::{
     emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
 };
@@ -428,14 +428,8 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         &mut primitives,
         &mut payloads,
     );
-    primitives.push(focus_ring(
-        rect,
-        LIST_BOX_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        z + 4,
-        control.focused && !disabled,
-    ));
+    let focus_visual = (control.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(rect, LIST_BOX_RADIUS));
 
     let mut out = WidgetOutput {
         primitives,
@@ -454,6 +448,7 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 .disabled(disabled),
         ),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     };
 
@@ -585,6 +580,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };
@@ -633,6 +629,6 @@ mod tests {
             ],
         );
         let narrow_out = emit_list_box(1, &narrow, ControlState::default(), &mut []);
-        assert_eq!(narrow_out.primitives.len(), 6);
+        assert_eq!(narrow_out.primitives.len(), 5);
     }
 }

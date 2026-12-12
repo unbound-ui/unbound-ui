@@ -2,20 +2,20 @@
 //!
 //! 本模块不感知任何 3D 相机、网格、光照或着色模式，仅提供：
 //! - [`CustomViewportDesc`]：声明外部 GPU 视口尺寸、圆角、边框、渲染缩放、绑定纹理槽位与声明式输入仲裁标志；
-//! - [`emit_custom_viewport`]：在全部 24 种 [`ControlState`] 组合下发射恒定 3 个图元
-//!   （内容纹理/占位表面、边框描边、焦点环），同时输出命中区域与无障碍节点。
+//! - [`emit_custom_viewport`]：在全部 24 种 [`ControlState`] 组合下发射恒定 2 个图元
+//!   （内容纹理/占位表面、边框描边），按 `focus_visible` 声明式上报 [`FocusVisualSpec`]，同时输出命中区域与无障碍节点。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 pub use unbound_gpu::{ViewportId, clamp_render_scale, compute_viewport_physical_extent};
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_math::{Rect, Vec2, f16};
+use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, instance};
+use crate::primitive::instance;
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, FocusVisualSpec, PointerPhase, WidgetOutput};
 
 /// 通用外部 GPU 视口默认圆角半径（对齐 WinUI `OverlayCornerRadius = 8px`）。
 pub const CUSTOM_VIEWPORT_RADIUS: f32 = 8.0;
@@ -207,10 +207,11 @@ impl<'a> CustomViewportDesc<'a> {
 /// 发射领域无关通用外部 GPU 视口容器的图元、命中区域与无障碍节点。
 ///
 /// 退化矩形（宽高 `<= 0.0` 或包含非有限值）直接返回空输出；
-/// 其余情形在全部 24 种 [`ControlState`] 组合下恒定输出 3 个图元：
+/// 其余情形在全部 24 种 [`ControlState`] 组合下恒定输出 2 个图元：
 /// 1. 绑定纹理图像或占位圆角背景；
-/// 2. 响应悬停/按下/禁用状态的边框描边；
-/// 3. 键盘焦点环（通过不透明度显隐）。
+/// 2. 响应悬停/按下/禁用状态的边框描边。
+///
+/// 键盘焦点框通过 `focus_visual`（[`FocusVisualSpec`]）声明式交由 Focus Adorner Pass 绘制。
 #[must_use]
 pub fn emit_custom_viewport(
     node: u64,
@@ -235,9 +236,8 @@ pub fn emit_custom_viewport(
     };
     let z_content = desc.z;
     let z_border = desc.z.saturating_add(1);
-    let z_focus = desc.z.saturating_add(2);
 
-    let mut primitives = Vec::with_capacity(3);
+    let mut primitives = Vec::with_capacity(2);
     let mut payloads = Vec::with_capacity(1);
 
     // 1. 内容层：已绑定纹理槽位时发射 `PrimType::Image`，否则发射占位圆角表面。
@@ -317,18 +317,6 @@ pub fn emit_custom_viewport(
     border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_border, opacity);
     primitives.push(border);
 
-    // 3. 焦点环：始终发射，仅按聚焦状态切换不透明度。
-    let mut ring = focus_ring(
-        rect,
-        desc.radius[0],
-        Token::FOCUS_RING,
-        2.0,
-        z_focus,
-        state.focused && !state.disabled,
-    );
-    ring.corner_radii = f16::pack_radii(desc.radius);
-    primitives.push(ring);
-
     let hit = (desc.interactive && !state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
@@ -343,12 +331,16 @@ pub fn emit_custom_viewport(
         a11y = a11y.clickable();
     }
 
+    let focus_visual = (desc.interactive && state.focus_visible && !state.disabled)
+        .then(|| FocusVisualSpec::standard(rect, desc.radius[0]));
+
     WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: desc.interactive && !state.disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -379,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn emit_custom_viewport_emits_constant_three_primitives_across_states() {
+    fn emit_custom_viewport_emits_constant_two_primitives_and_focus_visual_across_states() {
         let rect = Rect::new(10.0, 20.0, 320.0, 200.0);
         let desc = CustomViewportDesc::new(ViewportId::new(3))
             .with_texture_slot(Some(42))
@@ -395,11 +387,12 @@ mod tests {
                     let state = ControlState {
                         phase,
                         focused,
+                        focus_visible: focused,
                         disabled,
                         ..ControlState::default()
                     };
                     let out = emit_custom_viewport(77, rect, &desc, state);
-                    assert_eq!(out.primitives.len(), 3);
+                    assert_eq!(out.primitives.len(), 2);
                     assert_eq!(out.primitives[0].prim_type(), PrimType::Image);
                     assert_eq!(out.primitives[0].border_token_or_tex, 42);
                     assert_eq!(out.hit.is_some(), !disabled);
@@ -407,6 +400,7 @@ mod tests {
                         assert_eq!(hit.layer, PUBLIC_CONTROL_LAYER);
                     }
                     assert_eq!(out.focusable, !disabled);
+                    assert_eq!(out.focus_visual.is_some(), focused && !disabled);
                 }
             }
         }
@@ -425,7 +419,7 @@ mod tests {
             &desc,
             ControlState::default(),
         );
-        assert_eq!(placeholder.primitives.len(), 3);
+        assert_eq!(placeholder.primitives.len(), 2);
         assert_eq!(placeholder.primitives[0].prim_type(), PrimType::RoundedRect);
     }
 

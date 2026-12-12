@@ -14,9 +14,7 @@ use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::{
-    cubic_bezier_stroke, dashed_line_stroke, focus_ring, instance, outlined, surface,
-};
+use crate::primitive::{cubic_bezier_stroke, dashed_line_stroke, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -450,14 +448,8 @@ pub fn emit_curve_editor(
         ));
     }
 
-    primitives.push(focus_ring(
-        rect.inflate(3.0),
-        11.0,
-        Token::FOCUS_RING,
-        2.0,
-        desc.z,
-        control.focused,
-    ));
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, 8.0));
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
@@ -475,6 +467,7 @@ pub fn emit_curve_editor(
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
+        focus_visual,
         ..Default::default()
     }
 }

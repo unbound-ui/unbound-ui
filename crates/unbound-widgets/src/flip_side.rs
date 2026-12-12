@@ -10,7 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -193,14 +193,8 @@ pub fn emit_flip_side_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let quads = shape(active_text, origin, FACE_FONT_SIZE);
     emit_glyphs(&quads, text_color, glyph_z, &mut primitives, &mut payloads);
 
-    primitives.push(focus_ring(
-        desc.rect,
-        CARD_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(4),
-        state.focused && !disabled,
-    ));
+    let focus_visual = (state.focus_visible && !disabled)
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, CARD_RADIUS));
 
     WidgetOutput {
         primitives,
@@ -215,6 +209,7 @@ pub fn emit_flip_side_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         }),
         a11y: Some(A11yNode::new(Role::Group, desc.label.clone(), desc.rect).disabled(disabled)),
         focusable: !disabled,
+        focus_visual,
         ..Default::default()
     }
 }
@@ -249,6 +244,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

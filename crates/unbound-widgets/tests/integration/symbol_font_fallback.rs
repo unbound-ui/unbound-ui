@@ -52,6 +52,7 @@ fn all_control_states() -> Vec<ControlState> {
                     states.push(ControlState {
                         phase,
                         focused,
+                        focus_visible: focused,
                         disabled,
                         selected,
                     });
@@ -261,7 +262,7 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
                     p.prim_type() != PrimType::Glyph && p.prim_type() != PrimType::GlyphColor
                 })
                 .count();
-            assert_eq!(non_glyph, 5);
+            assert_eq!(non_glyph, 4);
             icon_ctx.resolve_widget_output(&mut out);
             assert_payload_indices_in_bounds(&out);
             disabled_policy_counts.push(out.primitives.len());
@@ -307,9 +308,9 @@ fn rating_emits_star_vectors_and_keeps_24_state_invariant() {
             let mut with_text = render_rating_with_text(1, &desc, control, text_ctx);
 
             // 3.5 分在 allow_half=true 下产生 4 枚实心星 + 1 枚空心星延迟图标指令，
-            // 外加底板与焦点环各 1 枚基础图元。
-            assert_eq!(direct.primitives.len(), 2);
-            assert_eq!(with_text.primitives.len(), 2);
+            // 外加底板 1 枚基础图元（焦点框由声明式 FocusVisualSpec 承担）。
+            assert_eq!(direct.primitives.len(), 1);
+            assert_eq!(with_text.primitives.len(), 1);
             assert_eq!(direct.icons.len(), 5);
             assert_eq!(with_text.icons.len(), 5);
             let filled_count = direct
@@ -330,8 +331,8 @@ fn rating_emits_star_vectors_and_keeps_24_state_invariant() {
 
             assert_payload_indices_in_bounds(&direct);
             assert_payload_indices_in_bounds(&with_text);
-            assert_eq!(direct.primitives.len(), 7);
-            assert_eq!(with_text.primitives.len(), 7);
+            assert_eq!(direct.primitives.len(), 6);
+            assert_eq!(with_text.primitives.len(), 6);
 
             direct_counts.push(direct.primitives.len());
             with_text_counts.push(with_text.primitives.len());
@@ -355,8 +356,8 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
         let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
 
         // 固定非字形基数：外框 2 + 头部分隔线 1 + 标题底板 1 + 上下翻页按钮底板 2 +
-        // 42 格 × 4 恒定层（168）+ 外框焦点环 1 = 175。
-        let expected_base_non_glyph = 175;
+        // 42 格 × 3 恒定层（126）= 132（外框与单元格焦点均由声明式 FocusVisualSpec 承担）。
+        let expected_base_non_glyph = 132;
 
         // 1. 强制回退路径（Disabled）：上下翻页按钮回退至 FluentIcon::ChevronUp / ChevronDown，
         //    无缺字、载荷索引有效且 24 态图元数量恒定。
