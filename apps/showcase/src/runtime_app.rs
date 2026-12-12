@@ -19,7 +19,6 @@ use unbound_app::{
 };
 use unbound_backdrop::{BackdropSource, MaterialKind};
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
-use unbound_icons::IconAtlasFormat;
 use unbound_input::FocusCause;
 use unbound_platform::{
     Modifiers, PlatformKey, TrayConfig, TrayEvent, TrayNotificationSeverity, TrayThemeMode,
@@ -677,7 +676,7 @@ impl Application for GalleryApp {
             || uv_changed
             || self.needs_rebuild(viewport, &inter, view.ctx.force)
         {
-            self.rebuild(viewport, inter);
+            self.rebuild_with_icon_atlas(viewport, inter, view.icon_atlas_mut());
         }
         let collector = view.collector();
         // 外壳场景自带从 0 起算的载荷 / 变换 / 裁剪索引；收集器里已经压入了
@@ -792,8 +791,8 @@ impl Application for GalleryApp {
             );
         }
 
-        // 将展厅自持的演示资产纹理、字形缓存与图标图集待上传批次统一汇入 `FrameReport::atlas_uploads`，
-        // 由 `MultiWindowCoordinator` 自动分窗口提交至共享设备上的对应 `AtlasSet`。
+        // 将展厅自持的演示资产纹理与字形缓存待上传批次统一汇入 `FrameReport::atlas_uploads`；
+        // 图标统一经 `view.icon_atlas_mut()` 光栅化至运行时单一 `IconAtlas`（ADR-0078），由 `AppRuntime::frame` 自动汇聚上传。
         let demo_uploads = self.state.demo.take_asset_uploads();
         let glyph_uploads = self.labels.cache.take_updates().into_iter().map(|update| {
             let kind = match update.target {
@@ -810,29 +809,7 @@ impl Application for GalleryApp {
                 data: update.data,
             }
         });
-        let icon_uploads = self
-            .labels
-            .icon_atlas
-            .take_pending_uploads()
-            .into_iter()
-            .map(|upload| AtlasUpload {
-                kind: match upload.format {
-                    IconAtlasFormat::R8 => AtlasKind::R8,
-                    IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
-                },
-                layer: upload.layer,
-                x: upload.x,
-                y: upload.y,
-                width: upload.width,
-                height: upload.height,
-                data: upload.data,
-            });
-        view.push_atlas_uploads(
-            demo_uploads
-                .into_iter()
-                .chain(glyph_uploads)
-                .chain(icon_uploads),
-        );
+        view.push_atlas_uploads(demo_uploads.into_iter().chain(glyph_uploads));
     }
 }
 

@@ -17,7 +17,7 @@ use unbound_app::{
     WindowBackdropMaterial, WindowCommand,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
-use unbound_icons::{FluentIcon, IconAtlasFormat};
+use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, HitRegion, PointerButton};
 use unbound_math::Rect;
 use unbound_platform::WindowConfig;
@@ -1146,11 +1146,15 @@ impl StandaloneDemoApp {
         }
     }
 
-    fn rebuild_scene(&mut self, viewport: (f32, f32), view: &ViewBuilder<'_>) {
+    fn rebuild_scene(&mut self, viewport: (f32, f32), view: &mut ViewBuilder<'_>) {
         self.last_viewport = viewport;
+        let focused = view.ctx.focused;
+        let hovered = view.ctx.hovered;
+        let pressed = view.ctx.pressed;
+        let high_contrast = view.ctx.theme == unbound_theme::ThemeKind::HighContrast;
+        let backdrop_active = view.ctx.backdrop_active;
         let mut labels = self.labels.take().unwrap_or_default();
         labels.set_raster_scale(self.effective_scale);
-        labels.begin_icon_frame();
         let pal = palette();
         let mut scene = Gallery::new();
         let mut canvas = Canvas::new(
@@ -1158,18 +1162,19 @@ impl StandaloneDemoApp {
             &mut labels,
             &pal,
             viewport,
-            view.ctx.focused,
-            view.ctx.hovered,
-            view.ctx.pressed,
+            focused,
+            hovered,
+            pressed,
             self.effective_scale,
             true,
         )
-        .with_high_contrast(view.ctx.theme == unbound_theme::ThemeKind::HighContrast);
+        .with_shared_icon_atlas(view.icon_atlas_mut())
+        .with_high_contrast(high_contrast);
 
         let full = Rect::new(0.0, 0.0, viewport.0, viewport.1);
         let bg_fill = if self.kind == StandaloneDemoKind::WindowChrome
             && self.backdrop != WindowBackdropMaterial::None
-            && view.ctx.backdrop_active
+            && backdrop_active
         {
             0
         } else {
@@ -1203,7 +1208,7 @@ impl StandaloneDemoApp {
             StandaloneDemoKind::Workbench => self.draw_workbench_stage(&mut canvas, stage_rect),
             StandaloneDemoKind::Docking => self.draw_docking_stage(&mut canvas, stage_rect),
             StandaloneDemoKind::WindowChrome => {
-                self.draw_window_chrome_stage(&mut canvas, stage_rect, view.ctx.backdrop_active);
+                self.draw_window_chrome_stage(&mut canvas, stage_rect, backdrop_active);
             }
         }
 
@@ -2534,23 +2539,7 @@ impl Application for StandaloneDemoApp {
                     data: update.data,
                 }
             });
-            let icon_uploads = labels
-                .icon_atlas
-                .take_pending_uploads()
-                .into_iter()
-                .map(|upload| AtlasUpload {
-                    kind: match upload.format {
-                        IconAtlasFormat::R8 => AtlasKind::R8,
-                        IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
-                    },
-                    layer: upload.layer,
-                    x: upload.x,
-                    y: upload.y,
-                    width: upload.width,
-                    height: upload.height,
-                    data: upload.data,
-                });
-            view.push_atlas_uploads(glyph_uploads.chain(icon_uploads));
+            view.push_atlas_uploads(glyph_uploads);
         }
     }
 }
