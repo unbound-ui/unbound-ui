@@ -76,11 +76,13 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 提供线程局部复用的占位 [`TextCtx`]，供纯几何生产级标题栏原语发射使用。
+/// 提供线程局部复用的零扫盘占位 [`TextCtx`]，供纯几何生产级标题栏原语发射使用。
+///
+/// 使用 [`unbound_text::TextEngine::empty`] 避免触发系统字体加载或重复扫盘。
 fn with_scratch_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
     thread_local! {
         static SCRATCH: RefCell<(unbound_text::TextEngine, unbound_text::GlyphCache)> =
-            RefCell::new((unbound_text::TextEngine::new(), unbound_text::GlyphCache::new()));
+            RefCell::new((unbound_text::TextEngine::empty(), unbound_text::GlyphCache::new()));
     }
     SCRATCH.with(|cell| {
         let mut guard = cell.borrow_mut();
@@ -406,5 +408,19 @@ mod tests {
             fixed_width_shaper(8.0),
         );
         assert_eq!(ultra_narrow_out.primitives.len(), 10 + 3);
+    }
+
+    #[test]
+    fn scratch_text_ctx_does_not_trigger_system_font_scan() {
+        let before = unbound_text::shared_font_stats();
+        let desc = TitleBarWidgetDesc::default_parity(Rect::new(0.0, 0.0, 360.0, 36.0));
+        let out = emit_title_bar_widget(7, &desc, ControlState::default());
+        assert_eq!(out.primitives.len(), 10);
+        let after = unbound_text::shared_font_stats();
+        assert_eq!(
+            before.map(|s| (s.core_load_count, s.full_scan_count)),
+            after.map(|s| (s.core_load_count, s.full_scan_count)),
+            "TitleBarWidget pure-geometry scratch context must never trigger system font loading"
+        );
     }
 }

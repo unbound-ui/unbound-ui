@@ -4,7 +4,8 @@
 //!
 //! | 模块 | 职责 |
 //! | :--- | :--- |
-//! | [`shaping`] | `cosmic-text` 塑形 + 一级塑形缓存 + 二级换行缓存 |
+//! | [`shared_font_db`] | 进程级共享字体库、核心 UI 字体直通冷启（`<5 ms`）与后台全量补全 |
+//! | [`shaping`] | `cosmic-text` 塑形 + 一级塑形缓存 + 二级换行缓存 + 缺字回退精准标脏重排 |
 //! | [`atlas`] | `Atlas_R8`（每个字形 8 个亚像素相位）+ `Atlas_RGBA8`，分页式，按帧 LRU 淘汰 |
 //! | [`glyph`] | 光栅化、图集驻留管理与四边形图元发射 |
 //! | [`settings`] | 渲染设置纯值结构收敛与三档失效判定模型 |
@@ -39,6 +40,7 @@ pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod shaping;
+pub mod shared_font_db;
 pub mod syntax;
 
 pub use atlas::{
@@ -74,6 +76,10 @@ pub use shaping::{
     PositionedGlyph, ShapedText, SpanColor, SymbolFontPolicy, TextCacheStats, TextEngine, TextLine,
     TextSpan, TextStyle, WINDOWS_SYMBOL_FALLBACKS, WrappedText, cjk_family_for_locale,
 };
+pub use shared_font_db::{
+    FontLoadState, FontSyncOutcome, SharedFontDb, SharedFontStats, global_shared_font_db,
+    on_full_fonts_ready, shared_font_stats, trigger_background_font_scan,
+};
 
 // 亚像素相位档位运行期可切与整表失效支持。
 
@@ -86,5 +92,6 @@ mod tests {
         let _ = DistanceFieldMode::Off;
         let _ = BlendSpace::Srgb;
         let _ = LayerMode::Direct;
+        let _ = FontLoadState::CoreOnly;
     }
 }
