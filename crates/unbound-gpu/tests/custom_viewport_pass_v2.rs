@@ -337,7 +337,9 @@ impl CustomViewportPass for TwoPhasePass {
         // SAFETY: 设备已空闲，映射读取 `pre_render` 写入的哨兵值并释放资源。
         unsafe {
             if let Some(mem) = self.staging_mem
-                && let Ok(ptr) = dev.device.map_memory(mem, 0, 16, vk::MemoryMapFlags::empty())
+                && let Ok(ptr) = dev
+                    .device
+                    .map_memory(mem, 0, 16, vk::MemoryMapFlags::empty())
             {
                 let word = *(ptr.cast::<u32>());
                 *self.readback_marker.lock().expect("lock") = word;
@@ -369,7 +371,7 @@ impl CustomViewportPass for TwoPhasePass {
             // SAFETY: `pre_render` 位于 Dynamic Rendering Pass 之外，可安全录制传输与同步屏障。
             unsafe {
                 ctx.device.cmd_fill_buffer(ctx.cmd, buf, 0, 16, marker);
-                ctx.khr_synchronization2.cmd_pipeline_barrier2(
+                ctx.device.cmd_pipeline_barrier2(
                     ctx.cmd,
                     &vk::DependencyInfo::default().memory_barriers(&mem_barrier),
                 );
@@ -519,9 +521,8 @@ impl CustomViewportPass for ExternalGraphPass {
 
         // SAFETY: `ExternalGraph` 模式下宿主未开启 Dynamic Rendering，由外部 Pass 自行起止。
         unsafe {
-            ctx.khr_dynamic_rendering
-                .cmd_begin_rendering(ctx.cmd, &info);
-            ctx.khr_dynamic_rendering.cmd_end_rendering(ctx.cmd);
+            ctx.device.cmd_begin_rendering(ctx.cmd, &info);
+            ctx.device.cmd_end_rendering(ctx.cmd);
         }
     }
 }

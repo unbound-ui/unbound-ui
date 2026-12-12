@@ -373,9 +373,7 @@ impl Viewport3DManager {
             pass.on_attach(&dev)?;
             let was_detached = existing.detached;
             let old_kind = core::mem::replace(&mut existing.kind, ViewportPassKind::Custom(pass));
-            if !was_detached
-                && let ViewportPassKind::Custom(mut old_pass) = old_kind
-            {
+            if !was_detached && let ViewportPassKind::Custom(mut old_pass) = old_kind {
                 gpu.wait_idle();
                 old_pass.on_detach(&dev);
             }
@@ -433,9 +431,7 @@ impl Viewport3DManager {
             let was_detached = existing.detached;
             let old_kind =
                 core::mem::replace(&mut existing.kind, ViewportPassKind::BuiltInMesh(params));
-            if !was_detached
-                && let ViewportPassKind::Custom(mut old_pass) = old_kind
-            {
+            if !was_detached && let ViewportPassKind::Custom(mut old_pass) = old_kind {
                 gpu.wait_idle();
                 let dev = ViewportDeviceContext::new(gpu, pipelines.set_layout);
                 old_pass.on_detach(&dev);
@@ -1011,10 +1007,6 @@ impl Viewport3DManager {
     }
 
     /// 按 [`ViewportId`] 确定性升序录制全部活跃的离屏 3D 视口自定义 Pass。
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal viewport manager pass recording forwarding"
-    )]
     pub(crate) fn record_passes(
         &mut self,
         gpu: &Gpu,
@@ -1132,10 +1124,9 @@ impl Viewport3DManager {
 
             if is_external_graph {
                 if let ViewportPassKind::Custom(pass) = &mut entry.kind {
-                    let (msaa_color_image, msaa_color_view) =
-                        att.msaa_color.map_or((None, None), |(img, _, view)| {
-                            (Some(img), Some(view))
-                        });
+                    let (msaa_color_image, msaa_color_view) = att
+                        .msaa_color
+                        .map_or((None, None), |(img, _, view)| (Some(img), Some(view)));
                     let ctx = ViewportPassContext {
                         device,
                         cmd,
@@ -1249,10 +1240,9 @@ impl Viewport3DManager {
 
                 match &mut entry.kind {
                     ViewportPassKind::Custom(pass) => {
-                        let (msaa_color_image, msaa_color_view) =
-                            att.msaa_color.map_or((None, None), |(img, _, view)| {
-                                (Some(img), Some(view))
-                            });
+                        let (msaa_color_image, msaa_color_view) = att
+                            .msaa_color
+                            .map_or((None, None), |(img, _, view)| (Some(img), Some(view)));
                         let ctx = ViewportPassContext {
                             device,
                             cmd,
