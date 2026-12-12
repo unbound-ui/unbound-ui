@@ -141,6 +141,7 @@ pub mod settings;
 pub mod settings_archetypes;
 pub(crate) mod shell_context_menu;
 pub mod splash;
+pub mod startup_trace;
 pub mod state_store;
 pub mod telemetry;
 pub mod testing;
@@ -296,6 +297,14 @@ pub use settings::{
     SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
     SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
     overflow_menu_popup_key, select_option_key, select_popup_key,
+};
+pub use startup_trace::{
+    ARG_EXIT_AFTER_FIRST_PRESENT, ARG_STARTUP_TRACE, ENV_EXIT_AFTER_FIRST_PRESENT,
+    ENV_STARTUP_TRACE, StartupClock, StartupMilestone, StartupTrace, StartupTraceConfig,
+    StartupTraceReport, SystemStartupClock, linux_process_elapsed_duration,
+    parse_linux_proc_stat_starttime_ticks, parse_linux_proc_uptime_secs,
+    parse_startup_trace_config_from, query_os_process_start_offset, strip_startup_trace_args,
+    windows_filetime_elapsed_duration,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
