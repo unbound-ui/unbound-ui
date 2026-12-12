@@ -1829,3 +1829,69 @@ fn action_decoder_decodes_bg_blur_presets_and_updates_state() {
         assert!((state.background.blur_strength - expected_blur).abs() < 1e-6);
     }
 }
+
+#[test]
+fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate() {
+    let mut state = SettingsState::default();
+    state.appearance.backdrop = BackdropPreferenceKind::Mica;
+    state.background.mode = BackgroundMode::FollowDesktop;
+
+    // 高对比度主题下即使系统透明开启且处于 FollowDesktop，窗口后景也必须降级为 None。
+    assert_eq!(
+        state.effective_window_backdrop(ThemeKind::HighContrast, true),
+        unbound_platform::WindowBackdropMaterial::None
+    );
+    // 系统关闭透明效果时，窗口后景必须降级为 None。
+    assert_eq!(
+        state.effective_window_backdrop(ThemeKind::Dark, false),
+        unbound_platform::WindowBackdropMaterial::None
+    );
+
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    ctx.set_transparency_enabled(true);
+    state.appearance.theme = ThemePreference::HighContrast;
+    super::event::apply_settings_to_context(&state, &mut ctx, false, None);
+    assert_eq!(ctx.theme, ThemeKind::HighContrast);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::None)
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+
+    state.appearance.theme = ThemePreference::Dark;
+    ctx.set_transparency_enabled(false);
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.theme, ThemeKind::Dark);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::None)
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+}
+
+#[test]
+fn action_decoder_decodes_kind_bg_blur_preset_keys() {
+    use super::view::{
+        BG_BLUR_PRESETS, KIND_BG_BLUR_PRESET, SettingsActionDecoder, encode_action_key,
+    };
+
+    let registry = SettingsRegistry::with_default_modules();
+    let mut state = SettingsState::default();
+    state.background.mode = BackgroundMode::Picture;
+    let mut view_state = SettingsViewState::default();
+
+    for (idx, &expected_blur) in BG_BLUR_PRESETS.iter().enumerate() {
+        let key = encode_action_key(KIND_BG_BLUR_PRESET, idx as u32);
+        let ev = SettingsActionDecoder::decode(key, &state, &mut view_state, &registry);
+        let Some(SettingsEvent::BackgroundChanged(next_bg)) = ev else {
+            panic!("expected BackgroundChanged for KIND_BG_BLUR_PRESET idx {idx}");
+        };
+        assert!((next_bg.blur_strength - expected_blur).abs() < 1e-6);
+        apply_event(&mut state, &SettingsEvent::BackgroundChanged(next_bg));
+        assert!((state.background.blur_strength - expected_blur).abs() < 1e-6);
+    }
+
+    // 越界 payload 必须安全返回 None。
+    let oob = encode_action_key(KIND_BG_BLUR_PRESET, BG_BLUR_PRESETS.len() as u32);
+    assert!(SettingsActionDecoder::decode(oob, &state, &mut view_state, &registry).is_none());
+}

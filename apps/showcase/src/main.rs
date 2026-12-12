@@ -1146,20 +1146,15 @@ impl PlatformApp for Showcase {
                 // 只读 OS `EnableTransparency` 信号：仅驱动运行时降级闸门与窗口后景，绝不改写用户已保存的偏好。
                 self.shell_mut().state.system_transparency_enabled = enabled;
                 self.app.context_mut().set_transparency_enabled(enabled);
-                let backdrop = self.shell().state.settings_state.appearance.backdrop;
-                let allow_backdrop =
-                    enabled && self.app.context().theme != unbound_theme::ThemeKind::HighContrast;
-                self.shell_mut().state.backdrop_selection.material = if allow_backdrop {
-                    showcase::pages::settings::map_backdrop_material(backdrop)
-                } else {
-                    unbound_backdrop::MaterialKind::None
-                };
-                self.app.context_mut().set_backdrop(Some(
-                    unbound_settings::backdrop_preference_to_window_backdrop(
-                        backdrop,
-                        allow_backdrop,
-                    ),
-                ));
+                let theme = self.app.context().theme;
+                let (material, window_backdrop) =
+                    showcase::pages::settings::resolve_showcase_effective_backdrop(
+                        &self.shell().state.settings_state,
+                        theme,
+                        enabled,
+                    );
+                self.shell_mut().state.backdrop_selection.material = material;
+                self.app.context_mut().set_backdrop(Some(window_backdrop));
                 self.app.invalidate();
             }
             PlatformEvent::FileHover(ev) => {

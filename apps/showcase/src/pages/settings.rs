@@ -13,13 +13,16 @@ use unbound_app::{AppContext, Locale, ViewBuilder, mix_key};
 use unbound_backdrop::MaterialKind;
 use unbound_icons::FluentColorIcon;
 use unbound_math::{Color, Rect};
+use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
     BackdropPreferenceKind, BuiltinSettingsModule, SettingsActionDecoder, SettingsEvent,
     SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsRenderHooks, SettingsViewBuilderExt, SettingsViewConfig, apply_event,
-    backdrop_preference_to_window_backdrop,
+    SettingsRenderHooks, SettingsState, SettingsViewBuilderExt, SettingsViewConfig, apply_event,
 };
-use unbound_theme::{ReducedMotionMode, ThemeKind, ThemePreference, Token, typography};
+use unbound_theme::{
+    ReducedMotionMode, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
+    typography,
+};
 use unbound_updater::{BridgeEventOutcome, BridgeHostAction};
 use unbound_widgets::SwitchDesc;
 
@@ -416,6 +419,39 @@ pub const fn map_backdrop_material(kind: BackdropPreferenceKind) -> MaterialKind
     }
 }
 
+/// 计算当前设置态在给定主题与系统透明闸门下的生效后景材质与窗口后景（ADR-0091 二选一契约）。
+///
+/// 当处于任意自定义背景模式、高对比度主题或系统关闭透明效果时，运行时后景挂起为 `None`
+/// 且绝不改写持久化 `settings.appearance.backdrop`。
+#[must_use]
+pub fn resolve_showcase_effective_backdrop(
+    settings: &SettingsState,
+    theme: ThemeKind,
+    system_transparency_enabled: bool,
+) -> (MaterialKind, WindowBackdropMaterial) {
+    let effective_pref = resolve_effective_backdrop_preference(
+        settings.background.mode,
+        settings.appearance.backdrop,
+        theme,
+        system_transparency_enabled,
+    );
+    (
+        map_backdrop_material(effective_pref),
+        settings.effective_window_backdrop(theme, system_transparency_enabled),
+    )
+}
+
+/// 将当前设置态的生效后景同步至 Showcase 材质选择与 [`AppContext`]。
+pub fn sync_effective_backdrop_to_showcase(state: &mut GalleryState, ctx: &mut AppContext) {
+    let (material, window_backdrop) = resolve_showcase_effective_backdrop(
+        &state.settings_state,
+        ctx.theme,
+        state.system_transparency_enabled,
+    );
+    state.backdrop_selection.material = material;
+    ctx.set_backdrop(Some(window_backdrop));
+}
+
 /// 将 `SettingsState` 的全部核心偏好一次性同步至 Showcase 状态与 [`AppContext`]（用于重置后回写）。
 fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext) {
     sync_theme_from_preference(state);
@@ -426,17 +462,8 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
         .resolve_accent_color(state.system_accent);
     state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
 
-    let allow_backdrop = state.system_transparency_enabled && ctx.theme != ThemeKind::HighContrast;
-    state.backdrop_selection.material = if allow_backdrop {
-        map_backdrop_material(state.settings_state.appearance.backdrop)
-    } else {
-        MaterialKind::None
-    };
     ctx.set_surface_style(state.settings_state.appearance.surface_style);
-    ctx.set_backdrop(Some(backdrop_preference_to_window_backdrop(
-        state.settings_state.appearance.backdrop,
-        allow_backdrop,
-    )));
+    sync_effective_backdrop_to_showcase(state, ctx);
 
     let scale = state.settings_state.display.clamped_ui_scale();
     state.custom_ui_scale = None;
@@ -478,18 +505,7 @@ pub fn apply_settings_event_to_showcase(
         SettingsEvent::ThemeChanged(_) => {
             sync_theme_from_preference(state);
             ctx.theme = state.settings_state.effective_theme_kind(state.system_dark);
-            let allow_backdrop =
-                state.system_transparency_enabled && ctx.theme != ThemeKind::HighContrast;
-            let backdrop = state.settings_state.appearance.backdrop;
-            state.backdrop_selection.material = if allow_backdrop {
-                map_backdrop_material(backdrop)
-            } else {
-                MaterialKind::None
-            };
-            ctx.set_backdrop(Some(backdrop_preference_to_window_backdrop(
-                backdrop,
-                allow_backdrop,
-            )));
+            sync_effective_backdrop_to_showcase(state, ctx);
         }
         SettingsEvent::SurfaceStyleChanged(style) => {
             ctx.set_surface_style(*style);
@@ -500,18 +516,8 @@ pub fn apply_settings_event_to_showcase(
                 .resolve_accent_color(state.system_accent);
             state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
         }
-        SettingsEvent::BackdropChanged(backdrop) => {
-            let allow_backdrop =
-                state.system_transparency_enabled && ctx.theme != ThemeKind::HighContrast;
-            state.backdrop_selection.material = if allow_backdrop {
-                map_backdrop_material(*backdrop)
-            } else {
-                MaterialKind::None
-            };
-            ctx.set_backdrop(Some(backdrop_preference_to_window_backdrop(
-                *backdrop,
-                allow_backdrop,
-            )));
+        SettingsEvent::BackdropChanged(_) | SettingsEvent::BackgroundChanged(_) => {
+            sync_effective_backdrop_to_showcase(state, ctx);
         }
         SettingsEvent::UiScaleChanged(_) => {
             let scale = state.settings_state.display.clamped_ui_scale();
@@ -531,7 +537,6 @@ pub fn apply_settings_event_to_showcase(
             sync_all_settings_to_showcase(state, ctx);
         }
         SettingsEvent::ShowAccentOnTitleBarChanged(_)
-        | SettingsEvent::BackgroundChanged(_)
         | SettingsEvent::FontChanged(_)
         | SettingsEvent::BrowsePictureRequested
         | SettingsEvent::BrowseSlideshowFolderRequested
@@ -705,5 +710,75 @@ mod tests {
                 module.icon
             );
         }
+    }
+
+    #[test]
+    fn showcase_sync_effective_backdrop_suspends_on_custom_background_and_restores() {
+        use unbound_theme::BackgroundMode;
+
+        let mut state = GalleryState::default();
+        state.system_transparency_enabled = true;
+        state.settings_state.appearance.backdrop = BackdropPreferenceKind::Acrylic;
+        state.settings_state.background.mode = BackgroundMode::FollowDesktop;
+
+        let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        ctx.theme = ThemeKind::Dark;
+
+        // 1. FollowDesktop 下正常启用后景。
+        sync_effective_backdrop_to_showcase(&mut state, &mut ctx);
+        assert_eq!(state.backdrop_selection.material, MaterialKind::Acrylic);
+        assert_eq!(ctx.backdrop(), Some(WindowBackdropMaterial::Acrylic));
+
+        // 2. 切换至全部 4 种自定义背景模式时，BackgroundChanged 必须挂起后景且保留持久化偏好。
+        for mode in [
+            BackgroundMode::Picture,
+            BackgroundMode::SolidColor,
+            BackgroundMode::Slideshow,
+            BackgroundMode::Video,
+        ] {
+            let mut next_bg = state.settings_state.background.clone();
+            next_bg.mode = mode;
+            let ev = SettingsEvent::BackgroundChanged(next_bg);
+            apply_event(&mut state.settings_state, &ev);
+            apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
+
+            assert_eq!(
+                state.backdrop_selection.material,
+                MaterialKind::None,
+                "mode {mode:?} must suspend showcase backdrop material"
+            );
+            assert_eq!(
+                ctx.backdrop(),
+                Some(WindowBackdropMaterial::None),
+                "mode {mode:?} must suspend AppContext window backdrop"
+            );
+            assert_eq!(
+                state.settings_state.appearance.backdrop,
+                BackdropPreferenceKind::Acrylic
+            );
+        }
+
+        // 3. 切回 FollowDesktop 时无损恢复 Acrylic。
+        let mut back_bg = state.settings_state.background.clone();
+        back_bg.mode = BackgroundMode::FollowDesktop;
+        let ev = SettingsEvent::BackgroundChanged(back_bg);
+        apply_event(&mut state.settings_state, &ev);
+        apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
+        assert_eq!(state.backdrop_selection.material, MaterialKind::Acrylic);
+        assert_eq!(ctx.backdrop(), Some(WindowBackdropMaterial::Acrylic));
+
+        // 4. 高对比度或系统关闭透明时均挂起为 None。
+        let (mat_hc, win_hc) = resolve_showcase_effective_backdrop(
+            &state.settings_state,
+            ThemeKind::HighContrast,
+            true,
+        );
+        assert_eq!(mat_hc, MaterialKind::None);
+        assert_eq!(win_hc, WindowBackdropMaterial::None);
+
+        let (mat_off, win_off) =
+            resolve_showcase_effective_backdrop(&state.settings_state, ThemeKind::Dark, false);
+        assert_eq!(mat_off, MaterialKind::None);
+        assert_eq!(win_off, WindowBackdropMaterial::None);
     }
 }

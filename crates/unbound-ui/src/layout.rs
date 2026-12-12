@@ -163,6 +163,12 @@ impl<A> WidgetRouter<A> {
         self.cursor
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn targets(&self) -> &[(Rect, A)] {
+        &self.targets
+    }
+
     /// 基于当前指针位置推导某矩形对应的 [`ControlState`]。
     #[must_use]
     pub fn control_state(&self, rect: Rect, selected: bool, disabled: bool) -> ControlState {

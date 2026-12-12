@@ -903,6 +903,10 @@ impl SettingsState {
     }
 
     /// 仅将指定的单个内置模块重置为默认值，不影响其他模块配置。
+    ///
+    /// 持久化归属约定（ADR-0091）：`appearance.backdrop` 在界面上呈现于「背景 → 跟随桌面」下，
+    /// 但仍属于 [`AppearanceSettings`] 持久化结构体，因此按结构体归属由 `Appearance` 模块重置，
+    /// `Background` 模块重置仅恢复 `self.background` 而保留用户的 `appearance.backdrop` 偏好。
     pub fn reset_module(&mut self, module: BuiltinSettingsModule) {
         match module {
             BuiltinSettingsModule::Appearance => {
