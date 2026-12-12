@@ -139,7 +139,7 @@ impl<A: Application> AppRuntime<A> {
                 unbound_widgets::PointerPhase::Idle
             },
             focused: state.focused,
-            focus_visible: state.focused,
+            focus_visible: state.focus_visible,
             disabled: state.disabled,
             selected: state.selected,
         };
@@ -166,7 +166,7 @@ impl<A: Application> AppRuntime<A> {
         let clip = sv_out.clip;
         let transform = sv_out.transform;
         sv_out.push_into(&mut self.collector, *scroll_key);
-        self.collector.push_clip(clip, rect);
+        self.collector.push_scroll_clip(clip, rect);
         self.collector.push_transform(transform);
     }
 
@@ -249,9 +249,9 @@ impl<A: Application> AppRuntime<A> {
         let bar_out = unbound_widgets::emit_logical_scrollbar(*viewport_key, &bar_desc);
         bar_out.push_into(&mut self.collector, *viewport_key);
 
-        // 仅压入视口裁剪，不压入内容平移矩阵：子节点直接布局于 `[0, viewport]` 小 `f32` 坐标空间。
+        // 仅压入滚动视口裁剪，不压入内容平移矩阵：子节点直接布局于 `[0, viewport]` 小 `f32` 坐标空间。
         let clip = unbound_gpu::GpuClipNode::from_aabb(rect.to_min_max_array());
-        self.collector.push_clip(clip, rect);
+        self.collector.push_scroll_clip(clip, rect);
     }
 
     /// 收口本帧全部 `ScrollableArea`、虚拟视口、叠加滚动条、自动滚动锚点与子菜单状态。

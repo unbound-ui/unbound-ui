@@ -282,6 +282,7 @@ impl<A: Application> AppRuntime<A> {
             self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
 
         self.mounted_widgets.clear();
+        self.focusable_containers.clear();
         self.sub_widget_rects.clear();
         self.scroll_areas.clear();
         self.logical_viewports.clear();
@@ -439,13 +440,13 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::VirtualViewportScopeBegin { .. } => {
                     self.emit_virtual_viewport_scope_begin(entry, ctx)
                 }
-                WidgetSpec::ClipScopeBegin { radii } => {
+                WidgetSpec::ClipScopeBegin { radii, kind } => {
                     let mut clip = GpuClipNode::from_aabb(rect.to_min_max_array());
                     if radii.iter().any(|&r| r > 0.0) {
                         clip.rounded_clip_0 = rect.to_center_half();
                         clip.radii_0 = radii.map(unbound_math::f32_to_f16);
                     }
-                    self.collector.push_clip(clip, rect);
+                    self.collector.push_clip_with_kind(clip, rect, *kind);
                 }
                 WidgetSpec::ClipScopeEnd => {
                     self.collector.pop_clip();

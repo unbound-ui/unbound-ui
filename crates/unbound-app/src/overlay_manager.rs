@@ -187,6 +187,8 @@ impl OverlayManager {
     }
 
     /// 处理 `point` 处的主指针按下事件，若点击落在最顶层可轻关闭覆盖层之外则将其关闭并恢复焦点。
+    ///
+    /// 指针点击关闭路径一律按 `inherit_visible: false` 恢复焦点，避免残留键盘焦点框。
     pub fn handle_pointer_down(
         &mut self,
         point: Vec2,
@@ -196,7 +198,7 @@ impl OverlayManager {
         let closed = self.stack.close_outside(point)?;
         self.hub.unregister(closed);
         self.dismissed.insert(closed);
-        let _ = self.restore_and_sync(closed, focus, tree, false);
+        let _ = self.restore_and_sync_with_cause(closed, focus, tree, false, true);
         Some(closed)
     }
 
@@ -218,7 +220,7 @@ impl OverlayManager {
             self.dismissed.insert(closed);
             // 级联关闭多层时仅在最外层（最后弹出层）执行焦点恢复，避免中间已被卸载的子浮层反复写焦。
             let skip_this = skip_restore || idx < last_idx;
-            let _ = self.restore_and_sync(closed, focus, tree, skip_this);
+            let _ = self.restore_and_sync_with_cause(closed, focus, tree, skip_this, true);
         }
         closed_nodes
     }
@@ -523,11 +525,21 @@ impl OverlayManager {
         tree: &FocusTree,
         skip_restore: bool,
     ) -> Option<FocusChanged> {
+        self.restore_and_sync_with_cause(closed, focus, tree, skip_restore, false)
+    }
+
+    /// 统一在浮层关闭时释放陷阱并执行焦点恢复；当 `pointer_dismiss == true` 时强制以
+    /// `FocusCause::Restoration { inherit_visible: false }` 恢复，确保鼠标关闭浮层绝不残留焦点框。
+    fn restore_and_sync_with_cause(
+        &mut self,
+        closed: u64,
+        focus: &mut FocusManager,
+        tree: &FocusTree,
+        skip_restore: bool,
+        pointer_dismiss: bool,
+    ) -> Option<FocusChanged> {
         let scope = self.overlay_scopes.remove(&closed)?;
         let _ = focus.pop_trap(scope);
-        // 若目标节点尚未出现在当前 `tree`（例如声明式浮层卸载与原触发节点重挂载发生在同一帧，
-        // 或纯逻辑测试尚未构建树），统一弹出该恢复条目并转交 `PendingFocus`，
-        // 留待本帧 `layout_pending` 生成最新 `FocusTree` 后的 `FocusManager::reconcile` 兑现。
         if !skip_restore {
             if let Some(entry) = focus
                 .return_focus_stack()
@@ -536,15 +548,34 @@ impl OverlayManager {
                 .find(|e| e.overlay_scope == scope)
                 .copied()
             {
+                let inherit_visible = if pointer_dismiss {
+                    false
+                } else {
+                    entry.prior_visual_active
+                };
                 if let Some(target) = entry.target {
-                    if !tree.is_focusable(target) {
+                    if pointer_dismiss {
                         let _ = focus.restore_return_focus(tree, scope, true);
+                        if tree.is_focusable(target) {
+                            return focus.request_focus_in_tree(
+                                tree,
+                                target,
+                                FocusCause::Restoration {
+                                    inherit_visible: false,
+                                },
+                            );
+                        }
                         focus.request_focus(
                             target,
                             FocusCause::Restoration {
-                                inherit_visible: entry.prior_visual_active,
+                                inherit_visible: false,
                             },
                         );
+                        return None;
+                    }
+                    if !tree.is_focusable(target) {
+                        let _ = focus.restore_return_focus(tree, scope, true);
+                        focus.request_focus(target, FocusCause::Restoration { inherit_visible });
                         return None;
                     }
                 }

@@ -4857,11 +4857,11 @@ impl ViewContext {
         } else {
             unbound_widgets::PointerPhase::Idle
         };
-        let is_focus_visible = self.focused == Some(key) && self.focus_visible;
+        let focused = self.focused == Some(key);
         ControlState {
             phase,
-            focused: is_focus_visible,
-            focus_visible: is_focus_visible,
+            focused,
+            focus_visible: focused && self.focus_visible,
             disabled,
             selected,
         }
@@ -5888,12 +5888,14 @@ pub enum WidgetSpec {
     GradientSurface(unbound_widgets::GradientSurfaceDesc),
     /// 严格像素级正方形程序化棋盘格表面。
     Checkerboard(unbound_widgets::CheckerboardDesc),
-    /// 可交互容器的纯命中区域注册（不发射绘制图元，直接绑定容器逻辑键）。
+    /// 可交互容器的纯命中区域注册（可同步注册 `NodeFlags::FOCUSABLE` 焦点节点与声明式焦点框）。
     InteractiveHit {
         z: u16,
         cursor: CursorKind,
         receive_ancestor_hover: bool,
         block_ancestor_hover: bool,
+        focusable: bool,
+        focus_radius: f32,
     },
     /// 轻量级 2D 批量绘制列表（单个 Taffy 节点承载任意数量 2D 原语，零子节点开销）。
     CanvasDrawList {
@@ -5912,9 +5914,10 @@ pub enum WidgetSpec {
         pass_layer: unbound_gpu::data::PassLayer,
         chunk_id: [i32; 2],
     },
-    /// 开启容器裁剪作用域（由 `NodeFlags::CLIP` 触发）。
+    /// 开启容器裁剪作用域（由 `NodeFlags::CLIP` 触发，区分普通布局裁剪与滚动视口裁剪）。
     ClipScopeBegin {
         radii: [f32; 4],
+        kind: unbound_widgets::ClipKind,
     },
     /// 关闭容器裁剪作用域。
     ClipScopeEnd,
@@ -7513,6 +7516,7 @@ impl<'a> ViewBuilder<'a> {
         let outline_color = desc.resolved_outline_color();
         let has_outline = desc.outline_width > 0.0 && outline_color.is_visible();
         let is_interactive = desc.has(NodeFlags::INTERACTIVE);
+        let is_focusable = desc.has(NodeFlags::FOCUSABLE);
         let pointer_through = desc.has(NodeFlags::POINTER_THROUGH);
         let next_z_base = if desc.z_index >= PORTAL_Z_BASE {
             u16::try_from(desc.z_index)
@@ -7534,6 +7538,11 @@ impl<'a> ViewBuilder<'a> {
             .saturating_add(sub_portal_z)
             .min(ZBand::FLOW_MAX);
         let has_clip = desc.has(NodeFlags::CLIP);
+        let clip_kind = if desc.has(NodeFlags::SCROLL_X) || desc.has(NodeFlags::SCROLL_Y) {
+            unbound_widgets::ClipKind::ScrollViewport
+        } else {
+            unbound_widgets::ClipKind::Layout
+        };
         let has_transform = raw_transform_to_affine(desc.transform).is_some();
         let (effective_key, node) = self.reconcile_node(key, desc, caller);
         if has_transform {
@@ -7556,7 +7565,7 @@ impl<'a> ViewBuilder<'a> {
         let is_portal_barrier =
             desc.has(NodeFlags::PORTAL_ROOT) || i32::from(next_z_base) >= PORTAL_Z_BASE;
         let emits_interactive_hit =
-            (is_interactive || declared_cursor.is_some()) && effective_key != 0;
+            (is_interactive || is_focusable || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {
             let hit_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
@@ -7567,6 +7576,8 @@ impl<'a> ViewBuilder<'a> {
                     cursor: declared_cursor.unwrap_or(CursorKind::Pointer),
                     receive_ancestor_hover,
                     block_ancestor_hover: is_portal_barrier,
+                    focusable: is_focusable,
+                    focus_radius: desc.radius[0],
                 },
                 z_base: next_z_base,
             });
@@ -7591,6 +7602,8 @@ impl<'a> ViewBuilder<'a> {
                     cursor: CursorKind::Default,
                     receive_ancestor_hover: false,
                     block_ancestor_hover: is_portal_barrier,
+                    focusable: false,
+                    focus_radius: 0.0,
                 },
                 z_base: next_z_base,
             });
@@ -7619,7 +7632,10 @@ impl<'a> ViewBuilder<'a> {
             self.pending.push(PendingWidget {
                 key: 0,
                 node,
-                spec: WidgetSpec::ClipScopeBegin { radii: desc.radius },
+                spec: WidgetSpec::ClipScopeBegin {
+                    radii: desc.radius,
+                    kind: clip_kind,
+                },
                 z_base: next_z_base,
             });
         }
@@ -10378,6 +10394,8 @@ impl<'a> ViewBuilder<'a> {
                     cursor: CursorKind::Default,
                     receive_ancestor_hover: false,
                     block_ancestor_hover: false,
+                    focusable: false,
+                    focus_radius: 0.0,
                 },
                 z_base: self.z_base,
             });
@@ -11379,7 +11397,7 @@ impl<'a> ViewBuilder<'a> {
             .padding(unbound_abi::Edges::ltrb(0.0, 0.0, 12.0, 0.0))
             .gap(9.0)
             .radius(unbound_theme::typography::geometry::NAV_RADIUS)
-            .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE | NodeFlags::CLIP);
         item_desc.min_width = Dim::px(0.0);
         item_desc.flex_shrink = 0.0;
 
@@ -11505,7 +11523,7 @@ impl<'a> ViewBuilder<'a> {
             .radius(unbound_theme::typography::geometry::CARD_RADIUS)
             .fill_token(u32::from(bg_token.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0)
-            .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE | NodeFlags::CLIP);
         card_desc.min_width = Dim::px(0.0);
         card_desc.min_height = Dim::px(48.0);
         card_desc.flex_shrink = 0.0;
@@ -14251,6 +14269,8 @@ pub struct AppRuntime<A: Application> {
     asset_hub: AssetHub,
     pending: Vec<PendingWidget>,
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
+    /// 本帧通过 `container_dyn` + `NodeFlags::FOCUSABLE` 注册的可聚焦容器键集合（供 `Enter`/`Space` 键盘激活）。
+    pub(crate) focusable_containers: FxHashSet<u64>,
     /// 多部件子热区逻辑矩形表（例如各标签页子项 `tab_item_node`），供 `widget_rect` 精确查询且不污染顶层 `node_keys`。
     sub_widget_rects: FxHashMap<u64, Rect>,
     /// 上一次收到 `PointerMove` 悬停通知的已挂载 `UiWidget` 宿主键，用于指针移出时清理子项悬停态。
@@ -14599,6 +14619,7 @@ impl<A: Application> AppRuntime<A> {
             asset_hub: AssetHub::new(),
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
+            focusable_containers: FxHashSet::default(),
             sub_widget_rects: FxHashMap::default(),
             last_hovered_widget: None,
             local_hover: LocalHoverState::new(),
@@ -18180,8 +18201,40 @@ impl<A: Application> AppRuntime<A> {
                     self.dismissed_select_popups.insert(popup_key);
                     self.overlays.unregister_hub_overlay(popup_key);
                 }
+                let closed_select_keys: Vec<u64> = self
+                    .active_select_popups
+                    .iter()
+                    .map(|p| p.select_key)
+                    .collect();
                 drop(store);
                 self.active_select_popups.clear();
+                let tree = self.collector.focus_tree();
+                if let Some(cur) = self.focus.focused() {
+                    let focused_in_closed_select = closed_select_keys.contains(&cur.raw())
+                        || self
+                            .ancestors_of(cur.raw())
+                            .iter()
+                            .any(|k| closed_select_keys.contains(k));
+                    if focused_in_closed_select || self.focus.visual_active() {
+                        let target = if focused_in_closed_select {
+                            closed_select_keys
+                                .first()
+                                .copied()
+                                .map(FocusId::new)
+                                .unwrap_or(cur)
+                        } else {
+                            cur
+                        };
+                        let _ = self.focus.request_focus_in_tree(
+                            tree,
+                            target,
+                            FocusCause::Restoration {
+                                inherit_visible: false,
+                            },
+                        );
+                        self.sync_focus_context();
+                    }
+                }
                 self.sync_overlay_context();
                 flags = flags.merge(DirtyFlags::ALL);
                 self.ctx.pointer = pos;
@@ -19275,6 +19328,33 @@ impl<A: Application> AppRuntime<A> {
 
         if stopped {
             if pressed && self.dismiss_managed_tooltip(true) {
+                flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+            self.mark(flags);
+            return (flags, true);
+        }
+
+        // 通过 `container_dyn` + `NodeFlags::FOCUSABLE` 注册的可聚焦交互容器支持 `Enter` / `Space` 键盘激活点击回调。
+        if pressed
+            && no_mods
+            && !text_input_active
+            && matches!(key, AppKey::Enter | AppKey::Space)
+            && let Some(focused_key) = self.ctx.focused_raw().filter(|k| {
+                (!occludes_workspace || focused_in_active_overlay)
+                    && self.focusable_containers.contains(k)
+            })
+        {
+            let pos = self.widget_rect(focused_key).map_or(self.ctx.pointer, |r| {
+                Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5)
+            });
+            let (click_dirty, _) =
+                self.dispatch_bubbling_inner("Click", focused_key, |ancestor| AppEvent::Click {
+                    node: ancestor,
+                    pos,
+                    count: 1,
+                });
+            flags = flags.merge(click_dirty);
+            if self.dismiss_managed_tooltip(true) {
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
             self.mark(flags);
@@ -24999,6 +25079,25 @@ impl<A: Application> AppRuntime<A> {
             self.overlays.unregister_hub_overlay(popup_key);
             self.active_select_popups
                 .retain(|p| p.select_key != select_key);
+            let select_fid = FocusId::new(select_key);
+            let tree = self.collector.focus_tree();
+            if tree.is_focusable(select_fid) {
+                let _ = self.focus.request_focus_in_tree(
+                    tree,
+                    select_fid,
+                    FocusCause::Restoration {
+                        inherit_visible: false,
+                    },
+                );
+            } else {
+                self.focus.request_focus(
+                    select_fid,
+                    FocusCause::Restoration {
+                        inherit_visible: false,
+                    },
+                );
+            }
+            self.sync_focus_context();
             self.sync_overlay_context();
             self.mark(DirtyFlags::ALL);
             return true;
@@ -25106,6 +25205,15 @@ impl<A: Application> AppRuntime<A> {
                     let _ = self.focus.blur();
                     self.sync_focus_context();
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                } else if self.focus.visual_active() {
+                    if let Some(cur) = self.focus.focused() {
+                        let tree = self.collector.focus_tree();
+                        let _ = self
+                            .focus
+                            .request_focus_in_tree(tree, cur, FocusCause::Pointer);
+                    }
+                    self.sync_focus_context();
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
             }
             AppEvent::PointerDown {
@@ -25129,28 +25237,58 @@ impl<A: Application> AppRuntime<A> {
                     && !self.focus.is_allowed_by_trap(tree, focus_fid);
                 if tree.is_focusable(focus_fid) {
                     // 强制校验模态焦点陷阱，彻底封堵指针点击穿透模态陷阱。
-                    if !blocked_by_modal_trap
-                        && self
-                            .focus
-                            .request_focus_in_tree(tree, focus_fid, FocusCause::Pointer)
-                            .is_some()
+                    if !blocked_by_modal_trap {
+                        let prev_visual = self.focus.visual_active();
+                        let changed =
+                            self.focus
+                                .request_focus_in_tree(tree, focus_fid, FocusCause::Pointer);
+                        if changed.is_some() || self.focus.visual_active() != prev_visual {
+                            self.sync_focus_context();
+                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                        }
+                    }
+                } else {
+                    let focusable_ancestor =
+                        self.ancestors_of(*target_key)
+                            .into_iter()
+                            .find_map(|ancestor| {
+                                let ancestor_fid = FocusId::new(ancestor);
+                                if tree.is_focusable(ancestor_fid) {
+                                    return Some(ancestor_fid);
+                                }
+                                let resolved = self
+                                    .resolve_mounted_widget_key(ancestor)
+                                    .unwrap_or(ancestor);
+                                let resolved_fid = FocusId::new(resolved);
+                                tree.is_focusable(resolved_fid).then_some(resolved_fid)
+                            });
+                    if let Some(ancestor_fid) = focusable_ancestor {
+                        let ancestor_allowed = self.focus.active_modal_scope().is_none()
+                            || self.focus.is_allowed_by_trap(tree, ancestor_fid);
+                        if ancestor_allowed {
+                            let prev_visual = self.focus.visual_active();
+                            let changed = self.focus.request_focus_in_tree(
+                                tree,
+                                ancestor_fid,
+                                FocusCause::Pointer,
+                            );
+                            if changed.is_some() || self.focus.visual_active() != prev_visual {
+                                self.sync_focus_context();
+                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                            }
+                        }
+                    } else if self.focus.active_modal_scope().is_none()
+                        && self.focus.focused().is_some()
                     {
+                        let _ = self.focus.blur();
                         self.sync_focus_context();
                         widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
-                    }
-                } else if self.focus.active_modal_scope().is_none()
-                    && self.focus.focused().is_some()
-                {
-                    let has_focusable_ancestor =
-                        self.ancestors_of(*target_key).iter().any(|ancestor| {
-                            let resolved = self
-                                .resolve_mounted_widget_key(*ancestor)
-                                .unwrap_or(*ancestor);
-                            tree.is_focusable(FocusId::new(*ancestor))
-                                || tree.is_focusable(FocusId::new(resolved))
-                        });
-                    if !has_focusable_ancestor {
-                        let _ = self.focus.blur();
+                    } else if self.focus.visual_active() {
+                        if let Some(cur) = self.focus.focused() {
+                            let _ =
+                                self.focus
+                                    .request_focus_in_tree(tree, cur, FocusCause::Pointer);
+                        }
                         self.sync_focus_context();
                         widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                     }

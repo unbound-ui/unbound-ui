@@ -436,10 +436,11 @@ impl<A: Application> AppRuntime<A> {
         } else {
             unbound_widgets::PointerPhase::Idle
         };
+        let focus_state = self.ctx.focus_visual(key);
         ControlState {
             phase,
-            focused: forced.focus || self.ctx.focus_visual(key).show_focus_ring,
-            focus_visible: forced.focus || self.ctx.focus_visual(key).show_focus_ring,
+            focused: forced.focus || focus_state.focused,
+            focus_visible: forced.focus || focus_state.show_focus_ring,
             disabled: eff_disabled,
             selected,
         }
