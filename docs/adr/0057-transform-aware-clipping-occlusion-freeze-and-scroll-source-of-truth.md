@@ -1,6 +1,7 @@
 # 57. 变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源
 
 - **Status**: accepted
+- **Related**: [ADR-0087（桌面级焦点树与 Focus Adorner 分层裁剪）](0087-desktop-focus-and-input-arbitration-architecture.md)
 
 ## 背景
 

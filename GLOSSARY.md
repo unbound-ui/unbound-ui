@@ -191,6 +191,16 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 
 * **焦点视觉态（Focus Visual State）**：独立于逻辑焦点归属之外、决定是否向用户渲染键盘焦点环的展示状态。通常由键盘导航触发显现、由指针交互收敛隐藏，避免鼠标点击产生多余的焦点外框。
 
+* **Focus Adorner Layer（焦点装饰层）**：由 `SceneCollector` 在统一 Focus Adorner Pass 中集中发射的声明式双层键盘焦点描边层（`SubElement::FocusRing`），默认逃逸普通布局裁剪、继承滚动视口裁剪并在宿主 `ZBand` 顶 2 槽内防穿透渲染。它不是控件本地内联的静态图元，也不跨 `ZBand` 穿透 `Popup` 或 `Modal`。
+
+* **`ClipKind::ScrollViewport`（滚动视口裁剪）**：`SceneCollector` 裁剪栈中用于标识滚动容器可视边界的裁剪语义分类，与普通布局溢出裁剪 `ClipKind::Layout` 明确区分。Focus Adorner 会逃逸 `ClipKind::Layout`，但严格继承最近祖先 `ClipKind::ScrollViewport` 并在贴边时触发内推、滚出视口时自然裁剪。
+
+* **`FocusVisualSpec`（焦点视觉规格）**：控件通过 `WidgetOutput::focus_visual` 上报给焦点装饰层的纯数据声明，包含宿主几何矩形、基准圆角、外扩边距策略（`FocusVisualMargin`）与双层描边开关。文本输入家族不返回 `FocusVisualSpec`，改由底部 2px Accent 指示条与插入符表达聚焦。
+
+* **`FocusVisualMargin`（焦点视觉外扩边距）**：决定双层焦点框相对控件边界向外扩展偏移量的语义档位，包括标准控件 `Standard`（`-3px`）、复合图文控件 `Composite`（水平 `-7px`、垂直 `-3px`，用于 `Switch`/`Checkbox`/`Radio` 整控包围）、滑块 `Slider`（水平 `-7px`、垂直 `0px`）与 `Custom`。
+
+* **`focus_visible`（键盘焦点可见态）**：`ControlState` 中与逻辑焦点 `focused` 正交的布尔门控信号，用于判断当前控件是否应向用户显示键盘双层焦点框。通常仅在键盘导航（`Tab` / 方向键漫游 / `F6`）或显式继承恢复时为 `true`，指针点击时复位为 `false`。
+
 ## 全局搜索
 
 * **搜索命中（search hit）**：一次查询返回的一条可导航目标，取值为页面或标准组件。它是搜索覆盖层列表的最小单位，也是键盘选中与激活的对象；与页面侧栏的选中项不是一回事。

@@ -3033,13 +3033,16 @@ fn build_focus_adorner_primitives(
     let (r_inner, r_outer) = spec.concentric_radii();
     let base_opacity = ctx.opacity.clamp(0.0, 1.0);
 
-    let mut inner = primitive::focus_ring(
+    let mut inner = primitive::instance(
         inner_rect,
-        r_inner,
+        [r_inner; 4],
+        Token::NONE,
         Token::FOCUS_RING_INNER,
         FOCUS_ADORNER_INNER_STROKE_WIDTH,
+        0.0,
+        unbound_gpu::data::PrimType::Stroke,
+        unbound_gpu::data::SubElement::FocusRing,
         ctx.z_inner,
-        spec.double_layer && base_opacity > 0.0,
     );
     inner.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
         ctx.z_inner,
@@ -3048,13 +3051,16 @@ fn build_focus_adorner_primitives(
     inner.clip_idx = clip_idx;
     inner.transform_idx = 0;
 
-    let mut outer = primitive::focus_ring(
+    let mut outer = primitive::instance(
         outer_rect,
-        r_outer,
+        [r_outer; 4],
+        Token::NONE,
         Token::FOCUS_RING,
         FOCUS_ADORNER_OUTER_STROKE_WIDTH,
+        0.0,
+        unbound_gpu::data::PrimType::Stroke,
+        unbound_gpu::data::SubElement::FocusRing,
         ctx.z_outer,
-        base_opacity > 0.0,
     );
     outer.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(ctx.z_outer, base_opacity);
     outer.clip_idx = clip_idx;

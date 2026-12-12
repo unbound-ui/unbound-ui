@@ -203,7 +203,7 @@ pub fn emit_gizmo(
             width,
             0.0,
             PrimType::Stroke,
-            SubElement::FocusRing,
+            SubElement::Border,
             desc.z,
         ));
     }

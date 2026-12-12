@@ -2,9 +2,11 @@
 
 Status: accepted
 
+Related: 关联 [ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[#1331](https://github.com/unbound-ui/unbound-ui/issues/1331)
+
 随着桌面端专业界面逐步引入多层嵌套浮层、分屏工作区、复合编辑控件与多窗口形态，早期以扁平 `Vec<u64>` 焦点表、分散可写状态（`ctx.focused`、DevTools 5 组独立布尔焦点、旁路 `RovingRegistry`）、启发式文本判断（`is_focused_text_editable()`）以及静态 `PORTAL_ROOT` 浮层隔离拼装出的焦点模型，已经出现 Tab 顺序与视觉层次漂移、文本输入快捷键冲突、浮层关闭焦点丢失、失活窗口误清焦点与跨屏/模态串扰等结构性缺陷。
 
-我们决定为 `unbound-ui` 确立**统一、声明式、全确定性的桌面级焦点与输入仲裁架构**，包含六项核心不可逆设计：
+我们决定为 `unbound-ui` 确立**统一、声明式、全确定性的桌面级焦点与输入仲裁架构**，包含十一项核心不可逆设计（其中第 7–11 项为 Win11 焦点视觉与声明式装饰层演进修订）：
 
 1. **帧态扁平 Arena `FocusTree` + 每窗口持久 `FocusManager` 单一真相源**：
    - 控件与 `SceneCollector` 在每帧声明式发射 `FocusScope` 与 `FocusNode`（通过 `FocusEmit` 回放写入），构建无堆指针、跨帧 `clear()` 复用容量的扁平 Arena `FocusTree`，并计算结构指纹支持未变化帧 $O(1)$ 跳过对账。
@@ -36,6 +38,26 @@ Status: accepted
 6. **`unbound-a11y::Semantics` 单向只读投影边界**：
    - `FocusManager` 与 `FocusTree` 是交互焦点的唯一权威真相源；`unbound-a11y::Semantics` 仅作为帧末单向只读投影目标，同步当前逻辑焦点与作用域语义，禁止反向写入或旁路修改焦点状态机。
 
+7. **声明式 Focus Adorner Layer 管线与零局部焦点图元**：
+   - 彻底废除 `unbound-widgets` 中的旧局部焦点辅助函数 `primitive::focus_ring`，禁止任何控件在 `WidgetOutput::primitives` 中内联发射 `opacity = 0` 僵尸焦点图元或手写焦点框。
+   - 控件仅在满足 `state.focus_visible && !state.disabled` 时通过 `WidgetOutput::focus_visual: Option<FocusVisualSpec>` 声明宿主基准矩形、基准圆角与外扩策略（`FocusVisualMargin::{Standard, Composite, Slider, Custom}`），由 `SceneCollector` 在统一 Focus Adorner Pass 中集中发射 `SubElement::FocusRing` 双层描边图元。
+
+8. **分层裁剪语义（`ClipKind::Layout` vs `ClipKind::ScrollViewport`）、贴边轻推与 `ZBand` 顶槽隔离**：
+   - `SceneCollector` 裁剪栈显式区分 `ClipKind::Layout`（普通布局/卡片/溢出裁剪）与 `ClipKind::ScrollViewport`（滚动视口裁剪，延续 [ADR-0057](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md) 的变换感知裁剪真源）：Focus Adorner 默认**逃逸** `ClipKind::Layout`，防止贴边下拉框或按钮的 `-3px` 外扩描边被父容器切掉；但严格**继承**最近祖先 `ClipKind::ScrollViewport`，并在外扩描边紧贴滚动视口边沿时执行最小位移**贴边轻推（Edge Nudge）**，同时在控件滚出视口时自然被视口裁剪，杜绝越界渗漏。
+   - Focus Adorner 的深度严格锁定在宿主节点所属 `ZBand` 的顶 2 槽（`[band.max() - 1, band.max()]`，遵循 [ADR-0060](0060-unified-overlay-surface-channel-and-z-band-invariants.md) 五段式 Z 域硬分区），确保 `Flow` 层焦点框绝不穿透其上方的 `Popup`、`Modal` 或 `TopMost` 浮层。
+
+9. **`ControlState { focused, focus_visible }` 双语义契约与文本输入家族无外框规则**：
+   - 全控件统一区分逻辑焦点 `ControlState::focused` 与键盘焦点环可见态 `ControlState::focus_visible`：指针点击默认将 `focus_visible` 复位为 `false`（不渲染多余外框），键盘 `Tab` / 方向键漫游 / `F6` 置为 `true`。
+   - **文本输入家族**（`TextInput`、`TextArea`、`PasswordBox`、`CodeEditor`、展开态 `SearchBox`、可编辑 `Combobox` 及派生数值/快捷键/标签/富文本输入框）关闭外围双层焦点框（`focus_visual = None`），仅以 `state.focused` 驱动插入符、聚焦底色与底部 2px Accent 指示条；复合图文控件（`Switch`、`Checkbox`、`Radio`/`RadioButtons`）使用 `FocusVisualMargin::Composite`（`-7,-3`）包围完整图文外框，滑块（`Slider`）使用 `FocusVisualMargin::Slider`（`-7,0`）包围整条滑块容器。
+
+10. **Win11 双层高对比度焦点令牌与系统强调色隔离不变量**：
+    - 在 `unbound-theme` 中固化双层高对比度焦点令牌：`Token::FOCUS_RING`（外层 2px）与 `Token::FOCUS_RING_INNER`（内层 1px，Token 148）。深色主题固定为外白（`#FFFFFF`）内黑（`#000000B3`），浅色主题固定为外黑（`#000000E4`）内白（`#FFFFFFB3`）。
+    - `ThemeSet::with_system_accent` / `with_win11_accent_palette` 等系统强调色派生路径**严禁**覆写 `Token::FOCUS_RING` 与 `Token::FOCUS_RING_INNER`，保证任意彩色背景与系统强调色下焦点框均维持 WCAG 高对比度辨识度。
+
+11. **`container_dyn` `NodeFlags::FOCUSABLE` 与 `F6` 地标约束**：
+    - 凡可接收键盘焦点的动态复合容器（如设置页侧栏项、下钻卡片、`SettingsExpander` 全宽 Header）必须在 `container_dyn` 上显式声明 `NodeFlags::FOCUSABLE` 并接入 `FocusVisualSpec`，确保与内嵌操作控件形成独立且可预测的 Tab 停点。
+    - 应用主壳层与设置页的非模态 `F6` / `Shift+F6` 地标循环必须按确定性顺序覆盖「标题栏/顶部搜索 ↔ 侧边栏导航（`NavigationView` 垂直漫游 + `TabNavigationMode::Once`）↔ 主内容区」，且导航项的选中态 Accent 竖条与键盘双层焦点框独立共存。
+
 ## Considered Options
 
 - **继续在扁平 `focus_order: Vec<u64>` 上叠加局部补丁（`sub_focus_order` + `RovingRegistry` + `is_focused_text_editable()` 启发式）**：实现改动最小，但无法表达嵌套 `TabNavigationMode::{Local, Cycle, Once}`、祖先链作用域快捷键匹配与 4 级确定性回退，且每新增一个复合控件或浮层都需要手写特例白名单，长期维护成本不可控。
@@ -49,3 +71,4 @@ Status: accepted
 - 所有自定义纯文本或混合编辑控件必须在发射阶段显式声明 `TextInputMode`，否则 `InputArbiter` 将按非文本控件放行全局单键快捷键且平台层不会启用 IME；密码框与快捷键录制框必须显式设置 `ime_allowed: false`。
 - 所有自定义浮层若需要允许外部点击穿透并直接激活底层控件，必须在 `OverlayEntry` 上显式声明 `with_pass_through_outside_pointer(true)`，默认保持吸收以防止误操作。
 - `unbound-a11y` 与平台输入层在帧末只需消费 `FocusManager` 与 `FocusTree` 的只读快照即可完成无障碍焦点同步与 IME 候选窗锚定，彻底消除双源不一致。
+- 全仓旧 `primitive::focus_ring` 已彻底移除，`SubElement::FocusRing` 仅由 Focus Adorner Pass 独占发射；新增控件只需按规范返回 `FocusVisualSpec`，即可自动获得双层高对比度外观、布局裁剪逃逸、滚动视口轻推与 `ZBand` 防穿透保障。

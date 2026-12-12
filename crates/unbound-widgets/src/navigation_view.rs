@@ -3219,6 +3219,7 @@ pub fn emit_navigation_view(
     let nav_scope = unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
         .with_navigation(unbound_input::TabNavigationMode::Once)
         .with_roving(unbound_input::RovingPolicy::linear(focus_orientation, true))
+        .with_self_focusable(true)
         .with_landmark(true)
         .with_enabled(!disabled);
     // 清理行级 with_sub_control 预先写入根层的重复 FocusNode，确保所有导航行唯一归属于 nav_scope 漫游作用域。
