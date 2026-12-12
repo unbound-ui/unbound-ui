@@ -86,6 +86,8 @@ pub enum SettingsEvent {
     UpdateReleaseNotesToggled(bool),
     /// 切换手动下载引导折叠卡展开态。
     UpdateManualDownloadToggled(bool),
+    /// 切换「从本地安装包更新」折叠卡展开态。
+    UpdateLocalPackageToggled(bool),
     /// 更新本地离线安装包路径文本。
     UpdateLocalPackagePathChanged(String),
     /// 更新本地离线安装包可选 SHA-256 校验和文本。
@@ -451,6 +453,9 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
         SettingsEvent::UpdateManualDownloadToggled(expanded) => {
             state.updates.manual_download_expanded = Some(*expanded);
+        }
+        SettingsEvent::UpdateLocalPackageToggled(expanded) => {
+            state.updates.local_package_expanded = *expanded;
         }
         SettingsEvent::UpdateLocalPackagePathChanged(path) => {
             state.updates.local_package_path = path.clone();

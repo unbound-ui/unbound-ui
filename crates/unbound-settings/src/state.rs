@@ -793,6 +793,9 @@ pub struct UpdateSettingsState {
     /// 手动下载引导折叠卡展开态覆盖（`None` 时默认折叠、失败态自动展开，不序列化）。
     #[serde(skip)]
     pub manual_download_expanded: Option<bool>,
+    /// 「从本地安装包更新」折叠卡当前是否展开（默认 `false` 折叠，不序列化）。
+    #[serde(skip)]
+    pub local_package_expanded: bool,
     /// 当前在途更新的增量差分摘要（用于在下载/暂停进度卡展示节省流量徽章，不序列化）。
     #[serde(skip)]
     pub active_delta: Option<UpdateDeltaSummary>,
@@ -821,6 +824,7 @@ impl Default for UpdateSettingsState {
             release_notes_expanded: false,
             download_links: UpdateDownloadLinks::default(),
             manual_download_expanded: None,
+            local_package_expanded: false,
             active_delta: None,
             local_package_path: String::new(),
             local_package_sha256: String::new(),

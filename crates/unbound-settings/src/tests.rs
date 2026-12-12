@@ -1124,7 +1124,18 @@ fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction
     };
     assert!(state.updates.download_links.has_any());
 
-    // 3. 本地离线安装包路径与可选 SHA-256 归约，以及未校验标记。
+    // 3. 本地离线安装包折叠态默认折叠，支持事件归约；路径与可选 SHA-256 归约，以及未校验标记。
+    assert!(!state.updates.local_package_expanded);
+    apply_event(&mut state, &SettingsEvent::UpdateLocalPackageToggled(true));
+    assert!(state.updates.local_package_expanded);
+    apply_event(&mut state, &SettingsEvent::UpdateLocalPackageToggled(false));
+    assert!(!state.updates.local_package_expanded);
+    assert_eq!(
+        SettingsStrings::EN.updates_more_options_section,
+        "More options"
+    );
+    assert_eq!(SettingsStrings::ZH.updates_more_options_section, "更多选项");
+
     apply_event(
         &mut state,
         &SettingsEvent::UpdateLocalPackagePathChanged("/tmp/app-v2.1.0.zip".to_owned()),
@@ -1170,8 +1181,9 @@ fn updates_paused_failed_manual_links_local_package_and_mirror_restore_reduction
 #[test]
 fn settings_action_decoder_covers_new_updates_and_network_actions() {
     use super::view::{
-        SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
-        SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SettingsActionDecoder, encode_action_key,
+        SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY, SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+        SettingsActionDecoder, encode_action_key,
     };
     use super::{UpdateDownloadLinks, UpdatePhaseState};
     use unbound_widgets::PathPickerDesc;
@@ -1284,6 +1296,27 @@ fn settings_action_decoder_covers_new_updates_and_network_actions() {
         Some(SettingsEvent::UpdateOpenDownloadLinkRequested(
             "https://github.com/org/repo/releases/tag/v1.0.0".to_owned()
         ))
+    );
+
+    // 本地安装包折叠卡切换解码（默认折叠 -> true；展开后 -> false）。
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateLocalPackageToggled(true))
+    );
+    state.updates.local_package_expanded = true;
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateLocalPackageToggled(false))
     );
 
     // 本地安装包浏览、输入编辑与校验安装解码。

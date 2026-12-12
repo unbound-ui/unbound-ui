@@ -329,6 +329,8 @@ pub struct SettingsStrings {
     pub updates_uac_hint: &'static str,
     /// 只读/外部受管目录阻断提示。
     pub updates_readonly_hint: &'static str,
+    /// Win11 更新页「更多选项」分节标题。
+    pub updates_more_options_section: &'static str,
     /// 发布通道行标题。
     pub updates_channel_label: &'static str,
     /// 发布通道：稳定版。
@@ -608,6 +610,7 @@ impl SettingsStrings {
         updates_release_notes_empty: "Includes stability improvements and bug fixes.",
         updates_uac_hint: "Administrator permission (UAC) will be requested when restarting.",
         updates_readonly_hint: "Installed in a read-only or externally managed directory. In-app updates are disabled.",
+        updates_more_options_section: "More options",
         updates_channel_label: "Release channel",
         updates_channel_stable: "Stable",
         updates_channel_beta: "Beta",
@@ -829,6 +832,7 @@ impl SettingsStrings {
         updates_release_notes_empty: "包含稳定性改进与问题修复。",
         updates_uac_hint: "重启应用更新时将请求管理员权限（UAC）。",
         updates_readonly_hint: "当前安装在只读或外部受管目录中，已禁用应用内原地更新。",
+        updates_more_options_section: "更多选项",
         updates_channel_label: "发布通道",
         updates_channel_stable: "稳定版 (Stable)",
         updates_channel_beta: "测试版 (Beta)",
