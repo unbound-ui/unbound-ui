@@ -219,15 +219,16 @@ pub fn place_anchored_popup_detailed(
     }
 }
 
-/// 将弹出层按窗口可用高度自适应定位在锚点旁，始终约束在 `viewport` 内缩 `margin` 后的安全区域内。
+/// 将弹出层按窗口主轴可用空间自适应定位在锚点旁，始终约束在 `viewport` 内缩 `margin` 后的安全区域内。
 ///
-/// 定位策略：
+/// 纵向（`Top*`/`Bottom*`）与横向（`Left*`/`Right*`）采用严格对称的 5 步定位策略：
 /// 1. `safe` 为 `viewport` 四周内缩 `margin` 后的安全矩形（小视口下自动安全钳制，避免负尺寸）；
-/// 2. 分别计算锚点下方可用高度 `space_below` 与上方可用高度 `space_above`（扣除 [`POPUP_GAP`]）；
-/// 3. 若首选侧能完整容纳 `natural_size.y`：直接放首选侧并全高展开（零滚动条）；
-/// 4. 否则若对侧能完整容纳 `natural_size.y`：翻转至对侧并全高展开（零滚动条）；
-/// 5. 否则：选可用空间更大的一侧；若该侧 `>= min_size.y.min(natural_size.y)`，按该侧最大可用高度展开；
-///    若两侧都很窄，则按 `safe.height().min(natural_size.y)` 在安全视口内展开以显示尽可能多的选项。
+/// 2. 分别计算锚点主轴两侧的可用空间（扣除 [`POPUP_GAP`]）；
+/// 3. 若首选侧能完整容纳主轴自然尺寸：直接放首选侧并全尺寸展开（零滚动条）；
+/// 4. 否则若对侧能完整容纳主轴自然尺寸：翻转至对侧并全尺寸展开（零滚动条）；
+/// 5. 否则：选可用空间更大的一侧（相等时优先保持首选侧）；若该侧 `>= min_primary.min(natural_primary)`，
+///    按该侧最大可用空间收缩贴边；若两侧均小于最小尺寸，则按安全视口主轴可用空间展开并钳制回安全区
+///    （允许覆盖锚点）；次轴按安全视口钳制，并依据最终落位矩形与方向重新计算 `arrow_tip`。
 #[must_use]
 pub fn place_adaptive_popup(
     anchor: Rect,
@@ -251,13 +252,84 @@ pub fn place_adaptive_popup(
 
     let natural_w = natural_size.x.max(0.0);
     let natural_h = natural_size.y.max(0.0);
-    let min_h = min_size.y.max(0.0).min(natural_h);
-    let width = natural_w.min(safe.width());
 
     if !placement.vertical() {
+        let min_w = min_size.x.max(0.0).min(natural_w);
         let height = natural_h.min(safe.height());
-        return place_anchored_popup_detailed(anchor, Vec2::new(width, height), safe, placement);
+        let space_right = (safe.max().x - (anchor.max().x + POPUP_GAP)).max(0.0);
+        let space_left = ((anchor.origin.x - POPUP_GAP) - safe.origin.x).max(0.0);
+        let prefer_right = placement.right();
+        let (pref_space, opp_space) = if prefer_right {
+            (space_right, space_left)
+        } else {
+            (space_left, space_right)
+        };
+
+        let (chosen, width, raw_x) = if pref_space >= natural_w {
+            let w = natural_w;
+            let x = if prefer_right {
+                anchor.max().x + POPUP_GAP
+            } else {
+                anchor.origin.x - POPUP_GAP - w
+            };
+            (placement, w, x)
+        } else if opp_space >= natural_w {
+            let flipped = placement.flip();
+            let w = natural_w;
+            let x = if prefer_right {
+                anchor.origin.x - POPUP_GAP - w
+            } else {
+                anchor.max().x + POPUP_GAP
+            };
+            (flipped, w, x)
+        } else {
+            let best_right = if (space_right - space_left).abs() <= f32::EPSILON {
+                prefer_right
+            } else {
+                space_right > space_left
+            };
+            let best_space = if best_right { space_right } else { space_left };
+            let chosen_side = if best_right == prefer_right {
+                placement
+            } else {
+                placement.flip()
+            };
+            if best_space >= min_w {
+                let w = best_space.min(natural_w);
+                let x = if best_right {
+                    anchor.max().x + POPUP_GAP
+                } else {
+                    anchor.origin.x - POPUP_GAP - w
+                };
+                (chosen_side, w, x)
+            } else {
+                let w = safe.width().min(natural_w);
+                let x = if best_right {
+                    anchor.max().x + POPUP_GAP
+                } else {
+                    anchor.origin.x - POPUP_GAP - w
+                };
+                (chosen_side, w, x)
+            }
+        };
+
+        let cand_y = candidate_origin(anchor, Vec2::new(width, height), chosen, POPUP_GAP).y;
+        let max_x = (safe.max().x - width).max(safe.origin.x);
+        let max_y = (safe.max().y - height).max(safe.origin.y);
+        let x = raw_x.clamp(safe.origin.x, max_x);
+        let y = cand_y.clamp(safe.origin.y, max_y);
+
+        let rect = Rect::new(x, y, width, height);
+        let arrow_tip = compute_arrow_tip(anchor, rect, chosen);
+        return PlacedPopup {
+            rect,
+            chosen_placement: chosen,
+            arrow_tip,
+        };
     }
+
+    let min_h = min_size.y.max(0.0).min(natural_h);
+    let width = natural_w.min(safe.width());
 
     let space_below = (safe.max().y - (anchor.max().y + POPUP_GAP)).max(0.0);
     let space_above = ((anchor.origin.y - POPUP_GAP) - safe.origin.y).max(0.0);
@@ -824,9 +896,9 @@ impl AnchoredFlyoutStyle {
 /// 锚定亚克力浮层壳：统一封装锚定防越界定位、内边距内容区推导与亚克力底板 [`crate::OverlaySurface`] 构建。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct AnchoredFlyoutFrame {
-    /// 经 [`place_anchored_popup_detailed`] 计算后的防越界定位结果。
+    /// 经 [`place_anchored_popup_detailed`] 或 [`place_adaptive_popup`] 计算后的防越界定位结果。
     pub placed: PlacedPopup,
-    /// 扣除四边 `padding` 后的内部内容矩形（宽度下限 `40.0`、高度下限 `0.0`）。
+    /// 扣除四边 `padding` 后的内部内容矩形（宽高下限均为 `0.0`，防止窄宽外框下内容区越界）。
     pub inner_rect: Rect,
     /// 浮层壳视觉与内边距样式配置。
     pub style: AnchoredFlyoutStyle,
@@ -873,14 +945,17 @@ impl AnchoredFlyoutFrame {
         Self::from_placed(placed, style)
     }
 
+    /// 基于已计算好的 [`PlacedPopup`] 与样式推导内容区，内边距按半宽/半高钳制且宽高下限对称归零。
     #[must_use]
     fn from_placed(placed: PlacedPopup, style: AnchoredFlyoutStyle) -> Self {
         let pad = style.padding.max(0.0);
+        let pad_x = pad.min(placed.rect.width().max(0.0) * 0.5);
+        let pad_y = pad.min(placed.rect.height().max(0.0) * 0.5);
         let inner_rect = Rect::new(
-            placed.rect.origin.x + pad,
-            placed.rect.origin.y + pad,
-            (placed.rect.width() - pad * 2.0).max(40.0),
-            (placed.rect.height() - pad * 2.0).max(0.0),
+            placed.rect.origin.x + pad_x,
+            placed.rect.origin.y + pad_y,
+            (placed.rect.width() - pad_x * 2.0).max(0.0),
+            (placed.rect.height() - pad_y * 2.0).max(0.0),
         );
         Self {
             placed,
@@ -2679,6 +2754,181 @@ mod tests {
         assert!((placed.rect.height() - 164.0).abs() < 1e-3);
         assert!(placed.rect.origin.y >= 8.0 - 1e-3);
         assert!(placed.rect.max().y <= viewport.max().y - 8.0 + 1e-3);
+    }
+
+    #[test]
+    fn adaptive_popup_horizontal_expands_full_width_on_preferred_side_when_space_allows() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let anchor_left = Rect::new(80.0, 120.0, 40.0, 32.0);
+        let placed_right = place_adaptive_popup(
+            anchor_left,
+            Vec2::new(320.0, 200.0),
+            Vec2::new(140.0, 80.0),
+            viewport,
+            Placement::RightStart,
+            8.0,
+        );
+        assert_eq!(placed_right.chosen_placement, Placement::RightStart);
+        assert!((placed_right.rect.width() - 320.0).abs() < 1e-3);
+        assert!((placed_right.rect.origin.x - (anchor_left.max().x + POPUP_GAP)).abs() < 1e-3);
+        assert!((placed_right.arrow_tip.x - placed_right.rect.origin.x).abs() < 1e-3);
+
+        let anchor_right = Rect::new(1120.0, 120.0, 40.0, 32.0);
+        let placed_left = place_adaptive_popup(
+            anchor_right,
+            Vec2::new(320.0, 200.0),
+            Vec2::new(140.0, 80.0),
+            viewport,
+            Placement::LeftStart,
+            8.0,
+        );
+        assert_eq!(placed_left.chosen_placement, Placement::LeftStart);
+        assert!((placed_left.rect.width() - 320.0).abs() < 1e-3);
+        assert!((placed_left.rect.max().x - (anchor_right.origin.x - POPUP_GAP)).abs() < 1e-3);
+        assert!((placed_left.arrow_tip.x - placed_left.rect.max().x).abs() < 1e-3);
+    }
+
+    #[test]
+    fn adaptive_popup_horizontal_flips_to_opposite_side_for_full_width_when_preferred_lacks_space() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        // 锚点靠近右缘，RightStart 右侧不足 320，左侧充裕，应翻转至 LeftStart 全宽展开。
+        let anchor_near_right = Rect::new(1140.0, 140.0, 40.0, 32.0);
+        let placed = place_adaptive_popup(
+            anchor_near_right,
+            Vec2::new(320.0, 220.0),
+            Vec2::new(140.0, 80.0),
+            viewport,
+            Placement::RightStart,
+            8.0,
+        );
+        assert_eq!(placed.chosen_placement, Placement::LeftStart);
+        assert!((placed.rect.width() - 320.0).abs() < 1e-3);
+        assert!((placed.rect.max().x - (anchor_near_right.origin.x - POPUP_GAP)).abs() < 1e-3);
+        assert!((placed.arrow_tip.x - placed.rect.max().x).abs() < 1e-3);
+
+        // 锚点靠近左缘，LeftEnd 左侧不足 320，右侧充裕，应翻转至 RightEnd 全宽展开。
+        let anchor_near_left = Rect::new(80.0, 500.0, 40.0, 32.0);
+        let placed_flip_right = place_adaptive_popup(
+            anchor_near_left,
+            Vec2::new(320.0, 220.0),
+            Vec2::new(140.0, 80.0),
+            viewport,
+            Placement::LeftEnd,
+            8.0,
+        );
+        assert_eq!(placed_flip_right.chosen_placement, Placement::RightEnd);
+        assert!((placed_flip_right.rect.width() - 320.0).abs() < 1e-3);
+        assert!(
+            (placed_flip_right.rect.origin.x - (anchor_near_left.max().x + POPUP_GAP)).abs() < 1e-3
+        );
+        assert!((placed_flip_right.arrow_tip.x - placed_flip_right.rect.origin.x).abs() < 1e-3);
+    }
+
+    #[test]
+    fn adaptive_popup_horizontal_picks_larger_side_shrinks_and_clamps_secondary_axis() {
+        // 安全区 x: [8, 592], y: [8, 292]（高 284）。
+        // 锚点 x: [180, 220] -> 左侧可用 (180 - 4) - 8 = 168，右侧可用 592 - (220 + 4) = 368。
+        let viewport = Rect::new(0.0, 0.0, 600.0, 300.0);
+        let anchor = Rect::new(180.0, 240.0, 40.0, 32.0);
+        let placed = place_adaptive_popup(
+            anchor,
+            Vec2::new(500.0, 400.0),
+            Vec2::new(140.0, 80.0),
+            viewport,
+            Placement::LeftStart,
+            8.0,
+        );
+        // 两侧均不足 500，右侧 368 > 左侧 168 且 >= min_w(140)，应翻到右侧按 368 收缩贴边。
+        assert_eq!(placed.chosen_placement, Placement::RightStart);
+        assert!((placed.rect.width() - 368.0).abs() < 1e-3);
+        assert!((placed.rect.origin.x - (anchor.max().x + POPUP_GAP)).abs() < 1e-3);
+        assert!((placed.rect.max().x - (viewport.max().x - 8.0)).abs() < 1e-3);
+        // 次轴高度受安全区高度 284 钳制且 y 落在安全区内。
+        assert!((placed.rect.height() - 284.0).abs() < 1e-3);
+        assert!((placed.rect.origin.y - 8.0).abs() < 1e-3);
+        assert!((placed.rect.max().y - 292.0).abs() < 1e-3);
+        // 箭头落点在最终矩形左边缘，y 对齐锚点中心并钳制在矩形内。
+        assert!((placed.arrow_tip.x - placed.rect.origin.x).abs() < 1e-3);
+        assert!((placed.arrow_tip.y - anchor.center().y).abs() < 1e-3);
+
+        // 左右可用空间完全相等时（锚点水平居中），应优先保留首选侧。
+        let sym_anchor = Rect::new(280.0, 120.0, 40.0, 32.0);
+        let tie_left = place_adaptive_popup(
+            sym_anchor,
+            Vec2::new(500.0, 160.0),
+            Vec2::new(120.0, 80.0),
+            viewport,
+            Placement::Left,
+            8.0,
+        );
+        assert_eq!(tie_left.chosen_placement, Placement::Left);
+        assert!((tie_left.rect.width() - 268.0).abs() < 1e-3);
+        assert!((tie_left.rect.origin.x - 8.0).abs() < 1e-3);
+
+        let tie_right = place_adaptive_popup(
+            sym_anchor,
+            Vec2::new(500.0, 160.0),
+            Vec2::new(120.0, 80.0),
+            viewport,
+            Placement::Right,
+            8.0,
+        );
+        assert_eq!(tie_right.chosen_placement, Placement::Right);
+        assert!((tie_right.rect.width() - 268.0).abs() < 1e-3);
+        assert!((tie_right.rect.max().x - 592.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn adaptive_popup_horizontal_uses_safe_viewport_width_when_both_sides_narrower_than_min() {
+        // 安全区 x: [8, 252]（宽 244），锚点 x: [110, 142] -> 左侧 98、右侧 106，均 < min_w(140)。
+        let viewport = Rect::new(0.0, 0.0, 260.0, 400.0);
+        let anchor = Rect::new(110.0, 120.0, 32.0, 32.0);
+        let placed = place_adaptive_popup(
+            anchor,
+            Vec2::new(320.0, 180.0),
+            Vec2::new(140.0, 80.0),
+            viewport,
+            Placement::LeftStart,
+            8.0,
+        );
+        // 应按 safe.width().min(natural_w) = 244 展开并钳制于安全区内（允许覆盖锚点）。
+        assert_eq!(placed.chosen_placement, Placement::RightStart);
+        assert!((placed.rect.width() - 244.0).abs() < 1e-3);
+        assert!((placed.rect.origin.x - 8.0).abs() < 1e-3);
+        assert!((placed.rect.max().x - 252.0).abs() < 1e-3);
+        assert!((placed.arrow_tip.x - placed.rect.origin.x).abs() < 1e-3);
+        assert!((placed.arrow_tip.y - anchor.center().y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn anchored_flyout_frame_narrow_width_clamps_inner_rect_to_zero_without_overflow() {
+        let style = AnchoredFlyoutStyle::default(); // padding = 8.0
+        // 窄外框（宽 32px，双侧 padding 16px）：inner_rect 宽度应为 16px，不再被旧下限 40px 撑破。
+        let narrow = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 32.0, 24.0), style);
+        assert!((narrow.inner_rect.width() - 16.0).abs() < 1e-3);
+        assert!((narrow.inner_rect.height() - 8.0).abs() < 1e-3);
+        assert!(narrow.inner_rect.max().x <= narrow.popup_rect().max().x + 1e-3);
+        assert!(narrow.inner_rect.max().y <= narrow.popup_rect().max().y + 1e-3);
+
+        // 极窄外框（宽 10px < 双侧 padding 16px）：inner_rect 宽度对称归零，不越出外框边界。
+        let ultra_narrow = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 10.0, 10.0), style);
+        assert!((ultra_narrow.inner_rect.width() - 0.0).abs() < 1e-3);
+        assert!((ultra_narrow.inner_rect.height() - 0.0).abs() < 1e-3);
+        assert!(ultra_narrow.inner_rect.origin.x >= ultra_narrow.popup_rect().origin.x - 1e-3);
+        assert!(ultra_narrow.inner_rect.max().x <= ultra_narrow.popup_rect().max().x + 1e-3);
+        assert!(ultra_narrow.inner_rect.origin.y >= ultra_narrow.popup_rect().origin.y - 1e-3);
+        assert!(ultra_narrow.inner_rect.max().y <= ultra_narrow.popup_rect().max().y + 1e-3);
+
+        // 极端窄宽外框（宽 4px < 单侧 padding 8px）：内边距钳制至半宽，inner_rect 仍严格包含于 popup_rect 内。
+        let sub_padding = AnchoredFlyoutFrame::from_rect(Rect::new(10.0, 20.0, 4.0, 4.0), style);
+        assert!((sub_padding.inner_rect.width() - 0.0).abs() < 1e-3);
+        assert!((sub_padding.inner_rect.height() - 0.0).abs() < 1e-3);
+        assert!((sub_padding.inner_rect.origin.x - 12.0).abs() < 1e-3);
+        assert!((sub_padding.inner_rect.origin.y - 22.0).abs() < 1e-3);
+        assert!(sub_padding.inner_rect.origin.x >= sub_padding.popup_rect().origin.x - 1e-3);
+        assert!(sub_padding.inner_rect.max().x <= sub_padding.popup_rect().max().x + 1e-3);
+        assert!(sub_padding.inner_rect.origin.y >= sub_padding.popup_rect().origin.y - 1e-3);
+        assert!(sub_padding.inner_rect.max().y <= sub_padding.popup_rect().max().y + 1e-3);
     }
 
     #[test]

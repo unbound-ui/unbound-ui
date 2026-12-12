@@ -49,6 +49,9 @@ struct FlyoutTestState {
     adaptive_scroll_axis: ScrollAxis,
     adaptive_item_width: f32,
     adaptive_item_height: f32,
+    side_anchor_rect: Option<Rect>,
+    side_placement: Placement,
+    side_text_probe_node: Cell<Option<NodeId>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -68,6 +71,9 @@ enum FlyoutTestMode {
     StackedScrollablePair,
     AdaptiveAutoAxis,
     TwoColumnAdaptiveNone,
+    HorizontalAnchoredShrink {
+        wrapped_text: bool,
+    },
 }
 
 struct FlyoutTestApp;
@@ -130,10 +136,16 @@ impl Application for FlyoutTestApp {
             );
         }
 
-        // 锚点按钮置于顶部 (40, 40, 120, 32)。
-        let anchor_desc = RawNodeDesc::container()
-            .absolute()
-            .bounds(40.0, 40.0, 120.0, 32.0);
+        // 锚点按钮默认置于顶部 (40, 40, 120, 32)，支持测试按需覆写坐标。
+        let anchor_rect = state
+            .side_anchor_rect
+            .unwrap_or_else(|| Rect::new(40.0, 40.0, 120.0, 32.0));
+        let anchor_desc = RawNodeDesc::container().absolute().bounds(
+            anchor_rect.origin.x,
+            anchor_rect.origin.y,
+            anchor_rect.width(),
+            anchor_rect.height(),
+        );
         ui.container(ANCHOR_KEY, anchor_desc, |_| {});
 
         match state.mode {
@@ -453,6 +465,44 @@ impl Application for FlyoutTestApp {
                             );
                         });
                         state.two_col_row_node.set(Some(row_node));
+                    });
+                });
+            }
+            FlyoutTestMode::HorizontalAnchoredShrink { wrapped_text } => {
+                let desc = FlyoutDesc::anchored(ANCHOR_KEY, state.side_placement)
+                    .with_sizing(
+                        FlyoutSizing::default()
+                            .with_width(FlyoutExtent::auto(120.0, 420.0))
+                            .with_height(FlyoutExtent::auto(60.0, f32::INFINITY)),
+                    )
+                    .with_padding(FlyoutPadding::Comfortable)
+                    .with_scroll(
+                        FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral)
+                            .with_axis(state.adaptive_scroll_axis),
+                    );
+                ui.flyout(FLYOUT_A_KEY, desc, |slots| {
+                    slots.header(|hdr| {
+                        hdr.text_wrapped(39_001, "Side Anchored Flyout", 14.0, 600);
+                    });
+                    slots.body(|body| {
+                        if wrapped_text {
+                            let node = body.text_primary_wrap(
+                                39_002,
+                                "Long wrapped paragraph content inside an anchored side flyout that must reflow onto multiple lines when horizontally constrained",
+                                unbound_text::TextStyle::sized(13.0),
+                            );
+                            state.side_text_probe_node.set(Some(node));
+                        } else {
+                            let count = state.long_items.max(1);
+                            let item_w = state.adaptive_item_width.max(40.0);
+                            let item_h = state.adaptive_item_height.max(20.0);
+                            for idx in 0..count {
+                                let row_desc = RawNodeDesc::container()
+                                    .width(Dim::px(item_w))
+                                    .height(Dim::px(item_h));
+                                body.container(74_000 + idx as u64, row_desc, |_| {});
+                            }
+                        }
                     });
                 });
             }
@@ -1344,5 +1394,221 @@ fn two_column_flyout_scroll_none_with_adaptive_scroll_view_expands_then_clamps_i
             .scrollbar_thumb_rect(tight_scroll.id, ScrollbarAxis::Vertical)
             .is_some(),
         "right column must activate vertical scrollbar thumb under tight viewport"
+    );
+}
+
+#[test]
+fn anchored_side_flyout_horizontal_shrink_relayouts_once_and_wraps_vertical_text() {
+    // 1. 宽裕视口下 RightStart 全宽展开，零二次子树重排，作为基线测量文本自然高度。
+    let mut ample_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(900.0, 500.0));
+    ample_rt.state_mut().mode = FlyoutTestMode::HorizontalAnchoredShrink { wrapped_text: true };
+    ample_rt.state_mut().side_anchor_rect = Some(Rect::new(40.0, 60.0, 40.0, 32.0));
+    ample_rt.state_mut().side_placement = Placement::RightStart;
+    ample_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Vertical;
+    ample_rt.invalidate();
+    let _ = ample_rt.frame(0.016);
+
+    assert_eq!(ample_rt.flyout_subtree_relayout_count(), 0);
+    let ample_bounds = ample_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("ample side flyout entry")
+        .bounds;
+    let ample_text_node = ample_rt
+        .state()
+        .side_text_probe_node
+        .get()
+        .expect("ample text probe node");
+    let ample_text_rect = ample_rt
+        .world()
+        .get(ample_text_node)
+        .expect("ample text in world")
+        .world_rect;
+
+    // 2. 窄视口下锚点偏左：左侧可用 ~108px、右侧可用 ~212px，均小于自然宽度（约 420px），
+    //    右侧 >= min_w(120) -> 收缩至右侧可用宽度并触发恰好 1 次局部子树重排，默认 Vertical 轴下文本折行增高。
+    let mut tight_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(400.0, 500.0));
+    tight_rt.state_mut().mode = FlyoutTestMode::HorizontalAnchoredShrink { wrapped_text: true };
+    tight_rt.state_mut().side_anchor_rect = Some(Rect::new(120.0, 60.0, 40.0, 32.0));
+    tight_rt.state_mut().side_placement = Placement::RightStart;
+    tight_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Vertical;
+    tight_rt.invalidate();
+    let _ = tight_rt.frame(0.016);
+
+    assert_eq!(
+        tight_rt.flyout_subtree_relayout_count(),
+        1,
+        "horizontal shrink on RightStart flyout must trigger exactly 1 local subtree relayout"
+    );
+    let tight_bounds = tight_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("tight side flyout entry")
+        .bounds;
+    assert!(
+        tight_bounds.width() < ample_bounds.width() - 40.0,
+        "tight side flyout width {} must shrink below ample width {}",
+        tight_bounds.width(),
+        ample_bounds.width()
+    );
+    assert!(
+        tight_bounds.origin.x >= 163.5 && tight_bounds.max().x <= 392.5,
+        "tight RightStart flyout {:?} must remain anchored on right within safe viewport",
+        tight_bounds
+    );
+
+    let tight_text_node = tight_rt
+        .state()
+        .side_text_probe_node
+        .get()
+        .expect("tight text probe node");
+    let tight_text_rect = tight_rt
+        .world()
+        .get(tight_text_node)
+        .expect("tight text in world")
+        .world_rect;
+    assert!(
+        tight_text_rect.width() <= tight_bounds.width() + 0.5,
+        "wrapped text width {} must stay inside shrunk flyout width {}",
+        tight_text_rect.width(),
+        tight_bounds.width()
+    );
+    assert!(
+        tight_text_rect.height() > ample_text_rect.height() + 1.0,
+        "wrapped text height {} must grow when horizontally shrunk (ample={})",
+        tight_text_rect.height(),
+        ample_text_rect.height()
+    );
+
+    let scroll = tight_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("vertical scroll area on side flyout")
+        .clone();
+    assert_eq!(scroll.axis, ScrollAxis::Vertical);
+    assert!(
+        tight_rt
+            .scrollbar_thumb_rect(scroll.id, ScrollbarAxis::Horizontal)
+            .is_none(),
+        "default Vertical axis must not activate horizontal scrollbar thumb"
+    );
+}
+
+#[test]
+fn anchored_side_flyout_horizontal_shrink_honors_explicit_horizontal_and_both_scroll_axes() {
+    // 1. LeftStart 锚定 + 显式 ScrollAxis::Horizontal：两侧均不足自然宽 420，左侧 224 > 右侧 116 且 >= 120，
+    //    在左侧收缩贴边、仅触发 1 次局部重排并激活横向滚动条（不激活纵向滚动条）。
+    let mut horiz_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(400.0, 420.0));
+    horiz_rt.state_mut().mode = FlyoutTestMode::HorizontalAnchoredShrink {
+        wrapped_text: false,
+    };
+    horiz_rt.state_mut().side_anchor_rect = Some(Rect::new(236.0, 60.0, 40.0, 32.0));
+    horiz_rt.state_mut().side_placement = Placement::LeftStart;
+    horiz_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Horizontal;
+    horiz_rt.state_mut().long_items = 2;
+    horiz_rt.state_mut().adaptive_item_width = 520.0;
+    horiz_rt.state_mut().adaptive_item_height = 28.0;
+    horiz_rt.invalidate();
+    let _ = horiz_rt.frame(0.016);
+
+    assert_eq!(
+        horiz_rt.flyout_subtree_relayout_count(),
+        1,
+        "horizontal shrink on LeftStart flyout must trigger exactly 1 local subtree relayout"
+    );
+    let horiz_bounds = horiz_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("horizontal LeftStart flyout entry")
+        .bounds;
+    assert!(
+        horiz_bounds.origin.x >= 7.5 && horiz_bounds.max().x <= 232.5,
+        "LeftStart flyout {:?} must stay on left side inside safe viewport",
+        horiz_bounds
+    );
+    assert!(horiz_bounds.width() <= 225.0);
+
+    let horiz_scroll = horiz_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("explicit Horizontal scroll area")
+        .clone();
+    assert_eq!(horiz_scroll.axis, ScrollAxis::Horizontal);
+    assert!(horiz_scroll.content_size.x >= 520.0);
+    assert!(
+        horiz_rt
+            .scrollbar_thumb_rect(horiz_scroll.id, ScrollbarAxis::Horizontal)
+            .is_some(),
+        "explicit Horizontal axis must activate horizontal scrollbar thumb"
+    );
+    assert!(
+        horiz_rt
+            .scrollbar_thumb_rect(horiz_scroll.id, ScrollbarAxis::Vertical)
+            .is_none(),
+        "explicit Horizontal axis must not activate vertical scrollbar thumb"
+    );
+
+    // 2. RightStart 锚定 + 显式 ScrollAxis::Both（超宽且超高内容）：
+    //    横向与纵向同时收缩、仅触发 1 次局部重排，双向滚动条同时激活。
+    let mut both_rt = AppRuntime::new(FlyoutTestApp, Vec2::new(400.0, 260.0));
+    both_rt.state_mut().mode = FlyoutTestMode::HorizontalAnchoredShrink {
+        wrapped_text: false,
+    };
+    both_rt.state_mut().side_anchor_rect = Some(Rect::new(120.0, 40.0, 40.0, 32.0));
+    both_rt.state_mut().side_placement = Placement::RightStart;
+    both_rt.state_mut().adaptive_scroll_axis = ScrollAxis::Both;
+    both_rt.state_mut().long_items = 16;
+    both_rt.state_mut().adaptive_item_width = 520.0;
+    both_rt.state_mut().adaptive_item_height = 32.0;
+    both_rt.invalidate();
+    let _ = both_rt.frame(0.016);
+
+    assert_eq!(
+        both_rt.flyout_subtree_relayout_count(),
+        1,
+        "bidirectional shrink on RightStart flyout must trigger exactly 1 local subtree relayout"
+    );
+    let both_bounds = both_rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.node == FLYOUT_A_KEY)
+        .expect("both-axis RightStart flyout entry")
+        .bounds;
+    assert!(both_bounds.origin.x >= 163.5 && both_bounds.max().x <= 392.5);
+    assert!(both_bounds.max().y <= 252.5);
+
+    let both_scroll = both_rt
+        .scroll_areas()
+        .iter()
+        .find(|area| area.scrollbar_host_rect.is_some())
+        .expect("explicit Both scroll area")
+        .clone();
+    assert_eq!(both_scroll.axis, ScrollAxis::Both);
+    assert!(both_scroll.content_size.x >= 520.0);
+    assert!(both_scroll.content_size.y > both_scroll.viewport.height() + 10.0);
+    assert!(
+        both_rt
+            .scrollbar_thumb_rect(both_scroll.id, ScrollbarAxis::Horizontal)
+            .is_some(),
+        "explicit Both axis must activate horizontal scrollbar thumb"
+    );
+    assert!(
+        both_rt
+            .scrollbar_thumb_rect(both_scroll.id, ScrollbarAxis::Vertical)
+            .is_some(),
+        "explicit Both axis must activate vertical scrollbar thumb"
     );
 }

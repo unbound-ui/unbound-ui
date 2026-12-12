@@ -1985,6 +1985,9 @@ fn solve_movable_item(
 /// 默认边缘磁吸阈值（逻辑像素）。
 pub const DEFAULT_EDGE_SNAP_THRESHOLD: f32 = 8.0;
 
+/// 浮动导轨抽屉中线判向的默认滞回死区半宽（逻辑像素）。
+pub const DEFAULT_DRAWER_SIDE_HYSTERESIS_HALF_WIDTH: f32 = 24.0;
+
 /// 拖动中浮岛在同层避让求解器中获得的临时最高优先级。
 pub const DRAGGING_AVOIDANCE_PRIORITY: i32 = 10_000;
 
@@ -2213,7 +2216,11 @@ pub struct FloatingRailDrawerGeometry {
 pub struct FloatingRailDrawerLayout;
 
 impl FloatingRailDrawerLayout {
-    /// 根据导轨期望矩形、抽屉尺寸与视口范围，自动判向展开并计算耦合外接矩形。
+    /// 根据导轨期望矩形、抽屉尺寸与视口范围，无滞回自动判向展开并计算耦合外接矩形。
+    ///
+    /// 等价于调用 [`Self::resolve_with_hysteresis`] 并传入 `previous_side = None`、
+    /// `deadzone_half_width = 0.0`；如需在视口中线附近防止拖动或缩放抖动，请改用
+    /// [`Self::resolve_with_hysteresis`]。
     #[must_use]
     pub fn resolve(
         rail_rect: Rect,
@@ -2223,6 +2230,44 @@ impl FloatingRailDrawerLayout {
         safe_margin: f32,
         gap: f32,
     ) -> FloatingRailDrawerGeometry {
+        Self::resolve_with_hysteresis(
+            rail_rect,
+            drawer_open,
+            drawer_size,
+            viewport,
+            safe_margin,
+            gap,
+            None,
+            0.0,
+        )
+    }
+
+    /// 根据导轨期望矩形、抽屉尺寸、视口范围与上一帧展开方向，带中线死区滞回地判向展开并计算耦合外接矩形。
+    ///
+    /// 有效死区半宽先经非负有限消毒，再钳制至安全视口可用宽度的 `25%`（`available_width * 0.25`）。
+    /// 当 `previous_side` 为 `Some(prev)` 且有效死区半宽大于 `0.0` 时：
+    /// - `rail_center_x > viewport_center_x + effective_half` 时切换为 [`DrawerExpandSide::Left`]；
+    /// - `rail_center_x < viewport_center_x - effective_half` 时切换为 [`DrawerExpandSide::Right`]；
+    /// - 导轨中心落在闭区间 `[viewport_center_x - effective_half, viewport_center_x + effective_half]`
+    ///   内时保持 `prev` 不变；
+    ///
+    /// 当 `previous_side` 为 `None` 或有效死区半宽为 `0.0` 时，退回无滞回中线判定
+    /// （`rail_center_x <= viewport_center_x` 判 `Right`，`>` 判 `Left`）。
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "extends resolve flat geometry signature with hysteresis parameters"
+    )]
+    pub fn resolve_with_hysteresis(
+        rail_rect: Rect,
+        drawer_open: bool,
+        drawer_size: Vec2,
+        viewport: Rect,
+        safe_margin: f32,
+        gap: f32,
+        previous_side: Option<DrawerExpandSide>,
+        deadzone_half_width: f32,
+    ) -> FloatingRailDrawerGeometry {
         let margin = fp_sanitize_non_negative(safe_margin);
         let inner_gap = fp_sanitize_non_negative(gap);
         let vw = fp_sanitize_non_negative(viewport.size.x);
@@ -2231,8 +2276,9 @@ impl FloatingRailDrawerLayout {
         let max_x_edge = (viewport.origin.x + vw - margin).max(min_x);
         let min_y = viewport.origin.y + margin;
         let max_y_edge = (viewport.origin.y + vh - margin).max(min_y);
+        let available_width = (max_x_edge - min_x).max(0.0);
 
-        let rail_w = fp_sanitize_non_negative(rail_rect.size.x).min((max_x_edge - min_x).max(0.0));
+        let rail_w = fp_sanitize_non_negative(rail_rect.size.x).min(available_width);
         let rail_h = fp_sanitize_non_negative(rail_rect.size.y).min((max_y_edge - min_y).max(0.0));
         let rx =
             fp_sanitize_finite(rail_rect.origin.x).clamp(min_x, (max_x_edge - rail_w).max(min_x));
@@ -2242,10 +2288,25 @@ impl FloatingRailDrawerLayout {
 
         let rail_center_x = clamped_rail.origin.x + clamped_rail.size.x * 0.5;
         let viewport_center_x = viewport.origin.x + vw * 0.5;
-        let expand_side = if rail_center_x <= viewport_center_x {
-            DrawerExpandSide::Right
-        } else {
-            DrawerExpandSide::Left
+        let effective_half =
+            fp_sanitize_non_negative(deadzone_half_width).min(available_width * 0.25);
+        let expand_side = match previous_side {
+            Some(prev) if effective_half > 0.0 => {
+                if rail_center_x > viewport_center_x + effective_half {
+                    DrawerExpandSide::Left
+                } else if rail_center_x < viewport_center_x - effective_half {
+                    DrawerExpandSide::Right
+                } else {
+                    prev
+                }
+            }
+            _ => {
+                if rail_center_x <= viewport_center_x {
+                    DrawerExpandSide::Right
+                } else {
+                    DrawerExpandSide::Left
+                }
+            }
         };
 
         if !drawer_open {
@@ -3081,7 +3142,8 @@ mod tests {
 #[cfg(test)]
 mod floating_panel_tests {
     use super::{
-        AvoidanceDirection, AvoidanceLayerId, AvoidanceLayoutConfig, DrawerExpandSide, EdgeAnchor,
+        AvoidanceDirection, AvoidanceLayerId, AvoidanceLayoutConfig,
+        DEFAULT_DRAWER_SIDE_HYSTERESIS_HALF_WIDTH, DrawerExpandSide, EdgeAnchor,
         EdgeAnchoredOffset, FloatingRailDrawerLayout, LayeredAvoidanceSolver,
         build_draggable_avoidance_item,
     };
@@ -3136,6 +3198,147 @@ mod floating_panel_tests {
         );
         assert_eq!(right_geo.expand_side, DrawerExpandSide::Left);
         assert!(right_geo.drawer_rect.origin.x < right_geo.rail_rect.origin.x);
+    }
+
+    #[test]
+    fn rail_drawer_hysteresis_holds_previous_side_within_deadzone_and_flips_outside() {
+        let vp = Rect::new(0.0, 0.0, 1000.0, 720.0);
+        let drawer = Vec2::new(240.0, 400.0);
+        let rail_w = 40.0;
+        let half = DEFAULT_DRAWER_SIDE_HYSTERESIS_HALF_WIDTH; // 24.0; viewport_center_x = 500.0
+
+        // 导轨中心位于右死区闭边界 524.0 时，previous = Right 应保持 Right。
+        let rail_at_upper = Rect::new(500.0 + half - rail_w * 0.5, 80.0, rail_w, 300.0);
+        let hold_right = FloatingRailDrawerLayout::resolve_with_hysteresis(
+            rail_at_upper,
+            true,
+            drawer,
+            vp,
+            12.0,
+            8.0,
+            Some(DrawerExpandSide::Right),
+            half,
+        );
+        assert_eq!(hold_right.expand_side, DrawerExpandSide::Right);
+
+        // 导轨中心越过右死区边界（524.5 > 524.0），应切换为 Left。
+        let rail_past_upper = Rect::new(500.0 + half + 0.5 - rail_w * 0.5, 80.0, rail_w, 300.0);
+        let flip_left = FloatingRailDrawerLayout::resolve_with_hysteresis(
+            rail_past_upper,
+            true,
+            drawer,
+            vp,
+            12.0,
+            8.0,
+            Some(DrawerExpandSide::Right),
+            half,
+        );
+        assert_eq!(flip_left.expand_side, DrawerExpandSide::Left);
+
+        // 导轨中心位于左死区闭边界 476.0 时，previous = Left 应保持 Left。
+        let rail_at_lower = Rect::new(500.0 - half - rail_w * 0.5, 80.0, rail_w, 300.0);
+        let hold_left = FloatingRailDrawerLayout::resolve_with_hysteresis(
+            rail_at_lower,
+            true,
+            drawer,
+            vp,
+            12.0,
+            8.0,
+            Some(DrawerExpandSide::Left),
+            half,
+        );
+        assert_eq!(hold_left.expand_side, DrawerExpandSide::Left);
+
+        // 导轨中心越过左死区边界（475.5 < 476.0），应切换为 Right。
+        let rail_past_lower = Rect::new(500.0 - half - 0.5 - rail_w * 0.5, 80.0, rail_w, 300.0);
+        let flip_right = FloatingRailDrawerLayout::resolve_with_hysteresis(
+            rail_past_lower,
+            true,
+            drawer,
+            vp,
+            12.0,
+            8.0,
+            Some(DrawerExpandSide::Left),
+            half,
+        );
+        assert_eq!(flip_right.expand_side, DrawerExpandSide::Right);
+    }
+
+    #[test]
+    fn rail_drawer_hysteresis_clamps_deadzone_to_quarter_available_width() {
+        // 视口宽 440、safe_margin = 20 -> available_width = 400 -> 最大死区半宽 = 100，中线 = 220。
+        let vp = Rect::new(0.0, 0.0, 440.0, 600.0);
+        let drawer = Vec2::new(160.0, 300.0);
+        let rail_w = 40.0;
+
+        // 传入超大死区 500.0，在 center = 320.0（恰在 220 + 100 闭边界）处仍保持 Right。
+        let at_clamped_bound = Rect::new(320.0 - rail_w * 0.5, 60.0, rail_w, 240.0);
+        let held = FloatingRailDrawerLayout::resolve_with_hysteresis(
+            at_clamped_bound,
+            true,
+            drawer,
+            vp,
+            20.0,
+            8.0,
+            Some(DrawerExpandSide::Right),
+            500.0,
+        );
+        assert_eq!(held.expand_side, DrawerExpandSide::Right);
+
+        // 导轨中心到 321.0（超过 220 + 100）后应立即翻转为 Left，证明上限被钳制在 25%。
+        let beyond_clamped_bound = Rect::new(321.0 - rail_w * 0.5, 60.0, rail_w, 240.0);
+        let flipped = FloatingRailDrawerLayout::resolve_with_hysteresis(
+            beyond_clamped_bound,
+            true,
+            drawer,
+            vp,
+            20.0,
+            8.0,
+            Some(DrawerExpandSide::Right),
+            500.0,
+        );
+        assert_eq!(flipped.expand_side, DrawerExpandSide::Left);
+    }
+
+    #[test]
+    fn rail_drawer_hysteresis_sanitizes_invalid_deadzone_and_matches_resolve_when_none() {
+        let vp = Rect::new(0.0, 0.0, 1000.0, 720.0);
+        let drawer = Vec2::new(240.0, 400.0);
+        // 导轨中心在 505.0（仅超出中线 5px），无滞回时应直接判 Left。
+        let rail_right_of_mid = Rect::new(485.0, 80.0, 40.0, 300.0);
+        let baseline =
+            FloatingRailDrawerLayout::resolve(rail_right_of_mid, true, drawer, vp, 12.0, 8.0);
+        assert_eq!(baseline.expand_side, DrawerExpandSide::Left);
+
+        for invalid_deadzone in [-24.0_f32, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let res = FloatingRailDrawerLayout::resolve_with_hysteresis(
+                rail_right_of_mid,
+                true,
+                drawer,
+                vp,
+                12.0,
+                8.0,
+                Some(DrawerExpandSide::Right),
+                invalid_deadzone,
+            );
+            assert_eq!(
+                res, baseline,
+                "invalid deadzone {invalid_deadzone:?} must fall back to non-hysteresis resolve"
+            );
+        }
+
+        // previous_side = None 时，即使 deadzone 有效也应退回无滞回中线判定并与 resolve 完全一致。
+        let none_prev = FloatingRailDrawerLayout::resolve_with_hysteresis(
+            rail_right_of_mid,
+            true,
+            drawer,
+            vp,
+            12.0,
+            8.0,
+            None,
+            DEFAULT_DRAWER_SIDE_HYSTERESIS_HALF_WIDTH,
+        );
+        assert_eq!(none_prev, baseline);
     }
 
     #[test]
