@@ -873,7 +873,7 @@ mod devtools_policy_serde {
     }
 }
 
-/// 「提示与行为」模块纯内存状态（零磁盘 I/O，ADR-0062 / ADR-0091）。
+/// 「提示与行为」模块纯内存状态（零磁盘 I/O，ADR-0062 / ADR-0092）。
 ///
 /// * `prompt_decisions` 的 `serde` 仅持久化 `Persistent` 条目，`SessionOnly` 绝不落盘；
 /// * `devtools_policy` 通过稳定字符串适配器序列化，并与运行时 [`unbound_app::AppContext`] 同步。
@@ -916,7 +916,7 @@ impl SettingsState {
         self.appearance.theme.resolve(system_dark)
     }
 
-    /// 结合当前背景模式、生效主题与只读系统透明策略，解析实际下发给窗口的后景材质（ADR-0091）。
+    /// 结合当前背景模式、生效主题与只读系统透明策略，解析实际下发给窗口的后景材质（ADR-0092）。
     ///
     /// 仅当处于 `FollowDesktop`、非高对比度且系统透明策略开启时保留用户的 `appearance.backdrop` 偏好；
     /// 切入任意自定义背景模式（`Picture` / `SolidColor` / `Slideshow` / `Video`）时将运行期窗口后景
@@ -955,7 +955,7 @@ impl SettingsState {
 
     /// 仅将指定的单个内置模块重置为默认值，不影响其他模块配置。
     ///
-    /// 持久化归属约定（ADR-0091）：`appearance.backdrop` 在界面上呈现于「背景 → 跟随桌面」下，
+    /// 持久化归属约定（ADR-0092）：`appearance.backdrop` 在界面上呈现于「背景 → 跟随桌面」下，
     /// 但仍属于 [`AppearanceSettings`] 持久化结构体，因此按结构体归属由 `Appearance` 模块重置，
     /// `Background` 模块重置仅恢复 `self.background` 而保留用户的 `appearance.backdrop` 偏好。
     pub fn reset_module(&mut self, module: BuiltinSettingsModule) {

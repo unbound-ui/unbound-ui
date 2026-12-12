@@ -1,5 +1,5 @@
 //! lang-allow: 内置中英双语弹窗决策元数据与标准关窗弹窗文案
-//! 声明式弹窗决策核心模型、元数据注册表与纯内存零 I/O 存储（ADR-0091）。
+//! 声明式弹窗决策核心模型、元数据注册表与纯内存零 I/O 存储（ADR-0092）。
 //!
 //! 本模块定义在 `unbound-app` 中，由 `unbound-settings` 与 `unbound-ui` 门面层统一重导出，
 //! 确保标准确认弹窗（[`crate::StandardAlertDialog`]）与模块化设置系统共享同一套类型且零循环依赖。
@@ -456,7 +456,7 @@ pub struct PromptDecisionRecord {
     pub scope: PromptSuppressionScope,
 }
 
-/// 纯内存、零磁盘 I/O 的弹窗决策存储（ADR-0062 / ADR-0091）。
+/// 纯内存、零磁盘 I/O 的弹窗决策存储（ADR-0062 / ADR-0092）。
 ///
 /// * `persistent` 映射参与 `serde` 序列化，供宿主应用跨重启保存；
 /// * `session_only` 映射带有 `#[serde(skip)]`，绝不参与序列化落盘；
