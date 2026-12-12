@@ -12,7 +12,9 @@ use unbound_widgets::ControlState;
 use unbound_widgets::code_block::{
     CodeLanguage, SyntaxToken, highlight_line_with_language, prescan_block_comments,
 };
-use unbound_widgets::code_editor::{CodeEditorDesc, CodeHighlighter, LanguageHighlighter};
+use unbound_widgets::code_editor::{
+    CodeEditorDesc, CodeHighlightProvider, CodeHighlightSpan, CodeHighlighter, LanguageHighlighter,
+};
 use unbound_widgets::ergonomics::{TextCtx, UiWidget};
 use unbound_widgets::hex_view::{
     HexDataSource, HexFieldSpan, HexViewDesc, emit_hex_view, visible_hex_row_range,
@@ -792,5 +794,413 @@ fn shape_line_monospace_and_peer_widgets_use_monospace_shaping() {
             .primitives
             .iter()
             .any(|p| p.prim_type() == PrimType::Glyph)
+    );
+}
+
+/// 按固定表返回指定行高亮片段的测试用高亮器。
+struct TableHighlighter {
+    rows: Vec<Vec<CodeHighlightSpan>>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl CodeHighlighter for TableHighlighter {
+    fn highlight_line(&self, line_index: usize, _line: &str) -> Vec<CodeHighlightSpan> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.rows.get(line_index).cloned().unwrap_or_default()
+    }
+}
+
+fn collect_glyph_token_counts(
+    output: &unbound_widgets::WidgetOutput,
+) -> std::collections::BTreeMap<u32, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for prim in &output.primitives {
+        if prim.prim_type() == PrimType::Glyph {
+            *counts.entry(prim.fill_token_or_uv).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+#[test]
+fn read_only_prehighlighted_spans_match_highlighter_and_guard_bounds() {
+    let rect = Rect::new(0.0, 0.0, 640.0, 220.0);
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    let lines = vec![
+        "fn compute(x: u32) -> u32 {".to_owned(),
+        "    let msg = \"hello\"; // note".to_owned(),
+        "    x + 42".to_owned(),
+    ];
+    let spans = vec![
+        vec![
+            CodeHighlightSpan {
+                start_col: 0,
+                end_col: 2,
+                token: Token::PRIMARY,
+            },
+            CodeHighlightSpan {
+                start_col: 3,
+                end_col: 10,
+                token: Token::ERROR,
+            },
+            CodeHighlightSpan {
+                start_col: 14,
+                end_col: 17,
+                token: Token::WARNING,
+            },
+        ],
+        vec![
+            CodeHighlightSpan {
+                start_col: 4,
+                end_col: 7,
+                token: Token::PRIMARY,
+            },
+            CodeHighlightSpan {
+                start_col: 14,
+                end_col: 21,
+                token: Token::SUCCESS,
+            },
+            CodeHighlightSpan {
+                start_col: 23,
+                end_col: 30,
+                token: Token::TEXT_SECONDARY,
+            },
+        ],
+        vec![CodeHighlightSpan {
+            start_col: 8,
+            end_col: 10,
+            token: Token::ACCENT,
+        }],
+    ];
+
+    // 1. 通过外部高亮提供器渲染作为基准真值。
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let provider_desc = CodeEditorDesc::new(rect, lines.len(), 0)
+        .with_lines(lines.clone())
+        .with_read_only(true)
+        .with_highlighter(CodeHighlightProvider::new(TableHighlighter {
+            rows: spans.clone(),
+            calls: Arc::clone(&provider_calls),
+        }));
+    let provider_state = provider_desc.initial_state();
+    let provider_out = provider_desc.emit_laid_out(
+        401,
+        rect,
+        ControlState::default(),
+        &provider_state,
+        &mut text_ctx,
+    );
+    assert_eq!(provider_calls.load(Ordering::Relaxed), lines.len());
+
+    // 2. 只读模式下直接传入预高亮片段，着色结果与高亮提供器完全一致。
+    let pre_desc = CodeEditorDesc::new(rect, lines.len(), 0)
+        .with_lines(lines)
+        .with_read_only(true)
+        .with_prehighlighted_spans(spans);
+    let pre_state = pre_desc.initial_state();
+    let pre_out = pre_desc.emit_laid_out(
+        402,
+        rect,
+        ControlState::default(),
+        &pre_state,
+        &mut text_ctx,
+    );
+
+    assert_eq!(
+        collect_glyph_token_counts(&pre_out),
+        collect_glyph_token_counts(&provider_out),
+        "prehighlighted token glyph counts should match CodeHighlightProvider output"
+    );
+    let pre_tokens = collect_glyph_tokens(&pre_out);
+    assert!(pre_tokens.contains(&u32::from(Token::PRIMARY.raw())));
+    assert!(pre_tokens.contains(&u32::from(Token::ERROR.raw())));
+    assert!(pre_tokens.contains(&u32::from(Token::SUCCESS.raw())));
+    assert!(pre_tokens.contains(&u32::from(Token::TEXT_SECONDARY.raw())));
+    assert!(pre_tokens.contains(&u32::from(Token::ACCENT.raw())));
+
+    // 3. 乱序、重叠、反转、越界与多字节 UTF-8 片段，以及行数短于 lines 时均安全防御不 panic。
+    let edge_lines = vec!["let café = 1;".to_owned(), "plain trailing line".to_owned()];
+    let edge_spans = vec![vec![
+        // 越界片段
+        CodeHighlightSpan {
+            start_col: 99,
+            end_col: 120,
+            token: Token::TEXT_SECONDARY,
+        },
+        // 乱序且超出末尾的片段
+        CodeHighlightSpan {
+            start_col: 11,
+            end_col: 40,
+            token: Token::ACCENT,
+        },
+        // 反转区间（start_col > end_col）
+        CodeHighlightSpan {
+            start_col: 9,
+            end_col: 4,
+            token: Token::SUCCESS,
+        },
+        // 正常关键字与重叠区间
+        CodeHighlightSpan {
+            start_col: 0,
+            end_col: 3,
+            token: Token::PRIMARY,
+        },
+        CodeHighlightSpan {
+            start_col: 2,
+            end_col: 8,
+            token: Token::WARNING,
+        },
+    ]];
+    let edge_desc = CodeEditorDesc::new(rect, edge_lines.len(), 0)
+        .with_lines(edge_lines)
+        .with_read_only(true)
+        .with_prehighlighted_spans(edge_spans);
+    let edge_state = edge_desc.initial_state();
+    let edge_out = edge_desc.emit_laid_out(
+        403,
+        rect,
+        ControlState::default(),
+        &edge_state,
+        &mut text_ctx,
+    );
+    let edge_tokens = collect_glyph_tokens(&edge_out);
+    assert!(edge_tokens.contains(&u32::from(Token::PRIMARY.raw())));
+    assert!(edge_tokens.contains(&u32::from(Token::ACCENT.raw())));
+}
+
+#[test]
+fn read_only_prehighlighted_scroll_slice_skips_rejoin_and_relex() {
+    let rect = Rect::new(0.0, 0.0, 640.0, 180.0);
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    let highlighter_calls = Arc::new(AtomicUsize::new(0));
+    let counting_provider = CodeHighlightProvider::new(TableHighlighter {
+        rows: Vec::new(),
+        calls: Arc::clone(&highlighter_calls),
+    });
+
+    // 初始视口切片（行 0..3）
+    let slice_0 = vec![
+        "fn step_a() {}".to_owned(),
+        "let value = 10;".to_owned(),
+        "// tail a".to_owned(),
+    ];
+    let spans_0 = vec![
+        vec![CodeHighlightSpan {
+            start_col: 0,
+            end_col: 2,
+            token: Token::PRIMARY,
+        }],
+        vec![CodeHighlightSpan {
+            start_col: 12,
+            end_col: 14,
+            token: Token::ACCENT,
+        }],
+        vec![CodeHighlightSpan {
+            start_col: 0,
+            end_col: 9,
+            token: Token::TEXT_SECONDARY,
+        }],
+    ];
+
+    let desc_0 = CodeEditorDesc::new(rect, slice_0.len(), 1)
+        .with_lines(slice_0)
+        .with_cursor_col(4)
+        .with_read_only(true)
+        .with_highlighter(counting_provider.clone())
+        .with_prehighlighted_spans(spans_0);
+
+    let mut state = desc_0.initial_state();
+    assert!(
+        state.source.is_empty(),
+        "read-only prehighlighted initial_state must not allocate joined source buffer"
+    );
+    assert_eq!(state.cursor_line, 1);
+    assert_eq!(state.cursor_col, 4);
+
+    let out_0 = desc_0.emit_laid_out(410, rect, ControlState::default(), &state, &mut text_ctx);
+    assert_eq!(
+        highlighter_calls.load(Ordering::Relaxed),
+        0,
+        "prehighlighted read-only emit must not invoke CodeHighlighter"
+    );
+    assert!(collect_glyph_tokens(&out_0).contains(&u32::from(Token::PRIMARY.raw())));
+
+    // 连续滚动替换可见行切片（每次移动 1 行），验证零重拼与零重复词法高亮调用。
+    let scroll_slices = [
+        (
+            vec![
+                "let value = 10;".to_owned(),
+                "// tail a".to_owned(),
+                "const STR = \"ok\";".to_owned(),
+            ],
+            vec![
+                vec![CodeHighlightSpan {
+                    start_col: 12,
+                    end_col: 14,
+                    token: Token::ACCENT,
+                }],
+                vec![CodeHighlightSpan {
+                    start_col: 0,
+                    end_col: 9,
+                    token: Token::TEXT_SECONDARY,
+                }],
+                vec![CodeHighlightSpan {
+                    start_col: 12,
+                    end_col: 16,
+                    token: Token::SUCCESS,
+                }],
+            ],
+            2usize,
+            99usize,
+            Token::SUCCESS,
+        ),
+        (
+            vec![
+                "// tail a".to_owned(),
+                "const STR = \"ok\";".to_owned(),
+                "fn step_b() {}".to_owned(),
+            ],
+            vec![
+                vec![CodeHighlightSpan {
+                    start_col: 0,
+                    end_col: 9,
+                    token: Token::TEXT_SECONDARY,
+                }],
+                vec![CodeHighlightSpan {
+                    start_col: 12,
+                    end_col: 16,
+                    token: Token::SUCCESS,
+                }],
+                vec![CodeHighlightSpan {
+                    start_col: 3,
+                    end_col: 9,
+                    token: Token::ERROR,
+                }],
+            ],
+            99usize,
+            2usize,
+            Token::ERROR,
+        ),
+    ];
+
+    for (step_idx, (lines, spans, req_line, req_col, expected_token)) in
+        scroll_slices.into_iter().enumerate()
+    {
+        let expected_max_line = lines.len().saturating_sub(1);
+        let expected_line = req_line.min(expected_max_line);
+        let expected_col = req_col.min(lines[expected_line].chars().count());
+
+        let desc = CodeEditorDesc::new(rect, lines.len(), req_line)
+            .with_lines(lines)
+            .with_cursor_col(req_col)
+            .with_read_only(true)
+            .with_start_line(10 + step_idx)
+            .with_highlighter(counting_provider.clone())
+            .with_prehighlighted_spans(spans);
+
+        desc.sync_state(&mut state);
+        assert!(
+            state.source.is_empty(),
+            "read-only prehighlighted sync_state must not rejoin lines into state.source"
+        );
+        assert_eq!(state.cursor_line, expected_line);
+        assert_eq!(state.cursor_col, expected_col);
+
+        let out = desc.emit_laid_out(
+            411 + step_idx as u64,
+            rect,
+            ControlState::default(),
+            &state,
+            &mut text_ctx,
+        );
+        assert_eq!(
+            highlighter_calls.load(Ordering::Relaxed),
+            0,
+            "scrolling prehighlighted slices must keep CodeHighlighter call count at 0"
+        );
+        assert!(
+            collect_glyph_tokens(&out).contains(&u32::from(expected_token.raw())),
+            "updated slice prehighlighted token should be emitted"
+        );
+    }
+}
+
+#[test]
+fn prehighlighted_spans_fall_back_when_editable_or_absent() {
+    let rect = Rect::new(0.0, 0.0, 640.0, 180.0);
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    let lines = vec!["let a = 1;".to_owned(), "let b = 2;".to_owned()];
+    let spans = vec![
+        vec![CodeHighlightSpan {
+            start_col: 0,
+            end_col: 3,
+            token: Token::PRIMARY,
+        }],
+        vec![CodeHighlightSpan {
+            start_col: 0,
+            end_col: 3,
+            token: Token::PRIMARY,
+        }],
+    ];
+
+    // 1. 可编辑态（read_only == false）即使传入 prehighlighted_spans，也回退到既有 source 与高亮提供器路径。
+    let editable_calls = Arc::new(AtomicUsize::new(0));
+    let editable_desc = CodeEditorDesc::new(rect, lines.len(), 0)
+        .with_lines(lines.clone())
+        .with_read_only(false)
+        .with_highlighter(CodeHighlightProvider::new(TableHighlighter {
+            rows: spans.clone(),
+            calls: Arc::clone(&editable_calls),
+        }))
+        .with_prehighlighted_spans(spans.clone());
+    let editable_state = editable_desc.initial_state();
+    assert_eq!(editable_state.source, "let a = 1;\nlet b = 2;");
+    let _ = editable_desc.emit_laid_out(
+        420,
+        rect,
+        ControlState::default(),
+        &editable_state,
+        &mut text_ctx,
+    );
+    assert_eq!(
+        editable_calls.load(Ordering::Relaxed),
+        lines.len(),
+        "editable mode must keep using CodeHighlightProvider instead of prehighlighted_spans"
+    );
+
+    // 2. 从只读预高亮平滑切换回常规只读模式（未提供 prehighlighted_spans）时，自动补全 source 并恢复高亮提供器调用。
+    let fallback_calls = Arc::new(AtomicUsize::new(0));
+    let fallback_provider = CodeHighlightProvider::new(TableHighlighter {
+        rows: spans.clone(),
+        calls: Arc::clone(&fallback_calls),
+    });
+    let pre_desc = CodeEditorDesc::new(rect, lines.len(), 0)
+        .with_lines(lines.clone())
+        .with_read_only(true)
+        .with_highlighter(fallback_provider.clone())
+        .with_prehighlighted_spans(spans);
+    let mut state = pre_desc.initial_state();
+    assert!(state.source.is_empty());
+
+    let plain_ro_desc = CodeEditorDesc::new(rect, lines.len(), 0)
+        .with_lines(lines.clone())
+        .with_read_only(true)
+        .with_highlighter(fallback_provider);
+    plain_ro_desc.sync_state(&mut state);
+    assert_eq!(state.source, "let a = 1;\nlet b = 2;");
+    let _ = plain_ro_desc.emit_laid_out(421, rect, ControlState::default(), &state, &mut text_ctx);
+    assert_eq!(
+        fallback_calls.load(Ordering::Relaxed),
+        lines.len(),
+        "read-only mode without prehighlighted_spans must keep invoking CodeHighlightProvider"
     );
 }

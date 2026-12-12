@@ -1426,6 +1426,8 @@ pub struct CodeEditorDesc {
     pub highlight_lines: Vec<usize>,
     /// 可选的外部词法高亮提供器。
     pub highlighter: Option<CodeHighlightProvider>,
+    /// 可选的外部按行预高亮片段（与 `lines` 逐行对齐；仅在 `read_only == true` 时生效）。
+    pub prehighlighted_spans: Option<Vec<Vec<CodeHighlightSpan>>>,
     /// 水平/垂直滚动偏移量。
     pub scroll: Vec2,
     /// 起始显示行号（1-based，默认 `1`；未提供 `line_numbers` 时按 `start_line + line_idx` 递增）。
@@ -1466,6 +1468,7 @@ impl CodeEditorDesc {
             line_height_explicit: false,
             highlight_lines: Vec::new(),
             highlighter: None,
+            prehighlighted_spans: None,
             scroll: Vec2::ZERO,
             start_line: 1,
             line_numbers: None,
@@ -1669,6 +1672,19 @@ impl CodeEditorDesc {
     pub fn with_highlighter(mut self, highlighter: CodeHighlightProvider) -> Self {
         self.highlighter = Some(highlighter);
         self
+    }
+
+    /// 附加与 `lines` 逐行对齐的外部预高亮片段（仅在只读模式下启用免重拼与预高亮渲染路径）。
+    #[must_use]
+    pub fn with_prehighlighted_spans(mut self, spans: Vec<Vec<CodeHighlightSpan>>) -> Self {
+        self.prehighlighted_spans = Some(spans);
+        self
+    }
+
+    /// 返回当前描述符是否启用只读外部预高亮可见切片快速路径。
+    #[must_use]
+    pub(crate) fn uses_read_only_prehighlighted_slice(&self) -> bool {
+        self.read_only && self.prehighlighted_spans.is_some() && !self.lines.is_empty()
     }
 
     /// 设置滚动偏移量。

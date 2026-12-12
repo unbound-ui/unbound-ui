@@ -264,8 +264,9 @@ pub use performance::{
     compute_performance_diff,
 };
 pub use persistence::{
-    DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedScrollEntry,
-    PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
+    DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
+    PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedScrollEntry, PersistedUiStateSnapshot,
+    ScrollPersistenceManager, ScrollRestoreTicket,
 };
 pub use resource::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
@@ -1222,6 +1223,19 @@ pub enum AppEvent {
     },
     /// 滚动容器（`ScrollView` / `VirtualList` / `VirtualMasonry`）的物理偏移因用户交互发生变化。
     ScrollChanged { target: u64, offset: Vec2 },
+    /// 虚拟视口（`virtual_viewport`）的 `f64` 逻辑滚动比例发生变化。
+    LogicalScrollRatioChanged {
+        target: u64,
+        axis: unbound_widgets::ScrollbarAxis,
+        ratio: f64,
+        source: LogicalScrollSource,
+    },
+    /// 虚拟视口（`virtual_viewport`）收到未经逻辑总尺寸缩放的原始滚轮像素增量。
+    LogicalScrollWheel {
+        target: u64,
+        pos: Vec2,
+        delta_px: Vec2,
+    },
     /// 在 `node` 上完成一次右键/辅助点击。
     ContextMenu { node: u64, pos: Vec2 },
     /// 键盘快捷键匹配了快捷键绑定（兼容历史动作事件）。
@@ -1403,7 +1417,10 @@ impl AppEvent {
             AppEvent::PointerDown { target, .. }
             | AppEvent::PointerUp { target, .. }
             | AppEvent::Wheel { target, .. } => *target,
-            AppEvent::A11y { target, .. } | AppEvent::ScrollChanged { target, .. } => Some(*target),
+            AppEvent::A11y { target, .. }
+            | AppEvent::ScrollChanged { target, .. }
+            | AppEvent::LogicalScrollRatioChanged { target, .. }
+            | AppEvent::LogicalScrollWheel { target, .. } => Some(*target),
             AppEvent::OverlayDismissed { node }
             | AppEvent::NodePointerEnter { node, .. }
             | AppEvent::NodePointerMove { node, .. }
@@ -1419,6 +1436,203 @@ impl AppEvent {
     #[must_use]
     pub fn action<A: Clone + Send + Sync + 'static>(&self, ctx: &AppContext) -> Option<A> {
         self.target_node().and_then(|node| ctx.action::<A>(node))
+    }
+}
+
+/// 虚拟视口 `f64` 逻辑滚动比例变更的来源类型。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LogicalScrollSource {
+    /// 用户拖拽逻辑滚动条滑块产生的新比例。
+    ThumbDrag,
+    /// 用户点击逻辑滚动条空白轨道产生的居中跳转比例。
+    TrackClick,
+    /// ADR-0062 持久化延迟恢复票据在内容就绪后落位派发的比例。
+    PersistenceRestore,
+}
+
+/// 声明式虚拟视口 / `f64` 逻辑滚动容器配置（ADR-0062）。
+///
+/// 不实现 `Default`，强制调用方显式指定 [`unbound_widgets::ScrollPersistence`] 策略，
+/// 防止未声明持久化键或误跳过恢复逻辑。
+#[derive(Clone, Debug, PartialEq)]
+pub struct VirtualViewportConfig {
+    /// 当前归一化逻辑滚动比例（`[0.0, 1.0]`）。
+    pub scroll_ratio: f64,
+    /// 当前视口占逻辑总空间的比例（`[0.0, 1.0]`；`>= 1.0` 表示未溢出）。
+    pub viewport_fraction: f64,
+    /// 逻辑滚动条滑块最小长度下限（逻辑像素，默认 [`unbound_widgets::scroll::MIN_THUMB`] = 30.0）。
+    pub min_thumb_px: f64,
+    /// 逻辑滚动轴方向（垂直或水平）。
+    pub axis: unbound_widgets::ScrollbarAxis,
+    /// 逻辑滚动条可见性策略（默认 [`unbound_widgets::ScrollBarVisibility::Auto`]）。
+    pub scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+    /// 逻辑滚动条视觉与命中带宽配置。
+    pub scrollbar_style: unbound_widgets::ScrollBarStyle,
+    /// 滚轮越界冒泡策略（默认 [`unbound_widgets::OverscrollBehavior::Auto`]）。
+    pub overscroll_behavior: unbound_widgets::OverscrollBehavior,
+    /// ADR-0062 持久化策略（调用方必须显式声明）。
+    pub persistence: unbound_widgets::ScrollPersistence,
+    /// 宿主当前异步内容是否已就绪（为 `false` 时延迟恢复票据保持挂起而不覆写为 `0.0`）。
+    pub content_ready: bool,
+}
+
+impl VirtualViewportConfig {
+    /// 构造指定坐标轴的虚拟视口配置（必须显式传入 `persistence` 策略）。
+    #[must_use]
+    pub fn new(
+        scroll_ratio: f64,
+        viewport_fraction: f64,
+        axis: unbound_widgets::ScrollbarAxis,
+        persistence: unbound_widgets::ScrollPersistence,
+    ) -> Self {
+        Self {
+            scroll_ratio: if scroll_ratio.is_finite() {
+                scroll_ratio.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            viewport_fraction: if viewport_fraction.is_finite() {
+                viewport_fraction.clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+            min_thumb_px: f64::from(unbound_widgets::scroll::MIN_THUMB),
+            axis,
+            scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
+            scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
+            overscroll_behavior: unbound_widgets::OverscrollBehavior::Auto,
+            persistence,
+            content_ready: true,
+        }
+    }
+
+    /// 构造垂直轴虚拟视口配置。
+    #[must_use]
+    pub fn vertical(
+        scroll_ratio: f64,
+        viewport_fraction: f64,
+        persistence: unbound_widgets::ScrollPersistence,
+    ) -> Self {
+        Self::new(
+            scroll_ratio,
+            viewport_fraction,
+            unbound_widgets::ScrollbarAxis::Vertical,
+            persistence,
+        )
+    }
+
+    /// 构造水平轴虚拟视口配置。
+    #[must_use]
+    pub fn horizontal(
+        scroll_ratio: f64,
+        viewport_fraction: f64,
+        persistence: unbound_widgets::ScrollPersistence,
+    ) -> Self {
+        Self::new(
+            scroll_ratio,
+            viewport_fraction,
+            unbound_widgets::ScrollbarAxis::Horizontal,
+            persistence,
+        )
+    }
+
+    /// 设置滑块最小长度下限（逻辑像素）。
+    #[must_use]
+    pub fn with_min_thumb_px(mut self, min_thumb_px: f64) -> Self {
+        self.min_thumb_px = if min_thumb_px.is_finite() && min_thumb_px > 0.0 {
+            min_thumb_px
+        } else {
+            f64::from(unbound_widgets::scroll::MIN_THUMB)
+        };
+        self
+    }
+
+    /// 设置逻辑滚动条可见性策略。
+    #[must_use]
+    pub fn with_visibility(mut self, visibility: unbound_widgets::ScrollBarVisibility) -> Self {
+        self.scrollbar_visibility = visibility;
+        self
+    }
+
+    /// 设置逻辑滚动条样式。
+    #[must_use]
+    pub fn with_scrollbar_style(mut self, style: unbound_widgets::ScrollBarStyle) -> Self {
+        self.scrollbar_style = style;
+        self
+    }
+
+    /// 设置滚轮越界冒泡策略。
+    #[must_use]
+    pub fn with_overscroll_behavior(
+        mut self,
+        behavior: unbound_widgets::OverscrollBehavior,
+    ) -> Self {
+        self.overscroll_behavior = behavior;
+        self
+    }
+
+    /// 显式标记宿主异步内容当前是否已就绪（冷启动数据加载期间传 `false` 挂起延迟恢复票据）。
+    #[must_use]
+    pub fn with_content_ready(mut self, ready: bool) -> Self {
+        self.content_ready = ready;
+        self
+    }
+}
+
+/// 运行时每帧登记的活跃虚拟视口逻辑滚动区域快照。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogicalViewportArea {
+    /// 虚拟视口唯一控件键。
+    pub id: u64,
+    /// 视口屏幕裁剪矩形（逻辑像素）。
+    pub viewport: Rect,
+    /// 当前归一化逻辑滚动比例（`[0.0, 1.0]`）。
+    pub scroll_ratio: f64,
+    /// 当前视口占逻辑总空间的比例（`[0.0, 1.0]`）。
+    pub viewport_fraction: f64,
+    /// 滑块最小长度下限（逻辑像素）。
+    pub min_thumb_px: f64,
+    /// 滚动轴方向。
+    pub axis: unbound_widgets::ScrollbarAxis,
+    /// 逻辑滚动条可见性策略。
+    pub scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+    /// 逻辑滚动条样式配置。
+    pub scrollbar_style: unbound_widgets::ScrollBarStyle,
+    /// 滚轮越界冒泡策略。
+    pub overscroll_behavior: unbound_widgets::OverscrollBehavior,
+    /// ADR-0062 持久化策略。
+    pub persistence: unbound_widgets::ScrollPersistence,
+    /// 本帧宿主内容是否就绪。
+    pub content_ready: bool,
+    /// 滚动条绘制顺序键。
+    pub z: u16,
+    /// 滚动条命中层。
+    pub layer: u8,
+    /// 所属裁剪节点索引（可选）。
+    pub clip_idx: Option<u32>,
+    /// 是否由运行时自动合成叠加逻辑滚动条。
+    pub synthesize_scrollbar: bool,
+}
+
+impl LogicalViewportArea {
+    /// 基于本帧布局矩形与 `f64` 逻辑滚动指标构造 [`unbound_widgets::LogicalScrollBarDesc`]。
+    #[must_use]
+    pub fn scrollbar_desc(&self) -> unbound_widgets::LogicalScrollBarDesc {
+        let mut desc = unbound_widgets::LogicalScrollBarDesc::new(
+            self.viewport,
+            self.scroll_ratio,
+            self.viewport_fraction,
+            self.axis,
+        )
+        .with_min_thumb_px(self.min_thumb_px)
+        .with_visibility(self.scrollbar_visibility);
+        desc.z = self.z;
+        desc.layer = self.layer;
+        desc.width = self.scrollbar_style.hit_width.max(1.0);
+        desc.idle_thumb_thickness = self.scrollbar_style.idle_thumb_thickness;
+        desc.expanded_thumb_thickness = self.scrollbar_style.expanded_thumb_thickness;
+        desc.intercept_track_click = self.scrollbar_style.intercept_track_click;
+        desc
     }
 }
 
@@ -1801,6 +2015,8 @@ pub struct AppContext {
     context_menu_activated: Rc<RefCell<FxHashMap<u64, Vec<usize>>>>,
     /// 最近一帧已注册的可滚动区域快照（供 `is_scrollbar_hovered` / `scrollbar_*_rect` 查询）。
     scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
+    /// 最近一帧已注册的虚拟视口逻辑滚动区域快照。
+    logical_viewports: Rc<RefCell<Vec<LogicalViewportArea>>>,
     /// Platform identifier of the host window owning this runtime.
     window_id: unbound_platform::WindowId,
     /// 宿主窗口在屏幕物理坐标系中的外框矩形。
@@ -1992,6 +2208,7 @@ impl AppContext {
             tab_context_targets: Rc::new(RefCell::new(FxHashMap::default())),
             context_menu_activated: Rc::new(RefCell::new(FxHashMap::default())),
             scroll_areas: Rc::new(RefCell::new(Vec::new())),
+            logical_viewports: Rc::new(RefCell::new(Vec::new())),
             window_id: unbound_platform::WindowId(0),
             window_outer_bounds: unbound_platform::ScreenRect::new(
                 0,
@@ -2552,11 +2769,16 @@ impl AppContext {
     #[must_use]
     pub fn is_any_scrollbar_dragging(&self) -> bool {
         let areas = self.scroll_areas.borrow();
+        let logical = self.logical_viewports.borrow();
         let store = self.widget_state.borrow();
         areas.iter().any(|area| {
             store
                 .get::<unbound_widgets::ScrollState>(area.id)
                 .is_some_and(|st| st.dragging().is_some())
+        }) || logical.iter().any(|area| {
+            store
+                .get::<unbound_widgets::LogicalScrollbar>(area.id)
+                .is_some_and(unbound_widgets::LogicalScrollbar::is_dragging)
         })
     }
 
@@ -5648,6 +5870,14 @@ pub enum WidgetSpec {
     },
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
+    /// 开启虚拟视口 `f64` 逻辑滚动裁剪作用域（子元素保持 `[0, viewport]` 局部 `f32` 坐标，无物理占位）。
+    VirtualViewportScopeBegin {
+        viewport_key: u64,
+        config: VirtualViewportConfig,
+        viewport_depth_z: u16,
+    },
+    /// 关闭虚拟视口裁剪作用域。
+    VirtualViewportScopeEnd,
     /// 标准 Fluent 橡皮筋框选叠加层（严格裁剪在关联节点视口内）。
     MarqueeOverlay {
         /// 视口坐标系中的选框矩形。
@@ -7605,6 +7835,8 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ClipScopeEnd
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
+            | WidgetSpec::VirtualViewportScopeBegin { .. }
+            | WidgetSpec::VirtualViewportScopeEnd
             | WidgetSpec::FocusScopeBegin(_)
             | WidgetSpec::FocusScopeEnd
             | WidgetSpec::RawOutput(_)
@@ -9809,6 +10041,58 @@ impl<'a> ViewBuilder<'a> {
         });
         self.parent = parent_saved;
         scroll_node
+    }
+
+    /// 声明式虚拟视口 / `f64` 逻辑滚动容器。
+    ///
+    /// - 子节点直接布局在视口自身 `[0, viewport_w] × [0, viewport_h]` 的小 `f32` 局部坐标系内，
+    ///   不构造任何物理假占位节点，也不会施加物理内容平移变换；
+    /// - 外层自动附加 `NodeFlags::CLIP` 裁剪与 `f64` 逻辑叠加滚动条；
+    /// - 滚动条滑块拖拽、空白轨道点击与视口原始像素滚轮分别通过
+    ///   [`AppEvent::LogicalScrollRatioChanged`] 与 [`AppEvent::LogicalScrollWheel`] 回调宿主；
+    /// - 强制调用方通过 [`VirtualViewportConfig`] 显式传入 [`unbound_widgets::ScrollPersistence`]（ADR-0062）。
+    #[track_caller]
+    pub fn virtual_viewport(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        config: VirtualViewportConfig,
+        build_children: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let effective_key = self.scoped_key(key);
+        let desc = layout.flags(NodeFlags::CLIP);
+        let (_, vp_node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            vp_node,
+            NodeDebugMeta::new("VirtualViewport").with_role_name("VirtualViewport"),
+        );
+        self.declare_semantic(key, Role::ScrollView, "VirtualViewport");
+
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node: vp_node,
+            spec: WidgetSpec::VirtualViewportScopeBegin {
+                viewport_key: effective_key,
+                config,
+                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+            },
+            z_base: self.z_base,
+        });
+
+        let parent_saved = core::mem::replace(&mut self.parent, vp_node);
+        let prev_depth = self.depth;
+        self.depth = self.depth.saturating_add(1);
+        build_children(self);
+        self.depth = prev_depth;
+        self.parent = parent_saved;
+
+        self.pending.push(PendingWidget {
+            key: mix_key(effective_key, 0x5656_5045),
+            node: vp_node,
+            spec: WidgetSpec::VirtualViewportScopeEnd,
+            z_base: self.z_base,
+        });
+        vp_node
     }
 
     /// 自定义外层布局与滚动条样式的固定行高虚拟列表容器。
@@ -13789,6 +14073,7 @@ pub struct AppRuntime<A: Application> {
     overlays: OverlayManager,
     window_content_overlay: WindowContentOverlayState,
     scroll_areas: Vec<unbound_widgets::ScrollableArea>,
+    logical_viewports: Vec<LogicalViewportArea>,
     managed_scroll_area_persistence: FxHashMap<u64, unbound_widgets::ScrollPersistence>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
     has_active_icon_animations: Rc<std::cell::Cell<bool>>,
@@ -14089,6 +14374,7 @@ impl<A: Application> AppRuntime<A> {
             overlays: OverlayManager::new(),
             window_content_overlay: WindowContentOverlayState::new(),
             scroll_areas: Vec::new(),
+            logical_viewports: Vec::new(),
             managed_scroll_area_persistence: FxHashMap::default(),
             active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
             has_active_icon_animations: Rc::new(std::cell::Cell::new(false)),
@@ -16158,7 +16444,7 @@ impl<A: Application> AppRuntime<A> {
         scrollbar_thumb_rect_for(&self.scroll_areas, &store, key, axis)
     }
 
-    /// 查询当前是否任意运行时托管的 `ScrollableArea` 正处于滚动条滑块拖拽态。
+    /// 查询当前是否任意运行时托管的物理滚动区或虚拟视口正处于滚动条滑块拖拽态。
     #[must_use]
     pub fn is_any_scrollbar_dragging(&self) -> bool {
         let store = self.widget_state.borrow();
@@ -16166,15 +16452,15 @@ impl<A: Application> AppRuntime<A> {
             store
                 .get::<unbound_widgets::ScrollState>(area.id)
                 .is_some_and(|st| st.dragging().is_some())
+        }) || self.logical_viewports.iter().any(|area| {
+            store
+                .get::<unbound_widgets::LogicalScrollbar>(area.id)
+                .is_some_and(unbound_widgets::LogicalScrollbar::is_dragging)
         })
     }
 
-    /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或 `PORTAL_LAYER` 浮层遮挡。
-    fn is_scroll_area_blocked_by_overlay(
-        &self,
-        area: &unbound_widgets::ScrollableArea,
-        pos: Vec2,
-    ) -> bool {
+    /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被覆盖层或 `PORTAL_LAYER` 浮层遮挡。
+    fn is_scroll_target_blocked_by_overlay(&self, area_id: u64, area_layer: u8, pos: Vec2) -> bool {
         let top_hit_wheel_path = self
             .router
             .pick(pos)
@@ -16187,7 +16473,7 @@ impl<A: Application> AppRuntime<A> {
             .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary))
             && top_hit_wheel_path
                 .as_ref()
-                .is_some_and(|path| !path.contains(&area.id))
+                .is_some_and(|path| !path.contains(&area_id))
         {
             return true;
         }
@@ -16200,8 +16486,8 @@ impl<A: Application> AppRuntime<A> {
         if !has_portal_layer {
             return false;
         }
-        let in_portal = area.layer == unbound_input::PORTAL_LAYER
-            || self.node_keys.get(&area.id).copied().is_some_and(|id| {
+        let in_portal = area_layer == unbound_input::PORTAL_LAYER
+            || self.node_keys.get(&area_id).copied().is_some_and(|id| {
                 let mut cur = id;
                 for _ in 0..MAX_BUBBLE_DEPTH {
                     let Some(d) = self.world.get(cur) else {
@@ -16221,6 +16507,15 @@ impl<A: Application> AppRuntime<A> {
                 false
             });
         !in_portal
+    }
+
+    /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或 `PORTAL_LAYER` 浮层遮挡。
+    fn is_scroll_area_blocked_by_overlay(
+        &self,
+        area: &unbound_widgets::ScrollableArea,
+        pos: Vec2,
+    ) -> bool {
+        self.is_scroll_target_blocked_by_overlay(area.id, area.layer, pos)
     }
 
     /// 只读查询指定上下文菜单当前展开的级联子菜单索引路径。
@@ -18024,6 +18319,35 @@ impl<A: Application> AppRuntime<A> {
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
         if !self.current_modifiers.ctrl {
+            for area in self.logical_viewports.iter().rev().cloned() {
+                if !area.viewport.contains_point(pos)
+                    || self.is_scroll_target_blocked_by_overlay(area.id, area.layer, pos)
+                {
+                    continue;
+                }
+                // User-Interrupt-Wins：用户在虚拟视口触发滚轮时立即作废该区域的待恢复票据。
+                self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                let effective_delta = if shift_horizontal
+                    && area.axis == unbound_widgets::ScrollbarAxis::Horizontal
+                {
+                    Vec2::new(delta.y, 0.0)
+                } else {
+                    delta
+                };
+                // 严禁按逻辑总尺寸或压缩比缩放，直接向宿主回传原始像素增量。
+                let delta_px = Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
+                let app_dirty = self.dispatch(AppEvent::LogicalScrollWheel {
+                    target: area.id,
+                    pos,
+                    delta_px,
+                });
+                scroll_dirty = scroll_dirty.merge(app_dirty);
+                if scroll_dirty != DirtyFlags::NONE {
+                    self.force_rebuild = true;
+                    self.mark(scroll_dirty);
+                }
+                return (scroll_dirty, true);
+            }
             for area in self.scroll_areas.iter().rev().cloned() {
                 if top_hit_blocked_by_boundary
                     && top_hit_path
@@ -20626,6 +20950,12 @@ impl<A: Application> AppRuntime<A> {
         &self.scroll_areas
     }
 
+    /// 返回本帧注册的全部虚拟视口逻辑滚动区域（按绘制顺序排列）。
+    #[must_use]
+    pub fn logical_viewports(&self) -> &[LogicalViewportArea] {
+        &self.logical_viewports
+    }
+
     /// 导出当前运行时所有 `ScrollPersistence::Persist` 区域的纯数据持久化快照（零磁盘 I/O）。
     #[must_use]
     pub fn export_persisted_ui_state(&self) -> PersistedUiStateSnapshot {
@@ -20654,6 +20984,17 @@ impl<A: Application> AppRuntime<A> {
         offset: Vec2,
     ) {
         self.scroll_persistence.override_target(key, offset);
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// 按逻辑锚点覆写虚拟视口待恢复票据的目标 `f64` 滚动比例。
+    pub fn override_pending_logical_scroll_ratio(
+        &mut self,
+        key: &unbound_widgets::PersistKey,
+        ratio: f64,
+    ) {
+        self.scroll_persistence.override_logical_ratio(key, ratio);
         self.force_rebuild = true;
         self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
     }
@@ -22496,6 +22837,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::VirtualViewportScopeBegin { .. }
+                    | WidgetSpec::VirtualViewportScopeEnd
                     | WidgetSpec::FocusScopeBegin(_)
                     | WidgetSpec::FocusScopeEnd
                     | WidgetSpec::RawOutput(_)
@@ -22537,8 +22880,33 @@ impl<A: Application> AppRuntime<A> {
         })
     }
 
-    /// 若任意滚动容器正处于滑块拖拽态，立即按当前指针坐标推进拖拽偏移并派发 `ScrollChanged`。
+    /// 若任意物理滚动容器或虚拟视口正处于滑块拖拽态，立即推进拖拽并派发对应变更事件。
     fn try_drag_active_scrollbar(&mut self, position: Vec2) -> Option<DirtyFlags> {
+        for area in self.logical_viewports.iter().rev().cloned() {
+            let desc = area.scrollbar_desc();
+            let dragged_ratio = {
+                let mut store = self.widget_state.borrow_mut();
+                store
+                    .get_mut::<unbound_widgets::LogicalScrollbar>(area.id)
+                    .and_then(|st| st.drag_to_point(&desc, position))
+            };
+            if let Some(ratio) = dragged_ratio {
+                self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                self.scroll_persistence
+                    .record_live_logical_ratio(area.id, ratio);
+                self.force_rebuild = true;
+                let dirty = self
+                    .dispatch(AppEvent::LogicalScrollRatioChanged {
+                        target: area.id,
+                        axis: area.axis,
+                        ratio,
+                        source: LogicalScrollSource::ThumbDrag,
+                    })
+                    .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+                self.mark(dirty);
+                return Some(dirty);
+            }
+        }
         for area in self.scroll_areas.iter().rev().cloned() {
             let desc = area.to_scroll_view_desc();
             let (dragged, changed_offset) = {
@@ -22650,6 +23018,59 @@ impl<A: Application> AppRuntime<A> {
                         let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
                         self.mark(dirty);
                         return dirty;
+                    }
+                    for area in self.logical_viewports.iter().rev().cloned() {
+                        if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
+                            || self
+                                .is_scroll_target_blocked_by_overlay(area.id, area.layer, position)
+                        {
+                            continue;
+                        }
+                        let desc = area.scrollbar_desc();
+                        if !desc.is_overflowing() {
+                            continue;
+                        }
+                        let thumb_node = unbound_widgets::scrollbar_thumb_node(area.id, area.axis);
+                        let track_node = unbound_widgets::scrollbar_track_node(area.id, area.axis);
+                        let hit_std_bar = target == Some(thumb_node) || target == Some(track_node);
+                        let in_track_rect = desc.track_rect().contains_point(position);
+                        if hit_std_bar || in_track_rect {
+                            let hit_thumb = desc.thumb_rect().contains_point(position);
+                            let begin_ratio = {
+                                let mut store = self.widget_state.borrow_mut();
+                                let st = store
+                                    .use_state_or_init::<unbound_widgets::LogicalScrollbar>(
+                                        area.id,
+                                        || unbound_widgets::LogicalScrollbar::from_desc(&desc),
+                                    );
+                                st.begin_drag_at(&desc, position)
+                            };
+                            if let Some(ratio) = begin_ratio {
+                                self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                                self.scroll_persistence
+                                    .record_live_logical_ratio(area.id, ratio);
+                                self.scrollbar_press_consumed = true;
+                                self.suppress_scrollbar_click = true;
+                                self.suppress_scrollbar_double_click = true;
+                                self.last_pointer_down_target = None;
+                                self.active_split_drag = None;
+                                self.last_pointer_down_path.clear();
+                                self.force_rebuild = true;
+                                let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                                if !hit_thumb {
+                                    dirty = dirty.merge(self.dispatch(
+                                        AppEvent::LogicalScrollRatioChanged {
+                                            target: area.id,
+                                            axis: area.axis,
+                                            ratio,
+                                            source: LogicalScrollSource::TrackClick,
+                                        },
+                                    ));
+                                }
+                                self.mark(dirty);
+                                return dirty;
+                            }
+                        }
                     }
                     for area in self.scroll_areas.iter().rev().cloned() {
                         if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
@@ -22874,6 +23295,17 @@ impl<A: Application> AppRuntime<A> {
                         return dirty;
                     }
                     let mut scroll_released = false;
+                    for area in self.logical_viewports.iter().rev().cloned() {
+                        let mut store = self.widget_state.borrow_mut();
+                        if let Some(st) =
+                            store.get_mut::<unbound_widgets::LogicalScrollbar>(area.id)
+                        {
+                            if st.is_dragging() {
+                                st.end_drag();
+                                scroll_released = true;
+                            }
+                        }
+                    }
                     for area in self.scroll_areas.iter().rev().cloned() {
                         let desc = area.to_scroll_view_desc();
                         let mut store = self.widget_state.borrow_mut();
@@ -23358,6 +23790,13 @@ impl<A: Application> AppRuntime<A> {
 
     /// 判断目标节点键是否为活跃滚动条的滑块或轨道热区。
     fn is_scrollbar_target(&self, target: u64) -> bool {
+        let is_logical = self.logical_viewports.iter().any(|area| {
+            target == unbound_widgets::scrollbar_thumb_node(area.id, area.axis)
+                || target == unbound_widgets::scrollbar_track_node(area.id, area.axis)
+        });
+        if is_logical {
+            return true;
+        }
         self.scroll_areas.iter().any(|area| {
             target
                 == unbound_widgets::scrollbar_thumb_node(

@@ -75,6 +75,7 @@ mod video_surface;
 mod viewport_3d;
 mod viewport_clip_and_hover_subtree;
 mod virtual_desktop_harness;
+mod virtual_viewport;
 mod win11_settings_conformance;
 mod window_region_contract;
 mod workspace_acceptance_gates;
