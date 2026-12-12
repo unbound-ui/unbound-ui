@@ -38,6 +38,7 @@ use unbound_app::{
 };
 pub use unbound_app::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+    ViewportPassFactory,
 };
 use unbound_devtools::{
     DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsPanel, DevToolsPolicy,
@@ -49,8 +50,8 @@ use unbound_gpu::frame::ManagedExternalTextureDesc;
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{
-    Camera, Gpu, GpuConfig, GpuInspectorParams, PassLayer, Renderer, SceneUpload, Surface,
-    Swapchain,
+    Camera, CustomViewportPass, Gpu, GpuConfig, GpuInspectorParams, PassLayer, Renderer,
+    SceneUpload, Surface, Swapchain,
 };
 use unbound_icons::{IconAtlas, IconAtlasFormat};
 use unbound_math::{Rect, Vec2};
@@ -990,6 +991,68 @@ pub trait UnboundApp {
             "unknown custom control action: {control_id}.{action}"
         ))
     }
+
+    /// 注册当前应用所需的自定义离屏 3D 视口渲染 Pass 工厂（可选，默认不注册）。
+    ///
+    /// 宿主在创建 Vulkan 渲染器后及 `DeviceLost` 设备重建恢复后均会自动调用已登记的工厂，
+    /// 触发新实例的 `on_attach`；旧设备销毁前由宿主确定性触发所有旧实例的 `on_detach`。
+    fn register_viewport_pass_factory(&mut self, _registrar: &mut ViewportPassRegistrar) {}
+}
+
+/// 供 [`UnboundApp::register_viewport_pass_factory`] 登记自定义 3D 视口 Pass 工厂的注册器。
+#[derive(Default)]
+pub struct ViewportPassRegistrar {
+    factories: Vec<ViewportPassFactory>,
+}
+
+impl core::fmt::Debug for ViewportPassRegistrar {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ViewportPassRegistrar")
+            .field("count", &self.factories.len())
+            .finish()
+    }
+}
+
+impl ViewportPassRegistrar {
+    /// 构造空的自定义 3D 视口 Pass 工厂注册器。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 登记一个自定义 3D 视口渲染 Pass 工厂（每次 GPU 初始化与 `DeviceLost` 重建时调用）。
+    pub fn register(
+        &mut self,
+        factory: impl Fn() -> Box<dyn CustomViewportPass> + Send + Sync + 'static,
+    ) {
+        self.factories.push(Box::new(factory));
+    }
+
+    /// 取出全部已登记的自定义 3D 视口 Pass 工厂列表。
+    #[must_use]
+    pub fn into_factories(self) -> Vec<ViewportPassFactory> {
+        self.factories
+    }
+
+    /// 返回当前已登记的工厂数量。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.factories.len()
+    }
+
+    /// 返回当前是否未登记任何工厂。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.factories.is_empty()
+    }
+}
+
+/// 采集 [`UnboundApp::register_viewport_pass_factory`] 登记的全部自定义 3D 视口 Pass 工厂。
+#[must_use]
+pub fn collect_app_viewport_pass_factories<A: UnboundApp>(app: &mut A) -> Vec<ViewportPassFactory> {
+    let mut registrar = ViewportPassRegistrar::new();
+    app.register_viewport_pass_factory(&mut registrar);
+    registrar.into_factories()
 }
 
 /// 汇总应用对外暴露的控制面命令目录（含内置 `app.control.inspect`、`app.control.action` 与业务自定义命令）。
@@ -1361,6 +1424,7 @@ struct RunnerHost<A: UnboundApp> {
     console_drawer_rect: Rect,
     console_drawer_content_height: f32,
     console_drawer_viewport_height: f32,
+    viewport_pass_factories: Vec<ViewportPassFactory>,
 }
 
 impl<A: UnboundApp> RunnerHost<A> {
@@ -2721,6 +2785,17 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             return;
         }
 
+        // 将门面应用登记的自定义 3D 视口 Pass 工厂注册至当前渲染器，触发 `on_attach`。
+        for factory in &self.viewport_pass_factories {
+            let pass = factory();
+            let viewport_id = pass.viewport_id();
+            if let Err(err) = renderer.register_viewport_pass(pass) {
+                eprintln!(
+                    "[unbound-ui] Could not register 3D viewport pass {viewport_id:?}: {err:?}"
+                );
+            }
+        }
+
         // 上传标题栏小图标与启动画面大图标到 GPU 外部 Bindless 槽位。
         if let Some(small_frame) = self.app_icon.best_frame_for_theme(32, false) {
             let desc = ManagedExternalTextureDesc::new(small_frame.width, small_frame.height, true);
@@ -3639,7 +3714,7 @@ fn run_app_headless<A: UnboundApp>(
 ///
 /// # Errors
 /// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
-pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), String> {
+pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), String> {
     if let Some(capture_cfg) = config.console_capture.take() {
         let _ = install_console_capture(capture_cfg);
     }
@@ -3838,6 +3913,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
         console_drawer_rect: Rect::ZERO,
         console_drawer_content_height: 0.0,
         console_drawer_viewport_height: 0.0,
+        viewport_pass_factories: collect_app_viewport_pass_factories(&mut app),
     };
 
     window
@@ -3929,6 +4005,12 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
     #[must_use]
     pub const fn ui_context(&self) -> &AppContext {
         &self.ui_ctx
+    }
+
+    /// 采集封装应用通过 [`UnboundApp::register_viewport_pass_factory`] 登记的全部自定义 3D 视口 Pass 工厂。
+    #[must_use]
+    pub fn collect_viewport_pass_factories(&mut self) -> Vec<ViewportPassFactory> {
+        collect_app_viewport_pass_factories(&mut self.app)
     }
 
     fn sync_from_runtime_ctx(&mut self, rt_ctx: &RuntimeAppContext) {
