@@ -15,13 +15,14 @@ pub use mirror::{
 pub use profile::{
     DEFAULT_NETWORK_NAMESPACE, ENV_NETWORK_NAMESPACE, ENV_NETWORK_PROFILE_PATH,
     NETWORK_PROFILE_FILE_NAME, NETWORK_PROFILE_SCHEMA_VERSION, NETWORK_PROFILE_SCHEMA_VERSION_V1,
-    NetworkProfileMode, NetworkProfileStore, SharedNetworkProfile, resolve_shared_profile_path,
-    write_file_atomic_private,
+    NETWORK_PROFILE_SCHEMA_VERSION_V2, NetworkProfileMode, NetworkProfileStore,
+    SharedNetworkProfile, resolve_shared_profile_path, write_file_atomic_private,
 };
 pub use proxy::{
     DEFAULT_TIMEOUT_SECS, DetectedSystemProxy, FORCED_LOOPBACK_NO_PROXY, MAX_TIMEOUT_SECS,
     MIN_TIMEOUT_SECS, ManualProxyEndpoint, NetworkProxyConfig, ProxyAuth, ProxyMode, ProxyProtocol,
-    detect_system_proxy, is_loopback_host, redact_proxy_url,
+    WinInetProxySettings, detect_system_proxy, is_loopback_host, parse_wininet_proxy_settings,
+    redact_proxy_url,
 };
 pub use transport::{
     BackoffSleeper, DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_MAX_REDIRECTS,

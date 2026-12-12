@@ -2099,10 +2099,9 @@ fn apply_probe_overrides(
     }
 }
 
-fn format_detected_system_proxy(detected: &DetectedSystemProxy) -> String {
-    if !detected.has_any_proxy() {
-        return String::from("Direct (no system proxy detected)");
-    }
+/// 将探测到的系统代理与 PAC 自动配置脚本格式化为面向用户的英文摘要。
+#[must_use]
+pub fn format_detected_system_proxy(detected: &DetectedSystemProxy) -> String {
     let mut parts = Vec::new();
     if let Some(ref p) = detected.https_proxy {
         parts.push(format!("HTTPS={p}"));
@@ -2112,6 +2111,14 @@ fn format_detected_system_proxy(detected: &DetectedSystemProxy) -> String {
     }
     if let Some(ref p) = detected.all_proxy {
         parts.push(format!("ALL={p}"));
+    }
+    if let Some(ref pac) = detected.auto_config_url {
+        parts.push(format!(
+            "PAC={pac} (PAC scripts are not evaluated automatically; configure a manual proxy if requests fail)"
+        ));
+    }
+    if parts.is_empty() {
+        return String::from("Direct (no system proxy detected)");
     }
     parts.join(", ")
 }

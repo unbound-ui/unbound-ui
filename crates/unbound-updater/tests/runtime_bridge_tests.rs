@@ -216,6 +216,7 @@ impl UpdaterBackend for FakeBackend {
             https_proxy: Some(String::from("http://127.0.0.1:7890")),
             all_proxy: None,
             no_proxy: None,
+            auto_config_url: None,
         }
     }
 
