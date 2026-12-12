@@ -5538,7 +5538,38 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
     }
 }
 
+/// 将多窗上下文节拍器状态同步到平台主循环持有的 `state.pacer`。
+///
+/// 平台层每个窗口自带一份 `state.pacer`（默认 `animating = true, last_present = None`）；
+/// 若多窗协调器仅更新 `ctx.pacer` 而不同步 `state.pacer`，平台事件循环将持续看到已到期的零时长截止时间，
+/// 在静止状态下反复唤醒主循环并触发软光栅（Lavapipe）高 CPU 空转。
+fn sync_platform_pacer(source: &FramePacer, target: &mut FramePacer) {
+    target.set_throttle_policy(source.throttle_policy());
+    target.set_visible(source.is_visible());
+    target.set_minimized(source.is_minimized());
+    target.set_occluded(source.is_occluded());
+    target.set_focused(source.is_focused());
+    target.set_animating(source.animating());
+}
+
 impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
+    fn accessibility_update_for_window(
+        &mut self,
+        window: &NativeWindow,
+    ) -> Option<accesskit::TreeUpdate> {
+        if window.is_popup() || self.resolve_popup_window(window).is_some() {
+            return None;
+        }
+        let id = platform_window_id(window);
+        if self.devtools_window_to_target.contains_key(&id)
+            || self.tray_menu_host.is_prewarmed_window(id)
+        {
+            return None;
+        }
+        let ctx = self.registry.get_mut(id)?;
+        ctx.runtime.take_accessibility_update()
+    }
+
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         self.waker = Some(Arc::clone(&waker));
         crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
@@ -6471,10 +6502,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         self.maybe_tick_resource_idle_reclaim(Instant::now());
         if window.is_popup() || self.resolve_popup_window(window).is_some() {
+            state.pacer.set_animating(false);
             return Flow::Continue;
         }
         let id = platform_window_id(window);
         if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
+            state.pacer.set_animating(false);
             let Some(host_ctx) = self.registry.get_mut(host_id) else {
                 self.sync_devtools_coordination();
                 return Flow::Continue;
@@ -6525,6 +6558,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         if self.tray_menu_host.is_prewarmed_window(id) {
+            state.pacer.set_animating(false);
             if !self.tray_menu_host.is_open() {
                 if self.tray_menu_shown {
                     self.hide_tray_menu_window(state, window);
@@ -6598,11 +6632,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         };
         if ctx.should_skip_frame_for_throttle() || window.is_minimized() {
+            sync_platform_pacer(&ctx.pacer, &mut state.pacer);
+            if window.is_minimized() {
+                state.pacer.set_minimized(true);
+            }
+            state.pacer.set_animating(false);
             self.flush_deferred_reveal_fallback(id, state, window);
             return Flow::Continue;
         }
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
+            sync_platform_pacer(&ctx.pacer, &mut state.pacer);
+            state.pacer.set_animating(false);
             self.flush_deferred_reveal_fallback(id, state, window);
             return Flow::Continue;
         }
@@ -6831,6 +6872,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut revealed_deferred_window = false;
         let mut should_focus_revealed = false;
         let mut frame_presented = false;
+        let mut splash_keep_animating = false;
         if !device_lost && !report.atlas_uploads.is_empty() {
             let upload_result = ctx.renderer.as_ref().and_then(|renderer| {
                 renderer
@@ -6893,7 +6935,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             ctx.runtime.context().transparency_enabled,
                         );
                         let canvas_camera = ctx.runtime.resolved_canvas_gpu_camera();
-                        let mut splash_keep_animating = false;
                         let splash_overlay = if let Some(splash_ctrl) = ctx.splash.as_mut() {
                             if splash_ctrl.is_active() {
                                 if ctx.splash_icon_light_slot.is_none() {
@@ -7178,9 +7219,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                         frame_presented = true;
                                     }
                                 }
-                                ctx.pacer.on_present(Instant::now());
+                                let presented_at = Instant::now();
+                                ctx.pacer.on_present(presented_at);
+                                state.pacer.on_present(presented_at);
                                 if splash_keep_animating {
-                                    ctx.pacer.request_immediate(Instant::now());
+                                    ctx.pacer.request_immediate(presented_at);
+                                    state.pacer.request_immediate(presented_at);
                                     window.request_redraw();
                                 }
                                 self.gpu_recovery_breaker.record_healthy_frame();
@@ -7193,7 +7237,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         state
                             .resize
                             .mark_out_of_date(unbound_platform::Extent::new(width, height));
-                        ctx.pacer.request_immediate(Instant::now());
+                        let retry_at = Instant::now();
+                        ctx.pacer.request_immediate(retry_at);
+                        state.pacer.request_immediate(retry_at);
                         window.request_redraw();
                     }
                     Err(ref err) if is_device_lost(err) => {
@@ -7269,8 +7315,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let pointer_local = ctx.pointer;
         let keep_animating = ctx.runtime.context().is_scale_osd_animating()
             || report.dirty.needs_rebuild()
-            || before_render_dirty != DirtyFlags::NONE;
+            || before_render_dirty != DirtyFlags::NONE
+            || splash_keep_animating;
         ctx.pacer.set_animating(keep_animating);
+        sync_platform_pacer(&ctx.pacer, &mut state.pacer);
         if keep_animating {
             window.request_redraw();
         }
@@ -11157,6 +11205,78 @@ mod tests {
                 .runtime
                 .drag_proxy_content()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn sync_platform_pacer_stops_idle_busy_spin_and_rearms_when_animating() {
+        let now = Instant::now();
+        let mut platform_pacer = FramePacer::at_60_hz();
+        // 平台新窗口节拍器默认处于 animating = true 且无 last_present，直接查询会立即到期。
+        assert!(platform_pacer.animating());
+        assert!(platform_pacer.next_wake(now).is_some());
+
+        let mut ctx_pacer = FramePacer::at_60_hz();
+        ctx_pacer.on_present(now);
+        ctx_pacer.set_animating(false);
+        platform_pacer.on_present(now);
+        sync_platform_pacer(&ctx_pacer, &mut platform_pacer);
+
+        assert!(!platform_pacer.animating());
+        assert!(
+            platform_pacer.next_wake(now).is_none(),
+            "idle window platform pacer must yield None so the event loop sleeps with 0% CPU"
+        );
+
+        // 恢复动画时应立即同步重新激活平台节拍器。
+        ctx_pacer.set_animating(true);
+        sync_platform_pacer(&ctx_pacer, &mut platform_pacer);
+        assert!(platform_pacer.animating());
+        assert!(platform_pacer.next_wake(now).is_some());
+    }
+
+    #[test]
+    fn runtime_take_accessibility_update_emits_full_tree_with_children_and_idles_cleanly() {
+        struct ButtonApp;
+        impl Application for ButtonApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) {}
+
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _: &(), ui: &mut crate::ViewBuilder<'_>) {
+                ui.column(10, |ui| {
+                    ui.button(
+                        11,
+                        unbound_widgets::ButtonDesc::new(unbound_math::Rect::ZERO, "Launch"),
+                    );
+                });
+            }
+        }
+
+        let mut runtime = crate::AppRuntime::new(ButtonApp, Vec2::new(800.0, 600.0));
+        // 首帧前根节点尚未生成，必须返回 None，防止向 UIA/AT-SPI 推送非法空树。
+        assert!(runtime.take_accessibility_update().is_none());
+
+        let _report = runtime.frame(0.0);
+        let initial = runtime
+            .take_accessibility_update()
+            .expect("first frame must publish initial AccessKit TreeUpdate");
+        assert!(
+            initial.tree.is_some(),
+            "initial accessibility update must include TreeInfo"
+        );
+        assert!(
+            initial.nodes.len() > 1,
+            "UIA/AccessKit tree must expose child control nodes alongside the root window, got {}",
+            initial.nodes.len()
+        );
+        assert!(
+            runtime.take_accessibility_update().is_none(),
+            "subsequent idle poll without semantic mutations must emit None"
         );
     }
 }

@@ -16827,6 +16827,21 @@ impl<A: Application> AppRuntime<A> {
         &self.collector.semantics
     }
 
+    /// 可变访问语义树（用于平台无障碍适配器消费增量更新）。
+    #[must_use]
+    pub fn semantics_mut(&mut self) -> &mut unbound_a11y::Semantics {
+        &mut self.collector.semantics
+    }
+
+    /// 取出待推送给平台无障碍栈（Windows UIA / Linux AT-SPI）的 AccessKit 增量更新。
+    ///
+    /// 若首帧尚未构建根节点，则返回 `None`，避免在辅助技术提前接入时发出缺失根节点的非法快照。
+    pub fn take_accessibility_update(&mut self) -> Option<accesskit::TreeUpdate> {
+        let root = self.collector.semantics.root();
+        self.collector.semantics.get(root)?;
+        self.collector.semantics.take_update()
+    }
+
     /// 把本帧声明的语义标注写入语义树。
     ///
     /// 标注在布局求解之后应用，因此控件矩形已是最终值。已有语义节点的控件

@@ -5,7 +5,7 @@
 //! - **状态栏胶囊**：左侧语义状态圆点 + 右侧紧凑摘要文本，默认低存在感样式，
 //!   支持 [`PerfStatusNoisePolicy::ErrorsOnly`] 降噪策略，点击后可打开完整性能面板；
 //! - **悬停详情浮层**：采用 [`OverlaySurface::tooltip`]（鼠标穿透、不抢点击、不闪烁）+
-//!   应用内亚克力底板与 [`place_anchored_popup_detailed`] 视口钳制，展示核心帧率/耗时/
+//!   应用内亚克力底板与 [`place_adaptive_popup`] 视口钳制，展示核心帧率/耗时/
 //!   预算/CPU/GPU 指标以及任意自定义分组指标（[`PerfMetricSection`] / [`CustomMetric`]）；
 //! - **纯令牌驱动**：100% 基于 [`unbound_theme::Token`] 与标准圆角常量，绝不硬编码颜色。
 
@@ -19,7 +19,7 @@ use unbound_theme::Token;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest, Placement,
-    acrylic_surface_primitives, place_anchored_popup_detailed,
+    TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, place_adaptive_popup,
 };
 use super::{CustomMetric, PerfSeverity, PerformanceSnapshot};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
@@ -721,7 +721,7 @@ impl PerfStatusBarItemDesc {
         Vec2::new(width, height.ceil())
     }
 
-    /// 基于锚点矩形与宿主视口计算悬停浮层最终矩形（自动翻转并钳制在视口内）。
+    /// 基于锚点矩形与宿主视口计算悬停浮层最终矩形（自动翻转并钳制在锚点同侧可用空间内，绝不顶出视口或遮挡状态栏）。
     #[must_use]
     pub fn compute_flyout_rect(&self, anchor: Rect, viewport: Rect) -> Rect {
         let size = self.compute_flyout_size();
@@ -735,7 +735,17 @@ impl PerfStatusBarItemDesc {
                 (anchor.max().y + 16.0).max(size.y + 16.0),
             )
         };
-        place_anchored_popup_detailed(anchor, size, effective_vp, self.style.flyout_placement).rect
+        let min_height = (FLYOUT_PAD_TOP + FLYOUT_HEADER_HEIGHT + FLYOUT_PAD_BOTTOM).min(size.y);
+        let min_size = Vec2::new(FLYOUT_MIN_WIDTH.min(size.x), min_height);
+        place_adaptive_popup(
+            anchor,
+            size,
+            min_size,
+            effective_vp,
+            self.style.flyout_placement,
+            TOOLTIP_VIEWPORT_MARGIN,
+        )
+        .rect
     }
 }
 
@@ -1249,7 +1259,7 @@ impl UiWidget for PerfStatusBarItemDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::overlay::OverlayKind;
+    use crate::overlay::{OverlayKind, POPUP_GAP};
 
     fn active_snapshot(frame_ms: f32, budget_ms: f32, fps: f32) -> PerformanceSnapshot {
         PerformanceSnapshot {
@@ -1689,6 +1699,62 @@ mod tests {
                     flyout_boxes[j].0
                 );
             }
+        }
+    }
+
+    #[test]
+    fn flyout_in_640x480_viewport_clamps_above_status_bar_without_overflow() {
+        let viewport = Rect::new(0.0, 0.0, 640.0, 480.0);
+        let anchor = Rect::new(520.0, 454.0, 108.0, 24.0);
+        let mut desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::catalog_preview())
+            .with_rect(anchor)
+            .with_viewport(viewport)
+            .with_force_flyout_open(true);
+        for s in 0..6 {
+            let mut section = PerfMetricSection::new(format!("Subsystem {s}"));
+            for i in 0..3 {
+                section = section.with_item(
+                    CustomMetric::new(format!("Metric {s}-{i}"), format!("{i}2.4 ms"))
+                        .with_detail(format!("Diagnostic detail {s}-{i}")),
+                );
+            }
+            desc = desc.with_section(section);
+        }
+
+        // 自然高度远超 640x480 窗口高度，必须被钳制在状态栏上方可用空间内。
+        assert!(desc.compute_flyout_size().y > viewport.height());
+        let flyout_rect = desc.compute_flyout_rect(anchor, viewport);
+        assert!(
+            flyout_rect.origin.y >= viewport.origin.y + TOOLTIP_VIEWPORT_MARGIN - 0.01,
+            "flyout top overflowed safe viewport: {flyout_rect:?}"
+        );
+        assert!(
+            flyout_rect.max().y <= anchor.origin.y - POPUP_GAP + 0.01,
+            "flyout overlapped status bar anchor: {flyout_rect:?} vs {anchor:?}"
+        );
+        assert!(flyout_rect.origin.x >= viewport.origin.x + TOOLTIP_VIEWPORT_MARGIN - 0.01);
+        assert!(flyout_rect.max().x <= viewport.max().x - TOOLTIP_VIEWPORT_MARGIN + 0.01);
+
+        let mut flyout_boxes: Vec<(String, Rect)> = Vec::new();
+        let out = emit_perf_status_bar_item_with_shaper(
+            205,
+            &desc,
+            ControlState::default(),
+            |text, rect, _, _, _, _| {
+                if rect.origin.y != anchor.origin.y || rect.size.y != anchor.size.y {
+                    flyout_boxes.push((text.to_owned(), rect));
+                }
+                Vec::new()
+            },
+        );
+        assert_eq!(out.overlays.len(), 1);
+        assert!(flyout_boxes.iter().any(|(t, _)| t == &desc.labels.footer_hint));
+        for (label, b) in &flyout_boxes {
+            assert!(
+                b.origin.y >= flyout_rect.origin.y - 0.01
+                    && b.max().y <= flyout_rect.max().y + 0.01,
+                "text box `{label}` ({b:?}) overflowed clamped 640x480 flyout ({flyout_rect:?})"
+            );
         }
     }
 }
