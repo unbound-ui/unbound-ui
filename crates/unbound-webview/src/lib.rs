@@ -38,7 +38,9 @@ pub use crate::types::{
     WebViewPreviewPng, WebViewRenderMode, WebViewRuntimeAvailability, WebViewViewport,
 };
 #[cfg(all(target_os = "windows", feature = "webview2"))]
-pub use crate::webview2::{WebView2Host, WebView2HostConfig, detect_webview2_runtime_availability};
+pub use crate::webview2::{
+    SharedTextureLease, WebView2Host, WebView2HostConfig, detect_webview2_runtime_availability,
+};
 
 /// 探测当前操作系统平台上的真实 WebView 运行时可用性。
 ///

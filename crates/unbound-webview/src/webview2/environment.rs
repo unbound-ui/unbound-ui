@@ -34,6 +34,7 @@ thread_local! {
 
 /// 初始化当前线程的 WinRT / COM STA 单元（幂等安全，忽略已初始化状态）。
 pub(crate) fn ensure_sta_initialized() {
+    // SAFETY: 在当前 UI 线程上幂等初始化 WinRT/COM STA 单元，重复调用安全。
     unsafe {
         let _ = RoInitialize(RO_INIT_SINGLETHREADED);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -46,6 +47,7 @@ pub(crate) fn ensure_sta_initialized() {
 #[must_use]
 pub fn detect_webview2_runtime_availability() -> WebViewRuntimeAvailability {
     let mut version_pwstr = PWSTR::null();
+    // SAFETY: 传入空路径探测系统已安装的 WebView2 Runtime 版本，输出指针由 CoTaskMemFree 释放。
     let result =
         unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version_pwstr) };
     if result.is_err() || version_pwstr.is_null() {
@@ -53,6 +55,7 @@ pub fn detect_webview2_runtime_availability() -> WebViewRuntimeAvailability {
     }
 
     let browser_version = string_from_pcwstr(&PCWSTR(version_pwstr.0));
+    // SAFETY: version_pwstr 由 WebView2 COM API 通过 CoTaskMemAlloc 分配且已判非空。
     unsafe {
         CoTaskMemFree(Some(version_pwstr.0.cast()));
     }
@@ -72,6 +75,7 @@ pub(crate) fn pump_messages_until<F: Fn() -> bool>(timeout: Duration, cond: F) -
         if cond() {
             return true;
         }
+        // SAFETY: 在当前 STA 线程泵送标准 Win32 消息队列以驱动异步 COM 回调完成。
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -88,6 +92,7 @@ pub(crate) fn pump_messages_for(duration: Duration) {
     let start = Instant::now();
     let mut msg = MSG::default();
     while start.elapsed() < duration {
+        // SAFETY: 在当前 STA 线程泵送标准 Win32 消息队列以驱动异步 COM 回调完成。
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -154,6 +159,7 @@ pub(crate) fn acquire_shared_environment(
         }));
 
     let udf_wide = HSTRING::from(effective_dir.to_string_lossy().as_ref());
+    // SAFETY: udf_wide 在调用期间保持存活，handler 为有效 COM 回调对象。
     unsafe {
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),

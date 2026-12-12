@@ -1517,9 +1517,10 @@ impl ExternalMemoryImporter {
                     km.timeout_ms,
                 ),
                 (Some(Win32ExternalSyncBinding::ExternalSemaphore(_)), Some(sem)) => cmd
+                    // 使用 `ALL_COMMANDS` 等待外部信号量，避免 `TOP_OF_PIPE` 布局转换早于生产端完成信号就绪。
                     .finish_with_wait_semaphore(
                         sem.semaphore,
-                        vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        vk::PipelineStageFlags::ALL_COMMANDS,
                     ),
                 _ => gpu.end_single_time(cmd),
             };

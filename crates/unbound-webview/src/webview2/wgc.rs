@@ -210,6 +210,8 @@ impl Drop for SharedTextureSlot {
     fn drop(&mut self) {
         let handle = HANDLE(self.nt_handle_raw as *mut core::ffi::c_void);
         if !handle.is_invalid() {
+            // SAFETY: `nt_handle_raw` 由本对象经 `IDXGIResource1::CreateSharedHandle` 独占创建，
+            // 且 `SharedTextureSlot` 受 `Arc` 引用计数保护，仅在最后一份引用释放时关闭一次句柄。
             unsafe {
                 let _ = CloseHandle(handle);
             }
@@ -217,11 +219,29 @@ impl Drop for SharedTextureSlot {
     }
 }
 
+/// L1 共享纹理导出租约（RAII 守卫）。
+///
+/// 只要调用方仍持有本租约，底层的 D3D11 共享纹理及其 Win32 NT Handle 不会被提前 `CloseHandle`，
+/// 防止 WGC 尺寸变更或会话重建导致 Vulkan 导入端拿到悬空句柄。
+#[derive(Clone)]
+pub struct SharedTextureLease {
+    _slot: Arc<SharedTextureSlot>,
+    info: SharedTextureExportInfo,
+}
+
+impl SharedTextureLease {
+    /// 返回受本租约保护的共享纹理导出元数据（NT Handle、尺寸、适配器 LUID 与代次）。
+    #[must_use]
+    pub const fn info(&self) -> SharedTextureExportInfo {
+        self.info
+    }
+}
+
 /// 跨线程共享的最新捕获帧与 L1 共享纹理导出状态。
 #[derive(Default)]
 pub(crate) struct CaptureMailbox {
     pub(crate) latest_rgba_frame: Option<WebViewFrame>,
-    pub(crate) latest_shared_export: Option<SharedTextureExportInfo>,
+    pub(crate) latest_shared_lease: Option<SharedTextureLease>,
     pub(crate) active_tier: Option<OffscreenCaptureTier>,
 }
 
@@ -301,7 +321,7 @@ impl WgcCaptureSession {
             context: d3d.context.clone(),
             staging: staging_tex,
             shared_slot: if decision.tier == OffscreenCaptureTier::SharedTextureL1 {
-                shared_slot
+                shared_slot.map(Arc::new)
             } else {
                 None
             },
@@ -368,7 +388,7 @@ struct CaptureGpuState {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     staging: ID3D11Texture2D,
-    shared_slot: Option<SharedTextureSlot>,
+    shared_slot: Option<Arc<SharedTextureSlot>>,
     adapter_luid: [u8; 8],
 }
 
@@ -405,7 +425,7 @@ fn create_staging_texture(
     })
 }
 
-/// 处理单帧 WGC 纹理：若处于 L1 则同步拷贝至共享纹理，否则平滑降级至 L2 Staging CPU 回读。
+/// 处理单帧 WGC 纹理：L1 成功时零拷贝导出并跳过每帧 CPU 回读；L1 不可用或失败时平滑降级至 L2 Staging 回读。
 fn process_captured_texture(
     state: &mut CaptureGpuState,
     src_tex: &ID3D11Texture2D,
@@ -413,6 +433,7 @@ fn process_captured_texture(
     generation_counter: &Arc<AtomicU64>,
 ) {
     let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `src_tex` 是刚从当前 WGC 帧表面取出的有效 `ID3D11Texture2D` 接口指针。
     unsafe { src_tex.GetDesc(&mut src_desc) };
     if src_desc.Width == 0 || src_desc.Height == 0 {
         return;
@@ -420,53 +441,100 @@ fn process_captured_texture(
 
     let generation = generation_counter.fetch_add(1, Ordering::Relaxed) + 1;
 
-    // L1 路径：将帧拷贝到共享 NT Handle 纹理（受 KeyedMutex 保护），失败时自动回退至 L2。
-    let mut l1_export = None;
-    if let Some(ref mut slot) = state.shared_slot {
+    // L1 路径：将帧拷贝到受 `Arc<SharedTextureSlot>` 与 KeyedMutex 保护的共享纹理；
+    // 若尺寸变更重建或 `AcquireSync` 失败，立即释放旧共享槽并降级回 L2。
+    let mut l1_lease = None;
+    if let Some(ref slot) = state.shared_slot {
         if slot.width != src_desc.Width || slot.height != src_desc.Height {
             state.shared_slot =
-                SharedTextureSlot::create(&state.device, src_desc.Width, src_desc.Height);
+                SharedTextureSlot::create(&state.device, src_desc.Width, src_desc.Height)
+                    .map(Arc::new);
         }
         if let Some(ref slot) = state.shared_slot {
+            // SAFETY: `slot.keyed_mutex` 由同一 D3D11 设备上的共享纹理查询所得，键值 0 用于采集端独占写入。
             let acquired = unsafe { slot.keyed_mutex.AcquireSync(0, 50).is_ok() };
             if acquired {
+                // SAFETY: `slot.texture` 与 `src_tex` 尺寸、格式均为 `B8G8R8A8_UNORM`，且当前持有 KeyedMutex。
                 unsafe {
                     state.context.CopyResource(&slot.texture, src_tex);
                     state.context.Flush();
                     let _ = slot.keyed_mutex.ReleaseSync(0);
                 }
-                l1_export = Some(slot.export_info(state.adapter_luid, generation));
+                l1_lease = Some(SharedTextureLease {
+                    _slot: Arc::clone(slot),
+                    info: slot.export_info(state.adapter_luid, generation),
+                });
+            } else {
+                // `AcquireSync` 超时或设备丢失：放弃失效共享槽，触发平滑降级至 L2。
+                state.shared_slot = None;
             }
         }
     }
 
-    // L2 回读路径（同时确保 `WebViewHost::take_latest_frame()` 在所有环境下都可消费有效 RGBA8 帧）。
+    // L1 激活成功时直接跳过每帧全量 Staging CPU 回读，避免零拷贝模式下产生冗余 GPU->CPU 拷贝。
+    let rgba_frame = if l1_lease.is_some() {
+        None
+    } else {
+        readback_staging_rgba8(state, src_tex, src_desc.Width, src_desc.Height, generation)
+    };
+
+    if let Ok(mut mb) = mailbox.lock() {
+        if let Some(lease) = l1_lease {
+            mb.latest_shared_lease = Some(lease);
+            mb.active_tier = Some(OffscreenCaptureTier::SharedTextureL1);
+        } else {
+            mb.latest_shared_lease = None;
+            mb.active_tier = Some(OffscreenCaptureTier::StagingReadbackL2);
+        }
+        if let Some(frame) = rgba_frame {
+            mb.latest_rgba_frame = Some(frame);
+        }
+    }
+}
+
+/// 执行 L2 D3D11 Staging CPU 回读（尺寸变更重建失败或 `Map` 步长非法时直接安全跳过，杜绝越界读）。
+fn readback_staging_rgba8(
+    state: &mut CaptureGpuState,
+    src_tex: &ID3D11Texture2D,
+    width_u32: u32,
+    height_u32: u32,
+    generation: u64,
+) -> Option<WebViewFrame> {
     let mut stg_desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `state.staging` 为本设备持有的有效 Staging 纹理。
     unsafe { state.staging.GetDesc(&mut stg_desc) };
-    if stg_desc.Width != src_desc.Width || stg_desc.Height != src_desc.Height {
-        if let Ok(new_staging) =
-            create_staging_texture(&state.device, src_desc.Width, src_desc.Height)
-        {
-            state.staging = new_staging;
+    if stg_desc.Width != width_u32 || stg_desc.Height != height_u32 {
+        match create_staging_texture(&state.device, width_u32, height_u32) {
+            Ok(new_staging) => state.staging = new_staging,
+            Err(_) => return None,
         }
     }
 
-    let rgba_frame = unsafe {
+    let width = usize::try_from(width_u32).ok()?;
+    let height = usize::try_from(height_u32).ok()?;
+    let row_bytes = width.checked_mul(4)?;
+    let total_bytes = row_bytes.checked_mul(height)?;
+
+    // SAFETY: 经上述尺寸校验，`state.staging` 与 `src_tex` 宽高及格式（`B8G8R8A8_UNORM`）严格一致；
+    // `Map(READ)` 成功后先校验指针非空且 `RowPitch >= width * 4` 再逐行读取，并在返回前无条件 `Unmap`。
+    unsafe {
         state.context.CopyResource(&state.staging, src_tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         if state
             .context
             .Map(&state.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-            .is_ok()
+            .is_err()
         {
-            let width = src_desc.Width as usize;
-            let height = src_desc.Height as usize;
-            let row_pitch = mapped.RowPitch as usize;
-            let mut rgba = vec![0u8; width * height * 4];
+            return None;
+        }
+
+        let row_pitch = mapped.RowPitch as usize;
+        let frame = if !mapped.pData.is_null() && row_pitch >= row_bytes {
+            let mut rgba = vec![0u8; total_bytes];
             let src_ptr = mapped.pData.cast::<u8>();
             for y in 0..height {
-                let src_row = std::slice::from_raw_parts(src_ptr.add(y * row_pitch), width * 4);
-                let dst_row = &mut rgba[y * width * 4..(y + 1) * width * 4];
+                let src_row = std::slice::from_raw_parts(src_ptr.add(y * row_pitch), row_bytes);
+                let dst_row = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
                 for x in 0..width {
                     let offset = x * 4;
                     dst_row[offset] = src_row[offset + 2];
@@ -475,27 +543,17 @@ fn process_captured_texture(
                     dst_row[offset + 3] = 0xFF;
                 }
             }
-            state.context.Unmap(&state.staging, 0);
             Some(WebViewFrame {
-                width: src_desc.Width,
-                height: src_desc.Height,
+                width: width_u32,
+                height: height_u32,
                 generation,
                 pixels_rgba8: rgba,
             })
         } else {
             None
-        }
-    };
+        };
 
-    if let Ok(mut mb) = mailbox.lock() {
-        if let Some(export) = l1_export {
-            mb.latest_shared_export = Some(export);
-            mb.active_tier = Some(OffscreenCaptureTier::SharedTextureL1);
-        } else if state.shared_slot.is_none() {
-            mb.active_tier = Some(OffscreenCaptureTier::StagingReadbackL2);
-        }
-        if let Some(frame) = rgba_frame {
-            mb.latest_rgba_frame = Some(frame);
-        }
+        state.context.Unmap(&state.staging, 0);
+        frame
     }
 }

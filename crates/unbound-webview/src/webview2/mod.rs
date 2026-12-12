@@ -86,6 +86,7 @@ pub use self::environment::detect_webview2_runtime_availability;
 use self::environment::{
     acquire_shared_environment, ensure_sta_initialized, pump_messages_for, pump_messages_until,
 };
+pub use self::wgc::SharedTextureLease;
 use self::wgc::{CaptureMailbox, D3d11CaptureDevice, WgcCaptureSession};
 
 /// 供 `WebView2Host` 构造使用的 Windows 平台配置。
@@ -180,6 +181,56 @@ struct CallbackState {
     navigation_completed_count: u64,
     circuit_break_requested: bool,
     auto_reload_requested: bool,
+    auto_rebuild_requested: bool,
+}
+
+/// 已注册到 `ICoreWebView2` 的 4 个 COM 事件令牌，销毁旧 Controller 前必须逐一注销。
+#[derive(Default)]
+struct WebViewEventTokens {
+    nav_starting: Option<i64>,
+    nav_completed: Option<i64>,
+    title_changed: Option<i64>,
+    process_failed: Option<i64>,
+}
+
+/// 托管内部创建的 Win32 窗口句柄的 RAII 守卫，确保构造中途失败与 Drop 均零泄漏。
+struct OwnedHwnd {
+    hwnd: HWND,
+    owned: bool,
+}
+
+impl OwnedHwnd {
+    const fn new_owned(hwnd: HWND) -> Self {
+        Self { hwnd, owned: true }
+    }
+
+    const fn borrowed(hwnd: HWND) -> Self {
+        Self { hwnd, owned: false }
+    }
+
+    const fn raw(&self) -> HWND {
+        self.hwnd
+    }
+}
+
+impl Drop for OwnedHwnd {
+    fn drop(&mut self) {
+        if self.owned && !self.hwnd.0.is_null() {
+            // SAFETY: 该 HWND 由本模块在当前 STA 线程创建并独占所有权，仅在 Drop 时销毁一次。
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+/// 托管隐私模式临时 Profile 目录的 RAII 守卫，确保构造中途失败与 Drop 自动清理目录。
+struct EphemeralDirGuard(PathBuf);
+
+impl Drop for EphemeralDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// 活动中的单个 `ICoreWebView2CompositionController` 句柄组。
@@ -187,6 +238,30 @@ struct ActiveController {
     composition_controller: ICoreWebView2CompositionController,
     controller: ICoreWebView2Controller,
     webview: ICoreWebView2,
+    event_tokens: WebViewEventTokens,
+}
+
+impl ActiveController {
+    /// 先注销全部 COM 事件回调，再解绑 Visual 并关闭底层 Controller，防止陈旧回调污染状态。
+    fn unregister_events_and_close(self) {
+        // SAFETY: 所有 token 均由同一 ICoreWebView2 实例注册，注销后立即关闭 Controller。
+        unsafe {
+            if let Some(token) = self.event_tokens.nav_starting {
+                let _ = self.webview.remove_NavigationStarting(token);
+            }
+            if let Some(token) = self.event_tokens.nav_completed {
+                let _ = self.webview.remove_NavigationCompleted(token);
+            }
+            if let Some(token) = self.event_tokens.title_changed {
+                let _ = self.webview.remove_DocumentTitleChanged(token);
+            }
+            if let Some(token) = self.event_tokens.process_failed {
+                let _ = self.webview.remove_ProcessFailed(token);
+            }
+            let _ = self.composition_controller.SetRootVisualTarget(None);
+            let _ = self.controller.Close();
+        }
+    }
 }
 
 /// Windows 双模式 WebView2 宿主。
@@ -198,18 +273,13 @@ pub struct WebView2Host {
     is_private: bool,
     visible: bool,
     muted: bool,
+    current_url: Option<String>,
     operation_timeout: Duration,
     vulkan_device_luid: Option<[u8; 8]>,
     vulkan_supports_external_memory_win32: bool,
     vulkan_supports_win32_sync: bool,
-    /// 隐私模式下创建的临时隔离目录（Drop 时自动清理）。
-    ephemeral_private_dir: Option<PathBuf>,
-    environment: ICoreWebView2Environment,
     active: Option<ActiveController>,
-    parent_hwnd: HWND,
-    child_hwnd: HWND,
-    owns_parent_hwnd: bool,
-    owns_child_hwnd: bool,
+    wgc_session: Option<WgcCaptureSession>,
     /// 保持 WinRT `DispatcherQueueController` 在宿主生命周期内存活。
     _dispatcher_queue: Option<windows::System::DispatcherQueueController>,
     _compositor: Compositor,
@@ -220,7 +290,13 @@ pub struct WebView2Host {
     _dcomp_target: IDCompositionTarget,
     child_dcomp_visual: IDCompositionVisual,
     d3d: D3d11CaptureDevice,
-    wgc_session: Option<WgcCaptureSession>,
+    environment: ICoreWebView2Environment,
+    /// 先于父窗口销毁的子窗口 RAII 守卫。
+    child_hwnd: OwnedHwnd,
+    /// 晚于子窗口销毁的父窗口 RAII 守卫。
+    parent_hwnd: OwnedHwnd,
+    /// 隐私模式下创建的临时隔离目录 RAII 守卫（在 Controller 与 Environment 释放后自动清理）。
+    _ephemeral_private_dir: Option<EphemeralDirGuard>,
     capture_mailbox: Arc<Mutex<CaptureMailbox>>,
     frame_generation: Arc<AtomicU64>,
     callback_state: Rc<RefCell<CallbackState>>,
@@ -246,8 +322,9 @@ impl WebView2Host {
             config.options.is_private,
             config.operation_timeout,
         )?;
+        let ephemeral_private_dir = ephemeral_private_dir.map(EphemeralDirGuard);
 
-        let (parent_hwnd, owns_parent_hwnd, child_hwnd, owns_child_hwnd) = ensure_host_windows(
+        let (parent_hwnd, child_hwnd) = ensure_host_windows(
             config.parent_hwnd,
             config.child_hwnd,
             config.options.viewport,
@@ -305,9 +382,10 @@ impl WebView2Host {
                 }
             })?
         };
+        // SAFETY: dcomp_device 与 child_hwnd 均在当前 STA 线程有效存活。
         let dcomp_target: IDCompositionTarget = unsafe {
             dcomp_device
-                .CreateTargetForHwnd(child_hwnd, true)
+                .CreateTargetForHwnd(child_hwnd.raw(), true)
                 .map_err(|err| WebViewError::BackendFailure {
                     reason: format!("CreateTargetForHwnd(child) failed: {err}"),
                 })?
@@ -349,11 +427,12 @@ impl WebView2Host {
             navigation_completed_count: 0,
             circuit_break_requested: false,
             auto_reload_requested: false,
+            auto_rebuild_requested: false,
         }));
 
         let initial_hwnd = match config.options.initial_mode {
-            WebViewRenderMode::EmbeddedTexture => parent_hwnd,
-            WebViewRenderMode::ChildWindow => child_hwnd,
+            WebViewRenderMode::EmbeddedTexture => parent_hwnd.raw(),
+            WebViewRenderMode::ChildWindow => child_hwnd.raw(),
         };
         let active = create_composition_controller(
             &environment,
@@ -371,17 +450,13 @@ impl WebView2Host {
             is_private: config.options.is_private,
             visible: true,
             muted: config.options.default_muted,
+            current_url: None,
             operation_timeout: config.operation_timeout,
             vulkan_device_luid: config.vulkan_device_luid,
             vulkan_supports_external_memory_win32: config.vulkan_supports_external_memory_win32,
             vulkan_supports_win32_sync: config.vulkan_supports_win32_sync,
-            ephemeral_private_dir,
-            environment,
             active: Some(active),
-            parent_hwnd,
-            child_hwnd,
-            owns_parent_hwnd,
-            owns_child_hwnd,
+            wgc_session: None,
             _dispatcher_queue: dispatcher_queue,
             _compositor: compositor,
             root_visual,
@@ -391,7 +466,10 @@ impl WebView2Host {
             _dcomp_target: dcomp_target,
             child_dcomp_visual,
             d3d,
-            wgc_session: None,
+            environment,
+            child_hwnd,
+            parent_hwnd,
+            _ephemeral_private_dir: ephemeral_private_dir,
             capture_mailbox: Arc::new(Mutex::new(CaptureMailbox::default())),
             frame_generation: Arc::new(AtomicU64::new(0)),
             callback_state,
@@ -428,30 +506,47 @@ impl WebView2Host {
         self.wgc_session.as_ref().map(|s| s.decision)
     }
 
-    /// 查询最近一次 L1 共享纹理导出信息（仅在 L1 路径激活且捕获到有效帧后可用）。
+    /// 获取最近一次 L1 共享纹理的 RAII 租约；持有租约期间底层 `NT HANDLE` 不会被提前关闭。
     #[must_use]
-    pub fn latest_shared_texture(&self) -> Option<SharedTextureExportInfo> {
+    pub fn latest_shared_texture_lease(&self) -> Option<SharedTextureLease> {
         self.capture_mailbox
             .lock()
             .ok()
-            .and_then(|mb| mb.latest_shared_export)
+            .and_then(|mb| mb.latest_shared_lease.clone())
     }
 
-    /// 将当前 L1 共享纹理导出信息转换为 `unbound-gpu::ExternalImageDesc`（`Bgra8Unorm`）。
+    /// 查询最近一次 L1 共享纹理导出信息（仅在 L1 路径激活且捕获到有效帧后可用）。
     #[must_use]
-    pub fn latest_external_image_desc(&self) -> Option<ExternalImageDesc> {
-        let info = self.latest_shared_texture()?;
+    pub fn latest_shared_texture(&self) -> Option<SharedTextureExportInfo> {
+        self.latest_shared_texture_lease().map(|lease| lease.info())
+    }
+
+    /// 返回带生命周期守卫的 `ExternalImageDesc` 与 [`SharedTextureLease`]，确保导入期间句柄持续有效。
+    #[must_use]
+    pub fn latest_external_image_desc_with_lease(
+        &self,
+    ) -> Option<(ExternalImageDesc, SharedTextureLease)> {
+        let lease = self.latest_shared_texture_lease()?;
+        let info = lease.info();
         let allocation_size = u64::from(info.width)
             .saturating_mul(u64::from(info.height))
             .saturating_mul(4);
-        Some(ExternalImageDesc::from_format(
+        let desc = ExternalImageDesc::from_format(
             info.width,
             info.height,
             ExternalTextureFormat::Bgra8Unorm,
             ExternalMemoryHandleKind::D3D11Texture,
             info.nt_handle,
             allocation_size,
-        ))
+        );
+        Some((desc, lease))
+    }
+
+    /// 将当前 L1 共享纹理导出信息转换为 `unbound-gpu::ExternalImageDesc`（`Bgra8Unorm`）。
+    #[must_use]
+    pub fn latest_external_image_desc(&self) -> Option<ExternalImageDesc> {
+        self.latest_external_image_desc_with_lease()
+            .map(|(desc, _lease)| desc)
     }
 
     /// 查询当前是否处于 WGC 活跃抓帧状态。
@@ -549,7 +644,11 @@ impl WebView2Host {
                         consecutive_failures,
                         recovered: true,
                     });
-                    state.auto_reload_requested = true;
+                    if kind == ProcessFailureKind::BrowserProcessExited {
+                        state.auto_rebuild_requested = true;
+                    } else {
+                        state.auto_reload_requested = true;
+                    }
                 }
                 ProcessFailureDecision::TripCircuitBreaker {
                     consecutive_failures,
@@ -579,26 +678,35 @@ impl WebView2Host {
         }
     }
 
-    /// 同步处理来自异步 COM 回调的熔断停帧与自动重载请求。
+    /// 同步处理来自异步 COM 回调的当前 URL、熔断停帧、自动重建与自动重载请求。
     fn sync_callback_state(&mut self) {
-        let (should_break, should_reload) = {
+        let (should_break, should_rebuild, should_reload, latest_url) = {
             let mut state = self.callback_state.borrow_mut();
             let sb = state.circuit_break_requested;
+            let srb = state.auto_rebuild_requested;
             let sr = state.auto_reload_requested;
             state.circuit_break_requested = false;
+            state.auto_rebuild_requested = false;
             state.auto_reload_requested = false;
-            (sb, sr)
+            (sb, srb, sr, state.current_url.clone())
         };
+        if latest_url.is_some() {
+            self.current_url = latest_url;
+        }
         if should_break {
             self.stop_wgc();
             if let Ok(mut mb) = self.capture_mailbox.lock() {
                 mb.latest_rgba_frame = None;
-                mb.latest_shared_export = None;
+                mb.latest_shared_lease = None;
             }
+            // SAFETY: child_hwnd 在宿主存活期间有效。
             unsafe {
-                let _ = ShowWindow(self.child_hwnd, SW_HIDE);
+                let _ = ShowWindow(self.child_hwnd.raw(), SW_HIDE);
             }
+        } else if should_rebuild {
+            let _ = self.rebuild_controller_with_snapshot(self.render_mode);
         } else if should_reload && let Some(ref active) = self.active {
+            // SAFETY: active.webview 为当前 STA 线程持有的有效 COM 接口。
             unsafe {
                 let _ = active.webview.Reload();
             }
@@ -650,9 +758,10 @@ impl WebView2Host {
                 i32::try_from(self.viewport.height).unwrap_or(720).max(1),
             ),
         };
+        // SAFETY: child_hwnd 为宿主生命周期内有效的子窗口句柄。
         unsafe {
             let _ = SetWindowPos(
-                self.child_hwnd,
+                self.child_hwnd.raw(),
                 None,
                 x,
                 y,
@@ -679,8 +788,8 @@ impl WebView2Host {
                 WebViewRenderMode::EmbeddedTexture => {
                     active.composition_controller.SetRootVisualTarget(None)?;
                     let _ = self.dcomp_device.Commit();
-                    let _ = ShowWindow(self.child_hwnd, SW_HIDE);
-                    active.controller.SetParentWindow(self.parent_hwnd)?;
+                    let _ = ShowWindow(self.child_hwnd.raw(), SW_HIDE);
+                    active.controller.SetParentWindow(self.parent_hwnd.raw())?;
                     active
                         .composition_controller
                         .SetRootVisualTarget(&self.webview_visual_unk)?;
@@ -692,9 +801,9 @@ impl WebView2Host {
                     active.composition_controller.SetRootVisualTarget(None)?;
                     self.apply_child_hwnd_geometry();
                     if self.visible {
-                        let _ = ShowWindow(self.child_hwnd, SW_SHOW);
+                        let _ = ShowWindow(self.child_hwnd.raw(), SW_SHOW);
                     }
-                    active.controller.SetParentWindow(self.child_hwnd)?;
+                    active.controller.SetParentWindow(self.child_hwnd.raw())?;
                     let child_unk: IUnknown = self.child_dcomp_visual.cast()?;
                     active
                         .composition_controller
@@ -747,6 +856,10 @@ impl WebView2Host {
         if let Some(session) = self.wgc_session.take() {
             session.stop();
         }
+        if let Ok(mut mb) = self.capture_mailbox.lock() {
+            mb.latest_shared_lease = None;
+            mb.active_tier = None;
+        }
     }
 
     fn apply_muted_to_webview(&self, muted: bool) {
@@ -776,15 +889,12 @@ impl WebView2Host {
 
         self.stop_wgc();
         if let Some(old) = self.active.take() {
-            unsafe {
-                let _ = old.composition_controller.SetRootVisualTarget(None);
-                let _ = old.controller.Close();
-            }
+            old.unregister_events_and_close();
         }
 
         let target_hwnd = match target_mode {
-            WebViewRenderMode::EmbeddedTexture => self.parent_hwnd,
-            WebViewRenderMode::ChildWindow => self.child_hwnd,
+            WebViewRenderMode::EmbeddedTexture => self.parent_hwnd.raw(),
+            WebViewRenderMode::ChildWindow => self.child_hwnd.raw(),
         };
         let rebuilt = create_composition_controller(
             &self.environment,
@@ -836,8 +946,7 @@ impl WebViewHost for WebView2Host {
     }
 
     fn current_url(&self) -> Option<&str> {
-        // 由于 `callback_state` 受 `RefCell` 保护，无法返回内部借用；通过 `drain_events` 或独立方法读取实时 URL。
-        None
+        self.current_url.as_deref()
     }
 
     fn navigate(&mut self, url: &str) -> WebViewResult<()> {
@@ -866,6 +975,7 @@ impl WebViewHost for WebView2Host {
                     reason: format!("ICoreWebView2::Navigate failed: {err}"),
                 })?;
         }
+        self.current_url = Some(trimmed.to_owned());
         self.callback_state.borrow_mut().current_url = Some(trimmed.to_owned());
         Ok(())
     }
@@ -1013,6 +1123,9 @@ impl WebViewHost for WebView2Host {
                 let _ = active.controller.NotifyParentWindowPositionChanged();
             }
         }
+        if let Ok(mut mb) = self.capture_mailbox.lock() {
+            mb.latest_shared_lease = None;
+        }
         if self.render_mode == WebViewRenderMode::EmbeddedTexture && self.wgc_session.is_some() {
             self.stop_wgc();
             self.start_wgc_if_needed()?;
@@ -1030,8 +1143,12 @@ impl WebViewHost for WebView2Host {
             }
         }
         if self.render_mode == WebViewRenderMode::ChildWindow {
+            // SAFETY: child_hwnd 在宿主存活期间有效。
             unsafe {
-                let _ = ShowWindow(self.child_hwnd, if visible { SW_SHOW } else { SW_HIDE });
+                let _ = ShowWindow(
+                    self.child_hwnd.raw(),
+                    if visible { SW_SHOW } else { SW_HIDE },
+                );
             }
         } else if visible {
             self.start_wgc_if_needed()?;
@@ -1180,6 +1297,7 @@ impl WebViewHost for WebView2Host {
 
         // 休眠前隐藏可见性并停止 WGC 抓帧，满足 WebView2 TrySuspend 要求。
         self.stop_wgc();
+        // SAFETY: controller 为当前 STA 线程持有的有效 COM 接口。
         unsafe {
             let _ = controller.SetIsVisible(false);
         }
@@ -1195,44 +1313,58 @@ impl WebViewHost for WebView2Host {
             Ok(())
         }));
 
-        unsafe {
-            wv3.TrySuspend(&handler)
-                .map_err(|err| WebViewError::SuspendFailed {
-                    reason: format!("TrySuspend call failed: {err}"),
-                })?;
-        }
-
-        if !pump_messages_until(self.operation_timeout, || done.borrow().is_some()) {
-            return Err(WebViewError::SuspendFailed {
-                reason: String::from("TrySuspend timed out"),
-            });
-        }
-
-        let suspended = done
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| WebViewError::SuspendFailed {
-                reason: String::from("TrySuspend callback missing"),
-            })?
-            .map_err(|reason| WebViewError::SuspendFailed { reason })?;
-
-        if suspended {
-            let mut state = self.callback_state.borrow_mut();
-            state.lifecycle_state = WebViewLifecycleState::Suspended;
-            state
-                .events
-                .push(WebViewEvent::SuspendStateChanged { suspended: true });
-            if let Ok(mut mb) = self.capture_mailbox.lock() {
-                mb.latest_rgba_frame = None;
-            }
-            Ok(true)
-        } else {
-            // 挂起被页面拒绝：恢复可见性与抓帧。
+        let suspend_outcome: WebViewResult<bool> = (|| {
+            // SAFETY: wv3 与 handler 均在当前 STA 线程有效存活。
             unsafe {
-                let _ = controller.SetIsVisible(self.visible);
+                wv3.TrySuspend(&handler)
+                    .map_err(|err| WebViewError::SuspendFailed {
+                        reason: format!("TrySuspend call failed: {err}"),
+                    })?;
             }
-            let _ = self.start_wgc_if_needed();
-            Ok(false)
+            if !pump_messages_until(self.operation_timeout, || done.borrow().is_some()) {
+                return Err(WebViewError::SuspendFailed {
+                    reason: String::from("TrySuspend timed out"),
+                });
+            }
+            done.borrow_mut()
+                .take()
+                .ok_or_else(|| WebViewError::SuspendFailed {
+                    reason: String::from("TrySuspend callback missing"),
+                })?
+                .map_err(|reason| WebViewError::SuspendFailed { reason })
+        })();
+
+        match suspend_outcome {
+            Ok(true) => {
+                let mut state = self.callback_state.borrow_mut();
+                state.lifecycle_state = WebViewLifecycleState::Suspended;
+                state
+                    .events
+                    .push(WebViewEvent::SuspendStateChanged { suspended: true });
+                if let Ok(mut mb) = self.capture_mailbox.lock() {
+                    mb.latest_rgba_frame = None;
+                    mb.latest_shared_lease = None;
+                }
+                Ok(true)
+            }
+            Ok(false) => {
+                // 挂起被页面拒绝：恢复可见性与抓帧。
+                // SAFETY: controller 为当前 STA 线程持有的有效 COM 接口。
+                unsafe {
+                    let _ = controller.SetIsVisible(self.visible);
+                }
+                let _ = self.start_wgc_if_needed();
+                Ok(false)
+            }
+            Err(err) => {
+                // 调用失败、超时或回调异常时同样恢复原可见性与 WGC 抓帧，避免卡死在黑屏不可见态。
+                // SAFETY: controller 为当前 STA 线程持有的有效 COM 接口。
+                unsafe {
+                    let _ = controller.SetIsVisible(self.visible);
+                }
+                let _ = self.start_wgc_if_needed();
+                Err(err)
+            }
         }
     }
 
@@ -1324,6 +1456,7 @@ impl WebViewHost for WebView2Host {
             })?
             .map_err(|reason| WebViewError::CapturePreviewFailed { reason })?;
 
+        // SAFETY: stream 为 CreateStreamOnHGlobal 创建的有效内存流；循环读取严格限定在 buffer 剩余切片内。
         let bytes = unsafe {
             let mut stat = Default::default();
             stream.Stat(&mut stat, STATFLAG_NONAME).map_err(|err| {
@@ -1335,12 +1468,33 @@ impl WebViewHost for WebView2Host {
                 usize::try_from(stat.cbSize).map_err(|_| WebViewError::CapturePreviewFailed {
                     reason: String::from("preview stream size exceeds usize"),
                 })?;
-            let _ = stream.Seek(0, STREAM_SEEK_SET, None);
+            stream.Seek(0, STREAM_SEEK_SET, None).map_err(|err| {
+                WebViewError::CapturePreviewFailed {
+                    reason: format!("IStream::Seek failed: {err}"),
+                }
+            })?;
             let mut buffer = vec![0u8; size];
-            let mut read_len = 0u32;
-            let read_req = u32::try_from(size).unwrap_or(u32::MAX);
-            let _ = stream.Read(buffer.as_mut_ptr().cast(), read_req, Some(&mut read_len));
-            buffer.truncate(read_len as usize);
+            let mut total_read = 0usize;
+            while total_read < size {
+                let remaining = size - total_read;
+                let chunk_req = u32::try_from(remaining).unwrap_or(u32::MAX);
+                let mut chunk_read = 0u32;
+                stream
+                    .Read(
+                        buffer[total_read..].as_mut_ptr().cast(),
+                        chunk_req,
+                        Some(&mut chunk_read),
+                    )
+                    .ok()
+                    .map_err(|err| WebViewError::CapturePreviewFailed {
+                        reason: format!("IStream::Read failed: {err}"),
+                    })?;
+                if chunk_read == 0 {
+                    break;
+                }
+                total_read = total_read.saturating_add(chunk_read as usize);
+            }
+            buffer.truncate(total_read);
             buffer
         };
 
@@ -1359,13 +1513,11 @@ impl WebViewHost for WebView2Host {
     fn close(&mut self) {
         self.stop_wgc();
         if let Some(active) = self.active.take() {
-            unsafe {
-                let _ = active.composition_controller.SetRootVisualTarget(None);
-                let _ = active.controller.Close();
-            }
+            active.unregister_events_and_close();
         }
+        // SAFETY: child_hwnd 在宿主存活期间有效。
         unsafe {
-            let _ = ShowWindow(self.child_hwnd, SW_HIDE);
+            let _ = ShowWindow(self.child_hwnd.raw(), SW_HIDE);
         }
         self.visible = false;
         self.callback_state.borrow_mut().lifecycle_state = WebViewLifecycleState::Closed;
@@ -1374,18 +1526,8 @@ impl WebViewHost for WebView2Host {
 
 impl Drop for WebView2Host {
     fn drop(&mut self) {
+        // 先停 WGC 并关闭 Controller，再由字段 RAII 守卫按声明顺序释放 child_hwnd、parent_hwnd 与临时目录。
         self.close();
-        unsafe {
-            if self.owns_child_hwnd && !self.child_hwnd.0.is_null() {
-                let _ = DestroyWindow(self.child_hwnd);
-            }
-            if self.owns_parent_hwnd && !self.parent_hwnd.0.is_null() {
-                let _ = DestroyWindow(self.parent_hwnd);
-            }
-        }
-        if let Some(ref private_dir) = self.ephemeral_private_dir {
-            let _ = fs::remove_dir_all(private_dir);
-        }
     }
 }
 
@@ -1403,7 +1545,7 @@ fn ensure_host_windows(
     parent_hwnd: Option<isize>,
     child_hwnd: Option<isize>,
     viewport: WebViewViewport,
-) -> WebViewResult<(HWND, bool, HWND, bool)> {
+) -> WebViewResult<(OwnedHwnd, OwnedHwnd)> {
     let hinstance = unsafe {
         GetModuleHandleW(None).map_err(|err| WebViewError::BackendFailure {
             reason: format!("GetModuleHandleW failed: {err}"),
@@ -1423,14 +1565,16 @@ fn ensure_host_windows(
     let w = i32::try_from(viewport.width).unwrap_or(1280).max(1);
     let h = i32::try_from(viewport.height).unwrap_or(720).max(1);
 
-    let (parent, owns_parent) = if let Some(raw) = parent_hwnd {
-        (HWND(raw as *mut std::ffi::c_void), false)
+    let parent = if let Some(raw) = parent_hwnd {
+        OwnedHwnd::borrowed(HWND(raw as *mut std::ffi::c_void))
     } else {
+        let title = HSTRING::from("Unbound WebView2 Host");
+        // SAFETY: class_name 与 title 在 CreateWindowExW 调用期间有效，返回句柄立即交由 OwnedHwnd 托管。
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 PCWSTR(class_name.as_ptr()),
-                PCWSTR(HSTRING::from("Unbound WebView2 Host").as_ptr()),
+                PCWSTR(title.as_ptr()),
                 WS_OVERLAPPEDWINDOW,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
@@ -1445,23 +1589,25 @@ fn ensure_host_windows(
                 reason: format!("CreateWindowExW(parent) failed: {err}"),
             })?
         };
-        (hwnd, true)
+        OwnedHwnd::new_owned(hwnd)
     };
 
-    let (child, owns_child) = if let Some(raw) = child_hwnd {
-        (HWND(raw as *mut std::ffi::c_void), false)
+    let child = if let Some(raw) = child_hwnd {
+        OwnedHwnd::borrowed(HWND(raw as *mut std::ffi::c_void))
     } else {
+        let title = HSTRING::from("Unbound WebView2 Child");
+        // SAFETY: parent.raw() 有效存活；若此处失败返回，parent 守卫自动销毁刚创建的父窗口。
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 PCWSTR(class_name.as_ptr()),
-                PCWSTR(HSTRING::from("Unbound WebView2 Child").as_ptr()),
+                PCWSTR(title.as_ptr()),
                 WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
                 0,
                 0,
                 w,
                 h,
-                Some(parent),
+                Some(parent.raw()),
                 None,
                 Some(hinstance.into()),
                 None,
@@ -1470,10 +1616,10 @@ fn ensure_host_windows(
                 reason: format!("CreateWindowExW(child) failed: {err}"),
             })?
         };
-        (hwnd, true)
+        OwnedHwnd::new_owned(hwnd)
     };
 
-    Ok((parent, owns_parent, child, owns_child))
+    Ok((parent, child))
 }
 
 /// 创建 `ICoreWebView2CompositionController`（隐私模式强制启用 `InPrivate`）并订阅核心事件。
@@ -1569,17 +1715,21 @@ fn create_composition_controller(
             })?
     };
 
-    subscribe_webview_events(&webview, callback_state);
+    let event_tokens = subscribe_webview_events(&webview, callback_state);
 
     Ok(ActiveController {
         composition_controller,
         controller,
         webview,
+        event_tokens,
     })
 }
 
 /// 订阅导航开始/完成、标题变化与 `ProcessFailed` 熔断回调。
-fn subscribe_webview_events(webview: &ICoreWebView2, callback_state: Rc<RefCell<CallbackState>>) {
+fn subscribe_webview_events(
+    webview: &ICoreWebView2,
+    callback_state: Rc<RefCell<CallbackState>>,
+) -> WebViewEventTokens {
     // NavigationStarting
     let nav_start_state = Rc::clone(&callback_state);
     let nav_start_handler =
@@ -1674,7 +1824,11 @@ fn subscribe_webview_events(webview: &ICoreWebView2, callback_state: Rc<RefCell<
             ProcessFailureDecision::Recover {
                 consecutive_failures,
             } => {
-                state.auto_reload_requested = true;
+                if kind == ProcessFailureKind::BrowserProcessExited {
+                    state.auto_rebuild_requested = true;
+                } else {
+                    state.auto_reload_requested = true;
+                }
                 state.events.push(WebViewEvent::ProcessFailed {
                     kind,
                     consecutive_failures,
@@ -1700,13 +1854,36 @@ fn subscribe_webview_events(webview: &ICoreWebView2, callback_state: Rc<RefCell<
         Ok(())
     }));
 
-    let mut token = 0i64;
+    let mut tokens = WebViewEventTokens::default();
+    // SAFETY: 四个事件处理器均为有效 COM 对象，成功注册的令牌保存在 ActiveController 中供销毁前注销。
     unsafe {
-        let _ = webview.add_NavigationStarting(&nav_start_handler, &mut token);
-        let _ = webview.add_NavigationCompleted(&nav_done_handler, &mut token);
-        let _ = webview.add_DocumentTitleChanged(&title_handler, &mut token);
-        let _ = webview.add_ProcessFailed(&fail_handler, &mut token);
+        let mut token = 0i64;
+        if webview
+            .add_NavigationStarting(&nav_start_handler, &mut token)
+            .is_ok()
+        {
+            tokens.nav_starting = Some(token);
+        }
+        let mut token = 0i64;
+        if webview
+            .add_NavigationCompleted(&nav_done_handler, &mut token)
+            .is_ok()
+        {
+            tokens.nav_completed = Some(token);
+        }
+        let mut token = 0i64;
+        if webview
+            .add_DocumentTitleChanged(&title_handler, &mut token)
+            .is_ok()
+        {
+            tokens.title_changed = Some(token);
+        }
+        let mut token = 0i64;
+        if webview.add_ProcessFailed(&fail_handler, &mut token).is_ok() {
+            tokens.process_failed = Some(token);
+        }
     }
+    tokens
 }
 
 fn execute_script_sync(
