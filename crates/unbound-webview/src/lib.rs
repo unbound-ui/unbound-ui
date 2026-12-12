@@ -1,4 +1,4 @@
-//! `unbound-webview` — Unbound UI 跨平台 WebView 宿主抽象、能力声明与离线测试桩。
+//! `unbound-webview` — Unbound UI 跨平台 WebView 宿主抽象、能力声明、离线测试桩与 Windows WebView2 双模式宿主。
 //!
 //! 本 crate 与具体操作系统及渲染后端解耦，为上游平台宿主（如 Windows `WebView2Host`）
 //! 与下游桌面应用提供统一契约：
@@ -6,8 +6,10 @@
 //! - [`WebViewCapabilities`]：声明式能力集合；
 //! - [`WebViewRuntimeAvailability`] 与 [`detect_runtime_availability`]：运行时探测与优雅降级；
 //! - [`ProcessFailureBreaker`]：连续 3 次 `ProcessFailed` 自动熔断状态机；
-//! - [`MockWebViewHost`]（`mock` feature 默认开启）：零外部依赖、全平台确定性离线测试桩。
+//! - [`MockWebViewHost`]（`mock` feature 默认开启）：零外部依赖、全平台确定性离线测试桩；
+//! - `WebView2Host`（Windows + `webview2` feature）：单 `CompositionController` + WGC + 零重载热切宿主。
 
+pub mod capture_policy;
 pub mod error;
 pub mod host;
 #[cfg(feature = "mock")]
@@ -15,7 +17,14 @@ pub mod mock;
 #[cfg(feature = "mock")]
 mod png_encode;
 pub mod types;
+#[cfg(all(target_os = "windows", feature = "webview2"))]
+pub mod webview2;
 
+pub use crate::capture_policy::{
+    CAPTURE_RECOVERY_SNAPSHOT_JS, CaptureTierDecision, DXGI_ERROR_DEVICE_REMOVED_HR,
+    DXGI_ERROR_DEVICE_RESET_HR, L1InteropEligibility, OffscreenCaptureTier, PageRecoverySnapshot,
+    SharedTextureExportInfo, is_device_removed_hresult, select_offscreen_capture_tier,
+};
 pub use crate::error::{
     DEFAULT_PROCESS_FAILURE_THRESHOLD, ProcessFailureBreaker, ProcessFailureDecision, WebViewError,
     WebViewResult,
@@ -28,12 +37,14 @@ pub use crate::types::{
     WebViewLifecycleState, WebViewModifiers, WebViewMouseButton, WebViewMouseEvent,
     WebViewPreviewPng, WebViewRenderMode, WebViewRuntimeAvailability, WebViewViewport,
 };
+#[cfg(all(target_os = "windows", feature = "webview2"))]
+pub use crate::webview2::{WebView2Host, WebView2HostConfig, detect_webview2_runtime_availability};
 
 /// 探测当前操作系统平台上的真实 WebView 运行时可用性。
 ///
 /// - 非 Windows 平台当前稳定返回 [`WebViewRuntimeAvailability::UnsupportedPlatform`]；
-/// - Windows 平台在未接入或未检测到 Evergreen WebView2 Runtime 时安全返回
-///   [`WebViewRuntimeAvailability::MissingRuntime`]，绝不触发 panic。
+/// - Windows 平台启用 `webview2` 特性时调用 `GetAvailableCoreWebView2BrowserVersionString` 执行轻量探测，
+///   缺失运行时或未启用 `webview2` 特性时安全返回 [`WebViewRuntimeAvailability::MissingRuntime`]，绝不 panic。
 #[must_use]
 pub fn detect_runtime_availability() -> WebViewRuntimeAvailability {
     #[cfg(not(target_os = "windows"))]
@@ -41,9 +52,13 @@ pub fn detect_runtime_availability() -> WebViewRuntimeAvailability {
         WebViewRuntimeAvailability::UnsupportedPlatform
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "webview2"))]
     {
-        // Windows 真实 WebView2 Runtime 版本探测由 #1232 在 `webview2` 特性下接入。
+        crate::webview2::detect_webview2_runtime_availability()
+    }
+
+    #[cfg(all(target_os = "windows", not(feature = "webview2")))]
+    {
         WebViewRuntimeAvailability::MissingRuntime
     }
 }
