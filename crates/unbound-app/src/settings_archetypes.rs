@@ -18,8 +18,9 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_theme::typography::{self, geometry as geo};
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonVariant, ProgressDesc, SettingsIconSlot, SettingsIconSlotWidget,
-    ShellIconDesc, TextInputDesc,
+    ButtonDesc, ButtonSize, ButtonVariant, ControlState, ProgressDesc, SettingsIconSlot,
+    SettingsIconSlotWidget, ShellIconDesc, TextCtx, TextInputDesc, UiWidget, WidgetInputEvent,
+    WidgetOutput,
 };
 
 use crate::settings::{SettingsCardGroup, SettingsExpanderBody, SettingsPage, SettingsSection};
@@ -59,8 +60,6 @@ pub struct SettingsUpdateHero {
     pub primary_button_label: String,
     /// 是否显式禁用主按钮（`checking == true` 时会自动置为禁用）。
     pub primary_button_disabled: bool,
-    /// 可选主按钮前置图标。
-    pub primary_button_icon: Option<FluentIcon>,
     /// 是否处于检查中 / 忙碌态（隐藏状态徽章与副文案，在按钮左侧显示 `293×3px` 进度条，主按钮原位禁用）。
     pub checking: bool,
     /// 可选进度值（`None` 表示不定长进度条，`Some(0.0..=1.0)` 表示确定进度）。
@@ -89,7 +88,6 @@ impl SettingsUpdateHero {
             primary_button_key: primary_button_key.into_u64(),
             primary_button_label: primary_button_label.into(),
             primary_button_disabled: false,
-            primary_button_icon: None,
             checking: false,
             progress: None,
             bottom_gap: geo::SETTINGS_UPDATE_HERO_BOTTOM_GAP,
@@ -122,13 +120,6 @@ impl SettingsUpdateHero {
     #[must_use]
     pub const fn with_primary_disabled(mut self, disabled: bool) -> Self {
         self.primary_button_disabled = disabled;
-        self
-    }
-
-    /// 设置右侧主按钮前置图标。
-    #[must_use]
-    pub const fn with_primary_icon(mut self, icon: Option<FluentIcon>) -> Self {
-        self.primary_button_icon = icon;
         self
     }
 
@@ -367,6 +358,73 @@ impl SettingsExpandableListItem {
     }
 }
 
+/// Win11 更新页 Hero 主按钮包装器：透传真实禁用态（无加载转圈）并执行 `12px` 水平内边距与 `136×32px` 基准尺寸。
+#[derive(Clone, Debug)]
+struct HeroPrimaryButtonWidget {
+    inner: ButtonDesc,
+    disabled: bool,
+}
+
+impl HeroPrimaryButtonWidget {
+    /// Win11 更新页主按钮左右水平内边距（`12px`）。
+    const HORIZONTAL_PADDING: f32 = 12.0;
+
+    fn new(inner: ButtonDesc) -> Self {
+        Self {
+            inner,
+            disabled: false,
+        }
+    }
+
+    const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl UiWidget for HeroPrimaryButtonWidget {
+    type State = <ButtonDesc as UiWidget>::State;
+
+    fn initial_state(&self) -> Self::State {
+        self.inner.initial_state()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        self.inner.sync_state(state);
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let measured = text_ctx.measure_line(&self.inner.label, self.inner.font_size, 400);
+        let width = (measured.x + Self::HORIZONTAL_PADDING * 2.0)
+            .ceil()
+            .max(geo::SETTINGS_UPDATE_HERO_BUTTON_WIDTH);
+        Vec2::new(width, geo::SETTINGS_UPDATE_HERO_BUTTON_HEIGHT)
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
+        self.inner.reduce(state, rect, event)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let effective = ControlState {
+            disabled: control.disabled || self.disabled,
+            ..control
+        };
+        self.inner
+            .emit_laid_out(node, rect, effective, state, text_ctx)
+    }
+}
+
 impl<'a> ViewBuilder<'a> {
     /// 声明式挂载 Win11 更新页无框 Hero 状态横幅（`96×96px` 图标、`136×32px` 主按钮、Checking 态 `293×3px` 进度条零跳动）。
     pub fn settings_update_hero(
@@ -497,15 +555,13 @@ impl<'a> ViewBuilder<'a> {
                     btn_box.min_width = Dim::px(geo::SETTINGS_UPDATE_HERO_BUTTON_WIDTH);
                     btn_box.flex_shrink = 0.0;
                     actions.container(mix_key(raw_key, 0x4e20_0009), btn_box, |bw| {
-                        let mut btn = ButtonDesc::label(desc.primary_button_label)
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Md)
-                            .loading(desc.checking || desc.primary_button_disabled);
-                        if let Some(icon) = desc.primary_button_icon {
-                            btn = btn.shell_icon(icon);
-                        }
+                        let btn = HeroPrimaryButtonWidget::new(
+                            ButtonDesc::label(desc.primary_button_label)
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Md),
+                        )
+                        .disabled(desc.checking || desc.primary_button_disabled);
                         let mut btn_layout = RawNodeDesc::container()
-                            .width(Dim::percent(100.0))
                             .height(Dim::px(geo::SETTINGS_UPDATE_HERO_BUTTON_HEIGHT));
                         btn_layout.min_width = Dim::px(geo::SETTINGS_UPDATE_HERO_BUTTON_WIDTH);
                         btn_layout.flex_shrink = 0.0;
@@ -1029,6 +1085,21 @@ mod tests {
         assert_eq!(
             idle_btn_rect, checking_btn_rect,
             "Primary action button must stay at exact same rect in checking state (zero layout shift)"
+        );
+
+        // Checking 态 293×3px 进度条与禁用主按钮垂直居中对齐。
+        let prog_rect = rt.widget_rect(mix_key(HERO_KEY, 0x4e20_0007)).unwrap();
+        assert!(
+            (prog_rect.center().y - checking_btn_rect.center().y).abs() < 0.5,
+            "Checking progress bar must be vertically centered with disabled primary button: prog={prog_rect:?}, btn={checking_btn_rect:?}"
+        );
+
+        // Checking 态主按钮真实禁用（不可悬停，无命中区，禁止走 loading 亮蓝转圈）。
+        rt.pointer_move(checking_btn_rect.center());
+        let _ = rt.frame(0.032);
+        assert!(
+            !rt.context().is_hovered(BTN_KEY),
+            "Primary action button must be truly disabled (non-hoverable) in Checking state"
         );
     }
 

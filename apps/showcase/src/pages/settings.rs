@@ -547,6 +547,7 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::UpdateSettingsChanged { .. }
         | SettingsEvent::UpdateReleaseNotesToggled(_)
         | SettingsEvent::UpdateManualDownloadToggled(_)
+        | SettingsEvent::UpdateLocalPackageToggled(_)
         | SettingsEvent::UpdateLocalPackagePathChanged(_)
         | SettingsEvent::UpdateLocalPackageSha256Changed(_)
         | SettingsEvent::UpdateCheckRequested

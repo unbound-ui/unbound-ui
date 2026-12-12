@@ -422,6 +422,14 @@ fn update_hero_zero_layout_shift_and_list_archetype_geometry_match_phase1() {
     );
     assert!(idle_btn_rect.size.x >= geo::SETTINGS_UPDATE_HERO_BUTTON_WIDTH - 0.5);
 
+    // Idle state primary button is interactive and hoverable.
+    harness.runtime_mut().pointer_move(idle_btn_rect.center());
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(
+        harness.runtime().context().is_hovered(HERO_BTN_KEY),
+        "UpdateHero primary button must be hoverable in Idle state"
+    );
+
     *harness.runtime_mut().state_mut() = true;
     harness.runtime_mut().request_full_rebuild();
     harness.step_frames(1, 1.0 / 60.0);
@@ -435,6 +443,10 @@ fn update_hero_zero_layout_shift_and_list_archetype_geometry_match_phase1() {
         .runtime()
         .widget_rect(TOOLBAR_KEY)
         .expect("toolbar rect");
+    let checking_prog_rect = harness
+        .runtime()
+        .widget_rect(mix_key(HERO_KEY, 0x4e20_0007))
+        .expect("checking progress bar rect");
 
     assert_eq!(
         idle_hero_rect.size, checking_hero_rect.size,
@@ -447,6 +459,28 @@ fn update_hero_zero_layout_shift_and_list_archetype_geometry_match_phase1() {
     assert_eq!(
         idle_toolbar_rect.origin, checking_toolbar_rect.origin,
         "content below UpdateHero must not shift when entering Checking state"
+    );
+    assert_eq!(
+        checking_prog_rect.size.x,
+        geo::SETTINGS_UPDATE_HERO_PROGRESS_WIDTH
+    );
+    assert_eq!(
+        checking_prog_rect.size.y,
+        geo::SETTINGS_UPDATE_HERO_PROGRESS_HEIGHT
+    );
+    assert!(
+        (checking_prog_rect.center().y - checking_btn_rect.center().y).abs() < 0.5,
+        "Checking progress bar must align vertically with disabled primary button: prog={checking_prog_rect:?}, btn={checking_btn_rect:?}"
+    );
+
+    // Checking state primary button is truly disabled (not hoverable / no hit region).
+    harness
+        .runtime_mut()
+        .pointer_move(checking_btn_rect.center());
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(
+        !harness.runtime().context().is_hovered(HERO_BTN_KEY),
+        "UpdateHero primary button must be truly disabled in Checking state"
     );
 
     // 2. ListToolbar & ListItemCard Phase 1 geometry alignment.

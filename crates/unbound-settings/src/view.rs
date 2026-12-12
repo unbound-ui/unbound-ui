@@ -245,6 +245,8 @@ pub const SETTINGS_NAV_DRAWER_SCRIM_KEY: u64 = encode_action_key(KIND_NAV_DRAWER
 pub const SETTINGS_EXPANDER_RELEASE_NOTES_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 2);
 /// 更新手动下载引导折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 3);
+/// 更新「从本地安装包更新」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 4);
 /// 常用网络请求超时预设（秒）。
 pub const NETWORK_TIMEOUT_PRESETS: [u16; 5] = [10, 30, 60, 120, 300];
 
@@ -943,6 +945,10 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY {
             let next = !state.updates.effective_manual_download_expanded();
             return Some(SettingsEvent::UpdateManualDownloadToggled(next));
+        }
+        if action_key == SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY {
+            let next = !state.updates.local_package_expanded;
+            return Some(SettingsEvent::UpdateLocalPackageToggled(next));
         }
         if action_key == PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
             return Some(SettingsEvent::UpdateBrowseLocalPackageRequested);
@@ -4189,7 +4195,165 @@ fn render_update_progress_card(
     });
 }
 
-/// 渲染「更新（Updates）」内置模块（Win11 Hero 状态区、断点进度卡、失败 InfoBar、手动下载、本地包与扩展插槽）。
+/// 将真实禁用态透传给 [`ButtonDesc`] 的轻量包装器（避免误用加载转圈态或强行降级变体）。
+#[derive(Clone, Debug)]
+struct DisabledButtonWidget {
+    inner: ButtonDesc,
+    disabled: bool,
+}
+
+impl DisabledButtonWidget {
+    fn new(inner: ButtonDesc, disabled: bool) -> Self {
+        Self { inner, disabled }
+    }
+}
+
+impl UiWidget for DisabledButtonWidget {
+    type State = <ButtonDesc as UiWidget>::State;
+
+    fn initial_state(&self) -> Self::State {
+        self.inner.initial_state()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        self.inner.sync_state(state);
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.inner.intrinsic_size(text_ctx)
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
+        self.inner.reduce(state, rect, event)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let effective = ControlState {
+            disabled: control.disabled || self.disabled,
+            ..control
+        };
+        self.inner
+            .emit_laid_out(node, rect, effective, state, text_ctx)
+    }
+}
+
+/// 渲染更新页 Win11「更多选项（More options）」分节（`8px` 标题下距 + `3px` 同节卡距 + 扩展插槽）。
+fn render_updates_more_options_section(
+    parent: &mut ViewBuilder<'_>,
+    mod_key: u64,
+    state: &SettingsState,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let upd = &state.updates;
+    parent.settings_section(
+        mix_key(mod_key, 0x40),
+        strings.updates_more_options_section,
+        |sec| {
+            sec.card_highlighted(
+                mix_key(mod_key, 0x41),
+                SettingsIconSlot::fluent(FluentIcon::Tag),
+                strings.updates_channel_label,
+                "",
+                hl("updates.channel"),
+                |right, _| {
+                    let options = vec![
+                        strings.updates_channel_stable.to_owned(),
+                        strings.updates_channel_beta.to_owned(),
+                        strings.updates_channel_nightly.to_owned(),
+                    ];
+                    let selected = match upd.channel {
+                        UpdateChannel::Stable => 0,
+                        UpdateChannel::Beta => 1,
+                        UpdateChannel::Nightly => 2,
+                        UpdateChannel::Custom(_) => 0,
+                    };
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let auto_check = upd.auto_check;
+                    let apply_on_exit = upd.apply_on_exit;
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, desc, move |idx| {
+                            let channel = match idx {
+                                1 => UpdateChannel::Beta,
+                                2 => UpdateChannel::Nightly,
+                                _ => UpdateChannel::Stable,
+                            };
+                            SettingsEvent::UpdateSettingsChanged {
+                                channel,
+                                auto_check,
+                                apply_on_exit,
+                            }
+                        });
+                    });
+                },
+            );
+
+            sec.toggle_card_highlighted(
+                mix_key(mod_key, 0x42),
+                SettingsIconSlot::fluent(FluentIcon::Refresh),
+                strings.updates_auto_check_label,
+                "",
+                hl("updates.auto_check"),
+                |right, _| {
+                    let k = encode_action_key(KIND_UPDATE_AUTO_CHECK, 0);
+                    let ev = SettingsEvent::UpdateSettingsChanged {
+                        channel: upd.channel.clone(),
+                        auto_check: !upd.auto_check,
+                        apply_on_exit: upd.apply_on_exit,
+                    };
+                    right.unscoped(|ui| {
+                        ui.bind_action(k, ev);
+                        ui.switch(
+                            k,
+                            SwitchDesc::labeled("", upd.auto_check)
+                                .with_state_labels(strings.toggle_on, strings.toggle_off),
+                        );
+                    });
+                },
+            );
+
+            sec.toggle_card(
+                mix_key(mod_key, 0x43),
+                SettingsIconSlot::fluent(FluentIcon::Rocket),
+                strings.updates_apply_on_exit_label,
+                "",
+                |right, _| {
+                    let k = encode_action_key(KIND_UPDATE_APPLY_ON_EXIT, 0);
+                    let ev = SettingsEvent::UpdateSettingsChanged {
+                        channel: upd.channel.clone(),
+                        auto_check: upd.auto_check,
+                        apply_on_exit: !upd.apply_on_exit,
+                    };
+                    right.unscoped(|ui| {
+                        ui.bind_action(k, ev);
+                        ui.switch(
+                            k,
+                            SwitchDesc::labeled("", upd.apply_on_exit)
+                                .with_state_labels(strings.toggle_on, strings.toggle_off),
+                        );
+                    });
+                },
+            );
+
+            hooks.render_slot(sec, SettingsExtensionSlot::UpdatesExtraOptions);
+        },
+    );
+}
+
+/// 渲染「更新（Updates）」内置模块（Win11 无框 `96px` Hero → 条件态详情块 → 「更多选项」分节 → 默认折叠本地包与手动下载 → 页脚插槽）。
 fn render_updates_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -4205,7 +4369,7 @@ fn render_updates_module(
     let is_read_only = upd.install_capability == UpdateInstallCapability::ManagedReadOnly
         || matches!(upd.phase, UpdatePhaseState::ExternallyManaged { .. });
 
-    // 1. 顶部 Win11 更新页无框 Hero 状态横幅（96×96px 状态大图标 + 18px/14px 居中状态 + 全状态主副按钮矩阵 + 零跳动）。
+    // 1. 顶部 Win11 更新页无框 Hero 状态横幅（96×96px 状态大图标 + 18px/14px 居中状态 + 全状态纯文案强调色 Md 主按钮 + 零跳动）。
     let (hero_icon_slot, hero_title) = match &upd.phase {
         UpdatePhaseState::Idle => (
             SettingsIconSlot::fluent(FluentIcon::Sync),
@@ -4274,79 +4438,69 @@ fn render_updates_module(
         checked_text
     );
 
-    let (primary_key, primary_label, primary_icon, primary_event, primary_disabled) =
-        match &upd.phase {
-            UpdatePhaseState::ReadyToRestart { .. } if !is_read_only => (
-                encode_action_key(KIND_UPDATE_RESTART, 0),
-                strings.updates_btn_restart_now,
-                Some(FluentIcon::Rocket),
-                Some(SettingsEvent::UpdateRestartNowRequested),
-                false,
-            ),
-            UpdatePhaseState::Available { .. } if !is_read_only => (
-                encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
-                strings.updates_btn_download,
-                Some(FluentIcon::Download),
-                Some(SettingsEvent::UpdateDownloadRequested),
-                false,
-            ),
-            UpdatePhaseState::Downloading { .. } => (
-                encode_action_key(KIND_UPDATE_PAUSE, 0),
-                strings.updates_btn_pause,
-                Some(FluentIcon::Pause),
-                Some(SettingsEvent::UpdatePauseRequested),
-                false,
-            ),
-            UpdatePhaseState::Paused { .. } if !is_read_only => (
-                encode_action_key(KIND_UPDATE_RESUME, 0),
-                strings.updates_btn_resume,
-                Some(FluentIcon::Play),
-                Some(SettingsEvent::UpdateResumeRequested),
-                false,
-            ),
-            UpdatePhaseState::Checking
-            | UpdatePhaseState::Verifying { .. }
-            | UpdatePhaseState::Staging { .. } => (
-                encode_action_key(KIND_UPDATE_CHECK, 0),
-                strings.updates_btn_check,
-                None,
-                None,
-                true,
-            ),
-            UpdatePhaseState::Failed { can_resume, .. } if !is_read_only => {
-                if *can_resume {
-                    (
-                        encode_action_key(KIND_UPDATE_RESUME, 0),
-                        strings.updates_btn_retry_download,
-                        Some(FluentIcon::Refresh),
-                        Some(SettingsEvent::UpdateResumeRequested),
-                        false,
-                    )
-                } else {
-                    (
-                        encode_action_key(KIND_UPDATE_CHECK, 0),
-                        strings.updates_btn_retry_check,
-                        Some(FluentIcon::Refresh),
-                        Some(SettingsEvent::UpdateCheckRequested),
-                        false,
-                    )
-                }
+    let (primary_key, primary_label, primary_event, primary_disabled) = match &upd.phase {
+        UpdatePhaseState::ReadyToRestart { .. } if !is_read_only => (
+            encode_action_key(KIND_UPDATE_RESTART, 0),
+            strings.updates_btn_restart_now,
+            Some(SettingsEvent::UpdateRestartNowRequested),
+            false,
+        ),
+        UpdatePhaseState::Available { .. } if !is_read_only => (
+            encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
+            strings.updates_btn_download,
+            Some(SettingsEvent::UpdateDownloadRequested),
+            false,
+        ),
+        UpdatePhaseState::Downloading { .. } => (
+            encode_action_key(KIND_UPDATE_PAUSE, 0),
+            strings.updates_btn_pause,
+            Some(SettingsEvent::UpdatePauseRequested),
+            false,
+        ),
+        UpdatePhaseState::Paused { .. } if !is_read_only => (
+            encode_action_key(KIND_UPDATE_RESUME, 0),
+            strings.updates_btn_resume,
+            Some(SettingsEvent::UpdateResumeRequested),
+            false,
+        ),
+        UpdatePhaseState::Checking
+        | UpdatePhaseState::Verifying { .. }
+        | UpdatePhaseState::Staging { .. } => (
+            encode_action_key(KIND_UPDATE_CHECK, 0),
+            strings.updates_btn_check,
+            None,
+            true,
+        ),
+        UpdatePhaseState::Failed { can_resume, .. } if !is_read_only => {
+            if *can_resume {
+                (
+                    encode_action_key(KIND_UPDATE_RESUME, 0),
+                    strings.updates_btn_retry_download,
+                    Some(SettingsEvent::UpdateResumeRequested),
+                    false,
+                )
+            } else {
+                (
+                    encode_action_key(KIND_UPDATE_CHECK, 0),
+                    strings.updates_btn_retry_check,
+                    Some(SettingsEvent::UpdateCheckRequested),
+                    false,
+                )
             }
-            _ if is_read_only => (
-                encode_action_key(KIND_UPDATE_CHECK, 0),
-                strings.updates_status_managed,
-                None,
-                None,
-                true,
-            ),
-            _ => (
-                encode_action_key(KIND_UPDATE_CHECK, 0),
-                strings.updates_btn_check,
-                None,
-                (!is_busy).then_some(SettingsEvent::UpdateCheckRequested),
-                is_busy,
-            ),
-        };
+        }
+        _ if is_read_only => (
+            encode_action_key(KIND_UPDATE_CHECK, 0),
+            strings.updates_status_managed,
+            None,
+            true,
+        ),
+        _ => (
+            encode_action_key(KIND_UPDATE_CHECK, 0),
+            strings.updates_btn_check,
+            (!is_busy).then_some(SettingsEvent::UpdateCheckRequested),
+            is_busy,
+        ),
+    };
 
     if let Some(ev) = primary_event {
         col.unscoped(|ui| {
@@ -4381,568 +4535,598 @@ fn render_updates_module(
     ))
     .with_progress(hero_progress)
     .with_primary_disabled(primary_disabled)
-    .with_primary_icon(primary_icon)
     .with_highlighted(hl("updates.check"));
 
-    col.settings_update_hero_with_extras(
-        mix_key(mod_key, 0x10),
-        hero_desc,
-        |secondary| match &upd.phase {
-            UpdatePhaseState::Downloading { .. } | UpdatePhaseState::Paused { .. } => {
-                secondary.unscoped(|ui| {
-                    ui.button_action(
-                        encode_action_key(KIND_UPDATE_CANCEL, 0),
-                        ButtonDesc::label(strings.updates_btn_cancel)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Md),
-                        SettingsEvent::UpdateCancelRequested,
-                    );
-                });
-            }
-            UpdatePhaseState::Failed {
-                can_resume: true, ..
-            } if !is_read_only => {
-                secondary.unscoped(|ui| {
-                    ui.button_action(
-                        encode_action_key(KIND_UPDATE_CHECK, 0),
-                        ButtonDesc::label(strings.updates_btn_retry_check)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Md),
-                        SettingsEvent::UpdateCheckRequested,
-                    );
-                });
-            }
-            _ => {}
-        },
-        |extras| {
-            // 只读 / 外部受管权限提示。
-            if is_read_only {
-                let hint = match &upd.phase {
-                    UpdatePhaseState::ExternallyManaged { manager_hint }
-                        if !manager_hint.trim().is_empty() =>
-                    {
-                        manager_hint.as_str()
-                    }
-                    _ => strings.updates_readonly_hint,
-                };
-                extras.text_muted(mix_key(mod_key, 0x1A), hint, typography::font_size::CAPTION);
-            }
-
-            // ReadyToRestart UAC 提权提示。
-            if let UpdatePhaseState::ReadyToRestart {
-                target_version,
-                requires_elevation,
-            } = &upd.phase
-            {
-                let ready_line = if *requires_elevation
-                    || upd.install_capability == UpdateInstallCapability::RequiresElevationUac
-                {
-                    format!("{target_version} — {}", strings.updates_uac_hint)
-                } else {
-                    target_version.clone()
-                };
-                extras.text_muted(
-                    mix_key(mod_key, 0x1B),
-                    ready_line,
-                    typography::font_size::CAPTION,
-                );
-            }
-        },
-    );
-
-    // 1.1 本地手动导入未校验远端哈希提示横幅（AlertDesc Warning InfoBar）。
-    if matches!(upd.phase, UpdatePhaseState::ReadyToRestart { .. })
-        && upd.staged_verification_level == UpdateVerificationLevel::LocalUnverified
-    {
-        let mut alert_layout = RawNodeDesc::container()
-            .width(Dim::percent(100.0))
-            .height(Dim::px(68.0));
-        alert_layout.flex_shrink = 0.0;
-        col.add_with_layout(
-            mix_key(mod_key, 0x17),
-            alert_layout,
-            AlertDesc::new(
-                Rect::ZERO,
-                Severity::Warning,
-                strings.updates_local_unverified_title,
-            )
-            .with_message(strings.updates_local_unverified_desc),
+    let has_local_unverified_warning = matches!(upd.phase, UpdatePhaseState::ReadyToRestart { .. })
+        && upd.staged_verification_level == UpdateVerificationLevel::LocalUnverified;
+    let has_conditional_detail = has_local_unverified_warning
+        || matches!(
+            upd.phase,
+            UpdatePhaseState::Downloading { .. }
+                | UpdatePhaseState::Paused { .. }
+                | UpdatePhaseState::Failed { .. }
+                | UpdatePhaseState::Available { .. }
         );
-    }
 
-    // 1.2 独立下载进度状态卡（Downloading / Paused：ProgressDesc + 字节/速率/ETA + 镜像与增量节省徽章）。
-    match &upd.phase {
-        UpdatePhaseState::Downloading {
-            target_version,
-            downloaded_bytes,
-            total_bytes,
-            bytes_per_sec,
-            progress_percent,
-            stage_detail,
-            active_mirror_name,
-        } => {
-            render_update_progress_card(
-                col,
-                mix_key(mod_key, 0x18),
-                strings,
-                FluentIcon::Download,
-                &format!("{} {target_version}", strings.updates_progress_title),
-                stage_detail.as_str(),
-                *downloaded_bytes,
-                *total_bytes,
-                Some(*bytes_per_sec),
-                *progress_percent,
-                active_mirror_name.as_deref(),
-                upd.active_delta.as_ref(),
-                false,
-            );
-        }
-        UpdatePhaseState::Paused {
-            target_version,
-            downloaded_bytes,
-            total_bytes,
-            progress_percent,
-            active_mirror_name,
-        } => {
-            render_update_progress_card(
-                col,
-                mix_key(mod_key, 0x18),
-                strings,
-                FluentIcon::Pause,
-                &format!("{} {target_version}", strings.updates_progress_paused_title),
-                strings.updates_status_paused_hint,
-                *downloaded_bytes,
-                *total_bytes,
-                None,
-                *progress_percent,
-                active_mirror_name.as_deref(),
-                upd.active_delta.as_ref(),
-                true,
-            );
-        }
-        _ => {}
-    }
-
-    // 1.3 失败态 AlertDesc InfoBar（4px 左侧强调条 + 诊断/重试/镜像上下文 + 直达「前往网络设置」按钮）。
-    if let UpdatePhaseState::Failed {
-        summary,
-        diagnostic_detail,
-        is_network_related,
-        can_resume,
-        retry_count,
-        active_mirror_name,
-    } = &upd.phase
-    {
-        let mut msg_parts: Vec<String> = Vec::new();
-        if let Some(detail) = diagnostic_detail
-            .as_deref()
-            .filter(|d| !d.trim().is_empty())
-        {
-            msg_parts.push(detail.trim().to_owned());
-        }
-        if *retry_count > 0 {
-            msg_parts.push(format!(
-                "{}: {}",
-                strings.updates_failed_retry_count, retry_count
-            ));
-        }
-        if let Some(mirror) = active_mirror_name
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-        {
-            msg_parts.push(format!(
-                "{}: {}",
-                strings.updates_metric_mirror,
-                mirror.trim()
-            ));
-        }
-        if *can_resume {
-            msg_parts.push(strings.updates_failed_can_resume_hint.to_owned());
-        }
-        let message = msg_parts.join(" | ");
-        let alert_h = if message.is_empty() { 48.0 } else { 68.0 };
-        let mut alert_layout = RawNodeDesc::container()
-            .width(Dim::percent(100.0))
-            .height(Dim::px(alert_h));
-        alert_layout.flex_shrink = 0.0;
-        let mut alert_desc = AlertDesc::new(Rect::ZERO, Severity::Error, summary.as_str());
-        if !message.is_empty() {
-            alert_desc = alert_desc.with_message(message);
-        }
-        col.add_with_layout(mix_key(mod_key, 0x1C), alert_layout, alert_desc);
-
-        if *is_network_related || active_mirror_name.is_some() || *retry_count > 0 {
-            col.row_start(mix_key(mod_key, 0x1E), 8.0, |row| {
-                row.unscoped(|ui| {
-                    ui.button_action(
-                        encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
-                        ButtonDesc::label(strings.updates_btn_open_network)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .shell_icon(FluentIcon::Cloud),
-                        SettingsEvent::ModuleNavigated {
-                            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
-                            subpage_id: None,
-                        },
-                    );
-                });
-            });
-        }
-    }
-
-    // 2. 发现新版本时的增量收益展示 + 默认折叠的脱敏 Release Notes。
-    if let UpdatePhaseState::Available {
-        target_version,
-        published_date,
-        delta,
-        release_notes,
-        raw_release_notes,
-    } = &upd.phase
-    {
-        let delta_title = if delta.is_incremental {
-            strings.updates_delta_title
-        } else {
-            strings.updates_delta_full_title
-        };
-        let date_suffix = published_date
-            .as_deref()
-            .map(|d| format!(" ({d})"))
-            .unwrap_or_default();
-        let delta_summary = if delta.is_incremental && delta.full_package_bytes > 0 {
-            format!(
-                "{target_version}{date_suffix} | {} / {} (-{}%, {} skipped)",
-                format_bytes_human(delta.download_bytes),
-                format_bytes_human(delta.full_package_bytes),
-                delta.saved_percent(),
-                delta.skipped_components
-            )
-        } else {
-            format!(
-                "{target_version}{date_suffix} | {}",
-                format_bytes_human(delta.download_bytes)
-            )
-        };
-
-        // 渲染前二次防呆净化器（纯内存确定性过滤）。
-        let allowed_repo = upd.allowed_release_repo.as_deref();
-        let sanitized_groups = if !release_notes.is_empty() {
-            sanitize_release_notes_groups(release_notes, allowed_repo)
-        } else if let Some(raw_md) = raw_release_notes.as_deref() {
-            sanitize_release_notes_markdown(raw_md, allowed_repo)
-        } else {
-            Vec::new()
-        };
-
-        col.settings_card_group(mix_key(mod_key, 0x20), |group| {
-            group.card(
-                mix_key(mod_key, 0x21),
-                SettingsIconSlot::fluent(FluentIcon::Package),
-                delta_title,
-                delta_summary,
-                |right, _| {
-                    if delta.is_incremental && delta.saved_percent() > 0 {
-                        right.badge(
-                            mix_key(mod_key, 0x22),
-                            BadgeDesc::new(Rect::ZERO, format!("-{}%", delta.saved_percent()))
-                                .variant(BadgeVariant::Success),
-                        );
-                    }
-                },
-            );
-
-            group.unscoped(|ui| {
-                ui.bind_action(
-                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
-                    SettingsEvent::UpdateReleaseNotesToggled(!upd.release_notes_expanded),
-                );
-                ui.settings_expander_with_icon_slot(
-                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
-                    SettingsIconSlot::fluent(FluentIcon::FileText),
-                    strings.updates_release_notes_title,
-                    strings.updates_release_notes_subtitle,
-                    upd.release_notes_expanded,
-                    |body| {
-                        body.custom_row(mix_key(mod_key, 0x25), |notes_col| {
-                            if sanitized_groups.is_empty() {
-                                notes_col.text_muted(
-                                    mix_key(mod_key, 0x26),
-                                    strings.updates_release_notes_empty,
-                                    typography::font_size::BODY,
+    // 统一按 Win11 跨节节奏（32px）组织模块顶层分节；Hero 通过自身 14px 底距紧接首个内容块。
+    col.col_stretch(
+        mix_key(mod_key, 0x01),
+        typography::geometry::SETTINGS_SECTION_GAP,
+        |root| {
+            // 区块 1：无框 96px Hero + 14px 底距直连条件态详情块（或在无条件详情块时直连「更多选项」分节）。
+            root.col_stretch(mix_key(mod_key, 0x05), 0.0, |top_band| {
+                top_band.settings_update_hero_with_extras(
+                    mix_key(mod_key, 0x10),
+                    hero_desc,
+                    |secondary| match &upd.phase {
+                        UpdatePhaseState::Downloading { .. } | UpdatePhaseState::Paused { .. } => {
+                            secondary.unscoped(|ui| {
+                                ui.button_action(
+                                    encode_action_key(KIND_UPDATE_CANCEL, 0),
+                                    ButtonDesc::label(strings.updates_btn_cancel)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Md),
+                                    SettingsEvent::UpdateCancelRequested,
                                 );
+                            });
+                        }
+                        UpdatePhaseState::Failed {
+                            can_resume: true, ..
+                        } if !is_read_only => {
+                            secondary.unscoped(|ui| {
+                                ui.button_action(
+                                    encode_action_key(KIND_UPDATE_CHECK, 0),
+                                    ButtonDesc::label(strings.updates_btn_retry_check)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Md),
+                                    SettingsEvent::UpdateCheckRequested,
+                                );
+                            });
+                        }
+                        _ => {}
+                    },
+                    |extras| {
+                        // 只读 / 外部受管权限提示。
+                        if is_read_only {
+                            let hint = match &upd.phase {
+                                UpdatePhaseState::ExternallyManaged { manager_hint }
+                                    if !manager_hint.trim().is_empty() =>
+                                {
+                                    manager_hint.as_str()
+                                }
+                                _ => strings.updates_readonly_hint,
+                            };
+                            extras.text_muted(
+                                mix_key(mod_key, 0x1A),
+                                hint,
+                                typography::font_size::CAPTION,
+                            );
+                        }
+
+                        // ReadyToRestart UAC 提权提示。
+                        if let UpdatePhaseState::ReadyToRestart {
+                            target_version,
+                            requires_elevation,
+                        } = &upd.phase
+                        {
+                            let ready_line = if *requires_elevation
+                                || upd.install_capability
+                                    == UpdateInstallCapability::RequiresElevationUac
+                            {
+                                format!("{target_version} — {}", strings.updates_uac_hint)
                             } else {
-                                notes_col.col_stretch(mix_key(mod_key, 0x27), 8.0, |list| {
-                                    for (g_idx, group) in sanitized_groups.iter().enumerate() {
-                                        let g_key = mix_key(mod_key, 0x300 + g_idx as u64);
-                                        if !group.heading.is_empty() {
-                                            list.text_primary(
-                                                mix_key(g_key, 0x1),
-                                                group.heading.as_str(),
-                                                typography::font_size::BODY,
-                                                typography::weight::SEMIBOLD,
-                                            );
-                                        }
-                                        for (i_idx, item) in group.items.iter().enumerate() {
-                                            list.text_muted(
-                                                mix_key(g_key, 0x10 + i_idx as u64),
-                                                format!("- {item}"),
-                                                typography::font_size::CAPTION,
-                                            );
-                                        }
-                                    }
-                                });
-                            }
-                        });
+                                target_version.clone()
+                            };
+                            extras.text_muted(
+                                mix_key(mod_key, 0x1B),
+                                ready_line,
+                                typography::font_size::CAPTION,
+                            );
+                        }
                     },
                 );
-            });
-        });
-    }
 
-    // 2.1 手动下载引导 SettingsExpander（默认折叠、失败态自动展开，支持复制与浏览器打开）。
-    if upd.download_links.has_any() || matches!(upd.phase, UpdatePhaseState::Failed { .. }) {
-        let manual_expanded = upd.effective_manual_download_expanded();
-        col.settings_card_group(mix_key(mod_key, 0x28), |group| {
-            group.unscoped(|ui| {
-                ui.bind_action(
-                    SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
-                    SettingsEvent::UpdateManualDownloadToggled(!manual_expanded),
-                );
-                ui.settings_expander_with_icon_slot(
-                    SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
-                    SettingsIconSlot::fluent(FluentIcon::Link),
-                    strings.updates_manual_download_title,
-                    strings.updates_manual_download_subtitle,
-                    manual_expanded,
-                    |body| {
-                        let slots: [(u32, &str, Option<&str>); 3] = [
-                            (
-                                0,
-                                strings.updates_link_mirror_label,
-                                upd.download_links.mirror_url.as_deref(),
-                            ),
-                            (
-                                1,
-                                strings.updates_link_direct_label,
-                                upd.download_links.direct_url.as_deref(),
-                            ),
-                            (
-                                2,
-                                strings.updates_link_release_page_label,
-                                upd.download_links.release_page_url.as_deref(),
-                            ),
-                        ];
-                        let mut rendered_any = false;
-                        for (slot_idx, label, maybe_url) in slots {
-                            let Some(url) = maybe_url.map(str::trim).filter(|u| !u.is_empty())
-                            else {
-                                continue;
-                            };
-                            rendered_any = true;
-                            let url_owned = url.to_owned();
-                            let row_key = mix_key(mod_key, 0x290 + u64::from(slot_idx));
-                            body.row(row_key, label, url, |right, _| {
-                                right.row_start(mix_key(row_key, 0x1), 6.0, |btns| {
-                                    btns.unscoped(|btn_ui| {
-                                        btn_ui.button_action(
-                                            encode_action_key(KIND_UPDATE_COPY_LINK, slot_idx),
-                                            ButtonDesc::label(strings.updates_btn_copy_link)
-                                                .variant(ButtonVariant::Secondary)
-                                                .size(ButtonSize::Sm)
-                                                .shell_icon(FluentIcon::Copy),
-                                            SettingsEvent::UpdateCopyDownloadLinkRequested(
-                                                url_owned.clone(),
-                                            ),
+                if has_conditional_detail {
+                    // 1.1 本地手动导入未校验远端哈希提示横幅（AlertDesc Warning InfoBar）。
+                    if has_local_unverified_warning {
+                        let mut alert_layout = RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(68.0));
+                        alert_layout.flex_shrink = 0.0;
+                        top_band.add_with_layout(
+                            mix_key(mod_key, 0x17),
+                            alert_layout,
+                            AlertDesc::new(
+                                Rect::ZERO,
+                                Severity::Warning,
+                                strings.updates_local_unverified_title,
+                            )
+                            .with_message(strings.updates_local_unverified_desc),
+                        );
+                    }
+
+                    // 1.2 独立下载进度状态卡（Downloading / Paused）。
+                    match &upd.phase {
+                        UpdatePhaseState::Downloading {
+                            target_version,
+                            downloaded_bytes,
+                            total_bytes,
+                            bytes_per_sec,
+                            progress_percent,
+                            stage_detail,
+                            active_mirror_name,
+                        } => {
+                            render_update_progress_card(
+                                top_band,
+                                mix_key(mod_key, 0x18),
+                                strings,
+                                FluentIcon::Download,
+                                &format!("{} {target_version}", strings.updates_progress_title),
+                                stage_detail.as_str(),
+                                *downloaded_bytes,
+                                *total_bytes,
+                                Some(*bytes_per_sec),
+                                *progress_percent,
+                                active_mirror_name.as_deref(),
+                                upd.active_delta.as_ref(),
+                                false,
+                            );
+                        }
+                        UpdatePhaseState::Paused {
+                            target_version,
+                            downloaded_bytes,
+                            total_bytes,
+                            progress_percent,
+                            active_mirror_name,
+                        } => {
+                            render_update_progress_card(
+                                top_band,
+                                mix_key(mod_key, 0x18),
+                                strings,
+                                FluentIcon::Pause,
+                                &format!(
+                                    "{} {target_version}",
+                                    strings.updates_progress_paused_title
+                                ),
+                                strings.updates_status_paused_hint,
+                                *downloaded_bytes,
+                                *total_bytes,
+                                None,
+                                *progress_percent,
+                                active_mirror_name.as_deref(),
+                                upd.active_delta.as_ref(),
+                                true,
+                            );
+                        }
+                        _ => {}
+                    }
+
+                    // 1.3 失败态错误卡组（AlertDesc InfoBar + 规范收编的网络设置标准设置卡操作位，消除裸飘小按钮）。
+                    if let UpdatePhaseState::Failed {
+                        summary,
+                        diagnostic_detail,
+                        is_network_related,
+                        can_resume,
+                        retry_count,
+                        active_mirror_name,
+                    } = &upd.phase
+                    {
+                        let mut msg_parts: Vec<String> = Vec::new();
+                        if let Some(detail) = diagnostic_detail
+                            .as_deref()
+                            .filter(|d| !d.trim().is_empty())
+                        {
+                            msg_parts.push(detail.trim().to_owned());
+                        }
+                        if *retry_count > 0 {
+                            msg_parts.push(format!(
+                                "{}: {}",
+                                strings.updates_failed_retry_count, retry_count
+                            ));
+                        }
+                        if let Some(mirror) = active_mirror_name
+                            .as_deref()
+                            .filter(|m| !m.trim().is_empty())
+                        {
+                            msg_parts.push(format!(
+                                "{}: {}",
+                                strings.updates_metric_mirror,
+                                mirror.trim()
+                            ));
+                        }
+                        if *can_resume {
+                            msg_parts.push(strings.updates_failed_can_resume_hint.to_owned());
+                        }
+                        let message = msg_parts.join(" | ");
+                        let alert_h = if message.is_empty() { 48.0 } else { 68.0 };
+
+                        top_band.settings_card_group(mix_key(mod_key, 0x1B0), |group| {
+                            let mut alert_layout = RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(alert_h));
+                            alert_layout.flex_shrink = 0.0;
+                            let mut alert_desc =
+                                AlertDesc::new(Rect::ZERO, Severity::Error, summary.as_str());
+                            if !message.is_empty() {
+                                alert_desc = alert_desc.with_message(message);
+                            }
+                            group.unscoped(|ui| {
+                                ui.add_with_layout(
+                                    mix_key(mod_key, 0x1C),
+                                    alert_layout,
+                                    alert_desc,
+                                );
+                            });
+
+                            if *is_network_related
+                                || active_mirror_name.is_some()
+                                || *retry_count > 0
+                            {
+                                group.card(
+                                    mix_key(mod_key, 0x1E),
+                                    SettingsIconSlot::fluent(FluentIcon::Globe),
+                                    strings.network_title,
+                                    strings.network_description,
+                                    |right, _| {
+                                        right.unscoped(|ui| {
+                                            ui.button_action(
+                                                encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
+                                                ButtonDesc::label(strings.updates_btn_open_network)
+                                                    .variant(ButtonVariant::Secondary)
+                                                    .size(ButtonSize::Md),
+                                                SettingsEvent::ModuleNavigated {
+                                                    module_id: SettingsModuleId::Builtin(
+                                                        BuiltinSettingsModule::Network,
+                                                    ),
+                                                    subpage_id: None,
+                                                },
+                                            );
+                                        });
+                                    },
+                                );
+                            }
+                        });
+                    }
+
+                    // 1.4 发现新版本时的增量收益展示 + 默认折叠的脱敏 Release Notes。
+                    if let UpdatePhaseState::Available {
+                        target_version,
+                        published_date,
+                        delta,
+                        release_notes,
+                        raw_release_notes,
+                    } = &upd.phase
+                    {
+                        let delta_title = if delta.is_incremental {
+                            strings.updates_delta_title
+                        } else {
+                            strings.updates_delta_full_title
+                        };
+                        let date_suffix = published_date
+                            .as_deref()
+                            .map(|d| format!(" ({d})"))
+                            .unwrap_or_default();
+                        let delta_summary = if delta.is_incremental && delta.full_package_bytes > 0
+                        {
+                            format!(
+                                "{target_version}{date_suffix} | {} / {} (-{}%, {} skipped)",
+                                format_bytes_human(delta.download_bytes),
+                                format_bytes_human(delta.full_package_bytes),
+                                delta.saved_percent(),
+                                delta.skipped_components
+                            )
+                        } else {
+                            format!(
+                                "{target_version}{date_suffix} | {}",
+                                format_bytes_human(delta.download_bytes)
+                            )
+                        };
+
+                        // 渲染前二次防呆净化器（纯内存确定性过滤）。
+                        let allowed_repo = upd.allowed_release_repo.as_deref();
+                        let sanitized_groups = if !release_notes.is_empty() {
+                            sanitize_release_notes_groups(release_notes, allowed_repo)
+                        } else if let Some(raw_md) = raw_release_notes.as_deref() {
+                            sanitize_release_notes_markdown(raw_md, allowed_repo)
+                        } else {
+                            Vec::new()
+                        };
+
+                        top_band.settings_card_group(mix_key(mod_key, 0x20), |group| {
+                            group.card(
+                                mix_key(mod_key, 0x21),
+                                SettingsIconSlot::fluent(FluentIcon::Package),
+                                delta_title,
+                                delta_summary,
+                                |right, _| {
+                                    if delta.is_incremental && delta.saved_percent() > 0 {
+                                        right.badge(
+                                            mix_key(mod_key, 0x22),
+                                            BadgeDesc::new(
+                                                Rect::ZERO,
+                                                format!("-{}%", delta.saved_percent()),
+                                            )
+                                            .variant(BadgeVariant::Success),
                                         );
-                                        btn_ui.button_action(
-                                            encode_action_key(KIND_UPDATE_OPEN_LINK, slot_idx),
-                                            ButtonDesc::label(strings.updates_btn_open_link)
-                                                .variant(ButtonVariant::Subtle)
-                                                .size(ButtonSize::Sm)
-                                                .shell_icon(FluentIcon::ExternalLink),
-                                            SettingsEvent::UpdateOpenDownloadLinkRequested(
-                                                url_owned,
+                                    }
+                                },
+                            );
+
+                            group.unscoped(|ui| {
+                                ui.bind_action(
+                                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+                                    SettingsEvent::UpdateReleaseNotesToggled(
+                                        !upd.release_notes_expanded,
+                                    ),
+                                );
+                                ui.settings_expander_with_icon_slot(
+                                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+                                    SettingsIconSlot::fluent(FluentIcon::FileText),
+                                    strings.updates_release_notes_title,
+                                    strings.updates_release_notes_subtitle,
+                                    upd.release_notes_expanded,
+                                    |body| {
+                                        body.custom_row(mix_key(mod_key, 0x25), |notes_col| {
+                                            if sanitized_groups.is_empty() {
+                                                notes_col.text_muted(
+                                                    mix_key(mod_key, 0x26),
+                                                    strings.updates_release_notes_empty,
+                                                    typography::font_size::BODY,
+                                                );
+                                            } else {
+                                                notes_col.col_stretch(
+                                                    mix_key(mod_key, 0x27),
+                                                    8.0,
+                                                    |list| {
+                                                        for (g_idx, group) in
+                                                            sanitized_groups.iter().enumerate()
+                                                        {
+                                                            let g_key = mix_key(
+                                                                mod_key,
+                                                                0x300 + g_idx as u64,
+                                                            );
+                                                            if !group.heading.is_empty() {
+                                                                list.text_primary(
+                                                                    mix_key(g_key, 0x1),
+                                                                    group.heading.as_str(),
+                                                                    typography::font_size::BODY,
+                                                                    typography::weight::SEMIBOLD,
+                                                                );
+                                                            }
+                                                            for (i_idx, item) in
+                                                                group.items.iter().enumerate()
+                                                            {
+                                                                list.text_muted(
+                                                                    mix_key(
+                                                                        g_key,
+                                                                        0x10 + i_idx as u64,
+                                                                    ),
+                                                                    format!("- {item}"),
+                                                                    typography::font_size::CAPTION,
+                                                                );
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    },
+                                );
+                            });
+                        });
+                    }
+                } else {
+                    // 无条件态详情块时，Hero（14px 底距）直接衔接「更多选项（More options）」分节。
+                    render_updates_more_options_section(
+                        top_band, mod_key, state, view_state, strings, hooks,
+                    );
+                }
+            });
+
+            // 区块 2（当存在条件态详情块时，以 32px 跨节距衔接）：Win11「更多选项（More options）」分节。
+            if has_conditional_detail {
+                render_updates_more_options_section(
+                    root, mod_key, state, view_state, strings, hooks,
+                );
+            }
+
+            // 区块 3（32px 跨节距）：「手动下载链接」与默认折叠的「从本地安装包更新」同级 SettingsExpander 卡片组（3px 同节卡距）。
+            let (effective_path, expected_sha256) = resolve_local_package_inputs(state, view_state);
+            let install_disabled = is_busy || is_read_only || effective_path.is_empty();
+            let show_manual_download = upd.download_links.has_any()
+                || matches!(upd.phase, UpdatePhaseState::Failed { .. });
+            let manual_expanded = upd.effective_manual_download_expanded();
+
+            root.settings_card_group(mix_key(mod_key, 0x28), |group| {
+                if show_manual_download {
+                    group.unscoped(|ui| {
+                        ui.bind_action(
+                            SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+                            SettingsEvent::UpdateManualDownloadToggled(!manual_expanded),
+                        );
+                        ui.settings_expander_with_icon_slot(
+                            SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY,
+                            SettingsIconSlot::fluent(FluentIcon::Link),
+                            strings.updates_manual_download_title,
+                            strings.updates_manual_download_subtitle,
+                            manual_expanded,
+                            |body| {
+                                let slots: [(u32, &str, Option<&str>); 3] = [
+                                    (
+                                        0,
+                                        strings.updates_link_mirror_label,
+                                        upd.download_links.mirror_url.as_deref(),
+                                    ),
+                                    (
+                                        1,
+                                        strings.updates_link_direct_label,
+                                        upd.download_links.direct_url.as_deref(),
+                                    ),
+                                    (
+                                        2,
+                                        strings.updates_link_release_page_label,
+                                        upd.download_links.release_page_url.as_deref(),
+                                    ),
+                                ];
+                                let mut rendered_any = false;
+                                for (slot_idx, label, maybe_url) in slots {
+                                    let Some(url) =
+                                        maybe_url.map(str::trim).filter(|u| !u.is_empty())
+                                    else {
+                                        continue;
+                                    };
+                                    rendered_any = true;
+                                    let url_owned = url.to_owned();
+                                    let row_key = mix_key(mod_key, 0x290 + u64::from(slot_idx));
+                                    body.row(row_key, label, url, |right, _| {
+                                        right.row_start(mix_key(row_key, 0x1), 6.0, |btns| {
+                                            btns.unscoped(|btn_ui| {
+                                                btn_ui.button_action(
+                                                    encode_action_key(
+                                                        KIND_UPDATE_COPY_LINK,
+                                                        slot_idx,
+                                                    ),
+                                                    ButtonDesc::label(
+                                                        strings.updates_btn_copy_link,
+                                                    )
+                                                    .variant(ButtonVariant::Secondary)
+                                                    .size(ButtonSize::Sm)
+                                                    .shell_icon(FluentIcon::Copy),
+                                                    SettingsEvent::UpdateCopyDownloadLinkRequested(
+                                                        url_owned.clone(),
+                                                    ),
+                                                );
+                                                btn_ui.button_action(
+                                                    encode_action_key(
+                                                        KIND_UPDATE_OPEN_LINK,
+                                                        slot_idx,
+                                                    ),
+                                                    ButtonDesc::label(
+                                                        strings.updates_btn_open_link,
+                                                    )
+                                                    .variant(ButtonVariant::Subtle)
+                                                    .size(ButtonSize::Sm)
+                                                    .shell_icon(FluentIcon::ExternalLink),
+                                                    SettingsEvent::UpdateOpenDownloadLinkRequested(
+                                                        url_owned,
+                                                    ),
+                                                );
+                                            });
+                                        });
+                                    });
+                                }
+                                if !rendered_any {
+                                    body.custom_row(mix_key(mod_key, 0x29F), |empty_col| {
+                                        empty_col.text_muted(
+                                            mix_key(mod_key, 0x2A0),
+                                            strings.updates_manual_download_empty,
+                                            typography::font_size::CAPTION,
+                                        );
+                                    });
+                                }
+                            },
+                        );
+                    });
+                }
+
+                // 默认折叠的「从本地安装包更新」SettingsExpander（合规 FolderOpen 图标、59px/45px 标准边距、ButtonSize::Md）。
+                group.unscoped(|ui| {
+                    ui.bind_action(
+                        SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
+                        SettingsEvent::UpdateLocalPackageToggled(!upd.local_package_expanded),
+                    );
+                    ui.settings_expander_with_icon_slot(
+                        SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY,
+                        SettingsIconSlot::fluent(FluentIcon::FolderOpen),
+                        strings.updates_local_package_title,
+                        strings.updates_local_package_subtitle,
+                        upd.local_package_expanded,
+                        |body| {
+                            body.custom_row(mix_key(mod_key, 0x32), |row| {
+                                let mut picker_desc = PathPickerDesc::file(effective_path.clone())
+                                    .with_placeholder(
+                                        strings.updates_local_package_path_placeholder,
+                                    )
+                                    .with_browse_tooltip(
+                                        strings.updates_local_package_browse_tooltip,
+                                    )
+                                    .with_disabled(is_busy || is_read_only);
+                                picker_desc.auto_validate = !effective_path.is_empty();
+                                row.unscoped(|picker_ui| {
+                                    picker_ui.bind_action(
+                                        PathPickerDesc::browse_key(
+                                            SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+                                        ),
+                                        SettingsEvent::UpdateBrowseLocalPackageRequested,
+                                    );
+                                    picker_ui.path_picker(
+                                        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+                                        picker_desc,
+                                    );
+                                });
+                            });
+                            body.custom_row(mix_key(mod_key, 0x33), |row| {
+                                let mut row_desc = RawNodeDesc::container()
+                                    .row()
+                                    .width(Dim::percent(100.0))
+                                    .align(Align::Center)
+                                    .gap(8.0);
+                                row_desc.flex_shrink = 0.0;
+                                row.container(mix_key(mod_key, 0x34), row_desc, |ctrls| {
+                                    ctrls.unscoped(|ctrl_ui| {
+                                        let mut sha_layout = RawNodeDesc::container()
+                                            .height(Dim::px(typography::geometry::INPUT_HEIGHT))
+                                            .flex_grow(1.0);
+                                        sha_layout.min_width = Dim::px(0.0);
+                                        let mut sha_desc = TextInputDesc::new(Rect::ZERO)
+                                            .placeholder(
+                                                strings.updates_local_package_sha256_placeholder,
+                                            );
+                                        sha_desc.disabled = is_busy || is_read_only;
+                                        ctrl_ui.add_with_layout(
+                                            SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+                                            sha_layout,
+                                            sha_desc,
+                                        );
+
+                                        let install_key =
+                                            encode_action_key(KIND_UPDATE_INSTALL_LOCAL_PACKAGE, 0);
+                                        let install_btn =
+                                            ButtonDesc::label(strings.updates_btn_verify_install)
+                                                .variant(ButtonVariant::Primary)
+                                                .size(ButtonSize::Md);
+                                        let mut btn_layout = RawNodeDesc::container()
+                                            .height(Dim::px(ButtonSize::Md.height()));
+                                        btn_layout.flex_shrink = 0.0;
+                                        if !install_disabled {
+                                            ctrl_ui.bind_action(
+                                                install_key,
+                                                SettingsEvent::UpdateInstallLocalPackageRequested {
+                                                    path: effective_path.clone(),
+                                                    expected_sha256: expected_sha256.clone(),
+                                                },
+                                            );
+                                        }
+                                        ctrl_ui.add_with_layout(
+                                            install_key,
+                                            btn_layout,
+                                            DisabledButtonWidget::new(
+                                                install_btn,
+                                                install_disabled,
                                             ),
                                         );
                                     });
                                 });
                             });
-                        }
-                        if !rendered_any {
-                            body.custom_row(mix_key(mod_key, 0x29F), |empty_col| {
-                                empty_col.text_muted(
-                                    mix_key(mod_key, 0x2A0),
-                                    strings.updates_manual_download_empty,
-                                    typography::font_size::CAPTION,
-                                );
-                            });
-                        }
-                    },
-                );
-            });
-        });
-    }
-
-    // 2.2 内联「从本地安装包更新」卡片（PathPickerDesc + 可选 SHA-256 + 校验并安装，零磁盘 I/O）。
-    {
-        let (effective_path, expected_sha256) = resolve_local_package_inputs(state, view_state);
-        let install_disabled = is_busy || is_read_only || effective_path.is_empty();
-        col.settings_card(mix_key(mod_key, 0x30), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x31),
-                FluentIcon::Archive,
-                strings.updates_local_package_title,
-                strings.updates_local_package_subtitle,
-                hl("updates.local_package"),
-                |_, _| {},
-            );
-            card.custom_row(mix_key(mod_key, 0x32), |row| {
-                let mut picker_desc = PathPickerDesc::file(effective_path.clone())
-                    .with_placeholder(strings.updates_local_package_path_placeholder)
-                    .with_browse_tooltip(strings.updates_local_package_browse_tooltip)
-                    .with_disabled(is_busy || is_read_only);
-                picker_desc.auto_validate = !effective_path.is_empty();
-                row.unscoped(|ui| {
-                    ui.bind_action(
-                        PathPickerDesc::browse_key(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY),
-                        SettingsEvent::UpdateBrowseLocalPackageRequested,
-                    );
-                    ui.path_picker(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, picker_desc);
-                });
-            });
-            card.custom_row(mix_key(mod_key, 0x33), |row| {
-                row.row_start(mix_key(mod_key, 0x34), 8.0, |ctrls| {
-                    ctrls.unscoped(|ui| {
-                        let mut sha_layout = RawNodeDesc::container()
-                            .height(Dim::px(typography::geometry::INPUT_HEIGHT))
-                            .flex_grow(1.0);
-                        sha_layout.min_width = Dim::px(0.0);
-                        let mut sha_desc = TextInputDesc::new(Rect::ZERO)
-                            .placeholder(strings.updates_local_package_sha256_placeholder);
-                        sha_desc.disabled = is_busy || is_read_only;
-                        ui.add_with_layout(
-                            SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
-                            sha_layout,
-                            sha_desc,
-                        );
-                        let install_key = encode_action_key(KIND_UPDATE_INSTALL_LOCAL_PACKAGE, 0);
-                        let install_btn = ButtonDesc::label(strings.updates_btn_verify_install)
-                            .variant(if install_disabled {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Primary
-                            })
-                            .size(ButtonSize::Sm)
-                            .shell_icon(FluentIcon::Shield);
-                        if install_disabled {
-                            ui.button(install_key, install_btn);
-                        } else {
-                            ui.button_action(
-                                install_key,
-                                install_btn,
-                                SettingsEvent::UpdateInstallLocalPackageRequested {
-                                    path: effective_path.clone(),
-                                    expected_sha256: expected_sha256.clone(),
-                                },
-                            );
-                        }
-                    });
-                });
-            });
-        });
-    }
-
-    // 3. 更新偏好设置卡片组（发布通道 + 自动检查开关卡 + 退出时自动应用开关卡，显式图标齐备）。
-    col.settings_card_group(mix_key(mod_key, 0x40), |group| {
-        group.card_highlighted(
-            mix_key(mod_key, 0x41),
-            SettingsIconSlot::fluent(FluentIcon::Tag),
-            strings.updates_channel_label,
-            "",
-            hl("updates.channel"),
-            |right, _| {
-                let options = vec![
-                    strings.updates_channel_stable.to_owned(),
-                    strings.updates_channel_beta.to_owned(),
-                    strings.updates_channel_nightly.to_owned(),
-                ];
-                let selected = match upd.channel {
-                    UpdateChannel::Stable => 0,
-                    UpdateChannel::Beta => 1,
-                    UpdateChannel::Nightly => 2,
-                    UpdateChannel::Custom(_) => 0,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let auto_check = upd.auto_check;
-                let apply_on_exit = upd.apply_on_exit;
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, desc, move |idx| {
-                        let channel = match idx {
-                            1 => UpdateChannel::Beta,
-                            2 => UpdateChannel::Nightly,
-                            _ => UpdateChannel::Stable,
-                        };
-                        SettingsEvent::UpdateSettingsChanged {
-                            channel,
-                            auto_check,
-                            apply_on_exit,
-                        }
-                    });
-                });
-            },
-        );
-
-        group.toggle_card_highlighted(
-            mix_key(mod_key, 0x42),
-            SettingsIconSlot::fluent(FluentIcon::Refresh),
-            strings.updates_auto_check_label,
-            "",
-            hl("updates.auto_check"),
-            |right, _| {
-                let k = encode_action_key(KIND_UPDATE_AUTO_CHECK, 0);
-                let ev = SettingsEvent::UpdateSettingsChanged {
-                    channel: upd.channel.clone(),
-                    auto_check: !upd.auto_check,
-                    apply_on_exit: upd.apply_on_exit,
-                };
-                right.unscoped(|ui| {
-                    ui.bind_action(k, ev);
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", upd.auto_check)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                        },
                     );
                 });
-            },
-        );
+            });
 
-        group.toggle_card(
-            mix_key(mod_key, 0x43),
-            SettingsIconSlot::fluent(FluentIcon::Rocket),
-            strings.updates_apply_on_exit_label,
-            "",
-            |right, _| {
-                let k = encode_action_key(KIND_UPDATE_APPLY_ON_EXIT, 0);
-                let ev = SettingsEvent::UpdateSettingsChanged {
-                    channel: upd.channel.clone(),
-                    auto_check: upd.auto_check,
-                    apply_on_exit: !upd.apply_on_exit,
-                };
-                right.unscoped(|ui| {
-                    ui.bind_action(k, ev);
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", upd.apply_on_exit)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
-                    );
-                });
-            },
-        );
-    });
-
-    // 4. 宿主扩展插槽（额外选项与底部区块）。
-    hooks.render_slot(col, SettingsExtensionSlot::UpdatesExtraOptions);
-    hooks.render_slot(col, SettingsExtensionSlot::UpdatesFooterSections);
+            // 区块 4：宿主底部扩展插槽。
+            hooks.render_slot(root, SettingsExtensionSlot::UpdatesFooterSections);
+        },
+    );
 }
 
 /// 将禁用状态透传给内部 [`UiWidget`] 的轻量包装器（用于空态「清空全部决策」等禁用按钮）。
@@ -5707,6 +5891,29 @@ mod tests {
         assert_eq!(idle_hero_rect.size, checking_hero_rect.size);
         assert_eq!(idle_btn_rect, checking_btn_rect);
 
+        // Win11 更新页节奏：Hero 底距 14px → 「更多选项」分节标题（8px 下距 + 3px 同节卡距）→ 32px 跨节距 → 本地包折叠卡。
+        let hero_row_rect = rt_upd
+            .widget_rect(unbound_app::mix_key(hero_key, 0x4e20_0001))
+            .unwrap();
+        let more_sec_key = unbound_app::mix_key(upd_mod, 0x40);
+        let more_sec_rect = rt_upd.widget_rect(more_sec_key).unwrap();
+        assert!(
+            (more_sec_rect.origin.y - hero_row_rect.max().y - 14.0).abs() < 0.5,
+            "Hero row bottom to More options section top must be 14px: hero_row={hero_row_rect:?}, more_sec={more_sec_rect:?}"
+        );
+        let more_sec_node = rt_upd
+            .world()
+            .get(rt_upd.world().find_key(more_sec_key).unwrap())
+            .unwrap();
+        assert_eq!(more_sec_node.desc.gap_row, 8.0);
+        let offline_group_rect = rt_upd
+            .widget_rect(unbound_app::mix_key(upd_mod, 0x28))
+            .unwrap();
+        assert!(
+            (offline_group_rect.origin.y - more_sec_rect.max().y - 32.0).abs() < 0.5,
+            "More options section bottom to offline/manual expander group top must be 32px: more_sec={more_sec_rect:?}, offline={offline_group_rect:?}"
+        );
+
         // 更新偏好自动检查开关卡最小高 70px
         let auto_check_row = rt_upd
             .world()
@@ -5803,6 +6010,20 @@ mod tests {
             rt.widget_rect(unbound_app::mix_key(upd_mod, 0x18))
                 .is_some()
         );
+        // 「从本地安装包更新」默认折叠：仅显示 SettingsExpander 头卡，内部控件隐藏。
+        assert!(
+            rt.widget_rect(super::SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY)
+                .is_some()
+        );
+        assert!(
+            rt.widget_rect(super::SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY)
+                .is_none()
+        );
+
+        // 展开「从本地安装包更新」后渲染路径选择器、SHA-256 输入框与 ButtonSize::Md（32px）主按钮。
+        rt.state_mut().0.updates.local_package_expanded = true;
+        rt.request_full_rebuild();
+        let _ = rt.frame(0.008);
         assert!(
             rt.widget_rect(super::SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY)
                 .is_some()
@@ -5811,12 +6032,15 @@ mod tests {
             rt.widget_rect(super::SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY)
                 .is_some()
         );
-        assert!(
-            rt.widget_rect(encode_action_key(
+        let install_btn_rect = rt
+            .widget_rect(encode_action_key(
                 super::KIND_UPDATE_INSTALL_LOCAL_PACKAGE,
-                0
+                0,
             ))
-            .is_some()
+            .expect("local package verify & install button rect");
+        assert_eq!(
+            install_btn_rect.size.y,
+            unbound_widgets::ButtonSize::Md.height()
         );
 
         // 2. Paused: Resume primary + Cancel secondary + standalone progress card.
@@ -5872,9 +6096,22 @@ mod tests {
             rt.widget_rect(unbound_app::mix_key(upd_mod, 0x1C))
                 .is_some()
         );
+        let open_net_rect = rt
+            .widget_rect(encode_action_key(super::KIND_UPDATE_OPEN_NETWORK, 0))
+            .expect("failed network settings button rect");
+        assert_eq!(
+            open_net_rect.size.y,
+            unbound_widgets::ButtonSize::Md.height()
+        );
+        let failed_alert_rect = rt
+            .widget_rect(unbound_app::mix_key(upd_mod, 0x1C))
+            .expect("failed alert rect");
+        let failed_net_card_rect = rt
+            .widget_rect(unbound_app::mix_key(upd_mod, 0x1E))
+            .expect("failed network settings card rect");
         assert!(
-            rt.widget_rect(encode_action_key(super::KIND_UPDATE_OPEN_NETWORK, 0))
-                .is_some()
+            (failed_net_card_rect.origin.y - failed_alert_rect.max().y - 3.0).abs() < 0.5,
+            "Failed AlertDesc and network settings card must be stacked with 3px gap"
         );
         assert!(
             rt.widget_rect(super::SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY)
