@@ -128,9 +128,9 @@ pub use avoidance::{
     OverflowPolicy as AvoidanceOverflowPolicy, solve_drag_constraint,
 };
 pub use avoidance::{
-    DEFAULT_EDGE_SNAP_THRESHOLD, DRAGGING_AVOIDANCE_PRIORITY, DrawerExpandSide, EdgeAnchor,
-    EdgeAnchoredOffset, FloatingRailDrawerGeometry, FloatingRailDrawerLayout,
-    build_draggable_avoidance_item,
+    DEFAULT_DRAWER_SIDE_HYSTERESIS_HALF_WIDTH, DEFAULT_EDGE_SNAP_THRESHOLD,
+    DRAGGING_AVOIDANCE_PRIORITY, DrawerExpandSide, EdgeAnchor, EdgeAnchoredOffset,
+    FloatingRailDrawerGeometry, FloatingRailDrawerLayout, build_draggable_avoidance_item,
 };
 pub use column_header_bar::{
     COLUMN_DEFAULT_MAX_WIDTH, COLUMN_DEFAULT_MIN_WIDTH, COLUMN_DIVIDER_WIDTH,
