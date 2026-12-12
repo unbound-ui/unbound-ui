@@ -188,6 +188,12 @@ pub use unbound_widgets::{
     PerfStatusLabels, PerfStatusNoisePolicy, PerformanceMonitorAction, PerformanceMonitorDesc,
     PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
+pub use unbound_widgets::{
+    SOFT_WRAP_SAFETY_MARGIN_COLS, SoftWrapLayout, SoftWrapMode, SoftWrapStrategy, VirtualImeWrap,
+    VisualCursorPos, VisualSubLine, compute_code_editor_text_view_width,
+    compute_code_editor_wrap_max_cols, compute_soft_wrap_max_cols, grapheme_display_cols,
+    subline_visual_cols_up_to, wrap_line_bytes, wrap_line_str,
+};
 pub use unbound_world::NodeDebugMeta;
 
 #[cfg(feature = "updater")]
