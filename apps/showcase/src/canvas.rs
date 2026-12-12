@@ -1665,51 +1665,14 @@ impl<'a> Canvas<'a> {
         // 在画布顶层统一发射所有声明式 Win11 双层高对比度 Focus Adorner（逃逸普通布局裁剪）。
         let specs = core::mem::take(&mut self.focus_visuals);
         for spec in specs {
-            let (margin_x, margin_y) = spec.margin.outset();
-            let outer_rect = Rect::new(
-                spec.rect.origin.x - margin_x,
-                spec.rect.origin.y - margin_y,
-                spec.rect.size.x + margin_x * 2.0,
-                spec.rect.size.y + margin_y * 2.0,
+            let z_inner = self.next_z();
+            let z_outer = self.next_z();
+            let [inner, outer] = unbound_widgets::build_focus_adorner_primitives(
+                spec, z_inner, z_outer, CLIP_NONE, 1.0,
             );
-            let outer_w = unbound_widgets::FOCUS_ADORNER_OUTER_STROKE_WIDTH;
-            let inner_w = unbound_widgets::FOCUS_ADORNER_INNER_STROKE_WIDTH;
-            let inner_rect = Rect::new(
-                outer_rect.origin.x + outer_w,
-                outer_rect.origin.y + outer_w,
-                (outer_rect.size.x - outer_w * 2.0).max(0.0),
-                (outer_rect.size.y - outer_w * 2.0).max(0.0),
-            );
-            let (r_inner, r_outer) = spec.concentric_radii();
             if spec.double_layer {
-                let z_inner = self.next_z();
-                let mut inner = unbound_widgets::primitive::instance(
-                    inner_rect,
-                    [r_inner; 4],
-                    unbound_theme::Token::NONE,
-                    unbound_theme::Token::FOCUS_RING_INNER,
-                    inner_w,
-                    0.0,
-                    unbound_gpu::data::PrimType::Stroke,
-                    unbound_gpu::data::SubElement::FocusRing,
-                    z_inner,
-                );
-                inner.clip_idx = CLIP_NONE;
                 self.scene.primitives.push(inner);
             }
-            let z_outer = self.next_z();
-            let mut outer = unbound_widgets::primitive::instance(
-                outer_rect,
-                [r_outer; 4],
-                unbound_theme::Token::NONE,
-                unbound_theme::Token::FOCUS_RING,
-                outer_w,
-                0.0,
-                unbound_gpu::data::PrimType::Stroke,
-                unbound_gpu::data::SubElement::FocusRing,
-                z_outer,
-            );
-            outer.clip_idx = CLIP_NONE;
             self.scene.primitives.push(outer);
         }
         self.semantics.set_children(ROOT, &self.a11y_nodes);

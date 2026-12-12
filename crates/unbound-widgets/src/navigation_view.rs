@@ -2966,10 +2966,10 @@ pub fn emit_navigation_view(
             row_hit_clip,
             effective_selected,
             hovered_id,
-            if control.focused && !control.focus_visible {
-                None
-            } else {
+            if control.focus_visible {
                 state.focused_item_id
+            } else {
+                None
             },
             disabled,
             active_z,
@@ -3222,15 +3222,30 @@ pub fn emit_navigation_view(
         .with_self_focusable(true)
         .with_landmark(true)
         .with_enabled(!disabled);
-    // 清理行级 with_sub_control 预先写入根层的重复 FocusNode，确保所有导航行唯一归属于 nav_scope 漫游作用域。
+    // 清理行级与搜索框 with_sub_control 预先写入根层的重复 FocusNode，确保它们唯一归属于 nav_scope 作用域。
+    let emit_search_focus_node = layout.search_rect.is_some() || state.search_focused;
+    let search_focus_key = navigation_view_row_node(node, NAVIGATION_VIEW_SEARCH_BUTTON_ID);
     out.focus_emits.retain(|emit| match emit {
-        crate::FocusEmit::Node(focus_node) => !layout.rows.iter().any(|row| {
-            row.item_id()
-                .is_some_and(|item_id| navigation_view_row_node(node, item_id) == focus_node.id.raw())
-        }),
+        crate::FocusEmit::Node(focus_node) => {
+            if emit_search_focus_node && focus_node.id.raw() == search_focus_key {
+                return false;
+            }
+            !layout.rows.iter().any(|row| {
+                row.item_id()
+                    .is_some_and(|item_id| navigation_view_row_node(node, item_id) == focus_node.id.raw())
+            })
+        }
         _ => true,
     });
+    let search_text_input_mode = out.text_input_mode;
     out.with_focus_scope(nav_scope, |o| {
+        if emit_search_focus_node {
+            o.push_focus_node(
+                unbound_input::FocusNode::new(unbound_input::FocusId::new(search_focus_key))
+                    .with_enabled(!disabled)
+                    .with_text_input(search_text_input_mode),
+            );
+        }
         for row in &layout.rows {
             if let Some(item_id) = row.item_id() {
                 let item_key = navigation_view_row_node(node, item_id);
@@ -4698,5 +4713,68 @@ mod tests {
         }
         assert!(expanded_counts.iter().all(|&c| c == expanded_counts[0]));
         assert!(collapsed_counts.iter().all(|&c| c == collapsed_counts[0]));
+    }
+
+    #[test]
+    fn unfocused_navigation_view_suppresses_stale_focused_item_id_visual() {
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let desc = NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 640.0, 420.0),
+            vec![
+                NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home")),
+                NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Settings")),
+            ],
+        );
+        let state = NavigationViewState {
+            focused_item_id: Some(1),
+            ..NavigationViewState::default()
+        };
+
+        let unfocused =
+            emit_navigation_view(7001, &desc, ControlState::default(), &state, &mut text_ctx);
+        assert!(
+            unfocused.output.focus_visual.is_none(),
+            "unfocused NavigationView must not emit focus_visual even when state.focused_item_id is stale"
+        );
+
+        let pointer_focused = emit_navigation_view(
+            7001,
+            &desc,
+            ControlState {
+                focused: true,
+                focus_visible: false,
+                ..ControlState::default()
+            },
+            &state,
+            &mut text_ctx,
+        );
+        assert!(
+            pointer_focused.output.focus_visual.is_none(),
+            "pointer-focused NavigationView without focus_visible must not emit focus_visual"
+        );
+
+        let keyboard_focused = emit_navigation_view(
+            7001,
+            &desc,
+            ControlState {
+                focused: true,
+                focus_visible: true,
+                ..ControlState::default()
+            },
+            &state,
+            &mut text_ctx,
+        );
+        assert!(
+            keyboard_focused.output.focus_visual.is_some(),
+            "keyboard-focused NavigationView with focus_visible must emit focus_visual"
+        );
     }
 }

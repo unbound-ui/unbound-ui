@@ -1005,46 +1005,17 @@ pub fn build_interactive(
     scene.primitives.extend(primitives);
     scene.payloads.extend(artifacts.payloads);
     if let Some(spec) = artifacts.focus_visual {
-        let (margin_x, margin_y) = spec.margin.outset();
-        let outer_rect = Rect::new(
-            spec.rect.origin.x - margin_x,
-            spec.rect.origin.y - margin_y,
-            spec.rect.size.x + margin_x * 2.0,
-            spec.rect.size.y + margin_y * 2.0,
-        );
-        let outer_w = unbound_widgets::FOCUS_ADORNER_OUTER_STROKE_WIDTH;
-        let inner_w = unbound_widgets::FOCUS_ADORNER_INNER_STROKE_WIDTH;
-        let inner_rect = Rect::new(
-            outer_rect.origin.x + outer_w,
-            outer_rect.origin.y + outer_w,
-            (outer_rect.size.x - outer_w * 2.0).max(0.0),
-            (outer_rect.size.y - outer_w * 2.0).max(0.0),
-        );
-        let (r_inner, r_outer) = spec.concentric_radii();
-        if spec.double_layer {
-            scene.primitives.push(unbound_widgets::primitive::instance(
-                inner_rect,
-                [r_inner; 4],
-                unbound_theme::Token::NONE,
-                unbound_theme::Token::FOCUS_RING_INNER,
-                inner_w,
-                0.0,
-                PrimType::Stroke,
-                unbound_gpu::data::SubElement::FocusRing,
-                709,
-            ));
-        }
-        scene.primitives.push(unbound_widgets::primitive::instance(
-            outer_rect,
-            [r_outer; 4],
-            unbound_theme::Token::NONE,
-            unbound_theme::Token::FOCUS_RING,
-            outer_w,
-            0.0,
-            PrimType::Stroke,
-            unbound_gpu::data::SubElement::FocusRing,
+        let [inner, outer] = unbound_widgets::build_focus_adorner_primitives(
+            spec,
+            709,
             710,
-        ));
+            unbound_gpu::data::CLIP_NONE,
+            1.0,
+        );
+        if spec.double_layer {
+            scene.primitives.push(inner);
+        }
+        scene.primitives.push(outer);
     }
     let button_hint = labels.layout(
         "hover / press / click · Tab to focus · Space to activate",

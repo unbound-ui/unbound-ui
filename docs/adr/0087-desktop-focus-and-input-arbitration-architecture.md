@@ -40,7 +40,7 @@ Related: 关联 [ADR-0060（统一浮层通道与五段式 Z 域分层不变量�
 
 7. **声明式 Focus Adorner Layer 管线与零局部焦点图元**：
    - 彻底废除 `unbound-widgets` 中的旧局部焦点辅助函数 `primitive::focus_ring`，禁止任何控件在 `WidgetOutput::primitives` 中内联发射 `opacity = 0` 僵尸焦点图元或手写焦点框。
-   - 控件仅在满足 `state.focus_visible && !state.disabled` 时通过 `WidgetOutput::focus_visual: Option<FocusVisualSpec>` 声明宿主基准矩形、基准圆角与外扩策略（`FocusVisualMargin::{Standard, Composite, Slider, Custom}`），由 `SceneCollector` 在统一 Focus Adorner Pass 中集中发射 `SubElement::FocusRing` 双层描边图元。
+   - 控件仅在满足 `state.focus_visible && !state.disabled` 时通过 `WidgetOutput::focus_visual: Option<FocusVisualSpec>` 声明宿主基准矩形、基准圆角与外扩策略（`FocusVisualMargin::{Standard, Composite, Slider}`），由 `SceneCollector` 在统一 Focus Adorner Pass 中集中发射 `SubElement::FocusRing` 双层描边图元。
 
 8. **分层裁剪语义（`ClipKind::Layout` vs `ClipKind::ScrollViewport`）、贴边轻推与 `ZBand` 顶槽隔离**：
    - `SceneCollector` 裁剪栈显式区分 `ClipKind::Layout`（普通布局/卡片/溢出裁剪）与 `ClipKind::ScrollViewport`（滚动视口裁剪，延续 [ADR-0057](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md) 的变换感知裁剪真源）：Focus Adorner 默认**逃逸** `ClipKind::Layout`，防止贴边下拉框或按钮的 `-3px` 外扩描边被父容器切掉；但严格**继承**最近祖先 `ClipKind::ScrollViewport`，并在外扩描边紧贴滚动视口边沿时执行最小位移**贴边轻推（Edge Nudge）**，同时在控件滚出视口时自然被视口裁剪，杜绝越界渗漏。

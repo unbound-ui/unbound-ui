@@ -1531,7 +1531,7 @@ pub fn emit_terminal_view_with_colored_glyphs(
         z + 4,
     ));
 
-    // 11. 焦点环（始终发射，非聚焦态透明度为 0）。
+    // 11. 声明式键盘焦点视觉（由统一 Focus Adorner Pass 在顶层绘制双层焦点框）。
     if control.focus_visible && !control.disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(rect, radius));
     }

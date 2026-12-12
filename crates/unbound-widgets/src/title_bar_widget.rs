@@ -414,7 +414,7 @@ mod tests {
         let before = unbound_text::shared_font_stats();
         let desc = TitleBarWidgetDesc::default_parity(Rect::new(0.0, 0.0, 360.0, 36.0));
         let out = emit_title_bar_widget(7, &desc, ControlState::default());
-        assert_eq!(out.primitives.len(), 10);
+        assert_eq!(out.primitives.len(), 9);
         let after = unbound_text::shared_font_stats();
         assert_eq!(
             before.map(|s| (s.core_load_count, s.full_scan_count)),

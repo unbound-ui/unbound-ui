@@ -645,7 +645,7 @@ pub fn emit_slider(
         &mut payloads,
     );
 
-    // 焦点环始终输出：焦点变化仅改变其不透明度而非图元池结构，因此聚焦只是绘制变更而非重传。
+    // 声明式键盘焦点视觉由统一 Focus Adorner Pass 在顶层绘制双层焦点框。
     //
 
     let hit = (!state.disabled).then(|| {

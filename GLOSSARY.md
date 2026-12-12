@@ -197,7 +197,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 
 * **`FocusVisualSpec`（焦点视觉规格）**：控件通过 `WidgetOutput::focus_visual` 上报给焦点装饰层的纯数据声明，包含宿主几何矩形、基准圆角、外扩边距策略（`FocusVisualMargin`）与双层描边开关。文本输入家族不返回 `FocusVisualSpec`，改由底部 2px Accent 指示条与插入符表达聚焦。
 
-* **`FocusVisualMargin`（焦点视觉外扩边距）**：决定双层焦点框相对控件边界向外扩展偏移量的语义档位，包括标准控件 `Standard`（`-3px`）、复合图文控件 `Composite`（水平 `-7px`、垂直 `-3px`，用于 `Switch`/`Checkbox`/`Radio` 整控包围）、滑块 `Slider`（水平 `-7px`、垂直 `0px`）与 `Custom`。
+* **`FocusVisualMargin`（焦点视觉外扩边距）**：决定双层焦点框相对控件边界向外扩展偏移量的语义档位，包括标准控件 `Standard`（`-3px`）、复合图文控件 `Composite`（水平 `-7px`、垂直 `-3px`，用于 `Switch`/`Checkbox`/`Radio` 整控包围）、与滑块 `Slider`（水平 `-7px`、垂直 `0px`）。
 
 * **`focus_visible`（键盘焦点可见态）**：`ControlState` 中与逻辑焦点 `focused` 正交的布尔门控信号，用于判断当前控件是否应向用户显示键盘双层焦点框。通常仅在键盘导航（`Tab` / 方向键漫游 / `F6`）或显式继承恢复时为 `true`，指针点击时复位为 `false`。
 

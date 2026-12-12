@@ -217,8 +217,10 @@ pub use crate::WINUI_DISABLED_OPACITY;
 pub struct FixtureState {
     /// 是否处于禁用状态。
     pub disabled: bool,
-    /// 是否处于键盘聚焦状态。
+    /// 是否处于逻辑聚焦状态。
     pub focused: bool,
+    /// 是否应显示键盘焦点视觉框。
+    pub focus_visible: bool,
     /// 是否处于选中/勾选状态。
     pub checked: bool,
     /// 交互项初始选中索引（默认为 0）。
@@ -232,6 +234,7 @@ impl FixtureState {
         Self {
             disabled: false,
             focused: false,
+            focus_visible: false,
             checked: false,
             selected_index: 0,
         }
@@ -243,6 +246,7 @@ impl FixtureState {
         Self {
             disabled: true,
             focused: false,
+            focus_visible: false,
             checked: false,
             selected_index: 0,
         }
@@ -254,17 +258,19 @@ impl FixtureState {
         Self {
             disabled: false,
             focused: false,
+            focus_visible: false,
             checked: true,
             selected_index: 0,
         }
     }
 
-    /// 聚焦态。
+    /// 聚焦态（含键盘焦点视觉可见）。
     #[must_use]
     pub const fn focused() -> Self {
         Self {
             disabled: false,
             focused: true,
+            focus_visible: true,
             checked: false,
             selected_index: 0,
         }
@@ -290,6 +296,7 @@ impl FixtureState {
         Self {
             disabled: control.disabled,
             focused: control.focused,
+            focus_visible: control.focus_visible,
             checked,
             selected_index: 0,
         }
@@ -687,7 +694,7 @@ pub fn emit_canonical_path_fixture(
         }
     }
 
-    if state.focused && !state.disabled {
+    if state.focus_visible && !state.disabled {
         let focus_idx = if state.selected_index < item_rects.len() {
             state.selected_index
         } else {
@@ -756,7 +763,7 @@ pub fn emit_canonical_segmented_fixture(
                 z + 5,
             ));
 
-            if state.focused {
+            if state.focus_visible {
                 out.focus_visual = Some(crate::FocusVisualSpec::standard(slot_r, 4.0));
             }
         }
@@ -913,7 +920,7 @@ pub fn emit_canonical_tree_fixture(
             z + 5,
         ));
 
-        if state.focused {
+        if state.focus_visible {
             out.focus_visual = Some(crate::FocusVisualSpec::standard(root_r, 4.0));
         }
     }
@@ -1145,7 +1152,7 @@ pub fn emit_canonical_list_rows_fixture(
                 z + 5,
             ));
 
-            if state.focused {
+            if state.focus_visible {
                 out.focus_visual = Some(crate::FocusVisualSpec::standard(row_r, 4.0));
             }
         }
@@ -1332,7 +1339,7 @@ pub fn emit_canonical_pips_pager_fixture(
         out.primitives
             .push(primitive::surface(pip_r, size * 0.5, fill, z + 2));
 
-        if is_selected && state.focused && !state.disabled {
+        if is_selected && state.focus_visible && !state.disabled {
             out.focus_visual = Some(crate::FocusVisualSpec::standard(pip_r, size * 0.5));
         }
     }
@@ -1390,7 +1397,7 @@ pub fn emit_canonical_command_bar_fixture(
         let btn_r = Rect::new(cur_x, bar_r.origin.y + 2.0, btn_w, bar_h - 4.0);
         button_rects.push(btn_r);
 
-        if idx == 0 && state.focused && !state.disabled {
+        if idx == 0 && state.focus_visible && !state.disabled {
             out.focus_visual = Some(crate::FocusVisualSpec::standard(btn_r, 3.0));
         }
 
@@ -1516,7 +1523,7 @@ pub fn emit_canonical_menu_bar_fixture(
         let item_r = Rect::new(cur_x, row_y, item_w, row_h);
         item_rects.push(item_r);
 
-        if idx == 0 && state.focused && !state.disabled {
+        if idx == 0 && state.focus_visible && !state.disabled {
             out.focus_visual = Some(crate::FocusVisualSpec::standard(item_r, 3.0));
         }
 
@@ -1795,7 +1802,7 @@ pub fn emit_canonical_tab_view_fixture(
             );
         }
 
-        if is_selected && state.focused && !disabled {
+        if is_selected && state.focus_visible && !disabled {
             out.focus_visual = Some(crate::FocusVisualSpec::standard(t_rect, 6.0));
         }
 
@@ -1966,7 +1973,7 @@ pub fn emit_canonical_grid_fixture(
                 z + 2,
             ));
 
-            if state.focused {
+            if state.focus_visible {
                 out.focus_visual = Some(crate::FocusVisualSpec::standard(cell_r, 4.0));
             }
         }
@@ -2033,7 +2040,7 @@ pub fn emit_canonical_flip_view_fixture(
     let card_r = Rect::new(rect.origin.x, rect.origin.y, flip_w, flip_h);
 
     // WinUI FlipView 静态无悬停时背景透明、不显示翻页按钮，当前页 TextBlock 左上对齐。
-    if state.focused && !state.disabled {
+    if state.focus_visible && !state.disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(card_r, 4.0));
     }
 
@@ -2186,7 +2193,7 @@ pub fn emit_canonical_refresh_fixture(
         &mut out.payloads,
     );
 
-    if state.focused && !state.disabled {
+    if state.focus_visible && !state.disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(refresh_rect, 4.0));
     }
 
@@ -2297,7 +2304,7 @@ pub fn emit_canonical_annotated_scroll_bar_fixture(
         ));
     }
 
-    if state.focused && !state.disabled {
+    if state.focus_visible && !state.disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(thumb_rect, 3.0));
     }
 
@@ -2427,7 +2434,7 @@ pub fn emit_canonical_info_bar_fixture(
     ));
 
     // 5. 焦点环
-    if state.focused && !disabled {
+    if state.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(total_r, 3.0));
     }
 
@@ -2566,7 +2573,7 @@ pub fn emit_canonical_expander_fixture(
         &mut out.payloads,
     );
 
-    if state.focused && !disabled {
+    if state.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(header_r, 3.0));
     }
 
@@ -2792,7 +2799,7 @@ pub fn emit_canonical_time_picker_fixture(
         &mut out.payloads,
     );
 
-    if state.focused && !disabled {
+    if state.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(total_r, 3.0));
     }
 
@@ -2988,7 +2995,7 @@ pub fn emit_canonical_pivot_fixture(
             out.primitives
                 .push(primitive::surface(indicator_r, 1.5, Token::PRIMARY, z + 5));
 
-            if state.focused {
+            if state.focus_visible {
                 out.focus_visual = Some(crate::FocusVisualSpec::standard(item_r, 3.0));
             }
         }
@@ -3292,7 +3299,7 @@ pub fn emit_canonical_app_bar_button_fixture(
     // 1. 底板与焦点环
     out.primitives
         .push(primitive::surface(total_r, 4.0, Token::NONE, z));
-    if state.focused && !disabled {
+    if state.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(total_r, 3.0));
     }
 
@@ -3397,7 +3404,7 @@ pub fn emit_canonical_app_bar_toggle_button_fixture(
     out.primitives
         .push(primitive::surface(visual_r, 4.5, fill, z));
 
-    if state.focused && !disabled {
+    if state.focus_visible && !disabled {
         out.focus_visual = Some(crate::FocusVisualSpec::standard(total_r, 3.0));
     }
 

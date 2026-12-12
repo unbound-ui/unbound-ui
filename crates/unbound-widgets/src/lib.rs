@@ -2022,8 +2022,10 @@ impl FocusVisualSpec {
         self
     }
 
-    /// 按引擎层同心圆角推导公式计算 `(r_inner, r_outer)`：
-    /// `r_inner = r_control + margin_y`，`r_outer = r_inner + 1.0`。
+    /// 按几何真同心圆角推导公式计算 `(r_inner, r_outer)`：
+    /// 当 `r_control > 0.0` 时 `r_outer = r_control + margin_y`（直角 `0.0` 保持 `0.0`），
+    /// `r_inner = (r_outer - FOCUS_ADORNER_OUTER_STROKE_WIDTH).max(0.0)`，
+    /// 确保向内描边的外层 2px 描边内沿与内层 1px 衬边外沿无缝贴合。
     #[must_use]
     pub fn concentric_radii(&self) -> (f32, f32) {
         let (_, margin_y) = self.margin.outset();
@@ -2032,8 +2034,12 @@ impl FocusVisualSpec {
         } else {
             0.0
         };
-        let r_inner = r_control + margin_y;
-        let r_outer = r_inner + FOCUS_ADORNER_INNER_STROKE_WIDTH;
+        let r_outer = if r_control > 0.0 {
+            r_control + margin_y
+        } else {
+            0.0
+        };
+        let r_inner = (r_outer - FOCUS_ADORNER_OUTER_STROKE_WIDTH).max(0.0);
         (r_inner, r_outer)
     }
 }
@@ -3007,7 +3013,86 @@ struct FocusAdornerContext {
 }
 
 /// 构造单个控件的 Win11 双层高对比度 Focus Adorner 图元对 `[inner, outer]`。
-fn build_focus_adorner_primitives(
+///
+/// 供未经过 [`SceneCollector::push_widget_output`] 的独立渲染宿主（如 Showcase 离屏预览与画布）
+/// 直接复用与主场景收集器完全一致的外扩几何、向内描边同心圆角与双层 Token 契约。
+#[must_use]
+pub fn build_focus_adorner_primitives(
+    spec: FocusVisualSpec,
+    z_inner: u16,
+    z_outer: u16,
+    clip_idx: u32,
+    opacity: f32,
+) -> [GpuPrimitiveInstance; 2] {
+    let (margin_x, margin_y) = spec.margin.outset();
+    let outer_rect = Rect::new(
+        spec.rect.origin.x - margin_x,
+        spec.rect.origin.y - margin_y,
+        spec.rect.size.x + margin_x * 2.0,
+        spec.rect.size.y + margin_y * 2.0,
+    );
+    build_focus_adorner_primitives_for_outer_rect(
+        spec, outer_rect, z_inner, z_outer, clip_idx, opacity,
+    )
+}
+
+/// 基于已结算的外框矩形构造双层 Focus Adorner 图元对 `[inner, outer]`。
+fn build_focus_adorner_primitives_for_outer_rect(
+    spec: FocusVisualSpec,
+    outer_rect: Rect,
+    z_inner: u16,
+    z_outer: u16,
+    clip_idx: u32,
+    opacity: f32,
+) -> [GpuPrimitiveInstance; 2] {
+    // GPU `PrimType::Stroke` 向内绘制 `border_width` 像素，因此内层 1px 衬边外沿紧贴外层 2px 描边内沿。
+    let inner_rect = Rect::new(
+        outer_rect.origin.x + FOCUS_ADORNER_OUTER_STROKE_WIDTH,
+        outer_rect.origin.y + FOCUS_ADORNER_OUTER_STROKE_WIDTH,
+        (outer_rect.size.x - FOCUS_ADORNER_OUTER_STROKE_WIDTH * 2.0).max(0.0),
+        (outer_rect.size.y - FOCUS_ADORNER_OUTER_STROKE_WIDTH * 2.0).max(0.0),
+    );
+    let (r_inner, r_outer) = spec.concentric_radii();
+    let base_opacity = opacity.clamp(0.0, 1.0);
+
+    let mut inner = primitive::instance(
+        inner_rect,
+        [r_inner; 4],
+        Token::NONE,
+        Token::FOCUS_RING_INNER,
+        FOCUS_ADORNER_INNER_STROKE_WIDTH,
+        0.0,
+        unbound_gpu::data::PrimType::Stroke,
+        unbound_gpu::data::SubElement::FocusRing,
+        z_inner,
+    );
+    inner.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+        z_inner,
+        if spec.double_layer { base_opacity } else { 0.0 },
+    );
+    inner.clip_idx = clip_idx;
+    inner.transform_idx = 0;
+
+    let mut outer = primitive::instance(
+        outer_rect,
+        [r_outer; 4],
+        Token::NONE,
+        Token::FOCUS_RING,
+        FOCUS_ADORNER_OUTER_STROKE_WIDTH,
+        0.0,
+        unbound_gpu::data::PrimType::Stroke,
+        unbound_gpu::data::SubElement::FocusRing,
+        z_outer,
+    );
+    outer.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_outer, base_opacity);
+    outer.clip_idx = clip_idx;
+    outer.transform_idx = 0;
+
+    [inner, outer]
+}
+
+/// 在场景收集上下文中结算变换、滚动视口贴边轻推并构造 Focus Adorner 图元对 `[inner, outer]`。
+fn build_focus_adorner_primitives_in_context(
     spec: FocusVisualSpec,
     ctx: FocusAdornerContext,
 ) -> [GpuPrimitiveInstance; 2] {
@@ -3048,50 +3133,14 @@ fn build_focus_adorner_primitives(
         CLIP_NONE
     };
 
-    // GPU `PrimType::Stroke` 向内绘制 `border_width` 像素，因此内层 1px 衬边外沿紧贴外层 2px 描边内沿。
-    let inner_rect = Rect::new(
-        outer_rect.origin.x + FOCUS_ADORNER_OUTER_STROKE_WIDTH,
-        outer_rect.origin.y + FOCUS_ADORNER_OUTER_STROKE_WIDTH,
-        (outer_rect.size.x - FOCUS_ADORNER_OUTER_STROKE_WIDTH * 2.0).max(0.0),
-        (outer_rect.size.y - FOCUS_ADORNER_OUTER_STROKE_WIDTH * 2.0).max(0.0),
-    );
-    let (r_inner, r_outer) = spec.concentric_radii();
-    let base_opacity = ctx.opacity.clamp(0.0, 1.0);
-
-    let mut inner = primitive::instance(
-        inner_rect,
-        [r_inner; 4],
-        Token::NONE,
-        Token::FOCUS_RING_INNER,
-        FOCUS_ADORNER_INNER_STROKE_WIDTH,
-        0.0,
-        unbound_gpu::data::PrimType::Stroke,
-        unbound_gpu::data::SubElement::FocusRing,
-        ctx.z_inner,
-    );
-    inner.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-        ctx.z_inner,
-        if spec.double_layer { base_opacity } else { 0.0 },
-    );
-    inner.clip_idx = clip_idx;
-    inner.transform_idx = 0;
-
-    let mut outer = primitive::instance(
+    build_focus_adorner_primitives_for_outer_rect(
+        spec,
         outer_rect,
-        [r_outer; 4],
-        Token::NONE,
-        Token::FOCUS_RING,
-        FOCUS_ADORNER_OUTER_STROKE_WIDTH,
-        0.0,
-        unbound_gpu::data::PrimType::Stroke,
-        unbound_gpu::data::SubElement::FocusRing,
+        ctx.z_inner,
         ctx.z_outer,
-    );
-    outer.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(ctx.z_outer, base_opacity);
-    outer.clip_idx = clip_idx;
-    outer.transform_idx = 0;
-
-    [inner, outer]
+        clip_idx,
+        ctx.opacity,
+    )
 }
 
 /// 单次 `ZBand` 上界越界钳制诊断记录（ADR-0060 防穿透硬不变量）。
@@ -4043,7 +4092,8 @@ impl SceneCollector {
             let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
             self.node_spans.insert(span_key, (start, end));
             if let Some(focus_spec) = output.focus_visual {
-                let adorner_prims = build_focus_adorner_primitives(focus_spec, focus_ctx);
+                let adorner_prims =
+                    build_focus_adorner_primitives_in_context(focus_spec, focus_ctx);
                 let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
                 self.primitives.extend(adorner_prims);
                 let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
@@ -4356,19 +4406,21 @@ impl SceneCollector {
                 z_outer: slice_max,
                 opacity: active_opacity,
             };
-            let adorner_prims = build_focus_adorner_primitives(focus_spec, overlay_focus_ctx);
+            let adorner_prims =
+                build_focus_adorner_primitives_in_context(focus_spec, overlay_focus_ctx);
             let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
             self.primitives.extend(adorner_prims);
             let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
-            let adorner_key = if overlay.key != 0 {
-                overlay.key
-            } else {
-                owner_key
-            };
-            self.focus_adorner_contexts
-                .insert(adorner_key, overlay_focus_ctx);
-            self.focus_adorner_spans
-                .insert(adorner_key, (a_start, a_end));
+            if overlay.key != 0 {
+                self.focus_adorner_contexts
+                    .insert(overlay.key, overlay_focus_ctx);
+                self.focus_adorner_spans
+                    .insert(overlay.key, (a_start, a_end));
+            } else if !self.focus_adorner_spans.contains_key(&owner_key) {
+                self.focus_adorner_contexts
+                    .insert(owner_key, overlay_focus_ctx);
+                self.focus_adorner_spans.insert(owner_key, (a_start, a_end));
+            }
         }
 
         // 4. 门户命中层抬升：忽略祖先裁剪，强制进入 `PORTAL_LAYER` 并登记逻辑父链归属。
@@ -4557,7 +4609,7 @@ impl SceneCollector {
 
         match output.focus_visual {
             Some(spec) => {
-                let adorner_prims = build_focus_adorner_primitives(spec, ctx);
+                let adorner_prims = build_focus_adorner_primitives_in_context(spec, ctx);
                 if let Some(&(a_start, a_end)) = self.focus_adorner_spans.get(&key) {
                     if let (Ok(as_idx), Ok(ae_idx)) =
                         (usize::try_from(a_start), usize::try_from(a_end))
@@ -5357,15 +5409,18 @@ mod tests {
         let rect = Rect::new(20.0, 20.0, 120.0, 32.0);
         let std_spec = FocusVisualSpec::standard(rect, 4.0);
         assert_eq!(std_spec.margin.outset(), (3.0, 3.0));
-        assert_eq!(std_spec.concentric_radii(), (7.0, 8.0));
+        assert_eq!(std_spec.concentric_radii(), (5.0, 7.0));
 
         let comp_spec = FocusVisualSpec::composite(rect, 4.0);
         assert_eq!(comp_spec.margin.outset(), (7.0, 3.0));
-        assert_eq!(comp_spec.concentric_radii(), (7.0, 8.0));
+        assert_eq!(comp_spec.concentric_radii(), (5.0, 7.0));
 
         let slider_spec = FocusVisualSpec::slider(rect, 4.0);
         assert_eq!(slider_spec.margin.outset(), (7.0, 0.0));
-        assert_eq!(slider_spec.concentric_radii(), (4.0, 5.0));
+        assert_eq!(slider_spec.concentric_radii(), (2.0, 4.0));
+
+        let sharp_spec = FocusVisualSpec::standard(rect, 0.0);
+        assert_eq!(sharp_spec.concentric_radii(), (0.0, 0.0));
     }
 
     #[test]
@@ -5418,9 +5473,9 @@ mod tests {
         assert_eq!(inner.local_pos, [19.0, 13.0]);
         assert_eq!(inner.size, [90.0, 34.0]);
 
-        // 校验动态同心圆角 r_inner = 7.0, r_outer = 8.0。
-        assert!((unbound_math::f16_to_f32(inner.corner_radii[0]) - 7.0).abs() < 0.05);
-        assert!((unbound_math::f16_to_f32(outer.corner_radii[0]) - 8.0).abs() < 0.05);
+        // 校验几何真同心圆角 r_outer = 7.0, r_inner = 5.0（r_outer - r_inner == 2.0）。
+        assert!((unbound_math::f16_to_f32(inner.corner_radii[0]) - 5.0).abs() < 0.05);
+        assert!((unbound_math::f16_to_f32(outer.corner_radii[0]) - 7.0).abs() < 0.05);
     }
 
     #[test]

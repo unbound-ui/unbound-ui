@@ -262,8 +262,7 @@ pub fn emit_checkbox(
     };
     glyphs(label, label_color, z, &mut primitives, &mut payloads);
 
-    // 焦点环始终发射：聚焦仅改变其不透明度而非池结构，
-    // 因此聚焦仅是绘制属性变化，不会触发重新上传。
+    // 声明式键盘焦点视觉由统一 Focus Adorner Pass 在顶层绘制双层焦点框。
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)

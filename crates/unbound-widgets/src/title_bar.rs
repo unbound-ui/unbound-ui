@@ -631,18 +631,15 @@ impl UiWidget for WindowCaptionButton {
                 }
             }
         }
-        if control.focused {
-            // 标题栏按钮贴边零圆角排布，键盘焦点环向内缩进 2px 以避免被窗口顶部或右侧边缘裁切；
-            // 框架仅在 `focus_visible == true`（键盘导航）时置位 `control.focused`，鼠标点击不会误显焦点环。
+        if control.focus_visible {
+            // 标题栏按钮贴边零圆角排布，键盘焦点环向内缩进 2px 以避免被窗口顶部或右侧边缘裁切。
             let ring_rect = Rect::new(
                 rect.origin.x + 2.0,
                 rect.origin.y + 2.0,
                 (rect.size.x - 4.0).max(0.0),
                 (rect.size.y - 4.0).max(0.0),
             );
-            if true {
-                output.focus_visual = Some(crate::FocusVisualSpec::standard(ring_rect, 2.0));
-            }
+            output.focus_visual = Some(crate::FocusVisualSpec::standard(ring_rect, 2.0));
         }
         let label = self.labels.label_for(self.kind);
         output.hit = Some(HitRegion::new(

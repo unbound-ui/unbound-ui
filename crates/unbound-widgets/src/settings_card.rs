@@ -886,7 +886,7 @@ pub fn emit_settings_card(
         );
     }
 
-    // 5. 键盘焦点环（始终输出，未聚焦或禁用时透明度为 0）
+    // 5. 声明式键盘焦点视觉（由统一 Focus Adorner Pass 在顶层绘制双层焦点框）。
     let focus_visual = (control.focus_visible && !disabled && desc.is_click_enabled)
         .then(|| crate::FocusVisualSpec::standard(rect, desc.corner_radius));
 

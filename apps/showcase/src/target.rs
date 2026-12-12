@@ -224,68 +224,72 @@ pub const fn id(target: Target) -> u64 {
 }
 
 /// 解码由 [`id`] 生成的标识。
+///
+/// 严格校验各变体未使用的低位全部归零，防止宿主或子页面（如设置页侧边栏容器）
+/// 通过 64 位哈希 `mix_key` 生成的节点键恰好高位碰撞 `TAG_WINDOW_MINIMIZE`（`0x0E`）
+/// 等标签而被误解码为窗口控制命令。
 #[must_use]
 pub const fn decode(value: u64) -> Option<Target> {
     let tag = value >> 56;
     let low = value & 0x00ff_ffff_ffff_ffff;
     Some(match tag {
-        TAG_NAV_TOGGLE => Target::NavToggle,
-        TAG_THEME => Target::Theme((low & 0xff) as u8),
-        TAG_ZOOM_MENU => Target::ZoomMenu,
-        TAG_ZOOM => Target::Zoom((low & 0xff) as u8),
-        TAG_LANG_MENU => Target::LangMenu,
-        TAG_LANG => Target::Lang((low & 0xff) as u8),
-        TAG_SNAP => Target::Snap,
-        TAG_HUD => Target::Hud,
-        TAG_DEVTOOLS => Target::DevTools,
-        TAG_HUD_OVERLAY => Target::HudOverlay,
-        TAG_SEARCH => Target::Search,
-        TAG_SEARCH_RESULT => Target::SearchResult((low & 0xff) as u8),
-        TAG_SEARCH_COMPONENT => Target::SearchComponent((low & 0xff) as u8),
-        TAG_NAV_PAGE => Target::NavPage((low & 0xff) as u8),
-        TAG_NAV_COMPONENT => Target::NavComponent((low & 0xff) as u8),
-        TAG_CODE => Target::Code(((low >> 8) & 0xff) as u8, (low & 0xff) as u8),
-        TAG_KNOB => Target::Knob(
+        TAG_NAV_TOGGLE if low == 0 => Target::NavToggle,
+        TAG_THEME if low <= 0xff => Target::Theme(low as u8),
+        TAG_ZOOM_MENU if low == 0 => Target::ZoomMenu,
+        TAG_ZOOM if low <= 0xff => Target::Zoom(low as u8),
+        TAG_LANG_MENU if low == 0 => Target::LangMenu,
+        TAG_LANG if low <= 0xff => Target::Lang(low as u8),
+        TAG_SNAP if low == 0 => Target::Snap,
+        TAG_HUD if low == 0 => Target::Hud,
+        TAG_DEVTOOLS if low == 0 => Target::DevTools,
+        TAG_HUD_OVERLAY if low == 0 => Target::HudOverlay,
+        TAG_SEARCH if low == 0 => Target::Search,
+        TAG_SEARCH_RESULT if low <= 0xff => Target::SearchResult(low as u8),
+        TAG_SEARCH_COMPONENT if low <= 0xff => Target::SearchComponent(low as u8),
+        TAG_NAV_PAGE if low <= 0xff => Target::NavPage(low as u8),
+        TAG_NAV_COMPONENT if low <= 0xff => Target::NavComponent(low as u8),
+        TAG_CODE if low <= 0xffff => Target::Code(((low >> 8) & 0xff) as u8, (low & 0xff) as u8),
+        TAG_KNOB if low <= 0x00ff_ffff => Target::Knob(
             ((low >> 16) & 0xff) as u8,
             ((low >> 8) & 0xff) as u8,
             (low & 0xff) as u8,
         ),
-        TAG_KNOB_OPTION => Target::KnobOption(
+        TAG_KNOB_OPTION if low <= 0xffff_ffff => Target::KnobOption(
             ((low >> 24) & 0xff) as u8,
             ((low >> 16) & 0xff) as u8,
             ((low >> 8) & 0xff) as u8,
             (low & 0xff) as u8,
         ),
-        TAG_DEMO => Target::Demo(
+        TAG_DEMO if low <= 0xffff_ffff => Target::Demo(
             ((low >> 24) & 0xff) as u8,
             ((low >> 16) & 0xff) as u8,
             (low & 0xffff) as u16,
         ),
-        TAG_FOOTER => Target::Footer((low & 0xff) as u8),
-        TAG_WINDOW_MINIMIZE => Target::WindowMinimize,
-        TAG_WINDOW_MAXIMIZE => Target::WindowMaximize,
-        TAG_WINDOW_CLOSE => Target::WindowClose,
-        TAG_CONTENT_SCROLLBAR => Target::ContentScrollbar,
-        TAG_PARITY_LIST_SCROLLBAR => Target::ParityListScrollbar,
-        TAG_FPS_PRESET => Target::FpsPreset((low & 0xff) as u8),
-        TAG_FPS_INPUT => Target::FpsInput,
-        TAG_EDITOR_MENU_ITEM => Target::EditorMenuItem((low & 0xff) as u8),
-        TAG_NAV_CATEGORY => Target::NavCategory((low & 0xff) as u8),
-        TAG_CONTROL_FILTER => Target::ControlFilter((low & 0xff) as u8),
-        TAG_FAVORITE_TOGGLE => Target::FavoriteToggle((low & 0xff) as u8),
-        TAG_HOME_QUICK_TAB => Target::HomeQuickTab((low & 0xff) as u8),
-        TAG_CONTENT_NAV_PAGE => Target::ContentNavPage((low & 0xff) as u8),
-        TAG_CONTENT_NAV_CATEGORY => Target::ContentNavCategory((low & 0xff) as u8),
-        TAG_CONTENT_NAV_COMPONENT => Target::ContentNavComponent((low & 0xff) as u8),
-        TAG_NAV_TREE_MODE => Target::NavTreeModeToggle((low & 0xff) as u8),
-        TAG_NAV_ORIGIN => Target::NavOrigin((low & 0xff) as u8),
-        TAG_CONTROL_ORIGIN_FILTER => Target::ControlOriginFilter((low & 0xff) as u8),
-        TAG_ROADMAP_FILTER => Target::RoadmapFilterToggle((low & 0xff) as u8),
-        TAG_NAV_ROADMAP => Target::NavRoadmap((low & 0xff) as u8),
-        TAG_CONTENT_NAV_ROADMAP => Target::ContentNavRoadmap((low & 0xff) as u8),
-        TAG_CONTROL_PLANNED_TOGGLE => Target::ControlPlannedToggle((low & 0xff) as u8),
-        TAG_SHELL_UPDATE_BANNER => Target::ShellUpdateBanner,
-        TAG_SHELL_UPDATE_BADGE => Target::ShellUpdateBadge,
+        TAG_FOOTER if low <= 0xff => Target::Footer(low as u8),
+        TAG_WINDOW_MINIMIZE if low == 0 => Target::WindowMinimize,
+        TAG_WINDOW_MAXIMIZE if low == 0 => Target::WindowMaximize,
+        TAG_WINDOW_CLOSE if low == 0 => Target::WindowClose,
+        TAG_CONTENT_SCROLLBAR if low == 0 => Target::ContentScrollbar,
+        TAG_PARITY_LIST_SCROLLBAR if low == 0 => Target::ParityListScrollbar,
+        TAG_FPS_PRESET if low <= 0xff => Target::FpsPreset(low as u8),
+        TAG_FPS_INPUT if low == 0 => Target::FpsInput,
+        TAG_EDITOR_MENU_ITEM if low <= 0xff => Target::EditorMenuItem(low as u8),
+        TAG_NAV_CATEGORY if low <= 0xff => Target::NavCategory(low as u8),
+        TAG_CONTROL_FILTER if low <= 0xff => Target::ControlFilter(low as u8),
+        TAG_FAVORITE_TOGGLE if low <= 0xff => Target::FavoriteToggle(low as u8),
+        TAG_HOME_QUICK_TAB if low <= 0xff => Target::HomeQuickTab(low as u8),
+        TAG_CONTENT_NAV_PAGE if low <= 0xff => Target::ContentNavPage(low as u8),
+        TAG_CONTENT_NAV_CATEGORY if low <= 0xff => Target::ContentNavCategory(low as u8),
+        TAG_CONTENT_NAV_COMPONENT if low <= 0xff => Target::ContentNavComponent(low as u8),
+        TAG_NAV_TREE_MODE if low <= 0xff => Target::NavTreeModeToggle(low as u8),
+        TAG_NAV_ORIGIN if low <= 0xff => Target::NavOrigin(low as u8),
+        TAG_CONTROL_ORIGIN_FILTER if low <= 0xff => Target::ControlOriginFilter(low as u8),
+        TAG_ROADMAP_FILTER if low <= 0xff => Target::RoadmapFilterToggle(low as u8),
+        TAG_NAV_ROADMAP if low <= 0xff => Target::NavRoadmap(low as u8),
+        TAG_CONTENT_NAV_ROADMAP if low <= 0xff => Target::ContentNavRoadmap(low as u8),
+        TAG_CONTROL_PLANNED_TOGGLE if low <= 0xff => Target::ControlPlannedToggle(low as u8),
+        TAG_SHELL_UPDATE_BANNER if low == 0 => Target::ShellUpdateBanner,
+        TAG_SHELL_UPDATE_BADGE if low == 0 => Target::ShellUpdateBadge,
         _ => return None,
     })
 }
@@ -366,5 +370,17 @@ mod tests {
             id(Target::RoadmapFilterToggle(1)),
             id(Target::ControlPlannedToggle(1))
         );
+    }
+
+    #[test]
+    fn decode_rejects_hashed_container_keys_with_colliding_top_byte() {
+        // 设置页侧边栏容器 `mix_key(0x5348_5345_5454_0001, 0x51de_ba20)` 哈希高位恰好为 `0x0E`，
+        // 与 `TAG_WINDOW_MINIMIZE`（14）一致，但低 56 位非零，严禁误解码为窗口最小化命令。
+        let settings_sidebar_key = unbound_app::mix_key(0x5348_5345_5454_0001, 0x51de_ba20);
+        assert_eq!(settings_sidebar_key >> 56, TAG_WINDOW_MINIMIZE);
+        assert_eq!(decode(settings_sidebar_key), None);
+        assert_eq!(decode((TAG_WINDOW_MAXIMIZE << 56) | 1), None);
+        assert_eq!(decode((TAG_WINDOW_CLOSE << 56) | 0x42), None);
+        assert_eq!(decode((TAG_NAV_PAGE << 56) | 0x0100), None);
     }
 }
