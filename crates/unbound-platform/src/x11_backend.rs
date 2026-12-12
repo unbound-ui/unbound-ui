@@ -37,8 +37,8 @@ use x11rb::xcb_ffi::XCBConnection;
 use crate::backend::{Flow, PlatformApp, push_coalesced_event};
 use crate::floating::{FloatingWindowCapabilities, MonitorBounds, MonitorWorkArea, WindowRole};
 use crate::linux_backend::{
-    LinuxBackendKind, compute_interactive_resize_rect, place_x11_popup_in_work_area,
-    set_active_linux_backend,
+    LinuxBackendKind, compute_interactive_resize_rect_clamped, encode_x11_wm_normal_hints,
+    place_x11_popup_in_work_area, set_active_linux_backend,
 };
 use crate::native_window::NativeWindow;
 use crate::pacing::PresentWaitPolicy;
@@ -109,6 +109,14 @@ enum X11Command {
     SetOuterRect {
         window: X11WindowId,
         rect: ScreenRect,
+    },
+    SetMinSize {
+        window: X11WindowId,
+        min_size: Option<(u32, u32)>,
+    },
+    SetMaxSize {
+        window: X11WindowId,
+        max_size: Option<(u32, u32)>,
     },
     SetCursor {
         window: X11WindowId,
@@ -467,6 +475,20 @@ impl X11WindowHandle {
         });
     }
 
+    pub(crate) fn set_min_size(&self, min_size: Option<(u32, u32)>) {
+        self.send(X11Command::SetMinSize {
+            window: self.shared.xid,
+            min_size,
+        });
+    }
+
+    pub(crate) fn set_max_size(&self, max_size: Option<(u32, u32)>) {
+        self.send(X11Command::SetMaxSize {
+            window: self.shared.xid,
+            max_size,
+        });
+    }
+
     pub(crate) fn capabilities(&self) -> FloatingWindowCapabilities {
         FloatingWindowCapabilities::x11_default()
     }
@@ -779,6 +801,28 @@ struct X11ActiveResize {
     start_rect: ScreenRect,
     min_w: u32,
     min_h: u32,
+    max_w: Option<u32>,
+    max_h: Option<u32>,
+}
+
+/// 将 min/max 尺寸约束写入 X11 `WM_NORMAL_HINTS`（`PMinSize | PMaxSize`）。
+fn apply_x11_wm_normal_hints(
+    conn: &XCBConnection,
+    window: X11WindowId,
+    min_w: u32,
+    min_h: u32,
+    max_w: Option<u32>,
+    max_h: Option<u32>,
+    scale_factor: f64,
+) {
+    let hints = encode_x11_wm_normal_hints(min_w, min_h, max_w, max_h, scale_factor);
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        window,
+        AtomEnum::WM_NORMAL_HINTS,
+        AtomEnum::WM_SIZE_HINTS,
+        &hints,
+    );
 }
 
 /// 缓存的 X11 Atom 集合。
@@ -1108,6 +1152,8 @@ struct X11ToplevelEntry {
     resizable: bool,
     min_width: u32,
     min_height: u32,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
     csd_edge_active: bool,
     pending_events: Vec<PlatformEvent>,
     cursor_local: (f64, f64),
@@ -1687,6 +1733,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         .map_err(|e| PlatformError::Window(format!("X11 create_window failed: {e}")))?;
 
         set_window_title(&conn, &atoms, xid, &cfg.title);
+        let (eff_min_w, eff_min_h) = cfg.effective_min_size();
+        let (eff_max_w, eff_max_h) = cfg.effective_max_size();
+        apply_x11_wm_normal_hints(&conn, xid, eff_min_w, eff_min_h, eff_max_w, eff_max_h, 1.0);
         let _ = conn.change_property32(
             PropMode::REPLACE,
             xid,
@@ -1774,8 +1823,10 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             shared,
             state,
             resizable: cfg.resizable,
-            min_width: cfg.effective_min_size().0,
-            min_height: cfg.effective_min_size().1,
+            min_width: eff_min_w,
+            min_height: eff_min_h,
+            max_width: eff_max_w,
+            max_height: eff_max_h,
             csd_edge_active: false,
             pending_events: Vec::new(),
             cursor_local: (0.0, 0.0),
@@ -1902,13 +1953,15 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     if let Some(res) = &active_resize {
                         let dx = i32::from(ev.root_x) - i32::from(res.start_root_x);
                         let dy = i32::from(ev.root_y) - i32::from(res.start_root_y);
-                        let target = compute_interactive_resize_rect(
+                        let target = compute_interactive_resize_rect_clamped(
                             res.start_rect,
                             res.dir,
                             dx,
                             dy,
                             res.min_w,
                             res.min_h,
+                            res.max_w,
+                            res.max_h,
                         );
                         pending_resize_cfg = Some((res.xid, target));
                         continue;
@@ -2018,6 +2071,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                                                 start_rect,
                                                 min_w: entry.min_width,
                                                 min_h: entry.min_height,
+                                                max_w: entry.max_width,
+                                                max_h: entry.max_height,
                                             });
                                             continue;
                                         }
@@ -2551,6 +2606,47 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             .height(rect.height.max(1)),
                     );
                 }
+                X11Command::SetMinSize { window, min_size } => {
+                    if let Some(entry) = windows.iter_mut().find(|w| w.xid == window) {
+                        let (w, h) = min_size.unwrap_or((0, 0));
+                        entry.min_width = w;
+                        entry.min_height = h;
+                        let scale = entry.native_window.scale_factor();
+                        apply_x11_wm_normal_hints(
+                            &conn,
+                            entry.xid,
+                            entry.min_width,
+                            entry.min_height,
+                            entry.max_width,
+                            entry.max_height,
+                            scale,
+                        );
+                    }
+                }
+                X11Command::SetMaxSize { window, max_size } => {
+                    if let Some(entry) = windows.iter_mut().find(|w| w.xid == window) {
+                        match max_size {
+                            Some((w, h)) => {
+                                entry.max_width = (w > 0).then_some(w);
+                                entry.max_height = (h > 0).then_some(h);
+                            }
+                            None => {
+                                entry.max_width = None;
+                                entry.max_height = None;
+                            }
+                        }
+                        let scale = entry.native_window.scale_factor();
+                        apply_x11_wm_normal_hints(
+                            &conn,
+                            entry.xid,
+                            entry.min_width,
+                            entry.min_height,
+                            entry.max_width,
+                            entry.max_height,
+                            scale,
+                        );
+                    }
+                }
                 X11Command::SetCursor { window, cursor } => {
                     cursor_cache.apply(&conn, window, cursor);
                 }
@@ -2586,6 +2682,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             start_rect,
                             min_w: entry.min_width,
                             min_h: entry.min_height,
+                            max_w: entry.max_width,
+                            max_h: entry.max_height,
                         });
                     }
                 }

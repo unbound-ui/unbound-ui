@@ -5,8 +5,9 @@
 
 use std::cell::Cell;
 use std::num::NonZeroIsize;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -150,6 +151,233 @@ pub enum ResizeDirection {
     SouthEast,
 }
 
+/// Win32 跨 DPI 程序化外框防覆写守卫的默认有效窗口期。
+pub const DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL: Duration = Duration::from_millis(500);
+
+/// `WM_DPICHANGED` 回调在评估一次性防覆写守卫后的外框处置决策。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DpiChangeBoundsDecision {
+    /// 守卫未命中（未挂载、已消费、已主动失效或已超时），按系统默认采用 `suggested` 矩形。
+    UseSystemSuggested,
+    /// 守卫命中并已一次性消费：拒收系统 `suggested` 矩形，维持程序下发的目标外框。
+    PreserveProgrammaticRect(ScreenRect),
+}
+
+/// Win32 跨 DPI 程序化原子改窗的一次性防覆写守卫。
+///
+/// 当程序主动调用 `set_outer_rect` 或带 `normal_bounds` 的退最大化落位跨越 DPI 边界时，
+/// 系统会在同帧内触发 `WM_DPICHANGED` 并携带可能偏移的 `suggested` 矩形；本守卫确保
+/// 仅在程序化下发后的短暂窗口内拦截这一次系统覆写，并在消费、超时或用户开始手动拖拽
+/// （`WM_ENTERSIZEMOVE`）后立即恢复默认行为。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProgrammaticBoundsGuard {
+    armed: Option<(ScreenRect, Instant)>,
+}
+
+impl ProgrammaticBoundsGuard {
+    /// 创建初始未挂载状态的防覆写守卫。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { armed: None }
+    }
+
+    /// 挂载（或覆写刷新）一次性目标物理外框与挂载时间戳。
+    pub fn arm(&mut self, target_rect: ScreenRect, now: Instant) {
+        self.armed = Some((target_rect, now));
+    }
+
+    /// 主动失效当前守卫（例如进入用户手动拖拽 `WM_ENTERSIZEMOVE` 时调用）。
+    pub fn invalidate(&mut self) {
+        self.armed = None;
+    }
+
+    /// 在指定时刻与有效期下查询守卫是否处于有效挂载状态。
+    #[must_use]
+    pub fn is_armed_at(&self, now: Instant, ttl: Duration) -> bool {
+        self.armed
+            .is_some_and(|(_, armed_at)| now.saturating_duration_since(armed_at) <= ttl)
+    }
+
+    /// 响应 `WM_DPICHANGED` 并按一次性消费语义返回外框处置决策。
+    pub fn on_dpi_changed(&mut self, now: Instant, ttl: Duration) -> DpiChangeBoundsDecision {
+        let Some((target_rect, armed_at)) = self.armed.take() else {
+            return DpiChangeBoundsDecision::UseSystemSuggested;
+        };
+        if now.saturating_duration_since(armed_at) <= ttl {
+            DpiChangeBoundsDecision::PreserveProgrammaticRect(target_rect)
+        } else {
+            DpiChangeBoundsDecision::UseSystemSuggested
+        }
+    }
+}
+
+/// Win32 窗口逻辑尺寸约束状态（与 `WM_GETMINMAXINFO` 共享）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Win32WindowSizeConstraints {
+    /// 最小逻辑宽度（`0` 表示不限制）。
+    pub min_width: u32,
+    /// 最小逻辑高度（`0` 表示不限制）。
+    pub min_height: u32,
+    /// 最大逻辑宽度（`None` 或 `Some(0)` 表示不限制）。
+    pub max_width: Option<u32>,
+    /// 最大逻辑高度（`None` 或 `Some(0)` 表示不限制）。
+    pub max_height: Option<u32>,
+}
+
+impl Win32WindowSizeConstraints {
+    /// 以给定的初始最小/最大逻辑尺寸构造约束。
+    #[must_use]
+    pub const fn new(
+        min_width: u32,
+        min_height: u32,
+        max_width: Option<u32>,
+        max_height: Option<u32>,
+    ) -> Self {
+        let max_w = match max_width {
+            Some(w) if w > 0 => Some(w),
+            _ => None,
+        };
+        let max_h = match max_height {
+            Some(h) if h > 0 => Some(h),
+            _ => None,
+        };
+        Self {
+            min_width,
+            min_height,
+            max_width: max_w,
+            max_height: max_h,
+        }
+    }
+
+    /// 运行时更新最小逻辑尺寸（`None` 表示清除最小尺寸限制）。
+    pub fn set_min_size(&mut self, min_size: Option<(u32, u32)>) {
+        let (w, h) = min_size.unwrap_or((0, 0));
+        self.min_width = w;
+        self.min_height = h;
+    }
+
+    /// 运行时更新最大逻辑尺寸（`None` 表示清除最大尺寸限制；单轴 `0` 同样视为不限制）。
+    pub fn set_max_size(&mut self, max_size: Option<(u32, u32)>) {
+        match max_size {
+            Some((w, h)) => {
+                self.max_width = (w > 0).then_some(w);
+                self.max_height = (h > 0).then_some(h);
+            }
+            None => {
+                self.max_width = None;
+                self.max_height = None;
+            }
+        }
+    }
+}
+
+/// `WM_GETMINMAXINFO` 物理跟踪尺寸计算结果。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Win32MinMaxTrackSizes {
+    /// 最小跟踪物理宽度（`None` 表示保留系统默认值）。
+    pub min_track_x: Option<i32>,
+    /// 最小跟踪物理高度（`None` 表示保留系统默认值）。
+    pub min_track_y: Option<i32>,
+    /// 最大跟踪物理宽度（`None` 表示保留系统默认值）。
+    pub max_track_x: Option<i32>,
+    /// 最大跟踪物理高度（`None` 表示保留系统默认值）。
+    pub max_track_y: Option<i32>,
+}
+
+impl Win32MinMaxTrackSizes {
+    /// 是否存在任一需要写入 `MINMAXINFO` 的约束项。
+    #[must_use]
+    pub const fn has_any(&self) -> bool {
+        self.min_track_x.is_some()
+            || self.min_track_y.is_some()
+            || self.max_track_x.is_some()
+            || self.max_track_y.is_some()
+    }
+}
+
+/// 根据窗口逻辑 min/max 约束、当前 DPI 缩放因子与非客户区边框增量计算 `WM_GETMINMAXINFO` 物理跟踪尺寸。
+///
+/// - 无边框窗口（`decorations == false`）忽略非客户区增量；
+/// - 非法或非正的 `scale_factor` 自动回退至 `1.0`；
+/// - 若同时设置了最小与最大约束且最大值小于最小值，则将最大值钳制至不低于最小值。
+#[must_use]
+pub fn compute_win32_minmax_track_sizes(
+    constraints: Win32WindowSizeConstraints,
+    scale_factor: f64,
+    decorations: bool,
+    frame_extra_w: i32,
+    frame_extra_h: i32,
+) -> Win32MinMaxTrackSizes {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let extra_w = if decorations { frame_extra_w.max(0) } else { 0 };
+    let extra_h = if decorations { frame_extra_h.max(0) } else { 0 };
+
+    let min_track_x = (constraints.min_width > 0)
+        .then(|| (f64::from(constraints.min_width) * scale).round().max(1.0) as i32 + extra_w);
+    let min_track_y = (constraints.min_height > 0)
+        .then(|| (f64::from(constraints.min_height) * scale).round().max(1.0) as i32 + extra_h);
+
+    let max_track_x = constraints.max_width.filter(|&w| w > 0).map(|w| {
+        let raw = (f64::from(w) * scale).round().max(1.0) as i32 + extra_w;
+        min_track_x.map_or(raw, |min_x| raw.max(min_x))
+    });
+    let max_track_y = constraints.max_height.filter(|&h| h > 0).map(|h| {
+        let raw = (f64::from(h) * scale).round().max(1.0) as i32 + extra_h;
+        min_track_y.map_or(raw, |min_y| raw.max(min_y))
+    });
+
+    Win32MinMaxTrackSizes {
+        min_track_x,
+        min_track_y,
+        max_track_x,
+        max_track_y,
+    }
+}
+
+/// 根据 `AdjustWindowRectExForDpi`（或等效外框调整结果）计算非客户区边框宽高差值。
+///
+/// 无边框窗口（`decorated == false`）恒返回 `(0, 0)`；有装饰窗口返回外框与客户区宽高之差并钳制非负。
+#[must_use]
+pub const fn compute_non_client_frame_extra(
+    decorated: bool,
+    adjusted_rect: (i32, i32, i32, i32),
+    client_size: (i32, i32),
+) -> (i32, i32) {
+    if !decorated {
+        return (0, 0);
+    }
+    let outer_w = adjusted_rect.2.saturating_sub(adjusted_rect.0);
+    let outer_h = adjusted_rect.3.saturating_sub(adjusted_rect.1);
+    let extra_w = outer_w.saturating_sub(client_size.0);
+    let extra_h = outer_h.saturating_sub(client_size.1);
+    (
+        if extra_w > 0 { extra_w } else { 0 },
+        if extra_h > 0 { extra_h } else { 0 },
+    )
+}
+
+/// 与 `wnd_proc` 共享的 Win32 窗口几何控制状态（尺寸约束 + 跨 DPI 防覆写守卫）。
+#[derive(Debug, Default)]
+pub(crate) struct Win32WindowGeometryControl {
+    pub(crate) constraints: Win32WindowSizeConstraints,
+    pub(crate) programmatic_bounds_guard: ProgrammaticBoundsGuard,
+}
+
+impl Win32WindowGeometryControl {
+    #[must_use]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) const fn new(constraints: Win32WindowSizeConstraints) -> Self {
+        Self {
+            constraints,
+            programmatic_bounds_guard: ProgrammaticBoundsGuard::new(),
+        }
+    }
+}
+
 /// 原生 Win32 窗口句柄包装。
 pub struct Window {
     hwnd: isize,
@@ -161,6 +389,8 @@ pub struct Window {
     click_through: Arc<AtomicBool>,
     /// 与 `wnd_proc` 共享的系统级真全屏状态标记。
     fullscreen: Arc<AtomicBool>,
+    /// 与 `wnd_proc` 共享的尺寸约束与跨 DPI 防覆写守卫。
+    geometry_control: Arc<Mutex<Win32WindowGeometryControl>>,
     /// 系统级真全屏状态机（保存全屏前的常规样式、外框与最大化状态）。
     fullscreen_state: Cell<FullscreenStateMachine>,
     /// 缓存最近一次同步到 Win32 的 IME 允许状态（`None` 表示尚未显式下发）。
@@ -181,6 +411,7 @@ impl Window {
         cursor: Arc<AtomicU32>,
         click_through: Arc<AtomicBool>,
         fullscreen: Arc<AtomicBool>,
+        geometry_control: Arc<Mutex<Win32WindowGeometryControl>>,
         redraw_requested: Arc<AtomicBool>,
         destroyed: Arc<AtomicBool>,
     ) -> Self {
@@ -192,6 +423,7 @@ impl Window {
             cursor,
             click_through,
             fullscreen,
+            geometry_control,
             fullscreen_state: Cell::new(FullscreenStateMachine::default()),
             ime_allowed: Cell::new(None),
             normal_bounds_cache: Cell::new(None),
@@ -454,12 +686,31 @@ impl Window {
         let _ = region;
     }
 
+    /// 运行时动态更新窗口最小逻辑尺寸（`None` 表示取消最小尺寸限制）。
+    pub fn set_min_size(&self, min_size: Option<(u32, u32)>) {
+        if let Ok(mut ctrl) = self.geometry_control.lock() {
+            ctrl.constraints.set_min_size(min_size);
+        }
+    }
+
+    /// 运行时动态更新窗口最大逻辑尺寸（`None` 表示取消最大尺寸限制）。
+    pub fn set_max_size(&self, max_size: Option<(u32, u32)>) {
+        if let Ok(mut ctrl) = self.geometry_control.lock() {
+            ctrl.constraints.set_max_size(max_size);
+        }
+    }
+
     /// 运行时设置窗口外框在屏幕坐标系中的物理矩形（不激活窗口）。
+    ///
+    /// 调用 `SetWindowPos` 前会挂载一次性 `programmatic_bounds_guard` 并在进入 Win32
+    /// 调用前释放锁（避免同步重入 `WM_DPICHANGED` 死锁），防止跨 DPI 移动时被系统
+    /// `suggested` 矩形覆写目标外框。
     pub fn set_outer_rect(&self, rect: ScreenRect) {
+        if let Ok(mut ctrl) = self.geometry_control.lock() {
+            ctrl.programmatic_bounds_guard.arm(rect, Instant::now());
+        }
         #[cfg(windows)]
         win32::set_outer_rect(self.hwnd, rect);
-        #[cfg(not(windows))]
-        let _ = rect;
     }
 
     /// 查询当前窗口后端的浮窗能力描述。
@@ -557,10 +808,20 @@ impl Window {
     }
 
     /// 最大化或恢复窗口，并可显式同步 `WINDOWPLACEMENT.rcNormalPosition`。
+    ///
+    /// 退出最大化且携带目标 `normal_bounds` 时，同样提前挂载一次性
+    /// `programmatic_bounds_guard`，防止跨 DPI 退最大化直落时被系统 `WM_DPICHANGED` 覆写。
     pub fn set_maximized_with_bounds(&self, maximized: bool, normal_bounds: Option<ScreenRect>) {
         let effective_normal = normal_bounds.or_else(|| self.normal_bounds_cache.get());
         if let Some(b) = normal_bounds {
             self.normal_bounds_cache.set(Some(b));
+        }
+        if !maximized
+            && let Some(target_rect) = effective_normal
+            && let Ok(mut ctrl) = self.geometry_control.lock()
+        {
+            ctrl.programmatic_bounds_guard
+                .arm(target_rect, Instant::now());
         }
         #[cfg(windows)]
         win32::set_maximized_with_bounds(self.hwnd, maximized, effective_normal);
@@ -2045,6 +2306,7 @@ mod tests {
                 Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
+                Arc::new(Mutex::new(Win32WindowGeometryControl::default())),
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
             )
@@ -2117,5 +2379,206 @@ mod tests {
             WindowRegionPoint::new(100, 100),
         ])]);
         assert!(!should_clear_window_region(Some(&valid_polygon)));
+    }
+
+    #[test]
+    fn programmatic_bounds_guard_consumes_once_expires_and_invalidates_cleanly() {
+        let mut guard = ProgrammaticBoundsGuard::new();
+        let t0 = Instant::now();
+        let target = ScreenRect::new(1920, 120, 1440, 900);
+
+        // 未挂载时默认采用系统 suggested 矩形
+        assert!(!guard.is_armed_at(t0, DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL));
+        assert_eq!(
+            guard.on_dpi_changed(t0, DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL),
+            DpiChangeBoundsDecision::UseSystemSuggested
+        );
+
+        // 挂载后在有效期内首次 WM_DPICHANGED 命中并拒收 suggested
+        guard.arm(target, t0);
+        assert!(guard.is_armed_at(
+            t0 + Duration::from_millis(50),
+            DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL
+        ));
+        assert_eq!(
+            guard.on_dpi_changed(
+                t0 + Duration::from_millis(50),
+                DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL
+            ),
+            DpiChangeBoundsDecision::PreserveProgrammaticRect(target)
+        );
+
+        // 消费后立即恢复默认行为，避免干扰后续用户拖拽跨屏
+        assert!(!guard.is_armed_at(
+            t0 + Duration::from_millis(51),
+            DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL
+        ));
+        assert_eq!(
+            guard.on_dpi_changed(
+                t0 + Duration::from_millis(51),
+                DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL
+            ),
+            DpiChangeBoundsDecision::UseSystemSuggested
+        );
+
+        // 超过 TTL 后自动失效并恢复系统 suggested 行为
+        guard.arm(target, t0);
+        assert_eq!(
+            guard.on_dpi_changed(
+                t0 + DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL + Duration::from_millis(1),
+                DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL
+            ),
+            DpiChangeBoundsDecision::UseSystemSuggested
+        );
+
+        // 手动拖拽（WM_ENTERSIZEMOVE）主动失效后不拦截 DPI 变更
+        guard.arm(target, t0);
+        guard.invalidate();
+        assert_eq!(
+            guard.on_dpi_changed(
+                t0 + Duration::from_millis(5),
+                DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL
+            ),
+            DpiChangeBoundsDecision::UseSystemSuggested
+        );
+    }
+
+    #[test]
+    fn compute_win32_minmax_track_sizes_scales_constraints_and_frame_deltas() {
+        // 有装饰窗口：按 DPI 缩放并叠加非客户区边框增量
+        let decorated = compute_win32_minmax_track_sizes(
+            Win32WindowSizeConstraints::new(640, 400, Some(1600), Some(1000)),
+            1.5,
+            true,
+            16,
+            39,
+        );
+        assert_eq!(
+            decorated,
+            Win32MinMaxTrackSizes {
+                min_track_x: Some(960 + 16),
+                min_track_y: Some(600 + 39),
+                max_track_x: Some(2400 + 16),
+                max_track_y: Some(1500 + 39),
+            }
+        );
+        assert!(decorated.has_any());
+
+        // 无边框窗口：严格忽略非客户区边框增量
+        let borderless = compute_win32_minmax_track_sizes(
+            Win32WindowSizeConstraints::new(640, 400, Some(1200), None),
+            2.0,
+            false,
+            16,
+            39,
+        );
+        assert_eq!(
+            borderless,
+            Win32MinMaxTrackSizes {
+                min_track_x: Some(1280),
+                min_track_y: Some(800),
+                max_track_x: Some(2400),
+                max_track_y: None,
+            }
+        );
+
+        // max 小于 min 时钳制到不低于 min，且无约束时 has_any 为 false
+        let clamped = compute_win32_minmax_track_sizes(
+            Win32WindowSizeConstraints::new(800, 600, Some(500), Some(400)),
+            1.0,
+            false,
+            0,
+            0,
+        );
+        assert_eq!(clamped.max_track_x, clamped.min_track_x);
+        assert_eq!(clamped.max_track_y, clamped.min_track_y);
+
+        let empty = compute_win32_minmax_track_sizes(
+            Win32WindowSizeConstraints::default(),
+            1.0,
+            true,
+            16,
+            39,
+        );
+        assert!(!empty.has_any());
+    }
+
+    #[test]
+    fn compute_non_client_frame_extra_handles_decorated_and_borderless_across_dpi() {
+        // 无边框窗口恒为零差值
+        assert_eq!(
+            compute_non_client_frame_extra(false, (-8, -31, 8, 8), (0, 0)),
+            (0, 0)
+        );
+        // 96 DPI 有装饰窗口：左右各 8px，上 31px，下 8px -> (16, 39)
+        assert_eq!(
+            compute_non_client_frame_extra(true, (-8, -31, 8, 8), (0, 0)),
+            (16, 39)
+        );
+        // 144 DPI（150%）有装饰窗口：边框与标题栏增厚
+        assert_eq!(
+            compute_non_client_frame_extra(true, (-12, -46, 12, 12), (0, 0)),
+            (24, 58)
+        );
+    }
+
+    #[test]
+    fn window_runtime_constraints_and_programmatic_guard_arming_work_in_headless() {
+        let geometry = Arc::new(Mutex::new(Win32WindowGeometryControl::new(
+            Win32WindowSizeConstraints::new(320, 240, None, None),
+        )));
+        let win = Window::new(
+            0,
+            0,
+            false,
+            Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&geometry),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        win.set_min_size(Some((640, 400)));
+        win.set_max_size(Some((1920, 1080)));
+        {
+            let ctrl = geometry.lock().unwrap();
+            assert_eq!(
+                ctrl.constraints,
+                Win32WindowSizeConstraints::new(640, 400, Some(1920), Some(1080))
+            );
+        }
+
+        // 清除上限与下限
+        win.set_max_size(None);
+        win.set_min_size(None);
+        {
+            let ctrl = geometry.lock().unwrap();
+            assert_eq!(ctrl.constraints, Win32WindowSizeConstraints::default());
+        }
+
+        // set_outer_rect 应挂载一次性防覆写守卫
+        let rect_a = ScreenRect::new(2000, 100, 1280, 720);
+        win.set_outer_rect(rect_a);
+        {
+            let mut ctrl = geometry.lock().unwrap();
+            assert_eq!(
+                ctrl.programmatic_bounds_guard
+                    .on_dpi_changed(Instant::now(), DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL),
+                DpiChangeBoundsDecision::PreserveProgrammaticRect(rect_a)
+            );
+        }
+
+        // 退出最大化并传入 normal_bounds 时应挂载一次性防覆写守卫
+        let rect_b = ScreenRect::new(-1600, 80, 1024, 768);
+        win.set_maximized_with_bounds(false, Some(rect_b));
+        {
+            let mut ctrl = geometry.lock().unwrap();
+            assert_eq!(
+                ctrl.programmatic_bounds_guard
+                    .on_dpi_changed(Instant::now(), DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL),
+                DpiChangeBoundsDecision::PreserveProgrammaticRect(rect_b)
+            );
+        }
     }
 }

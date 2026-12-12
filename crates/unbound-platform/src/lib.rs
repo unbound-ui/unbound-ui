@@ -134,9 +134,10 @@ pub use heartbeat::{
 };
 pub use latency::{BUDGET as LATENCY_BUDGET, LatencyTracker};
 pub use linux_backend::{
-    LinuxBackendKind, LinuxBackendPreference, LinuxDisplayEnv, active_linux_backend,
-    parse_linux_backend_env, place_x11_popup_in_work_area, select_linux_backend_order,
-    set_active_linux_backend,
+    LinuxBackendKind, LinuxBackendPreference, LinuxDisplayEnv, X11_WM_SIZE_HINT_P_MAX_SIZE,
+    X11_WM_SIZE_HINT_P_MIN_SIZE, active_linux_backend, compute_interactive_resize_rect_clamped,
+    encode_x11_wm_normal_hints, parse_linux_backend_env, place_x11_popup_in_work_area,
+    select_linux_backend_order, set_active_linux_backend,
 };
 pub use linux_dnd::{
     DragIconBitmap, LinuxOutboundDragBackend, TabTearDragState, TabTearDropOutcome, TabTearPayload,
@@ -215,7 +216,10 @@ pub use win32_frame::{
     set_window_icon, system_prefers_dark_mode, system_prefers_transparency,
 };
 pub use win32_window::{
-    CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window, WindowId as NativeWindowId,
+    CursorIcon, DEFAULT_PROGRAMMATIC_BOUNDS_GUARD_TTL, DpiChangeBoundsDecision, PhysicalPosition,
+    PhysicalSize, ProgrammaticBoundsGuard, ResizeDirection, Win32MinMaxTrackSizes,
+    Win32WindowSizeConstraints, Window, WindowId as NativeWindowId, compute_non_client_frame_extra,
+    compute_win32_minmax_track_sizes,
 };
 pub use window::{
     ButtonState, DisplayWorkArea, GhostPurpose, ImeEvent, ImeState, Modifiers, MouseButton,
