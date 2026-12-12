@@ -2779,7 +2779,10 @@ impl UiWidget for CodeEditorDesc {
         state.active_match = self.active_match;
         state.ime_preedit = self.ime_preedit.clone();
         state.ime_cursor = self.ime_cursor;
-        state.scroll_x = if self.word_wrap {
+        if let Some(strategy) = self.wrap_mode.strategy() {
+            state.set_wrap_strategy(strategy);
+        }
+        state.scroll_x = if self.wrap_mode.is_enabled() {
             0.0
         } else if self.scroll.x.is_finite() {
             self.scroll.x.max(0.0)
@@ -2811,11 +2814,15 @@ impl UiWidget for CodeEditorDesc {
             state.line_height = self.line_height;
         }
         state.zoom = self.effective_zoom();
-        if self.word_wrap {
+        if let Some(strategy) = self.wrap_mode.strategy() {
+            state.set_wrap_strategy(strategy);
+        }
+        if self.wrap_mode.is_enabled() {
             state.scroll_x = 0.0;
         }
         if use_prehighlighted {
-            // 只读外部预高亮可见切片快速路径：免除整窗 `lines.join("\n")` 重拼与词法高亮缓存全量失效。
+            // 只读外部预高亮可见切片快速路径：免除整窗 `lines.join("\n")` 重拼与词法高亮缓存全量失效，
+            // 且在软换行开启时仍一致锁定 `scroll_x = 0.0`。
             if !state.source.is_empty() {
                 state.source.clear();
             }
@@ -2830,7 +2837,9 @@ impl UiWidget for CodeEditorDesc {
                 self.selection
                     .map(|(s, e)| ((state.cursor_line, s), (state.cursor_line, e)))
             });
-            state.scroll_x = if self.scroll.x.is_finite() {
+            state.scroll_x = if self.wrap_mode.is_enabled() {
+                0.0
+            } else if self.scroll.x.is_finite() {
                 self.scroll.x.max(0.0)
             } else {
                 0.0
@@ -2871,7 +2880,7 @@ impl UiWidget for CodeEditorDesc {
                     selection,
                     self.search_matches.clone(),
                     self.active_match,
-                    if self.word_wrap {
+                    if self.wrap_mode.is_enabled() {
                         Vec2::new(0.0, self.scroll.y)
                     } else {
                         self.scroll
@@ -2928,9 +2937,12 @@ impl UiWidget for CodeEditorDesc {
             }
         }
         // 软换行开启且描述符已有有效宽度时在 `sync_state` 预热主缓存，保障静帧零重建。
-        if self.word_wrap && self.rect.width().is_finite() && self.rect.width() > 0.0 {
+        if let Some(strategy) = self.wrap_mode.strategy()
+            && self.rect.width().is_finite()
+            && self.rect.width() > 0.0
+        {
             let max_cols = self.effective_wrap_max_cols(self.rect.width(), state.line_count());
-            let _ = state.ensure_wrap_layout(max_cols);
+            let _ = state.ensure_wrap_layout(max_cols, strategy);
         }
     }
 
@@ -2940,7 +2952,11 @@ impl UiWidget for CodeEditorDesc {
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
         let read_only = self.read_only || state.read_only;
-        let word_wrap = self.word_wrap && !self.uses_read_only_prehighlighted_slice();
+        if let Some(strategy) = self.wrap_mode.strategy() {
+            state.set_wrap_strategy(strategy);
+        }
+        let wrap_enabled = self.wrap_mode.is_enabled();
+        let word_wrap = wrap_enabled && !self.uses_read_only_prehighlighted_slice();
         let wrap_max_cols = |state: &CodeEditorState| -> usize {
             self.effective_wrap_max_cols(rect.width(), state.line_count())
         };
@@ -2951,6 +2967,9 @@ impl UiWidget for CodeEditorDesc {
             } else {
                 let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
                 state.ensure_cursor_visible_with_gutter(rect, gutter_w);
+                if wrap_enabled {
+                    state.scroll_x = 0.0;
+                }
             }
         };
         match event {
@@ -3038,7 +3057,9 @@ impl UiWidget for CodeEditorDesc {
                     if delta.y.abs() > 1e-4 {
                         state.scroll_by_lines(-delta.y * 3.0, rect.height());
                     }
-                    if delta.x.abs() > 1e-4 {
+                    if wrap_enabled {
+                        state.scroll_x = 0.0;
+                    } else if delta.x.abs() > 1e-4 {
                         let eff_font = state.font_size * crate::sanitize_widget_zoom(state.zoom);
                         state.scroll_by_x(-delta.x * monospace_col_advance(eff_font) * 4.0);
                     }
@@ -3277,12 +3298,17 @@ impl UiWidget for CodeEditorDesc {
         } else {
             0.0
         };
-        let scroll_x = if desc.scroll.x.is_finite() {
+        let scroll_x = if desc.wrap_mode.is_enabled() {
+            desc.scroll.x = 0.0;
+            0.0
+        } else if desc.scroll.x.is_finite() {
             desc.scroll.x.max(0.0)
         } else {
             0.0
         };
-        if desc.word_wrap && !use_prehighlighted {
+        if let Some(strategy) = desc.wrap_mode.strategy()
+            && !use_prehighlighted
+        {
             desc.scroll.x = 0.0;
             let max_cols = desc.effective_wrap_max_cols(rect.width(), total_lines);
             let owned_source;
@@ -3297,14 +3323,15 @@ impl UiWidget for CodeEditorDesc {
             let layout: &SoftWrapLayout = if use_state_source {
                 if let Some(cached) = state.cached_wrap_layout()
                     && cached.max_cols() == max_cols
+                    && cached.strategy() == strategy
                 {
                     cached
                 } else {
-                    emit_guard = state.ensure_emit_wrap_cache(max_cols);
+                    emit_guard = state.ensure_emit_wrap_cache(max_cols, strategy);
                     &emit_guard.layout
                 }
             } else {
-                owned_layout = SoftWrapLayout::new(source_str, max_cols);
+                owned_layout = SoftWrapLayout::new(source_str, max_cols, strategy);
                 &owned_layout
             };
 

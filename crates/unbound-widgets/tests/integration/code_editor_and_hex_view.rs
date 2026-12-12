@@ -19,6 +19,7 @@ use unbound_widgets::ergonomics::{TextCtx, UiWidget};
 use unbound_widgets::hex_view::{
     HexDataSource, HexFieldSpan, HexViewDesc, emit_hex_view, visible_hex_row_range,
 };
+use unbound_widgets::soft_wrap::{SoftWrapMode, SoftWrapStrategy};
 
 fn make_text_ctx<'a>(engine: &'a mut TextEngine, cache: &'a mut GlyphCache) -> TextCtx<'a> {
     TextCtx {
@@ -1213,7 +1214,7 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
     let wrap_desc = CodeEditorDesc::new(rect, 2, 0)
         .with_source_epoch(10)
         .with_initial_source(Arc::clone(&doc))
-        .with_word_wrap(true)
+        .with_wrap_mode(SoftWrapMode::Grapheme)
         .with_scroll(Vec2::new(64.0, 0.0));
     assert!(!wrap_desc.shows_horizontal_scrollbar());
 
@@ -1277,7 +1278,7 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
     );
 
     // 关闭软换行后恢复水平滚动条可见性与横向滚轮滚动能力。
-    let unwrap_desc = wrap_desc.clone().with_word_wrap(false);
+    let unwrap_desc = wrap_desc.clone().with_wrap_mode(SoftWrapMode::Off);
     assert!(unwrap_desc.shows_horizontal_scrollbar());
     unwrap_desc.sync_state(&mut state);
     assert!(unwrap_desc.reduce(
@@ -1304,7 +1305,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     let desc = CodeEditorDesc::new(rect, 3, 0)
         .with_source_epoch(20)
         .with_initial_source(doc)
-        .with_word_wrap(true);
+        .with_wrap_mode(SoftWrapMode::Grapheme);
     let mut state = desc.initial_state();
     let max_cols = desc.effective_wrap_max_cols(rect.width(), state.line_count());
     assert!(
@@ -1331,7 +1332,9 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     assert_eq!(state.preferred_visual_col, Some(5));
 
     // 连续向下穿过短行 "ab"（逻辑行 1）到达逻辑行 2 首子行时，仍恢复到列 5。
-    let subs_line0 = state.ensure_wrap_layout(max_cols).visual_row_count(0);
+    let subs_line0 = state
+        .ensure_wrap_layout(max_cols, SoftWrapStrategy::Grapheme)
+        .visual_row_count(0);
     for _ in 1..subs_line0 {
         assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
     }
@@ -1377,10 +1380,13 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
     let wrap_desc = CodeEditorDesc::new(rect, 1, 0)
         .with_source_epoch(30)
         .with_initial_source(Arc::from(long_line))
-        .with_word_wrap(true);
+        .with_wrap_mode(SoftWrapMode::Grapheme);
     let mut state = wrap_desc.initial_state();
     let max_cols = wrap_desc.effective_wrap_max_cols(rect.width(), 1);
-    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    let subs = state
+        .ensure_wrap_layout(max_cols, SoftWrapStrategy::Grapheme)
+        .sub_lines(0)
+        .to_vec();
     assert!(
         subs.len() >= 3,
         "need at least 3 wrapped sublines, got {}",
@@ -1415,7 +1421,7 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
     assert_eq!(state.cursor_col, long_line.chars().count());
 
     // 关闭软换行时，Home / End 直跳逻辑行首 / 尾。
-    let unwrap_desc = wrap_desc.clone().with_word_wrap(false);
+    let unwrap_desc = wrap_desc.clone().with_wrap_mode(SoftWrapMode::Off);
     state.move_cursor_to(0, mid_col, false);
     assert!(unwrap_desc.reduce(&mut state, rect, &key("Home")));
     assert_eq!(state.cursor_col, 0);
@@ -1434,10 +1440,13 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
     let desc = CodeEditorDesc::new(rect, 1, 0)
         .with_source_epoch(40)
         .with_initial_source(Arc::from(long_line))
-        .with_word_wrap(true);
+        .with_wrap_mode(SoftWrapMode::Grapheme);
     let mut state = desc.initial_state();
     let max_cols = desc.effective_wrap_max_cols(rect.width(), 1);
-    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    let subs = state
+        .ensure_wrap_layout(max_cols, SoftWrapStrategy::Grapheme)
+        .sub_lines(0)
+        .to_vec();
     assert!(subs.len() >= 3);
 
     let gutter_w = desc.effective_gutter_width(rect.width(), 1);
@@ -1552,7 +1561,7 @@ fn code_editor_reports_precise_clamped_ime_cursor_area_in_both_wrap_modes() {
     let unwrapped_desc = CodeEditorDesc::new(rect, 8, 0)
         .with_source_epoch(60)
         .with_initial_source(Arc::clone(&doc))
-        .with_word_wrap(false);
+        .with_wrap_mode(SoftWrapMode::Off);
     let mut state = unwrapped_desc.initial_state();
     let line_h = unwrapped_desc.effective_line_height_for_rect(rect.height());
     let gutter_w = unwrapped_desc.effective_gutter_width(rect.width(), state.line_count());
@@ -1640,10 +1649,15 @@ fn code_editor_reports_precise_clamped_ime_cursor_area_in_both_wrap_modes() {
     );
 
     // 2. 软换行开启模式：位于折行续行的光标应上报对应视觉子行纵坐标。
-    let wrapped_desc = unwrapped_desc.clone().with_word_wrap(true);
+    let wrapped_desc = unwrapped_desc
+        .clone()
+        .with_wrap_mode(SoftWrapMode::Grapheme);
     let mut wstate = wrapped_desc.initial_state();
     let max_cols = wrapped_desc.effective_wrap_max_cols(rect.width(), wstate.line_count());
-    let subs = wstate.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    let subs = wstate
+        .ensure_wrap_layout(max_cols, SoftWrapStrategy::Grapheme)
+        .sub_lines(0)
+        .to_vec();
     assert!(
         subs.len() >= 3,
         "expected long line to wrap into >= 3 sublines"
@@ -1703,7 +1717,7 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
     let desc = CodeEditorDesc::new(rect, 6, 2)
         .with_source_epoch(70)
         .with_initial_source(doc)
-        .with_word_wrap(true);
+        .with_wrap_mode(SoftWrapMode::Grapheme);
     let mut state = desc.initial_state();
     state.move_cursor_to(2, 10, false);
     state.scroll_y = 12.0;
@@ -1879,7 +1893,7 @@ fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
     let desc_same = CodeEditorDesc::new(layout_rect, 3, 0)
         .with_source_epoch(81)
         .with_initial_source(Arc::clone(&doc))
-        .with_word_wrap(true);
+        .with_wrap_mode(SoftWrapMode::Grapheme);
     let mut state_a = desc_same.initial_state();
     desc_same.sync_state(&mut state_a);
     assert_eq!(state_a.wrap_layout_build_count(), 1);
@@ -1923,7 +1937,7 @@ fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
     let desc_zero = CodeEditorDesc::new(Rect::ZERO, 3, 0)
         .with_source_epoch(82)
         .with_initial_source(doc)
-        .with_word_wrap(true);
+        .with_wrap_mode(SoftWrapMode::Grapheme);
     let mut state_b = desc_zero.initial_state();
     for i in 0..5u64 {
         desc_zero.sync_state(&mut state_b);
@@ -1951,7 +1965,7 @@ fn same_source_epoch_syncs_explicit_with_search_matches_without_breaking_interna
     let base_desc = CodeEditorDesc::new(rect, 1, 0)
         .with_source_epoch(88)
         .with_initial_source(doc)
-        .with_word_wrap(true);
+        .with_wrap_mode(SoftWrapMode::Grapheme);
     let mut state = base_desc.initial_state();
     base_desc.sync_state(&mut state);
 
@@ -1963,7 +1977,10 @@ fn same_source_epoch_syncs_explicit_with_search_matches_without_breaking_interna
 
     // 2. 宿主在同 source_epoch 下显式通过 with_search_matches 注入跨子行查找高亮，应立即生效并渲染。
     let max_cols = base_desc.effective_wrap_max_cols(rect.width(), 1);
-    let subs = state.ensure_wrap_layout(max_cols).sub_lines(0).to_vec();
+    let subs = state
+        .ensure_wrap_layout(max_cols, SoftWrapStrategy::Grapheme)
+        .sub_lines(0)
+        .to_vec();
     assert!(subs.len() >= 2, "need >= 2 wrapped sublines");
     let m_start = subs[0].char_end.saturating_sub(2);
     let m_end = subs[1].char_start + 2;
@@ -2008,4 +2025,329 @@ fn same_source_epoch_syncs_explicit_with_search_matches_without_breaking_interna
         })
         .count();
     assert_eq!(remaining_warning, 0);
+}
+
+#[test]
+fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
+    use unbound_input::{KeyChord, KeyName, TextInputMode};
+    use unbound_widgets::code_editor::monospace_col_advance;
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 220.0);
+    let line0 = "hello world alpha/beta-gamma delta";
+    let doc: Arc<str> = Arc::from(format!("{line0}\nshort"));
+    let word_desc = CodeEditorDesc::new(rect, 2, 0)
+        .with_source_epoch(90)
+        .with_initial_source(Arc::clone(&doc))
+        .with_wrap_mode(SoftWrapMode::Word);
+    assert!(!word_desc.shows_horizontal_scrollbar());
+
+    let mut state = word_desc.initial_state();
+    word_desc.sync_state(&mut state);
+    assert_eq!(state.wrap_strategy(), SoftWrapStrategy::Word);
+
+    let max_cols = word_desc.effective_wrap_max_cols(rect.width(), state.line_count());
+    let word_subs = state
+        .ensure_wrap_layout(max_cols, SoftWrapStrategy::Word)
+        .sub_lines(0)
+        .to_vec();
+    let grapheme_subs =
+        unbound_widgets::soft_wrap::wrap_line_str(line0, max_cols, 4, SoftWrapStrategy::Grapheme);
+    assert!(word_subs.len() >= 3, "expected >= 3 word-wrapped sublines");
+    assert_ne!(
+        word_subs, grapheme_subs,
+        "word wrap sublines should differ from grapheme hard-cut on English sentence"
+    );
+
+    // 1. 渲染校验：2 个逻辑行行号槽仅出现 2 个 Y 行带，正文分布在 >= 4 个 Y 行带。
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+    let out = word_desc.emit_laid_out(
+        901,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+    let gutter_w = word_desc.effective_gutter_width(rect.width(), 2);
+    let gutter_ys: BTreeSet<i32> = out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::Glyph
+                && p.fill_token_or_uv == Token::TEXT_SECONDARY.index() as u32
+                && p.local_pos[0] < rect.origin.x + gutter_w
+        })
+        .map(|p| (p.local_pos[1] / 2.0).round() as i32)
+        .collect();
+    assert_eq!(gutter_ys.len(), 2);
+
+    let text_ys: BTreeSet<i32> = out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph && p.local_pos[0] >= rect.origin.x + gutter_w)
+        .map(|p| (p.local_pos[1] / 10.0).round() as i32)
+        .collect();
+    assert!(text_ys.len() >= 4);
+
+    // 2. 纵向导航校验：ArrowDown 沿 Word 策略子行步进，落点位于 word_subs[1]。
+    let key = |name: &'static str| {
+        WidgetInputEvent::KeyDown(KeyChord {
+            key: KeyName::Named(name),
+            ctrl: false,
+            shift: false,
+            alt: false,
+            meta: false,
+        })
+    };
+    state.move_cursor_to(0, 2, false);
+    assert!(word_desc.reduce(&mut state, rect, &key("ArrowDown")));
+    assert_eq!(state.cursor_line, 0);
+    assert_eq!(state.cursor_col, word_subs[1].char_start + 2);
+    assert_eq!(state.preferred_visual_col, Some(2));
+
+    // 3. 点击与拖拽选区校验：在 Word 策略第 1、第 2 视觉子行间拖拽选区。
+    let text_x = rect.origin.x + gutter_w + word_desc.effective_text_gap_x();
+    let col_w = monospace_col_advance(word_desc.effective_font_size());
+    let line_h = word_desc.effective_line_height_for_rect(rect.height());
+    let pad_y = word_desc.effective_padding_y();
+    let p_start = Vec2::new(text_x + col_w * 1.1, rect.origin.y + pad_y + line_h + 4.0);
+    let p_end = Vec2::new(
+        text_x + col_w * 3.1,
+        rect.origin.y + pad_y + line_h * 2.0 + 4.0,
+    );
+    assert!(word_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDown {
+            pos: p_start,
+            click_count: 1,
+            shift: false,
+        }
+    ));
+    assert_eq!(state.cursor_col, word_subs[1].char_start + 1);
+    assert!(word_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDrag { pos: p_end }
+    ));
+    assert!(word_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerUp { pos: p_end }
+    ));
+    assert_eq!(
+        state.selection,
+        Some((
+            (0, word_subs[1].char_start + 1),
+            (0, word_subs[2].char_start + 3)
+        ))
+    );
+
+    // 4. 英文词内 IME 预编辑回归：插入较长英文 preedit 后触发整词虚拟折行且不污染主缓存。
+    let builds_before_ime = state.wrap_layout_build_count();
+    state.move_cursor_to(0, 8, false);
+    let preedit = "compositing_preview";
+    assert!(word_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::ImePreedit {
+            text: preedit.to_owned(),
+            cursor: Some(preedit.len()),
+        },
+    ));
+    let ime_out = word_desc.emit_laid_out(
+        902,
+        rect,
+        ControlState {
+            focused: true,
+            ..ControlState::default()
+        },
+        &state,
+        &mut text_ctx,
+    );
+    assert_eq!(
+        state.wrap_layout_build_count(),
+        builds_before_ime,
+        "IME preedit must not rebuild main SoftWrapLayout cache"
+    );
+    let preedit_ul_count = ime_out
+        .primitives
+        .iter()
+        .filter(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == Token::PREEDIT_UNDERLINE.index() as u32
+        })
+        .count();
+    assert!(
+        preedit_ul_count >= 1,
+        "expected PREEDIT_UNDERLINE primitives during Word-mode IME preedit"
+    );
+    assert!(matches!(
+        ime_out.text_input_mode,
+        TextInputMode::Active {
+            cursor_area: Some(_),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn soft_wrap_strategy_switching_triggers_exact_rebuild_in_main_and_emit_caches() {
+    let layout_rect = Rect::new(0.0, 0.0, 200.0, 160.0);
+    let doc: Arc<str> = Arc::from(
+        "hello world alpha/beta-gamma delta epsilon\nsecond line with multiple words here\nshort",
+    );
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 场景 A：匹配宽度的主缓存路径（Grapheme -> 静帧零重建 -> Word 精确重建 1 次 -> 静帧零重建）。
+    let grapheme_desc = CodeEditorDesc::new(layout_rect, 3, 0)
+        .with_source_epoch(91)
+        .with_initial_source(Arc::clone(&doc))
+        .with_wrap_mode(SoftWrapMode::Grapheme);
+    let word_desc = grapheme_desc.clone().with_wrap_mode(SoftWrapMode::Word);
+
+    let mut state_a = grapheme_desc.initial_state();
+    grapheme_desc.sync_state(&mut state_a);
+    assert_eq!(state_a.wrap_layout_build_count(), 1);
+    for i in 0..3u64 {
+        grapheme_desc.sync_state(&mut state_a);
+        let _ = grapheme_desc.emit_laid_out(
+            910 + i,
+            layout_rect,
+            ControlState::default(),
+            &state_a,
+            &mut text_ctx,
+        );
+    }
+    assert_eq!(state_a.wrap_layout_build_count(), 1);
+
+    // 切换至 Word 策略：仅精确重建 1 次，后续静帧零重建。
+    word_desc.sync_state(&mut state_a);
+    assert_eq!(state_a.wrap_layout_build_count(), 2);
+    assert_eq!(
+        state_a
+            .cached_wrap_layout()
+            .map(unbound_widgets::soft_wrap::SoftWrapLayout::strategy),
+        Some(SoftWrapStrategy::Word)
+    );
+    for i in 0..3u64 {
+        word_desc.sync_state(&mut state_a);
+        let _ = word_desc.emit_laid_out(
+            920 + i,
+            layout_rect,
+            ControlState::default(),
+            &state_a,
+            &mut text_ctx,
+        );
+    }
+    assert_eq!(state_a.wrap_layout_build_count(), 2);
+
+    // 场景 B：Rect::ZERO 描述符走渲染期内部缓存 WrapRenderCacheInner，切换策略同样精确重建 1 次。
+    let zero_grapheme = CodeEditorDesc::new(Rect::ZERO, 3, 0)
+        .with_source_epoch(92)
+        .with_initial_source(doc)
+        .with_wrap_mode(SoftWrapMode::Grapheme);
+    let zero_word = zero_grapheme.clone().with_wrap_mode(SoftWrapMode::Word);
+
+    let mut state_b = zero_grapheme.initial_state();
+    for i in 0..3u64 {
+        zero_grapheme.sync_state(&mut state_b);
+        let _ = zero_grapheme.emit_laid_out(
+            930 + i,
+            layout_rect,
+            ControlState::default(),
+            &state_b,
+            &mut text_ctx,
+        );
+    }
+    assert_eq!(state_b.wrap_layout_build_count(), 1);
+
+    for i in 0..3u64 {
+        zero_word.sync_state(&mut state_b);
+        let _ = zero_word.emit_laid_out(
+            940 + i,
+            layout_rect,
+            ControlState::default(),
+            &state_b,
+            &mut text_ctx,
+        );
+    }
+    assert_eq!(
+        state_b.wrap_layout_build_count(),
+        2,
+        "switching strategy on WrapRenderCacheInner must trigger exactly one rebuild"
+    );
+}
+
+#[test]
+fn read_only_prehighlighted_slice_skips_secondary_wrap_and_locks_horizontal_scroll() {
+    use unbound_widgets::ergonomics::WidgetInputEvent;
+
+    let rect = Rect::new(0.0, 0.0, 180.0, 160.0);
+    let long_line = "hello world alpha beta gamma delta epsilon zeta eta theta iota kappa";
+    let spans = vec![vec![CodeHighlightSpan {
+        start_col: 0,
+        end_col: long_line.chars().count(),
+        token: Token::TEXT_PRIMARY,
+    }]];
+
+    let desc = CodeEditorDesc::new(rect, 1, 0)
+        .with_read_only(true)
+        .with_lines(vec![long_line.to_owned()])
+        .with_prehighlighted_spans(spans)
+        .with_wrap_mode(SoftWrapMode::Word)
+        .with_scroll(Vec2::new(64.0, 0.0));
+
+    // 开启软换行模式时一致隐藏水平滚动条并锁定 scroll_x = 0.0。
+    assert!(!desc.shows_horizontal_scrollbar());
+    let mut state = desc.initial_state();
+    assert_eq!(state.scroll_x, 0.0);
+
+    desc.sync_state(&mut state);
+    assert_eq!(
+        state.scroll_x, 0.0,
+        "sync_state on read-only prehighlighted slice must keep scroll_x locked to 0.0 when wrap_mode is enabled"
+    );
+
+    // 横向滚轮被忽略且不产生水平滚动。
+    let wheel_changed = desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::Wheel {
+            delta: Vec2::new(-3.0, 0.0),
+        },
+    );
+    assert!(!wheel_changed);
+    assert_eq!(state.scroll_x, 0.0);
+
+    // 渲染路径不触发二次折行（1 个逻辑长行仍只渲染在 1 条 Y 行带上，且不构建 SoftWrapLayout）。
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+    let out = desc.emit_laid_out(950, rect, ControlState::default(), &state, &mut text_ctx);
+    assert_eq!(
+        state.wrap_layout_build_count(),
+        0,
+        "read-only prehighlighted slice must not build SoftWrapLayout"
+    );
+    let gutter_w = desc.effective_gutter_width(rect.width(), 1);
+    let text_ys: BTreeSet<i32> = out
+        .primitives
+        .iter()
+        .filter(|p| p.prim_type() == PrimType::Glyph && p.local_pos[0] >= rect.origin.x + gutter_w)
+        .map(|p| (p.local_pos[1] / 10.0).round() as i32)
+        .collect();
+    assert_eq!(
+        text_ys.len(),
+        1,
+        "read-only prehighlighted slice must not perform secondary wrapping, got {text_ys:?}"
+    );
 }
