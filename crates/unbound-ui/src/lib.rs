@@ -31,8 +31,9 @@ pub use app::{
     AppConfig, AppContext, BackdropPreference, CONTROL_ACTION_COMMAND, CONTROL_INDICATOR_TTL,
     CONTROL_INSPECT_COMMAND, CommandRisk, ControlCommandSpec, ControlPlanePolicy,
     ControlPlaneTransport, CustomControlInfo, DEFAULT_TITLE_BAR_HEIGHT, FacadeAppAdapter,
-    ThemePreference, TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle,
-    collect_app_control_commands, dispatch_app_control_command, hit_test_title_bar,
+    ThemePreference, TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, ViewportPassFactory,
+    ViewportPassRegistrar, WakeHandle, collect_app_control_commands,
+    collect_app_viewport_pass_factories, dispatch_app_control_command, hit_test_title_bar,
     is_control_indicator_visible, run_app,
 };
 pub use canvas::UiCanvas;
@@ -142,6 +143,11 @@ pub use unbound_devtools::{
     DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsLocale, DevToolsPanel,
     DevToolsPerfStats, DevToolsPolicy, DevToolsStrings, DevToolsTab, DevToolsTargetWindow,
     ForcedPseudoStates, PseudoStateKind,
+};
+pub use unbound_gpu::{
+    CustomViewportPass, RenderTargetMode, ViewportColorSpace, ViewportDepthMode,
+    ViewportDeviceContext, ViewportFrameInfo, ViewportMsaa, ViewportPassContext,
+    ViewportPrePassContext, ViewportReadback, ViewportRenderPassDesc,
 };
 pub use unbound_widgets::{
     CAMERA_INSPECTOR_DEFAULT_TARGET_RANGE, CAMERA_INSPECTOR_DEFAULT_WIDTH,

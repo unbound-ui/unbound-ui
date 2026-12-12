@@ -115,9 +115,10 @@ pub use unbound_gpu::{
     ExternalTextureFormat, HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams,
     HdrNormalMode, HdrToneMapOp, ImageChannelMask, ManagedExternalTextureDesc, MeshAlphaMode,
     MeshShadingMode, MeshSubmesh, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams,
-    ProjectionMode, TextureAddressMode, ViewPreset, ViewportCamera3D, ViewportCameraConstraints,
-    ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext, ViewportReadback,
-    ViewportRenderPassDesc, ViewportUpAxis,
+    ProjectionMode, RenderTargetMode, TextureAddressMode, ViewPreset, ViewportCamera3D,
+    ViewportCameraConstraints, ViewportColorSpace, ViewportDepthMode, ViewportDeviceContext,
+    ViewportFrameInfo, ViewportId, ViewportMsaa, ViewportPassContext, ViewportPrePassContext,
+    ViewportReadback, ViewportRenderPassDesc, ViewportUpAxis,
 };
 pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use unbound_input::{

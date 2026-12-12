@@ -262,6 +262,7 @@ pub struct OffscreenTestHarness<A: Application> {
     atlases: Arc<AtlasSet>,
     theme_driver: ThemeTransitionDriver,
     on_before_render: Option<BeforeRenderHookFn<A>>,
+    viewport_pass_factories: Vec<crate::window_runner::ViewportPassFactory>,
     external_gpu_slots: FxHashMap<
         ExternalTextureHandle,
         (
@@ -331,6 +332,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             atlases,
             theme_driver,
             on_before_render: None,
+            viewport_pass_factories: Vec::new(),
             external_gpu_slots: FxHashMap::default(),
             blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
             bc7_fallback_pages: FxHashMap::default(),
@@ -402,6 +404,124 @@ impl<A: Application> OffscreenTestHarness<A> {
             .register_viewport_pass(pass)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    /// 注册自定义 3D 视口渲染通道工厂（链式构造，支持 `DeviceLost` 重建自动重放）。
+    pub fn with_viewport_pass_factory(
+        mut self,
+        factory: impl Fn() -> Box<dyn CustomViewportPass> + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        self.register_viewport_pass_factory(factory)?;
+        Ok(self)
+    }
+
+    /// 登记自定义 3D 视口渲染通道工厂并立即向当前离屏渲染器注册一个实例。
+    pub fn register_viewport_pass_factory(
+        &mut self,
+        factory: impl Fn() -> Box<dyn CustomViewportPass> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        if self.renderer.is_none() {
+            return Err("offscreen renderer already destroyed".to_string());
+        }
+        crate::window_host_core::register_viewport_pass_factory(
+            &mut self.runtime,
+            self.renderer.as_mut(),
+            &mut self.viewport_pass_factories,
+            factory,
+        );
+        Ok(())
+    }
+
+    /// 批量登记已装箱的自定义 3D 视口渲染通道工厂（供门面适配器透传）。
+    pub fn register_boxed_viewport_pass_factories(
+        &mut self,
+        factories: Vec<crate::window_runner::ViewportPassFactory>,
+    ) -> Result<(), String> {
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        if self.renderer.is_none() {
+            return Err("offscreen renderer already destroyed".to_string());
+        }
+        let start = self.viewport_pass_factories.len();
+        self.viewport_pass_factories.extend(factories);
+        crate::window_host_core::register_all_viewport_passes(
+            &mut self.runtime,
+            self.renderer.as_mut(),
+            &self.viewport_pass_factories[start..],
+        );
+        Ok(())
+    }
+
+    /// 模拟 `DeviceLost` 完整 GPU 恢复闭环（先 `on_detach` 拆旧设备，再重建渲染器并重放工厂触发 `on_attach`）。
+    pub fn simulate_device_lost_recovery(&mut self) -> Result<(), String> {
+        let gpu = shared_offscreen_gpu().map_err(|e| e.to_string())?;
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+
+        self.external_gpu_slots.clear();
+        self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
+        self.bc7_fallback_pages.clear();
+        self.bc7_fallback_standalone.clear();
+        self.runtime.clear_deferred_gpu_queues();
+        self.runtime
+            .asset_hub_mut()
+            .invalidate_all_external_textures();
+        self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
+        self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
+        self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
+        self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+        self.runtime
+            .asset_hub_mut()
+            .set_tile_atlas_gpu_backed(false);
+        self.theme_driver.invalidate_uploaded();
+        self.runtime.clear_icon_atlas();
+        self.runtime.request_full_rebuild();
+        self.uploaded_scene_revision = None;
+
+        let (width, height) = match self.renderer.take() {
+            Some(old_renderer) => {
+                let size = old_renderer.size();
+                old_renderer.gpu.wait_idle();
+                old_renderer.destroy();
+                size
+            }
+            None => return Err("offscreen renderer already destroyed".to_string()),
+        };
+
+        let mut renderer = Renderer::new_shared(Arc::clone(&gpu), width.max(1), height.max(1))
+            .map_err(|e| e.to_string())?;
+        let atlases = match AtlasSet::new(&renderer.gpu, 64) {
+            Ok(a) => Arc::new(a),
+            Err(e) => {
+                let msg = e.to_string();
+                renderer.destroy();
+                return Err(msg);
+            }
+        };
+        if let Err(err) = renderer.install_atlases(Arc::clone(&atlases)) {
+            renderer.destroy();
+            return Err(err.to_string());
+        }
+
+        let video_tier = renderer.video_upload_capabilities().active_tier;
+        self.runtime
+            .asset_hub_mut()
+            .set_video_upload_tier(video_tier);
+        let bc7_caps = renderer.compressed_texture_capabilities();
+        self.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
+        self.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
+        self.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+
+        self.renderer = Some(renderer);
+        self.atlases = atlases;
+        crate::window_host_core::register_all_viewport_passes(
+            &mut self.runtime,
+            self.renderer.as_mut(),
+            &self.viewport_pass_factories,
+        );
+        self.runtime.replay_mesh_viewports_after_device_lost();
+        Ok(())
     }
 
     /// 只读借用内部 [`AppRuntime`]。

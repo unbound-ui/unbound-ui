@@ -392,6 +392,179 @@ mod l3_offscreen {
     }
 
     #[test]
+    fn l3_offscreen_viewport_pass_factory_device_lost_recovery_order_and_first_frame_pixels() {
+        use std::sync::Mutex;
+        use unbound_gpu::{GpuError, ViewportDeviceContext};
+
+        #[derive(Debug)]
+        struct LifecycleViewportPass {
+            id: ViewportId,
+            generation: u32,
+            clear_color: [f32; 4],
+            scratch_buf: Option<ash::vk::Buffer>,
+            events: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl CustomViewportPass for LifecycleViewportPass {
+            fn viewport_id(&self) -> ViewportId {
+                self.id
+            }
+
+            fn render_pass_desc(&self) -> ViewportRenderPassDesc {
+                let mut desc = ViewportRenderPassDesc::new(self.id);
+                desc.clear_color = self.clear_color;
+                desc
+            }
+
+            fn on_attach(&mut self, dev: &ViewportDeviceContext<'_>) -> Result<(), GpuError> {
+                let info = ash::vk::BufferCreateInfo::default()
+                    .size(256)
+                    .usage(ash::vk::BufferUsageFlags::UNIFORM_BUFFER)
+                    .sharing_mode(ash::vk::SharingMode::EXCLUSIVE);
+                // SAFETY: `dev.device` 在宿主生命周期内有效，创建的缓冲在 `on_detach` 中配对销毁。
+                let buf =
+                    unsafe { dev.device.create_buffer(&info, None) }.map_err(GpuError::Vulkan)?;
+                dev.with_single_time_cmd(|_device, _cmd| Ok(()))?;
+                self.scratch_buf = Some(buf);
+                self.events.lock().expect("lock").push(format!(
+                    "attach:{}:{}",
+                    self.id.raw(),
+                    self.generation
+                ));
+                Ok(())
+            }
+
+            fn on_detach(&mut self, dev: &ViewportDeviceContext<'_>) {
+                if let Some(buf) = self.scratch_buf.take() {
+                    // SAFETY: `buf` 由同一逻辑设备在 `on_attach` 中创建且尚未销毁。
+                    unsafe { dev.device.destroy_buffer(buf, None) };
+                }
+                self.events.lock().expect("lock").push(format!(
+                    "detach:{}:{}",
+                    self.id.raw(),
+                    self.generation
+                ));
+            }
+
+            fn record_pass(&mut self, _ctx: &ViewportPassContext<'_>) {}
+        }
+
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let gen1 = Arc::new(AtomicU32::new(0));
+        let gen2 = Arc::new(AtomicU32::new(0));
+
+        let mut harness = match OffscreenTestHarness::try_new(Viewport3dApp, 320, 240) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping L3 DeviceLost viewport pass recovery test: {reason}");
+                return;
+            }
+            Err(err) => panic!("unexpected L3 init error: {err}"),
+        };
+
+        let events_1 = Arc::clone(&events);
+        let gen1_ref = Arc::clone(&gen1);
+        harness = harness
+            .with_viewport_pass_factory(move || {
+                let generation = gen1_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                let clear_color = if generation == 1 {
+                    [0.10, 0.80, 0.20, 1.0]
+                } else {
+                    [0.15, 0.35, 0.92, 1.0]
+                };
+                Box::new(LifecycleViewportPass {
+                    id: ViewportId::new(1),
+                    generation,
+                    clear_color,
+                    scratch_buf: None,
+                    events: Arc::clone(&events_1),
+                })
+            })
+            .expect("register factory 1");
+
+        let events_2 = Arc::clone(&events);
+        let gen2_ref = Arc::clone(&gen2);
+        harness = harness
+            .with_viewport_pass_factory(move || {
+                let generation = gen2_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                Box::new(LifecycleViewportPass {
+                    id: ViewportId::new(2),
+                    generation,
+                    clear_color: [0.85, 0.25, 0.15, 1.0],
+                    scratch_buf: None,
+                    events: Arc::clone(&events_2),
+                })
+            })
+            .expect("register factory 2");
+
+        // 恢复前：第 1 帧注册视口槽位并渲染离屏目标，第 2 帧完成主 UI 合成。
+        harness.step_frames(2, 1.0 / 60.0);
+        let px_before = harness.last_frame().expect("frame before").pixel(80, 60);
+        assert!(
+            px_before[1] > px_before[2] && px_before[1] > 120,
+            "expected green 3D viewport pixel before DeviceLost, got {px_before:?}"
+        );
+
+        // 模拟 DeviceLost 恢复：必须先对旧设备全部 Pass 执行 on_detach，再重建并重放工厂触发 on_attach。
+        harness
+            .simulate_device_lost_recovery()
+            .expect("simulate DeviceLost recovery");
+
+        let log = events.lock().expect("lock").clone();
+        let detach_positions: Vec<usize> = log
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.starts_with("detach:").then_some(i))
+            .collect();
+        let reattach_positions: Vec<usize> = log
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.ends_with(":2").then_some(i))
+            .collect();
+        assert_eq!(
+            detach_positions.len(),
+            2,
+            "all registered passes must receive on_detach before device teardown: {log:?}"
+        );
+        assert_eq!(
+            reattach_positions.len(),
+            2,
+            "all registered factories must be replayed with on_attach after rebuild: {log:?}"
+        );
+        assert!(
+            detach_positions
+                .iter()
+                .all(|d| reattach_positions.iter().all(|a| d < a)),
+            "all on_detach callbacks must finish before post-recovery on_attach: {log:?}"
+        );
+
+        // 恢复后首帧：验证离屏回读像素直接恢复为第二代蓝色清屏。
+        let _ = harness.render_frame(1.0 / 60.0).expect("first frame after");
+        {
+            let (_, renderer) = harness.runtime_and_renderer_mut();
+            let rb = renderer
+                .expect("renderer")
+                .readback_viewport_rgba8(ViewportId::new(1))
+                .expect("first-frame readback after DeviceLost");
+            let px_rb = &rb.rgba8[0..4];
+            assert!(
+                px_rb[2] > px_rb[1] && px_rb[2] > 200,
+                "expected blue offscreen readback on first frame after DeviceLost, got {px_rb:?}"
+            );
+        }
+
+        // 随后一帧：验证主 UI 合成画布同步呈现第二代蓝色 3D 视口像素。
+        let composited = harness
+            .render_frame(1.0 / 60.0)
+            .expect("composited frame after");
+        let px_after = composited.pixel(80, 60);
+        assert!(
+            px_after[2] > px_after[1] && px_after[2] > 140,
+            "expected blue composited 3D viewport pixel after DeviceLost, got {px_after:?}"
+        );
+    }
+
+    #[test]
     fn l3_offscreen_supports_parallel_threads_without_device_conflict() {
         let handles: Vec<_> = (0..3)
             .map(|_| {

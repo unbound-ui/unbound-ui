@@ -352,6 +352,22 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 **轻量网格表面着色（Lightweight Mesh Surface Shading）**：
 `MeshViewportRenderer` 基于 Uniform Buffer 提供的单网格调试着色能力（含轻量 GGX 粗糙度/金属度、可调主光、背景渐变、主/次自适应网格及单槽 Albedo/MatCap 采样），明确不含多贴图 PBR 材质图或场景阴影管线。
 *避免使用*：完整 PBR 管线、通用材质系统
+
+**视口设备上下文（ViewportDeviceContext）**：
+宿主在 `CustomViewportPass::on_attach` / `on_detach` 生命周期回调期间向自定义 3D Pass 提供的受控 Vulkan 设备视图，提供只读 `ash::Instance`/`PhysicalDevice`/`Device`、队列族索引、管线缓存、并发帧数（`frames_in_flight`）以及内部持锁封装的一次性命令提交入口 `with_single_time_cmd`。它严禁裸露 `vk::Queue`、`Swapchain` 或宿主主命令池。
+*避免使用*：裸设备上下文、Vulkan 队列句柄
+
+**视口帧上下文信息（ViewportFrameInfo）**：
+宿主在每帧 `pre_render` 与 `record_pass` 阶段传入的单帧只读元数据（`frame_index`、`frame_slot`、`completed_generation`、`bindless_set`），用于驱动多帧缓冲槽位轮转、基于已完成代次的无停顿延迟回收，以及只读采样宿主 Bindless 纹理集。
+*避免使用*：帧同步令牌、全局帧状态
+
+**视口色彩空间（ViewportColorSpace）**：
+`ViewportRenderPassDesc` 声明的离屏颜色附件编码契约，默认 `SrgbEncodedUnorm8`（`R8G8B8A8_UNORM` 承载 sRGB 编码像素，与主 UI 合成通道直采对齐），并预留 `LinearRgba16F` 供后续扩展消费；外部 Pass 负责在离屏阶段完成色调映射与色彩编码，宿主合成层不隐式插入 sRGB 转换。
+*避免使用*：色彩格式枚举、Gamma 开关
+
+**预渲染阶段（pre_render）**：
+`CustomViewportPass` 的两阶段录制契约中位于 `vkCmdBeginRendering` 之前的受控录制钩子，用于执行计算着色器、阴影贴图、Staging 拷贝与图像布局屏障等不可在 RenderPass 内录制的 GPU 工作；随后由宿主推进附件屏障并进入 `record_pass`。
+*避免使用*：前向钩子、渲染前回调
 ## 动态视频帧与视频表面
 
 **视频表面（Video Surface）**：
