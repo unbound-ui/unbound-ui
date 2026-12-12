@@ -80,6 +80,7 @@ const KIND_BG_BROWSE_FOLDER: u16 = 0x0028;
 const KIND_BG_SLIDESHOW_INTERVAL: u16 = 0x0029;
 const KIND_BG_SLIDESHOW_SHUFFLE: u16 = 0x002A;
 const KIND_BG_BROWSE_VIDEO: u16 = 0x002B;
+const KIND_BG_BLUR_PRESET: u16 = 0x002C;
 const KIND_UI_SCALE_STEP: u16 = 0x0030;
 const KIND_UI_SCALE_PRESET: u16 = 0x0031;
 const KIND_UI_FONT_PRESET: u16 = 0x0032;
@@ -204,6 +205,8 @@ pub const SETTINGS_SELECT_UPDATE_CHANNEL_KEY: u64 =
 /// 表面材质风格下拉选择框确定性键。
 pub const SETTINGS_SELECT_SURFACE_STYLE_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 22 << 16);
+/// 自定义媒体背景模糊强度下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_BLUR_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 23 << 16);
 /// 强调色折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 1);
 const KIND_NAV_DRAWER: u16 = 0x0073;
@@ -233,6 +236,8 @@ pub const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
 pub const ANIMATION_SPEED_PRESETS: [f32; 5] = [0.0, 0.5, 1.0, 1.5, 2.0];
 /// 常用背景不透明度档位。
 pub const BG_OPACITY_PRESETS: [f32; 4] = [0.4, 0.6, 0.8, 1.0];
+/// 常用自定义媒体背景模糊强度档位（默认 `0.0` 清晰直出）。
+pub const BG_BLUR_PRESETS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 /// 常用可读性薄纱强度档位。
 pub const BG_SCRIM_PRESETS: [f32; 4] = [0.25, 0.55, 0.75, 0.9];
 /// 幻灯片切换频率预设（秒，对应 1 分钟 / 10 分钟 / 30 分钟 / 1 小时 / 6 小时 / 1 天）。
@@ -699,6 +704,11 @@ impl SettingsActionDecoder {
             bg.opacity = BG_OPACITY_PRESETS[idx];
             return Some(SettingsEvent::BackgroundChanged(bg));
         }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_BLUR_KEY, BG_BLUR_PRESETS.len()) {
+            let mut bg = state.background.clone();
+            bg.blur_strength = BG_BLUR_PRESETS[idx];
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_BG_SCRIM_KEY, BG_SCRIM_PRESETS.len()) {
             let mut bg = state.background.clone();
             bg.scrim_strength = BG_SCRIM_PRESETS[idx];
@@ -998,6 +1008,12 @@ impl SettingsActionDecoder {
                 let opacity = *BG_OPACITY_PRESETS.get(payload as usize)?;
                 let mut bg = state.background.clone();
                 bg.opacity = opacity;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_BLUR_PRESET => {
+                let blur = *BG_BLUR_PRESETS.get(payload as usize)?;
+                let mut bg = state.background.clone();
+                bg.blur_strength = blur;
                 Some(SettingsEvent::BackgroundChanged(bg))
             }
             KIND_BG_SCRIM_PRESET => {
@@ -1920,16 +1936,9 @@ fn build_preview_card_with_mode(
 ) -> SettingsPreviewCardDesc {
     let resolved_theme = state.effective_theme_kind(config.system_dark);
     let accent_color = state.resolve_accent_color(config.system_accent);
-    let effective_bg_mode = if state.background.mode == BackgroundMode::FollowDesktop
-        && state.appearance.backdrop == BackdropPreferenceKind::None
-    {
-        BackgroundMode::SolidColor
-    } else {
-        state.background.mode
-    };
     SettingsPreviewCardDesc::new(resolved_theme, accent_color)
         .with_theme_mode(theme_mode)
-        .with_background_mode(effective_bg_mode)
+        .with_background_mode(state.background.mode)
         .with_solid_color(Color::from_hex(state.background.solid_color))
         .with_transparency(config.system_transparency_enabled)
         .with_surface_style(state.appearance.surface_style)
@@ -1939,6 +1948,7 @@ fn build_preview_card_with_mode(
         .with_show_accent_on_title_bar(state.appearance.show_accent_on_title_bar)
         .with_backdrop_visual(config.preview_backdrop_visual)
         .with_blurred_backdrop_asset(config.preview_blurred_backdrop_asset)
+        .with_blur_strength(state.background.clamped_blur_strength())
         .with_scrim_strength(state.background.clamped_scrim_strength())
 }
 
@@ -2272,41 +2282,6 @@ fn render_appearance_module(
                 });
             },
         );
-
-        group.card_highlighted(
-            mix_key(mod_key, 0x103),
-            SettingsIconSlot::fluent(FluentIcon::Layers),
-            strings.backdrop_label,
-            strings.backdrop_description,
-            hl("appearance.backdrop"),
-            |right, _| {
-                let options = vec![
-                    strings.backdrop_mica.to_owned(),
-                    strings.backdrop_tabbed.to_owned(),
-                    strings.backdrop_acrylic.to_owned(),
-                    strings.backdrop_none.to_owned(),
-                ];
-                let selected = match state.appearance.backdrop {
-                    BackdropPreferenceKind::Mica => 0,
-                    BackdropPreferenceKind::Tabbed => 1,
-                    BackdropPreferenceKind::Acrylic => 2,
-                    BackdropPreferenceKind::None => 3,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_BACKDROP_KEY, desc, |idx| {
-                        let kind = match idx {
-                            1 => BackdropPreferenceKind::Tabbed,
-                            2 => BackdropPreferenceKind::Acrylic,
-                            3 => BackdropPreferenceKind::None,
-                            _ => BackdropPreferenceKind::Mica,
-                        };
-                        SettingsEvent::BackdropChanged(kind)
-                    });
-                });
-            },
-        );
     });
 
     // 强调色可动画折叠卡片（遵循 Win11 规范：折叠头内置「跟随系统 / 手动」下拉框，展开体直出响应式 48 色板与自定义 Hex）。
@@ -2555,18 +2530,38 @@ fn render_background_module(
 
         match state.background.mode {
             BackgroundMode::FollowDesktop => {
-                card.row(
+                card.row_highlighted(
                     mix_key(mod_key, 0x20),
-                    strings.background_follow_desktop,
-                    strings.background_follow_desktop_description,
-                    |_, _| {},
-                );
-                render_scrim_row(
-                    card,
-                    mix_key(mod_key, 0x21),
-                    state,
-                    strings,
-                    hl("background.scrim"),
+                    strings.backdrop_label,
+                    strings.backdrop_description,
+                    hl("appearance.backdrop"),
+                    |right, _| {
+                        let options = vec![
+                            strings.backdrop_mica.to_owned(),
+                            strings.backdrop_tabbed.to_owned(),
+                            strings.backdrop_acrylic.to_owned(),
+                            strings.backdrop_none.to_owned(),
+                        ];
+                        let selected = match state.appearance.backdrop {
+                            BackdropPreferenceKind::Mica => 0,
+                            BackdropPreferenceKind::Tabbed => 1,
+                            BackdropPreferenceKind::Acrylic => 2,
+                            BackdropPreferenceKind::None => 3,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|ui| {
+                            ui.select_action(SETTINGS_SELECT_BACKDROP_KEY, desc, |idx| {
+                                let kind = match idx {
+                                    1 => BackdropPreferenceKind::Tabbed,
+                                    2 => BackdropPreferenceKind::Acrylic,
+                                    3 => BackdropPreferenceKind::None,
+                                    _ => BackdropPreferenceKind::Mica,
+                                };
+                                SettingsEvent::BackdropChanged(kind)
+                            });
+                        });
+                    },
                 );
             }
             BackgroundMode::Picture => {
@@ -2626,6 +2621,13 @@ fn render_background_module(
                     state,
                     strings,
                     hl("background.fit"),
+                );
+                render_blur_row(
+                    card,
+                    mix_key(mod_key, 0x35),
+                    state,
+                    strings,
+                    hl("background.blur"),
                 );
                 render_opacity_row(
                     card,
@@ -2781,6 +2783,27 @@ fn render_background_module(
                     strings,
                     hl("background.fit"),
                 );
+                render_blur_row(
+                    card,
+                    mix_key(mod_key, 0x54),
+                    state,
+                    strings,
+                    hl("background.blur"),
+                );
+                render_opacity_row(
+                    card,
+                    mix_key(mod_key, 0x55),
+                    state,
+                    strings,
+                    hl("background.scrim"),
+                );
+                render_scrim_row(
+                    card,
+                    mix_key(mod_key, 0x56),
+                    state,
+                    strings,
+                    hl("background.scrim"),
+                );
             }
             BackgroundMode::Video => {
                 let current_video = state
@@ -2815,6 +2838,13 @@ fn render_background_module(
                     state,
                     strings,
                     hl("background.fit"),
+                );
+                render_blur_row(
+                    card,
+                    mix_key(mod_key, 0x64),
+                    state,
+                    strings,
+                    hl("background.blur"),
                 );
                 render_opacity_row(
                     card,
@@ -2879,6 +2909,43 @@ fn render_fit_row(
                         5 => BackgroundFit::Span,
                         _ => BackgroundFit::Fill,
                     };
+                    SettingsEvent::BackgroundChanged(next_bg)
+                });
+            });
+        },
+    );
+}
+
+/// 渲染自定义媒体背景模糊强度预设调节行（Win11 下拉菜单，默认 `0%` 清晰直出）。
+fn render_blur_row(
+    card: &mut unbound_app::SettingsCard<'_, '_>,
+    row_key: u64,
+    state: &SettingsState,
+    strings: &SettingsStrings,
+    highlighted: bool,
+) {
+    let current_pct = (state.background.clamped_blur_strength() * 100.0).round() as u32;
+    card.row_highlighted(
+        row_key,
+        strings.background_blur_label,
+        format!("{current_pct}%"),
+        highlighted,
+        |right, _| {
+            let options: Vec<String> = BG_BLUR_PRESETS
+                .iter()
+                .map(|&v| format!("{}%", (v * 100.0).round() as u32))
+                .collect();
+            let selected =
+                nearest_preset_index(&BG_BLUR_PRESETS, state.background.clamped_blur_strength());
+            let mut desc = SelectDesc::new(Rect::ZERO, options);
+            desc.initial_selection = Some(selected);
+            let base_bg = state.background.clone();
+            right.unscoped(|ui| {
+                ui.select_action(SETTINGS_SELECT_BG_BLUR_KEY, desc, move |idx| {
+                    let mut next_bg = base_bg.clone();
+                    if let Some(&val) = BG_BLUR_PRESETS.get(idx) {
+                        next_bg.blur_strength = val;
+                    }
                     SettingsEvent::BackgroundChanged(next_bg)
                 });
             });
@@ -5043,7 +5110,7 @@ mod tests {
         assert_eq!(
             ev,
             Some(SettingsEvent::ModuleNavigated {
-                module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+                module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
                 subpage_id: None,
             })
         );
@@ -5367,5 +5434,25 @@ mod tests {
                 ))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn build_preview_card_passes_real_mode_backdrop_and_blur_without_solid_color_spoof() {
+        let mut state = SettingsState::default();
+        state.background.mode = BackgroundMode::FollowDesktop;
+        state.appearance.backdrop = BackdropPreferenceKind::None;
+        state.background.solid_color = 0xFF_00AA;
+        let config = super::SettingsViewConfig::default();
+
+        let desc = super::build_preview_card(&config, &state);
+        assert_eq!(desc.background_mode, BackgroundMode::FollowDesktop);
+        assert_eq!(desc.backdrop_kind, BackdropPreferenceKind::None);
+        assert_eq!(desc.blur_strength, 0.0);
+
+        state.background.mode = BackgroundMode::Slideshow;
+        state.background.blur_strength = 0.75;
+        let media_desc = super::build_preview_card(&config, &state);
+        assert_eq!(media_desc.background_mode, BackgroundMode::Slideshow);
+        assert!((media_desc.blur_strength - 0.75).abs() < 1e-6);
     }
 }

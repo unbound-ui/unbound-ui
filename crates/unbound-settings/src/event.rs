@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use unbound_math::Rect;
 use unbound_theme::{
-    BackgroundMode, BackgroundSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
-    SurfaceStyle, ThemeKind, ThemePreference,
+    BackgroundSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, SurfaceStyle,
+    ThemePreference,
 };
 use unbound_widgets::{PersistKey, ScrollPersistence, ScrollableArea};
 
@@ -19,7 +19,7 @@ use super::module::{BuiltinSettingsModule, SettingsModuleId};
 use super::search::SettingsSearchHit;
 use super::state::{
     AccentMode, BackdropPreferenceKind, NetworkProfileMode, NetworkSettingsState, SettingsState,
-    UpdateChannel, backdrop_preference_to_window_backdrop,
+    UpdateChannel,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -445,15 +445,9 @@ pub fn apply_settings_to_context(
             ctx.set_system_accent(Some(unbound_math::Color::from_hex(rgb & 0x00FF_FFFF)));
         }
     }
-    // 遵循 ADR-0085：不从用户外观设置写入只读 OS `transparency_enabled` 闸门，
-    // 仅在只读 OS 透明开启且非高对比度主题时放行窗口后景，同时将用户表面材质同步到上下文。
-    let allow_backdrop_transparency = ctx.transparency_enabled()
-        && ctx.theme != ThemeKind::HighContrast
-        && state.background.mode == BackgroundMode::FollowDesktop;
-    let target_backdrop = backdrop_preference_to_window_backdrop(
-        state.appearance.backdrop,
-        allow_backdrop_transparency,
-    );
+    // 遵循 ADR-0085 与 ADR-0091：不从用户外观设置写入只读 OS `transparency_enabled` 闸门，
+    // 通过统一纯函数解析运行期有效窗口后景（非 FollowDesktop 时挂起为 None 且不篡改持久化偏好）。
+    let target_backdrop = state.effective_window_backdrop(ctx.theme, ctx.transparency_enabled());
     ctx.set_surface_style(state.appearance.surface_style);
     ctx.set_backdrop(Some(target_backdrop));
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
