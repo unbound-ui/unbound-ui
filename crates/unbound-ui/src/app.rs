@@ -3858,6 +3858,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
     };
     ctx.set_scale_osd_config(config.scale_osd);
     ctx.pending_ops.clear();
+    let viewport_pass_factories = collect_app_viewport_pass_factories(&mut app);
     let host = RunnerHost {
         app,
         ctx,
@@ -3913,7 +3914,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         console_drawer_rect: Rect::ZERO,
         console_drawer_content_height: 0.0,
         console_drawer_viewport_height: 0.0,
-        viewport_pass_factories: collect_app_viewport_pass_factories(&mut app),
+        viewport_pass_factories,
     };
 
     window

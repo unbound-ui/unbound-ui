@@ -30,18 +30,20 @@ impl CustomViewportPass for FacadeTestViewportPass {
 
     fn on_attach(&mut self, dev: &ViewportDeviceContext<'_>) -> Result<(), unbound_gpu::GpuError> {
         assert!(dev.frames_in_flight >= 2);
-        self.events
-            .lock()
-            .expect("lock")
-            .push(format!("attach:{}:{}", self.id.raw(), self.generation));
+        self.events.lock().expect("lock").push(format!(
+            "attach:{}:{}",
+            self.id.raw(),
+            self.generation
+        ));
         Ok(())
     }
 
     fn on_detach(&mut self, _dev: &ViewportDeviceContext<'_>) {
-        self.events
-            .lock()
-            .expect("lock")
-            .push(format!("detach:{}:{}", self.id.raw(), self.generation));
+        self.events.lock().expect("lock").push(format!(
+            "detach:{}:{}",
+            self.id.raw(),
+            self.generation
+        ));
     }
 
     fn record_pass(&mut self, _ctx: &ViewportPassContext<'_>) {}

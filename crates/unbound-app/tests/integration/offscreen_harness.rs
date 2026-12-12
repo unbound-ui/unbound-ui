@@ -423,13 +423,14 @@ mod l3_offscreen {
                     .sharing_mode(ash::vk::SharingMode::EXCLUSIVE);
                 // SAFETY: `dev.device` 在宿主生命周期内有效，创建的缓冲在 `on_detach` 中配对销毁。
                 let buf = unsafe { dev.device.create_buffer(&info, None) }
-                    .map_err(|err| GpuError::Vulkan(format!("create_buffer failed: {err}")))?;
-                dev.with_single_time_cmd(|_cmd| Ok(()))?;
+                    .map_err(GpuError::Vulkan)?;
+                dev.with_single_time_cmd(|_device, _cmd| Ok(()))?;
                 self.scratch_buf = Some(buf);
-                self.events
-                    .lock()
-                    .expect("lock")
-                    .push(format!("attach:{}:{}", self.id.raw(), self.generation));
+                self.events.lock().expect("lock").push(format!(
+                    "attach:{}:{}",
+                    self.id.raw(),
+                    self.generation
+                ));
                 Ok(())
             }
 
@@ -438,10 +439,11 @@ mod l3_offscreen {
                     // SAFETY: `buf` 由同一逻辑设备在 `on_attach` 中创建且尚未销毁。
                     unsafe { dev.device.destroy_buffer(buf, None) };
                 }
-                self.events
-                    .lock()
-                    .expect("lock")
-                    .push(format!("detach:{}:{}", self.id.raw(), self.generation));
+                self.events.lock().expect("lock").push(format!(
+                    "detach:{}:{}",
+                    self.id.raw(),
+                    self.generation
+                ));
             }
 
             fn record_pass(&mut self, _ctx: &ViewportPassContext<'_>) {}
