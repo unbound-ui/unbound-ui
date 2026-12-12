@@ -307,6 +307,12 @@ pub(crate) enum VulkanWaitStrategy {
 }
 
 /// 每窗 GPU 资源同步上下文：借用单窗运行器或多窗上下文的资产与渲染状态以执行共享 Ops 管线。
+/// 已登记的 3D 视口自定义 Pass 工厂条目（附带可选逻辑视口 ID 以支持运行期按 ID 注销）。
+pub(crate) struct RegisteredViewportPassFactory {
+    pub(crate) id: Option<unbound_gpu::ViewportId>,
+    pub(crate) factory: crate::window_runner::ViewportPassFactory,
+}
+
 pub(crate) struct WindowGpuOpsContext<'a, A: Application> {
     pub(crate) runtime: &'a mut AppRuntime<A>,
     pub(crate) renderer: &'a mut Option<Renderer>,
@@ -314,6 +320,7 @@ pub(crate) struct WindowGpuOpsContext<'a, A: Application> {
     pub(crate) blur_tracker: &'a mut unbound_gpu::TextureBlurSlotTracker,
     pub(crate) bc7_fallback_pages: &'a mut FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     pub(crate) bc7_fallback_standalone: &'a mut FxHashMap<AssetId, u32>,
+    pub(crate) viewport_pass_factories: &'a mut Vec<RegisteredViewportPassFactory>,
 }
 
 impl<A: Application> WindowGpuOpsContext<'_, A> {
@@ -874,9 +881,13 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         let Some(renderer) = self.renderer.as_mut() else {
             return false;
         };
+        let (pass_device_lost, mut slot_changed) =
+            apply_viewport_pass_ops(self.runtime, renderer, self.viewport_pass_factories);
+        if pass_device_lost {
+            return true;
+        }
         let mesh_ops = self.runtime.drain_mesh_viewport_ops();
         let mut active_ids = HashSet::with_capacity(entries.len());
-        let mut slot_changed = false;
         let mut awaiting_first_render = false;
         for op in mesh_ops {
             match op {
@@ -1403,13 +1414,16 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
 pub(crate) fn register_viewport_pass_factory<A: Application>(
     runtime: &mut AppRuntime<A>,
     renderer: Option<&mut Renderer>,
-    factories: &mut Vec<crate::window_runner::ViewportPassFactory>,
+    factories: &mut Vec<RegisteredViewportPassFactory>,
     factory: impl Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync + 'static,
 ) {
     let boxed: crate::window_runner::ViewportPassFactory = Box::new(factory);
+    let mut resolved_id = None;
     if let Some(renderer) = renderer {
         let pass = boxed();
         let viewport_id = pass.viewport_id();
+        resolved_id = Some(viewport_id);
+        factories.retain(|entry| entry.id != Some(viewport_id));
         match renderer.register_viewport_pass(pass) {
             Ok(_slot) => {
                 let committed = renderer.viewport_bindless_slot(viewport_id);
@@ -1422,20 +1436,84 @@ pub(crate) fn register_viewport_pass_factory<A: Application>(
             }
         }
     }
-    factories.push(boxed);
+    factories.push(RegisteredViewportPassFactory {
+        id: resolved_id,
+        factory: boxed,
+    });
+}
+
+/// 排空并应用由 [`AppRuntime::register_viewport_pass_factory`] / [`AppRuntime::unregister_viewport_pass`]
+/// 入队的动态自定义 3D 视口 Pass 生命周期操作。返回 `(device_lost, slot_changed)`。
+pub(crate) fn apply_viewport_pass_ops<A: Application>(
+    runtime: &mut AppRuntime<A>,
+    renderer: &mut Renderer,
+    factories: &mut Vec<RegisteredViewportPassFactory>,
+) -> (bool, bool) {
+    let ops = runtime.drain_viewport_pass_ops();
+    let mut slot_changed = false;
+    for op in ops {
+        match op {
+            crate::ViewportPassOp::RegisterFactory { id, factory } => {
+                let pass = factory();
+                let actual_id = pass.viewport_id();
+                factories.retain(|entry| entry.id != Some(id) && entry.id != Some(actual_id));
+                match renderer.register_viewport_pass(pass) {
+                    Ok(_slot) => {
+                        let committed = renderer.viewport_bindless_slot(actual_id);
+                        if runtime.viewport_3d_slot(actual_id) != committed {
+                            slot_changed = true;
+                        }
+                        runtime.commit_viewport_3d_slot(actual_id, committed);
+                        factories.push(RegisteredViewportPassFactory {
+                            id: Some(actual_id),
+                            factory,
+                        });
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[unbound-app] Could not register dynamic 3D viewport pass {actual_id:?}: {error:?}"
+                        );
+                        factories.push(RegisteredViewportPassFactory {
+                            id: Some(actual_id),
+                            factory,
+                        });
+                        if is_device_lost(&error) {
+                            return (true, slot_changed);
+                        }
+                    }
+                }
+            }
+            crate::ViewportPassOp::Unregister { id } => {
+                factories.retain(|entry| entry.id != Some(id));
+                if runtime.viewport_3d_slot(id).is_some() {
+                    slot_changed = true;
+                }
+                runtime.commit_viewport_3d_slot(id, None);
+                if let Err(error) = renderer.unregister_viewport_pass(id) {
+                    eprintln!(
+                        "[unbound-app] Could not unregister dynamic 3D viewport pass {id:?}: {error:?}"
+                    );
+                    if is_device_lost(&error) {
+                        return (true, slot_changed);
+                    }
+                }
+            }
+        }
+    }
+    (false, slot_changed)
 }
 
 /// 将所有已登记的 3D 视口通道工厂重新注册到当前渲染器（首帧离屏渲染完成前不提前暴露槽位）。
 pub(crate) fn register_all_viewport_passes<A: Application>(
     runtime: &mut AppRuntime<A>,
     renderer: Option<&mut Renderer>,
-    factories: &[crate::window_runner::ViewportPassFactory],
+    factories: &[RegisteredViewportPassFactory],
 ) {
     let Some(renderer) = renderer else {
         return;
     };
-    for factory in factories {
-        let pass = factory();
+    for entry in factories {
+        let pass = (entry.factory)();
         let viewport_id = pass.viewport_id();
         match renderer.register_viewport_pass(pass) {
             Ok(_slot) => {

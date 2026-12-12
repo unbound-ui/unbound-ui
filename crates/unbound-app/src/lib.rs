@@ -13766,6 +13766,17 @@ enum PendingMeshViewportOp {
     },
 }
 
+/// 宿主渲染器消费的动态自定义 3D 视口 Pass 生命周期命令。
+pub(crate) enum ViewportPassOp {
+    /// 动态注册或替换指定视口的自定义 Pass 工厂。
+    RegisterFactory {
+        id: unbound_gpu::ViewportId,
+        factory: crate::window_runner::ViewportPassFactory,
+    },
+    /// 注销指定视口的自定义 Pass 并从设备恢复重放表中移除。
+    Unregister { id: unbound_gpu::ViewportId },
+}
+
 /// 挂起等待主渲染器同步执行的内置 3D 网格视口命令。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MeshViewportOp {
@@ -14103,6 +14114,8 @@ pub struct AppRuntime<A: Application> {
     deferred_bc7_ops: Vec<Bc7GpuOp>,
     /// 无 GPU 消费方逻辑推进暂存的瓦片图集操作队列。
     deferred_tile_atlas_ops: Vec<TileAtlasOp>,
+    /// 运行期动态排队的自定义 3D 视口 Pass 注册与注销队列（由宿主帧同步排空）。
+    pending_viewport_pass_ops: Vec<ViewportPassOp>,
     force_rebuild: bool,
     world: UiWorld,
     layout: LayoutEngine,
@@ -14450,6 +14463,7 @@ impl<A: Application> AppRuntime<A> {
             deferred_managed_external_texture_ops: Vec::new(),
             deferred_bc7_ops: Vec::new(),
             deferred_tile_atlas_ops: Vec::new(),
+            pending_viewport_pass_ops: Vec::new(),
             force_rebuild: true,
             world: UiWorld::new(),
             layout: LayoutEngine::new(),
@@ -17443,6 +17457,32 @@ impl<A: Application> AppRuntime<A> {
         self.mesh_viewport_ops
             .push(MeshViewportOp::Unregister { id });
         self.mark(DirtyFlags::PAINT);
+    }
+
+    /// 在运行期动态注册指定 3D 视口的自定义 [`CustomViewportPass`] 工厂（单窗、多窗与离屏宿主通用，且自动参与 `DeviceLost` 确定性重放）。
+    pub fn register_viewport_pass_factory(
+        &mut self,
+        id: unbound_gpu::ViewportId,
+        factory: impl Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync + 'static,
+    ) {
+        self.pending_viewport_pass_ops
+            .push(ViewportPassOp::RegisterFactory {
+                id,
+                factory: Box::new(factory),
+            });
+        self.mark(DirtyFlags::PAINT);
+    }
+
+    /// 在运行期动态注销指定 3D 视口的自定义 [`CustomViewportPass`]，触发 `on_detach` 并从 `DeviceLost` 重放列表移除。
+    pub fn unregister_viewport_pass(&mut self, id: unbound_gpu::ViewportId) {
+        self.pending_viewport_pass_ops
+            .push(ViewportPassOp::Unregister { id });
+        self.mark(DirtyFlags::PAINT);
+    }
+
+    /// 排空本帧排队的动态自定义 3D 视口 Pass 注册与注销操作。
+    pub(crate) fn drain_viewport_pass_ops(&mut self) -> Vec<ViewportPassOp> {
+        core::mem::take(&mut self.pending_viewport_pass_ops)
     }
 
     /// 将应用通过 [`AppContext`] 排队的 3D 网格视口命令与渲染倍率覆写同步回运行时队列及影子表。

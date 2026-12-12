@@ -535,7 +535,7 @@ pub struct WindowedRunner<A: Application> {
     /// 软光栅窗口在本次可见周期内是否已完成首次 DWM 重定向表面提交。
     software_surface_committed: bool,
     /// 已注册的 3D 视口自定义渲染通道工厂集合（建窗初始化与设备恢复后自动重注册）。
-    viewport_pass_factories: Vec<ViewportPassFactory>,
+    viewport_pass_factories: Vec<crate::window_host_core::RegisteredViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
     ime_allowed: Option<bool>,
     /// 缓存最近一次同步到原生窗口的 IME 物理光标区，用于去重与仲裁显式覆盖。
@@ -926,7 +926,11 @@ impl<A: Application> WindowedRunner<A> {
         mut self,
         factory: impl Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync + 'static,
     ) -> Self {
-        self.viewport_pass_factories.push(Box::new(factory));
+        self.viewport_pass_factories
+            .push(crate::window_host_core::RegisteredViewportPassFactory {
+                id: None,
+                factory: Box::new(factory),
+            });
         self
     }
 
@@ -939,6 +943,7 @@ impl<A: Application> WindowedRunner<A> {
             blur_tracker: &mut self.blur_tracker,
             bc7_fallback_pages: &mut self.bc7_fallback_pages,
             bc7_fallback_standalone: &mut self.bc7_fallback_standalone,
+            viewport_pass_factories: &mut self.viewport_pass_factories,
         }
     }
 
