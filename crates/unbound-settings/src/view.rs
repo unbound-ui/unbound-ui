@@ -2187,14 +2187,16 @@ pub fn render_builtin_module_cards_with_hooks(
 }
 
 /// 渲染外观模块 4 卡片横向单选主题预览选择器（严格顺序：深色 / 浅色 / 高对比 / 跟随系统，窄屏自动折行）。
-fn render_theme_preview_card_selector(
+///
+/// 供内置外观模块（[`BuiltinSettingsModule::Appearance`]）与需要独立挂载主题预览选择器的下游设置页直接复用。
+pub fn render_theme_preview_card_selector(
     col: &mut ViewBuilder<'_>,
     mod_key: u64,
     config: &SettingsViewConfig<'_>,
     state: &SettingsState,
-    strings: &SettingsStrings,
     highlighted: bool,
 ) {
+    let strings = SettingsStrings::for_locale(config.locale);
     let selector_key = mix_key(mod_key, 0x100);
     let (border_token, border_width) = if highlighted {
         (Token::PRIMARY, 2.0)
@@ -2378,14 +2380,7 @@ fn render_appearance_module(
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    render_theme_preview_card_selector(
-        col,
-        mod_key,
-        config,
-        state,
-        strings,
-        hl("appearance.theme"),
-    );
+    render_theme_preview_card_selector(col, mod_key, config, state, hl("appearance.theme"));
 
     // 表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
     col.settings_card_group(mix_key(mod_key, 0x10), |group| {

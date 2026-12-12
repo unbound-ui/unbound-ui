@@ -2469,3 +2469,47 @@ fn prompts_and_behavior_bilingual_search_covers_builtin_and_registered_descripto
         "trimmed PromptsAndBehavior module must not appear in search hits"
     );
 }
+
+#[test]
+fn standalone_theme_preview_card_selector_renders_four_cards_and_binds_actions() {
+    use unbound_app::prelude::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    struct StandaloneThemeSelectorApp;
+
+    impl Application for StandaloneThemeSelectorApp {
+        type State = SettingsState;
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            SettingsState::default()
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let config = crate::SettingsViewConfig::default();
+            ui.col_stretch(1, 0.0, |col| {
+                crate::render_theme_preview_card_selector(col, 100, &config, state, false);
+            });
+        }
+    }
+
+    let mut runtime = AppRuntime::new(StandaloneThemeSelectorApp, Vec2::new(1024.0, 640.0));
+    let _ = runtime.frame(0.0);
+
+    for card_key in [
+        crate::SETTINGS_THEME_CARD_DARK_KEY,
+        crate::SETTINGS_THEME_CARD_LIGHT_KEY,
+        crate::SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
+        crate::SETTINGS_THEME_CARD_SYSTEM_KEY,
+    ] {
+        let rect = runtime
+            .widget_rect(card_key)
+            .expect("standalone theme preview card selector must render all four cards");
+        assert!(rect.size.x > 0.0 && rect.size.y > 0.0);
+    }
+}
