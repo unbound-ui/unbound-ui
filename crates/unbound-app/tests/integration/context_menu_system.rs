@@ -107,7 +107,7 @@ fn runtime_keep_open_switch_stays_open_while_regular_leaf_dismisses() {
     // 1. 点击第 0 项（Switch，keep_open = true）：菜单保持打开，状态翻转。
     let switch_pos = Vec2::new(
         menu_desc.rect.origin.x + 60.0,
-        menu_desc.rect.origin.y + 4.0 + 16.0,
+        menu_desc.rect.origin.y + MENU_PANEL_PADDING + CONTEXT_MENU_ITEM_HEIGHT * 0.5,
     );
     rt.pointer_move(switch_pos);
     rt.pointer_down(switch_pos, PointerButton::Left);
@@ -127,10 +127,14 @@ fn runtime_keep_open_switch_stays_open_while_regular_leaf_dismisses() {
         "overlay must remain mounted after keep_open click"
     );
 
-    // 2. 点击第 2 项（普通 Action，跨过 32px 第 0 项与 9px 分隔符）：触发执行并自动解散菜单。
+    // 2. 点击第 2 项（普通 Action，跨过第 0 项与分隔符）：触发执行并自动解散菜单。
     let run_pos = Vec2::new(
         menu_desc.rect.origin.x + 60.0,
-        menu_desc.rect.origin.y + 4.0 + 32.0 + 9.0 + 16.0,
+        menu_desc.rect.origin.y
+            + MENU_PANEL_PADDING
+            + CONTEXT_MENU_ITEM_HEIGHT
+            + MENU_SEPARATOR_HEIGHT
+            + CONTEXT_MENU_ITEM_HEIGHT * 0.5,
     );
     rt.pointer_move(run_pos);
     rt.pointer_down(run_pos, PointerButton::Left);
@@ -637,7 +641,7 @@ fn transient_hover_child_right_click_context_menu_does_not_flicker_and_activates
         "context menu must expose mounted level rect"
     );
     let menu_rect = level_rects[0];
-    let first_item_y = menu_rect.origin.y + 4.0 + 16.0;
+    let first_item_y = menu_rect.origin.y + MENU_PANEL_PADDING + CONTEXT_MENU_ITEM_HEIGHT * 0.5;
 
     // 4. 指针移入菜单项并连续推进多帧：瞬态子节点卸载，但菜单每帧稳定存活且零意外关闭。
     for step in 0..5u32 {
@@ -1168,4 +1172,317 @@ fn runtime_context_menu_slider_drag_outside_keeps_open_and_commits_on_release() 
         count_after_esc,
         "Escape must clear active slider capture so subsequent pointer events do not fire"
     );
+}
+
+const BG_TIP_BTN_KEY: u64 = 0xB010;
+const TIP_MENU_KEY: u64 = 0xC020;
+
+struct ContextMenuTooltipApp {
+    service: ContextMenuService,
+    keep_open_toggled: bool,
+    submenu_leaf_clicks: usize,
+    quick_clicks: usize,
+}
+
+impl ContextMenuTooltipApp {
+    fn new() -> Self {
+        let mut service = ContextMenuService::new();
+        let quick = vec![
+            MenuQuickAction::new("qa.cut", "Cut", WidgetIcon::None)
+                .with_tooltip("Cut selected items (Ctrl+X)"),
+            MenuQuickAction::new("qa.copy", "Copy", WidgetIcon::None)
+                .with_tooltip("Copy selected items (Ctrl+C)"),
+        ];
+        let items = vec![
+            MenuItem::switch("opt.keep", "Keep open option", false)
+                .with_tooltip("Toggle without dismissing the context menu"),
+            MenuItem::action("View options")
+                .with_id("sub.view")
+                .with_tooltip("Configure view layout")
+                .with_submenu(vec![
+                    MenuItem::action("Compact density")
+                        .with_id("sub.compact")
+                        .with_tooltip("Reduce vertical row spacing"),
+                ]),
+            MenuItem::action("Sort options")
+                .with_id("sub.sort")
+                .with_tooltip("Configure sort order")
+                .with_submenu(vec![
+                    MenuItem::action("Sort by name")
+                        .with_id("sub.sort_name")
+                        .with_tooltip("Order items alphabetically"),
+                ]),
+        ];
+        let _ = service.open_with_quick_actions(
+            Vec2::new(40.0, 40.0),
+            BG_TIP_BTN_KEY,
+            None,
+            quick,
+            items,
+        );
+        Self {
+            service,
+            keep_open_toggled: false,
+            submenu_leaf_clicks: 0,
+            quick_clicks: 0,
+        }
+    }
+}
+
+impl Application for ContextMenuTooltipApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        // 底层主窗按钮（位于菜单外部右侧），带常规托管 Tooltip，菜单打开期间必须继续被屏蔽。
+        view.button(
+            BG_TIP_BTN_KEY,
+            ButtonDesc::new(Rect::new(520.0, 40.0, 140.0, 36.0), "Background"),
+        );
+        view.tooltip_for(
+            BG_TIP_BTN_KEY,
+            TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, "Background control tooltip"),
+        );
+        let viewport = view.viewport_rect();
+        if let Some(desc) = self.service.current_desc(220.0, 360.0, viewport) {
+            view.context_menu(TIP_MENU_KEY, desc, self.service.state());
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::ContextMenuQuickAction { menu, item_id } if menu == TIP_MENU_KEY => {
+                let token = self.service.session_token();
+                if self
+                    .service
+                    .activate_by_id(item_id.as_str(), token)
+                    .is_some()
+                {
+                    self.quick_clicks += 1;
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+            }
+            AppEvent::ContextMenuAction { menu, path } if menu == TIP_MENU_KEY => {
+                let token = self.service.session_token();
+                if let Some(interaction) = self.service.activate_by_path(&path, token) {
+                    match interaction {
+                        MenuInteraction::Toggled { id, checked, .. }
+                            if id.as_str() == "opt.keep" =>
+                        {
+                            self.keep_open_toggled = checked;
+                        }
+                        MenuInteraction::Activated { id, .. } if id.as_str() == "sub.compact" => {
+                            self.submenu_leaf_clicks += 1;
+                        }
+                        _ => {}
+                    }
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+            }
+            AppEvent::OverlayDismissed { node } if node == TIP_MENU_KEY => {
+                let _ = self.service.dismiss(ContextMenuDismissReason::ClickOutside);
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn context_menu_managed_tooltip_pipeline_supports_quick_root_submenu_and_blocks_background() {
+    let viewport = Rect::new(0.0, 0.0, 960.0, 640.0);
+    let mut rt = AppRuntime::new(ContextMenuTooltipApp::new(), Vec2::new(960.0, 640.0));
+    rt.frame(0.0);
+
+    assert!(rt.app().service.is_open());
+    assert!(rt.overlays().stack().contains(TIP_MENU_KEY));
+    assert_eq!(rt.active_managed_tooltip(), None);
+
+    let desc = rt
+        .app()
+        .service
+        .current_desc(220.0, 360.0, viewport)
+        .expect("menu desc");
+
+    // 1. 菜单打开期间悬停底层主窗按钮：必须继续被拦截，不得弹出底层工具提示。
+    rt.pointer_move(Vec2::new(580.0, 58.0));
+    let _ = rt.tick_with_clock(0.1, 0.45);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        None,
+        "underlying main-window tooltip must stay blocked while context menu is open"
+    );
+
+    // 2. 悬停顶部快捷操作按钮 0：400ms 后弹出置顶、鼠标穿透、不抢焦点的 OverlayKind::Tooltip。
+    let qa0_center = desc.quick_action_rect(0).expect("qa0 rect").center();
+    let focus_before = rt.context().focused_raw();
+    rt.pointer_move(qa0_center);
+    assert_eq!(rt.active_managed_tooltip(), None);
+    let _ = rt.tick_with_clock(0.1, 0.45);
+    rt.frame(0.0);
+
+    let qa_anchor = rt
+        .active_managed_tooltip()
+        .expect("hovering quick action with tooltip must activate managed tooltip");
+    assert_eq!(
+        rt.context().focused_raw(),
+        focus_before,
+        "context menu tooltip must never steal focus"
+    );
+    let tip_entry = rt
+        .overlays()
+        .stack()
+        .entries()
+        .iter()
+        .find(|e| e.kind == OverlayKind::Tooltip && e.geometry_anchor == Some(qa_anchor))
+        .expect("OverlayKind::Tooltip entry must be mounted for quick action");
+    assert!(
+        tip_entry.pass_through_outside_pointer,
+        "tooltip overlay must be pass-through"
+    );
+    let tip_span = rt
+        .scene()
+        .node_spans
+        .get(&tip_entry.node)
+        .copied()
+        .expect("tooltip primitives must be emitted in scene");
+    let tip_min_z = rt.scene().primitives[tip_span.0 as usize..tip_span.1 as usize]
+        .iter()
+        .map(|p| p.depth_u16())
+        .min()
+        .expect("tooltip must emit at least one primitive");
+    let menu_max_z = rt
+        .scene()
+        .primitives
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| *idx < tip_span.0 as usize || *idx >= tip_span.1 as usize)
+        .map(|(_, p)| p.depth_u16())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        tip_min_z > menu_max_z,
+        "tooltip z ({tip_min_z}) must be strictly above active menu top z ({menu_max_z})"
+    );
+
+    // 3. 滚轮滚动同步隐藏工具提示。
+    rt.wheel(qa0_center, Vec2::new(0.0, -1.0));
+    rt.frame(0.0);
+    assert_eq!(rt.active_managed_tooltip(), None);
+    assert!(
+        !rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip),
+        "tooltip overlay must unmount after wheel scroll"
+    );
+
+    // 4. 悬停根菜单 keep_open 开关行弹出工具提示，随后点击开关行：
+    //    不得触发 ClickOutside 误关闭，开关状态正确翻转且菜单保持打开。
+    let keep_open_center = desc.item_rect(0).center();
+    rt.pointer_move(keep_open_center);
+    let _ = rt.tick_with_clock(0.1, 0.45);
+    rt.frame(0.0);
+    assert!(
+        rt.active_managed_tooltip().is_some(),
+        "root menu item tooltip must activate"
+    );
+    rt.pointer_down(keep_open_center, PointerButton::Left);
+    rt.pointer_up(keep_open_center, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.app().keep_open_toggled,
+        "keep_open switch must toggle while tooltip was visible"
+    );
+    assert!(
+        rt.app().service.is_open() && rt.overlays().stack().contains(TIP_MENU_KEY),
+        "clicking keep_open item with active tooltip must not dismiss menu as ClickOutside"
+    );
+
+    // 5. 悬停带子菜单项展开级联子菜单，并悬停级联子菜单项弹出工具提示。
+    let sub1_parent_center = desc.item_rect(1).center();
+    rt.pointer_move(sub1_parent_center);
+    rt.frame(1.0 / 60.0);
+    let levels = rt.context_menu_level_rects(TIP_MENU_KEY);
+    assert_eq!(levels.len(), 2, "cascading submenu level must expand");
+    let sub_item0_center = Vec2::new(
+        levels[1].center().x,
+        levels[1].origin.y + MENU_PANEL_PADDING + CONTEXT_MENU_ITEM_HEIGHT * 0.5,
+    );
+    rt.pointer_move(sub_item0_center);
+    let _ = rt.tick_with_clock(0.1, 0.45);
+    rt.frame(0.0);
+    let sub_anchor = rt
+        .active_managed_tooltip()
+        .expect("cascading submenu item with tooltip must activate managed tooltip");
+    assert!(
+        rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip && e.geometry_anchor == Some(sub_anchor)),
+        "cascading submenu tooltip overlay must be mounted"
+    );
+
+    // 6. 切换至另一个级联子菜单时，原工具提示必须同步隐藏。
+    let sub2_parent_center = desc.item_rect(2).center();
+    rt.pointer_move(sub2_parent_center);
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        None,
+        "switching cascading submenu must synchronously hide active tooltip"
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip),
+        "previous submenu tooltip overlay must unmount after submenu switch"
+    );
+
+    // 7. 重新在子菜单 2 弹出工具提示后按 Escape 关闭菜单：工具提示同步隐藏并清理浮层。
+    let levels_after_switch = rt.context_menu_level_rects(TIP_MENU_KEY);
+    assert_eq!(levels_after_switch.len(), 2);
+    let sub2_item0_center = Vec2::new(
+        levels_after_switch[1].center().x,
+        levels_after_switch[1].origin.y + MENU_PANEL_PADDING + CONTEXT_MENU_ITEM_HEIGHT * 0.5,
+    );
+    rt.pointer_move(sub2_item0_center);
+    let _ = rt.tick_with_clock(0.1, 0.45);
+    rt.frame(0.0);
+    assert!(rt.active_managed_tooltip().is_some());
+
+    let _ = rt.key(
+        unbound_app::AppKey::Escape,
+        true,
+        unbound_app::Modifiers::default(),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.app().service.is_open());
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        None,
+        "dismissing menu must hide managed tooltip"
+    );
+    assert!(
+        !rt.overlays()
+            .stack()
+            .entries()
+            .iter()
+            .any(|e| e.kind == OverlayKind::Tooltip),
+        "tooltip overlay must unmount when context menu closes"
+    );
+    assert_eq!(rt.app().quick_clicks, 0);
+    assert_eq!(rt.app().submenu_leaf_clicks, 0);
 }

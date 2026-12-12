@@ -487,6 +487,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.collector.set_active_z_guard(None);
+        self.emit_active_context_menu_tooltip();
         for stale_key in self.registered_address_bar_overlays.drain() {
             if !self.frame_address_bar_overlays.contains(&stale_key) {
                 self.overlays.unregister_hub_overlay(stale_key);
