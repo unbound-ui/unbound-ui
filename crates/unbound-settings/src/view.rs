@@ -30,7 +30,7 @@ use unbound_widgets::{
     ColorPickerDesc, ColorPickerState, ControlState, PathPickerDesc, PointerPhase,
     PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc,
     Severity, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget,
-    WidgetIcon, WidgetOutput,
+    WidgetIcon, WidgetInputEvent, WidgetOutput,
 };
 
 use unbound_app::i18n::Locale;
@@ -4945,6 +4945,52 @@ fn render_updates_module(
     hooks.render_slot(col, SettingsExtensionSlot::UpdatesFooterSections);
 }
 
+/// 将禁用状态透传给内部 [`UiWidget`] 的轻量包装器（用于空态「清空全部决策」等禁用按钮）。
+#[derive(Clone, Debug)]
+struct DisabledAwareWidget<W> {
+    inner: W,
+    disabled: bool,
+}
+
+impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
+    type State = W::State;
+
+    fn initial_state(&self) -> Self::State {
+        self.inner.initial_state()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        self.inner.sync_state(state);
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.inner.intrinsic_size(text_ctx)
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
+        self.inner.reduce(state, rect, event)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let effective = ControlState {
+            disabled: control.disabled || self.disabled,
+            ..control
+        };
+        self.inner
+            .emit_laid_out(node, rect, effective, state, text_ctx)
+    }
+}
+
 /// 渲染「提示与行为（Prompts & Behavior）」内置模块。
 ///
 /// * 分节 1「已记忆弹窗决策」：展示通用列表（`GenericList`）与未注册残留旧键；
@@ -4952,7 +4998,7 @@ fn render_updates_module(
 ///   未注册残留旧键回退只读文案 +「清除」按钮；计数与「清空全部决策」严格遵循所见即所清（不含 `DedicatedControl`）。
 /// * 分节 2「窗口与调试行为」：全部采用 `Select` 下拉控件——「关闭主窗口行为」（仅当宿主声明支持时展示，
 ///   直连 `PROMPT_ID_WINDOW_CLOSE` 单一真相源）与「UI 调试工具（DevTools）」（非禁用态附带轻量「打开 (F12)」按钮）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn render_prompts_and_behavior_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -5002,7 +5048,13 @@ fn render_prompts_and_behavior_module(
                     .shell_icon(FluentIcon::Trash);
                 if generic_entries.is_empty() {
                     hdr.unscoped(|ui| {
-                        ui.button(SETTINGS_PROMPT_CLEAR_ALL_KEY, clear_btn);
+                        ui.add(
+                            SETTINGS_PROMPT_CLEAR_ALL_KEY,
+                            DisabledAwareWidget {
+                                inner: clear_btn,
+                                disabled: true,
+                            },
+                        );
                     });
                 } else {
                     let prompt_ids: Vec<String> = generic_entries
