@@ -6284,6 +6284,16 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
+    /// 可变访问当前窗口的唯一共享图标图集（遵循 ADR-0078 单窗口单一图标图集真相源）。
+    ///
+    /// 供自绘外壳或自定义图元流在 `view()` 期间直接向运行时 `IconAtlas` 光栅化图标；
+    /// 所有新增纹素上传由 `AppRuntime::frame` 自动汇聚，禁止宿主另建私有 `IconAtlas`
+    /// 覆写相同的 `AtlasSet` 层号与坐标。
+    #[must_use]
+    pub fn icon_atlas_mut(&mut self) -> &mut unbound_icons::IconAtlas {
+        self.icon_atlas
+    }
+
     /// 将应用自持图集缓存（字形、图标或演示纹理）产出的上传批次汇入本帧 `FrameReport::atlas_uploads`。
     pub fn push_atlas_uploads(&mut self, uploads: impl IntoIterator<Item = AtlasUpload>) {
         self.extra_atlas_uploads.extend(uploads);
@@ -34944,6 +34954,92 @@ mod tests {
         rt.invalidate();
         let after_recovery = rt.frame(0.0);
         assert!(after_recovery.atlas_uploads.is_empty());
+    }
+
+    #[test]
+    fn view_builder_exposes_shared_icon_atlas_without_layer_overlap() {
+        use unbound_gpu::AtlasKind;
+        use unbound_icons::{
+            FluentIcon, ICON_R8_BASE_LAYER, ICON_RGBA8_BASE_LAYER, IconRenderOptions, IconSource,
+        };
+
+        struct MixedIconApp;
+        impl Application for MixedIconApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                // 路径 A：宿主通过 `ViewBuilder::icon_atlas_mut()` 直接向共享图集光栅化图标。
+                let mut prims = Vec::new();
+                let mut payloads = Vec::new();
+                let mut icon_ctx =
+                    unbound_widgets::IconEmitContext::new(view.icon_atlas_mut(), 1.0);
+                icon_ctx.emit_icon(
+                    &IconSource::fluent(FluentIcon::Home),
+                    Rect::new(0.0, 0.0, 20.0, 20.0),
+                    IconRenderOptions::new(unbound_theme::Token::TEXT_PRIMARY),
+                    &mut prims,
+                    &mut payloads,
+                );
+                icon_ctx.emit_icon(
+                    &IconSource::fluent_filled(FluentIcon::Settings),
+                    Rect::new(24.0, 0.0, 20.0, 20.0),
+                    IconRenderOptions::new(unbound_theme::Token::TEXT_PRIMARY),
+                    &mut prims,
+                    &mut payloads,
+                );
+
+                // 路径 B：标准声明式控件在同一帧经 `AppRuntime::icon_atlas` 光栅化图标。
+                view.shell_icon(
+                    101,
+                    unbound_widgets::ShellIconDesc::new(FluentIcon::Search).size(20.0),
+                );
+                view.shell_icon(
+                    102,
+                    unbound_widgets::ShellIconDesc::new(FluentIcon::Folder).size(20.0),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(MixedIconApp, Vec2::new(320.0, 200.0));
+        let report = rt.frame(0.0);
+        let icon_uploads: Vec<&AtlasUpload> = report
+            .atlas_uploads
+            .iter()
+            .filter(|u| match u.kind {
+                AtlasKind::R8 => u.layer >= ICON_R8_BASE_LAYER,
+                AtlasKind::Rgba8 => u.layer >= ICON_RGBA8_BASE_LAYER,
+            })
+            .collect();
+        assert!(
+            icon_uploads.len() >= 4,
+            "expected at least 4 icon uploads from shared atlas, got {}",
+            icon_uploads.len()
+        );
+        for i in 0..icon_uploads.len() {
+            for j in (i + 1)..icon_uploads.len() {
+                let a = icon_uploads[i];
+                let b = icon_uploads[j];
+                if a.kind == b.kind && a.layer == b.layer {
+                    let overlap_x = a.x < b.x + b.width && b.x < a.x + a.width;
+                    let overlap_y = a.y < b.y + b.height && b.y < a.y + a.height;
+                    assert!(
+                        !(overlap_x && overlap_y),
+                        "shared icon atlas uploads must never overlap: {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

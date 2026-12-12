@@ -1711,8 +1711,27 @@ impl GalleryApp {
         }
     }
 
-    /// 无条件重建。
+    /// 无条件重建（独立/离线模式，使用 `self.labels.icon_atlas`）。
     pub fn rebuild(&mut self, viewport: (f32, f32), inter: Interaction) {
+        self.rebuild_inner(viewport, inter, None);
+    }
+
+    /// 无条件重建并复用运行时共享图标图集（ADR-0078 单窗口单一图标图集真相源）。
+    pub fn rebuild_with_icon_atlas(
+        &mut self,
+        viewport: (f32, f32),
+        inter: Interaction,
+        icon_atlas: &mut unbound_icons::IconAtlas,
+    ) {
+        self.rebuild_inner(viewport, inter, Some(icon_atlas));
+    }
+
+    fn rebuild_inner(
+        &mut self,
+        viewport: (f32, f32),
+        inter: Interaction,
+        shared_icon_atlas: Option<&mut unbound_icons::IconAtlas>,
+    ) {
         let (width, height) = viewport;
         let viewport_rect = Rect::new(0.0, 0.0, width.max(320.0), height.max(240.0));
         let hover = inter.hovered;
@@ -1892,6 +1911,9 @@ impl GalleryApp {
         )
         .with_high_contrast(high_contrast)
         .with_focus_visible(inter.focus_visible);
+        if let Some(icon_atlas) = shared_icon_atlas {
+            canvas = canvas.with_shared_icon_atlas(icon_atlas);
+        }
         let nav_focused_item = focused.filter(|&id| {
             matches!(
                 target::decode(id),

@@ -957,3 +957,92 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::NotificationCenter), 2);
 }
+
+#[test]
+fn showcase_settings_page_shares_single_icon_atlas_without_upload_overlap() {
+    use showcase::pages::PageId;
+    use showcase::shell::GalleryApp;
+    use unbound_app::AppRuntime;
+    use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
+    use unbound_icons::{ICON_R8_BASE_LAYER, ICON_RGBA8_BASE_LAYER};
+    use unbound_math::Vec2;
+
+    let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1280.0, 800.0));
+
+    // 第 1 帧（默认主页）：渲染主侧边栏导航图标，验证全部进入 AppRuntime 共享 IconAtlas。
+    let home_report = rt.frame(0.0);
+    let is_icon_upload = |u: &&AtlasUpload| match u.kind {
+        AtlasKind::R8 => u.layer >= ICON_R8_BASE_LAYER,
+        AtlasKind::Rgba8 => u.layer >= ICON_RGBA8_BASE_LAYER,
+    };
+    let home_icon_uploads: Vec<AtlasUpload> = home_report
+        .atlas_uploads
+        .iter()
+        .filter(is_icon_upload)
+        .cloned()
+        .collect();
+    assert!(
+        !home_icon_uploads.is_empty(),
+        "Showcase sidebar must upload icons via AppRuntime shared IconAtlas on frame 1"
+    );
+
+    // 切换至 Settings 页，同时渲染主侧边栏与 `ViewBuilder::settings_system` 设置页图标。
+    rt.application_mut().state.active_page = PageId::Settings;
+    rt.application_mut().state.bump();
+    rt.invalidate();
+    let settings_report = rt.frame(0.016);
+    let settings_icon_uploads: Vec<AtlasUpload> = settings_report
+        .atlas_uploads
+        .iter()
+        .filter(is_icon_upload)
+        .cloned()
+        .collect();
+    assert!(
+        !settings_icon_uploads.is_empty(),
+        "Settings page must upload new icons into the same shared IconAtlas"
+    );
+
+    // 回归门禁 1：运行时模式下 `GalleryApp.labels.icon_atlas` 严禁被写入（零双图集冲突）。
+    let private_stats = rt.app().labels.icon_atlas.stats();
+    assert_eq!(
+        private_stats.r8_entries + private_stats.rgba8_entries,
+        0,
+        "GalleryApp private icon_atlas must stay empty under AppRuntime (ADR-0078)"
+    );
+    let shared_stats = rt.icon_atlas_stats();
+    assert!(
+        shared_stats.r8_entries + shared_stats.rgba8_entries
+            >= home_icon_uploads.len() + settings_icon_uploads.len(),
+        "AppRuntime shared icon_atlas must hold both sidebar and settings icon entries"
+    );
+
+    // 回归门禁 2：主侧边栏与 Settings 页先后上传的全部图标纹素区域 (kind, layer, x, y, w, h) 严格互不重叠。
+    let all_uploads: Vec<&AtlasUpload> = home_icon_uploads
+        .iter()
+        .chain(settings_icon_uploads.iter())
+        .collect();
+    for i in 0..all_uploads.len() {
+        for j in (i + 1)..all_uploads.len() {
+            let a = all_uploads[i];
+            let b = all_uploads[j];
+            if a.kind == b.kind && a.layer == b.layer {
+                let overlap_x = a.x < b.x + b.width && b.x < a.x + a.width;
+                let overlap_y = a.y < b.y + b.height && b.y < a.y + a.height;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "sidebar and Settings page icon uploads overlapped at layer={} ({:?}):                      [{}, {}, {}x{}] vs [{}, {}, {}x{}]",
+                    a.layer,
+                    a.kind,
+                    a.x,
+                    a.y,
+                    a.width,
+                    a.height,
+                    b.x,
+                    b.y,
+                    b.width,
+                    b.height,
+                );
+            }
+        }
+    }
+}

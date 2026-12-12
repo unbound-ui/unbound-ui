@@ -290,7 +290,7 @@ fn sample_badge_rgba() -> (u32, u32, Arc<[u8]>) {
 
 /// 渲染 `PageId::Icons` 全部 10 个交互式专题卡片。
 pub fn draw_icons(ctx: &mut DemoCtx<'_, '_>, section: u8) {
-    ctx.canvas.labels.begin_icon_frame();
+    ctx.canvas.begin_icon_frame_if_standalone();
     match section {
         0 => draw_section_fluent(ctx),
         1 => draw_section_svg(ctx),

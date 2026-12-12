@@ -102,6 +102,8 @@ struct RoundedSlot {
 pub struct Canvas<'a> {
     pub scene: &'a mut Gallery,
     pub labels: &'a mut Labels,
+    /// 运行时注入的单窗口共享图标图集（ADR-0078）；为空时回退到 `labels.icon_atlas`（仅供独立单测）。
+    shared_icon_atlas: Option<&'a mut unbound_icons::IconAtlas>,
     pub palette: &'a Palette,
     pub viewport: Rect,
     regions: Vec<HitRegion>,
@@ -167,6 +169,7 @@ impl<'a> Canvas<'a> {
         Self {
             scene,
             labels,
+            shared_icon_atlas: None,
             palette,
             viewport,
             regions: Vec::new(),
@@ -192,6 +195,20 @@ impl<'a> Canvas<'a> {
             static_ids: 0,
             node_spans: FxHashMap::default(),
             emitted_widgets: FxHashSet::default(),
+        }
+    }
+
+    /// 绑定运行时共享图标图集（ADR-0078 单窗口单一图标图集真相源）。
+    #[must_use]
+    pub fn with_shared_icon_atlas(mut self, icon_atlas: &'a mut unbound_icons::IconAtlas) -> Self {
+        self.shared_icon_atlas = Some(icon_atlas);
+        self
+    }
+
+    /// 仅在无外部共享图集的独立模式推进本地图标图集帧时钟。
+    pub fn begin_icon_frame_if_standalone(&mut self) {
+        if self.shared_icon_atlas.is_none() {
+            self.labels.begin_icon_frame();
         }
     }
 
@@ -880,7 +897,11 @@ impl<'a> Canvas<'a> {
             let mut shaper = |glyph: &str, target: Rect, size: f32| {
                 text_ctx.shape_symbol_glyph(glyph, target, size)
             };
-            let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+            let icon_atlas = self
+                .shared_icon_atlas
+                .as_deref_mut()
+                .unwrap_or(&mut labels.icon_atlas);
+            let mut icon_ctx = unbound_widgets::IconEmitContext::new(icon_atlas, scale)
                 .with_high_contrast(self.high_contrast)
                 .with_system_extractor(&extractor)
                 .with_symbol_shaper(&mut shaper);
@@ -1223,7 +1244,11 @@ impl<'a> Canvas<'a> {
         };
         let mut shaper =
             |glyph: &str, target: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, target, size);
-        let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+        let icon_atlas = self
+            .shared_icon_atlas
+            .as_deref_mut()
+            .unwrap_or(&mut labels.icon_atlas);
+        let mut icon_ctx = unbound_widgets::IconEmitContext::new(icon_atlas, scale)
             .with_high_contrast(self.high_contrast)
             .with_system_extractor(&extractor)
             .with_symbol_shaper(&mut shaper);
@@ -1257,7 +1282,11 @@ impl<'a> Canvas<'a> {
         };
         let mut shaper =
             |glyph: &str, target: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, target, size);
-        let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+        let icon_atlas = self
+            .shared_icon_atlas
+            .as_deref_mut()
+            .unwrap_or(&mut labels.icon_atlas);
+        let mut icon_ctx = unbound_widgets::IconEmitContext::new(icon_atlas, scale)
             .with_high_contrast(self.high_contrast)
             .with_symbol_shaper(&mut shaper);
         icon_ctx.emit_icon(
@@ -1273,7 +1302,10 @@ impl<'a> Canvas<'a> {
     /// 读取当前窗口图标图集的运行期统计快照。
     #[must_use]
     pub fn icon_atlas_stats(&self) -> unbound_icons::IconAtlasStats {
-        self.labels.icon_atlas.stats()
+        self.shared_icon_atlas
+            .as_deref()
+            .unwrap_or(&self.labels.icon_atlas)
+            .stats()
     }
 
     pub fn glyphs(&mut self, quads: &[GlyphQuad], color: u16) {
