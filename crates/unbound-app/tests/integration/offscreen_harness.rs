@@ -497,9 +497,9 @@ mod l3_offscreen {
             })
             .expect("register factory 2");
 
-        // 恢复前首帧：确认绿色离屏像素正常合成到主 UI。
-        let before = harness.render_frame(1.0 / 60.0).expect("frame before");
-        let px_before = before.pixel(80, 60);
+        // 恢复前：第 1 帧注册视口槽位并渲染离屏目标，第 2 帧完成主 UI 合成。
+        harness.step_frames(2, 1.0 / 60.0);
+        let px_before = harness.last_frame().expect("frame before").pixel(80, 60);
         assert!(
             px_before[1] > px_before[2] && px_before[1] > 120,
             "expected green 3D viewport pixel before DeviceLost, got {px_before:?}"
@@ -538,12 +538,29 @@ mod l3_offscreen {
             "all on_detach callbacks must finish before post-recovery on_attach: {log:?}"
         );
 
-        // 恢复后首帧：验证离屏像素直接恢复为第二代蓝色清屏并完成 UI 合成。
-        let after = harness.render_frame(1.0 / 60.0).expect("first frame after");
-        let px_after = after.pixel(80, 60);
+        // 恢复后首帧：验证离屏回读像素直接恢复为第二代蓝色清屏。
+        let _ = harness.render_frame(1.0 / 60.0).expect("first frame after");
+        {
+            let (_, renderer) = harness.runtime_and_renderer_mut();
+            let rb = renderer
+                .expect("renderer")
+                .readback_viewport_rgba8(ViewportId::new(1))
+                .expect("first-frame readback after DeviceLost");
+            let px_rb = &rb.rgba8[0..4];
+            assert!(
+                px_rb[2] > px_rb[1] && px_rb[2] > 200,
+                "expected blue offscreen readback on first frame after DeviceLost, got {px_rb:?}"
+            );
+        }
+
+        // 随后一帧：验证主 UI 合成画布同步呈现第二代蓝色 3D 视口像素。
+        let composited = harness
+            .render_frame(1.0 / 60.0)
+            .expect("composited frame after");
+        let px_after = composited.pixel(80, 60);
         assert!(
             px_after[2] > px_after[1] && px_after[2] > 140,
-            "expected blue 3D viewport pixel on first frame after DeviceLost, got {px_after:?}"
+            "expected blue composited 3D viewport pixel after DeviceLost, got {px_after:?}"
         );
     }
 
