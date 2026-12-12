@@ -337,7 +337,6 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
     let _ = std::fs::remove_dir_all(&runtime_dir);
 }
 
-
 #[test]
 fn headless_multi_window_step_frame_preserves_glyph_atlas_uploads_for_render() {
     use unbound_app::testing::VirtualDesktopHarness;
@@ -367,16 +366,19 @@ fn headless_multi_window_step_frame_preserves_glyph_atlas_uploads_for_render() {
         height: 600,
         ..WindowConfig::default()
     };
-    let mut harness = VirtualDesktopHarness::new(
-        primary_cfg,
-        |_id: WindowId, _cfg: &WindowConfig| DynamicTextApp {
-            label: "initial".to_owned(),
-        },
-    );
+    let mut harness =
+        VirtualDesktopHarness::new(primary_cfg, |_id: WindowId, _cfg: &WindowConfig| {
+            DynamicTextApp {
+                label: "initial".to_owned(),
+            }
+        });
     let win_id = harness.primary_window_id();
 
     // 模拟首帧已被 GPU 渲染消费。
-    let _ = harness.runtime_mut(win_id).expect("primary runtime").frame(0.0);
+    let _ = harness
+        .runtime_mut(win_id)
+        .expect("primary runtime")
+        .frame(0.0);
 
     // 切换为全新 ASCII 字符后，由 `step_frame` 推进逻辑帧（不带 GPU 消费方）。
     {
@@ -387,10 +389,13 @@ fn headless_multi_window_step_frame_preserves_glyph_atlas_uploads_for_render() {
     let _ = harness.step_frame(1.0 / 60.0);
 
     // 随后的真实渲染帧调用 `runtime.frame(0.0)` 必须仍能取到新光栅化字形的图集上传批次。
-    let render_report = harness.runtime_mut(win_id).expect("primary runtime").frame(0.0);
+    let render_report = harness
+        .runtime_mut(win_id)
+        .expect("primary runtime")
+        .frame(0.0);
     assert!(
         !render_report.atlas_uploads.is_empty(),
-        "step_frame 不得吞掉新光栅化字形的 atlas_uploads，否则离屏复用会缺字"
+        "step_frame must preserve newly rasterized glyph atlas_uploads for offscreen rendering"
     );
 }
 
@@ -465,7 +470,7 @@ fn headless_multi_window_host_resize_updates_window_summary_bounds() {
     }
     assert!(
         synced,
-        "multi-window headless host 应在 /resize 后将窗口物理尺寸同步至 640x480"
+        "multi-window headless host must sync physical window size to 640x480 after /resize"
     );
 
     stop.store(true, Ordering::SeqCst);

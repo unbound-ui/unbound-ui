@@ -1502,7 +1502,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 在无头模式下为指定窗口执行单帧渲染前钩子与运行时推进。
     ///
     /// 执行顺序与原生事件循环保持一致：检查暂停节流 → 调用 `on_before_render` 并合并
-    /// [`DirtyFlags`] → 执行 `runtime.tick(dt)` 与 `runtime.frame(0.0)`。
+    /// [`DirtyFlags`] → 执行 `runtime.tick(dt)` 与 `runtime.step_logic_frame(0.0)`。
     /// 若窗口不存在或当前处于暂停节流态，返回 `None`。
     pub fn step_headless_frame(
         &mut self,
@@ -9033,7 +9033,8 @@ mod tests {
         coord.register_headless_window(WindowId(2), secondary_cfg);
         coord.register_headless_floating_window(WindowId(3), ghost_cfg);
 
-        // 主窗口、标准副窗与无焦点浮动窗口均在帧构建前触发钩子并产出外部纹理上传操作。
+        // 主窗口、标准副窗与无焦点浮动窗口均在帧构建前触发钩子；
+        // `step_headless_frame` 走逻辑帧并将外部纹理上传暂存至后续真实渲染帧 `runtime.frame(0.0)` 排空。
         for expected_id in [WindowId(1), WindowId(2), WindowId(3)] {
             let (hook_dirty, report) = coord
                 .step_headless_frame(expected_id, 1.0 / 60.0)
@@ -9041,7 +9042,17 @@ mod tests {
             assert_eq!(hook_dirty, DirtyFlags::PAINT);
             assert!(report.dirty.contains(DirtyFlags::PAINT));
             assert!(
-                report.external_texture_ops.iter().any(|op| matches!(
+                report.external_texture_ops.is_empty(),
+                "headless logic frame should defer external texture ops for {expected_id:?}"
+            );
+            let render_report = coord
+                .registry_mut()
+                .get_mut(expected_id)
+                .expect("registered window context")
+                .runtime
+                .frame(0.0);
+            assert!(
+                render_report.external_texture_ops.iter().any(|op| matches!(
                     op,
                     ExternalTextureOp::Upload {
                         width: 2,
@@ -9049,7 +9060,7 @@ mod tests {
                         ..
                     }
                 )),
-                "expected external texture upload op for {expected_id:?}"
+                "expected deferred external texture upload op on render frame for {expected_id:?}"
             );
         }
 
