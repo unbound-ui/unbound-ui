@@ -475,3 +475,224 @@ fn device_luid_and_win32_sync_capabilities_probe_and_fallback_errors() {
 
     renderer.destroy();
 }
+
+#[test]
+fn vram_inventory_exposes_real_vk_format_and_labeled_external_textures() {
+    use unbound_gpu::vram_inventory::{
+        SwapchainVramMeta, VramCategory, vram_format_is_single_channel_r8,
+        vram_format_needs_linear_source,
+    };
+
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let rgba_slot = renderer
+        .upload_external_texture(
+            ManagedExternalTextureDesc::new(4, 4, true),
+            &[128u8; 4 * 4 * 4],
+        )
+        .expect("upload unlabeled Rgba8Unorm failed");
+
+    let bgra_slot = renderer
+        .upload_external_texture_labeled(
+            ManagedExternalTextureDesc::new_bgra8(4, 4, false),
+            &[64u8; 4 * 4 * 4],
+            Some("Win32CaptureFrame"),
+        )
+        .expect("upload labeled Bgra8Unorm failed");
+
+    let hdr_slot = renderer
+        .upload_external_texture_labeled(
+            ManagedExternalTextureDesc::new_with_format(2, 2, ExternalTextureFormat::Rgba16Float)
+                .with_filter(ExternalTextureFilter::Nearest),
+            &[0u8; 2 * 2 * 8],
+            Some("HdrProbeTarget"),
+        )
+        .expect("upload labeled Rgba16Float failed");
+
+    let r32f_slot = renderer
+        .upload_external_texture_labeled(
+            ManagedExternalTextureDesc::new_with_format(2, 2, ExternalTextureFormat::R32Float)
+                .with_filter(ExternalTextureFilter::Nearest),
+            &[0u8; 2 * 2 * 4],
+            Some(""),
+        )
+        .expect("upload empty-labeled R32Float failed");
+
+    let snap = renderer.vram_inventory_snapshot(SwapchainVramMeta::default());
+    let find_slot = |slot: u32| {
+        snap.resources
+            .iter()
+            .find(|r| r.category == VramCategory::ExternalTexture && r.bindless_slot == Some(slot))
+            .unwrap_or_else(|| panic!("missing ExternalTexture summary for slot {slot}"))
+    };
+
+    let rgba_res = find_slot(rgba_slot);
+    assert_eq!(rgba_res.format, "R8G8B8A8_UNORM");
+    assert_eq!(rgba_res.debug_label, None);
+    assert!(!vram_format_is_single_channel_r8(&rgba_res.format));
+    assert!(!vram_format_needs_linear_source(&rgba_res.format));
+
+    let bgra_res = find_slot(bgra_slot);
+    assert_eq!(bgra_res.format, "B8G8R8A8_UNORM");
+    assert_eq!(bgra_res.debug_label.as_deref(), Some("Win32CaptureFrame"));
+    assert!(!vram_format_is_single_channel_r8(&bgra_res.format));
+    assert!(!vram_format_needs_linear_source(&bgra_res.format));
+
+    let hdr_res = find_slot(hdr_slot);
+    assert_eq!(hdr_res.format, "R16G16B16A16_SFLOAT");
+    assert_eq!(hdr_res.debug_label.as_deref(), Some("HdrProbeTarget"));
+    assert!(!vram_format_is_single_channel_r8(&hdr_res.format));
+    assert!(vram_format_needs_linear_source(&hdr_res.format));
+
+    let r32f_res = find_slot(r32f_slot);
+    assert_eq!(r32f_res.format, "R32_SFLOAT");
+    assert_eq!(
+        r32f_res.debug_label, None,
+        "empty debug_label must normalize to None"
+    );
+    assert!(!vram_format_is_single_channel_r8(&r32f_res.format));
+    assert!(vram_format_needs_linear_source(&r32f_res.format));
+
+    renderer.destroy_external_texture(rgba_slot).unwrap();
+    renderer.destroy_external_texture(bgra_slot).unwrap();
+    renderer.destroy_external_texture(hdr_slot).unwrap();
+    renderer.destroy_external_texture(r32f_slot).unwrap();
+    renderer.destroy();
+}
+
+#[test]
+fn video_surface_content_generation_increments_per_frame_at_same_resolution() {
+    use std::sync::Arc;
+    use unbound_asset::video::{
+        VideoColorSpace, VideoFramePayload, VideoFramePlane, VideoFrameStorage, VideoPixelFormat,
+    };
+    use unbound_gpu::vram_inventory::{ReadbackTextureSource, SwapchainVramMeta, VramCategory};
+
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let make_nv12 = |width: u32, height: u32, y_val: u8, pts_us: i64| -> VideoFramePayload {
+        let y_len = (width * height) as usize;
+        let uv_len = (width * (height / 2)) as usize;
+        let mut bytes = vec![y_val; y_len];
+        bytes.resize(y_len + uv_len, 128u8);
+        VideoFramePayload {
+            width,
+            height,
+            format: VideoPixelFormat::Nv12,
+            color_space: VideoColorSpace::bt709_limited(),
+            pts_us,
+            storage: VideoFrameStorage::CpuPlanes {
+                data: Arc::from(bytes.into_boxed_slice()),
+                planes: vec![
+                    VideoFramePlane {
+                        offset_bytes: 0,
+                        stride_bytes: width as usize,
+                        width,
+                        height,
+                    },
+                    VideoFramePlane {
+                        offset_bytes: y_len,
+                        stride_bytes: width as usize,
+                        width: width / 2,
+                        height: height / 2,
+                    },
+                ],
+            },
+        }
+    };
+
+    // 第 1 帧：4x4 NV12，分配新视频表面槽位。
+    let f1 = make_nv12(4, 4, 60, 0);
+    let r1 = renderer
+        .upload_video_frame(None, &f1)
+        .expect("upload video frame 1 failed");
+    let slot = r1.slot;
+    let source = ReadbackTextureSource::ExternalSlot(slot);
+
+    let snap1 = renderer.vram_inventory_snapshot(SwapchainVramMeta::default());
+    let video_res1 = snap1
+        .resources
+        .iter()
+        .find(|r| r.category == VramCategory::VideoSurface && r.bindless_slot == Some(slot))
+        .expect("video surface missing in snapshot 1");
+    let gen1 = renderer
+        .vram_resource_generation(source)
+        .expect("video surface generation missing after frame 1");
+    assert!(gen1 > 0);
+    assert_eq!(video_res1.generation, gen1);
+
+    // 第 2 帧：同分辨率 4x4 连续播放，代次必须严格递增。
+    let f2 = make_nv12(4, 4, 140, 16_667);
+    let r2 = renderer
+        .upload_video_frame(Some(slot), &f2)
+        .expect("upload video frame 2 failed");
+    assert_eq!(r2.slot, slot);
+    let snap2 = renderer.vram_inventory_snapshot(SwapchainVramMeta::default());
+    let video_res2 = snap2
+        .resources
+        .iter()
+        .find(|r| r.category == VramCategory::VideoSurface && r.bindless_slot == Some(slot))
+        .expect("video surface missing in snapshot 2");
+    let gen2 = renderer
+        .vram_resource_generation(source)
+        .expect("video surface generation missing after frame 2");
+    assert!(
+        gen2 > gen1,
+        "same-resolution video frame update must bump content_generation: gen1={gen1}, gen2={gen2}"
+    );
+    assert_eq!(video_res2.generation, gen2);
+
+    // 第 3 帧：分辨率变更至 8x4，代次仍保持严格递增。
+    let f3 = make_nv12(8, 4, 210, 33_333);
+    let r3 = renderer
+        .upload_video_frame(Some(slot), &f3)
+        .expect("upload video frame 3 failed");
+    assert_eq!(r3.slot, slot);
+    let snap3 = renderer.vram_inventory_snapshot(SwapchainVramMeta::default());
+    let video_res3 = snap3
+        .resources
+        .iter()
+        .find(|r| r.category == VramCategory::VideoSurface && r.bindless_slot == Some(slot))
+        .expect("video surface missing in snapshot 3");
+    let gen3 = renderer
+        .vram_resource_generation(source)
+        .expect("video surface generation missing after frame 3");
+    assert!(
+        gen3 > gen2,
+        "resolution-change video frame update must bump content_generation: gen2={gen2}, gen3={gen3}"
+    );
+    assert_eq!(video_res3.generation, gen3);
+
+    // 非法帧上传失败时不得虚增代次。
+    let invalid_frame = VideoFramePayload {
+        width: 0,
+        height: 4,
+        format: VideoPixelFormat::Nv12,
+        color_space: VideoColorSpace::bt709_limited(),
+        pts_us: 50_000,
+        storage: VideoFrameStorage::CpuPlanes {
+            data: Arc::from(Vec::<u8>::new().into_boxed_slice()),
+            planes: Vec::new(),
+        },
+    };
+    assert!(
+        renderer
+            .upload_video_frame(Some(slot), &invalid_frame)
+            .is_err()
+    );
+    assert_eq!(renderer.vram_resource_generation(source), Some(gen3));
+
+    // 销毁视频表面后代次查询必须立即返回 None。
+    renderer
+        .destroy_video_surface(slot)
+        .expect("destroy video surface failed");
+    assert_eq!(renderer.vram_resource_generation(source), None);
+
+    renderer.destroy();
+}

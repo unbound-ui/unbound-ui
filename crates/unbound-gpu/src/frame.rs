@@ -2871,7 +2871,7 @@ impl Renderer {
             .set_sampler(&self.gpu, &self.pipelines, slot, filter, address_mode)
     }
 
-    /// 上传通用格式像素数据（支持 `Rgba8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap 链）并由渲染器托管槽位。
+    /// 上传通用格式像素数据（支持 `Rgba8Unorm`/`Bgra8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap 链）并由渲染器托管槽位。
     ///
     /// # Errors
     /// 当尺寸/Mip 非法、字节长度不匹配或外部槽位已满时返回 [`GpuError::InvalidArgument`]；
@@ -2881,12 +2881,29 @@ impl Renderer {
         desc: ManagedExternalTextureDesc,
         data: &[u8],
     ) -> Result<u32, GpuError> {
-        self.external_textures.upload_texture(
+        self.upload_external_texture_labeled(desc, data, None)
+    }
+
+    /// 上传通用格式像素数据并附加可选语义调试标签（不破坏 [`ManagedExternalTextureDesc`] 的 `Copy` 约束）。
+    ///
+    /// 传入 `None` 或空字符串时行为与 [`Self::upload_external_texture`] 完全一致。
+    ///
+    /// # Errors
+    /// 当尺寸/Mip 非法、字节长度不匹配或外部槽位已满时返回 [`GpuError::InvalidArgument`]；
+    /// 底层 Vulkan 分配或上传失败时透传对应 [`GpuError`]。
+    pub fn upload_external_texture_labeled(
+        &mut self,
+        desc: ManagedExternalTextureDesc,
+        data: &[u8],
+        debug_label: Option<&str>,
+    ) -> Result<u32, GpuError> {
+        self.external_textures.upload_texture_labeled(
             &self.gpu,
             &self.pipelines,
             &mut self.external_slots,
             desc,
             data,
+            debug_label,
         )
     }
 
@@ -3989,8 +4006,8 @@ impl Renderer {
                     VramResourceKind::ExternalTexture
                 },
                 category: VramCategory::ExternalTexture,
-                debug_label: None,
-                format: "R8G8B8A8_UNORM".to_string(),
+                debug_label: entry.debug_label,
+                format: format!("{:?}", entry.desc.vk_format()),
                 width: entry.desc.width,
                 height: entry.desc.height,
                 allocation_bytes: entry.allocation_bytes,
@@ -4055,11 +4072,7 @@ impl Renderer {
                 sub_item_count: info.plane_count,
                 previewable: true,
                 unsampleable_reason: None,
-                generation: self
-                    .resolve_readback_source_view(ReadbackTextureSource::ExternalSlot(
-                        info.bindless_slot,
-                    ))
-                    .map_or(0, vk::Handle::as_raw),
+                generation: info.content_generation,
             });
         }
         if video_deferred > 0 {
@@ -4409,12 +4422,14 @@ impl Renderer {
                 let atlas = self.atlases.as_ref()?.get(AtlasKind::Rgba8);
                 atlas.layer_view(layer).map(|_| atlas.binding_generation())
             }
-            ReadbackTextureSource::ExternalSlot(slot) => {
-                self.external_textures.slot_generation(slot).or_else(|| {
+            ReadbackTextureSource::ExternalSlot(slot) => self
+                .external_textures
+                .slot_generation(slot)
+                .or_else(|| self.video.slot_generation(slot))
+                .or_else(|| {
                     self.resolve_readback_source_view(source)
                         .map(vk::Handle::as_raw)
-                })
-            }
+                }),
         }
     }
 

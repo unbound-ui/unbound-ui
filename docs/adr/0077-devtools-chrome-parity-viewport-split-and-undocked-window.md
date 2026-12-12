@@ -34,6 +34,9 @@
    - 补齐树方向键导航、`Ctrl+F`、`H`、`Enter`/`Shift+Enter`、`Escape` 分层退栈、`Ctrl+V` 粘贴与 `style_filter` 独立焦点隔离，完整处理全部新增 `DevToolsAction` 与右键 `ToggleHideElement`。
    - 在 `unbound-widgets`、`unbound-app`、`unbound-ui` 重导出 `DevToolsLayoutSnapshot`、`DevToolsTargetWindow`、`ForcedPseudoStates`、`PseudoStateKind`、`DevToolsEventFilter`、`DevToolsPerfStats`，并在 `AppContext` 与 `AppRuntime` 暴露 `devtools_layout_snapshot` / `apply_devtools_layout_snapshot`。
 
+5. **停靠与独立窗共享的显存检视元数据底座对齐（联动 ADR-0083）**：
+   - 停靠面板与 `DevToolsWindowSurface` 独立窗口在消费 VRAM 检查器快照与零拷贝预览时，统一以 `unbound-gpu::vram_inventory` 导出的 `vram_format_is_single_channel_r8` / `vram_format_needs_linear_source` 为格式判定单一真源，读取外部纹理的真实 `vk::Format` 与通过 `Renderer::upload_external_texture_labeled` 注入的资源标签，并以 `VideoSurfaceManager` 逐帧递增的 `content_generation` 驱动视频纹理预览刷新，消除停靠与独立窗两侧的格式误判与同分辨率视频预览停滞。
+
 ## 权衡与后果
 
 - **正面**：彻底消除粗体文本字距错位与停靠面板遮挡宿主内容的问题；支持与 Chrome DevTools 一致的四态停靠与独立原生窗口跨屏调试；实时隐显与伪状态覆写在不修改业务代码的前提下即可验证控件各交互态。

@@ -431,6 +431,65 @@ pub struct TextureReadbackResult {
     pub rgba8: Vec<u8>,
 }
 
+/// 提取显存格式字符串中的主格式标识符（去除首尾空白、尾随附注与可选 `VK_FORMAT_` 前缀）。
+#[inline]
+fn normalize_vram_format_token(fmt: &str) -> &str {
+    let token = fmt.split_whitespace().next().unwrap_or("");
+    if token.len() >= 10 && token[..10].eq_ignore_ascii_case("VK_FORMAT_") {
+        &token[10..]
+    } else {
+        token
+    }
+}
+
+/// 检查 `haystack` 中是否以 ASCII 大小写不敏感方式包含 `needle`。
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// 判定显存资源格式字符串是否为单通道 `R8` / `R8_*` 格式（单一真源）。
+///
+/// 精确匹配单通道 `R8` 与 `R8_*`（如 `R8_UNORM`、`R8_SRGB`、`R8_UINT`），
+/// 严格排除 `R8G8*`、`R8G8B8A8_*` 等多通道格式。
+#[must_use]
+pub fn vram_format_is_single_channel_r8(fmt: &str) -> bool {
+    let token = normalize_vram_format_token(fmt);
+    token.eq_ignore_ascii_case("R8") || (token.len() > 3 && token[..3].eq_ignore_ascii_case("R8_"))
+}
+
+/// 判定显存资源在零拷贝预览或离屏读回时是否需要开启 `IMAGE_FLAG_LINEAR_SOURCE`（单一真源）。
+///
+/// 返回 `true` 的情形（采样器读出即线性数据，着色器须跳过软件 `srgb_to_linear`）：
+/// - 单通道 `R8` / `R8_*` 掩码与覆盖率纹理；
+/// - 浮点 / HDR 格式（含 `*SFLOAT` / `*UFLOAT`，如 `R16G16B16A16_SFLOAT`、`R32_SFLOAT`）；
+/// - 硬件采样时已自动完成 sRGB 到线性转换的 `*_SRGB` 格式（如 `R8G8B8A8_SRGB`、`BC7_SRGB_BLOCK`）。
+///
+/// 返回 `false` 的情形：承载 sRGB 编码色彩的 `UNORM` 纹理（如 `R8G8B8A8_UNORM`、
+/// `B8G8R8A8_UNORM`、`BC7_UNORM_BLOCK`）及非纹理缓冲。
+#[must_use]
+pub fn vram_format_needs_linear_source(fmt: &str) -> bool {
+    if vram_format_is_single_channel_r8(fmt) {
+        return true;
+    }
+    let token = normalize_vram_format_token(fmt);
+    if token.is_empty() {
+        return false;
+    }
+    if contains_ascii_case_insensitive(token, "SFLOAT")
+        || contains_ascii_case_insensitive(token, "UFLOAT")
+    {
+        return true;
+    }
+    let ends_with_srgb = token.len() > 5 && token[token.len() - 5..].eq_ignore_ascii_case("_SRGB");
+    ends_with_srgb || contains_ascii_case_insensitive(token, "_SRGB_")
+}
+
 /// 稳定分配确定性资源 ID（高 8 位编码分类，低 56 位为页/槽位/句柄序号）。
 #[inline]
 #[must_use]
@@ -492,5 +551,86 @@ mod tests {
         assert!((uv0[1] - 0.125).abs() < 1e-6);
         assert!((uv1[0] - 0.625).abs() < 1e-6);
         assert!((uv1[1] - 0.625).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vram_format_single_channel_r8_matches_only_single_channel_variants() {
+        for matched in [
+            "R8",
+            "R8_UNORM",
+            "R8_SRGB",
+            "R8_SNORM",
+            "R8_UINT",
+            "r8_unorm",
+            "  R8_UNORM  ",
+            "VK_FORMAT_R8_UNORM",
+            "R8_UNORM (x2)",
+        ] {
+            assert!(
+                vram_format_is_single_channel_r8(matched),
+                "expected single-channel R8 for {matched:?}"
+            );
+        }
+
+        for rejected in [
+            "",
+            "R8_",
+            "R8G8",
+            "R8G8_UNORM",
+            "R8G8B8_UNORM",
+            "R8G8B8A8_UNORM",
+            "R8G8B8A8_SRGB",
+            "B8G8R8A8_UNORM",
+            "R16_UNORM",
+            "R32_SFLOAT",
+            "BC7_UNORM_BLOCK",
+            "RGBA8 + Nv12 (2 planes)",
+        ] {
+            assert!(
+                !vram_format_is_single_channel_r8(rejected),
+                "expected non-R8 for {rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vram_format_needs_linear_source_truth_table() {
+        for linear in [
+            "R8",
+            "R8_UNORM",
+            "R8_SRGB",
+            "VK_FORMAT_R8_UNORM",
+            "R16G16B16A16_SFLOAT",
+            "R32_SFLOAT",
+            "R16_SFLOAT",
+            "B10G11R11_UFLOAT_PACK32",
+            "R8G8B8A8_SRGB",
+            "B8G8R8A8_SRGB",
+            "B8G8R8A8_SRGB (x3)",
+            "BC7_SRGB_BLOCK",
+            "r16g16b16a16_sfloat",
+        ] {
+            assert!(
+                vram_format_needs_linear_source(linear),
+                "expected linear_source=true for {linear:?}"
+            );
+        }
+
+        for srgb_encoded_unorm_or_non_texture in [
+            "",
+            "R8G8B8A8_UNORM",
+            "B8G8R8A8_UNORM",
+            "BC7_UNORM_BLOCK",
+            "R8G8_UNORM",
+            "RGBA8 + Nv12 (2 planes)",
+            "RGBA8 + TYPE_4 + ReversedZ",
+            "StorageBuffer (TLSF)",
+            "HostVisible Transfer",
+        ] {
+            assert!(
+                !vram_format_needs_linear_source(srgb_encoded_unorm_or_non_texture),
+                "expected linear_source=false for {srgb_encoded_unorm_or_non_texture:?}"
+            );
+        }
     }
 }

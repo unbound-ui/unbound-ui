@@ -132,7 +132,8 @@ pub use vram_inventory::{
     GpuVramInventorySnapshot, ReadbackTextureSource, SwapchainVramMeta, TextureReadbackRequest,
     TextureReadbackResult, TransientRingInventoryInfo, VramBudgetSummary, VramCategory,
     VramResourceKind, VramResourceSummary, VramStagingBreakdown, VramSubItem, VramSubItemRect,
-    VramUnsampleableReason, encode_vram_resource_id,
+    VramUnsampleableReason, encode_vram_resource_id, vram_format_is_single_channel_r8,
+    vram_format_needs_linear_source,
 };
 
 pub use inspector::{
