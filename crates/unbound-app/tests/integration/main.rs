@@ -26,6 +26,7 @@ mod devtools_inspector_l2;
 mod devtools_inspector_l3;
 mod devtools_perf_suite;
 mod devtools_vram_suite;
+mod dnd_modifiers_and_proxy_regression;
 mod edge_vertical_tabs_and_workspaces;
 mod event_bubbling;
 mod external_texture_tiling_clamp;
