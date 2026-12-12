@@ -1671,6 +1671,7 @@ impl MediaTransportControlsDesc {
             AvoidanceRole::Fixed => {
                 AvoidanceItem::fixed(id, self.avoidance_layer, self.avoidance_priority, rect)
             }
+            AvoidanceRole::Dragging => AvoidanceItem::dragging(id, self.avoidance_layer, rect),
             AvoidanceRole::Movable => {
                 AvoidanceItem::movable(id, self.avoidance_layer, self.avoidance_priority, rect)
             }

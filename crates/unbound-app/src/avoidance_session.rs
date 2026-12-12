@@ -3,21 +3,24 @@
 //! 封装纯无状态四级渐进退让内核 [`LayeredAvoidanceSolver`] 与 [`AvoidanceRectAnimator`]，
 //! 为视口内浮动 Chrome、HUD 与 `Flyout` 提供：
 //! 1. **非对称滞回**：降级即时生效，升级必须跨越 `upgrade_margin`（默认 `20.0dp`）且满足
-//!    `cooldown_ms`（默认 `200ms`）；
+//!    `cooldown_ms`（默认 `200ms`），并按 `AvoidanceShrinkAxes` 定向单轴外扩探测；
 //! 2. **活跃缩放期锁定**：窗口处于连续 `resize` 期间只允许降级、禁止升级，并自动切换为
 //!    动画瞬切模式避免控件滞后飞出安全区；
 //! 3. **单向期望输入**：始终消费未受上帧压缩污染的 `desired_rect`，斩断布局-测量回环；
-//! 4. **换边粘性惩罚**：同档位换边需相比上一帧侧位至少改善 `side_stickiness_dp`（默认 `16.0dp`）；
-//! 5. **挂起态只读无冲突恢复探测**：处于 `AutoSuspended` 的节点不占 `placed` 空间，仅当以
-//!    `desired_rect + upgrade_margin` 只读探测无冲突且不迫使同/高优先级节点降级时才恢复；
-//! 6. **单向跨层 `ExclusionZone` 收集**：向下游 `place_adaptive_popup` 与求解器统一注入动态安全区。
+//! 4. **换边粘性与无重叠不变量**：同档位换边需改善 `side_stickiness_dp`（默认 `16.0dp`），
+//!    滞回与粘性回退均经过同层实时碰撞重检并同步回写 `placed_by_layer` 与内部状态；
+//! 5. **双轨跨层 `ExclusionZone` 生命周期**：分离持久命令式与帧级声明式排除区，帧级声明
+//!    每帧清空重收，彻底消除障碍消失后的幽灵残留；
+//! 6. **只读拖拽硬阻挡快照（`DragBarrierSnapshot`）**：聚合本帧 `safe_area`、全部生效
+//!    `ExclusionZone` 与同层 `Fixed` 硬障碍，供事件期拖拽约束与布局期求解共享同一真相源。
 
 use rustc_hash::FxHashMap;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::avoidance::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
-    AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceSolution, AvoidanceSolvedItem,
-    DEFAULT_AVOIDANCE_ANIMATION_SPEED, ExclusionZone, LayeredAvoidanceSolver,
+    AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole, AvoidanceShrinkAxes,
+    AvoidanceSolution, AvoidanceSolvedItem, DEFAULT_AVOIDANCE_ANIMATION_SPEED,
+    DEFAULT_AVOIDANCE_GAP, ExclusionZone, LayeredAvoidanceSolver,
 };
 
 /// 默认升级滞回空间余量（逻辑像素）。
@@ -51,6 +54,71 @@ impl Default for AvoidanceSessionConfig {
     }
 }
 
+/// 供指针拖拽期与布局期共享的只读拖拽硬阻挡快照。
+///
+/// 聚合最近一次求解所用的视口安全区 `safe_area`、默认间距 `default_gap`、
+/// 全部生效跨层 `ExclusionZone`（持久命令式 + 帧级声明式 + 求解配置附带）
+/// 以及目标避让层上除 `exclude_id` 外的所有 `AvoidanceRole::Fixed` 硬障碍矩形。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragBarrierSnapshot {
+    /// 当前帧避让求解使用的安全区矩形（逻辑像素）。
+    pub safe_area: Rect,
+    /// 当前帧默认避让间距（逻辑像素）。
+    pub default_gap: f32,
+    /// 当前帧生效的全部跨层排除区。
+    pub exclusion_zones: Vec<ExclusionZone>,
+    /// 指定避让层上的同层 `Fixed` 硬障碍矩形（已排除 `exclude_id`）。
+    pub fixed_obstacles: Vec<Rect>,
+}
+
+impl Default for DragBarrierSnapshot {
+    fn default() -> Self {
+        Self {
+            safe_area: Rect::ZERO,
+            default_gap: DEFAULT_AVOIDANCE_GAP,
+            exclusion_zones: Vec::new(),
+            fixed_obstacles: Vec::new(),
+        }
+    }
+}
+
+impl DragBarrierSnapshot {
+    /// 汇总全部硬障碍矩形（同层 `Fixed` 障碍与所有有效 `ExclusionZone` 矩形），
+    /// 可直接传给 [`unbound_widgets::avoidance::solve_drag_constraint`]。
+    ///
+    /// 若某条 `ExclusionZone` 的自定义 `gap` 大于 `default_gap`，则提前将差值外扩到
+    /// 对应硬障碍矩形四边，保证扫掠硬阻挡与避让求解器的留白契约一致、松手零回弹。
+    #[must_use]
+    pub fn hard_obstacles(&self) -> Vec<Rect> {
+        let mut out = Vec::with_capacity(self.fixed_obstacles.len() + self.exclusion_zones.len());
+        out.extend(
+            self.fixed_obstacles
+                .iter()
+                .copied()
+                .filter(|r| !r.is_empty() && r.is_finite()),
+        );
+        let base_gap = self.default_gap.max(0.0);
+        for z in &self.exclusion_zones {
+            if z.rect.is_empty() || !z.rect.is_finite() {
+                continue;
+            }
+            let extra = (z.gap.unwrap_or(self.default_gap).max(0.0) - base_gap).max(0.0);
+            let rect = if extra > 0.0 {
+                Rect::new(
+                    z.rect.origin.x - extra,
+                    z.rect.origin.y - extra,
+                    z.rect.size.x + extra * 2.0,
+                    z.rect.size.y + extra * 2.0,
+                )
+            } else {
+                z.rect
+            };
+            out.push(rect);
+        }
+        out
+    }
+}
+
 /// 单节点滞回记忆状态。
 #[derive(Copy, Clone, Debug, PartialEq)]
 struct NodeHysteresisState {
@@ -75,7 +143,20 @@ pub struct AvoidanceSession {
     config: AvoidanceSessionConfig,
     states: FxHashMap<u64, NodeHysteresisState>,
     animator: AvoidanceRectAnimator,
-    exclusion_zones: Vec<ExclusionZone>,
+    /// 持久命令式跨层排除区（仅通过 `register_exclusion_zone` / `set_exclusion_zones` / `clear_exclusion_zones` 管理）。
+    persistent_exclusion_zones: Vec<ExclusionZone>,
+    /// 帧级声明式跨层排除区（每帧由布局管线无条件清空重收，绝不污染持久排除区）。
+    frame_exclusion_zones: Vec<ExclusionZone>,
+    /// 持久 + 帧级合并缓存，供 `exclusion_zones()` O(1) 返回切片。
+    merged_exclusion_zones: Vec<ExclusionZone>,
+    /// 最近一次 `solve` 时 `config.exclusion_zones` 中额外附带的排除区。
+    last_config_exclusions: Vec<ExclusionZone>,
+    /// 最近一次 `solve` 所用的安全区矩形。
+    last_safe_area: Rect,
+    /// 最近一次 `solve` 所用的默认间距。
+    last_default_gap: f32,
+    /// 最近一次 `solve` 按避让层收集的 `Fixed` 硬障碍 `(id, resolved_rect)`。
+    last_fixed_by_layer: FxHashMap<AvoidanceLayerId, Vec<(u64, Rect)>>,
     resizing: bool,
     transition_count: u64,
 }
@@ -94,7 +175,13 @@ impl AvoidanceSession {
             animator: AvoidanceRectAnimator::new(config.animation_speed),
             config,
             states: FxHashMap::default(),
-            exclusion_zones: Vec::new(),
+            persistent_exclusion_zones: Vec::new(),
+            frame_exclusion_zones: Vec::new(),
+            merged_exclusion_zones: Vec::new(),
+            last_config_exclusions: Vec::new(),
+            last_safe_area: Rect::ZERO,
+            last_default_gap: DEFAULT_AVOIDANCE_GAP,
+            last_fixed_by_layer: FxHashMap::default(),
             resizing: false,
             transition_count: 0,
         }
@@ -122,35 +209,120 @@ impl AvoidanceSession {
         self.resizing
     }
 
-    /// 清空本帧收集的单向跨层排除区列表。
+    /// 清空持久命令式跨层排除区列表（不影响帧级声明式排除区）。
     pub fn clear_exclusion_zones(&mut self) {
-        self.exclusion_zones.clear();
+        self.persistent_exclusion_zones.clear();
+        self.rebuild_merged_exclusion_zones();
     }
 
-    /// 追加一条单向跨层排除区（忽略空或非有限矩形）。
+    /// 追加一条持久命令式单向跨层排除区（忽略空或非有限矩形）。
     pub fn register_exclusion_zone(&mut self, zone: ExclusionZone) {
         if zone.rect.is_empty() || !zone.rect.is_finite() {
             return;
         }
-        self.exclusion_zones.push(zone);
+        self.persistent_exclusion_zones.push(zone);
+        self.rebuild_merged_exclusion_zones();
     }
 
-    /// 批量替换单向跨层排除区列表。
+    /// 批量替换持久命令式单向跨层排除区列表（不影响帧级声明式排除区）。
     pub fn set_exclusion_zones(&mut self, zones: impl IntoIterator<Item = ExclusionZone>) {
-        self.exclusion_zones.clear();
+        self.persistent_exclusion_zones.clear();
         for zone in zones {
-            self.register_exclusion_zone(zone);
+            if !zone.rect.is_empty() && zone.rect.is_finite() {
+                self.persistent_exclusion_zones.push(zone);
+            }
+        }
+        self.rebuild_merged_exclusion_zones();
+    }
+
+    /// 清空帧级声明式跨层排除区列表（不影响持久命令式排除区）。
+    pub fn clear_frame_exclusion_zones(&mut self) {
+        self.frame_exclusion_zones.clear();
+        self.rebuild_merged_exclusion_zones();
+    }
+
+    /// 批量替换本帧声明式跨层排除区列表；传入空迭代器时立即清空上一帧残留，且不影响持久排除区。
+    pub fn set_frame_exclusion_zones(&mut self, zones: impl IntoIterator<Item = ExclusionZone>) {
+        self.frame_exclusion_zones.clear();
+        for zone in zones {
+            if !zone.rect.is_empty() && zone.rect.is_finite() {
+                self.frame_exclusion_zones.push(zone);
+            }
+        }
+        self.rebuild_merged_exclusion_zones();
+    }
+
+    /// 只读访问持久命令式排除区列表。
+    #[must_use]
+    pub fn persistent_exclusion_zones(&self) -> &[ExclusionZone] {
+        &self.persistent_exclusion_zones
+    }
+
+    /// 只读访问当前帧声明式排除区列表。
+    #[must_use]
+    pub fn frame_exclusion_zones(&self) -> &[ExclusionZone] {
+        &self.frame_exclusion_zones
+    }
+
+    /// 只读访问当前全部生效的单向跨层排除区列表（持久命令式 + 帧级声明式）。
+    #[must_use]
+    pub fn exclusion_zones(&self) -> &[ExclusionZone] {
+        &self.merged_exclusion_zones
+    }
+
+    /// 导出供指针拖拽期消费的只读拖拽硬阻挡快照。
+    ///
+    /// 聚合本帧 `safe_area`、全部生效 `ExclusionZone` 及目标避让层上除 `exclude_id` 外的
+    /// 所有 `AvoidanceRole::Fixed` 硬障碍矩形（不将 `Dragging` 节点计为硬障碍）。
+    #[must_use]
+    pub fn drag_barrier_snapshot(
+        &self,
+        layer: AvoidanceLayerId,
+        exclude_id: Option<u64>,
+    ) -> DragBarrierSnapshot {
+        let mut exclusion_zones = Vec::with_capacity(
+            self.merged_exclusion_zones.len() + self.last_config_exclusions.len(),
+        );
+        exclusion_zones.extend(self.merged_exclusion_zones.iter().copied());
+        exclusion_zones.extend(self.last_config_exclusions.iter().copied());
+
+        let fixed_obstacles = self
+            .last_fixed_by_layer
+            .get(&layer)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|&&(id, rect)| {
+                        Some(id) != exclude_id && !rect.is_empty() && rect.is_finite()
+                    })
+                    .map(|&(_, rect)| rect)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        DragBarrierSnapshot {
+            safe_area: self.last_safe_area,
+            default_gap: self.last_default_gap,
+            exclusion_zones,
+            fixed_obstacles,
         }
     }
 
-    /// 只读访问当前收集的单向跨层排除区列表。
-    #[must_use]
-    pub fn exclusion_zones(&self) -> &[ExclusionZone] {
-        &self.exclusion_zones
+    fn rebuild_merged_exclusion_zones(&mut self) {
+        self.merged_exclusion_zones.clear();
+        self.merged_exclusion_zones
+            .reserve(self.persistent_exclusion_zones.len() + self.frame_exclusion_zones.len());
+        self.merged_exclusion_zones
+            .extend(self.persistent_exclusion_zones.iter().copied());
+        self.merged_exclusion_zones
+            .extend(self.frame_exclusion_zones.iter().copied());
     }
 
-    /// 结合当前收集的单向跨层 `ExclusionZone`，从主视口扣减贴边安全区，
-    /// 供 `place_adaptive_popup` 等浮层落位原语直接使用，替代手写底部/顶部魔数。
+    /// 结合当前收集的单向跨层 `ExclusionZone`，从主视口扣减贴边横条/侧边栏安全区，
+    /// 供 `place_adaptive_popup` 等不感知障碍物列表的浮层落位原语直接使用。
+    ///
+    /// 仅当排除区在贴边方向上达到全宽/全高横条比例（`>= 35%` 视口跨度且长边沿贴边方向）
+    /// 时才执行整边内缩，避免把角落小按钮误判为全宽横条。
     #[must_use]
     pub fn compute_safe_viewport(&self, viewport: Rect, base_margin: f32) -> Rect {
         let margin = if base_margin.is_finite() && base_margin > 0.0 {
@@ -170,7 +342,7 @@ impl AvoidanceSession {
         }
 
         let edge_snap_tol = 24.0;
-        for zone in &self.exclusion_zones {
+        for zone in &self.merged_exclusion_zones {
             let r = zone.rect;
             if r.is_empty() || !r.is_finite() || !r.intersects(&viewport) {
                 continue;
@@ -185,7 +357,7 @@ impl AvoidanceSession {
             let touches_right = (viewport.max().x - r.max().x).abs() <= edge_snap_tol
                 || r.max().x >= viewport.max().x;
 
-            let wide_bar = r.width() >= vp_w * 0.35 || r.width() >= r.height();
+            let wide_bar = r.width() >= vp_w * 0.35 && r.width() >= r.height();
             let tall_bar = r.height() >= vp_h * 0.35 && r.height() > r.width();
 
             if touches_top && wide_bar && r.max().y < viewport.origin.y + vp_h * 0.5 {
@@ -247,16 +419,22 @@ impl AvoidanceSession {
         &self.animator
     }
 
-    /// 清空全部滞回历史与动画缓存（用于页面重置或彻底重建场景）。
+    /// 清空全部滞回历史、快照与动画缓存（用于页面重置或彻底重建场景）。
     pub fn clear(&mut self) {
         self.states.clear();
         self.animator.clear();
-        self.exclusion_zones.clear();
+        self.persistent_exclusion_zones.clear();
+        self.frame_exclusion_zones.clear();
+        self.merged_exclusion_zones.clear();
+        self.last_config_exclusions.clear();
+        self.last_safe_area = Rect::ZERO;
+        self.last_default_gap = DEFAULT_AVOIDANCE_GAP;
+        self.last_fixed_by_layer.clear();
         self.resizing = false;
     }
 
     /// 执行一次带非对称滞回、活跃 `resize` 锁、换边粘性与只读恢复探测的分层避让求解，
-    /// 并同步步进 [`AvoidanceRectAnimator`]。
+    /// 并同步步进 [`AvoidanceRectAnimator`] 与刷新 [`DragBarrierSnapshot`] 快照基线。
     pub fn solve(
         &mut self,
         items: &[AvoidanceItem],
@@ -265,13 +443,23 @@ impl AvoidanceSession {
         dt_sec: f32,
         reduced_motion: bool,
     ) -> AvoidanceSessionOutput {
-        // 合并配置自带排除区与会话级单向跨层排除区。
+        // 缓存配置自带排除区，并合并会话级持久+帧级单向跨层排除区。
+        self.last_config_exclusions.clear();
+        self.last_config_exclusions.extend(
+            config
+                .exclusion_zones
+                .iter()
+                .copied()
+                .filter(|z| !z.rect.is_empty() && z.rect.is_finite()),
+        );
         let mut merged_config = config.clone();
-        if !self.exclusion_zones.is_empty() {
+        if !self.merged_exclusion_zones.is_empty() {
             merged_config
                 .exclusion_zones
-                .extend(self.exclusion_zones.iter().copied());
+                .extend(self.merged_exclusion_zones.iter().copied());
         }
+        self.last_safe_area = merged_config.safe_area;
+        self.last_default_gap = merged_config.default_gap.max(0.0);
 
         // 单向期望输入：直接以原始 `items` 调用无状态纯求解内核。
         let raw_solution = LayeredAvoidanceSolver::solve(&merged_config, items);
@@ -280,12 +468,8 @@ impl AvoidanceSession {
         let item_by_id: FxHashMap<u64, &AvoidanceItem> =
             items.iter().map(|it| (it.id, it)).collect();
 
-        let mut filtered_items: Vec<AvoidanceSolvedItem> =
-            Vec::with_capacity(raw_solution.items.len());
         let mut placed_by_layer: FxHashMap<AvoidanceLayerId, Vec<(u64, Rect, f32)>> =
             FxHashMap::default();
-
-        // 预先登记高优先级已稳定落位（未挂起）节点，便于后续做只读探测与侧位粘性验证。
         for solved in &raw_solution.items {
             if !solved.is_suspended() {
                 let gap = item_by_id
@@ -301,10 +485,36 @@ impl AvoidanceSession {
             }
         }
 
+        // 按与求解器一致的优先级顺序（Fixed > Dragging > Movable，同角色 priority 降序）
+        // 执行滞回与粘性决策，每决定一个节点立即同步更新 `placed_by_layer`，保证同层无重叠不变量。
+        let mut order: Vec<usize> = (0..raw_solution.items.len()).collect();
+        order.sort_by(|&a_idx, &b_idx| {
+            let a_solved = &raw_solution.items[a_idx];
+            let b_solved = &raw_solution.items[b_idx];
+            let a_item = item_by_id.get(&a_solved.id).copied();
+            let b_item = item_by_id.get(&b_solved.id).copied();
+            let a_role = role_sort_rank(a_item.map_or(AvoidanceRole::Movable, |it| it.role));
+            let b_role = role_sort_rank(b_item.map_or(AvoidanceRole::Movable, |it| it.role));
+            let a_prio = a_item.map_or(0, |it| it.priority);
+            let b_prio = b_item.map_or(0, |it| it.priority);
+            a_role
+                .cmp(&b_role)
+                .then_with(|| b_prio.cmp(&a_prio))
+                .then_with(|| a_solved.id.cmp(&b_solved.id))
+        });
+
         let upgrade_margin = self.config.upgrade_margin.max(0.0);
         let stickiness = self.config.side_stickiness_dp.max(0.0);
+        let mut filtered_slots: Vec<Option<AvoidanceSolvedItem>> =
+            vec![None; raw_solution.items.len()];
 
-        for raw in &raw_solution.items {
+        for idx in order {
+            let raw = &raw_solution.items[idx];
+            let item_opt = item_by_id.get(&raw.id).copied();
+            let item_gap = item_opt
+                .and_then(|it| it.min_gap)
+                .unwrap_or(merged_config.default_gap)
+                .max(0.0);
             let mut chosen = raw.clone();
             let raw_side = classify_displacement_side(raw.desired_rect, raw.resolved_rect);
 
@@ -334,7 +544,7 @@ impl AvoidanceSession {
                         self.probe_upgrade_fits(
                             raw,
                             prev.last_state,
-                            item_by_id.get(&raw.id).copied(),
+                            item_opt,
                             &merged_config,
                             placed_by_layer.get(&raw.layer),
                             upgrade_margin,
@@ -353,28 +563,58 @@ impl AvoidanceSession {
                             },
                         );
                     } else {
-                        // 阻止升级：保持上一档位状态与安全矩形。
-                        chosen = hold_previous_tier(
-                            raw,
-                            prev,
-                            merged_config.safe_area,
-                            item_by_id.get(&raw.id).copied(),
-                        );
+                        // 阻止升级：构造保持上一档位的候选矩形，并重检与同层已落位项及排除区的碰撞。
+                        let held = hold_previous_tier(raw, prev, merged_config.safe_area, item_opt);
+                        let held_is_valid = held.is_suspended()
+                            || rect_fits_and_clear(
+                                held.resolved_rect,
+                                raw.id,
+                                item_gap,
+                                merged_config.safe_area,
+                                &merged_config.exclusion_zones,
+                                merged_config.default_gap,
+                                placed_by_layer.get(&raw.layer),
+                            );
+                        if held_is_valid {
+                            chosen = held;
+                            let held_side = classify_displacement_side(
+                                chosen.desired_rect,
+                                chosen.resolved_rect,
+                            );
+                            self.states.insert(
+                                raw.id,
+                                NodeHysteresisState {
+                                    last_state: chosen.placement_state,
+                                    last_rect: chosen.resolved_rect,
+                                    last_side: held_side.or(prev.last_side),
+                                    last_transition_ms: prev.last_transition_ms,
+                                },
+                            );
+                        } else {
+                            // 回退旧槽位会产生重叠：优先守住无重叠不变量，接受本帧无冲突求解结果。
+                            self.transition_count = self.transition_count.saturating_add(1);
+                            self.states.insert(
+                                raw.id,
+                                NodeHysteresisState {
+                                    last_state: chosen.placement_state,
+                                    last_rect: chosen.resolved_rect,
+                                    last_side: raw_side,
+                                    last_transition_ms: now_ms,
+                                },
+                            );
+                        }
                     }
                 } else {
-                    // 同档位：检查 `+16.0dp` 换边粘性，消除临界对称抖动。
-                    let side_changed = raw_side.is_some()
+                    // 同档位：检查 `+16.0dp` 换边粘性，消除临界对称抖动（拖拽中节点跳过以保持跟手）。
+                    let is_dragging = item_opt.is_some_and(|it| it.role == AvoidanceRole::Dragging);
+                    let side_changed = !is_dragging
+                        && raw_side.is_some()
                         && prev.last_side.is_some()
                         && raw_side != prev.last_side;
                     if side_changed
                         && !chosen.is_suspended()
                         && prev.last_rect.size == chosen.resolved_rect.size
                     {
-                        let item_gap = item_by_id
-                            .get(&raw.id)
-                            .and_then(|it| it.min_gap)
-                            .unwrap_or(merged_config.default_gap)
-                            .max(0.0);
                         let prev_still_clear = rect_fits_and_clear(
                             prev.last_rect,
                             raw.id,
@@ -422,12 +662,41 @@ impl AvoidanceSession {
                 );
             }
 
-            filtered_items.push(chosen);
+            // 同步回写 `placed_by_layer`，确保后续低优先级节点看到的是本节点最终落位（或挂起释放）。
+            sync_placed_entry(
+                placed_by_layer.entry(chosen.layer).or_default(),
+                chosen.id,
+                chosen.is_suspended(),
+                chosen.resolved_rect,
+                item_gap,
+            );
+            filtered_slots[idx] = Some(chosen);
         }
+
+        let filtered_items: Vec<AvoidanceSolvedItem> =
+            filtered_slots.into_iter().flatten().collect();
 
         // 清理已退出求解列表的陈旧节点状态。
         self.states
             .retain(|id, _| filtered_items.iter().any(|it| it.id == *id));
+
+        // 刷新同层 `Fixed` 硬障碍快照（仅采集 `AvoidanceRole::Fixed`，不把 `Dragging` 当硬障碍）。
+        self.last_fixed_by_layer.clear();
+        for solved in &filtered_items {
+            if solved.is_suspended() {
+                continue;
+            }
+            if let Some(item) = item_by_id.get(&solved.id)
+                && item.role == AvoidanceRole::Fixed
+                && !solved.resolved_rect.is_empty()
+                && solved.resolved_rect.is_finite()
+            {
+                self.last_fixed_by_layer
+                    .entry(solved.layer)
+                    .or_default()
+                    .push((solved.id, solved.resolved_rect));
+            }
+        }
 
         let solution = AvoidanceSolution {
             items: filtered_items,
@@ -442,11 +711,12 @@ impl AvoidanceSession {
         }
     }
 
-    /// 只读无冲突升级探测：校验节点升级至目标状态时是否具备至少 `upgrade_margin` 的安全余量。
+    /// 只读无冲突升级探测：按 [`AvoidanceShrinkAxes`] 定向在可伸缩轴方向外扩 `upgrade_margin`，
+    /// 校验节点升级至目标状态时是否具备足够安全余量且不与同层已落位项/排除区冲突。
     fn probe_upgrade_fits(
         &self,
         raw: &AvoidanceSolvedItem,
-        prev_state: AvoidancePlacementState,
+        _prev_state: AvoidancePlacementState,
         item: Option<&AvoidanceItem>,
         config: &AvoidanceLayoutConfig,
         layer_placed: Option<&Vec<(u64, Rect, f32)>>,
@@ -460,27 +730,24 @@ impl AvoidanceSession {
             .unwrap_or(config.default_gap)
             .max(0.0);
 
-        // 构造带 `upgrade_margin` 余量膨胀的只读探测矩形。
-        let half = upgrade_margin * 0.5;
-        let probe_rect = if matches!(prev_state, AvoidancePlacementState::AutoSuspended) {
-            // 挂起态恢复探测：使用完整期望尺寸 + upgrade_margin，对当前已落位节点做只读无冲突检查。
-            let base = raw.resolved_rect;
-            Rect::new(
-                base.origin.x - half,
-                base.origin.y - half,
-                base.width() + upgrade_margin,
-                base.height() + upgrade_margin,
-            )
-        } else {
-            // Shrunk / Degraded 升级：目标尺寸外扩 upgrade_margin 仍须落在安全区内且无冲突。
-            let base = raw.resolved_rect;
-            Rect::new(
-                base.origin.x - half,
-                base.origin.y - half,
-                base.width() + upgrade_margin,
-                base.height() + upgrade_margin,
-            )
+        // 按 `AvoidanceShrinkAxes` 定向分配单轴或双轴外扩余量，
+        // 避免满高（Horizontal）或满宽（Vertical）节点因非伸缩轴越界而永久无法恢复 Full。
+        let axes = item.map_or(AvoidanceShrinkAxes::Both, |it| it.shrink_axes);
+        let (margin_x, margin_y) = match axes {
+            AvoidanceShrinkAxes::Horizontal => (upgrade_margin, 0.0),
+            AvoidanceShrinkAxes::Vertical => (0.0, upgrade_margin),
+            AvoidanceShrinkAxes::Both | AvoidanceShrinkAxes::None => {
+                (upgrade_margin, upgrade_margin)
+            }
         };
+
+        let base = raw.resolved_rect;
+        let probe_rect = Rect::new(
+            base.origin.x - margin_x * 0.5,
+            base.origin.y - margin_y * 0.5,
+            base.width() + margin_x,
+            base.height() + margin_y,
+        );
 
         // 检查探测矩形是否完整位于安全区内（若安全区本身可容纳膨胀后尺寸，允许平移对齐安全区边缘）。
         let safe = config.safe_area;
@@ -511,6 +778,33 @@ impl AvoidanceSession {
             config.default_gap,
             layer_placed,
         )
+    }
+}
+
+/// 求解顺序中的角色优先级排名：`Fixed(0) < Dragging(1) < Movable(2)`。
+const fn role_sort_rank(role: AvoidanceRole) -> u8 {
+    match role {
+        AvoidanceRole::Fixed => 0,
+        AvoidanceRole::Dragging => 1,
+        AvoidanceRole::Movable => 2,
+    }
+}
+
+/// 同步更新同层 `placed` 表中的单节点记录（挂起时移除，否则覆盖为最新落位矩形）。
+fn sync_placed_entry(
+    entries: &mut Vec<(u64, Rect, f32)>,
+    id: u64,
+    suspended: bool,
+    rect: Rect,
+    gap: f32,
+) {
+    if suspended {
+        entries.retain(|&(entry_id, _, _)| entry_id != id);
+    } else if let Some(existing) = entries.iter_mut().find(|(entry_id, _, _)| *entry_id == id) {
+        existing.1 = rect;
+        existing.2 = gap;
+    } else {
+        entries.push((id, rect, gap));
     }
 }
 
@@ -665,7 +959,7 @@ fn rects_conflict_with_gap(a: Rect, b: Rect, gap: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_widgets::avoidance::{AvoidanceShrinkAxes, OverflowPolicy};
+    use unbound_widgets::avoidance::OverflowPolicy;
 
     #[test]
     fn asymmetric_hysteresis_downgrades_immediately_and_gates_upgrade_by_margin_and_cooldown() {
@@ -743,6 +1037,38 @@ mod tests {
     }
 
     #[test]
+    fn full_height_horizontal_shrink_item_upgrades_back_to_full() {
+        let mut session = AvoidanceSession::default();
+        // 高度贴满安全区（200dp），仅允许水平压缩的节点。
+        let item = AvoidanceItem::movable(
+            7,
+            AvoidanceLayerId::CHROME,
+            10,
+            Rect::new(0.0, 0.0, 200.0, 200.0),
+        )
+        .with_min_size(Vec2::new(100.0, 200.0))
+        .with_shrink_axes(AvoidanceShrinkAxes::Horizontal);
+
+        let wide_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 300.0, 200.0));
+        let narrow_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 150.0, 200.0));
+        let ample_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 230.0, 200.0));
+
+        let _ = session.solve(core::slice::from_ref(&item), &wide_cfg, 0, 0.016, true);
+        let shrunk = session.solve(core::slice::from_ref(&item), &narrow_cfg, 16, 0.016, true);
+        assert_eq!(
+            shrunk.solution.get(7).expect("item 7").placement_state,
+            AvoidancePlacementState::Shrunk
+        );
+
+        // 仅水平轴增加余量（高度始终为 200dp 满高），冷却过后必须成功恢复 Full。
+        let restored = session.solve(&[item], &ample_cfg, 300, 0.016, true);
+        assert_eq!(
+            restored.solution.get(7).expect("item 7").placement_state,
+            AvoidancePlacementState::Full
+        );
+    }
+
+    #[test]
     fn active_resize_locks_upgrades_until_resize_ends() {
         let mut session = AvoidanceSession::default();
         let item = AvoidanceItem::movable(
@@ -804,6 +1130,170 @@ mod tests {
         assert!((safe.origin.y - 44.0).abs() < 1e-3);
         // 底部安全区应扣除 720 - 652 + 8 = 76dp，使 max.y = 644dp。
         assert!((safe.max().y - 644.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn compute_safe_viewport_does_not_misclassify_corner_button_as_full_width_bar() {
+        let mut session = AvoidanceSession::default();
+        // 右下角 60x36 小按钮（w >= h 但宽远小于 35% 视口宽度），不得把整个视口底部切掉。
+        session.register_exclusion_zone(
+            ExclusionZone::new(Rect::new(1210.0, 676.0, 60.0, 36.0)).with_gap(8.0),
+        );
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let safe = session.compute_safe_viewport(viewport, 8.0);
+        assert_eq!(safe, viewport);
+    }
+
+    #[test]
+    fn dual_track_exclusion_zones_clear_frame_zones_without_losing_persistent_ones() {
+        let mut session = AvoidanceSession::default();
+        let persistent = ExclusionZone::new(Rect::new(0.0, 0.0, 1280.0, 40.0)).with_gap(4.0);
+        let frame_bar = ExclusionZone::new(Rect::new(200.0, 660.0, 880.0, 52.0)).with_gap(8.0);
+
+        session.register_exclusion_zone(persistent);
+        session.set_frame_exclusion_zones([frame_bar]);
+        assert_eq!(session.exclusion_zones().len(), 2);
+
+        // 下一帧声明式排除区为空时，仅清空帧级排除区，持久排除区完好保留。
+        session.set_frame_exclusion_zones(core::iter::empty());
+        assert_eq!(session.exclusion_zones(), &[persistent]);
+        assert!(session.frame_exclusion_zones().is_empty());
+        assert_eq!(session.persistent_exclusion_zones(), &[persistent]);
+    }
+
+    #[test]
+    fn drag_barrier_snapshot_aggregates_safe_area_exclusions_and_same_layer_fixed_only() {
+        let mut session = AvoidanceSession::default();
+        let persistent = ExclusionZone::new(Rect::new(0.0, 0.0, 800.0, 36.0));
+        let frame_zone = ExclusionZone::new(Rect::new(0.0, 560.0, 800.0, 40.0));
+        session.register_exclusion_zone(persistent);
+        session.set_frame_exclusion_zones([frame_zone]);
+
+        let fixed_a = AvoidanceItem::fixed(
+            1,
+            AvoidanceLayerId::CHROME,
+            100,
+            Rect::new(10.0, 50.0, 120.0, 40.0),
+        );
+        let fixed_b = AvoidanceItem::fixed(
+            2,
+            AvoidanceLayerId::CHROME,
+            90,
+            Rect::new(650.0, 50.0, 120.0, 40.0),
+        );
+        let dragging = AvoidanceItem::dragging(
+            3,
+            AvoidanceLayerId::CHROME,
+            Rect::new(300.0, 200.0, 100.0, 60.0),
+        );
+        let other_layer_fixed = AvoidanceItem::fixed(
+            4,
+            AvoidanceLayerId::POPUP,
+            100,
+            Rect::new(200.0, 200.0, 80.0, 80.0),
+        );
+
+        let safe = Rect::new(8.0, 8.0, 784.0, 584.0);
+        let mut cfg = AvoidanceLayoutConfig::new(safe);
+        cfg.default_gap = 10.0;
+        let _ = session.solve(
+            &[fixed_a, fixed_b, dragging, other_layer_fixed],
+            &cfg,
+            0,
+            0.016,
+            true,
+        );
+
+        let snap = session.drag_barrier_snapshot(AvoidanceLayerId::CHROME, Some(1));
+        assert_eq!(snap.safe_area, safe);
+        assert!((snap.default_gap - 10.0).abs() < 1e-3);
+        assert_eq!(snap.exclusion_zones, vec![persistent, frame_zone]);
+        // 排除了 id=1、不包含 Dragging(id=3) 与跨层 Fixed(id=4)，仅剩 fixed_b(id=2)。
+        assert_eq!(
+            snap.fixed_obstacles,
+            vec![Rect::new(650.0, 50.0, 120.0, 40.0)]
+        );
+        assert_eq!(snap.hard_obstacles().len(), 3);
+    }
+
+    #[test]
+    fn hard_obstacles_preserves_custom_exclusion_zone_gap_with_zero_release_snapback() {
+        let mut session = AvoidanceSession::default();
+        let bottom_bar = ExclusionZone::new(Rect::new(0.0, 520.0, 800.0, 80.0)).with_gap(16.0);
+        session.register_exclusion_zone(bottom_bar);
+
+        let cfg = AvoidanceLayoutConfig::new(Rect::new(8.0, 8.0, 784.0, 584.0));
+        let start = Rect::new(200.0, 360.0, 160.0, 60.0);
+        let item = AvoidanceItem::dragging(10, AvoidanceLayerId::CHROME, start);
+        let _ = session.solve(&[item], &cfg, 0, 0.016, true);
+
+        let snap = session.drag_barrier_snapshot(AvoidanceLayerId::CHROME, Some(10));
+        let hard = snap.hard_obstacles();
+        assert_eq!(hard.len(), 1);
+        // extra = 16.0 - 8.0 = 8.0，顶边应预外扩至 520.0 - 8.0 = 512.0。
+        assert!((hard[0].origin.y - 512.0).abs() < 1e-3);
+
+        // 沿 Y 轴拖入底栏：solve_drag_constraint 叠加 default_gap=8.0 后总留白恰好为 16.0（max.y <= 504.0）。
+        let drag_res = unbound_widgets::avoidance::solve_drag_constraint(
+            start,
+            Vec2::new(200.0, 500.0),
+            snap.safe_area,
+            snap.default_gap,
+            &hard,
+            unbound_widgets::avoidance::DragBarrierPolicy::HardSlide,
+        );
+        assert!(drag_res.blocked_y);
+        assert!(
+            drag_res.rect.max().y <= 504.0 + 1e-3,
+            "drag must stop 16dp above bottom bar, got {:?}",
+            drag_res.rect
+        );
+
+        // 松手切回 Movable 提交给 AvoidanceSession：落位应零回弹。
+        let released = AvoidanceItem::movable(10, AvoidanceLayerId::CHROME, 50, drag_res.rect);
+        let after = session.solve(&[released], &cfg, 16, 0.016, true);
+        let solved = after.solution.get(10).expect("solved released item");
+        assert!(
+            (solved.resolved_rect.origin - drag_res.rect.origin).length() < 1e-2,
+            "release after custom-gap drag must have zero snap-back: drag={:?}, solved={:?}",
+            drag_res.rect,
+            solved.resolved_rect
+        );
+    }
+
+    #[test]
+    fn hysteresis_hold_never_overlaps_newly_placed_exclusion_or_sibling() {
+        let mut session = AvoidanceSession::default();
+        let mut cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 400.0, 300.0));
+        cfg.default_gap = 8.0;
+        let movable = AvoidanceItem::movable(
+            1,
+            AvoidanceLayerId::CHROME,
+            10,
+            Rect::new(10.0, 10.0, 200.0, 80.0),
+        )
+        .with_min_size(Vec2::new(100.0, 80.0))
+        .with_shrink_axes(AvoidanceShrinkAxes::Horizontal);
+
+        // 帧 1：在窄视口下降级至 Shrunk，落位在 (0, 10, 150, 80)。
+        let mut tight_cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 150.0, 300.0));
+        tight_cfg.default_gap = 8.0;
+        let out1 = session.solve(core::slice::from_ref(&movable), &tight_cfg, 0, 0.016, true);
+        let shrunk_rect = out1.solution.rect_of(1).expect("item 1");
+        assert_eq!(
+            out1.solution.get(1).expect("item 1").placement_state,
+            AvoidancePlacementState::Shrunk
+        );
+
+        // 帧 2（冷却期内 16ms）：视口放宽，但在旧 Shrunk 槽位出现一个新 Fixed 障碍。
+        // 滞回不得把节点强行留在与新障碍重叠的旧槽位。
+        let blocker = AvoidanceItem::fixed(2, AvoidanceLayerId::CHROME, 100, shrunk_rect);
+        let out2 = session.solve(&[blocker, movable], &cfg, 16, 0.016, true);
+        let final_rect = out2.solution.rect_of(1).expect("item 1");
+        assert!(
+            !rects_conflict_with_gap(final_rect, shrunk_rect, 8.0),
+            "hysteresis hold must not overlap new obstacle: final={final_rect:?}, blocker={shrunk_rect:?}"
+        );
     }
 
     #[test]

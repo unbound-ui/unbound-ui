@@ -416,6 +416,7 @@ impl FlyoutAvoidanceConfig {
             AvoidanceRole::Fixed => {
                 AvoidanceItem::fixed(id, self.layer, self.priority, desired_rect)
             }
+            AvoidanceRole::Dragging => AvoidanceItem::dragging(id, self.layer, desired_rect),
             AvoidanceRole::Movable => {
                 AvoidanceItem::movable(id, self.layer, self.priority, desired_rect)
             }
@@ -684,6 +685,20 @@ impl FlyoutDesc {
         }
         None
     }
+}
+
+/// 单帧声明式避让排除区声明（支持直接矩形或绑定 `NodeKey` 在 Taffy 布局后实时解析）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum FrameExclusionZoneDecl {
+    /// 直接提供静态逻辑像素排除区矩形。
+    Static(unbound_widgets::avoidance::ExclusionZone),
+    /// 绑定节点键，在 Taffy 布局求解完成后实时读取其 `world_rect`，消除 1 帧滞后。
+    NodeKey {
+        /// 目标节点键。
+        node_key: u64,
+        /// 可选专属最小安全间距（`None` 时采用默认间距）。
+        gap: Option<f32>,
+    },
 }
 
 /// 延迟至 `layout_pending` 首趟 Taffy 求解后执行的 `Flyout` 落位与合批元数据。
@@ -1361,13 +1376,30 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 将单向跨层排除区上报至本帧视口级 [`crate::avoidance_session::AvoidanceSession`]。
+    ///
+    /// 该排除区属于帧级声明式存储：仅在当前帧生效，若下一帧不再声明会自动清空，
+    /// 不影响通过 `avoidance_session_mut().register_exclusion_zone(...)` 注册的持久排除区。
     pub fn register_avoidance_exclusion_zone(
         &mut self,
         zone: unbound_widgets::avoidance::ExclusionZone,
     ) {
         if !zone.rect.is_empty() && zone.rect.is_finite() {
-            self.avoidance_exclusion_zones.push(zone);
+            self.avoidance_exclusion_zones
+                .push(FrameExclusionZoneDecl::Static(zone));
         }
+    }
+
+    /// 绑定布局节点键（`node_key`）声明本帧单向跨层排除区。
+    ///
+    /// 在 Taffy 首趟布局完成后实时解析该节点的最新 `world_rect`，
+    /// 彻底消除窗口缩放或工具条显隐首帧的 1 帧滞后闪烁。
+    pub fn register_avoidance_exclusion_node(&mut self, node_key: u64, gap: Option<f32>) {
+        let resolved = self.resolve_anchor_key(node_key);
+        self.avoidance_exclusion_zones
+            .push(FrameExclusionZoneDecl::NodeKey {
+                node_key: resolved,
+                gap,
+            });
     }
 
     /// 解析锚点键（若原始键已挂载或已在本帧出现则原样返回，否则尝试加上当前作用域前缀）。

@@ -210,6 +210,8 @@ impl<A: Application> AppRuntime<A> {
             let boundaries = self.world.dirty_boundaries();
             if boundaries.is_empty() {
                 self.last_layout_stats = LayoutStats::default();
+                self.resolve_frame_avoidance_exclusion_zones();
+                self.has_active_avoidance_animations = false;
                 self.caret_blink.end_frame(self.ctx.window_focused);
                 return;
             }
@@ -217,6 +219,8 @@ impl<A: Application> AppRuntime<A> {
                 self.layout
                     .solve_boundaries(&mut self.world, &boundaries, self.ctx.viewport);
             self.world.clear_dirty();
+            self.resolve_frame_avoidance_exclusion_zones();
+            self.has_active_avoidance_animations = false;
             self.caret_blink.end_frame(self.ctx.window_focused);
             return;
         }
@@ -269,8 +273,12 @@ impl<A: Application> AppRuntime<A> {
             self.last_layout_stats = LayoutStats::default();
         }
 
+        // 实时解析本帧声明式排除区（含 NodeKey 实时 world_rect），无条件刷新帧级存储。
+        self.resolve_frame_avoidance_exclusion_zones();
+
         // 锚定浮层单帧自适应落位与非重叠同级 Flyout split_z 合批（位于 Taffy 求解后、图元发射前）。
-        self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
+        let suspended_flyout_nodes =
+            self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
 
         self.mounted_widgets.clear();
         self.sub_widget_rects.clear();
@@ -291,6 +299,10 @@ impl<A: Application> AppRuntime<A> {
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
         let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
         for (entry_idx, entry) in pending.iter().enumerate() {
+            // `AutoSuspended` 挂起浮层整棵子树（含作用域、滚动区、底板与子控件）彻底跳过发射与命中注册。
+            if suspended_flyout_nodes.contains(&entry.node) {
+                continue;
+            }
             let is_scope_entry = matches!(
                 entry.spec,
                 WidgetSpec::TransformScopeBegin { .. }

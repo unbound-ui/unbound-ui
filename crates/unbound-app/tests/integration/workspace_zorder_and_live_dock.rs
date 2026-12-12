@@ -25,7 +25,8 @@ use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_input::{CursorKind, PointerButton};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
-    ScreenRect, VirtualPlatformDnD, WindowConfig, WindowId as PlatformWindowId, WindowRole,
+    ScreenRect, TopLevelWindowEntry, VirtualPlatformDnD, WindowConfig,
+    WindowId as PlatformWindowId, WindowRole,
 };
 use unbound_theme::Token;
 use unbound_widgets::{WorkspaceZLayer, workspace_tab_card_node};
@@ -1071,7 +1072,24 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         &[20],
         Some(2002),
     );
+    // 注入确定性虚拟拖拽探针（登记 2001/2002 屏幕矩形与 Z 序），避免桌面热机或 Windows 真实窗口环境干扰。
+    let single_virtual_dnd = Arc::new(VirtualPlatformDnD::new());
+    let single_app_pid = std::process::id();
+    single_virtual_dnd.set_z_order_windows(Some(vec![
+        TopLevelWindowEntry::visible_window(2001, single_app_pid, ScreenRect::new(0, 0, 800, 600)),
+        TopLevelWindowEntry::visible_window(
+            2002,
+            single_app_pid,
+            ScreenRect::new(900, 0, 800, 600),
+        ),
+    ]));
+    mw.set_drag_probe(
+        Arc::clone(&single_virtual_dnd) as Arc<dyn unbound_platform::PlatformDragProbe>
+    );
     let mut single_coord = WorkspaceDragCoordinator::new();
+    single_coord.set_drag_probe(
+        Arc::clone(&single_virtual_dnd) as Arc<dyn unbound_platform::PlatformDragProbe>
+    );
     single_coord
         .begin_live_tab_drag(
             vec![single_main, target_b],

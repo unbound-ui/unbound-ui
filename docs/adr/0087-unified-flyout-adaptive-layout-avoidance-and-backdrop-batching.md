@@ -1,7 +1,7 @@
 # ADR-0087：统一 `Flyout` 控件、单帧自适应测量管线、三层正交边界与多浮层亚克力合批
 
 - **状态**：已采纳（2026-12-10）
-- **关联工单**：`unbound-ui/unbound-ui#1100`、`#1101`、`#1102`、`#1103`、`#1205`、`#1207`
+- **关联工单**：`unbound-ui/unbound-ui#1100`、`#1101`、`#1102`、`#1103`、`#1205`、`#1207`、`#1208`、`#1209`、`#1210`
 - **关联 ADR**：ADR-0056、ADR-0060、ADR-0062、ADR-0063、ADR-0069、ADR-0071、ADR-0085
 
 ## 背景
@@ -39,12 +39,12 @@
 
 - **浮层栈编排层（`OverlayManager`）**：负责 Z 序、焦点陷阱、外部点击轻关闭、`Esc` 退栈、双锚点生命周期裁剪与 `exclusive_group: Option<OverlayGroupId>` 同组互斥（新条目入栈自动关闭同组旧条目并派发 `AppEvent::OverlayDismissed`）。
 - **纯几何避让内核（`unbound-widgets::avoidance::LayeredAvoidanceSolver`）**：无状态确定性四级渐进退让（滑移换边 → `min_size` 压缩 → 形态降级 → `OverlapFallback`/`AutoSuspended`）与单向跨层 `ExclusionZone`。
-- **视口级防震荡会话（`unbound-app::avoidance_session::AvoidanceSession`）**：在纯内核外层封装有状态防震荡机制：
-  - 非对称滞回：降级即时生效，升级必须跨越 `upgrade_margin = 20.0dp` 且满足 `cooldown_ms = 200ms`；
-  - 活跃 `resize` 期间锁定只降不升，并自动开启 `AvoidanceRectAnimator` 瞬切模式；
-  - 始终消费单向 `desired_rect`，斩断布局-测量回环；
-  - 同档位换边需改善至少 `+16.0dp` 粘性阈值；
-  - `AutoSuspended` 态采用只读无冲突探测，不迫使高/同优先级节点降级；
+- **视口级防震荡会话（`unbound-app::avoidance_session::AvoidanceSession`）**：在纯内核外层封装有状态防震荡机制与运行时真相源：
+  - 非对称滞回与定向探测：降级即时生效，升级必须跨越 `upgrade_margin = 20.0dp` 且满足 `cooldown_ms = 200ms`；`probe_upgrade_fits` 按 `AvoidanceShrinkAxes` 仅在可伸缩轴外扩余量，解决满高/满宽单轴压缩节点永不恢复 `Full`；
+  - 滞回与粘性无重叠不变量：`hold_previous_tier` 与 `+16.0dp` 换边粘性回退均经过同层实时碰撞重检并同步回写 `placed_by_layer` 与内部状态，杜绝滞回制造新的同层重叠；
+  - 双轨 `ExclusionZone` 生命周期与 `NodeKey` 零帧滞后：分离持久命令式与帧级声明式存储，帧级排除区在 `layout_pending` 首趟 Taffy 求解后无条件清空重收，并支持 `ViewBuilder::register_avoidance_exclusion_node(node_key, gap)` 实时解析 `world_rect`；
+  - 真实动画驱动与 `AutoSuspended` 真隐藏：浮层落位管线传入真实 `dt_sec` 与 `motion_policy.reduced_motion` 并在 `out.animating == true` 时调度重绘唤醒；`AutoSuspended` 浮层归零边界并彻底跳过图元、命中区、滚动区与焦点发射；
+  - 窗口缩放周期与只读障碍快照：`AppRuntime::resize` / `sync_physical_viewport` 自动联动 `AvoidanceSession::set_resizing`（含静默自动解锁与 `set_viewport_resizing` 显式控制）；对外暴露 `AvoidanceSession::drag_barrier_snapshot(layer, exclude_id)`（`DragBarrierSnapshot`），聚合 `safe_area`、全部生效 `ExclusionZone` 与同层 `Fixed` 硬障碍供指针拖拽期与布局期共享；
   - 暴露确定性计数器 `transition_count()` 供 CI 防震荡门禁断言。
 
 ### 4. 三层多浮层亚克力合批与降级护栏

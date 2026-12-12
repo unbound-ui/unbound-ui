@@ -58,9 +58,12 @@ impl AvoidanceLayerId {
 /// 节点在同层避让中的移动角色。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AvoidanceRole {
-    /// 固定障碍物：不被低优先级节点推走，仅钳制在安全区内。
+    /// 固定硬障碍物：始终最先落位，不被拖拽中节点或可移动节点推走，仅收敛在安全区内。
     Fixed,
-    /// 可移动节点：遇到更高优先级已落位节点时按四级退让阶梯自动避让。
+    /// 拖拽中节点：严格受同层 `Fixed` 硬障碍与 `ExclusionZone` 及安全区约束，
+    /// 同时优先于同层所有 `Movable` 兄弟落位以实时推开让位。
+    Dragging,
+    /// 可移动节点：遇到同层硬障碍、拖拽中节点或更高优先级已落位节点时按四级退让阶梯自动避让。
     #[default]
     Movable,
 }
@@ -246,6 +249,28 @@ impl AvoidanceItem {
             layer,
             priority,
             role: AvoidanceRole::Fixed,
+            desired_rect,
+            preferred_directions: DEFAULT_AVOIDANCE_DIRECTIONS,
+            min_gap: None,
+            min_size: None,
+            shrink_axes: AvoidanceShrinkAxes::None,
+            degraded_variants: SmallVec::new_const(),
+            last_active_seq: 0,
+            overflow_policy: OverflowPolicy::OverlapFallback,
+            hidden: false,
+            keeps_footprint_when_hidden: true,
+        }
+    }
+
+    /// 创建拖拽中节点：严格受同层 `Fixed` 硬障碍与 `ExclusionZone` 约束，
+    /// 同时高优落位以推开同层 `Movable` 兄弟节点。
+    #[must_use]
+    pub const fn dragging(id: u64, layer: AvoidanceLayerId, desired_rect: Rect) -> Self {
+        Self {
+            id,
+            layer,
+            priority: DRAGGING_AVOIDANCE_PRIORITY,
+            role: AvoidanceRole::Dragging,
             desired_rect,
             preferred_directions: DEFAULT_AVOIDANCE_DIRECTIONS,
             min_gap: None,
@@ -534,13 +559,14 @@ impl LayeredAvoidanceSolver {
         let mut solved_by_index: Vec<Option<AvoidanceSolvedItem>> = vec![None; items.len()];
 
         for mut indices in layer_buckets.into_values() {
-            // 同层内按优先级降序、Fixed 优先于 Movable、最近活跃序号（LRU）降序、输入顺序保序稳定排序。
+            // 同层内按角色分级（Fixed > Dragging > Movable）、优先级降序、最近活跃序号（LRU）降序、输入顺序保序稳定排序。
+            // 这确保拖拽中节点始终在所有 Fixed 硬障碍之后落位（受硬障碍约束），同时在所有 Movable 兄弟之前落位（可推开兄弟）。
             indices.sort_by(|&a, &b| {
                 let ia = &items[a];
                 let ib = &items[b];
-                ib.priority
-                    .cmp(&ia.priority)
-                    .then_with(|| role_rank(ib.role).cmp(&role_rank(ia.role)))
+                role_rank(ib.role)
+                    .cmp(&role_rank(ia.role))
+                    .then_with(|| ib.priority.cmp(&ia.priority))
                     .then_with(|| ib.last_active_seq.cmp(&ia.last_active_seq))
                     .then_with(|| a.cmp(&b))
             });
@@ -569,7 +595,7 @@ impl LayeredAvoidanceSolver {
                         };
                         (fixed_rect, state, ov > 0.01, ov)
                     }
-                    AvoidanceRole::Movable => {
+                    AvoidanceRole::Dragging | AvoidanceRole::Movable => {
                         solve_movable_item(item, clamped, safe_area, gap, &placed)
                     }
                 };
@@ -720,216 +746,625 @@ impl AvoidanceRectAnimator {
     }
 }
 
-/// 轴分离绕行移动：沿 `delta` 拖动浮动面板时，先尝试 X 轴移动、再尝试 Y 轴移动；
-/// 若与 `obstacles` 中任一障碍物发生冲突（含 `gap` 间距），自动沿正交轴切线方向绕行或贴边钳制，
-/// 同时确保结果完整落于 `safe_area` 之内。
-#[must_use]
-pub fn axis_separated_detour_move(
-    rect: Rect,
-    delta: Vec2,
-    safe_area: Rect,
-    gap: f32,
-    obstacles: &[Rect],
-) -> Rect {
-    let safe = sanitize_safe_area(safe_area);
-    let g = sanitize_non_negative(gap);
-    let clamped_w = sanitize_non_negative(rect.width()).min(safe.width());
-    let clamped_h = sanitize_non_negative(rect.height()).min(safe.height());
-    let mut cur = clamp_rect_to_safe_area(
-        Rect::new(
-            fp_sanitize_finite(rect.origin.x),
-            fp_sanitize_finite(rect.origin.y),
-            clamped_w,
-            clamped_h,
-        ),
-        safe,
-    );
-    let min_x = safe.origin.x;
-    let max_x = (safe.max().x - cur.width()).max(min_x);
-    let min_y = safe.origin.y;
-    let max_y = (safe.max().y - cur.height()).max(min_y);
-
-    let is_clear = |cand: Rect| -> bool {
-        fits_inside_safe_area(cand, safe)
-            && obstacles
-                .iter()
-                .filter(|o| o.is_finite() && !o.is_empty())
-                .all(|&o| !conflicts_with_gap(cand, o, g))
-    };
-
-    // 1. 先处理 X 轴分量。
-    if delta.x.is_finite() && delta.x.abs() > 1e-4 {
-        let target_x = (cur.origin.x + delta.x).clamp(min_x, max_x);
-        let cand_x = Rect::new(target_x, cur.origin.y, cur.width(), cur.height());
-        if is_clear(cand_x) {
-            cur.origin.x = target_x;
-        } else {
-            // 沿 Y 轴切线绕行（优先选择离当前 y 更近且无冲突的绕行位）。
-            let mut y_candidates: Vec<f32> = Vec::new();
-            for &obs in obstacles.iter().filter(|o| o.is_finite() && !o.is_empty()) {
-                let above = (obs.origin.y - g - cur.height()).clamp(min_y, max_y);
-                let below = (obs.max().y + g).clamp(min_y, max_y);
-                y_candidates.push(above);
-                y_candidates.push(below);
-            }
-            y_candidates.sort_by(|a, b| {
-                (a - cur.origin.y)
-                    .abs()
-                    .total_cmp(&(b - cur.origin.y).abs())
-            });
-            if let Some(detour_y) = y_candidates
-                .into_iter()
-                .find(|&y| is_clear(Rect::new(target_x, y, cur.width(), cur.height())))
-            {
-                cur.origin.x = target_x;
-                cur.origin.y = detour_y;
-            } else {
-                // 无法绕行时贴近障碍物边缘钳制。
-                let mut clamped_x = cur.origin.x;
-                let test = Rect::new(target_x, cur.origin.y, cur.width(), cur.height());
-                for &obs in obstacles.iter().filter(|o| o.is_finite() && !o.is_empty()) {
-                    if conflicts_with_gap(test, obs, g) {
-                        let edge_x = if delta.x > 0.0 {
-                            (obs.origin.x - g - cur.width()).clamp(min_x, max_x)
-                        } else {
-                            (obs.max().x + g).clamp(min_x, max_x)
-                        };
-                        let edge_cand = Rect::new(edge_x, cur.origin.y, cur.width(), cur.height());
-                        if is_clear(edge_cand) {
-                            clamped_x = edge_x;
-                        }
-                    }
-                }
-                cur.origin.x = clamped_x;
-            }
-        }
-    }
-
-    // 2. 再处理 Y 轴分量。
-    if delta.y.is_finite() && delta.y.abs() > 1e-4 {
-        let target_y = (cur.origin.y + delta.y).clamp(min_y, max_y);
-        let cand_y = Rect::new(cur.origin.x, target_y, cur.width(), cur.height());
-        if is_clear(cand_y) {
-            cur.origin.y = target_y;
-        } else {
-            // 沿 X 轴切线绕行（优先选择离当前 x 更近且无冲突的绕行位）。
-            let mut x_candidates: Vec<f32> = Vec::new();
-            for &obs in obstacles.iter().filter(|o| o.is_finite() && !o.is_empty()) {
-                let left = (obs.origin.x - g - cur.width()).clamp(min_x, max_x);
-                let right = (obs.max().x + g).clamp(min_x, max_x);
-                x_candidates.push(left);
-                x_candidates.push(right);
-            }
-            x_candidates.sort_by(|a, b| {
-                (a - cur.origin.x)
-                    .abs()
-                    .total_cmp(&(b - cur.origin.x).abs())
-            });
-            if let Some(detour_x) = x_candidates
-                .into_iter()
-                .find(|&x| is_clear(Rect::new(x, target_y, cur.width(), cur.height())))
-            {
-                cur.origin.x = detour_x;
-                cur.origin.y = target_y;
-            } else {
-                let mut clamped_y = cur.origin.y;
-                let test = Rect::new(cur.origin.x, target_y, cur.width(), cur.height());
-                for &obs in obstacles.iter().filter(|o| o.is_finite() && !o.is_empty()) {
-                    if conflicts_with_gap(test, obs, g) {
-                        let edge_y = if delta.y > 0.0 {
-                            (obs.origin.y - g - cur.height()).clamp(min_y, max_y)
-                        } else {
-                            (obs.max().y + g).clamp(min_y, max_y)
-                        };
-                        let edge_cand = Rect::new(cur.origin.x, edge_y, cur.width(), cur.height());
-                        if is_clear(edge_cand) {
-                            clamped_y = edge_y;
-                        }
-                    }
-                }
-                cur.origin.y = clamped_y;
-            }
-        }
-    }
-
-    clamp_rect_to_safe_area(cur, safe)
+/// 拖拽期遭遇硬障碍物时的碰撞约束策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DragBarrierPolicy {
+    /// 默认硬阻挡贴边滑移：严禁穿越硬障碍物，撞击后沿障碍物外扩 `gap` 边界严格贴边滑移。
+    #[default]
+    HardSlide,
+    /// 预留策略：在贴边滑移基础上允许满足条件时跨越障碍物（当前默认关闭，行为与 [`Self::HardSlide`] 一致）。
+    SlideOrJumpOver,
 }
 
-/// 轴分离贴边约束移动：分别校验 X 轴与 Y 轴目标位置是否撞击 `obstacles`，
-/// 撞击轴保持上一帧坐标 `prev_origin` 实现顺滑贴边滑动，并始终钳制在 `safe_area` 之内。
+/// 单帧拖拽硬阻挡约束求解结果。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DragConstraintResult {
+    /// 经安全区与硬障碍约束后的合法矩形（逻辑像素）。
+    pub rect: Rect,
+    /// 本帧 X 轴方向是否被硬障碍或安全区阻挡（未能完全抵达期望 X 坐标）。
+    pub blocked_x: bool,
+    /// 本帧 Y 轴方向是否被硬障碍或安全区阻挡（未能完全抵达期望 Y 坐标）。
+    pub blocked_y: bool,
+    /// 起手 `prev_valid` 本身已处于重叠或越界状态，首帧是否执行了最小位移投影脱困。
+    pub escaped_initial_overlap: bool,
+}
+
+/// 连续扫掠拖拽硬阻挡约束求解（无状态纯几何原语，热路径零堆分配）。
+///
+/// 交互与几何契约：
+/// - 基于锚定起点的虚拟期望坐标 `desired_origin`（而非帧间增量累加）求解，
+///   指针深入障碍区后再回拉脱离阻挡区间时可零漂移恢复跟随；
+/// - 障碍物按 `gap` 外扩，与 [`LayeredAvoidanceSolver`] 间距口径严格一致，贴边松手零回弹；
+/// - 采用连续 Swept AABB（Minkowski 空间射线投射）沿轴与斜向贴边滑移，消除高速穿模与提前悬空卡死；
+/// - 若起手 `prev_valid` 已与硬障碍重叠或越出 `safe_area`，首帧先执行最小位移投影脱困至最近合法位。
 #[must_use]
-pub fn axis_separated_slide_move(
+pub fn solve_drag_constraint(
+    prev_valid: Rect,
     desired_origin: Vec2,
-    prev_origin: Vec2,
-    size: Vec2,
     safe_area: Rect,
-    obstacles: &[Rect],
-) -> Vec2 {
+    gap: f32,
+    hard_obstacles: &[Rect],
+    policy: DragBarrierPolicy,
+) -> DragConstraintResult {
+    // 预留策略位：当前 SlideOrJumpOver 默认关闭，与 HardSlide 保持一致。
+    let _ = policy;
+
     let safe = sanitize_safe_area(safe_area);
-    let w = sanitize_non_negative(size.x).min(safe.width());
-    let h = sanitize_non_negative(size.y).min(safe.height());
+    let g = sanitize_non_negative(gap);
+    let w = sanitize_non_negative(prev_valid.width()).min(safe.width());
+    let h = sanitize_non_negative(prev_valid.height()).min(safe.height());
+    let size = Vec2::new(w, h);
 
-    let start = clamp_rect_to_safe_area(
-        Rect::new(
-            if prev_origin.x.is_finite() {
-                prev_origin.x
-            } else {
-                safe.origin.x
-            },
-            if prev_origin.y.is_finite() {
-                prev_origin.y
-            } else {
-                safe.origin.y
-            },
-            w,
-            h,
-        ),
-        safe,
-    );
-    let target = clamp_rect_to_safe_area(
-        Rect::new(
-            if desired_origin.x.is_finite() {
-                desired_origin.x
-            } else {
-                safe.origin.x
-            },
-            if desired_origin.y.is_finite() {
-                desired_origin.y
-            } else {
-                safe.origin.y
-            },
-            w,
-            h,
-        ),
-        safe,
+    let min_x = safe.origin.x;
+    let max_x = (safe.max().x - w).max(min_x);
+    let min_y = safe.origin.y;
+    let max_y = (safe.max().y - h).max(min_y);
+
+    let raw_start_x = fp_sanitize_finite(prev_valid.origin.x);
+    let raw_start_y = fp_sanitize_finite(prev_valid.origin.y);
+    let raw_start = Rect::new(raw_start_x, raw_start_y, w, h);
+
+    let raw_desired_x = fp_sanitize_finite(desired_origin.x);
+    let raw_desired_y = fp_sanitize_finite(desired_origin.y);
+    let target = Vec2::new(
+        raw_desired_x.clamp(min_x, max_x),
+        raw_desired_y.clamp(min_y, max_y),
     );
 
-    let hits_any = |cand: Rect| -> bool {
-        obstacles
-            .iter()
-            .filter(|o| o.is_finite() && !o.is_empty())
-            .any(|&o| overlap_area(cand, o) > 0.0)
+    if w <= 0.0 || h <= 0.0 {
+        let rect = Rect::new(target.x, target.y, w, h);
+        return DragConstraintResult {
+            rect,
+            blocked_x: (target.x - raw_desired_x).abs() > 1e-3,
+            blocked_y: (target.y - raw_desired_y).abs() > 1e-3,
+            escaped_initial_overlap: !fits_inside_safe_area(raw_start, safe),
+        };
+    }
+
+    // 第 1 步：检测起手是否越界或已与硬障碍重叠；若存在冲突则执行最小位移投影脱困。
+    let sweep_ctx = SweepContext {
+        size,
+        min_bound: Vec2::new(min_x, min_y),
+        max_bound: Vec2::new(max_x, max_y),
+        gap: g,
+        obstacles: hard_obstacles,
+    };
+    let start_in_safe = fits_inside_safe_area(raw_start, safe);
+    let start_conflicts = conflicts_any_obstacle_with_gap(raw_start, g, hard_obstacles);
+    let (mut cur, escaped_initial_overlap) = if start_in_safe && !start_conflicts {
+        (
+            Vec2::new(
+                raw_start_x.clamp(min_x, max_x),
+                raw_start_y.clamp(min_y, max_y),
+            ),
+            false,
+        )
+    } else {
+        let escaped = escape_initial_overlap(
+            Vec2::new(
+                raw_start_x.clamp(min_x, max_x),
+                raw_start_y.clamp(min_y, max_y),
+            ),
+            sweep_ctx,
+        );
+        (escaped, true)
     };
 
-    let try_x = Rect::new(target.origin.x, start.origin.y, w, h);
-    let final_x = if hits_any(try_x) {
-        start.origin.x
+    // 若安全区已被硬障碍完全覆盖且脱困后仍无法无冲突，则停留在最小重叠脱困位。
+    if !conflicts_any_obstacle_with_gap(Rect::new(cur.x, cur.y, w, h), g, hard_obstacles) {
+        // 第 2 步：连续 Swept AABB + 严格贴边滑移，零堆分配迭代收敛。
+        const MAX_SWEEP_ITERS: usize = 16;
+        for _ in 0..MAX_SWEEP_ITERS {
+            let rem = target - cur;
+            if rem.x.abs() <= 1e-4 && rem.y.abs() <= 1e-4 {
+                break;
+            }
+            let iter_start = cur;
+            let hit = sweep_segment(cur, rem, sweep_ctx);
+            match hit.axis {
+                SweepHitAxis::None => {
+                    let cand =
+                        Vec2::new(target.x.clamp(min_x, max_x), target.y.clamp(min_y, max_y));
+                    if !conflicts_any_obstacle_with_gap(
+                        Rect::new(cand.x, cand.y, w, h),
+                        g,
+                        hard_obstacles,
+                    ) {
+                        cur = cand;
+                    } else {
+                        // 极端数值边界兜底：拆分为单轴连续扫掠。
+                        cur = try_axis_sweep_slide(
+                            cur,
+                            target,
+                            sweep_ctx,
+                            rem.x.abs() >= rem.y.abs(),
+                        );
+                    }
+                    break;
+                }
+                SweepHitAxis::X => {
+                    let hit_x = hit
+                        .snapped_x
+                        .unwrap_or(cur.x + rem.x * hit.t)
+                        .clamp(min_x, max_x);
+                    let hit_y = (cur.y + rem.y * hit.t).clamp(min_y, max_y);
+                    if !conflicts_any_obstacle_with_gap(
+                        Rect::new(hit_x, hit_y, w, h),
+                        g,
+                        hard_obstacles,
+                    ) {
+                        cur = Vec2::new(hit_x, hit_y);
+                    }
+                    // X 轴受阻后沿 Y 轴贴边滑移。
+                    cur = sweep_1d_y(cur, target.y, sweep_ctx);
+                }
+                SweepHitAxis::Y => {
+                    let hit_x = (cur.x + rem.x * hit.t).clamp(min_x, max_x);
+                    let hit_y = hit
+                        .snapped_y
+                        .unwrap_or(cur.y + rem.y * hit.t)
+                        .clamp(min_y, max_y);
+                    if !conflicts_any_obstacle_with_gap(
+                        Rect::new(hit_x, hit_y, w, h),
+                        g,
+                        hard_obstacles,
+                    ) {
+                        cur = Vec2::new(hit_x, hit_y);
+                    }
+                    // Y 轴受阻后沿 X 轴贴边滑移。
+                    cur = sweep_1d_x(cur, target.x, sweep_ctx);
+                }
+                SweepHitAxis::Both => {
+                    let hit_x = hit
+                        .snapped_x
+                        .unwrap_or(cur.x + rem.x * hit.t)
+                        .clamp(min_x, max_x);
+                    let hit_y = hit
+                        .snapped_y
+                        .unwrap_or(cur.y + rem.y * hit.t)
+                        .clamp(min_y, max_y);
+                    if !conflicts_any_obstacle_with_gap(
+                        Rect::new(hit_x, hit_y, w, h),
+                        g,
+                        hard_obstacles,
+                    ) {
+                        cur = Vec2::new(hit_x, hit_y);
+                    }
+                    // 拐角同时受阻：优先沿剩余分量更大的轴尝试贴边滑移。
+                    cur = try_axis_sweep_slide(cur, target, sweep_ctx, rem.x.abs() >= rem.y.abs());
+                }
+            }
+
+            if (cur - iter_start).length_squared() <= 1e-8 {
+                break;
+            }
+        }
+    }
+
+    let final_rect = Rect::new(cur.x, cur.y, w, h);
+    DragConstraintResult {
+        rect: final_rect,
+        blocked_x: (final_rect.origin.x - raw_desired_x).abs() > 1e-3,
+        blocked_y: (final_rect.origin.y - raw_desired_y).abs() > 1e-3,
+        escaped_initial_overlap,
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum SweepHitAxis {
+    None,
+    X,
+    Y,
+    Both,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct SweepHit {
+    t: f32,
+    axis: SweepHitAxis,
+    snapped_x: Option<f32>,
+    snapped_y: Option<f32>,
+}
+
+#[inline]
+fn f32_step_down(v: f32) -> f32 {
+    if !v.is_finite() {
+        return v;
+    }
+    let bits = v.to_bits();
+    if v == 0.0 {
+        f32::from_bits(0x8000_0001)
+    } else if v > 0.0 {
+        f32::from_bits(bits - 1)
     } else {
-        target.origin.x
+        f32::from_bits(bits + 1)
+    }
+}
+
+/// 连续扫掠与脱困共享只读上下文（避免多层辅助函数传递过长参数列表）。
+#[derive(Copy, Clone)]
+struct SweepContext<'a> {
+    size: Vec2,
+    min_bound: Vec2,
+    max_bound: Vec2,
+    gap: f32,
+    obstacles: &'a [Rect],
+}
+
+#[inline]
+fn snap_left_of(obs_min: f32, size: f32, gap: f32) -> f32 {
+    let mut v = (f64::from(obs_min) - f64::from(size) - f64::from(gap)) as f32;
+    if !v.is_finite() {
+        return v;
+    }
+    if v + size + gap > obs_min {
+        let scale = obs_min.abs().max(size).max(gap).max(1.0);
+        for _ in 0..8 {
+            if v + size + gap <= obs_min {
+                break;
+            }
+            v = f32_step_down(v).min(v - scale * f32::EPSILON);
+        }
+    }
+    v
+}
+
+#[inline]
+fn snap_right_of(obs_max: f32, gap: f32) -> f32 {
+    obs_max + gap
+}
+
+#[inline]
+fn conflicts_any_obstacle_with_gap(rect: Rect, gap: f32, obstacles: &[Rect]) -> bool {
+    obstacles
+        .iter()
+        .filter(|o| o.is_finite() && !o.is_empty())
+        .any(|&o| conflicts_with_gap(rect, o, gap))
+}
+
+#[inline]
+fn overlap_area_with_gap(a: Rect, b: Rect, gap: f32) -> f32 {
+    if !conflicts_with_gap(a, b, gap) {
+        return 0.0;
+    }
+    let expanded_b = Rect::new(
+        b.origin.x - gap,
+        b.origin.y - gap,
+        b.size.x + gap * 2.0,
+        b.size.y + gap * 2.0,
+    );
+    overlap_area(a, expanded_b)
+}
+
+#[inline]
+fn total_overlap_area_with_gap_slice(rect: Rect, gap: f32, obstacles: &[Rect]) -> f32 {
+    obstacles
+        .iter()
+        .filter(|o| o.is_finite() && !o.is_empty())
+        .map(|&o| overlap_area_with_gap(rect, o, gap))
+        .sum()
+}
+
+fn sweep_segment(start: Vec2, delta: Vec2, ctx: SweepContext<'_>) -> SweepHit {
+    let mut best = SweepHit {
+        t: 1.0,
+        axis: SweepHitAxis::None,
+        snapped_x: None,
+        snapped_y: None,
     };
-    let try_y = Rect::new(final_x, target.origin.y, w, h);
-    let final_y = if hits_any(try_y) {
-        start.origin.y
+    const TIE_EPS: f32 = 1e-5;
+
+    for &obs in ctx.obstacles {
+        if !obs.is_finite() || obs.is_empty() {
+            continue;
+        }
+        let fx0 = snap_left_of(obs.origin.x, ctx.size.x, ctx.gap);
+        let fx1 = snap_right_of(obs.max().x, ctx.gap);
+        let fy0 = snap_left_of(obs.origin.y, ctx.size.y, ctx.gap);
+        let fy1 = snap_right_of(obs.max().y, ctx.gap);
+
+        let (tx_enter, tx_exit, cand_snap_x) = if delta.x > 0.0 {
+            if start.x >= fx1 {
+                continue;
+            }
+            (
+                (fx0 - start.x) / delta.x,
+                (fx1 - start.x) / delta.x,
+                Some(fx0),
+            )
+        } else if delta.x < 0.0 {
+            if start.x <= fx0 {
+                continue;
+            }
+            (
+                (fx1 - start.x) / delta.x,
+                (fx0 - start.x) / delta.x,
+                Some(fx1),
+            )
+        } else {
+            if start.x <= fx0 || start.x >= fx1 {
+                continue;
+            }
+            (f32::NEG_INFINITY, f32::INFINITY, None)
+        };
+
+        let (ty_enter, ty_exit, cand_snap_y) = if delta.y > 0.0 {
+            if start.y >= fy1 {
+                continue;
+            }
+            (
+                (fy0 - start.y) / delta.y,
+                (fy1 - start.y) / delta.y,
+                Some(fy0),
+            )
+        } else if delta.y < 0.0 {
+            if start.y <= fy0 {
+                continue;
+            }
+            (
+                (fy1 - start.y) / delta.y,
+                (fy0 - start.y) / delta.y,
+                Some(fy1),
+            )
+        } else {
+            if start.y <= fy0 || start.y >= fy1 {
+                continue;
+            }
+            (f32::NEG_INFINITY, f32::INFINITY, None)
+        };
+
+        let t_enter = tx_enter.max(ty_enter);
+        let t_exit = tx_exit.min(ty_exit);
+
+        // 必须真正进入开区间 (fx0, fx1) x (fy0, fy1) 且发生在 [0, 1) 范围内。
+        if t_exit <= t_enter + 1e-6 || t_exit <= 0.0 || t_enter >= 1.0 {
+            continue;
+        }
+        let clamped_t = t_enter.max(0.0);
+        let axis = if (tx_enter - ty_enter).abs() <= TIE_EPS {
+            SweepHitAxis::Both
+        } else if tx_enter > ty_enter {
+            SweepHitAxis::X
+        } else {
+            SweepHitAxis::Y
+        };
+
+        if clamped_t < best.t - TIE_EPS {
+            best = SweepHit {
+                t: clamped_t,
+                axis,
+                snapped_x: if matches!(axis, SweepHitAxis::X | SweepHitAxis::Both) {
+                    cand_snap_x
+                } else {
+                    None
+                },
+                snapped_y: if matches!(axis, SweepHitAxis::Y | SweepHitAxis::Both) {
+                    cand_snap_y
+                } else {
+                    None
+                },
+            };
+        } else if (clamped_t - best.t).abs() <= TIE_EPS {
+            let merged_axis = match (best.axis, axis) {
+                (SweepHitAxis::None, a) | (a, SweepHitAxis::None) => a,
+                (SweepHitAxis::X, SweepHitAxis::X) => SweepHitAxis::X,
+                (SweepHitAxis::Y, SweepHitAxis::Y) => SweepHitAxis::Y,
+                _ => SweepHitAxis::Both,
+            };
+            let merged_x = if matches!(axis, SweepHitAxis::X | SweepHitAxis::Both) {
+                merge_restrictive_snap(best.snapped_x, cand_snap_x, delta.x)
+            } else {
+                best.snapped_x
+            };
+            let merged_y = if matches!(axis, SweepHitAxis::Y | SweepHitAxis::Both) {
+                merge_restrictive_snap(best.snapped_y, cand_snap_y, delta.y)
+            } else {
+                best.snapped_y
+            };
+            best = SweepHit {
+                t: best.t.min(clamped_t),
+                axis: merged_axis,
+                snapped_x: merged_x,
+                snapped_y: merged_y,
+            };
+        }
+    }
+
+    best
+}
+
+#[inline]
+fn merge_restrictive_snap(a: Option<f32>, b: Option<f32>, delta: f32) -> Option<f32> {
+    match (a, b) {
+        (Some(va), Some(vb)) => {
+            if delta >= 0.0 {
+                Some(va.min(vb))
+            } else {
+                Some(va.max(vb))
+            }
+        }
+        (Some(v), None) | (None, Some(v)) => Some(v),
+        (None, None) => None,
+    }
+}
+
+fn sweep_1d_x(cur: Vec2, target_x: f32, ctx: SweepContext<'_>) -> Vec2 {
+    let dx = target_x - cur.x;
+    if dx.abs() <= 1e-4 {
+        return cur;
+    }
+    let hit = sweep_segment(cur, Vec2::new(dx, 0.0), ctx);
+    let next_x = match hit.axis {
+        SweepHitAxis::None => target_x,
+        _ => hit.snapped_x.unwrap_or(cur.x + dx * hit.t),
+    }
+    .clamp(ctx.min_bound.x, ctx.max_bound.x);
+    let cand = Rect::new(next_x, cur.y, ctx.size.x, ctx.size.y);
+    if !conflicts_any_obstacle_with_gap(cand, ctx.gap, ctx.obstacles) {
+        Vec2::new(next_x, cur.y)
     } else {
-        target.origin.y
+        cur
+    }
+}
+
+fn sweep_1d_y(cur: Vec2, target_y: f32, ctx: SweepContext<'_>) -> Vec2 {
+    let dy = target_y - cur.y;
+    if dy.abs() <= 1e-4 {
+        return cur;
+    }
+    let hit = sweep_segment(cur, Vec2::new(0.0, dy), ctx);
+    let next_y = match hit.axis {
+        SweepHitAxis::None => target_y,
+        _ => hit.snapped_y.unwrap_or(cur.y + dy * hit.t),
+    }
+    .clamp(ctx.min_bound.y, ctx.max_bound.y);
+    let cand = Rect::new(cur.x, next_y, ctx.size.x, ctx.size.y);
+    if !conflicts_any_obstacle_with_gap(cand, ctx.gap, ctx.obstacles) {
+        Vec2::new(cur.x, next_y)
+    } else {
+        cur
+    }
+}
+
+fn try_axis_sweep_slide(cur: Vec2, target: Vec2, ctx: SweepContext<'_>, x_first: bool) -> Vec2 {
+    if x_first {
+        let after_x = sweep_1d_x(cur, target.x, ctx);
+        if (after_x - cur).length_squared() > 1e-8 {
+            return after_x;
+        }
+        sweep_1d_y(cur, target.y, ctx)
+    } else {
+        let after_y = sweep_1d_y(cur, target.y, ctx);
+        if (after_y - cur).length_squared() > 1e-8 {
+            return after_y;
+        }
+        sweep_1d_x(cur, target.x, ctx)
+    }
+}
+
+/// 初始重叠最小位移投影脱困（零堆分配）：优先寻找安全区内距离 `p0` 最近的无冲突合法位，
+/// 若整个安全区均无法无冲突容纳，则回退至最小外扩重叠面积位置。
+fn escape_initial_overlap(p0: Vec2, ctx: SweepContext<'_>) -> Vec2 {
+    let SweepContext {
+        size,
+        min_bound,
+        max_bound,
+        gap,
+        obstacles,
+    } = ctx;
+    if !conflicts_any_obstacle_with_gap(Rect::new(p0.x, p0.y, size.x, size.y), gap, obstacles) {
+        return p0;
+    }
+
+    let mut best_clean: Option<(Vec2, f32)> = None;
+    let mut best_fallback: (Vec2, f32, f32) = (
+        p0,
+        total_overlap_area_with_gap_slice(Rect::new(p0.x, p0.y, size.x, size.y), gap, obstacles),
+        0.0,
+    );
+
+    let consider = |raw_x: f32,
+                    raw_y: f32,
+                    best_clean: &mut Option<(Vec2, f32)>,
+                    best_fallback: &mut (Vec2, f32, f32)| {
+        let x = raw_x.clamp(min_bound.x, max_bound.x);
+        let y = raw_y.clamp(min_bound.y, max_bound.y);
+        let cand = Rect::new(x, y, size.x, size.y);
+        let dx = x - p0.x;
+        let dy = y - p0.y;
+        let dist_sq = dx * dx + dy * dy;
+        if !conflicts_any_obstacle_with_gap(cand, gap, obstacles) {
+            let better = match *best_clean {
+                None => true,
+                Some((_, best_d)) => dist_sq < best_d - 1e-4,
+            };
+            if better {
+                *best_clean = Some((Vec2::new(x, y), dist_sq));
+            }
+        } else if best_clean.is_none() {
+            let ov = total_overlap_area_with_gap_slice(cand, gap, obstacles);
+            let better = ov < best_fallback.1 - 1e-2
+                || ((ov - best_fallback.1).abs() <= 1e-2 && dist_sq < best_fallback.2 - 1e-4);
+            if better {
+                *best_fallback = (Vec2::new(x, y), ov, dist_sq);
+            }
+        }
     };
 
-    Vec2::new(final_x, final_y)
+    // 1. 安全区四角与正交投影。
+    for (cx, cy) in [
+        (min_bound.x, p0.y),
+        (max_bound.x, p0.y),
+        (p0.x, min_bound.y),
+        (p0.x, max_bound.y),
+        (min_bound.x, min_bound.y),
+        (min_bound.x, max_bound.y),
+        (max_bound.x, min_bound.y),
+        (max_bound.x, max_bound.y),
+    ] {
+        consider(cx, cy, &mut best_clean, &mut best_fallback);
+    }
+
+    // 2. 单障碍四边正交投影、四角以及与安全区边界的交点。
+    for &obs in obstacles {
+        if !obs.is_finite() || obs.is_empty() {
+            continue;
+        }
+        let fx0 = snap_left_of(obs.origin.x, size.x, gap);
+        let fx1 = snap_right_of(obs.max().x, gap);
+        let fy0 = snap_left_of(obs.origin.y, size.y, gap);
+        let fy1 = snap_right_of(obs.max().y, gap);
+
+        for (cx, cy) in [
+            (fx0, p0.y),
+            (fx1, p0.y),
+            (p0.x, fy0),
+            (p0.x, fy1),
+            (fx0, fy0),
+            (fx0, fy1),
+            (fx1, fy0),
+            (fx1, fy1),
+            (fx0, min_bound.y),
+            (fx0, max_bound.y),
+            (fx1, min_bound.y),
+            (fx1, max_bound.y),
+            (min_bound.x, fy0),
+            (max_bound.x, fy0),
+            (min_bound.x, fy1),
+            (max_bound.x, fy1),
+        ] {
+            consider(cx, cy, &mut best_clean, &mut best_fallback);
+        }
+    }
+
+    // 3. 若单障碍投影未能脱困（如嵌套/相交双障碍内角），补充双障碍 2D 交点候选。
+    if best_clean.is_none() {
+        for &obs_a in obstacles {
+            if !obs_a.is_finite() || obs_a.is_empty() {
+                continue;
+            }
+            let ax0 = snap_left_of(obs_a.origin.x, size.x, gap);
+            let ax1 = snap_right_of(obs_a.max().x, gap);
+            for &obs_b in obstacles {
+                if !obs_b.is_finite() || obs_b.is_empty() {
+                    continue;
+                }
+                let by0 = snap_left_of(obs_b.origin.y, size.y, gap);
+                let by1 = snap_right_of(obs_b.max().y, gap);
+                for (cx, cy) in [(ax0, by0), (ax0, by1), (ax1, by0), (ax1, by1)] {
+                    consider(cx, cy, &mut best_clean, &mut best_fallback);
+                }
+            }
+        }
+    }
+
+    best_clean.map_or(best_fallback.0, |(pt, _)| pt)
 }
 
 const fn role_rank(role: AvoidanceRole) -> u8 {
     match role {
-        AvoidanceRole::Fixed => 1,
+        AvoidanceRole::Fixed => 2,
+        AvoidanceRole::Dragging => 1,
         AvoidanceRole::Movable => 0,
     }
 }
@@ -978,6 +1413,9 @@ fn clamp_fixed_item_to_safe_area(item: &AvoidanceItem, safe: Rect) -> Rect {
             h = safe.height().clamp(min_h, h);
         }
     }
+    // 即使未配置 min_size，超大 Fixed 项也必须收敛至 safe_area 边界内。
+    w = w.min(safe.width());
+    h = h.min(safe.height());
     clamp_rect_to_safe_area(
         Rect::new(item.desired_rect.origin.x, item.desired_rect.origin.y, w, h),
         safe,
@@ -1028,10 +1466,18 @@ fn push_in_direction(rect: Rect, obstacle: Rect, gap: f32, dir: AvoidanceDirecti
     let w = rect.width();
     let h = rect.height();
     match dir {
-        AvoidanceDirection::Up => Rect::new(rect.origin.x, obstacle.origin.y - h - gap, w, h),
-        AvoidanceDirection::Down => Rect::new(rect.origin.x, obstacle.max().y + gap, w, h),
-        AvoidanceDirection::Left => Rect::new(obstacle.origin.x - w - gap, rect.origin.y, w, h),
-        AvoidanceDirection::Right => Rect::new(obstacle.max().x + gap, rect.origin.y, w, h),
+        AvoidanceDirection::Up => {
+            Rect::new(rect.origin.x, snap_left_of(obstacle.origin.y, h, gap), w, h)
+        }
+        AvoidanceDirection::Down => {
+            Rect::new(rect.origin.x, snap_right_of(obstacle.max().y, gap), w, h)
+        }
+        AvoidanceDirection::Left => {
+            Rect::new(snap_left_of(obstacle.origin.x, w, gap), rect.origin.y, w, h)
+        }
+        AvoidanceDirection::Right => {
+            Rect::new(snap_right_of(obstacle.max().x, gap), rect.origin.y, w, h)
+        }
     }
 }
 
@@ -1043,14 +1489,41 @@ fn iterative_slide(
     placed: &[(Rect, f32)],
 ) -> Rect {
     let mut cur = start;
-    for _ in 0..4 {
-        let Some(&(obs, obs_gap)) = placed
-            .iter()
-            .find(|&&(obs, obs_gap)| conflicts_with_gap(cur, obs, gap.max(obs_gap)))
-        else {
+    let max_steps = placed.len().max(1);
+    for _ in 0..max_steps {
+        let mut furthest: Option<Rect> = None;
+        for &(obs, obs_gap) in placed {
+            let eff_gap = gap.max(obs_gap);
+            if !conflicts_with_gap(cur, obs, eff_gap) {
+                continue;
+            }
+            let pushed = push_in_direction(cur, obs, eff_gap, dir);
+            let replaces = match furthest {
+                None => true,
+                Some(prev) => match dir {
+                    AvoidanceDirection::Up => pushed.origin.y < prev.origin.y,
+                    AvoidanceDirection::Down => pushed.origin.y > prev.origin.y,
+                    AvoidanceDirection::Left => pushed.origin.x < prev.origin.x,
+                    AvoidanceDirection::Right => pushed.origin.x > prev.origin.x,
+                },
+            };
+            if replaces {
+                furthest = Some(pushed);
+            }
+        }
+        let Some(next) = furthest else {
             break;
         };
-        cur = push_in_direction(cur, obs, gap.max(obs_gap), dir);
+        let advanced = match dir {
+            AvoidanceDirection::Up => next.origin.y < cur.origin.y - 1e-4,
+            AvoidanceDirection::Down => next.origin.y > cur.origin.y + 1e-4,
+            AvoidanceDirection::Left => next.origin.x < cur.origin.x - 1e-4,
+            AvoidanceDirection::Right => next.origin.x > cur.origin.x + 1e-4,
+        };
+        if !advanced {
+            break;
+        }
+        cur = next;
         if !fits_inside_safe_area(cur, safe) {
             break;
         }
@@ -1080,6 +1553,53 @@ fn collect_pose_candidates(
             candidates.push((direct, dir_rank));
             let clamped_direct = clamp_rect_to_safe_area(direct, safe);
             candidates.push((clamped_direct, dir_rank));
+        }
+    }
+
+    // 补齐双障碍 2D 交点候选 (obs_a.edge_x, obs_b.edge_y) 以及障碍边缘与安全区边界交点，
+    // 解决双障碍分别阻挡 X 与 Y 轴时单轴推挤漏掉无冲突斜向空位的问题。
+    let safe_min_x = safe.origin.x;
+    let safe_max_x = (safe.max().x - w).max(safe_min_x);
+    let safe_min_y = safe.origin.y;
+    let safe_max_y = (safe.max().y - h).max(safe_min_y);
+    for &(obs_a, gap_a) in placed {
+        let eff_a = gap.max(gap_a);
+        let xs = [
+            snap_left_of(obs_a.origin.x, w, eff_a),
+            snap_right_of(obs_a.max().x, eff_a),
+        ];
+        for x in xs {
+            for y in [safe_min_y, safe_max_y] {
+                let cand = Rect::new(x, y, w, h);
+                if fits_inside_safe_area(cand, safe) {
+                    candidates.push((cand, 4));
+                }
+            }
+            for &(obs_b, gap_b) in placed {
+                let eff_b = gap.max(gap_b);
+                let ys = [
+                    snap_left_of(obs_b.origin.y, h, eff_b),
+                    snap_right_of(obs_b.max().y, eff_b),
+                ];
+                for y in ys {
+                    let cand = Rect::new(x, y, w, h);
+                    if fits_inside_safe_area(cand, safe) {
+                        candidates.push((cand, 4));
+                    }
+                }
+            }
+        }
+        let ys = [
+            snap_left_of(obs_a.origin.y, h, eff_a),
+            snap_right_of(obs_a.max().y, eff_a),
+        ];
+        for y in ys {
+            for x in [safe_min_x, safe_max_x] {
+                let cand = Rect::new(x, y, w, h);
+                if fits_inside_safe_area(cand, safe) {
+                    candidates.push((cand, 4));
+                }
+            }
         }
     }
 
@@ -1423,24 +1943,41 @@ fn solve_movable_item(
         OverflowPolicy::OverlapFallback => {
             let candidates =
                 collect_pose_candidates(base, safe, gap, item.preferred_directions, placed);
-            let mut best_fallback = (base, total_overlap_area(base, placed), 0.0_f32);
+            let total_gap_ov = |rect: Rect| -> f32 {
+                placed
+                    .iter()
+                    .map(|&(obs, obs_gap)| overlap_area_with_gap(rect, obs, gap.max(obs_gap)))
+                    .sum()
+            };
+            let mut best_fallback = (
+                base,
+                total_overlap_area(base, placed),
+                total_gap_ov(base),
+                0.0_f32,
+            );
             for &(cand, _) in &candidates {
                 let clamped = clamp_rect_to_safe_area(cand, safe);
                 let ov = total_overlap_area(clamped, placed);
+                let gap_ov = total_gap_ov(clamped);
                 let dist = distance_sq(clamped, base);
                 let better = ov < best_fallback.1 - 0.01
-                    || ((ov - best_fallback.1).abs() <= 0.01 && dist < best_fallback.2 - 0.01);
+                    || ((ov - best_fallback.1).abs() <= 0.01
+                        && (gap_ov < best_fallback.2 - 0.01
+                            || ((gap_ov - best_fallback.2).abs() <= 0.01
+                                && dist < best_fallback.3 - 0.01)));
                 if better {
-                    best_fallback = (clamped, ov, dist);
+                    best_fallback = (clamped, ov, gap_ov, dist);
                 }
             }
-            let (fallback_rect, ov, _) = best_fallback;
-            let state = if ov > 0.01 {
+            let (fallback_rect, ov, _, _) = best_fallback;
+            // 零几何重叠但违反 min_gap 仍属冲突回退，不得误报为无冲突 Full。
+            let has_conflict = ov > 0.01 || has_any_conflict(fallback_rect, gap, placed);
+            let state = if has_conflict {
                 AvoidancePlacementState::Overlapped
             } else {
                 AvoidancePlacementState::Full
             };
-            (fallback_rect, state, ov > 0.01, ov)
+            (fallback_rect, state, has_conflict, ov)
         }
     }
 }
@@ -1764,9 +2301,9 @@ impl FloatingRailDrawerLayout {
 
 /// 构造参与分层避让的可拖动浮岛节点。
 ///
-/// 当 `is_dragging == true` 时，自动将该浮岛临时提升为同层最高优先级 `Fixed` 障碍
-/// （[`DRAGGING_AVOIDANCE_PRIORITY`]），从而驱动同层兄弟浮岛平滑滑移让位，
-/// 同时不破坏兄弟浮岛自身持久化的期望坐标。
+/// 当 `is_dragging == true` 时，将其标记为 [`AvoidanceRole::Dragging`]（优先级
+/// [`DRAGGING_AVOIDANCE_PRIORITY`]）：可高优推开同层 `Movable` 兄弟浮岛让位，
+/// 同时自身仍严格受同层 `Fixed` 硬障碍、`ExclusionZone` 与 `safe_area` 约束。
 #[must_use]
 pub const fn build_draggable_avoidance_item(
     id: u64,
@@ -1777,7 +2314,7 @@ pub const fn build_draggable_avoidance_item(
     preferred_directions: [AvoidanceDirection; 4],
 ) -> AvoidanceItem {
     let item = if is_dragging {
-        AvoidanceItem::fixed(id, layer, DRAGGING_AVOIDANCE_PRIORITY, desired_rect)
+        AvoidanceItem::dragging(id, layer, desired_rect)
     } else {
         AvoidanceItem::movable(id, layer, base_priority, desired_rect)
     };
@@ -1797,10 +2334,11 @@ fn fp_sanitize_non_negative(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig, AvoidancePlacementState,
-        AvoidanceRectAnimator, AvoidanceShrinkAxes, ExclusionZone, LayeredAvoidanceSolver,
-        OverflowPolicy, axis_separated_detour_move, axis_separated_slide_move,
-        fits_inside_safe_area, overlap_area,
+        AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
+        AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceShrinkAxes, DragBarrierPolicy,
+        ExclusionZone, LayeredAvoidanceSolver, OverflowPolicy, build_draggable_avoidance_item,
+        conflicts_with_gap, fits_inside_safe_area, overlap_area, overlap_area_with_gap,
+        solve_drag_constraint,
     };
     use unbound_math::{Rect, Vec2};
 
@@ -2148,28 +2686,395 @@ mod tests {
     }
 
     #[test]
-    fn axis_separated_detour_and_slide_helpers_respect_obstacles_and_safe_area() {
-        let safe = Rect::new(12.0, 12.0, 800.0, 600.0);
-        let obstacle = Rect::new(200.0, 200.0, 120.0, 80.0);
-        let panel = Rect::new(100.0, 210.0, 80.0, 60.0);
+    fn swept_drag_constraint_blocks_high_speed_tunneling_and_snaps_flush_at_gap() {
+        let safe = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        // 窄硬障碍（宽 40dp），单帧高速跨越 400dp 也不得穿模，且必须紧贴 min_gap 外缘无悬空卡死。
+        let narrow_bar = Rect::new(300.0, 100.0, 40.0, 300.0);
+        let panel = Rect::new(100.0, 200.0, 80.0, 60.0);
+        let gap = 8.0;
 
-        // 向右拖动穿过障碍物，应沿垂直切线绕行且无重叠。
-        let detoured =
-            axis_separated_detour_move(panel, Vec2::new(120.0, 0.0), safe, 8.0, &[obstacle]);
-        assert!(fits_inside_safe_area(detoured, safe));
-        assert_eq!(overlap_area(detoured, obstacle), 0.0);
-        assert!(detoured.origin.x > panel.origin.x);
-
-        // 贴边约束移动：X 轴撞击障碍物时保持原 X，Y 轴继续滑动。
-        let slid = axis_separated_slide_move(
-            Vec2::new(210.0, 320.0),
-            Vec2::new(100.0, 210.0),
-            Vec2::new(80.0, 60.0),
+        let res = solve_drag_constraint(
+            panel,
+            Vec2::new(500.0, 200.0),
             safe,
-            &[obstacle],
+            gap,
+            &[narrow_bar],
+            DragBarrierPolicy::HardSlide,
         );
-        assert!((slid.x - 100.0).abs() < 0.01);
-        assert!((slid.y - 320.0).abs() < 0.01);
+        assert!(res.blocked_x);
+        assert!(!res.blocked_y);
+        assert!(!res.escaped_initial_overlap);
+        assert!(fits_inside_safe_area(res.rect, safe));
+        assert!(!conflicts_with_gap(res.rect, narrow_bar, gap));
+        // 应紧贴障碍物左侧外扩 gap 边缘：300 - 80 - 8 = 212。
+        assert!((res.rect.origin.x - 212.0).abs() < 0.01);
+        assert!((res.rect.origin.y - 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn swept_drag_constraint_slides_smoothly_along_l_shaped_corner() {
+        let safe = Rect::new(0.0, 0.0, 1000.0, 700.0);
+        // 由底部横条与右侧竖条构成的 L 型内角障碍。
+        let horiz = Rect::new(200.0, 300.0, 240.0, 40.0);
+        let vert = Rect::new(400.0, 120.0, 40.0, 180.0);
+        let obstacles = [horiz, vert];
+        let gap = 8.0;
+        let start = Rect::new(180.0, 180.0, 80.0, 60.0);
+
+        // 斜向拖入 L 型内角：先撞横条贴边滑移，再撞竖条停在内角精确贴边位 (312, 232)。
+        let corner = solve_drag_constraint(
+            start,
+            Vec2::new(500.0, 360.0),
+            safe,
+            gap,
+            &obstacles,
+            DragBarrierPolicy::HardSlide,
+        );
+        assert!(corner.blocked_x);
+        assert!(corner.blocked_y);
+        assert!(fits_inside_safe_area(corner.rect, safe));
+        for obs in obstacles {
+            assert_eq!(overlap_area_with_gap(corner.rect, obs, gap), 0.0);
+        }
+        assert!((corner.rect.origin.x - 312.0).abs() < 0.01);
+        assert!((corner.rect.origin.y - 232.0).abs() < 0.01);
+
+        // 从内角向上右方拉出：应沿竖条左侧平滑上滑并绕过顶端抵达目标。
+        let around = solve_drag_constraint(
+            corner.rect,
+            Vec2::new(500.0, 40.0),
+            safe,
+            gap,
+            &obstacles,
+            DragBarrierPolicy::HardSlide,
+        );
+        assert!(!around.blocked_x);
+        assert!(!around.blocked_y);
+        assert!((around.rect.origin.x - 500.0).abs() < 0.01);
+        assert!((around.rect.origin.y - 40.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn drag_edge_release_matches_avoidance_solver_with_zero_jump() {
+        let safe = Rect::new(12.0, 44.0, 1256.0, 744.0);
+        let gap = 8.0;
+        let fixed_bar = Rect::new(400.0, 680.0, 480.0, 60.0);
+        let start = Rect::new(500.0, 500.0, 200.0, 48.0);
+
+        // 拖拽贴紧固定障碍上边缘。
+        let dragged = solve_drag_constraint(
+            start,
+            Vec2::new(500.0, 720.0),
+            safe,
+            gap,
+            &[fixed_bar],
+            DragBarrierPolicy::HardSlide,
+        );
+        assert!(dragged.blocked_y);
+        assert_eq!(overlap_area_with_gap(dragged.rect, fixed_bar, gap), 0.0);
+
+        // 松手后交给 LayeredAvoidanceSolver 复算，坐标应零回弹、零跳变。
+        let cfg = AvoidanceLayoutConfig::new(safe);
+        let sol = LayeredAvoidanceSolver::solve(
+            &cfg,
+            &[
+                AvoidanceItem::fixed(1, AvoidanceLayerId::CHROME, 100, fixed_bar),
+                AvoidanceItem::movable(2, AvoidanceLayerId::CHROME, 50, dragged.rect),
+            ],
+        );
+        let released = sol.get(2).expect("released panel solved");
+        assert_eq!(released.placement_state, AvoidancePlacementState::Full);
+        assert!(!released.displaced);
+        assert!(!released.overlapped);
+        assert!((released.resolved_rect.origin.x - dragged.rect.origin.x).abs() < 0.01);
+        assert!((released.resolved_rect.origin.y - dragged.rect.origin.y).abs() < 0.01);
+    }
+
+    #[test]
+    fn virtual_desired_origin_pullback_has_zero_pointer_drift() {
+        let safe = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let obstacle = Rect::new(300.0, 150.0, 140.0, 200.0);
+        let gap = 8.0;
+        let drag_origin = Vec2::new(100.0, 220.0);
+        let grab_pos = Vec2::new(140.0, 250.0);
+        let size = Vec2::new(80.0, 60.0);
+
+        let mut cur_rect = Rect::new(drag_origin.x, drag_origin.y, size.x, size.y);
+        // 指针先深入障碍内部，再原路回拉，最后脱离阻挡区间。
+        let pointer_steps = [
+            Vec2::new(360.0, 250.0),
+            Vec2::new(520.0, 260.0),
+            Vec2::new(320.0, 260.0),
+            Vec2::new(180.0, 260.0),
+        ];
+        for ptr in pointer_steps {
+            let desired = drag_origin + (ptr - grab_pos);
+            let res = solve_drag_constraint(
+                cur_rect,
+                desired,
+                safe,
+                gap,
+                &[obstacle],
+                DragBarrierPolicy::HardSlide,
+            );
+            assert_eq!(overlap_area_with_gap(res.rect, obstacle, gap), 0.0);
+            cur_rect = res.rect;
+        }
+        // 脱离阻挡后应精确回到 drag_origin + (last_ptr - grab_pos) = (140, 230)，零漂移。
+        let expected = drag_origin + (Vec2::new(180.0, 260.0) - grab_pos);
+        assert!((cur_rect.origin.x - expected.x).abs() < 0.01);
+        assert!((cur_rect.origin.y - expected.y).abs() < 0.01);
+    }
+
+    #[test]
+    fn initial_overlap_escapes_by_minimum_displacement_on_first_frame() {
+        let safe = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let obstacle = Rect::new(300.0, 200.0, 200.0, 120.0);
+        let gap = 8.0;
+        // 起手时面板已压在障碍物上边缘内侧（距上边缘最近）。
+        let overlapping_start = Rect::new(360.0, 190.0, 80.0, 60.0);
+
+        let res = solve_drag_constraint(
+            overlapping_start,
+            overlapping_start.origin,
+            safe,
+            gap,
+            &[obstacle],
+            DragBarrierPolicy::HardSlide,
+        );
+        assert!(res.escaped_initial_overlap);
+        assert!(fits_inside_safe_area(res.rect, safe));
+        assert_eq!(overlap_area_with_gap(res.rect, obstacle, gap), 0.0);
+        // 最近脱困位应向上投影至 y = 200 - 60 - 8 = 132，而非绕远到左右或下方。
+        assert!((res.rect.origin.x - 360.0).abs() < 0.01);
+        assert!((res.rect.origin.y - 132.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn dragging_role_displaces_movable_sibling_but_respects_fixed_and_exclusion_zone() {
+        let safe = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let exclusion = Rect::new(0.0, 520.0, 1000.0, 80.0);
+        let fixed_bar = Rect::new(0.0, 0.0, 1000.0, 60.0);
+        let cfg =
+            AvoidanceLayoutConfig::new(safe).with_exclusion_zones([ExclusionZone::new(exclusion)]);
+
+        // 拖拽节点企图压入底部 ExclusionZone，同时与同层高优先级 Movable 兄弟冲突。
+        let dragged = build_draggable_avoidance_item(
+            2,
+            AvoidanceLayerId::CHROME,
+            10,
+            true,
+            Rect::new(400.0, 510.0, 160.0, 50.0),
+            [
+                AvoidanceDirection::Up,
+                AvoidanceDirection::Left,
+                AvoidanceDirection::Right,
+                AvoidanceDirection::Down,
+            ],
+        );
+        let fixed = AvoidanceItem::fixed(1, AvoidanceLayerId::CHROME, 100, fixed_bar);
+        let sibling = AvoidanceItem::movable(
+            3,
+            AvoidanceLayerId::CHROME,
+            500,
+            Rect::new(400.0, 462.0, 160.0, 50.0),
+        );
+
+        let sol = LayeredAvoidanceSolver::solve(&cfg, &[sibling, dragged, fixed]);
+        assert!(!sol.any_overlapped());
+        assert!(!sol.has_same_layer_overlap());
+
+        let s_drag = sol.get(2).expect("dragged solved");
+        let s_sib = sol.get(3).expect("sibling solved");
+        // 拖拽节点不得穿透 ExclusionZone，被推回 y <= 520 - 50 - 8 = 462。
+        assert!(s_drag.resolved_rect.max().y <= exclusion.origin.y - 8.0 + 0.01);
+        assert_eq!(
+            overlap_area_with_gap(s_drag.resolved_rect, exclusion, 8.0),
+            0.0
+        );
+        // 同层 Movable 兄弟即便基础优先级更高，也被拖拽节点推开让位。
+        assert!(s_sib.displaced);
+        assert_eq!(
+            overlap_area_with_gap(s_drag.resolved_rect, s_sib.resolved_rect, 8.0),
+            0.0
+        );
+    }
+
+    #[test]
+    fn iterative_slide_clears_more_than_four_consecutive_obstacles() {
+        let safe = Rect::new(0.0, 0.0, 1200.0, 600.0);
+        let cfg = AvoidanceLayoutConfig::new(safe);
+        let mut items = Vec::new();
+        // 连续 6 个水平紧挨的固定障碍，链长超过原 4 步硬上限。
+        for idx in 0..6u64 {
+            items.push(AvoidanceItem::fixed(
+                idx + 1,
+                AvoidanceLayerId::CHROME,
+                100,
+                Rect::new(100.0 + idx as f32 * 96.0, 200.0, 88.0, 80.0),
+            ));
+        }
+        items.push(
+            AvoidanceItem::movable(
+                100,
+                AvoidanceLayerId::CHROME,
+                50,
+                Rect::new(100.0, 210.0, 80.0, 60.0),
+            )
+            .with_preferred_directions([
+                AvoidanceDirection::Right,
+                AvoidanceDirection::Left,
+                AvoidanceDirection::Up,
+                AvoidanceDirection::Down,
+            ]),
+        );
+
+        let sol = LayeredAvoidanceSolver::solve(&cfg, &items);
+        let moved = sol.get(100).expect("movable solved");
+        assert_eq!(moved.placement_state, AvoidancePlacementState::Full);
+        assert!(!moved.overlapped);
+        assert!(!sol.has_same_layer_overlap());
+        assert!(fits_inside_safe_area(moved.resolved_rect, safe));
+    }
+
+    #[test]
+    fn dual_obstacle_2d_intersection_finds_diagonal_pocket_without_degrading() {
+        // 宽 340、高 260 安全区内放置左右/上下错开的障碍，仅存在斜向 2D 交点空位，单轴推挤与四角均不可用。
+        let safe = Rect::new(0.0, 0.0, 340.0, 260.0);
+        let cfg = AvoidanceLayoutConfig::new(safe);
+        let items = [
+            // 堵住四角与单轴正交通道的障碍群，仅在 (120, 110) 附近留出 100x70 的斜向净空槽位。
+            AvoidanceItem::fixed(
+                1,
+                AvoidanceLayerId::CHROME,
+                100,
+                Rect::new(0.0, 0.0, 108.0, 260.0),
+            ),
+            AvoidanceItem::fixed(
+                2,
+                AvoidanceLayerId::CHROME,
+                100,
+                Rect::new(108.0, 0.0, 232.0, 98.0),
+            ),
+            AvoidanceItem::fixed(
+                3,
+                AvoidanceLayerId::CHROME,
+                100,
+                Rect::new(224.0, 98.0, 116.0, 162.0),
+            ),
+            AvoidanceItem::fixed(
+                4,
+                AvoidanceLayerId::CHROME,
+                100,
+                Rect::new(108.0, 186.0, 116.0, 74.0),
+            ),
+            // 期望位落在左上障碍内部，仅通过 (obs1.right + 8, obs2.bottom + 8) = (116, 106) 2D 交点可无冲突落位。
+            AvoidanceItem::movable(
+                10,
+                AvoidanceLayerId::CHROME,
+                50,
+                Rect::new(20.0, 20.0, 96.0, 68.0),
+            )
+            .with_overflow_policy(OverflowPolicy::Suspend),
+        ];
+
+        let sol = LayeredAvoidanceSolver::solve(&cfg, &items);
+        let panel = sol.get(10).expect("panel solved");
+        assert_eq!(panel.placement_state, AvoidancePlacementState::Full);
+        assert!(!panel.overlapped);
+        assert!(!sol.has_same_layer_overlap());
+        assert!((panel.resolved_rect.origin.x - 116.0).abs() < 0.01);
+        assert!((panel.resolved_rect.origin.y - 106.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn overlap_fallback_reports_overlapped_when_min_gap_is_violated() {
+        // 安全区宽 204、高 100，两个 100x100 节点几何上可零重叠并排（间距仅 4 < 8），但违反 min_gap。
+        let cfg = AvoidanceLayoutConfig::new(Rect::new(0.0, 0.0, 204.0, 100.0));
+        let items = [
+            AvoidanceItem::fixed(
+                1,
+                AvoidanceLayerId::CHROME,
+                100,
+                Rect::new(0.0, 0.0, 100.0, 100.0),
+            ),
+            AvoidanceItem::movable(
+                2,
+                AvoidanceLayerId::CHROME,
+                50,
+                Rect::new(104.0, 0.0, 100.0, 100.0),
+            ),
+        ];
+
+        let sol = LayeredAvoidanceSolver::solve(&cfg, &items);
+        let moved = sol.get(2).expect("second item solved");
+        assert_eq!(
+            overlap_area(moved.resolved_rect, Rect::new(0.0, 0.0, 100.0, 100.0)),
+            0.0
+        );
+        // 违反 min_gap 不得误报为无冲突 Full。
+        assert!(moved.overlapped);
+        assert_eq!(moved.placement_state, AvoidancePlacementState::Overlapped);
+    }
+
+    #[test]
+    fn oversized_fixed_item_without_min_size_clamps_inside_safe_area() {
+        let safe = Rect::new(16.0, 32.0, 320.0, 200.0);
+        let cfg = AvoidanceLayoutConfig::new(safe);
+        let items = [AvoidanceItem::fixed(
+            1,
+            AvoidanceLayerId::CHROME,
+            100,
+            Rect::new(100.0, 80.0, 600.0, 400.0),
+        )];
+
+        let sol = LayeredAvoidanceSolver::solve(&cfg, &items);
+        let fixed = sol.get(1).expect("fixed solved");
+        assert!(fits_inside_safe_area(fixed.resolved_rect, safe));
+        assert_eq!(fixed.placement_state, AvoidancePlacementState::Shrunk);
+        assert!((fixed.resolved_rect.width() - 320.0).abs() < 0.01);
+        assert!((fixed.resolved_rect.height() - 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn random_drag_trajectory_maintains_zero_overlap_with_gap_every_frame() {
+        let safe = Rect::new(12.0, 44.0, 1256.0, 744.0);
+        let gap = 8.0;
+        let obstacles = [
+            Rect::new(320.0, 680.0, 620.0, 60.0),
+            Rect::new(980.0, 120.0, 260.0, 220.0),
+            Rect::new(120.0, 260.0, 180.0, 240.0),
+            Rect::new(560.0, 300.0, 220.0, 110.0),
+        ];
+        let mut cur = Rect::new(40.0, 80.0, 120.0, 64.0);
+        let mut seed: u64 = 0x5EED_1209_CAFE_BABEu64;
+        let mut next_f32 = || -> f32 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 40) as u32) as f32 / ((1u32 << 24) as f32)
+        };
+
+        for _frame in 0..500 {
+            let desired = Vec2::new(-100.0 + next_f32() * 1480.0, -60.0 + next_f32() * 920.0);
+            let res = solve_drag_constraint(
+                cur,
+                desired,
+                safe,
+                gap,
+                &obstacles,
+                DragBarrierPolicy::HardSlide,
+            );
+            assert!(fits_inside_safe_area(res.rect, safe));
+            for obs in obstacles {
+                assert_eq!(
+                    overlap_area_with_gap(res.rect, obs, gap),
+                    0.0,
+                    "drag rect overlapped obstacle with gap"
+                );
+            }
+            cur = res.rect;
+        }
     }
 }
 
@@ -2291,5 +3196,47 @@ mod floating_panel_tests {
         for (edge, expected) in pairs {
             assert_eq!(RectAnchor::from(edge), expected);
         }
+    }
+
+    #[test]
+    fn snap_left_of_converges_in_bounded_steps_near_zero() {
+        let cases = [
+            (30.755_117_f32, 14.754_909_f32, 16.0_f32),
+            (32.0_f32, 16.0_f32, 16.0_f32),
+            (100.0_f32, 92.0_f32, 8.0_f32),
+            (100.000_01_f32, 92.0_f32, 8.0_f32),
+            (100.0_f32, 92.000_01_f32, 8.0_f32),
+            (0.0_f32, 120.0_f32, 8.0_f32),
+        ];
+        for (obs_min, size, gap) in cases {
+            let v = super::snap_left_of(obs_min, size, gap);
+            assert!(
+                v.is_finite(),
+                "snap_left_of must stay finite for {obs_min}/{size}/{gap}"
+            );
+            assert!(
+                v + size + gap <= obs_min,
+                "snap_left_of violated invariant: {v} + {size} + {gap} > {obs_min}"
+            );
+        }
+
+        // 端到端扫掠回归：贴近 0.0 零点边界的障碍物不会触发 ULP 退化死循环且无冲突。
+        let safe = Rect::new(-20.0, 0.0, 400.0, 200.0);
+        let obs = Rect::new(30.755_117, 20.0, 40.0, 40.0);
+        let prev = Rect::new(-10.0, 20.0, 14.754_909, 40.0);
+        let res = super::solve_drag_constraint(
+            prev,
+            Vec2::new(60.0, 20.0),
+            safe,
+            16.0,
+            &[obs],
+            super::DragBarrierPolicy::HardSlide,
+        );
+        assert!(res.blocked_x);
+        assert!(
+            !super::conflicts_with_gap(res.rect, obs, 16.0),
+            "drag result must stay conflict-free near zero: {:?}",
+            res.rect
+        );
     }
 }
