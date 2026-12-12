@@ -21,8 +21,8 @@ use crate::code_block::{
 use crate::primitive::{focus_ring, glyphs, glyphs_colored, outlined, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::soft_wrap::{
-    SoftWrapLayout, VisualSubLine, compute_soft_wrap_max_cols, grapheme_display_cols,
-    subline_visual_cols_up_to,
+    SoftWrapLayout, SoftWrapMode, SoftWrapStrategy, VisualSubLine, compute_soft_wrap_max_cols,
+    grapheme_display_cols, subline_visual_cols_up_to,
 };
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
@@ -77,6 +77,51 @@ pub fn gutter_width_for_digits(digits: usize, font_size: f32) -> f32 {
 pub fn gutter_width_for_lines(line_count: usize, font_size: f32) -> f32 {
     let digits = (line_count.max(1).ilog10() as usize + 1).max(3);
     gutter_width_for_digits(digits, font_size)
+}
+
+/// 无状态纯函数：计算代码编辑器在给定视口宽度、行号位数、基础字号与缩放倍率下的正文可用视口宽度（逻辑像素）。
+#[must_use]
+pub fn compute_code_editor_text_view_width(
+    rect_width: f32,
+    gutter_digits: usize,
+    font_size: f32,
+    zoom: f32,
+) -> f32 {
+    if !rect_width.is_finite() || rect_width <= 0.0 {
+        return 0.0;
+    }
+    let z = sanitize_widget_zoom(zoom);
+    let base_font = if font_size.is_finite() && font_size > 0.0 {
+        font_size
+    } else {
+        CODE_EDITOR_DEFAULT_FONT_SIZE
+    };
+    let eff_font = base_font * z;
+    let natural_gutter = gutter_width_for_digits_zoomed(gutter_digits, eff_font, z);
+    let gutter_w = natural_gutter.min((rect_width * 0.35).max(0.0));
+    let text_gap_x = CODE_EDITOR_TEXT_GAP_X * z;
+    let clip_inset = 4.0 * z;
+    (rect_width - gutter_w - text_gap_x - clip_inset).max(0.0)
+}
+
+/// 无状态纯函数：计算代码编辑器在给定视口宽度、行号位数、基础字号与缩放倍率下的软换行最大等宽列数（预留 2 列防右溢边距，保底 1 列）。
+#[must_use]
+pub fn compute_code_editor_wrap_max_cols(
+    rect_width: f32,
+    gutter_digits: usize,
+    font_size: f32,
+    zoom: f32,
+) -> usize {
+    let z = sanitize_widget_zoom(zoom);
+    let base_font = if font_size.is_finite() && font_size > 0.0 {
+        font_size
+    } else {
+        CODE_EDITOR_DEFAULT_FONT_SIZE
+    };
+    let eff_font = base_font * z;
+    let view_w = compute_code_editor_text_view_width(rect_width, gutter_digits, font_size, zoom);
+    let col_w = monospace_col_advance(eff_font);
+    compute_soft_wrap_max_cols(view_w, col_w)
 }
 
 /// 计算单个 Unicode 字符在等宽代码视图中的显示列宽（ASCII 为 1，CJK/全角/Emoji 为 2，零宽/控制字符为 0）。
@@ -360,6 +405,7 @@ pub(crate) struct WrapRenderCacheInner {
     pub(crate) layout: SoftWrapLayout,
     pub(crate) revision: u64,
     pub(crate) max_cols: usize,
+    pub(crate) strategy: SoftWrapStrategy,
     pub(crate) initialized: bool,
     pub(crate) build_count: u64,
 }
@@ -367,9 +413,10 @@ pub(crate) struct WrapRenderCacheInner {
 impl Default for WrapRenderCacheInner {
     fn default() -> Self {
         Self {
-            layout: SoftWrapLayout::new("", 1),
+            layout: SoftWrapLayout::new("", 1, SoftWrapStrategy::Grapheme),
             revision: 0,
             max_cols: 0,
+            strategy: SoftWrapStrategy::Grapheme,
             initialized: false,
             build_count: 0,
         }
@@ -453,12 +500,16 @@ pub struct CodeEditorState {
     pub(crate) synced_source_epoch: Option<u64>,
     /// 软换行边界尾亲和标记（`true` 表示光标停留在前一条视觉子行末尾）。
     pub(crate) cursor_wrap_end: bool,
+    /// 当前交互与导航方法复用的软换行折行策略（由 `sync_state` 同步，也可通过 [`Self::set_wrap_strategy`] 设置）。
+    pub(crate) wrap_strategy: SoftWrapStrategy,
     /// 软换行布局缓存（惰性构建与单行增量更新）。
     pub(crate) wrap_layout: Option<SoftWrapLayout>,
     /// 缓存构建时对应的 `revision` 版本号。
     pub(crate) wrap_layout_revision: u64,
     /// 缓存构建时对应的最大折行列数。
     pub(crate) wrap_layout_max_cols: usize,
+    /// 缓存构建时对应的软换行策略。
+    pub(crate) wrap_layout_strategy: SoftWrapStrategy,
     /// 全量构建/重建软换行缓存的累计次数（用于验证静帧与局部编辑零全量重建）。
     pub(crate) wrap_layout_build_count: u64,
     /// 布局后渲染期内部可变软换行缓存（当布局实测宽度与描述符宽度不一致时避免每帧重建）。
@@ -492,9 +543,11 @@ impl Default for CodeEditorState {
             preferred_visual_col: None,
             synced_source_epoch: None,
             cursor_wrap_end: false,
+            wrap_strategy: SoftWrapStrategy::Grapheme,
             wrap_layout: None,
             wrap_layout_revision: 0,
             wrap_layout_max_cols: 0,
+            wrap_layout_strategy: SoftWrapStrategy::Grapheme,
             wrap_layout_build_count: 0,
             emit_wrap_cache: WrapRenderCache::default(),
             undo_stack: Vec::new(),
@@ -571,40 +624,66 @@ impl CodeEditorState {
         self.emit_wrap_cache.invalidate();
     }
 
-    /// 获取或按需构建/重建软换行布局缓存（仅在 `max_cols` 或 `revision` 变化时更新，无 `.expect`）。
-    pub fn ensure_wrap_layout(&mut self, max_cols: usize) -> &SoftWrapLayout {
+    /// 返回当前交互态使用的软换行折行策略。
+    #[must_use]
+    pub const fn wrap_strategy(&self) -> SoftWrapStrategy {
+        self.wrap_strategy
+    }
+
+    /// 更新当前交互态使用的软换行折行策略（供 9 个 `*_wrapped` 方法复用）。
+    pub fn set_wrap_strategy(&mut self, strategy: SoftWrapStrategy) {
+        self.wrap_strategy = strategy;
+    }
+
+    /// 获取或按需构建/重建软换行布局缓存（缓存键 `(revision, max_cols, strategy)` 任一变化时更新，无 `.expect`）。
+    pub fn ensure_wrap_layout(
+        &mut self,
+        max_cols: usize,
+        strategy: SoftWrapStrategy,
+    ) -> &SoftWrapLayout {
         let limit = max_cols.max(1);
         let source = &self.source;
         let revision = self.revision;
         let mut just_created = false;
         let layout = self.wrap_layout.get_or_insert_with(|| {
             just_created = true;
-            SoftWrapLayout::new(source, limit)
+            SoftWrapLayout::new(source, limit, strategy)
         });
         if just_created {
             self.wrap_layout_max_cols = limit;
             self.wrap_layout_revision = revision;
+            self.wrap_layout_strategy = strategy;
             self.wrap_layout_build_count = self.wrap_layout_build_count.saturating_add(1);
-        } else if self.wrap_layout_max_cols != limit || self.wrap_layout_revision != revision {
-            layout.rebuild(source, limit);
+        } else if self.wrap_layout_max_cols != limit
+            || self.wrap_layout_revision != revision
+            || self.wrap_layout_strategy != strategy
+        {
+            layout.rebuild(source, limit, strategy);
             self.wrap_layout_max_cols = limit;
             self.wrap_layout_revision = revision;
+            self.wrap_layout_strategy = strategy;
             self.wrap_layout_build_count = self.wrap_layout_build_count.saturating_add(1);
         }
         layout
     }
 
-    /// 在不可变渲染路径（`emit_laid_out`）中按需复用或刷新内部可变软换行缓存。
+    /// 在不可变渲染路径（`emit_laid_out`）中按需复用或刷新内部可变软换行缓存（缓存键 `(revision, max_cols, strategy)`）。
     pub(crate) fn ensure_emit_wrap_cache(
         &self,
         max_cols: usize,
+        strategy: SoftWrapStrategy,
     ) -> std::sync::MutexGuard<'_, WrapRenderCacheInner> {
         let limit = max_cols.max(1);
         let mut guard = self.emit_wrap_cache.lock_inner();
-        if !guard.initialized || guard.revision != self.revision || guard.max_cols != limit {
-            guard.layout.rebuild(&self.source, limit);
+        if !guard.initialized
+            || guard.revision != self.revision
+            || guard.max_cols != limit
+            || guard.strategy != strategy
+        {
+            guard.layout.rebuild(&self.source, limit, strategy);
             guard.revision = self.revision;
             guard.max_cols = limit;
+            guard.strategy = strategy;
             guard.initialized = true;
             guard.build_count = guard.build_count.saturating_add(1);
         }
@@ -1212,7 +1291,7 @@ impl CodeEditorState {
         gutter_w: f32,
         max_cols: usize,
     ) -> (usize, usize, bool) {
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         let Some(layout) = self.wrap_layout.as_ref() else {
             let (l, c) = self.hit_test_line_col_with_gutter(rect, pos, gutter_w);
             return (l, c, false);
@@ -1266,7 +1345,7 @@ impl CodeEditorState {
     /// 软换行模式下按视觉行向上移动一行，并保持 `preferred_visual_col`。
     pub fn move_up_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         let cur_line_owned = self.line_str(self.cursor_line).unwrap_or("").to_owned();
         let Some(pos) = self.wrap_layout.as_ref().and_then(|layout| {
             layout.logical_col_to_visual_pos(
@@ -1309,7 +1388,7 @@ impl CodeEditorState {
     /// 软换行模式下按视觉行向下移动一行，并保持 `preferred_visual_col`。
     pub fn move_down_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         let cur_line_owned = self.line_str(self.cursor_line).unwrap_or("").to_owned();
         let Some((pos, total_v)) = self.wrap_layout.as_ref().and_then(|layout| {
             let p = layout.logical_col_to_visual_pos(
@@ -1353,7 +1432,7 @@ impl CodeEditorState {
     /// 软换行模式两段式 `Home`：首次跳当前视觉子行首，已在子行首时跳逻辑行首。
     pub fn move_line_start_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         if let Some(sub) = self.wrap_layout.as_ref().and_then(|layout| {
             let (_, sub_idx) = layout.logical_col_to_sub_line(
                 self.cursor_line,
@@ -1378,7 +1457,7 @@ impl CodeEditorState {
     /// 软换行模式两段式 `End`：首次跳当前视觉子行尾，已在子行尾时跳逻辑行尾。
     pub fn move_line_end_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         if let Some((sub, is_last_sub, logical_end)) = self.wrap_layout.as_ref().and_then(|layout| {
             let (_, sub_idx) = layout.logical_col_to_sub_line(
                 self.cursor_line,
@@ -1418,7 +1497,7 @@ impl CodeEditorState {
         extend_selection: bool,
     ) {
         let prev = (self.cursor_line, self.cursor_col);
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         let line_h = self.effective_line_height_for_rect(viewport_height);
         let pad_y = self.effective_padding_y();
         let view_h = (viewport_height - pad_y * 2.0).max(line_h);
@@ -1473,7 +1552,7 @@ impl CodeEditorState {
         extend_selection: bool,
     ) {
         let prev = (self.cursor_line, self.cursor_col);
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         let line_h = self.effective_line_height_for_rect(viewport_height);
         let pad_y = self.effective_padding_y();
         let view_h = (viewport_height - pad_y * 2.0).max(line_h);
@@ -1540,7 +1619,7 @@ impl CodeEditorState {
         if !delta_lines.is_finite() {
             return;
         }
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         let total_v = self
             .wrap_layout
             .as_ref()
@@ -1561,7 +1640,7 @@ impl CodeEditorState {
     /// 软换行模式下基于光标所在视觉行纵坐标调整垂直滚动偏移，并锁定 `scroll_x = 0.0`。
     pub fn ensure_cursor_visible_wrapped(&mut self, viewport: Rect, max_cols: usize) {
         self.scroll_x = 0.0;
-        self.ensure_wrap_layout(max_cols);
+        self.ensure_wrap_layout(max_cols, self.wrap_strategy);
         let line_h = self.effective_line_height_for_rect(viewport.height());
         let pad_y = self.effective_padding_y();
         let view_h = (viewport.height() - pad_y * 2.0).max(line_h);
@@ -2092,8 +2171,8 @@ pub struct CodeEditorDesc {
     pub matching_bracket: Option<(usize, usize)>,
     /// 是否处于只读模式。
     pub read_only: bool,
-    /// 是否开启等宽软换行（开启时锁定水平滚动并按视口宽度折行）。
-    pub word_wrap: bool,
+    /// 等宽软换行模式（非 [`SoftWrapMode::Off`] 时锁定水平滚动并隐藏水平滚动条）。
+    pub wrap_mode: SoftWrapMode,
     /// 文档代际键（同代际静帧零覆写 `state.source`；变更时原子重置缓冲、版本号、撤销栈与选区）。
     pub source_epoch: u64,
     /// 与 `source_epoch` 配套的共享初始源码切片（避免每帧 `Vec<String>` 克隆与重拼）。
@@ -2153,7 +2232,7 @@ impl CodeEditorDesc {
             selection_range: None,
             matching_bracket: None,
             read_only: false,
-            word_wrap: false,
+            wrap_mode: SoftWrapMode::Off,
             source_epoch: 0,
             initial_source: None,
             search_match_count: 0,
@@ -2238,10 +2317,10 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 设置是否开启等宽软换行。
+    /// 设置等宽软换行模式（关闭 / 按字素 / 按词）。
     #[must_use]
-    pub fn with_word_wrap(mut self, word_wrap: bool) -> Self {
-        self.word_wrap = word_wrap;
+    pub fn with_wrap_mode(mut self, wrap_mode: SoftWrapMode) -> Self {
+        self.wrap_mode = wrap_mode;
         self
     }
 
@@ -2470,18 +2549,18 @@ impl CodeEditorDesc {
     /// 返回当前是否应显示水平滚动条（软换行开启时强制隐藏水平滚动条）。
     #[must_use]
     pub const fn shows_horizontal_scrollbar(&self) -> bool {
-        !self.word_wrap
+        !self.wrap_mode.is_enabled()
     }
 
-    /// 计算当前视口在软换行模式下可用的最大等宽列数（严格预留 2 列防右溢边距，保底 1 列）。
+    /// 计算当前视口在软换行模式下可用的最大等宽列数（直接委托无状态纯函数，严格预留 2 列防右溢边距，保底 1 列）。
     #[must_use]
     pub fn effective_wrap_max_cols(&self, rect_width: f32, total_lines: usize) -> usize {
-        let gutter_w = self.effective_gutter_width(rect_width, total_lines);
-        let text_gap_x = self.effective_text_gap_x();
-        let clip_inset = self.effective_clip_inset();
-        let view_w = (rect_width - gutter_w - text_gap_x - clip_inset).max(0.0);
-        let col_w = monospace_col_advance(self.effective_font_size());
-        compute_soft_wrap_max_cols(view_w, col_w)
+        compute_code_editor_wrap_max_cols(
+            rect_width,
+            self.gutter_digits(total_lines),
+            self.font_size,
+            self.zoom,
+        )
     }
 
     /// 按当前描述符的行号规则与局部缩放倍率计算钳制后的有效行号槽宽度。
@@ -2763,7 +2842,7 @@ fn render_code_editor_chrome<'a>(
     } else {
         0.0
     };
-    let scroll_x = if desc.word_wrap || wrap_view.is_some() {
+    let scroll_x = if desc.wrap_mode.is_enabled() || wrap_view.is_some() {
         0.0
     } else if desc.scroll.x.is_finite() {
         desc.scroll.x.max(0.0)
@@ -4091,38 +4170,74 @@ mod tests {
     }
 
     #[test]
-    fn soft_wrap_incremental_updates_keep_cache_synced_across_single_and_multiline_edits() {
-        let mut state = CodeEditorState::new("abcdefghij0123456789\nsecond_line_here\nthird_line");
-        let max_cols = 8usize;
-        let _ = state.ensure_wrap_layout(max_cols);
-        let baseline_builds = state.wrap_layout_build_count();
-        assert_eq!(baseline_builds, 1);
+    fn stateless_width_and_max_cols_helpers_match_code_editor_desc() {
+        let cases = [
+            (180.0_f32, 1usize, 13.0_f32, 1.0_f32),
+            (320.0, 250, 14.0, 1.25),
+            (640.0, 12_345, 16.0, 2.0),
+            (40.0, 5, 13.0, 1.0),
+            (0.0, 10, 13.0, 1.0),
+            (-50.0, 10, 13.0, 1.0),
+            (f32::NAN, 10, 13.0, 1.0),
+        ];
+        for (rect_w, total_lines, font_size, zoom) in cases {
+            let desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, rect_w.max(0.0), 120.0), total_lines, 0)
+                .with_font_size(font_size)
+                .with_zoom(zoom);
+            let digits = desc.gutter_digits(total_lines);
+            let view_w = compute_code_editor_text_view_width(rect_w, digits, font_size, zoom);
+            if rect_w.is_finite() && rect_w > 0.0 {
+                let expected_view_w = (rect_w
+                    - desc.effective_gutter_width(rect_w, total_lines)
+                    - desc.effective_text_gap_x()
+                    - desc.effective_clip_inset())
+                .max(0.0);
+                assert!((view_w - expected_view_w).abs() < 1e-4);
+            } else {
+                assert_eq!(view_w, 0.0);
+            }
+            assert_eq!(
+                compute_code_editor_wrap_max_cols(rect_w, digits, font_size, zoom),
+                desc.effective_wrap_max_cols(rect_w, total_lines)
+            );
+        }
+    }
 
-        let assert_synced = |st: &CodeEditorState, label: &str| {
-            let cached = st
-                .cached_wrap_layout()
-                .unwrap_or_else(|| panic!("{label}: wrap_layout cache must remain synced"));
-            assert_eq!(
-                st.wrap_layout_revision, st.revision,
-                "{label}: wrap_layout_revision must match state.revision"
-            );
-            assert_eq!(
-                st.wrap_layout_build_count(),
-                baseline_builds,
-                "{label}: must not trigger full rebuild"
-            );
-            let reference = SoftWrapLayout::new(&st.source, max_cols);
-            assert_eq!(
-                cached.logical_line_count(),
-                reference.logical_line_count(),
-                "{label}: logical_line_count mismatch"
-            );
-            assert_eq!(
-                cached.total_visual_lines(),
-                reference.total_visual_lines(),
-                "{label}: total_visual_lines mismatch"
-            );
-        };
+    #[test]
+    fn soft_wrap_incremental_updates_keep_cache_synced_across_single_and_multiline_edits() {
+        for strategy in [SoftWrapStrategy::Grapheme, SoftWrapStrategy::Word] {
+            let mut state =
+                CodeEditorState::new("abcdefghij 0123456789\nsecond_line here\nthird_line");
+            state.set_wrap_strategy(strategy);
+            let max_cols = 8usize;
+            let _ = state.ensure_wrap_layout(max_cols, strategy);
+            let baseline_builds = state.wrap_layout_build_count();
+            assert_eq!(baseline_builds, 1);
+
+            let assert_synced = |st: &CodeEditorState, label: &str| {
+                let cached = st
+                    .cached_wrap_layout()
+                    .unwrap_or_else(|| panic!("{label}: wrap_layout cache must remain synced"));
+                assert_eq!(
+                    st.wrap_layout_revision, st.revision,
+                    "{label}: wrap_layout_revision must match state.revision"
+                );
+                assert_eq!(
+                    cached.strategy(),
+                    strategy,
+                    "{label}: wrap_layout strategy must remain synced"
+                );
+                assert_eq!(
+                    st.wrap_layout_build_count(),
+                    baseline_builds,
+                    "{label}: must not trigger full rebuild"
+                );
+                let reference = SoftWrapLayout::new(&st.source, max_cols, strategy);
+                assert_eq!(
+                    cached, &reference,
+                    "{label}: incremental wrap layout must match full rebuild"
+                );
+            };
 
         // 单行插入
         state.move_cursor_to(0, 5, false);
@@ -4163,5 +4278,6 @@ mod tests {
         state.selection = Some(((0, 1), (1, 2)));
         assert!(state.backspace());
         assert_synced(&state, "multiline selection backspace");
+        }
     }
 }
