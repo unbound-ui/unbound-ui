@@ -814,6 +814,7 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2, f16_to_f32, f32_to_f16, project_rounded_radii};
 use unbound_text::GlyphQuad;
+use unbound_theme::Token;
 use unbound_world::{NodeId, UiWorld};
 
 pub use address_bar::{
@@ -1841,13 +1842,16 @@ pub enum PointerPhase {
 
 /// 单帧内控件的视觉状态。
 ///
-/// 每个字段均为派生值而非存储状态：[`ControlState::resolve`] 是引擎使用的唯一构造函数。
+/// 每个字段均为派生值而非存储状态：[`ControlState::resolve`] 与
+/// [`ControlState::resolve_with_focus_visible`] 是引擎使用的构造函数。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ControlState {
     /// 指针相对于控件的位置阶段。
     pub phase: PointerPhase,
-    /// 控件是否持有键盘焦点。
+    /// 控件是否持有逻辑焦点（驱动文本插入符、聚焦底色与底部强调条）。
     pub focused: bool,
+    /// 控件是否处于键盘焦点视觉激活态（仅键盘导航激活，驱动外围双层高对比度焦点框）。
+    pub focus_visible: bool,
     /// 控件是否禁用交互。
     pub disabled: bool,
     /// 控件是否处于开启（切换）状态。
@@ -1858,11 +1862,25 @@ impl ControlState {
     /// 从指针路由器与焦点槽位派生控件状态。
     ///
     /// 禁用控件绝不显示指针阶段：它不是交互目标，因此指针不可能悬停其上。
+    /// 当未单独提供输入模态时，`focus_visible` 默认跟随 `focused`。
     #[must_use]
     pub fn resolve(
         node_key: u64,
         router: &Router,
         focused_key: Option<u64>,
+        disabled: bool,
+        selected: bool,
+    ) -> Self {
+        Self::resolve_with_focus_visible(node_key, router, focused_key, true, disabled, selected)
+    }
+
+    /// 从指针路由器、逻辑焦点槽位与键盘焦点可见性标志派生控件状态。
+    #[must_use]
+    pub fn resolve_with_focus_visible(
+        node_key: u64,
+        router: &Router,
+        focused_key: Option<u64>,
+        focus_visual_active: bool,
         disabled: bool,
         selected: bool,
     ) -> Self {
@@ -1875,13 +1893,145 @@ impl ControlState {
         } else {
             PointerPhase::Idle
         };
+        let focused = focused_key == Some(node_key);
         Self {
             phase,
-            focused: focused_key == Some(node_key),
+            focused,
+            focus_visible: focused && focus_visual_active,
             disabled,
             selected,
         }
     }
+}
+
+/// Win11 双层高对比度焦点框外层主描边宽度（逻辑像素）。
+pub const FOCUS_ADORNER_OUTER_STROKE_WIDTH: f32 = 2.0;
+/// Win11 双层高对比度焦点框内层反色衬边宽度（逻辑像素）。
+pub const FOCUS_ADORNER_INNER_STROKE_WIDTH: f32 = 1.0;
+
+/// Win11 焦点视觉框的外扩边距档位（对应 WinUI 3 `FocusVisualMargin`）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FocusVisualMargin {
+    /// 标准控件外扩：四边统一外扩 `3px`（WinUI 3 `FocusVisualMargin="-3"`）。
+    #[default]
+    Standard,
+    /// 图文复合控件外扩：水平外扩 `7px`、垂直外扩 `3px`（WinUI 3 `FocusVisualMargin="-7,-3,-7,-3"`）。
+    Composite,
+    /// 滑块控件外扩：水平外扩 `7px`、垂直 `0px`（WinUI 3 `FocusVisualMargin="-7,0,-7,0"`）。
+    Slider,
+}
+
+impl FocusVisualMargin {
+    /// 返回当前档位对应的 `(horizontal_outset, vertical_outset)` 逻辑像素外扩量。
+    #[must_use]
+    pub const fn outset(self) -> (f32, f32) {
+        match self {
+            Self::Standard => (3.0, 3.0),
+            Self::Composite => (7.0, 3.0),
+            Self::Slider => (7.0, 0.0),
+        }
+    }
+}
+
+/// 声明式焦点视觉规格。
+///
+/// 控件在 [`WidgetOutput::focus_visual`] 中上报此规格，由 [`SceneCollector`] 在独立
+/// Focus Adorner Pass 中统一渲染 Win11 双层高对比度焦点框（外层 2px [`Token::FOCUS_RING`] +
+/// 内层 1px [`Token::FOCUS_RING_INNER`]），并自动执行布局裁剪逃逸、滚动视口裁剪、贴边轻推与
+/// `ZBand` 顶槽隔离。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FocusVisualSpec {
+    /// 焦点视觉包围的目标语义矩形（与控件图元处于同一局部坐标系）。
+    pub rect: Rect,
+    /// 控件基准圆角半径（逻辑像素，无外框复合控件默认按 `4.0` 传入）。
+    pub base_radius: f32,
+    /// Win11 外扩边距档位。
+    pub margin: FocusVisualMargin,
+    /// 是否启用双层高对比度焦点框（`true` 绘制外层 2px + 内层 1px；`false` 仅绘制外层 2px）。
+    pub double_layer: bool,
+}
+
+impl FocusVisualSpec {
+    /// 以标准外扩档位与双层高对比度模式创建焦点视觉规格。
+    #[must_use]
+    pub const fn new(rect: Rect, base_radius: f32) -> Self {
+        Self {
+            rect,
+            base_radius,
+            margin: FocusVisualMargin::Standard,
+            double_layer: true,
+        }
+    }
+
+    /// 创建标准档位（`Standard(-3)`）的双层焦点视觉规格。
+    #[must_use]
+    pub const fn standard(rect: Rect, base_radius: f32) -> Self {
+        Self::new(rect, base_radius)
+    }
+
+    /// 创建复合控件档位（`Composite(-7, -3)`）的双层焦点视觉规格。
+    #[must_use]
+    pub const fn composite(rect: Rect, base_radius: f32) -> Self {
+        Self {
+            rect,
+            base_radius,
+            margin: FocusVisualMargin::Composite,
+            double_layer: true,
+        }
+    }
+
+    /// 创建滑块档位（`Slider(-7, 0)`）的双层焦点视觉规格。
+    #[must_use]
+    pub const fn slider(rect: Rect, base_radius: f32) -> Self {
+        Self {
+            rect,
+            base_radius,
+            margin: FocusVisualMargin::Slider,
+            double_layer: true,
+        }
+    }
+
+    /// 指定外扩边距档位。
+    #[must_use]
+    pub const fn with_margin(mut self, margin: FocusVisualMargin) -> Self {
+        self.margin = margin;
+        self
+    }
+
+    /// 配置是否启用双层高对比度焦点框。
+    #[must_use]
+    pub const fn with_double_layer(mut self, double_layer: bool) -> Self {
+        self.double_layer = double_layer;
+        self
+    }
+
+    /// 按引擎层同心圆角推导公式计算 `(r_inner, r_outer)`：
+    /// `r_inner = r_control + margin_y`，`r_outer = r_inner + 1.0`。
+    #[must_use]
+    pub fn concentric_radii(&self) -> (f32, f32) {
+        let (_, margin_y) = self.margin.outset();
+        let r_control = if self.base_radius.is_finite() {
+            self.base_radius.max(0.0)
+        } else {
+            0.0
+        };
+        let r_inner = r_control + margin_y;
+        let r_outer = r_inner + FOCUS_ADORNER_INNER_STROKE_WIDTH;
+        (r_inner, r_outer)
+    }
+}
+
+/// 场景收集器裁剪作用域的语义类别。
+///
+/// Focus Adorner 图元逃逸普通布局裁剪（[`Self::Layout`]），但严格服从最近的祖先
+/// 滚动视口裁剪（[`Self::ScrollViewport`]），防止滚出可视区的控件产生幽灵焦点框。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ClipKind {
+    /// 普通布局容器裁剪（如卡片、行容器 `NodeFlags::CLIP`），焦点装饰层可逃逸。
+    #[default]
+    Layout,
+    /// 滚动视口裁剪（`ScrollView` / `VirtualViewport`），焦点装饰层必须严格服从。
+    ScrollViewport,
 }
 
 /// 控件输出缓冲中的声明式焦点树发射指令。
@@ -1939,6 +2089,8 @@ pub struct OverlaySurface {
     pub clip_to_bounds: bool,
     /// 浮层嵌套层级（`0` 为常规一级浮层，`>= 1` 为二级及以上嵌套弹层，抬升至 `TOP_MOST` Z 域与 `PORTAL_LAYER + nested_level`）。
     pub nested_level: u8,
+    /// 浮层内部聚焦控件声明的焦点视觉规格（收集时渲染在当前浮层所属 `ZBand` 切片顶槽）。
+    pub focus_visual: Option<FocusVisualSpec>,
 }
 
 impl Default for OverlaySurface {
@@ -1958,6 +2110,7 @@ impl Default for OverlaySurface {
             surface_chrome: None,
             clip_to_bounds: true,
             nested_level: 0,
+            focus_visual: None,
         }
     }
 }
@@ -2042,6 +2195,13 @@ impl OverlaySurface {
         self
     }
 
+    /// 附带浮层内部聚焦控件的声明式焦点视觉规格。
+    #[must_use]
+    pub const fn with_focus_visual(mut self, spec: FocusVisualSpec) -> Self {
+        self.focus_visual = Some(spec);
+        self
+    }
+
     /// 合并子控件输出的图元、载荷、局部裁剪节点与延迟图标指令，并在拼接前自动重定位索引。
     pub fn append_child_primitives(&mut self, child: WidgetOutput) {
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
@@ -2071,6 +2231,7 @@ impl OverlaySurface {
             focusable,
             text_input_mode,
             focus_emits,
+            focus_visual,
             ..
         } = child;
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
@@ -2102,6 +2263,9 @@ impl OverlaySurface {
             ));
         }
         self.focus_emits.extend(focus_emits);
+        if focus_visual.is_some() {
+            self.focus_visual = focus_visual;
+        }
     }
 
     /// 将任意子控件产出的 [`WidgetOutput`] 归一化为从 `0` 起算局部相对深度的 [`OverlaySurface`]。
@@ -2173,6 +2337,7 @@ impl OverlaySurface {
             surface_chrome: None,
             clip_to_bounds: true,
             nested_level: 0,
+            focus_visual: output.focus_visual,
         }
     }
 
@@ -2240,6 +2405,8 @@ pub struct WidgetOutput {
     pub text_input_mode: TextInputMode,
     /// 声明式焦点树发射指令（作用域与子节点，由 [`SceneCollector`] 收集并写入 [`FocusTree`]）。
     pub focus_emits: smallvec::SmallVec<[FocusEmit; 4]>,
+    /// 控件声明的焦点视觉规格（由 [`SceneCollector`] 在独立 Focus Adorner Pass 统一渲染）。
+    pub focus_visual: Option<FocusVisualSpec>,
     /// 控件通过独立浮层通道产出的弹出层表面（ADR-0060，收集时统一执行裁剪逃逸与 Z 域抬升）。
     pub overlays: smallvec::SmallVec<[OverlaySurface; 1]>,
     /// 控件发射的延迟图标绘制指令（ADR-0078，收集时由宿主经共享 [`IconAtlas`] 统一解析）。
@@ -2266,6 +2433,7 @@ impl Default for WidgetOutput {
             focusable: false,
             text_input_mode: TextInputMode::None,
             focus_emits: smallvec::SmallVec::new(),
+            focus_visual: None,
             overlays: smallvec::SmallVec::new(),
             icons: Vec::new(),
             surfaces: smallvec::SmallVec::new(),
@@ -2317,6 +2485,13 @@ impl WidgetOutput {
     #[must_use]
     pub const fn with_text_input_mode(mut self, mode: TextInputMode) -> Self {
         self.text_input_mode = mode;
+        self
+    }
+
+    /// 附带声明式焦点视觉规格，交由 [`SceneCollector`] Focus Adorner Pass 统一渲染。
+    #[must_use]
+    pub const fn with_focus_visual(mut self, spec: FocusVisualSpec) -> Self {
+        self.focus_visual = Some(spec);
         self
     }
 
@@ -2493,6 +2668,9 @@ impl WidgetOutput {
         }
         self.focusable |= other.focusable;
         self.focus_emits.extend(other.focus_emits);
+        if other.focus_visual.is_some() {
+            self.focus_visual = other.focus_visual;
+        }
         self.scroll_areas.extend(other.scroll_areas);
         self.overlays.extend(other.overlays);
         relocate_and_append_icons(&mut self.icons, other.icons, clip_base, transform_base);
@@ -2748,8 +2926,12 @@ pub struct SceneCollector {
     pub backdrops: Vec<crate::overlay::BackdropRequest>,
     /// 当前帧表面材质解析上下文（ADR-0085，由宿主每帧同步）。
     surface_context: SurfaceContext,
-    /// 当前激活的裁剪作用域：`(clip index, screen-space bounds)`。
-    clip_stack: Vec<(u32, Rect)>,
+    /// 当前激活的裁剪作用域栈（携带 `ClipKind` 以区分布局裁剪与滚动视口裁剪）。
+    clip_stack: Vec<ClipStackEntry>,
+    /// 各控件对应的 Focus Adorner 图元半开区间（固定 2 槽：`[inner, outer]`）。
+    focus_adorner_spans: FxHashMap<u64, (u32, u32)>,
+    /// 各控件收集时的 Focus Adorner 与增量更新上下文（供 `update_owner_primitives` 同步重算）。
+    focus_adorner_contexts: FxHashMap<u64, FocusAdornerContext>,
     /// 当前激活的变换作用域：`(transform index, cumulative translation)`。
     transform_stack: Vec<(u32, unbound_math::Affine2)>,
     /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
@@ -2770,6 +2952,115 @@ pub struct SceneCollector {
     active_z_guard: Option<(u16, unbound_abi::ZBand)>,
     /// 本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录。
     z_band_overflows: Vec<ZBandOverflowRecord>,
+}
+
+/// 裁剪作用域栈条目：记录裁剪表索引、屏幕空间有效边界及裁剪语义类别。
+#[derive(Copy, Clone, Debug)]
+struct ClipStackEntry {
+    index: u32,
+    bounds: Rect,
+    kind: ClipKind,
+}
+
+/// 单个控件收集时的 Focus Adorner 与局部增量更新上下文。
+#[derive(Copy, Clone, Debug)]
+struct FocusAdornerContext {
+    /// 最近祖先滚动视口裁剪（无滚动祖先时为 `None`，表示 `CLIP_NONE`）。
+    scroll_clip: Option<(u32, Rect)>,
+    /// 控件自身的常规图元裁剪索引（供 `update_owner_primitives` 重定位控件主体图元）。
+    active_clip_idx: Option<u32>,
+    /// 收集时的累积变换索引（供 `update_owner_primitives` 重定位控件主体图元）。
+    active_transform_idx: Option<u32>,
+    /// 收集时的累积仿射变换（用于将 `FocusVisualSpec::rect` 投影至屏幕空间）。
+    active_transform: Option<unbound_math::Affine2>,
+    /// 焦点内层 1px 衬边所属的 `ZBand` 顶槽深度。
+    z_inner: u16,
+    /// 焦点外层 2px 主描边所属的 `ZBand` 顶槽深度。
+    z_outer: u16,
+    /// 收集时继承的累积不透明度。
+    opacity: f32,
+}
+
+/// 构造单个控件的 Win11 双层高对比度 Focus Adorner 图元对 `[inner, outer]`。
+fn build_focus_adorner_primitives(
+    spec: FocusVisualSpec,
+    ctx: FocusAdornerContext,
+) -> [GpuPrimitiveInstance; 2] {
+    let world_rect = match ctx.active_transform {
+        Some(affine) => affine.transform_rect_bounds(&spec.rect),
+        None => spec.rect,
+    };
+    let (margin_x, margin_y) = spec.margin.outset();
+    let mut outer_rect = Rect::new(
+        world_rect.origin.x - margin_x,
+        world_rect.origin.y - margin_y,
+        world_rect.size.x + margin_x * 2.0,
+        world_rect.size.y + margin_y * 2.0,
+    );
+
+    let clip_idx = if let Some((scroll_clip_idx, scroll_rect)) = ctx.scroll_clip {
+        // 当控件主体完全位于滚动视口内、仅外扩焦点框触边时向内轻推（Clamp / Nudge）防缺边；
+        // 当控件主体已部分滚出视口时不做轻推，严格服从滚动视口裁剪。
+        const EPS: f32 = 1e-3;
+        let body_fully_inside = world_rect.min().x >= scroll_rect.min().x - EPS
+            && world_rect.min().y >= scroll_rect.min().y - EPS
+            && world_rect.max().x <= scroll_rect.max().x + EPS
+            && world_rect.max().y <= scroll_rect.max().y + EPS;
+        if body_fully_inside {
+            let min_x = outer_rect.min().x.max(scroll_rect.min().x);
+            let min_y = outer_rect.min().y.max(scroll_rect.min().y);
+            let max_x = outer_rect.max().x.min(scroll_rect.max().x);
+            let max_y = outer_rect.max().y.min(scroll_rect.max().y);
+            outer_rect = Rect::new(
+                min_x,
+                min_y,
+                (max_x - min_x).max(0.0),
+                (max_y - min_y).max(0.0),
+            );
+        }
+        scroll_clip_idx
+    } else {
+        CLIP_NONE
+    };
+
+    // GPU `PrimType::Stroke` 向内绘制 `border_width` 像素，因此内层 1px 衬边外沿紧贴外层 2px 描边内沿。
+    let inner_rect = Rect::new(
+        outer_rect.origin.x + FOCUS_ADORNER_OUTER_STROKE_WIDTH,
+        outer_rect.origin.y + FOCUS_ADORNER_OUTER_STROKE_WIDTH,
+        (outer_rect.size.x - FOCUS_ADORNER_OUTER_STROKE_WIDTH * 2.0).max(0.0),
+        (outer_rect.size.y - FOCUS_ADORNER_OUTER_STROKE_WIDTH * 2.0).max(0.0),
+    );
+    let (r_inner, r_outer) = spec.concentric_radii();
+    let base_opacity = ctx.opacity.clamp(0.0, 1.0);
+
+    let mut inner = primitive::focus_ring(
+        inner_rect,
+        r_inner,
+        Token::FOCUS_RING_INNER,
+        FOCUS_ADORNER_INNER_STROKE_WIDTH,
+        ctx.z_inner,
+        spec.double_layer && base_opacity > 0.0,
+    );
+    inner.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+        ctx.z_inner,
+        if spec.double_layer { base_opacity } else { 0.0 },
+    );
+    inner.clip_idx = clip_idx;
+    inner.transform_idx = 0;
+
+    let mut outer = primitive::focus_ring(
+        outer_rect,
+        r_outer,
+        Token::FOCUS_RING,
+        FOCUS_ADORNER_OUTER_STROKE_WIDTH,
+        ctx.z_outer,
+        base_opacity > 0.0,
+    );
+    outer.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(ctx.z_outer, base_opacity);
+    outer.clip_idx = clip_idx;
+    outer.transform_idx = 0;
+
+    [inner, outer]
 }
 
 /// 单次 `ZBand` 上界越界钳制诊断记录（ADR-0060 防穿透硬不变量）。
@@ -2967,6 +3258,8 @@ impl SceneCollector {
         self.node_spans.clear();
         self.backdrops.clear();
         self.clip_stack.clear();
+        self.focus_adorner_spans.clear();
+        self.focus_adorner_contexts.clear();
         self.transform_stack.clear();
         self.opacity_stack.clear();
         self.viewport = None;
@@ -3090,17 +3383,36 @@ impl SceneCollector {
         }
     }
 
-    /// 为随后推入的所有控件开启裁剪作用域，直至调用 [`Self::pop_clip`]。
+    /// 为随后推入的所有控件开启普通布局裁剪作用域（[`ClipKind::Layout`]），直至调用 [`Self::pop_clip`]。
     ///
     /// `node` 描述新的裁剪区域；当存在父作用域时，其圆角槽位会折叠进 `rounded_clip_1`，
     /// 有效边界取两者的交集。返回的索引供子图元引用。
-    pub fn push_clip(&mut self, mut node: GpuClipNode, world_bounds: Rect) -> u32 {
+    pub fn push_clip(&mut self, node: GpuClipNode, world_bounds: Rect) -> u32 {
+        self.push_clip_with_kind(node, world_bounds, ClipKind::Layout)
+    }
+
+    /// 为随后推入的所有控件开启滚动视口裁剪作用域（[`ClipKind::ScrollViewport`]），直至调用 [`Self::pop_clip`]。
+    ///
+    /// Focus Adorner 图元会严格服从最近的滚动视口裁剪边界，不会在控件滚出视口后产生幽灵悬浮框。
+    pub fn push_scroll_clip(&mut self, node: GpuClipNode, world_bounds: Rect) -> u32 {
+        self.push_clip_with_kind(node, world_bounds, ClipKind::ScrollViewport)
+    }
+
+    /// 按显式 [`ClipKind`] 开启裁剪作用域，直至调用 [`Self::pop_clip`]。
+    pub fn push_clip_with_kind(
+        &mut self,
+        mut node: GpuClipNode,
+        world_bounds: Rect,
+        kind: ClipKind,
+    ) -> u32 {
         let mut bounds = world_bounds;
         if let Some(&(_, affine)) = self.transform_stack.last() {
             node = transform_clip_node(node, &affine);
             bounds = affine.transform_rect_bounds(&bounds);
         }
-        if let Some(&(parent_idx, parent_bounds)) = self.clip_stack.last() {
+        if let Some(&parent_entry) = self.clip_stack.last() {
+            let parent_idx = parent_entry.index;
+            let parent_bounds = parent_entry.bounds;
             bounds = bounds.intersect(&parent_bounds);
             let [min_x, min_y, max_x, max_y] = node.aabb_clip;
             let own = Rect::new(
@@ -3133,8 +3445,22 @@ impl SceneCollector {
         }
         let index = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
         self.clips.push(node);
-        self.clip_stack.push((index, bounds));
+        self.clip_stack.push(ClipStackEntry {
+            index,
+            bounds,
+            kind,
+        });
         index
+    }
+
+    /// 返回当前裁剪栈中最近的祖先滚动视口裁剪 `(clip_idx, world_bounds)`；若无滚动祖先则返回 `None`。
+    #[must_use]
+    pub fn active_scroll_clip(&self) -> Option<(u32, Rect)> {
+        self.clip_stack
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == ClipKind::ScrollViewport)
+            .map(|entry| (entry.index, entry.bounds))
     }
 
     /// 关闭最内层裁剪作用域。
@@ -3238,7 +3564,8 @@ impl SceneCollector {
                 }
             }
             if desc.clip_idx == CLIP_NONE {
-                if let Some((clip_idx, _)) = self.clip_stack.last().copied() {
+                if let Some(entry) = self.clip_stack.last().copied() {
+                    let clip_idx = entry.index;
                     desc.clip_idx = clip_idx;
                 }
             }
@@ -3372,6 +3699,10 @@ impl SceneCollector {
             *start = start.saturating_add(canvas_count);
             *end = end.saturating_add(canvas_count);
         }
+        for (start, end) in self.focus_adorner_spans.values_mut() {
+            *start = start.saturating_add(canvas_count);
+            *end = end.saturating_add(canvas_count);
+        }
         for (key, span) in self.canvas_node_spans.drain() {
             self.node_spans.insert(key, span);
         }
@@ -3463,7 +3794,11 @@ impl SceneCollector {
             }
         }
 
-        let active_clip = self.clip_stack.last().copied();
+        let active_clip = self
+            .clip_stack
+            .last()
+            .copied()
+            .map(|entry| (entry.index, entry.bounds));
         let local_clip_base = if output.clips.is_empty() {
             None
         } else {
@@ -3539,6 +3874,30 @@ impl SceneCollector {
             }
         }
 
+        let focus_band = if let Some((_, band)) = self.active_z_guard {
+            band
+        } else {
+            let max_z = output
+                .primitives
+                .iter()
+                .map(GpuPrimitiveInstance::depth_u16)
+                .max()
+                .unwrap_or(0);
+            unbound_abi::ZBand::classify(max_z)
+        };
+        let z_outer = focus_band.max();
+        let z_inner = z_outer.saturating_sub(1);
+        let focus_ctx = FocusAdornerContext {
+            scroll_clip: self.active_scroll_clip(),
+            active_clip_idx: active_clip.map(|(idx, _)| idx),
+            active_transform_idx: active_transform.map(|(idx, _)| idx),
+            active_transform: active_transform.map(|(_, affine)| affine),
+            z_inner,
+            z_outer,
+            opacity: active_opacity,
+        };
+        self.focus_adorner_contexts.insert(span_key, focus_ctx);
+
         if output.pass_layer == PassLayer::Canvas {
             let start = u32::try_from(self.canvas_primitives.len()).unwrap_or(u32::MAX);
             self.canvas_primitives.extend(output.primitives);
@@ -3549,6 +3908,13 @@ impl SceneCollector {
             self.primitives.extend(output.primitives);
             let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
             self.node_spans.insert(span_key, (start, end));
+            if let Some(focus_spec) = output.focus_visual {
+                let adorner_prims = build_focus_adorner_primitives(focus_spec, focus_ctx);
+                let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+                self.primitives.extend(adorner_prims);
+                let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+                self.focus_adorner_spans.insert(span_key, (a_start, a_end));
+            }
         }
         if !output.inspector_params.is_empty() {
             let inspector_base = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
@@ -3582,7 +3948,8 @@ impl SceneCollector {
             if let Some((_, affine)) = active_transform {
                 sub_node.bounds = affine.transform_rect_bounds(&sub_node.bounds);
             }
-            if let Some((_, clip_rect)) = self.clip_stack.last().copied() {
+            if let Some(entry) = self.clip_stack.last().copied() {
+                let clip_rect = entry.bounds;
                 sub_node.bounds = sub_node.bounds.intersect(&clip_rect);
             }
             self.upsert_semantic(sub_key, sub_node);
@@ -3832,6 +4199,38 @@ impl SceneCollector {
         }
         self.primitives.extend(overlay.primitives);
         self.payloads.extend(overlay.payloads);
+        if let Some(focus_spec) = overlay.focus_visual {
+            let band = unbound_abi::ZBand::classify(overlay_z);
+            let slice_max = overlay_z
+                .saturating_add(band.stride().saturating_sub(1))
+                .min(band.max());
+            let overlay_focus_ctx = FocusAdornerContext {
+                scroll_clip: self_clip_idx.map(|idx| (idx, overlay.bounds)),
+                active_clip_idx: self_clip_idx,
+                active_transform_idx: None,
+                active_transform: if has_delta {
+                    Some(unbound_math::Affine2::translation(delta))
+                } else {
+                    None
+                },
+                z_inner: slice_max.saturating_sub(1),
+                z_outer: slice_max,
+                opacity: active_opacity,
+            };
+            let adorner_prims = build_focus_adorner_primitives(focus_spec, overlay_focus_ctx);
+            let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+            self.primitives.extend(adorner_prims);
+            let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+            let adorner_key = if overlay.key != 0 {
+                overlay.key
+            } else {
+                owner_key
+            };
+            self.focus_adorner_contexts
+                .insert(adorner_key, overlay_focus_ctx);
+            self.focus_adorner_spans
+                .insert(adorner_key, (a_start, a_end));
+        }
 
         // 4. 门户命中层抬升：忽略祖先裁剪，强制进入 `PORTAL_LAYER` 并登记逻辑父链归属。
         for mut hit in overlay.hits {
@@ -3926,7 +4325,8 @@ impl SceneCollector {
                 clip.rect = affine.transform_rect_bounds(&clip.rect);
             }
         }
-        if let Some(&(_, clip_rect)) = self.clip_stack.last() {
+        if let Some(entry) = self.clip_stack.last().copied() {
+            let clip_rect = entry.bounds;
             hit.bounds = hit.bounds.intersect(&clip_rect);
             hit.clip = Some(match hit.clip.take() {
                 Some(existing) => ClipRect {
@@ -3945,6 +4345,106 @@ impl SceneCollector {
         let start = usize::try_from(start).ok()?;
         let end = usize::try_from(end).ok()?;
         self.primitives.get(start..end)
+    }
+
+    /// 单个控件拥有的 Focus Adorner 图元切片（固定 2 槽：`[inner, outer]`）。
+    #[must_use]
+    pub fn focus_adorner_span(&self, key: u64) -> Option<&[GpuPrimitiveInstance]> {
+        let (start, end) = *self.focus_adorner_spans.get(&key)?;
+        let start = usize::try_from(start).ok()?;
+        let end = usize::try_from(end).ok()?;
+        self.primitives.get(start..end)
+    }
+
+    /// 局部增量更新单个控件已收集的图元区间，并同步刷新/重算其 Focus Adorner 槽位。
+    ///
+    /// 当目标 `key` 存在且新旧控件图元数量一致（满足 `Stable Shape`）时就地覆写图元并返回 `true`；
+    /// 同步处理 `focus_visual` 的出现、几何变更与清除（清除时原地将装饰槽位不透明度置零，避免数组搬移）。
+    pub fn update_owner_primitives(&mut self, key: u64, mut output: WidgetOutput) -> bool {
+        let Some(&(start, end)) = self.node_spans.get(&key) else {
+            return false;
+        };
+        let (Ok(start_idx), Ok(end_idx)) = (usize::try_from(start), usize::try_from(end)) else {
+            return false;
+        };
+        let expected_len = end_idx.saturating_sub(start_idx);
+        if output.primitives.len() != expected_len || end_idx > self.primitives.len() {
+            return false;
+        }
+        let ctx = self
+            .focus_adorner_contexts
+            .get(&key)
+            .copied()
+            .unwrap_or(FocusAdornerContext {
+                scroll_clip: None,
+                active_clip_idx: None,
+                active_transform_idx: None,
+                active_transform: None,
+                z_inner: unbound_abi::ZBand::FLOW_MAX.saturating_sub(1),
+                z_outer: unbound_abi::ZBand::FLOW_MAX,
+                opacity: 1.0,
+            });
+
+        if ctx.opacity < 0.9999 {
+            for primitive in &mut output.primitives {
+                let scaled = (primitive.opacity() * ctx.opacity).clamp(0.0, 1.0);
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+            }
+        }
+        if let Some(transform_idx) = ctx.active_transform_idx {
+            for primitive in &mut output.primitives {
+                if primitive.transform_idx == 0 {
+                    primitive.transform_idx = transform_idx;
+                }
+            }
+        }
+        if let Some(clip_idx) = ctx.active_clip_idx {
+            for primitive in &mut output.primitives {
+                if primitive.clip_idx == CLIP_NONE {
+                    primitive.clip_idx = clip_idx;
+                }
+            }
+        }
+
+        self.primitives[start_idx..end_idx].copy_from_slice(&output.primitives);
+
+        match output.focus_visual {
+            Some(spec) => {
+                let adorner_prims = build_focus_adorner_primitives(spec, ctx);
+                if let Some(&(a_start, a_end)) = self.focus_adorner_spans.get(&key) {
+                    if let (Ok(as_idx), Ok(ae_idx)) =
+                        (usize::try_from(a_start), usize::try_from(a_end))
+                    {
+                        if ae_idx.saturating_sub(as_idx) == adorner_prims.len()
+                            && ae_idx <= self.primitives.len()
+                        {
+                            self.primitives[as_idx..ae_idx].copy_from_slice(&adorner_prims);
+                            return true;
+                        }
+                    }
+                }
+                let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+                self.primitives.extend(adorner_prims);
+                let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+                self.focus_adorner_spans.insert(key, (a_start, a_end));
+            }
+            None => {
+                if let Some(&(a_start, a_end)) = self.focus_adorner_spans.get(&key) {
+                    if let (Ok(as_idx), Ok(ae_idx)) =
+                        (usize::try_from(a_start), usize::try_from(a_end))
+                    {
+                        if ae_idx <= self.primitives.len() {
+                            for prim in &mut self.primitives[as_idx..ae_idx] {
+                                prim.z_and_opacity =
+                                    GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), 0.0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        true
     }
 }
 
@@ -4685,5 +5185,259 @@ mod tests {
         assert_eq!(base.inspector_params.len(), 3);
         assert_eq!(base.inspector_params[2], hdr_c.to_gpu_params());
         assert_eq!(base.payloads[2].image_extended_inspector_idx(), Some(2));
+    }
+
+    #[test]
+    fn control_state_splits_logical_focus_and_focus_visible() {
+        let router = Router::default();
+        let pointer_focus =
+            ControlState::resolve_with_focus_visible(42, &router, Some(42), false, false, false);
+        assert!(pointer_focus.focused);
+        assert!(!pointer_focus.focus_visible);
+
+        let keyboard_focus =
+            ControlState::resolve_with_focus_visible(42, &router, Some(42), true, false, false);
+        assert!(keyboard_focus.focused);
+        assert!(keyboard_focus.focus_visible);
+
+        let unfocused =
+            ControlState::resolve_with_focus_visible(42, &router, Some(99), true, false, false);
+        assert!(!unfocused.focused);
+        assert!(!unfocused.focus_visible);
+    }
+
+    #[test]
+    fn focus_visual_spec_concentric_radii_and_margin_tiers() {
+        let rect = Rect::new(20.0, 20.0, 120.0, 32.0);
+        let std_spec = FocusVisualSpec::standard(rect, 4.0);
+        assert_eq!(std_spec.margin.outset(), (3.0, 3.0));
+        assert_eq!(std_spec.concentric_radii(), (7.0, 8.0));
+
+        let comp_spec = FocusVisualSpec::composite(rect, 4.0);
+        assert_eq!(comp_spec.margin.outset(), (7.0, 3.0));
+        assert_eq!(comp_spec.concentric_radii(), (7.0, 8.0));
+
+        let slider_spec = FocusVisualSpec::slider(rect, 4.0);
+        assert_eq!(slider_spec.margin.outset(), (7.0, 0.0));
+        assert_eq!(slider_spec.concentric_radii(), (4.0, 5.0));
+    }
+
+    #[test]
+    fn focus_adorner_emits_dual_layer_and_escapes_layout_clip() {
+        let mut collector = SceneCollector::new(1);
+        let layout_rect = Rect::new(10.0, 10.0, 100.0, 40.0);
+        let layout_clip_idx = collector.push_clip(
+            GpuClipNode::from_aabb(layout_rect.to_min_max_array()),
+            layout_rect,
+        );
+
+        let ctrl_rect = Rect::new(20.0, 14.0, 88.0, 32.0);
+        let mut out =
+            WidgetOutput::default().with_focus_visual(FocusVisualSpec::standard(ctrl_rect, 4.0));
+        out.primitives
+            .push(primitive::surface(ctrl_rect, 4.0, Token::CONTROL_FILL, 10));
+        collector.push(100, out);
+        collector.pop_clip();
+
+        // 控件本体图元受普通 Layout 裁剪约束。
+        let body = collector.span(100).expect("body span must exist");
+        assert_eq!(body.len(), 1);
+        assert_eq!(body[0].clip_idx, layout_clip_idx);
+
+        // Focus Adorner 逃逸 Layout 裁剪（无滚动祖先时为 CLIP_NONE），并输出双层高对比度描边。
+        let adorner = collector
+            .focus_adorner_span(100)
+            .expect("focus adorner span must exist");
+        assert_eq!(adorner.len(), 2);
+        let inner = adorner[0];
+        let outer = adorner[1];
+
+        assert_eq!(inner.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(outer.prim_type(), unbound_gpu::data::PrimType::Stroke);
+        assert_eq!(inner.clip_idx, CLIP_NONE);
+        assert_eq!(outer.clip_idx, CLIP_NONE);
+        assert_eq!(
+            inner.border_token_or_tex as u16,
+            Token::FOCUS_RING_INNER.raw()
+        );
+        assert_eq!(outer.border_token_or_tex as u16, Token::FOCUS_RING.raw());
+        assert!((unbound_math::f16_to_f32(inner.border_width) - 1.0).abs() < 1e-4);
+        assert!((unbound_math::f16_to_f32(outer.border_width) - 2.0).abs() < 1e-4);
+        assert!((inner.opacity() - 1.0).abs() < 1e-3);
+        assert!((outer.opacity() - 1.0).abs() < 1e-3);
+
+        // 校验外扩矩形与内层紧贴外层 2px 描边内侧。
+        assert_eq!(outer.local_pos, [17.0, 11.0]);
+        assert_eq!(outer.size, [94.0, 38.0]);
+        assert_eq!(inner.local_pos, [19.0, 13.0]);
+        assert_eq!(inner.size, [90.0, 34.0]);
+
+        // 校验动态同心圆角 r_inner = 7.0, r_outer = 8.0。
+        assert!((unbound_math::f16_to_f32(inner.corner_radii[0]) - 7.0).abs() < 0.05);
+        assert!((unbound_math::f16_to_f32(outer.corner_radii[0]) - 8.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn focus_adorner_nudges_inside_scroll_viewport_and_clips_when_partially_scrolled_out() {
+        let mut collector = SceneCollector::new(1);
+        let viewport = Rect::new(0.0, 0.0, 200.0, 120.0);
+        let scroll_clip_idx = collector.push_scroll_clip(
+            GpuClipNode::from_aabb(viewport.to_min_max_array()),
+            viewport,
+        );
+
+        // 在滚动视口内部再嵌套一层普通 Layout 裁剪，验证 Focus Adorner 跳过 Layout 并绑定 ScrollViewport。
+        let card_rect = Rect::new(100.0, 10.0, 100.0, 32.0);
+        let layout_clip_idx = collector.push_clip(
+            GpuClipNode::from_aabb(card_rect.to_min_max_array()),
+            card_rect,
+        );
+        assert_ne!(scroll_clip_idx, layout_clip_idx);
+
+        // 场景 A：控件主体完全位于滚动视口内，但右边缘紧贴 x=200，外扩 +3px 触边，应向内轻推至 x=200。
+        let flush_right_ctrl = Rect::new(120.0, 10.0, 80.0, 32.0);
+        let out_a = WidgetOutput::default()
+            .with_focus_visual(FocusVisualSpec::standard(flush_right_ctrl, 4.0));
+        collector.push(201, out_a);
+
+        // 场景 B：控件主体已部分滚出滚动视口底部（max_y=130 > 120），不做轻推，按滚动视口正常裁剪。
+        let half_out_ctrl = Rect::new(20.0, 98.0, 80.0, 32.0);
+        let out_b = WidgetOutput::default()
+            .with_focus_visual(FocusVisualSpec::standard(half_out_ctrl, 4.0));
+        collector.push(202, out_b);
+
+        collector.pop_clip();
+        collector.pop_clip();
+
+        let adorner_a = collector.focus_adorner_span(201).expect("adorner A");
+        assert_eq!(adorner_a[1].clip_idx, scroll_clip_idx);
+        // 轻推后外框右边界严格钳制在 viewport.max().x = 200.0（左边界 120-3=117，宽度 200-117=83）。
+        assert_eq!(adorner_a[1].local_pos, [117.0, 7.0]);
+        assert_eq!(adorner_a[1].size, [83.0, 38.0]);
+
+        let adorner_b = collector.focus_adorner_span(202).expect("adorner B");
+        assert_eq!(adorner_b[1].clip_idx, scroll_clip_idx);
+        // 部分滚出时不轻推，保留自然外扩高度 32 + 6 = 38，由 scroll_clip_idx 裁剪。
+        assert_eq!(adorner_b[1].local_pos, [17.0, 95.0]);
+        assert_eq!(adorner_b[1].size, [86.0, 38.0]);
+    }
+
+    #[test]
+    fn focus_adorner_isolates_z_band_and_overlay_slices() {
+        let mut collector = SceneCollector::new(1);
+
+        // Flow 层控件
+        let flow_rect = Rect::new(10.0, 10.0, 80.0, 32.0);
+        let mut flow_out =
+            WidgetOutput::default().with_focus_visual(FocusVisualSpec::standard(flow_rect, 4.0));
+        flow_out
+            .primitives
+            .push(primitive::surface(flow_rect, 4.0, Token::CONTROL_FILL, 12));
+
+        // Popup 浮层内部聚焦控件（挂载于同一个 WidgetOutput 的 overlays）
+        let popup_bounds = Rect::new(10.0, 50.0, 160.0, 100.0);
+        let popup_item_rect = Rect::new(14.0, 54.0, 152.0, 32.0);
+        let mut popup_surface = OverlaySurface::popover(301, popup_bounds);
+        popup_surface
+            .primitives
+            .push(primitive::surface(popup_bounds, 8.0, Token::OVERLAY_BG, 0));
+        let item_out = WidgetOutput::default()
+            .with_focus_visual(FocusVisualSpec::standard(popup_item_rect, 4.0));
+        popup_surface.append_child_output(302, item_out);
+        flow_out.overlays.push(popup_surface);
+
+        // 第二个更上层的 Popup 浮层
+        let popup2_surface = OverlaySurface::popover(303, Rect::new(20.0, 60.0, 140.0, 80.0));
+        flow_out.overlays.push(popup2_surface);
+
+        collector.push(300, flow_out);
+
+        let flow_adorner = collector.focus_adorner_span(300).expect("flow adorner");
+        assert_eq!(
+            flow_adorner[0].depth_u16(),
+            unbound_abi::ZBand::FLOW_MAX - 1
+        );
+        assert_eq!(flow_adorner[1].depth_u16(), unbound_abi::ZBand::FLOW_MAX);
+        assert!(flow_adorner[1].depth_u16() < unbound_abi::ZBand::POPUP_BASE);
+
+        let popup1_z = collector.allocated_overlay_z(301).expect("popup1 z");
+        let popup2_z = collector.allocated_overlay_z(303).expect("popup2 z");
+        let popup1_adorner = collector.focus_adorner_span(301).expect("popup1 adorner");
+        assert!(popup1_adorner[0].depth_u16() > popup1_z);
+        assert!(popup1_adorner[1].depth_u16() < popup2_z);
+        assert!(popup1_adorner[1].depth_u16() < unbound_abi::ZBand::MODAL_BASE);
+    }
+
+    #[test]
+    fn focus_adorner_syncs_on_update_owner_primitives_and_canvas_finalize() {
+        let mut collector = SceneCollector::new(1);
+        let rect_a = Rect::new(30.0, 30.0, 100.0, 32.0);
+
+        // 先推入一个画布图元（测试 finalize_canvas_layer 平移 focus_adorner_spans）
+        let mut canvas_out = WidgetOutput::default().with_pass_layer(PassLayer::Canvas);
+        canvas_out.primitives.push(primitive::surface(
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+            0.0,
+            Token::CANVAS_NODE,
+            1,
+        ));
+        collector.push(400, canvas_out);
+
+        // 初始未聚焦的 UI 控件
+        let mut ui_out = WidgetOutput::default();
+        ui_out
+            .primitives
+            .push(primitive::surface(rect_a, 4.0, Token::CONTROL_FILL, 10));
+        collector.push(401, ui_out);
+        assert!(collector.focus_adorner_span(401).is_none());
+
+        // 增量更新：获得焦点（None -> Some）
+        let mut focused_out =
+            WidgetOutput::default().with_focus_visual(FocusVisualSpec::composite(rect_a, 4.0));
+        focused_out
+            .primitives
+            .push(primitive::surface(rect_a, 4.0, Token::CONTROL_HOVER, 10));
+        assert!(collector.update_owner_primitives(401, focused_out));
+        let len_after_focus = collector.primitives.len();
+        let adorner = collector.focus_adorner_span(401).expect("adorner added");
+        assert_eq!(adorner[1].local_pos, [23.0, 27.0]);
+        assert!((adorner[0].opacity() - 1.0).abs() < 1e-3);
+        assert!((adorner[1].opacity() - 1.0).abs() < 1e-3);
+
+        // 增量更新：切换为单层模式与 Slider 档位（原地覆写，不增长图元数组）
+        let mut single_out = WidgetOutput::default()
+            .with_focus_visual(FocusVisualSpec::slider(rect_a, 4.0).with_double_layer(false));
+        single_out
+            .primitives
+            .push(primitive::surface(rect_a, 4.0, Token::CONTROL_HOVER, 10));
+        assert!(collector.update_owner_primitives(401, single_out));
+        assert_eq!(collector.primitives.len(), len_after_focus);
+        let adorner = collector.focus_adorner_span(401).expect("adorner updated");
+        assert_eq!(adorner[1].local_pos, [23.0, 30.0]);
+        assert!((adorner[0].opacity() - 0.0).abs() < 1e-3);
+        assert!((adorner[1].opacity() - 1.0).abs() < 1e-3);
+
+        // 合并画布层后，focus_adorner_span 索引同步平移并保持一致
+        let canvas_count = collector.finalize_canvas_layer();
+        assert_eq!(canvas_count, 1);
+        let shifted = collector
+            .focus_adorner_span(401)
+            .expect("adorner span after canvas finalize");
+        assert_eq!(
+            shifted[1].border_token_or_tex as u16,
+            Token::FOCUS_RING.raw()
+        );
+
+        // 增量更新：失去焦点（Some -> None，原地清零不透明度）
+        let mut unfocused_out = WidgetOutput::default();
+        unfocused_out
+            .primitives
+            .push(primitive::surface(rect_a, 4.0, Token::CONTROL_FILL, 10));
+        assert!(collector.update_owner_primitives(401, unfocused_out));
+        let hidden = collector
+            .focus_adorner_span(401)
+            .expect("adorner slot retained");
+        assert!((hidden[0].opacity() - 0.0).abs() < 1e-3);
+        assert!((hidden[1].opacity() - 0.0).abs() < 1e-3);
     }
 }

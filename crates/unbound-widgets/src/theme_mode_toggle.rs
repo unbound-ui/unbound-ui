@@ -74,6 +74,7 @@ impl ThemeModeToggleDesc {
             state: ControlState {
                 phase: PointerPhase::Idle,
                 focused: false,
+                focus_visible: false,
                 disabled: false,
                 selected: false,
             },

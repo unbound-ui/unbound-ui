@@ -1055,6 +1055,7 @@ pub fn emit_media_progress_bar(
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
+        focus_visual: None,
     }
 }
 
@@ -1892,6 +1893,7 @@ pub fn emit_media_transport_controls(
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
+        focus_visual: None,
     };
 
     // 2. 内嵌增强媒体进度条。
@@ -2447,6 +2449,7 @@ mod tests {
         ControlState {
             phase: PointerPhase::Idle,
             focused: false,
+            focus_visible: false,
             disabled: false,
             selected: false,
         }

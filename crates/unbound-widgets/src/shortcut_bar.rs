@@ -1114,6 +1114,7 @@ fn emit_shortcut_bar_inner(
                 PointerPhase::Idle
             },
             focused: item_focused,
+            focus_visible: item_focused,
             disabled: item_disabled,
             selected: item_focused,
         };
@@ -1950,6 +1951,7 @@ mod tests {
                             ControlState {
                                 phase,
                                 focused,
+                                focus_visible: focused,
                                 disabled,
                                 selected,
                             },

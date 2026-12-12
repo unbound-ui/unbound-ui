@@ -668,6 +668,7 @@ impl<'a> Canvas<'a> {
         ControlState {
             phase,
             focused: self.focused == Some(node),
+            focus_visible: self.focused == Some(node),
             disabled,
             selected,
         }

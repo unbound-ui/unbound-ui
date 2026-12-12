@@ -141,18 +141,21 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         minimize: ControlState {
             phase: active_phase,
             focused: false,
+            focus_visible: false,
             disabled,
             selected: false,
         },
         maximize: ControlState {
             phase: active_phase,
             focused: false,
+            focus_visible: false,
             disabled,
             selected: false,
         },
         close: ControlState {
             phase: active_phase,
             focused: false,
+            focus_visible: false,
             disabled,
             selected: false,
         },
@@ -310,6 +313,7 @@ mod tests {
                         let state = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

@@ -1313,6 +1313,7 @@ fn emit_case(
     let control = ControlState {
         phase: PointerPhase::Idle,
         focused: case.state == "focused",
+        focus_visible: case.state == "focused",
         disabled: case.state == "disabled",
         selected: case.state == "checked",
     };

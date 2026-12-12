@@ -4857,9 +4857,11 @@ impl ViewContext {
         } else {
             unbound_widgets::PointerPhase::Idle
         };
+        let is_focus_visible = self.focused == Some(key) && self.focus_visible;
         ControlState {
             phase,
-            focused: self.focused == Some(key) && self.focus_visible,
+            focused: is_focus_visible,
+            focus_visible: is_focus_visible,
             disabled,
             selected,
         }

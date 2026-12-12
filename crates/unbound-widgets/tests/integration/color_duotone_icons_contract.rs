@@ -61,6 +61,7 @@ fn control_state(disabled: bool) -> ControlState {
     ControlState {
         phase: PointerPhase::Idle,
         focused: false,
+        focus_visible: false,
         disabled,
         selected: false,
     }

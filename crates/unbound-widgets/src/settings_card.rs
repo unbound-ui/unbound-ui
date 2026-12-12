@@ -1134,6 +1134,7 @@ mod tests {
                         states.push(ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         });

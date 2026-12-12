@@ -149,6 +149,7 @@ fn rich_edit_box_token_transitions_and_constant_primitive_count() {
                     let st = ControlState {
                         phase,
                         focused,
+                        focus_visible: focused,
                         disabled,
                         selected,
                     };

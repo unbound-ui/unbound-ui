@@ -248,6 +248,7 @@ impl<A: Application> AppRuntime<A> {
                 ControlState {
                     phase: sub_phase,
                     focused: focused_key == Some(sub_key),
+                    focus_visible: focused_key == Some(sub_key),
                     disabled: state.disabled,
                     selected: false,
                 }
@@ -380,10 +381,12 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     unbound_widgets::PointerPhase::Idle
                 };
+                let part_focused =
+                    focused_key == Some(part_key) || (root_focus && focused_key == Some(entry.key));
                 ControlState {
                     phase,
-                    focused: focused_key == Some(part_key)
-                        || (root_focus && focused_key == Some(entry.key)),
+                    focused: part_focused,
+                    focus_visible: part_focused,
                     disabled,
                     selected: tsb_state.checked,
                 }

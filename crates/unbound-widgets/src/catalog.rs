@@ -2090,6 +2090,7 @@ where
                 let seg_state = ControlState {
                     disabled: state.disabled,
                     focused: state.focused && idx == desc.selected,
+                    focus_visible: state.focused && idx == desc.selected,
                     selected: idx == desc.selected,
                     phase: if idx == hover_slot {
                         state.phase
@@ -2124,6 +2125,7 @@ where
                 let item_state = ControlState {
                     disabled: state.disabled,
                     focused: state.focused && idx == desc.selected,
+                    focus_visible: state.focused && idx == desc.selected,
                     selected: idx == desc.selected,
                     phase: PointerPhase::Idle,
                 };
@@ -2319,6 +2321,7 @@ where
                 let tab_state = ControlState {
                     disabled: state.disabled,
                     focused: state.focused && idx == active,
+                    focus_visible: state.focused && idx == active,
                     selected: idx == active,
                     phase: if idx == hover_slot {
                         state.phase
@@ -5402,6 +5405,7 @@ mod interactive_tests {
                         let st = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

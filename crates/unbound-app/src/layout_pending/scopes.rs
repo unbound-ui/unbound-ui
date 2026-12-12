@@ -139,6 +139,7 @@ impl<A: Application> AppRuntime<A> {
                 unbound_widgets::PointerPhase::Idle
             },
             focused: state.focused,
+            focus_visible: state.focused,
             disabled: state.disabled,
             selected: state.selected,
         };

@@ -179,6 +179,7 @@ impl<A: Application> AppRuntime<A> {
             let row_state = ControlState {
                 phase: row_phase,
                 focused: self.ctx.focus_visual(row.row.id).show_focus_ring,
+                focus_visible: self.ctx.focus_visual(row.row.id).show_focus_ring,
                 disabled: state.disabled,
                 selected: snap.selected,
             };
@@ -265,6 +266,7 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::PointerPhase::Idle
                 },
                 focused: state.focused,
+                focus_visible: state.focused,
                 disabled: state.disabled,
                 selected: state.selected,
             };

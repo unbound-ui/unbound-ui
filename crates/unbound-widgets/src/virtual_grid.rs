@@ -758,6 +758,7 @@ mod tests {
                         let c = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

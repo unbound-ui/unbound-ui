@@ -482,6 +482,8 @@ impl Token {
     pub const ICON_ACCENT: Self = Self(146);
     /// 双色图标柔和填充面颜色。
     pub const ICON_ACCENT_SOFT: Self = Self(147);
+    /// Win11 双层高对比度键盘焦点框内层衬边颜色（1px，对应 WinUI 3 `FocusStrokeColorInner`）。
+    pub const FOCUS_RING_INNER: Self = Self(148);
 
     /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
     #[must_use]
@@ -661,6 +663,7 @@ impl Token {
             Self::ICON_SECONDARY => Some("ICON_SECONDARY"),
             Self::ICON_ACCENT => Some("ICON_ACCENT"),
             Self::ICON_ACCENT_SOFT => Some("ICON_ACCENT_SOFT"),
+            Self::FOCUS_RING_INNER => Some("FOCUS_RING_INNER"),
             _ => None,
         }
     }
@@ -673,7 +676,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 145] = [
+pub const TOKENS: [Token; 146] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -819,6 +822,7 @@ pub const TOKENS: [Token; 145] = [
     Token::ICON_SECONDARY,
     Token::ICON_ACCENT,
     Token::ICON_ACCENT_SOFT,
+    Token::FOCUS_RING_INNER,
 ];
 
 /// 当前激活的主题。
@@ -996,7 +1000,11 @@ impl ThemeSet {
                 (Token::SUCCESS_SOFT, Color::from_srgb8(228, 246, 236, 255)),
                 (Token::WARNING_SOFT, Color::from_srgb8(252, 242, 223, 255)),
                 (Token::ERROR_SOFT, Color::from_srgb8(253, 233, 234, 255)),
-                (Token::FOCUS_RING, Color::from_srgb8(38, 110, 255, 255)),
+                (Token::FOCUS_RING, Color::from_srgb8(0, 0, 0, 0xE4)),
+                (
+                    Token::FOCUS_RING_INNER,
+                    Color::from_srgb8(255, 255, 255, 0xB3),
+                ),
                 (Token::CONTROL_TRACK, Color::from_srgb8(228, 231, 239, 255)),
                 (Token::CONTROL_THUMB, Color::from_srgb8(255, 255, 255, 255)),
                 (Token::CONTROL_HOVER, Color::from_srgb8(236, 239, 246, 255)),
@@ -1269,7 +1277,8 @@ impl ThemeSet {
                 (Token::SUCCESS_SOFT, Color::from_srgb8(22, 56, 38, 255)),
                 (Token::WARNING_SOFT, Color::from_srgb8(62, 46, 20, 255)),
                 (Token::ERROR_SOFT, Color::from_srgb8(66, 28, 32, 255)),
-                (Token::FOCUS_RING, Color::from_srgb8(96, 165, 250, 255)),
+                (Token::FOCUS_RING, Color::from_srgb8(255, 255, 255, 255)),
+                (Token::FOCUS_RING_INNER, Color::from_srgb8(0, 0, 0, 0xB3)),
                 (Token::CONTROL_TRACK, Color::from_srgb8(42, 45, 54, 255)),
                 (Token::CONTROL_THUMB, Color::from_srgb8(238, 240, 246, 255)),
                 (Token::CONTROL_HOVER, Color::from_srgb8(38, 41, 50, 255)),
@@ -1556,6 +1565,7 @@ impl ThemeSet {
             (Token::WARNING_SOFT, Color::from_srgb8(60, 48, 0, 255)),
             (Token::ERROR_SOFT, Color::from_srgb8(66, 16, 16, 255)),
             (Token::FOCUS_RING, Color::from_srgb8(255, 230, 0, 255)),
+            (Token::FOCUS_RING_INNER, Color::BLACK),
             (Token::CONTROL_TRACK, Color::from_srgb8(48, 48, 48, 255)),
             (Token::CONTROL_THUMB, Color::WHITE),
             (Token::CONTROL_HOVER, Color::from_srgb8(64, 64, 64, 255)),
@@ -2435,6 +2445,39 @@ mod tests {
                     "high contrast {name} must be fully opaque"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn focus_ring_dual_layer_tokens_match_win11_high_visibility_spec() {
+        assert_eq!(Token::FOCUS_RING_INNER.raw(), 148);
+        assert_eq!(Token::FOCUS_RING_INNER.name(), Some("FOCUS_RING_INNER"));
+        assert!(TOKENS.contains(&Token::FOCUS_RING_INNER));
+
+        for set in [ThemeSet::default_set(), ThemeSet::standard()] {
+            let dark = set.palette(ThemeKind::Dark);
+            assert_eq!(
+                dark.color(Token::FOCUS_RING),
+                Color::from_srgb8(255, 255, 255, 255)
+            );
+            assert_eq!(
+                dark.color(Token::FOCUS_RING_INNER),
+                Color::from_srgb8(0, 0, 0, 0xB3)
+            );
+
+            let light = set.palette(ThemeKind::Light);
+            assert_eq!(
+                light.color(Token::FOCUS_RING),
+                Color::from_srgb8(0, 0, 0, 0xE4)
+            );
+            assert_eq!(
+                light.color(Token::FOCUS_RING_INNER),
+                Color::from_srgb8(255, 255, 255, 0xB3)
+            );
+
+            let hc = set.palette(ThemeKind::HighContrast);
+            assert_eq!(hc.color(Token::FOCUS_RING).a, 1.0);
+            assert_eq!(hc.color(Token::FOCUS_RING_INNER), Color::BLACK);
         }
     }
 }

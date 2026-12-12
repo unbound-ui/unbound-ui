@@ -1633,6 +1633,7 @@ pub fn emit_markdown_text_block_colored(
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
+        focus_visual: None,
     };
 
     // 5. 注册链接独立命中区域与无障碍节点。
@@ -1664,6 +1665,7 @@ mod tests {
         ControlState {
             phase: PointerPhase::Idle,
             focused: false,
+            focus_visible: false,
             disabled: false,
             selected: false,
         }
@@ -1862,6 +1864,7 @@ let answer = 42;
                         let control = ControlState {
                             phase,
                             focused,
+                            focus_visible: focused,
                             disabled,
                             selected,
                         };

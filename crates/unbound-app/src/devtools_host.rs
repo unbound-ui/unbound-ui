@@ -439,6 +439,7 @@ impl<A: Application> AppRuntime<A> {
         ControlState {
             phase,
             focused: forced.focus || self.ctx.focus_visual(key).show_focus_ring,
+            focus_visible: forced.focus || self.ctx.focus_visual(key).show_focus_ring,
             disabled: eff_disabled,
             selected,
         }

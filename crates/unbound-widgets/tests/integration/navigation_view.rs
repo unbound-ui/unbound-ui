@@ -90,6 +90,7 @@ fn constant_primitive_count_across_all_24_control_states() {
                     let control = ControlState {
                         phase,
                         focused,
+                        focus_visible: focused,
                         disabled,
                         selected,
                     };
