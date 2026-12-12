@@ -20,9 +20,12 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
-use unbound_widgets::ergonomics::{AlignX, AlignY};
+use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
 use unbound_widgets::primitive::{
     glyphs as emit_glyphs, glyphs_colored, instance, outlined, surface,
+};
+use unbound_widgets::scroll::{
+    ScrollBarDesc, ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
 };
 use unbound_widgets::{IconDrawCommand, WidgetOutput};
 
@@ -31,6 +34,9 @@ use super::console_emit::{
 };
 use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
 use super::vram_emit::{VramPreviewBinding, compute_vram_panel_layout, emit_vram_panel};
+use super::widget_adapter::{
+    DevToolsWidgetAdapter, estimate_headless_text_width, measure_text_line, shape_text_line,
+};
 use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
     DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsPanel, DevToolsSelectableSpan,
@@ -574,45 +580,49 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
     }
 }
 
-/// 无头测试入口：使用空文本塑形器发射 DevTools 交互面板。
+/// 无头测试入口：使用 CJK 双宽感知回退度量发射 DevTools 交互面板（不依赖字体光栅化）。
 #[must_use]
 pub fn emit_devtools_panel(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
 ) -> DevToolsPanelOutput {
-    emit_devtools_panel_with_shaper(snapshot, state, |_, _, _, _, _, _| Vec::new())
+    let emitter = SpanTextEmitter::headless(state.text_selection);
+    emit_devtools_panel_inner(snapshot, state, emitter)
 }
 
-/// 完整发射 DevTools 可交互面板（含工具栏、搜索框、虚拟化 Elements 树区与 3 个详情标签页）。
+/// 生产主入口：直通框架 [`TextCtx`] 完整发射 DevTools 可交互面板。
 ///
-/// 所有热区均强制落入 [`DEBUG_LAYER`]（`255`）与 [`super::DEVTOOLS_KEY_BASE`] 命名空间，
+/// 所有文本均通过 [`TextCtx::shape_line`] 与 [`TextCtx::measure_line`] 排版，彻底消除手工偏移；
+/// 所有热区强制落入 [`DEBUG_LAYER`]（`255`）与 [`super::DEVTOOLS_KEY_BASE`] 命名空间，
 /// 所有图元绘制深度严格位于 `65_200..=65_535`。
-pub fn emit_devtools_panel_with_shaper<F>(
+pub fn emit_devtools_panel_with_text_ctx(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
-    shaper: F,
-) -> DevToolsPanelOutput
-where
-    F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-{
-    emit_devtools_panel_with_shaper_and_char_measurer(snapshot, state, shaper, |_, _, _| None)
+    text_ctx: &mut TextCtx<'_>,
+) -> DevToolsPanelOutput {
+    let emitter = SpanTextEmitter::with_text_ctx(state.text_selection, text_ctx);
+    emit_devtools_panel_inner(snapshot, state, emitter)
 }
 
-/// 带精确字符 X 坐标度量回调的完整 DevTools 面板发射入口。
-///
-/// `char_measurer` 接收 `(text, font_size, weight)`，若返回 `Some(offsets)`（长度为 `char_count + 1`，
-/// 相对文本左缘的像素偏移），选区命中与高亮框将直接使用精确字形度量；返回 `None` 时自动使用
-/// [`compute_char_x_offsets`] 从真实 `GlyphQuad` 边界提取精确字符偏移。
-pub fn emit_devtools_panel_with_shaper_and_char_measurer<F, M>(
+/// 仅单元测试使用的自定义塑形探针入口（用于断言发射的文本字符串与字形位置）。
+#[cfg(test)]
+pub(crate) fn emit_devtools_panel_with_shaper<F>(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
     mut shaper: F,
-    mut char_measurer: M,
 ) -> DevToolsPanelOutput
 where
     F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-    M: FnMut(&str, f32, u16) -> Option<Vec<f32>>,
 {
+    let emitter = SpanTextEmitter::with_shaper(state.text_selection, &mut shaper);
+    emit_devtools_panel_inner(snapshot, state, emitter)
+}
+
+fn emit_devtools_panel_inner(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    mut emitter: SpanTextEmitter<'_, '_>,
+) -> DevToolsPanelOutput {
     let layout = compute_panel_layout(state, snapshot.viewport);
     let visible_indices = state.visible_tree_row_indices(&snapshot.nodes);
     let tree_content_height = compute_tree_content_height(visible_indices.len());
@@ -664,13 +674,6 @@ where
         .with_cursor(CursorKind::Default),
     );
 
-    let mut emitter = SpanTextEmitter {
-        spans: Vec::new(),
-        selection: state.text_selection,
-        shaper: &mut shaper,
-        char_measurer: &mut char_measurer,
-    };
-
     // 2. 边缘拖拽调宽/调高手柄（Undocked 模式下不发射）。
     emit_resize_handle(&layout, state, z_handle, &mut out);
 
@@ -715,12 +718,21 @@ where
         );
         let console_end = out.primitives.len();
 
-        // 注册 Console 工作区显式瞬态滚动容器（ADR-0062）。
+        // 注册 Console 工作区显式瞬态滚动容器（ADR-0062）并发射原生叠加滚动条。
         out.scroll_areas.push(state.console_scrollable_area(
             devtools_console_scroll_key(),
             layout.detail_rect,
             console_content_height,
         ));
+        emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_console_scroll_key(),
+            layout.detail_rect,
+            console_content_height,
+            state.console_scroll.offset().y,
+            state.hovered_key,
+            z_content_text + 6,
+        );
 
         if state.dock_menu_open {
             let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
@@ -826,12 +838,21 @@ where
         );
         let perf_end = out.primitives.len();
 
-        // 注册 Performance 工作区显式瞬态滚动容器（ADR-0062）。
+        // 注册 Performance 工作区显式瞬态滚动容器（ADR-0062）并发射原生叠加滚动条。
         out.scroll_areas.push(state.perf_scrollable_area(
             devtools_perf_scroll_key(),
             layout.detail_rect,
             perf_content_height,
         ));
+        emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_perf_scroll_key(),
+            layout.detail_rect,
+            perf_content_height,
+            state.perf_scroll_y,
+            state.hovered_key,
+            z_content_text + 6,
+        );
 
         if state.dock_menu_open {
             let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
@@ -937,6 +958,15 @@ where
         &mut emitter,
     );
     let tree_end = out.primitives.len();
+    emit_devtools_vertical_scrollbar(
+        &mut out,
+        devtools_tree_scroll_key(),
+        layout.tree_rect,
+        tree_content_height,
+        state.tree_scroll.offset().y,
+        state.hovered_key,
+        z_content_text + 6,
+    );
 
     // 7. 树区与详情区分隔拖拽手柄。
     emit_splitter(&layout, state, z_handle, &mut out);
@@ -970,6 +1000,15 @@ where
         &mut emitter,
     );
     let detail_end = out.primitives.len();
+    emit_devtools_vertical_scrollbar(
+        &mut out,
+        devtools_detail_scroll_key(),
+        layout.detail_rect,
+        detail_content_height,
+        state.detail_scroll.offset().y,
+        state.hovered_key,
+        z_content_text + 6,
+    );
 
     // 11. 底栏祖先面包屑路径条（支持点击任意祖先节点快速切换选中，并注册可选中文本跨度）。
     emit_breadcrumb_bar(
@@ -1054,29 +1093,34 @@ where
     }
 }
 
-/// 无头测试入口：使用空文本塑形器发射画布高亮覆盖层（四层盒模型 + 布局边界 + 热区线框 + 静态违规双层红框）。
+/// 无头测试入口：使用 CJK 双宽感知回退度量发射画布高亮覆盖层（四层盒模型 + 布局边界 + 热区线框 + 静态违规双层红框）。
 #[must_use]
 pub fn emit_devtools_highlight_overlay(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
 ) -> WidgetOutput {
-    emit_devtools_highlight_overlay_with_shaper(snapshot, state, |_, _, _, _, _, _| Vec::new())
+    emit_devtools_highlight_overlay_inner(snapshot, state, None)
 }
 
-/// 完整发射画布高亮覆盖层（深度严格位于 `65_000..=65_199`，零热区、零闪烁动画）。
+/// 生产主入口：直通框架 [`TextCtx`] 完整发射画布高亮覆盖层（深度严格位于 `65_000..=65_199`，零热区、零闪烁动画）。
 ///
 /// * 当 `state.show_layout_bounds` 为真时，对全树可见节点绘制淡青色 1px 布局边界线框（限量防止卡顿）；
 /// * 当 `state.show_hit_regions` 为真时，对 `snapshot.hit_region_rects` 绘制淡紫色 1px 命中热区线框；
 /// * 当 `state.show_violations` 为真时，对 `snapshot.violations` 绘制静态高对比双层红框；
 /// * 当 `state.show_box_model` 为真且存在高亮目标时，绘制四层盒模型半透明彩色填充与浮动尺寸/源码标牌。
-pub fn emit_devtools_highlight_overlay_with_shaper<F>(
+pub fn emit_devtools_highlight_overlay_with_text_ctx(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
-    mut shaper: F,
-) -> WidgetOutput
-where
-    F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-{
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    emit_devtools_highlight_overlay_inner(snapshot, state, Some(text_ctx))
+}
+
+fn emit_devtools_highlight_overlay_inner(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
     let mut out = WidgetOutput::default();
     if snapshot.viewport.x <= 1.0 || snapshot.viewport.y <= 1.0 {
         return out;
@@ -1195,8 +1239,10 @@ where
                         "#{} {} [{}] {:.0}x{:.0}",
                         prim.index, prim.prim_type, prim.layer, r.size.x, r.size.y
                     );
-                    let badge_w = (badge_text.chars().count() as f32 * 6.5 + 12.0)
-                        .clamp(72.0, (snapshot.viewport.x - 16.0).max(72.0));
+                    let badge_w =
+                        (measure_text_line(text_ctx.as_deref_mut(), &badge_text, 10.5, 600).x
+                            + 14.0)
+                            .clamp(72.0, (snapshot.viewport.x - 16.0).max(72.0));
                     let badge_h = 20.0;
                     let badge_x = r
                         .origin
@@ -1217,7 +1263,8 @@ where
                         4.0,
                         DEVTOOLS_HIGHLIGHT_Z_BASE + 18,
                     ));
-                    let quads = shaper(
+                    let quads = shape_text_line(
+                        text_ctx.as_deref_mut(),
                         &badge_text,
                         badge_rect,
                         10.5,
@@ -1240,7 +1287,7 @@ where
     // 5. 四层盒模型半透明彩色覆盖与浮动标签标牌。
     if state.show_box_model && state.active_panel == DevToolsPanel::Elements {
         if let Some(target) = resolve_highlight_target(snapshot, state) {
-            emit_box_model_highlight(&target, snapshot.viewport, &mut out, &mut shaper);
+            emit_box_model_highlight(&target, snapshot.viewport, &mut out, text_ctx);
         }
     }
 
@@ -1312,14 +1359,12 @@ fn resolve_highlight_target<'a>(
 }
 
 /// 在画布上发射四层盒模型非重叠色带、线框与视口钳制浮动标签标牌。
-fn emit_box_model_highlight<F>(
+fn emit_box_model_highlight(
     target: &HighlightTarget<'_>,
     viewport: Vec2,
     out: &mut WidgetOutput,
-    shaper: &mut F,
-) where
-    F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-{
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+) {
     let bm = target.box_model;
     let z_fill = DEVTOOLS_HIGHLIGHT_Z_BASE + 10;
     let z_line = DEVTOOLS_HIGHLIGHT_Z_BASE + 18;
@@ -1427,7 +1472,8 @@ fn emit_box_model_highlight<F>(
     };
 
     let tip_h = 22.0;
-    let est_w = (label.len() as f32 * 6.5 + 16.0).clamp(84.0, (viewport.x - 8.0).max(84.0));
+    let est_w = (measure_text_line(text_ctx.as_deref_mut(), &label, 11.0, 500).x + 16.0)
+        .clamp(84.0, (viewport.x - 8.0).max(84.0));
     let anchor = if bm.margin_rect.size.x > 0.0 || bm.margin_rect.size.y > 0.0 {
         bm.margin_rect
     } else {
@@ -1460,7 +1506,15 @@ fn emit_box_model_highlight<F>(
         tip_rect.size.y,
     );
     if text_rect.size.x > 2.0 {
-        let quads = shaper(&label, text_rect, 11.0, 500, AlignX::Left, AlignY::Middle);
+        let quads = shape_text_line(
+            text_ctx,
+            &label,
+            text_rect,
+            11.0,
+            500,
+            AlignX::Left,
+            AlignY::Middle,
+        );
         emit_glyphs(
             &quads,
             Token::HUD_TEXT,
@@ -1600,7 +1654,7 @@ fn emit_toolbar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) -> (Rect, Rect) {
     if toolbar_rect.size.x <= 2.0 || toolbar_rect.size.y <= 2.0 {
@@ -1735,7 +1789,7 @@ fn emit_toolbar(
             strings.target_window.to_owned()
         };
         let target_w = if wide_target {
-            (target_label.chars().count() as f32 * 6.4 + 34.0).clamp(72.0, 142.0)
+            (emitter.measure_width(&target_label, 10.5, 500) + 34.0).clamp(72.0, 142.0)
         } else if ultra_narrow {
             22.0
         } else {
@@ -1920,7 +1974,7 @@ fn emit_toolbar(
         && *ttl > 0
         && !msg.is_empty()
     {
-        let pill_w = (msg.chars().count() as f32 * 6.8 + 14.0).clamp(44.0, 88.0);
+        let pill_w = (emitter.measure_width(msg, 10.5, 500) + 14.0).clamp(44.0, 88.0);
         let pill_x = right_cursor - pill_w;
         if pill_x > toolbar_rect.origin.x + pad_x + 150.0 {
             let pill_h = (icon_btn_h - 4.0).max(16.0);
@@ -1989,7 +2043,7 @@ fn emit_toolbar(
         .iter()
         .map(|panel| {
             let label = panel.localized_label(strings);
-            let text_w = label.chars().count() as f32 * 6.8;
+            let text_w = emitter.measure_width(label, 10.5, 500);
             if show_tab_icons {
                 (text_w + 34.0).clamp(64.0, 118.0)
             } else {
@@ -2177,7 +2231,7 @@ pub(super) fn emit_dock_dropdown_menu(
     viewport: Vec2,
     z_menu: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let strings = DevToolsStrings::for_locale(state.locale);
     let items: Vec<(u64, String, bool, Option<FluentIcon>)> = DevToolsDockSide::ALL
@@ -2212,7 +2266,7 @@ pub(super) fn emit_target_window_dropdown_menu(
     viewport: Vec2,
     z_menu: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let strings = DevToolsStrings::for_locale(state.locale);
     let active_id = state.active_target_window().map(|w| w.id);
@@ -2259,7 +2313,7 @@ fn emit_toolbar_dropdown_list(
     viewport: Vec2,
     z_menu: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if items.is_empty() {
         return;
@@ -2383,7 +2437,7 @@ pub(super) fn emit_devtools_tooltip(
     bounds: Rect,
     z_tip: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if label.is_empty() || anchor_rect.size.x <= 0.0 || anchor_rect.size.y <= 0.0 {
         return;
@@ -2440,7 +2494,7 @@ fn emit_search_bar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) {
     if search_rect.size.x <= 4.0 || search_rect.size.y <= 4.0 {
@@ -2664,7 +2718,7 @@ fn emit_tree_pane(
     z_row: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if tree_rect.size.x <= 2.0 || tree_rect.size.y <= 2.0 {
         return;
@@ -2990,7 +3044,7 @@ fn emit_tab_bar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if tab_bar_rect.size.x <= 2.0 || tab_bar_rect.size.y <= 2.0 {
         return;
@@ -3064,7 +3118,7 @@ fn emit_detail_pane(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if detail_rect.size.x <= 4.0 || detail_rect.size.y <= 4.0 {
         return;
@@ -3139,7 +3193,7 @@ fn emit_styles_tab(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let strings = DevToolsStrings::for_locale(state.locale);
     let Some(detail) = selected else {
@@ -3173,7 +3227,7 @@ fn emit_styles_tab(
         let gap = 4.0;
 
         if state.has_any_overrides() {
-            let reset_w = (strings.clear_overrides.chars().count() as f32 * 6.8 + 12.0)
+            let reset_w = (emitter.measure_width(strings.clear_overrides, 10.0, 500) + 12.0)
                 .clamp(46.0, 74.0)
                 .min(w * 0.3);
             let reset_rect = Rect::new(
@@ -3709,7 +3763,7 @@ fn emit_box_model_diagram(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let margin_box = rect;
     let border_box = inset_uniform(margin_box, 18.0, 14.0);
@@ -3875,7 +3929,7 @@ fn emit_box_side_values(
     clip: ClipRect,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let top_s = format_side_value(sides[0]);
     let right_s = format_side_value(sides[1]);
@@ -3969,7 +4023,7 @@ fn emit_a11y_tab(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let a11y = selected.and_then(|s| s.a11y.as_ref());
     let Some(info) = a11y else {
@@ -4079,7 +4133,7 @@ fn emit_events_and_health_tab(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     // 0. 录制控制栏（Pause/Resume + Clear）。
     let ctrl_rect = Rect::new(x, y, w, EVENTS_CONTROL_BAR_HEIGHT);
@@ -4089,7 +4143,7 @@ fn emit_events_and_health_tab(
         } else {
             strings.events_pause
         };
-        let pause_w = (pause_label.chars().count() as f32 * 7.0 + 16.0).clamp(52.0, 88.0);
+        let pause_w = (emitter.measure_width(pause_label, 10.5, 500) + 16.0).clamp(52.0, 88.0);
         let pause_rect = Rect::new(x, y, pause_w.min(w * 0.45), EVENTS_CONTROL_BAR_HEIGHT);
         out.primitives.push(outlined(
             pause_rect,
@@ -4134,7 +4188,8 @@ fn emit_events_and_health_tab(
             .with_clip(clip),
         );
 
-        let clear_w = (strings.events_clear.chars().count() as f32 * 7.0 + 16.0).clamp(48.0, 82.0);
+        let clear_w =
+            (emitter.measure_width(strings.events_clear, 10.5, 500) + 16.0).clamp(48.0, 82.0);
         let clear_x = pause_rect.max().x + 6.0;
         let clear_w_clamped = clear_w.min((x + w - clear_x).max(0.0));
         if clear_w_clamped > 16.0 {
@@ -4385,7 +4440,7 @@ fn emit_events_and_health_tab(
                         Token::TEXT_SECONDARY,
                         z_text,
                     );
-                    let jump_w = (strings.inspect_target.chars().count() as f32 * 6.8 + 16.0)
+                    let jump_w = (emitter.measure_width(strings.inspect_target, 10.0, 600) + 16.0)
                         .clamp(78.0, (w - 16.0).max(78.0));
                     let jump_rect = Rect::new(x + 8.0, y + 53.0, jump_w, 20.0);
                     out.primitives.push(outlined(
@@ -4633,7 +4688,7 @@ fn emit_breadcrumb_bar(
     z_chrome: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
         return;
@@ -4777,7 +4832,7 @@ pub(super) fn emit_kv_row(
     clip: ClipRect,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let key_w = (rect.size.x * 0.42).clamp(64.0, 140.0);
     emitter.push_selectable(
@@ -4824,31 +4879,113 @@ pub(super) fn emit_kv_row(
     );
 }
 
-/// DevTools 文本整形回调类型别名。
-type TextShaperFn<'a> = &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>;
-/// DevTools 可选精确字符 X 偏移度量回调类型别名。
-type CharMeasurerFn<'a> = &'a mut dyn FnMut(&str, f32, u16) -> Option<Vec<f32>>;
-
-/// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
-pub(super) struct SpanTextEmitter<'a> {
-    pub(super) spans: Vec<DevToolsSelectableSpan>,
-    selection: Option<DevToolsTextSelection>,
-    shaper: TextShaperFn<'a>,
-    char_measurer: CharMeasurerFn<'a>,
+/// 通过原生 [`DevToolsWidgetAdapter`] 为 DevTools 可滚动面板发射垂直 Win11 按需叠加滚动条。
+///
+/// 滚动条热区统一抬升至 [`DEBUG_LAYER`]，图元与热区绘制深度位于面板内容之上、弹窗/手柄之下，
+/// 且发射在 `tree_primitive_range` / `detail_primitive_range` 之外以避免被内容裁剪框裁切。
+pub(super) fn emit_devtools_vertical_scrollbar(
+    out: &mut WidgetOutput,
+    owner_key: u64,
+    viewport_rect: Rect,
+    content_height: f32,
+    scroll_offset_y: f32,
+    hovered_key: Option<u64>,
+    z_scrollbar: u16,
+) {
+    if viewport_rect.size.x <= 4.0
+        || viewport_rect.size.y <= 4.0
+        || content_height <= viewport_rect.size.y + 0.5
+    {
+        return;
+    }
+    let thumb_key = scrollbar_thumb_node(owner_key, ScrollbarAxis::Vertical);
+    let track_key = scrollbar_track_node(owner_key, ScrollbarAxis::Vertical);
+    let hovered = hovered_key == Some(thumb_key) || hovered_key == Some(track_key);
+    let mut desc = ScrollBarDesc::vertical(viewport_rect, content_height, scroll_offset_y);
+    desc.z = z_scrollbar;
+    desc.layer = DEBUG_LAYER;
+    desc.hovered = hovered;
+    let mut adapter = DevToolsWidgetAdapter::headless(out);
+    let _ = adapter.emit_scrollbar(owner_key, &desc, z_scrollbar);
 }
 
-impl<'a> SpanTextEmitter<'a> {
-    /// 构造文本发射器供独立子面板（如 `console_emit`）复用。
-    pub(super) fn new(
+/// DevTools 文本整形回调类型别名（仅供 `emit_console_panel_standalone` 兼容入口与单元测试使用）。
+type TextShaperFn<'a> = &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>;
+
+/// DevTools 文本排版后端（生产直通 `TextCtx`，无头测试回退至 CJK 双宽感知估算）。
+enum TextBackend<'a, 't> {
+    TextCtx(&'a mut TextCtx<'t>),
+    Headless,
+    Shaper(TextShaperFn<'a>),
+}
+
+/// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
+pub(super) struct SpanTextEmitter<'a, 't> {
+    pub(super) spans: Vec<DevToolsSelectableSpan>,
+    selection: Option<DevToolsTextSelection>,
+    backend: TextBackend<'a, 't>,
+}
+
+impl<'a, 't> SpanTextEmitter<'a, 't> {
+    /// 构造直通框架 [`TextCtx`] 的生产文本发射器。
+    pub(super) fn with_text_ctx(
         selection: Option<DevToolsTextSelection>,
-        shaper: TextShaperFn<'a>,
-        char_measurer: CharMeasurerFn<'a>,
+        text_ctx: &'a mut TextCtx<'t>,
     ) -> Self {
         Self {
             spans: Vec::new(),
             selection,
-            shaper,
-            char_measurer,
+            backend: TextBackend::TextCtx(text_ctx),
+        }
+    }
+
+    /// 构造无头测试文本发射器（使用 CJK 双宽感知回退宽度估算）。
+    pub(super) fn headless(selection: Option<DevToolsTextSelection>) -> Self {
+        Self {
+            spans: Vec::new(),
+            selection,
+            backend: TextBackend::Headless,
+        }
+    }
+
+    /// 构造基于自定义塑形回调的文本发射器（供 `emit_console_panel_standalone` 与单元测试复用）。
+    pub(super) fn with_shaper(
+        selection: Option<DevToolsTextSelection>,
+        shaper: TextShaperFn<'a>,
+    ) -> Self {
+        Self {
+            spans: Vec::new(),
+            selection,
+            backend: TextBackend::Shaper(shaper),
+        }
+    }
+
+    /// 测量单行文本逻辑宽度（优先调用真实 [`TextCtx::measure_line`]，无头回退至 CJK 双宽感知估算）。
+    pub(super) fn measure_width(&mut self, text: &str, size: f32, weight: u16) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        match &mut self.backend {
+            TextBackend::TextCtx(ctx) => ctx.measure_line(text, size, weight).x,
+            TextBackend::Headless | TextBackend::Shaper(_) => {
+                estimate_headless_text_width(text, size)
+            }
+        }
+    }
+
+    fn shape(
+        &mut self,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+    ) -> Vec<GlyphQuad> {
+        match &mut self.backend {
+            TextBackend::TextCtx(ctx) => ctx.shape_line(text, rect, size, weight, align_x, align_y),
+            TextBackend::Headless => Vec::new(),
+            TextBackend::Shaper(f) => (f)(text, rect, size, weight, align_x, align_y),
         }
     }
 
@@ -4871,7 +5008,7 @@ impl<'a> SpanTextEmitter<'a> {
         if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
             return 0.0;
         }
-        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
+        let quads = self.shape(text, rect, size, weight, align_x, align_y);
         let max_x = quads
             .iter()
             .map(|q| q.rect.max().x)
@@ -4904,7 +5041,7 @@ impl<'a> SpanTextEmitter<'a> {
         if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
             return;
         }
-        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
+        let quads = self.shape(text, rect, size, weight, align_x, align_y);
         emit_glyphs(&quads, color, z, &mut out.primitives, &mut out.payloads);
     }
 
@@ -4930,23 +5067,8 @@ impl<'a> SpanTextEmitter<'a> {
         if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
             return;
         }
-        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
-        let char_count = text.chars().count();
-        let char_xs = if let Some(measured) = (self.char_measurer)(text, size, weight) {
-            if measured.len() == char_count + 1 {
-                let total_w = measured.last().copied().unwrap_or(0.0).max(0.0);
-                let start_x = match align_x {
-                    AlignX::Left => 0.0,
-                    AlignX::Center => ((rect.size.x - total_w) * 0.5).max(0.0),
-                    AlignX::Right => (rect.size.x - total_w).max(0.0),
-                };
-                measured.into_iter().map(|v| start_x + v.max(0.0)).collect()
-            } else {
-                compute_char_x_offsets(text, &quads, rect, size, align_x)
-            }
-        } else {
-            compute_char_x_offsets(text, &quads, rect, size, align_x)
-        };
+        let quads = self.shape(text, rect, size, weight, align_x, align_y);
+        let char_xs = compute_char_x_offsets(text, &quads, rect, size, align_x);
 
         let span_id = self.spans.len() as u32;
         let span = DevToolsSelectableSpan {
@@ -5128,7 +5250,7 @@ fn emit_context_menu(
     viewport: Vec2,
     z_menu: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> (Rect, Vec<Rect>) {
     let vw = if viewport.x.is_finite() {
         viewport.x.max(120.0)
@@ -5467,6 +5589,7 @@ fn shorten_source_loc(loc: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use super::emit_devtools_panel_with_shaper;
     use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags};
     use unbound_icons::{FluentIcon, IconSource};
     use unbound_input::DEBUG_LAYER;
@@ -5477,7 +5600,7 @@ mod tests {
     use super::{
         DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
         DEVTOOLS_PANEL_Z_MAX, compute_char_x_offsets, compute_panel_layout,
-        emit_devtools_highlight_overlay, emit_devtools_panel, emit_devtools_panel_with_shaper,
+        emit_devtools_highlight_overlay, emit_devtools_panel,
     };
     use crate::{
         A11yNodeInfo, BoxModelMetrics, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsDockSide,

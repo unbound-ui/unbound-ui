@@ -138,6 +138,23 @@ pub struct Inspector {
     vram_last_sample_ms: Option<f64>,
     /// 一次性主动刷新 VRAM 快照请求（在 Freeze 模式下或首次打开无快照时触发单帧采集）。
     vram_refresh_requested: bool,
+    /// 最近一帧面板发射产出的统一可滚动区域真源（停靠与独立窗口共享）。
+    last_scroll_areas: Vec<unbound_widgets::scroll::ScrollableArea>,
+    /// 当前正在拖拽的 DevTools 滚动条滑块会话（停靠与独立窗口共享）。
+    scrollbar_drag: Option<DevToolsScrollbarDrag>,
+}
+
+/// DevTools 面板 6 个可滚动区域的原生滑块拖拽会话（停靠与独立窗口共享）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevToolsScrollbarDrag {
+    /// 对应可滚动区域的所有者键（`devtools_*_scroll_key()`）。
+    pub owner_key: u64,
+    /// 拖拽启动时锁定的可滚动区域快照，确保拖拽行程稳定。
+    pub area: unbound_widgets::scroll::ScrollableArea,
+    /// 拖拽启动时指针在滑块内的纵向偏移（逻辑像素）。
+    pub grab_offset: f32,
+    /// 拖拽启动时的滑块长度（逻辑像素）。
+    pub thumb_len: f32,
 }
 
 /// VRAM L1 显存快照自动采样最小节流间隔（毫秒，ADR-0083）。
@@ -279,6 +296,8 @@ impl Inspector {
             self.devtools.close_context_menu();
             self.resize_drag_origin = None;
             self.splitter_drag_origin = None;
+            self.scrollbar_drag = None;
+            self.last_scroll_areas.clear();
         }
     }
 
@@ -466,11 +485,40 @@ impl Inspector {
         self.splitter_drag_origin.is_some()
     }
 
-    /// 取消面板边缘缩放与分隔条拖拽状态。
+    /// 返回最近一帧面板发射产出的统一可滚动区域列表。
+    #[must_use]
+    pub fn last_scroll_areas(&self) -> &[unbound_widgets::scroll::ScrollableArea] {
+        &self.last_scroll_areas
+    }
+
+    /// 缓存最近一帧面板发射产出的统一可滚动区域列表（停靠与独立窗口共享）。
+    pub fn set_last_scroll_areas(&mut self, areas: Vec<unbound_widgets::scroll::ScrollableArea>) {
+        self.last_scroll_areas = areas;
+    }
+
+    /// 返回当前正在拖拽的 DevTools 滚动条滑块会话。
+    #[must_use]
+    pub const fn scrollbar_drag(&self) -> Option<&DevToolsScrollbarDrag> {
+        self.scrollbar_drag.as_ref()
+    }
+
+    /// 设置或清空当前 DevTools 滚动条滑块拖拽会话。
+    pub fn set_scrollbar_drag(&mut self, drag: Option<DevToolsScrollbarDrag>) {
+        self.scrollbar_drag = drag;
+    }
+
+    /// 判断当前是否正在拖拽任意 DevTools 滚动条滑块。
+    #[must_use]
+    pub const fn is_dragging_scrollbar(&self) -> bool {
+        self.scrollbar_drag.is_some()
+    }
+
+    /// 取消面板边缘缩放、分隔条与滚动条滑块拖拽状态。
     pub fn cancel_drags(&mut self) {
         self.devtools.resizing = false;
         self.resize_drag_origin = None;
         self.splitter_drag_origin = None;
+        self.scrollbar_drag = None;
     }
 
     /// 清空当前页面悬停拾取节点；若原先存在拾取目标则返回 `true`。

@@ -88,7 +88,7 @@ pub(super) fn emit_perf_sub_toolbar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if bar_rect.size.x <= 2.0 || bar_rect.size.y <= 2.0 {
         return;
@@ -180,7 +180,7 @@ pub(super) fn emit_perf_sub_toolbar(
         let desired_w = if icon_only {
             26.0
         } else {
-            (label.chars().count() as f32 * 6.5 + 30.0)
+            (emitter.measure_width(label, 11.0, 600) + 30.0)
                 .clamp(54.0, if compact { 90.0 } else { 118.0 })
         };
         let btn_x = right_x - desired_w;
@@ -246,7 +246,7 @@ pub(super) fn emit_perf_sub_toolbar(
     }
 
     // 紧挨操作按钮左侧放置 TelemetryMode 状态徽章。
-    let badge_w = (mode_label.chars().count() as f32 * 6.8 + 14.0).clamp(38.0, 80.0);
+    let badge_w = (emitter.measure_width(mode_label, 10.0, 600) + 14.0).clamp(38.0, 80.0);
     if right_x - badge_w > bar_rect.origin.x + 150.0 {
         let badge_rect = Rect::new(right_x - badge_w, btn_y + 1.0, badge_w, btn_h - 2.0);
         out.primitives.push(outlined(
@@ -280,7 +280,7 @@ pub(super) fn emit_perf_sub_toolbar(
     let mut cur_x = left_start;
     for view in PerformanceSubView::ALL {
         let label = view.localized_label(strings);
-        let desired_w = (label.chars().count() as f32 * 6.8 + 16.0).clamp(52.0, 126.0);
+        let desired_w = (emitter.measure_width(label, 10.5, 500) + 16.0).clamp(52.0, 126.0);
         let tab_w = desired_w.min(max_tab_w).min((right_x - cur_x).max(0.0));
         if tab_w < 16.0 {
             break;
@@ -343,7 +343,7 @@ pub(super) fn emit_perf_workspace(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     if workspace_rect.size.x <= 4.0 || workspace_rect.size.y <= 4.0 {
         return 0.0;
@@ -426,7 +426,7 @@ fn emit_timeline_subview(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let stats = &state.perf_stats;
     let perf = snapshot.perf;
@@ -556,7 +556,7 @@ fn emit_timeline_charts_and_stages(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let stats = &state.perf_stats;
     let budget_ms = if stats.budget_ms.is_finite() && stats.budget_ms > 0.1 {
@@ -752,7 +752,7 @@ fn emit_stage_breakdown_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let total_ms: f32 = stages.iter().map(|(_, v, _)| *v).sum();
     let legend_rows = if stages.is_empty() { 1 } else { 2 };
@@ -885,7 +885,7 @@ fn emit_last_recording_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let rows: Vec<(&str, String)> = if let Some(rec) = snapshot.last_recording.as_ref() {
         let gpu_avg = rec
@@ -1021,7 +1021,7 @@ fn emit_memory_vram_subview(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     if wide {
         let left_w = ((w - CARD_GAP) * 0.46).floor();
@@ -1128,7 +1128,7 @@ fn emit_ram_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let default_ram = RamLedger::default();
     let ram = ram_opt.unwrap_or(&default_ram);
@@ -1253,7 +1253,7 @@ fn emit_vram_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let default_vram = VramLedgerSnapshot::default();
     let snap = vram_opt.unwrap_or(&default_vram);
@@ -1349,7 +1349,7 @@ fn emit_vram_card(
         } else {
             strings.perf_open_vram_inspector
         };
-        let open_btn_w = (open_label.chars().count() as f32 * 6.4 + 26.0)
+        let open_btn_w = (emitter.measure_width(open_label, 10.5, 600) + 26.0)
             .clamp(78.0, (w - CARD_PAD * 2.0).max(78.0) * 0.65);
         let open_btn_rect = Rect::new(
             x + w - CARD_PAD - open_btn_w,
@@ -1485,7 +1485,7 @@ fn emit_tlsf_grid_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let Some(tlsf) = tlsf_opt else {
         let card_h = CARD_PAD * 2.0 + HEADER_H + 56.0;
@@ -1755,7 +1755,7 @@ pub(super) fn emit_tlsf_block_map(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let (bucket_count, cols, rows_cnt, grid_h) = if wide {
         (TLSF_WIDE_BUCKETS, 16usize, 8usize, 112.0_f32)
@@ -1887,7 +1887,7 @@ fn emit_frame_capture_subview(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let Some(capture) = snapshot.frame_capture.as_ref() else {
         let card_h = 88.0;
@@ -2018,7 +2018,7 @@ fn emit_capture_summary_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let gpu_ms_text = capture
         .gpu_total_ms
@@ -2122,7 +2122,7 @@ fn emit_capture_passes_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let pass_row_h = 24.0;
     let body_h = if capture.passes.is_empty() {
@@ -2246,7 +2246,7 @@ fn emit_capture_primitives_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let filter_layer = state
         .selected_capture_pass
@@ -2446,7 +2446,7 @@ fn emit_capture_resources_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let body_h = if capture.resources.is_empty() {
         22.0

@@ -205,6 +205,22 @@ pub fn vram_props_area_rect(layout: &DevToolsPanelLayout) -> Rect {
     )
 }
 
+/// 计算 VRAM 面板右下角属性卡可滚动正文区矩形（扣除了 24px 标题栏与复制按钮）。
+#[must_use]
+pub fn vram_props_body_rect(layout: &DevToolsPanelLayout) -> Rect {
+    let area = vram_props_area_rect(layout);
+    if area.size.x <= 4.0 || area.size.y <= 4.0 {
+        return Rect::ZERO;
+    }
+    let hdr_h = 24.0_f32.min(area.size.y);
+    Rect::new(
+        area.origin.x,
+        area.origin.y + hdr_h,
+        area.size.x,
+        (area.size.y - hdr_h).max(0.0),
+    )
+}
+
 /// 返回 12 类显存分类的本地化显示名称。
 #[must_use]
 pub const fn vram_category_label(
@@ -1129,7 +1145,7 @@ pub(super) fn emit_vram_panel(
     z_content_text: u16,
     z_handle: u16,
     mut out: WidgetOutput,
-    mut emitter: SpanTextEmitter<'_>,
+    mut emitter: SpanTextEmitter<'_, '_>,
     toolbar_tooltips: &[(u64, Rect, &'static str)],
 ) -> DevToolsPanelOutput {
     let strings = DevToolsStrings::for_locale(state.locale);
@@ -1245,12 +1261,21 @@ pub(super) fn emit_vram_panel(
     };
     let tree_end = out.primitives.len();
 
-    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）。
+    // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）并发射原生叠加滚动条。
     out.scroll_areas.push(state.vram_list_scrollable_area(
         devtools_vram_list_scroll_key(),
         list_viewport,
         tree_content_height,
     ));
+    super::emit::emit_devtools_vertical_scrollbar(
+        &mut out,
+        devtools_vram_list_scroll_key(),
+        list_viewport,
+        tree_content_height,
+        state.vram.list_scroll.offset().y,
+        state.hovered_key,
+        z_content_text + 6,
+    );
 
     // 3. 分隔条。
     if layout.splitter_rect.size.x > 0.0 && layout.splitter_rect.size.y > 0.0 {
@@ -1307,6 +1332,15 @@ pub(super) fn emit_vram_panel(
         props_viewport,
         props_content_height,
     ));
+    super::emit::emit_devtools_vertical_scrollbar(
+        &mut out,
+        devtools_vram_props_scroll_key(),
+        props_viewport,
+        props_content_height,
+        state.vram.props_scroll.offset().y,
+        state.hovered_key,
+        z_content_text + 6,
+    );
 
     // 5. 顶栏与 VRAM 下拉菜单。
     if state.dock_menu_open {
@@ -1424,7 +1458,7 @@ fn emit_vram_overview_strip(
     z_chrome: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
 ) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
@@ -1452,7 +1486,7 @@ fn emit_vram_overview_strip(
         strings.vram_tracked_total,
         format_bytes(inv.budget.tracked_total_bytes)
     );
-    let tracked_w = (tracked_str.chars().count() as f32 * 6.5 + 8.0).min(inner_w * 0.45);
+    let tracked_w = (emitter.measure_width(&tracked_str, 11.0, 600) + 8.0).min(inner_w * 0.45);
     emitter.push_plain(
         out,
         &tracked_str,
@@ -1490,7 +1524,7 @@ fn emit_vram_overview_strip(
             format_bytes(usage),
             format_bytes(budget)
         );
-        let dw = (driver_str.chars().count() as f32 * 6.2 + 16.0).min(inner_w * 0.42);
+        let dw = (emitter.measure_width(&driver_str, 10.5, 500) + 16.0).min(inner_w * 0.42);
         if cur_x + dw <= rect.max().x - pad_x {
             let dot_rect = Rect::new(cur_x, top_y + 5.0, 8.0, 8.0);
             push_rgba_rect(&mut out.primitives, dot_rect, badge_rgba, 4.0, z_chrome + 2);
@@ -1517,7 +1551,7 @@ fn emit_vram_overview_strip(
             strings.vram_uncategorized_label,
             format_bytes(delta)
         );
-        let dw = (delta_str.chars().count() as f32 * 6.0 + 22.0).min(inner_w * 0.35);
+        let dw = (emitter.measure_width(&delta_str, 10.0, 500) + 22.0).min(inner_w * 0.35);
         if cur_x + dw <= rect.max().x - pad_x {
             emitter.push_plain(
                 out,
@@ -1551,7 +1585,7 @@ fn emit_vram_overview_strip(
 
     if inv.budget.is_software_rasterizer {
         let sw_w =
-            (strings.vram_sw_rasterizer_badge.chars().count() as f32 * 6.0 + 12.0).min(110.0);
+            (emitter.measure_width(strings.vram_sw_rasterizer_badge, 9.5, 600) + 12.0).min(110.0);
         if cur_x + sw_w <= rect.max().x - pad_x {
             let sw_rect = Rect::new(cur_x, top_y + 1.0, sw_w, 16.0);
             push_rgba_rect(
@@ -1660,7 +1694,7 @@ fn emit_vram_controls_bar(
     z_chrome: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
 ) -> (Rect, Rect) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
@@ -1695,7 +1729,7 @@ fn emit_vram_controls_bar(
         let active = state.vram.view_mode == mode;
         let key = devtools_vram_view_mode_key(mode);
         let hovered = state.hovered_key == Some(key);
-        let bw = (label.chars().count() as f32 * 6.5 + 16.0).clamp(44.0, 68.0);
+        let bw = (emitter.measure_width(label, 10.5, 500) + 16.0).clamp(44.0, 68.0);
         let b_rect = Rect::new(x, row1_y, bw, btn_h);
         let bg = if active {
             Token::PRIMARY_SOFT
@@ -1835,7 +1869,7 @@ fn emit_vram_controls_bar(
         .map_or(strings.vram_category_all, |c| {
             vram_category_label(c, strings)
         });
-    let cat_w = (cat_label.chars().count() as f32 * 6.0 + 24.0).clamp(70.0, 128.0);
+    let cat_w = (emitter.measure_width(cat_label, 10.0, 500) + 24.0).clamp(70.0, 128.0);
     let cat_btn_rect = Rect::new(x2, row2_y, cat_w, btn_h);
     let cat_key = devtools_vram_category_dropdown_key();
     out.primitives.push(outlined(
@@ -1906,7 +1940,7 @@ fn emit_vram_controls_bar(
         VramSortBy::Category => strings.vram_sort_category,
     };
     let sort_label = format!("{}{sort_field}", strings.vram_sort_prefix);
-    let sort_w = (sort_label.chars().count() as f32 * 6.0 + 22.0).clamp(64.0, 118.0);
+    let sort_w = (emitter.measure_width(&sort_label, 10.0, 500) + 22.0).clamp(64.0, 118.0);
     let sort_btn_rect = Rect::new(x2, row2_y, sort_w, btn_h);
     let sort_key = devtools_vram_sort_dropdown_key();
     out.primitives.push(outlined(
@@ -1993,7 +2027,7 @@ fn emit_vram_controls_bar(
     } else {
         strings.vram_live
     };
-    let freeze_w = (freeze_label.chars().count() as f32 * 6.5 + 22.0).clamp(54.0, 82.0);
+    let freeze_w = (emitter.measure_width(freeze_label, 10.0, 500) + 22.0).clamp(54.0, 82.0);
     let freeze_rect = Rect::new(x2, row2_y, freeze_w, btn_h);
     let freeze_key = devtools_vram_freeze_key();
     out.primitives.push(outlined(
@@ -2052,7 +2086,7 @@ fn emit_vram_controls_bar(
         (VramExportFormat::Markdown, strings.vram_copy_md),
         (VramExportFormat::Json, strings.vram_copy_json),
     ] {
-        let bw = (label.chars().count() as f32 * 6.0 + 12.0).clamp(48.0, 76.0);
+        let bw = (emitter.measure_width(label, 10.0, 500) + 12.0).clamp(48.0, 76.0);
         if x2 + bw <= rect.max().x - 4.0 {
             let b_rect = Rect::new(x2, row2_y, bw, btn_h);
             let key = devtools_vram_copy_summary_key(fmt);
@@ -2102,7 +2136,7 @@ fn emit_vram_list_pane(
     z_content: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> (f32, Rect) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
         return (0.0, rect);
@@ -2559,7 +2593,7 @@ fn emit_vram_list_header(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
         return;
@@ -2624,7 +2658,7 @@ fn emit_vram_list_cells(
     strings: &DevToolsStrings,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let w = rect.size.x;
     let fracs = [0.30, 0.20, 0.20, 0.14, 0.08, 0.08];
@@ -2684,7 +2718,7 @@ fn emit_vram_right_pane(
     z_chrome: u16,
     z_chrome_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
 ) -> (
     Rect,
@@ -2767,8 +2801,7 @@ fn emit_vram_right_pane(
         (Rect::ZERO, None, None)
     };
 
-    let props_start = out.primitives.len();
-    let (props_viewport, props_content_h) = emit_vram_properties_card(
+    let (props_viewport, props_content_h, props_start) = emit_vram_properties_card(
         props_area,
         selected_res,
         snapshot,
@@ -2816,7 +2849,7 @@ fn emit_vram_preview_area(
     z_chrome: u16,
     z_chrome_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
 ) -> (Rect, Option<VramPreviewBinding>, Option<usize>) {
     let ctrl_h = VRAM_PREVIEW_CTRL_HEIGHT.min(area.size.y);
@@ -3088,7 +3121,7 @@ fn emit_vram_preview_controls(
     z_chrome: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
 ) -> Rect {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
@@ -3121,7 +3154,7 @@ fn emit_vram_preview_controls(
             !state.vram.fit_mode && (zoom - 1.0).abs() < 0.01,
         ),
     ] {
-        let bw = (label.chars().count() as f32 * 6.5 + 12.0).clamp(32.0, 56.0);
+        let bw = (emitter.measure_width(label, 10.0, 500) + 12.0).clamp(32.0, 56.0);
         let br = Rect::new(x, y, bw, h);
         out.primitives.push(outlined(
             br,
@@ -3189,7 +3222,7 @@ fn emit_vram_preview_controls(
                 );
             let active = state.vram.channel == ch;
             let label = ch.label();
-            let bw = (label.chars().count() as f32 * 6.5 + 10.0).clamp(22.0, 44.0);
+            let bw = (emitter.measure_width(label, 10.0, 600) + 10.0).clamp(22.0, 44.0);
             if x + bw > rect.max().x - 130.0 {
                 break;
             }
@@ -3284,7 +3317,7 @@ fn emit_vram_preview_controls(
     } else {
         strings.vram_preview_export_png
     };
-    let exp_w = (exp_label.chars().count() as f32 * 6.0 + 18.0).clamp(64.0, 96.0);
+    let exp_w = (emitter.measure_width(exp_label, 10.0, 500) + 18.0).clamp(64.0, 96.0);
     rx -= exp_w;
     if rx >= rect.origin.x + 120.0 {
         let exp_rect = Rect::new(rx, y, exp_w, h);
@@ -3327,8 +3360,8 @@ fn emit_vram_preview_controls(
     }
 
     if res.sub_item_count > 0 {
-        let ov_w =
-            (strings.vram_preview_bounds.chars().count() as f32 * 6.0 + 14.0).clamp(48.0, 74.0);
+        let ov_w = (emitter.measure_width(strings.vram_preview_bounds, 10.0, 500) + 14.0)
+            .clamp(48.0, 74.0);
         rx -= ov_w;
         if rx >= rect.origin.x + 100.0 {
             let ov_rect = Rect::new(rx, y, ov_w, h);
@@ -3422,7 +3455,7 @@ fn emit_vram_degraded_view(
     z_content: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if area.size.x <= 12.0 || area.size.y <= 12.0 {
         return;
@@ -3637,7 +3670,7 @@ fn emit_vram_degraded_view(
             }
         }
         VramCategory::CustomViewport => {
-            let btn_w = (strings.vram_preview_resolve_btn.chars().count() as f32 * 6.5 + 24.0)
+            let btn_w = (emitter.measure_width(strings.vram_preview_resolve_btn, 10.5, 600) + 24.0)
                 .clamp(120.0, inner_w.max(120.0));
             let btn_rect = Rect::new(inner_x, y, btn_w, 26.0);
             out.primitives.push(outlined(
@@ -3684,10 +3717,10 @@ fn emit_vram_properties_card(
     z_content: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
-) -> (Rect, f32) {
+    emitter: &mut SpanTextEmitter<'_, '_>,
+) -> (Rect, f32, usize) {
     if area.size.x <= 4.0 || area.size.y <= 4.0 {
-        return (area, 0.0);
+        return (area, 0.0, out.primitives.len());
     }
     out.primitives.push(outlined(
         area,
@@ -3701,8 +3734,8 @@ fn emit_vram_properties_card(
 
     let hdr_h = 24.0_f32.min(area.size.y);
     let hdr_rect = Rect::new(area.origin.x, area.origin.y, area.size.x, hdr_h);
-    let copy_w =
-        (strings.vram_props_copy_summary.chars().count() as f32 * 6.0 + 18.0).clamp(72.0, 130.0);
+    let copy_w = (emitter.measure_width(strings.vram_props_copy_summary, 9.5, 500) + 18.0)
+        .clamp(72.0, 130.0);
     if area.size.x > copy_w + 24.0 && hdr_h >= 18.0 {
         let copy_rect = Rect::new(
             hdr_rect.max().x - copy_w - 8.0,
@@ -3747,8 +3780,10 @@ fn emit_vram_properties_card(
         area.size.x,
         (area.size.y - hdr_h).max(0.0),
     );
+    // 仅从属性正文行开始纳入裁剪区，避免 24px 标题栏与 Copy Summary 按钮被 body_rect 裁掉。
+    let body_prim_start = out.primitives.len();
     let Some(res) = selected_res else {
-        return (body_rect, 0.0);
+        return (body_rect, 0.0, body_prim_start);
     };
 
     let mut rows: Vec<(String, String)> = Vec::with_capacity(8);
@@ -3854,7 +3889,7 @@ fn emit_vram_properties_card(
         y += row_h;
     }
 
-    (body_rect, content_height)
+    (body_rect, content_height, body_prim_start)
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -3866,7 +3901,7 @@ fn emit_vram_category_dropdown(
     strings: &DevToolsStrings,
     z: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let item_h = 22.0;
     let menu_w = 188.0;
@@ -3939,7 +3974,7 @@ fn emit_vram_sort_dropdown(
     strings: &DevToolsStrings,
     z: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let item_h = 22.0;
     let menu_w = 140.0;
@@ -4007,7 +4042,7 @@ fn emit_vram_channel_dropdown(
     hovered_key: Option<u64>,
     z: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let item_h = 22.0;
     let menu_w = 88.0;
@@ -4067,7 +4102,7 @@ fn emit_vram_toast(
     state: &DevToolsState,
     z: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let msg = match &state.vram.export_state {
         VramExportState::Completed {
@@ -4090,7 +4125,7 @@ fn emit_vram_toast(
     if text.is_empty() || panel_rect.size.x < 80.0 || panel_rect.size.y < 60.0 {
         return;
     }
-    let w = (text.chars().count() as f32 * 6.5 + 24.0).clamp(80.0, panel_rect.size.x - 24.0);
+    let w = (emitter.measure_width(text, 10.5, 500) + 24.0).clamp(80.0, panel_rect.size.x - 24.0);
     let h = 26.0;
     let rect = Rect::new(
         panel_rect.max().x - w - 12.0,

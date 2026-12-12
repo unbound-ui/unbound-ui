@@ -118,7 +118,7 @@ pub(super) fn emit_console_sub_toolbar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) {
     if bar_rect.size.x <= 2.0 || bar_rect.size.y <= 2.0 {
@@ -206,7 +206,7 @@ pub(super) fn emit_console_sub_toolbar(
             _ => String::new(),
         };
         let label = format!("{}{count_suffix}", level.short_tag());
-        let chip_w = (label.chars().count() as f32 * 6.5 + 12.0).clamp(22.0, 56.0);
+        let chip_w = (emitter.measure_width(&label, 10.0, 600) + 12.0).clamp(22.0, 56.0);
         if cur_x + chip_w > right_limit {
             break;
         }
@@ -305,7 +305,7 @@ pub(super) fn emit_console_sub_toolbar(
     for source in ConsoleSourceFilter::ALL {
         let key = devtools_console_source_chip_key(source);
         let label = source.localized_label(strings);
-        let w = (label.chars().count() as f32 * 6.2 + 12.0).clamp(32.0, 62.0);
+        let w = (emitter.measure_width(label, 10.0, 500) + 12.0).clamp(32.0, 62.0);
         if sx + w + 76.0 > s_limit && !two_rows {
             break;
         }
@@ -431,7 +431,7 @@ pub(super) fn emit_console_workspace(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     if viewport_rect.size.x <= 2.0 || viewport_rect.size.y <= 2.0 {
         return 0.0;
@@ -595,7 +595,7 @@ fn emit_console_row(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     emit_console_row_chrome(
         filtered_idx,
@@ -642,7 +642,7 @@ fn emit_console_row_wrapped(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     emit_console_row_chrome(
         filtered_idx,
@@ -730,7 +730,7 @@ fn emit_console_row_chrome(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let row_key = devtools_console_row_key(filtered_idx);
 
@@ -852,7 +852,7 @@ fn emit_ansi_spans_single_line(
     z_span_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if plain.is_empty() || line_rect.size.x <= 2.0 {
         return;
@@ -892,7 +892,7 @@ fn emit_ansi_spans_single_line(
         }
         let avail_w = (right_edge - cur_x).max(0.0);
         let seg_rect = Rect::new(cur_x, line_rect.origin.y, avail_w, line_rect.size.y);
-        let est_w = (seg.chars().count() as f32 * CONSOLE_CHAR_ADVANCE_EST).min(avail_w);
+        let est_w = emitter.measure_width(seg, 11.0, 400).min(avail_w);
         if let Some(bg_color) = bg {
             out.primitives.push(surface_colored(
                 Rect::new(
@@ -1118,8 +1118,7 @@ where
         (panel_rect.max().y - sub_rect.max().y).max(0.0),
     );
 
-    let mut no_measure = |_: &str, _: f32, _: u16| None;
-    let mut emitter = SpanTextEmitter::new(None, &mut shaper, &mut no_measure);
+    let mut emitter = SpanTextEmitter::with_shaper(None, &mut shaper);
     let mut tooltip_targets: Vec<(u64, Rect, &'static str)> = Vec::new();
 
     // 标题条：Console 标签 + 关闭按钮。
@@ -1198,6 +1197,15 @@ where
         detail_rect,
         content_height,
     ));
+    super::emit::emit_devtools_vertical_scrollbar(
+        &mut out,
+        devtools_console_scroll_key(),
+        detail_rect,
+        content_height,
+        state.console_scroll.offset().y,
+        state.hovered_key,
+        z_content_text + 6,
+    );
 
     let layout = DevToolsPanelLayout {
         panel_rect,

@@ -36,6 +36,7 @@ mod emit;
 mod i18n;
 mod perf_emit;
 mod vram_emit;
+pub mod widget_adapter;
 
 pub use i18n::{DevToolsLocale, DevToolsStrings};
 pub use unbound_gpu::VramCategory as DevToolsVramCategory;
@@ -44,7 +45,7 @@ pub use vram_emit::{
     VRAM_VIRTUAL_OVERSCAN, VramPreviewBinding, VramVisibleRowKind,
     format_vram_resource_display_name, format_vram_selected_props_summary,
     format_vram_summary_json, format_vram_summary_markdown, resolve_vram_visible_rows,
-    vram_category_label, vram_props_area_rect,
+    vram_category_label, vram_props_area_rect, vram_props_body_rect,
 };
 
 pub use console_emit::{
@@ -55,9 +56,12 @@ pub use emit::{
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
     DEVTOOLS_PANEL_Z_MAX, DevToolsPanelLayout, DevToolsPanelOutput, compute_char_x_offsets,
     compute_detail_content_height, compute_panel_layout, compute_tree_content_height,
-    emit_devtools_highlight_overlay, emit_devtools_highlight_overlay_with_shaper,
-    emit_devtools_panel, emit_devtools_panel_with_shaper,
-    emit_devtools_panel_with_shaper_and_char_measurer,
+    emit_devtools_highlight_overlay, emit_devtools_highlight_overlay_with_text_ctx,
+    emit_devtools_panel, emit_devtools_panel_with_text_ctx,
+};
+pub use widget_adapter::{
+    DevToolsWidgetAdapter, ellipsize_text_line, estimate_headless_text_width, is_cjk_wide_char,
+    measure_text_line,
 };
 
 /// DevTools 面板热区高位保留键命名空间基址（高 32 位固定为 `0xDEAD_7001`）。
@@ -1580,10 +1584,39 @@ pub enum DevToolsHitTarget {
     VramPropsCopySummaryButton,
 }
 
-/// 判断给定 `u64` 节点键是否属于 DevTools 高位保留命名空间。
+/// 解码由 `unbound-widgets::scroll::emit_scrollbar` 衍生的 DevTools 滚动条滑块/轨道热区键，
+/// 返回 `(owner_scroll_key, axis, is_thumb)`。
+#[must_use]
+pub const fn decode_devtools_scrollbar_key(
+    key: u64,
+) -> Option<(u64, unbound_widgets::scroll::ScrollbarAxis, bool)> {
+    use unbound_widgets::scroll::{
+        SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK, SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK,
+        SCROLLBAR_VERTICAL_THUMB_HIT_MASK, SCROLLBAR_VERTICAL_TRACK_HIT_MASK, ScrollbarAxis,
+    };
+    let v_thumb = key ^ SCROLLBAR_VERTICAL_THUMB_HIT_MASK;
+    if (v_thumb & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE {
+        return Some((v_thumb, ScrollbarAxis::Vertical, true));
+    }
+    let v_track = key ^ SCROLLBAR_VERTICAL_TRACK_HIT_MASK;
+    if (v_track & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE {
+        return Some((v_track, ScrollbarAxis::Vertical, false));
+    }
+    let h_thumb = key ^ SCROLLBAR_HORIZONTAL_THUMB_HIT_MASK;
+    if (h_thumb & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE {
+        return Some((h_thumb, ScrollbarAxis::Horizontal, true));
+    }
+    let h_track = key ^ SCROLLBAR_HORIZONTAL_TRACK_HIT_MASK;
+    if (h_track & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE {
+        return Some((h_track, ScrollbarAxis::Horizontal, false));
+    }
+    None
+}
+
+/// 判断给定 `u64` 节点键是否属于 DevTools 高位保留命名空间（含滚动条滑块与轨道衍生键）。
 #[must_use]
 pub const fn is_devtools_key(key: u64) -> bool {
-    (key & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE
+    (key & DEVTOOLS_KEY_MASK) == DEVTOOLS_KEY_BASE || decode_devtools_scrollbar_key(key).is_some()
 }
 
 /// 构造面板容器背景热区键。
