@@ -1337,8 +1337,8 @@ impl MirrorHttpClient {
 
             let status = resp.status();
             let status_u16 = status.as_u16();
-            // 若远端不支持 HEAD（403/405/501），回退至轻量 Range: bytes=0-0 GET
-            if method == Method::HEAD && matches!(status_u16, 403 | 405 | 501) {
+            // 若远端不支持 HEAD（400/403/405/501），回退至轻量 Range: bytes=0-0 GET
+            if method == Method::HEAD && matches!(status_u16, 400 | 403 | 405 | 501) {
                 return ProbeChainOutcome::FallbackToRangeGet;
             }
 
@@ -3063,5 +3063,70 @@ Connection: close
                 .as_deref()
                 .is_some_and(|e| e.contains("maximum probe redirect limit"))
         );
+    }
+
+    #[test]
+    fn probe_mirror_rule_falls_back_to_range_get_on_head_400_403_405_501() {
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+
+        for (code, reason) in [
+            (400u16, "Bad Request"),
+            (403u16, "Forbidden"),
+            (405u16, "Method Not Allowed"),
+            (501u16, "Not Implemented"),
+        ] {
+            let saw_range_get = Arc::new(AtomicBool::new(false));
+            let saw_range_get_clone = Arc::clone(&saw_range_get);
+            let (base, handle) = spawn_loopback_server(2, move |req_line, headers| {
+                if req_line.starts_with("HEAD ") {
+                    format!(
+                        "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    let has_range = headers.iter().any(|(k, v)| {
+                        k.eq_ignore_ascii_case("range") && v.eq_ignore_ascii_case("bytes=0-0")
+                    });
+                    if req_line.starts_with("GET ") && has_range {
+                        saw_range_get_clone.store(true, Ordering::SeqCst);
+                        String::from(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/16\r\nContent-Length: 1\r\nConnection: close\r\n\r\na",
+                        )
+                    } else {
+                        String::from(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                    }
+                }
+            });
+
+            let rule = UrlMirrorRule {
+                id: format!("probe-fallback-{code}"),
+                name: format!("Probe Fallback {code}"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![String::from("origin.invalid")],
+                target: base,
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            };
+
+            let res = client.probe_mirror_rule(&rule, Some("http://origin.invalid/manifest.json"));
+            assert!(
+                res.reachable,
+                "HEAD {code} should fall back to Range GET and succeed: {res:?}"
+            );
+            handle.join().unwrap();
+            assert_eq!(res.method_used, "GET(Range)");
+            assert_eq!(res.status_code, Some(206));
+            assert!(
+                saw_range_get.load(Ordering::SeqCst),
+                "server must observe GET with Range: bytes=0-0 after HEAD {code}"
+            );
+        }
     }
 }

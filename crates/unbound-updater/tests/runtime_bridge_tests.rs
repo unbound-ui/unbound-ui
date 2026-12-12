@@ -755,3 +755,363 @@ fn host_boundary_events_and_unrelated_events_dispatch_correctly() {
         BridgeEventOutcome::Ignored
     );
 }
+
+#[test]
+fn startup_auto_check_failure_suppresses_global_banner_and_badge_while_preserving_diagnostics() {
+    let tmp = TempDir::new("silent-auto-check-fail");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&updates_dir).unwrap();
+
+    let mut config =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir.clone(), updates_dir, app_dir.join("demo-app"))
+            .with_install_capability(InstallCapability::WritableUserOrPortable);
+    config.target_platform = Some(String::from("linux-x64"));
+    config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
+
+    // 空 URL 映射表：检查更新必然触发网络 404 失败
+    let backend = Arc::new(FakeBackend::new(BTreeMap::new()));
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
+    let mut settings = SettingsState::default();
+
+    // 1. 启动后台自动检查失败：保留设置页 Failed 诊断详情，但静默抑制全局横幅与错误徽标
+    assert!(bridge.maybe_trigger_startup_auto_check());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.sync(&mut settings);
+
+    assert!(matches!(
+        settings.updates.phase,
+        UpdatePhaseState::Failed {
+            ref summary,
+            diagnostic_detail: Some(_),
+            is_network_related: true,
+            ..
+        } if !summary.is_empty()
+    ));
+    assert_eq!(bridge.banner_snapshot(), UpdateBannerSnapshot::Hidden);
+    assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::None);
+
+    // 2. 用户主动点击「检查更新」失败：恢复展示顶部全局横幅并点亮 Error 徽标
+    assert_eq!(
+        bridge.handle_event(&SettingsEvent::UpdateCheckRequested, &mut settings),
+        BridgeEventOutcome::Handled
+    );
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.sync(&mut settings);
+
+    assert!(matches!(
+        bridge.banner_snapshot(),
+        UpdateBannerSnapshot::Failed {
+            is_network_related: true,
+            ..
+        }
+    ));
+    assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::Error);
+
+    // 3. 用户主动下载更新失败：照常展示失败横幅与 Error 徽标
+    assert_eq!(
+        bridge.handle_event(&SettingsEvent::UpdateDownloadRequested, &mut settings),
+        BridgeEventOutcome::Handled
+    );
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.sync(&mut settings);
+    assert!(matches!(
+        bridge.banner_snapshot(),
+        UpdateBannerSnapshot::Failed { .. }
+    ));
+    assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::Error);
+
+    // 4. 用户主动暂存本地安装包失败：照常展示失败横幅与 Error 徽标
+    assert_eq!(
+        bridge.handle_event(
+            &SettingsEvent::UpdateInstallLocalPackageRequested {
+                path: String::new(),
+                expected_sha256: None,
+            },
+            &mut settings
+        ),
+        BridgeEventOutcome::Handled
+    );
+    assert!(matches!(
+        bridge.banner_snapshot(),
+        UpdateBannerSnapshot::Failed { .. }
+    ));
+    assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::Error);
+
+    // 5. 用户主动重启应用更新（尚无暂存事务）失败：照常展示失败横幅与 Error 徽标
+    assert_eq!(
+        bridge.handle_event(&SettingsEvent::UpdateRestartNowRequested, &mut settings),
+        BridgeEventOutcome::Handled
+    );
+    assert!(matches!(
+        bridge.banner_snapshot(),
+        UpdateBannerSnapshot::Failed { .. }
+    ));
+    assert_eq!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::Error);
+}
+
+type RecordedProbeOrigins = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+struct RecordingProbeBackend {
+    inner: FakeBackend,
+    recorded_origins: RecordedProbeOrigins,
+}
+
+impl UpdaterBackend for RecordingProbeBackend {
+    fn build_fetcher(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+    ) -> UpdaterResult<Arc<dyn ArtifactFetcher>> {
+        self.inner.build_fetcher(profile, user_agent)
+    }
+
+    fn probe_mirror(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        rule: &UrlMirrorRule,
+    ) -> MirrorProbeResult {
+        self.inner.probe_mirror(profile, user_agent, rule)
+    }
+
+    fn probe_mirror_with_origin(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        rule: &UrlMirrorRule,
+        probe_origin_url: Option<&str>,
+    ) -> MirrorProbeResult {
+        self.recorded_origins
+            .lock()
+            .unwrap()
+            .push((rule.id.clone(), probe_origin_url.map(str::to_owned)));
+        self.inner.probe_mirror(profile, user_agent, rule)
+    }
+
+    fn test_connectivity(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        probe_url: &str,
+    ) -> Result<String, String> {
+        self.inner.test_connectivity(profile, user_agent, probe_url)
+    }
+
+    fn detect_system_proxy(&self) -> DetectedSystemProxy {
+        self.inner.detect_system_proxy()
+    }
+
+    fn fetch_rules_document(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        url: &str,
+    ) -> UpdaterResult<String> {
+        self.inner.fetch_rules_document(profile, user_agent, url)
+    }
+
+    fn process_launcher(&self) -> Arc<dyn ProcessLauncher> {
+        self.inner.process_launcher()
+    }
+}
+
+#[test]
+fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
+    let tmp = TempDir::new("probe-origin-routing");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&updates_dir).unwrap();
+
+    let expected_manifest_url = String::from(
+        "https://github.com/unbound-ui/unbound-ui/releases/latest/download/update-manifest-linux-x64.json",
+    );
+
+    let mut config =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(
+                app_dir.clone(),
+                updates_dir.clone(),
+                app_dir.join("demo-app"),
+            )
+            .with_install_capability(InstallCapability::WritableUserOrPortable);
+    config.target_platform = Some(String::from("linux-x64"));
+    config.app_network_profile_path = Some(tmp.path().join("app-override.toml"));
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let backend = Arc::new(RecordingProbeBackend {
+        inner: FakeBackend::new(BTreeMap::new()),
+        recorded_origins: Arc::clone(&recorded),
+    });
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
+    let mut settings = SettingsState::default();
+    bridge.sync(&mut settings);
+
+    bridge.handle_event(
+        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
+        &mut settings,
+    );
+
+    let mut draft = settings.network.clone();
+    draft.mirror_rules = vec![
+        MirrorRuleView {
+            id: String::from("gh-match"),
+            name: String::from("GitHub Match"),
+            enabled: true,
+            source_hosts: vec![String::from("github.com")],
+            target: String::from("https://gh-proxy.com/"),
+            priority: 10,
+            ..MirrorRuleView::default()
+        },
+        MirrorRuleView {
+            id: String::from("other-host"),
+            name: String::from("Other Host"),
+            enabled: true,
+            source_hosts: vec![String::from("cdn.example.org")],
+            target: String::from("https://mirror.example.org/"),
+            priority: 20,
+            ..MirrorRuleView::default()
+        },
+    ];
+    bridge.handle_event(
+        &SettingsEvent::NetworkSettingsDraftChanged(draft),
+        &mut settings,
+    );
+    bridge.handle_event(&SettingsEvent::NetworkSaveRequested, &mut settings);
+
+    // 1. 批量测速：命中规则传真实 manifest_url，未命中规则传 None
+    bridge.handle_event(&SettingsEvent::NetworkProbeMirrorsRequested, &mut settings);
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+
+    {
+        let calls = recorded.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![
+                (
+                    String::from("gh-match"),
+                    Some(expected_manifest_url.clone())
+                ),
+                (String::from("other-host"), None),
+            ]
+        );
+    }
+
+    // 2. 单条测速：同样严格遵循 manifest_url 匹配路由
+    recorded.lock().unwrap().clear();
+    bridge.handle_event(
+        &SettingsEvent::NetworkProbeSingleMirrorRequested(String::from("gh-match")),
+        &mut settings,
+    );
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.handle_event(
+        &SettingsEvent::NetworkProbeSingleMirrorRequested(String::from("other-host")),
+        &mut settings,
+    );
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    {
+        let calls = recorded.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![
+                (String::from("gh-match"), Some(expected_manifest_url)),
+                (String::from("other-host"), None),
+            ]
+        );
+    }
+
+    // 3. 无效 manifest_url 时回退 None
+    let mut bad_cfg =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir.clone(), updates_dir, app_dir.join("demo-app"))
+            .with_install_capability(InstallCapability::WritableUserOrPortable);
+    bad_cfg.target_platform = Some(String::from("linux-x64"));
+    bad_cfg.manifest_url_override = Some(String::from("://invalid-manifest-url"));
+    bad_cfg.app_network_profile_path = Some(tmp.path().join("app-override.toml"));
+
+    let bad_recorded = Arc::new(Mutex::new(Vec::new()));
+    let bad_backend = Arc::new(RecordingProbeBackend {
+        inner: FakeBackend::new(BTreeMap::new()),
+        recorded_origins: Arc::clone(&bad_recorded),
+    });
+    let bad_rt = Arc::new(AppUpdaterRuntime::with_backend(bad_cfg, bad_backend).unwrap());
+    let bad_bridge = UpdateSettingsBridge::new(Arc::clone(&bad_rt));
+    let mut bad_settings = SettingsState::default();
+    bad_bridge.handle_event(
+        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
+        &mut bad_settings,
+    );
+    bad_bridge.handle_event(
+        &SettingsEvent::NetworkProbeSingleMirrorRequested(String::from("gh-match")),
+        &mut bad_settings,
+    );
+    assert!(bad_rt.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(
+        *bad_recorded.lock().unwrap(),
+        vec![(String::from("gh-match"), None)]
+    );
+}
+
+#[test]
+fn default_updater_backend_forwards_probe_origin_url_to_http_client() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let seen_path = Arc::new(Mutex::new(String::new()));
+    let seen_path_clone = Arc::clone(&seen_path);
+
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buf = [0u8; 2048];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let req = String::from_utf8_lossy(&buf[..n]);
+        if let Some(first_line) = req.lines().next() {
+            *seen_path_clone.lock().unwrap() = first_line.to_string();
+        }
+        let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp);
+    });
+
+    let mut profile = SharedNetworkProfile::default();
+    profile.proxy.mode = unbound_updater::ProxyMode::Direct;
+    let rule = UrlMirrorRule {
+        id: String::from("default-backend-probe"),
+        name: String::from("Default Backend Probe"),
+        enabled: true,
+        mode: unbound_updater::MirrorRuleMode::HostReplace,
+        match_patterns: vec![String::from("origin.invalid")],
+        target: format!("http://{addr}"),
+        priority: 10,
+        bypass_proxy: true,
+        fallback_to_origin: true,
+        last_latency_ms: None,
+        builtin: false,
+    };
+
+    let backend = unbound_updater::DefaultUpdaterBackend;
+    let res = backend.probe_mirror_with_origin(
+        &profile,
+        "unbound-updater-test/0.1",
+        &rule,
+        Some("http://origin.invalid/releases/update-manifest-linux-x64.json"),
+    );
+    handle.join().unwrap();
+
+    assert!(res.reachable, "probe should succeed: {res:?}");
+    assert_eq!(res.status_code, Some(200));
+    assert!(
+        seen_path
+            .lock()
+            .unwrap()
+            .contains("/releases/update-manifest-linux-x64.json"),
+        "expected forwarded manifest path, got: {}",
+        seen_path.lock().unwrap()
+    );
+}
