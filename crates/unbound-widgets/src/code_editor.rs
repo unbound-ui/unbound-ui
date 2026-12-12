@@ -20,6 +20,7 @@ use crate::code_block::{
 };
 use crate::primitive::{focus_ring, glyphs, glyphs_colored, outlined, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
+use crate::soft_wrap::SoftWrapLayout;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
 
@@ -389,6 +390,20 @@ pub struct CodeEditorState {
     pub zoom: f32,
     /// 拖拽选区起始锚点 `(line, col)`。
     pub drag_anchor: Option<(usize, usize)>,
+    /// 单调递增文本变更版本号（每次文本修改、撤销、重做自增，用于宿主零分配脏态检测）。
+    pub revision: u64,
+    /// 连续纵向视觉行移动期间保留的目标视觉列（横向移动、点击或编辑时清空）。
+    pub preferred_visual_col: Option<usize>,
+    /// 已同步的文档代际键（`None` 表示尚未绑定外部代际）。
+    pub(crate) synced_source_epoch: Option<u64>,
+    /// 软换行边界尾亲和标记（`true` 表示光标停留在前一条视觉子行末尾）。
+    pub(crate) cursor_wrap_end: bool,
+    /// 软换行布局缓存（惰性构建与单行增量更新）。
+    pub(crate) wrap_layout: Option<SoftWrapLayout>,
+    /// 缓存构建时对应的 `revision` 版本号。
+    pub(crate) wrap_layout_revision: u64,
+    /// 缓存构建时对应的最大折行列数。
+    pub(crate) wrap_layout_max_cols: usize,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
 }
@@ -414,6 +429,13 @@ impl Default for CodeEditorState {
             font_size: CODE_EDITOR_DEFAULT_FONT_SIZE,
             zoom: 1.0,
             drag_anchor: None,
+            revision: 0,
+            preferred_visual_col: None,
+            synced_source_epoch: None,
+            cursor_wrap_end: false,
+            wrap_layout: None,
+            wrap_layout_revision: 0,
+            wrap_layout_max_cols: 0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -440,6 +462,8 @@ impl PartialEq for CodeEditorState {
             && self.font_size == other.font_size
             && self.zoom == other.zoom
             && self.drag_anchor == other.drag_anchor
+            && self.revision == other.revision
+            && self.preferred_visual_col == other.preferred_visual_col
             && self.undo_stack == other.undo_stack
             && self.redo_stack == other.redo_stack
     }
@@ -470,8 +494,116 @@ impl CodeEditorState {
         self.cursor_line = 0;
         self.cursor_col = 0;
         self.selection = None;
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
+        self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(0);
+        self.invalidate_wrap_layout();
         true
+    }
+
+    /// 失效软换行布局缓存（在整文档替换、撤销/重做或切换文档代际时调用）。
+    pub(crate) fn invalidate_wrap_layout(&mut self) {
+        self.wrap_layout = None;
+        self.wrap_layout_max_cols = 0;
+        self.wrap_layout_revision = 0;
+    }
+
+    /// 获取或按需构建/重建软换行布局缓存（仅在 `max_cols` 或 `revision` 变化时更新）。
+    pub fn ensure_wrap_layout(&mut self, max_cols: usize) -> &SoftWrapLayout {
+        let limit = max_cols.max(1);
+        let needs_rebuild = self.wrap_layout.is_none()
+            || self.wrap_layout_max_cols != limit
+            || self.wrap_layout_revision != self.revision;
+        if needs_rebuild {
+            if let Some(layout) = &mut self.wrap_layout {
+                layout.rebuild(&self.source, limit);
+            } else {
+                self.wrap_layout = Some(SoftWrapLayout::new(&self.source, limit));
+            }
+            self.wrap_layout_max_cols = limit;
+            self.wrap_layout_revision = self.revision;
+        }
+        self.wrap_layout
+            .as_ref()
+            .expect("wrap_layout initialized above")
+    }
+
+    /// 返回当前已缓存的软换行布局（不触发重建）。
+    #[must_use]
+    pub fn cached_wrap_layout(&self) -> Option<&SoftWrapLayout> {
+        if self.wrap_layout_revision == self.revision {
+            self.wrap_layout.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// 单行编辑后若已有同步的软换行缓存，直接原地局部重折行并推进缓存版本号。
+    pub(crate) fn incremental_update_wrap_line(&mut self, logical_line: usize) {
+        if self.wrap_layout.is_none() {
+            return;
+        }
+        // 仅当编辑前缓存与上一版本号对齐且逻辑行数未变化时走单行 O(1) 局部重算。
+        let line_count = self.line_count();
+        let can_incremental = self.wrap_layout.as_ref().is_some_and(|l| {
+            l.logical_line_count() == line_count
+                && self.wrap_layout_revision.saturating_add(1) == self.revision
+        });
+        if can_incremental {
+            let line_owned = self.line_str(logical_line).unwrap_or("").to_owned();
+            if let Some(layout) = &mut self.wrap_layout {
+                layout.update_line(logical_line, &line_owned);
+                self.wrap_layout_revision = self.revision;
+            }
+        }
+    }
+
+    /// 文档代际键（`source_epoch`）变更时原子重置文本缓冲、版本号、撤销/重做栈、选区与 IME 状态。
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn reset_for_source_epoch(
+        &mut self,
+        epoch: u64,
+        new_source: String,
+        cursor_line: usize,
+        cursor_col: usize,
+        selection: Option<((usize, usize), (usize, usize))>,
+        search_matches: Vec<(usize, usize, usize)>,
+        active_match: Option<usize>,
+        scroll: Vec2,
+    ) {
+        self.source = new_source;
+        self.revision = 0;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        let max_line = self.line_count().saturating_sub(1);
+        self.cursor_line = cursor_line.min(max_line);
+        let max_col = self
+            .line_str(self.cursor_line)
+            .map_or(0, Self::line_char_len);
+        self.cursor_col = cursor_col.min(max_col);
+        self.selection = selection;
+        self.drag_selecting = false;
+        self.drag_anchor = None;
+        self.ime_preedit = None;
+        self.ime_cursor = None;
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
+        self.search_matches = search_matches;
+        self.active_match = active_match;
+        self.scroll_x = if scroll.x.is_finite() {
+            scroll.x.max(0.0)
+        } else {
+            0.0
+        };
+        self.scroll_y = if scroll.y.is_finite() {
+            scroll.y.max(0.0)
+        } else {
+            0.0
+        };
+        self.highlight_cache.invalidate_from_line(0);
+        self.invalidate_wrap_layout();
+        self.synced_source_epoch = Some(epoch);
     }
 
     /// 切换只读/可编辑模式。
@@ -994,7 +1126,13 @@ impl CodeEditorState {
             self.cursor_line += added_lines.len() - 1;
             self.cursor_col = added_lines.last().map_or(0, |l| l.chars().count());
         }
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
+        self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(edited_line);
+        if added_lines.len() == 1 {
+            self.incremental_update_wrap_line(self.cursor_line);
+        }
         true
     }
 
@@ -1012,6 +1150,9 @@ impl CodeEditorState {
             self.cursor_line = start.0;
             self.cursor_col = start.1;
             self.selection = None;
+            self.preferred_visual_col = None;
+            self.cursor_wrap_end = false;
+            self.revision = self.revision.saturating_add(1);
             self.highlight_cache.invalidate_from_line(start.0);
             return true;
         }
@@ -1036,6 +1177,9 @@ impl CodeEditorState {
         } else {
             self.cursor_col = self.cursor_col.saturating_sub(1);
         }
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
+        self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(self.cursor_line);
         true
     }
@@ -1054,6 +1198,9 @@ impl CodeEditorState {
             self.cursor_line = start.0;
             self.cursor_col = start.1;
             self.selection = None;
+            self.preferred_visual_col = None;
+            self.cursor_wrap_end = false;
+            self.revision = self.revision.saturating_add(1);
             self.highlight_cache.invalidate_from_line(start.0);
             return true;
         }
@@ -1067,6 +1214,9 @@ impl CodeEditorState {
         let end_byte = start_byte + next_char.len_utf8();
         self.push_undo_snapshot();
         self.source.replace_range(start_byte..end_byte, "");
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
+        self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(self.cursor_line);
         true
     }
@@ -1085,6 +1235,10 @@ impl CodeEditorState {
             self.cursor_line = start.0;
             self.cursor_col = start.1;
             self.selection = None;
+            self.preferred_visual_col = None;
+            self.cursor_wrap_end = false;
+            self.revision = self.revision.saturating_add(1);
+            self.highlight_cache.invalidate_from_line(start.0);
             return true;
         }
         let start_byte = self.line_col_to_byte(self.cursor_line, self.cursor_col);
@@ -1098,6 +1252,10 @@ impl CodeEditorState {
             .map_or(0, char::len_utf8);
         self.source
             .replace_range(start_byte..start_byte + next_len, "");
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
+        self.revision = self.revision.saturating_add(1);
+        self.highlight_cache.invalidate_from_line(self.cursor_line);
         true
     }
 
@@ -1163,7 +1321,11 @@ impl CodeEditorState {
         self.cursor_line = prev.cursor_line;
         self.cursor_col = prev.cursor_col;
         self.selection = None;
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
+        self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(0);
+        self.invalidate_wrap_layout();
         true
     }
 
@@ -1187,7 +1349,11 @@ impl CodeEditorState {
         self.cursor_line = next.cursor_line;
         self.cursor_col = next.cursor_col;
         self.selection = None;
+        self.preferred_visual_col = None;
+        self.cursor_wrap_end = false;
+        self.revision = self.revision.saturating_add(1);
         self.highlight_cache.invalidate_from_line(0);
+        self.invalidate_wrap_layout();
         true
     }
 
@@ -1404,6 +1570,12 @@ pub struct CodeEditorDesc {
     pub matching_bracket: Option<(usize, usize)>,
     /// 是否处于只读模式。
     pub read_only: bool,
+    /// 是否开启等宽软换行（开启时锁定水平滚动并按视口宽度折行）。
+    pub word_wrap: bool,
+    /// 文档代际键（同代际静帧零覆写 `state.source`；变更时原子重置缓冲、版本号、撤销栈与选区）。
+    pub source_epoch: u64,
+    /// 与 `source_epoch` 配套的共享初始源码切片（避免每帧 `Vec<String>` 克隆与重拼）。
+    pub initial_source: Option<Arc<str>>,
     /// 当前查找命中总数。
     pub search_match_count: usize,
     /// 当前查找命中区间列表 `(line, start_col, end_col)`。
@@ -1457,6 +1629,9 @@ impl CodeEditorDesc {
             selection_range: None,
             matching_bracket: None,
             read_only: false,
+            word_wrap: false,
+            source_epoch: 0,
+            initial_source: None,
             search_match_count: 0,
             search_matches: Vec::new(),
             active_match: None,
@@ -1535,6 +1710,33 @@ impl CodeEditorDesc {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// 设置是否开启等宽软换行。
+    #[must_use]
+    pub fn with_word_wrap(mut self, word_wrap: bool) -> Self {
+        self.word_wrap = word_wrap;
+        self
+    }
+
+    /// 设置文档代际键（配合 [`Self::with_initial_source`] 实现同代际零覆写与跨文档原子重置）。
+    #[must_use]
+    pub fn with_source_epoch(mut self, source_epoch: u64) -> Self {
+        self.source_epoch = source_epoch;
+        self
+    }
+
+    /// 设置与 `source_epoch` 配套的共享初始源码。
+    #[must_use]
+    pub fn with_initial_source(mut self, source: impl Into<Arc<str>>) -> Self {
+        let arc: Arc<str> = source.into();
+        self.line_count = if arc.is_empty() {
+            1
+        } else {
+            arc.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1
+        };
+        self.initial_source = Some(arc);
         self
     }
 
@@ -2966,5 +3168,52 @@ mod tests {
         assert_eq!(ro_out.primitives[2].opacity(), 0.0);
         assert_eq!(ro_out.primitives[4].opacity(), 0.0);
         assert_eq!(ro_out.primitives[5].opacity(), 0.0);
+    }
+
+    #[test]
+    fn source_epoch_static_frame_zero_overwrite_revision_monotonic_and_atomic_reset() {
+        let rect = Rect::new(0.0, 0.0, 480.0, 200.0);
+        let doc1: Arc<str> = Arc::from("first line\nsecond line");
+        let desc_epoch1 = CodeEditorDesc::new(rect, 2, 0)
+            .with_source_epoch(1)
+            .with_initial_source(Arc::clone(&doc1));
+        let mut state = desc_epoch1.initial_state();
+        assert_eq!(state.source, "first line\nsecond line");
+        assert_eq!(state.revision, 0);
+
+        // 编辑、撤销、重做均使 revision 严格单调递增。
+        assert!(state.insert_text("PREFIX "));
+        assert_eq!(state.revision, 1);
+        assert!(state.backspace());
+        assert_eq!(state.revision, 2);
+        assert!(state.undo());
+        assert_eq!(state.revision, 3);
+        assert!(state.redo());
+        assert_eq!(state.revision, 4);
+
+        // 同 source_epoch 静帧同步（即使切换 read_only）绝不覆写 state.source 或重置 revision。
+        state.selection = Some(((0, 0), (0, 5)));
+        state.set_ime_preedit("ni", Some((2, 2)));
+        let edited_snapshot = state.source.clone();
+        let desc_epoch1_ro = desc_epoch1.clone().with_read_only(true);
+        desc_epoch1_ro.sync_state(&mut state);
+        assert_eq!(state.source, edited_snapshot);
+        assert_eq!(state.revision, 4);
+        assert_eq!(state.selection, Some(((0, 0), (0, 5))));
+        assert_eq!(state.ime_preedit.as_deref(), Some("ni"));
+
+        // 切换 source_epoch 时原子重置缓冲、revision、撤销/重做栈、选区与 IME 状态。
+        let doc2: Arc<str> = Arc::from("brand new document");
+        let desc_epoch2 = CodeEditorDesc::new(rect, 1, 0)
+            .with_source_epoch(2)
+            .with_initial_source(doc2);
+        desc_epoch2.sync_state(&mut state);
+        assert_eq!(state.source, "brand new document");
+        assert_eq!(state.revision, 0);
+        assert!(state.selection.is_none());
+        assert!(state.ime_preedit.is_none());
+        assert!(state.ime_cursor.is_none());
+        assert!(!state.undo());
+        assert!(!state.redo());
     }
 }

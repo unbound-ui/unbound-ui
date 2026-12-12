@@ -38,6 +38,7 @@ pub mod shell;
 #[cfg(feature = "parity-fixtures")]
 pub mod slot_fixture;
 pub mod snapshot;
+pub mod soft_wrap;
 pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
@@ -1143,6 +1144,11 @@ pub use code_editor::{
     emit_code_editor_colored, gutter_width_for_digits, gutter_width_for_digits_zoomed,
     gutter_width_for_lines, line_visual_cols_up_to, monospace_col_advance,
     render_code_editor_with_blink, render_code_editor_with_colored_glyphs,
+};
+pub use soft_wrap::{
+    SOFT_WRAP_SAFETY_MARGIN_COLS, SoftWrapLayout, VirtualImeWrap, VisualCursorPos, VisualSubLine,
+    compute_soft_wrap_max_cols, grapheme_display_cols, subline_visual_cols_up_to, wrap_line_bytes,
+    wrap_line_str,
 };
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{

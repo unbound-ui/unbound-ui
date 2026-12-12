@@ -2645,11 +2645,20 @@ impl UiWidget for CodeEditorDesc {
 
     fn initial_state(&self) -> Self::State {
         let use_prehighlighted = self.uses_read_only_prehighlighted_slice();
-        let mut state = if !use_prehighlighted && !self.lines.is_empty() {
-            CodeEditorState::new(self.lines.join("\n"))
+        let mut state = if !use_prehighlighted {
+            if let Some(ref initial) = self.initial_source {
+                CodeEditorState::new(initial.as_ref())
+            } else if !self.lines.is_empty() {
+                CodeEditorState::new(self.lines.join("\n"))
+            } else {
+                CodeEditorState::default()
+            }
         } else {
             CodeEditorState::default()
         };
+        if !use_prehighlighted && (self.initial_source.is_some() || self.source_epoch != 0) {
+            state.synced_source_epoch = Some(self.source_epoch);
+        }
         if !use_prehighlighted {
             state.highlight_cache.set_language(self.language);
         }
@@ -2743,6 +2752,33 @@ impl UiWidget for CodeEditorDesc {
             return;
         }
         state.highlight_cache.set_language(self.language);
+        let uses_epoch_sync = self.initial_source.is_some()
+            || self.source_epoch != 0
+            || state.synced_source_epoch.is_some();
+        if uses_epoch_sync {
+            if state.synced_source_epoch != Some(self.source_epoch) {
+                let new_source = if let Some(ref initial) = self.initial_source {
+                    initial.as_ref().to_owned()
+                } else {
+                    self.lines.join("\n")
+                };
+                let selection = self.selection_range.or_else(|| {
+                    self.selection
+                        .map(|(s, e)| ((self.cursor_line, s), (self.cursor_line, e)))
+                });
+                state.reset_for_source_epoch(
+                    self.source_epoch,
+                    new_source,
+                    self.cursor_line,
+                    self.cursor_col,
+                    selection,
+                    self.search_matches.clone(),
+                    self.active_match,
+                    self.scroll,
+                );
+            }
+            return;
+        }
         if self.read_only && !self.lines.is_empty() {
             let unchanged = state
                 .source

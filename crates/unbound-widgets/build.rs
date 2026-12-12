@@ -52,6 +52,7 @@ fn main() {
         "shell",
         "slot_fixture",
         "snapshot",
+        "soft_wrap",
         "surface_chrome",
         "surface_fill",
         "tab_actions_flyout",
