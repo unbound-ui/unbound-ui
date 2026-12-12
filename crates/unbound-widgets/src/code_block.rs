@@ -28,8 +28,10 @@ use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::switch::CONTROL_LAYER;
 use crate::virtual_views::FixedVirtualList;
-use crate::{ControlState, WidgetOutput};
+use crate::{ControlState, WidgetOutput, sanitize_widget_zoom};
 
+/// 代码块默认等宽字号（逻辑像素）。
+pub const CODE_DEFAULT_FONT_SIZE: f32 = 12.0;
 /// 代码块的行高节奏。
 pub const CODE_LINE_HEIGHT: f32 = 20.0;
 /// 行号槽宽度。
@@ -1034,6 +1036,14 @@ pub struct CodeBlockDesc {
     pub copyable: bool,
     /// 是否在右上角显示语言徽章。
     pub show_language_badge: bool,
+    /// 等宽正文字号（默认 [`CODE_DEFAULT_FONT_SIZE`] = `12.0`）。
+    pub font_size: f32,
+    /// 行高（默认 [`CODE_LINE_HEIGHT`] = `20.0`）。
+    pub line_height: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
+    /// 是否由调用方显式指定过行高（未显式设置时调整字号自动派生行高）。
+    line_height_explicit: bool,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -1051,6 +1061,10 @@ impl CodeBlockDesc {
             show_numbers: true,
             copyable: true,
             show_language_badge: false,
+            font_size: CODE_DEFAULT_FONT_SIZE,
+            line_height: CODE_LINE_HEIGHT,
+            zoom: 1.0,
+            line_height_explicit: false,
             z: 520,
         }
     }
@@ -1060,6 +1074,84 @@ impl CodeBlockDesc {
     pub const fn with_language_badge(mut self, show: bool) -> Self {
         self.show_language_badge = show;
         self
+    }
+
+    /// 设置正文字号；若尚未显式调用 [`Self::with_line_height`]，按默认行高比自动派生行高。
+    #[must_use]
+    pub fn with_font_size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        if !self.line_height_explicit && font_size.is_finite() && font_size > 0.0 {
+            self.line_height = font_size * (CODE_LINE_HEIGHT / CODE_DEFAULT_FONT_SIZE);
+        }
+        self
+    }
+
+    /// 设置行高（显式覆盖自动派生行高）。
+    #[must_use]
+    pub fn with_line_height(mut self, line_height: f32) -> Self {
+        self.line_height = line_height;
+        self.line_height_explicit = true;
+        self
+    }
+
+    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
+    #[must_use]
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = sanitize_widget_zoom(zoom);
+        self
+    }
+
+    /// 返回归一化后的有效局部缩放倍率。
+    #[must_use]
+    pub fn effective_zoom(&self) -> f32 {
+        sanitize_widget_zoom(self.zoom)
+    }
+
+    /// 返回按局部缩放倍率联动后的有效正文字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_font_size(&self) -> f32 {
+        let base = if self.font_size.is_finite() && self.font_size > 0.0 {
+            self.font_size
+        } else {
+            CODE_DEFAULT_FONT_SIZE
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的有效行高（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_height(&self) -> f32 {
+        let base = if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height
+        } else {
+            CODE_LINE_HEIGHT
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的有效行号字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_number_font_size(&self) -> f32 {
+        let z = self.effective_zoom();
+        (self.effective_font_size() - 0.5 * z).max(5.0)
+    }
+
+    /// 返回按局部缩放倍率联动后的有效语言徽章字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_badge_font_size(&self) -> f32 {
+        (11.0 * self.effective_zoom()).max(5.0)
+    }
+
+    /// 返回按局部缩放倍率联动后的容器圆角半径（逻辑像素）。
+    #[must_use]
+    pub fn effective_radius(&self) -> f32 {
+        CODE_RADIUS * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的源码水平内边距（逻辑像素）。
+    #[must_use]
+    pub fn effective_padding_x(&self) -> f32 {
+        12.0 * self.effective_zoom()
     }
 
     /// 解析语言标签对应的统一语法引擎语言。
@@ -1077,7 +1169,7 @@ impl CodeBlockDesc {
     /// 构造固定行高虚拟列表模型，用于 O(1) 可见行裁剪与总高度计算。
     #[must_use]
     pub fn virtual_list(&self) -> FixedVirtualList {
-        FixedVirtualList::new(self.line_count(), CODE_LINE_HEIGHT)
+        FixedVirtualList::new(self.line_count(), self.effective_line_height())
     }
 
     /// 根据当前垂直滚动偏移计算需要塑形与高亮的可见行索引区间。
@@ -1093,10 +1185,15 @@ impl CodeBlockDesc {
         vlist.visible_range_f64(clamped_scroll, viewport_h, CODE_OVERSCAN)
     }
 
-    /// 行号槽宽度（隐藏行号时为 `0`）。
+    /// 行号槽宽度（隐藏行号时为 `0`，随局部缩放与字号等比联动）。
     #[must_use]
     pub fn gutter_width(&self) -> f32 {
-        if self.show_numbers { CODE_GUTTER } else { 0.0 }
+        if !self.show_numbers {
+            return 0.0;
+        }
+        let zoom = self.effective_zoom();
+        let font_scale = self.effective_font_size() / CODE_DEFAULT_FONT_SIZE;
+        CODE_GUTTER * font_scale.max(zoom)
     }
 
     /// 排除行号槽后的源码区域。
@@ -1113,11 +1210,12 @@ impl CodeBlockDesc {
     /// 单个可见行的矩形区域。
     #[must_use]
     pub fn line_rect(&self, index: usize) -> Rect {
+        let line_h = self.effective_line_height();
         Rect::new(
             self.rect.origin.x,
-            self.rect.origin.y + index as f32 * CODE_LINE_HEIGHT,
+            self.rect.origin.y + index as f32 * line_h,
             self.rect.size.x,
-            CODE_LINE_HEIGHT,
+            line_h,
         )
     }
 
@@ -1132,24 +1230,27 @@ impl CodeBlockDesc {
         )
     }
 
-    /// 第 `index` 行源码文本的排版起点（跳过行号槽并留 12px 内边距，行内垂直居中）。
+    /// 第 `index` 行源码文本的排版起点（跳过行号槽并留缩放后的内边距，行内垂直居中）。
     #[must_use]
     pub fn text_origin(&self, index: usize) -> Vec2 {
         let line = self.line_rect(index);
+        let line_h = self.effective_line_height();
+        let font_h = self.effective_font_size();
         Vec2::new(
-            self.code_rect().origin.x + 12.0,
-            line.origin.y + (CODE_LINE_HEIGHT - 12.5) * 0.5,
+            self.code_rect().origin.x + self.effective_padding_x(),
+            line.origin.y + ((line_h - font_h) * 0.5).max(0.0),
         )
     }
 
     /// 位于右上角的复制按钮。
     #[must_use]
     pub fn copy_rect(&self) -> Option<Rect> {
+        let z = self.effective_zoom();
         self.copyable.then_some(Rect::new(
-            self.rect.max().x - 32.0,
-            self.rect.origin.y + 6.0,
-            26.0,
-            22.0,
+            self.rect.max().x - 32.0 * z,
+            self.rect.origin.y + 6.0 * z,
+            26.0 * z,
+            22.0 * z,
         ))
     }
 
@@ -1159,16 +1260,18 @@ impl CodeBlockDesc {
         if !self.show_language_badge {
             return None;
         }
-        let badge_w = 56.0_f32.min((self.rect.size.x - self.gutter_width() - 48.0).max(0.0));
+        let z = self.effective_zoom();
+        let badge_w =
+            (56.0 * z).min((self.rect.size.x - self.gutter_width() - 48.0 * z).max(0.0));
         if badge_w <= 0.0 {
             return None;
         }
-        let right_offset = if self.copyable { 38.0 } else { 6.0 };
+        let right_offset = if self.copyable { 38.0 * z } else { 6.0 * z };
         Some(Rect::new(
             self.rect.max().x - right_offset - badge_w,
-            self.rect.origin.y + 6.0,
+            self.rect.origin.y + 6.0 * z,
             badge_w,
-            22.0,
+            22.0 * z,
         ))
     }
 
@@ -1251,11 +1354,14 @@ pub fn emit_code_block(
     let mut primitives = Vec::with_capacity(6 + desc.highlight_lines.len() + code_glyphs.len());
     let mut payloads = Vec::with_capacity(code_glyphs.len());
 
-    // 代码容器：WinUI 控件级 4px 圆角 + 1px `ControlStrokeColorDefault` 描边，
+    let radius = desc.effective_radius();
+    let gutter_w = desc.gutter_width();
+
+    // 代码容器：WinUI 控件级 4px 基准圆角 + 1px `ControlStrokeColorDefault` 描边，
     // 与 TextBox / TextArea 同档（`ControlCornerRadius` + `TextControlBorderThemeThickness`）。
     primitives.push(outlined(
         desc.rect,
-        CODE_RADIUS,
+        radius,
         Token::CODE_BG,
         Token::CONTROL_STROKE,
         CODE_BORDER,
@@ -1269,10 +1375,10 @@ pub fn emit_code_block(
             Rect::new(
                 desc.rect.origin.x,
                 desc.rect.origin.y,
-                CODE_GUTTER,
+                gutter_w,
                 desc.rect.size.y,
             ),
-            [CODE_RADIUS, 0.0, 0.0, CODE_RADIUS],
+            [radius, 0.0, 0.0, radius],
             Token::SURFACE_RAISED,
             Token::NONE,
             0.0,
@@ -1283,7 +1389,7 @@ pub fn emit_code_block(
         ));
         primitives.push(line(
             Rect::new(
-                desc.rect.origin.x + CODE_GUTTER - 1.0,
+                desc.rect.origin.x + gutter_w - 1.0,
                 desc.rect.origin.y,
                 1.0,
                 desc.rect.size.y,
@@ -1298,7 +1404,7 @@ pub fn emit_code_block(
         }
         primitives.push(surface(
             desc.line_rect(index),
-            CODE_RADIUS,
+            radius,
             Token::SELECTION,
             desc.z + 1,
         ));
@@ -1317,10 +1423,10 @@ pub fn emit_code_block(
         } else {
             Token::SURFACE_RAISED
         };
-        // 复制按钮按 WinUI 次级按钮绘制：4px 圆角 + 1px 描边。
+        // 复制按钮按 WinUI 次级按钮绘制：4px 基准圆角 + 1px 描边。
         primitives.push(outlined(
             button,
-            CODE_RADIUS,
+            radius,
             fill,
             Token::CONTROL_STROKE,
             CODE_BORDER,
@@ -1329,7 +1435,7 @@ pub fn emit_code_block(
         ));
         // 悬停底色始终保留在图元池中；仅改变其不透明度，因此悬停绝不会重排图元序列。
         // 悬停色用 `SubtleFillColorSecondary`（HOVER 令牌），与 ListViewItem 悬停态同档。
-        let mut hover = surface(button, CODE_RADIUS, Token::HOVER, desc.z + 5);
+        let mut hover = surface(button, radius, Token::HOVER, desc.z + 5);
         hover.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
             hover.depth_u16(),
             if control.phase == crate::PointerPhase::Hovered {
@@ -1342,7 +1448,7 @@ pub fn emit_code_block(
     }
     primitives.push(focus_ring(
         desc.rect,
-        CODE_RADIUS,
+        radius,
         Token::FOCUS_RING,
         2.0,
         desc.z + 6,
@@ -1365,7 +1471,7 @@ pub fn emit_code_block(
         hit: Some(
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
                 .with_shape(Shape::Rounded {
-                    radii: [CODE_RADIUS; 4],
+                    radii: [radius; 4],
                 })
                 .with_cursor(CursorKind::Text),
         ),
@@ -1413,10 +1519,13 @@ pub fn emit_code_block_colored(
     );
     let mut payloads = Vec::with_capacity(colored_glyphs.len());
 
+    let radius = desc.effective_radius();
+    let gutter_w = desc.gutter_width();
+
     // 1. 代码容器外框。
     primitives.push(outlined(
         desc.rect,
-        CODE_RADIUS,
+        radius,
         Token::CODE_BG,
         Token::CONTROL_STROKE,
         CODE_BORDER,
@@ -1430,10 +1539,10 @@ pub fn emit_code_block_colored(
             Rect::new(
                 desc.rect.origin.x,
                 desc.rect.origin.y,
-                CODE_GUTTER,
+                gutter_w,
                 desc.rect.size.y,
             ),
-            [CODE_RADIUS, 0.0, 0.0, CODE_RADIUS],
+            [radius, 0.0, 0.0, radius],
             Token::SURFACE_RAISED,
             Token::NONE,
             0.0,
@@ -1447,7 +1556,7 @@ pub fn emit_code_block_colored(
 
         let mut divider = line(
             Rect::new(
-                desc.rect.origin.x + CODE_GUTTER - 1.0,
+                desc.rect.origin.x + gutter_w - 1.0,
                 desc.rect.origin.y,
                 1.0,
                 desc.rect.size.y,
@@ -1466,7 +1575,7 @@ pub fn emit_code_block_colored(
         }
         let mut hl_rect = desc.line_rect(index);
         hl_rect.origin.y -= scroll_y;
-        let mut hl = surface(hl_rect, CODE_RADIUS, Token::SELECTION, desc.z + 1);
+        let mut hl = surface(hl_rect, radius, Token::SELECTION, desc.z + 1);
         hl.clip_idx = clip_idx;
         primitives.push(hl);
     }
@@ -1508,7 +1617,7 @@ pub fn emit_code_block_colored(
     if let Some(badge) = desc.language_badge_rect() {
         primitives.push(outlined(
             badge,
-            CODE_RADIUS,
+            radius,
             Token::SURFACE_RAISED,
             Token::CONTROL_STROKE,
             CODE_BORDER,
@@ -1526,14 +1635,14 @@ pub fn emit_code_block_colored(
         };
         primitives.push(outlined(
             button,
-            CODE_RADIUS,
+            radius,
             fill,
             Token::CONTROL_STROKE,
             CODE_BORDER,
             0.0,
             desc.z + 4,
         ));
-        let mut hover = surface(button, CODE_RADIUS, Token::HOVER, desc.z + 5);
+        let mut hover = surface(button, radius, Token::HOVER, desc.z + 5);
         hover.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
             hover.depth_u16(),
             if control.phase == crate::PointerPhase::Hovered {
@@ -1548,7 +1657,7 @@ pub fn emit_code_block_colored(
     // 8. 焦点环（始终存在，通过不透明度切换可见性）。
     primitives.push(focus_ring(
         desc.rect,
-        CODE_RADIUS,
+        radius,
         Token::FOCUS_RING,
         2.0,
         desc.z + 6,
@@ -1585,7 +1694,7 @@ pub fn emit_code_block_colored(
         hit: Some(
             HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
                 .with_shape(Shape::Rounded {
-                    radii: [CODE_RADIUS; 4],
+                    radii: [radius; 4],
                 })
                 .with_cursor(CursorKind::Text),
         ),

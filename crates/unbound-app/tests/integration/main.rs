@@ -66,6 +66,7 @@ mod surface_material_l3;
 mod surface_material_system;
 mod surface_overlay_contract;
 mod telemetry_contract;
+mod text_zoom_layout;
 mod tooltip_rich;
 mod transform_obb_rdrag;
 mod tray;

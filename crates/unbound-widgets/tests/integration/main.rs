@@ -53,5 +53,6 @@ mod viewport_2d_contract;
 mod viewport_3d_gizmo;
 mod viewport_3d_hud;
 mod viewport_3d_inspectors;
+mod widget_zoom_regression;
 mod win11_controls_and_transitions;
 mod win11_settings_conformance;
