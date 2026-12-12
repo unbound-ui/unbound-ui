@@ -71,6 +71,142 @@ pub enum ExternalDropHint {
     ElevatedGenericImport,
 }
 
+/// 拖拽反馈胶囊（`DragFeedbackHud`）的可注入本地化文案表。
+///
+/// `Default` 实现提供完整英文默认文案以保持 100% 向后兼容；
+/// 下游应用可按需覆写字段，并通过 [`DragFeedbackHudSpec::with_labels`] 或
+/// [`build_drag_hud_layout_with_labels`] 注入本地化文案。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragHudLabels {
+    /// 进程内拖拽禁止投放标题（默认 `"Drop Blocked"`）。
+    pub drop_blocked: String,
+    /// 外拖至外部程序禁止投放标题（默认 `"External Drop Blocked"`）。
+    pub external_drop_blocked: String,
+    /// 外拖至指定外部进程被阻断标题模板，支持 `{process}` 占位符（默认 `"Blocked by {process}"`）。
+    pub blocked_by_process: String,
+    /// 外部文件拖入禁止标题（默认 `"Import Blocked"`）。
+    pub import_blocked: String,
+    /// `DropEffect::None` 动作词（默认 `"Drag"`）。
+    pub effect_drag: String,
+    /// `DropEffect::Copy` 动作词（默认 `"Copy"`）。
+    pub effect_copy: String,
+    /// `DropEffect::Move` 动作词（默认 `"Move"`）。
+    pub effect_move: String,
+    /// `DropEffect::Link` 动作词（默认 `"Link"`）。
+    pub effect_link: String,
+    /// 单条目数量文案（默认 `"1 item"`）。
+    pub single_item: String,
+    /// 多条目数量模板，支持 `{count}` 占位符（默认 `"{count} items"`）。
+    pub multiple_items: String,
+    /// 目标容器后缀模板，支持 `{target}` 占位符（默认 `"to {target}"`）。
+    pub to_target: String,
+    /// 外拖目标进程后缀模板，支持 `{process}` 占位符（默认 `"-> {process}"`）。
+    pub to_process: String,
+    /// `HoldGate` 长按确认中提示（默认 `"Hold to confirm"`）。
+    pub hold_to_confirm: String,
+    /// `HoldGate` 武装就绪提示（默认 `"Ready to drop"`）。
+    pub ready_to_drop: String,
+    /// 外部拖入单个具名文件标题模板，支持 `{name}` 占位符（默认 `"Import {name}"`）。
+    pub import_named: String,
+    /// 外部拖入单个匿名文件标题（默认 `"Import 1 file"`）。
+    pub import_single_file: String,
+    /// 外部拖入多个文件标题模板，支持 `{count}` 占位符（默认 `"Import {count} files"`）。
+    pub import_multiple_files: String,
+    /// 管理员提权 `WM_DROPFILES` 通用导入主标题（默认 `"Drop files to import"`）。
+    pub elevated_generic_primary: String,
+    /// 管理员提权 `WM_DROPFILES` 通用导入次级说明（默认 `"Elevated mode (WM_DROPFILES)"`）。
+    pub elevated_generic_secondary: String,
+    /// 标签页拖拽空意图兜底标题（默认 `"Move Tab"`）。
+    pub default_tab_intent: String,
+    /// 标签页拖拽禁止态标题模板，支持 `{intent}` 占位符（默认 `"Blocked: {intent}"`）。
+    pub blocked_tab_intent: String,
+    /// 标签页复制模式角标文案（默认 `"+ Copy"`）。
+    pub copy_badge: String,
+    /// 标签页拖拽按键提示：已自动取消固定（默认 `"Unpinned"`）。
+    pub hint_unpinned: String,
+    /// 标签页拖拽按键提示：单例页不可复制（默认 `"Singleton cannot copy; moving instead"`）。
+    pub hint_singleton_copy_blocked: String,
+    /// 标签页拖拽按键提示：`Alt` 嵌套（默认 `"Alt Nest"`）。
+    pub hint_alt_nest: String,
+    /// 标签页拖拽按键提示：`Ctrl` 复制（默认 `"Ctrl Copy"`）。
+    pub hint_ctrl_copy: String,
+    /// 标签页拖拽按键提示：滚轮/方向键切层（默认 `"Wheel/Arrows Level"`）。
+    pub hint_level_step: String,
+    /// 标签页拖拽按键提示：`Esc` 取消（默认 `"Esc Cancel"`）。
+    pub hint_esc_cancel: String,
+}
+
+impl Default for DragHudLabels {
+    fn default() -> Self {
+        Self {
+            drop_blocked: "Drop Blocked".to_owned(),
+            external_drop_blocked: "External Drop Blocked".to_owned(),
+            blocked_by_process: "Blocked by {process}".to_owned(),
+            import_blocked: "Import Blocked".to_owned(),
+            effect_drag: "Drag".to_owned(),
+            effect_copy: "Copy".to_owned(),
+            effect_move: "Move".to_owned(),
+            effect_link: "Link".to_owned(),
+            single_item: "1 item".to_owned(),
+            multiple_items: "{count} items".to_owned(),
+            to_target: "to {target}".to_owned(),
+            to_process: "-> {process}".to_owned(),
+            hold_to_confirm: "Hold to confirm".to_owned(),
+            ready_to_drop: "Ready to drop".to_owned(),
+            import_named: "Import {name}".to_owned(),
+            import_single_file: "Import 1 file".to_owned(),
+            import_multiple_files: "Import {count} files".to_owned(),
+            elevated_generic_primary: "Drop files to import".to_owned(),
+            elevated_generic_secondary: "Elevated mode (WM_DROPFILES)".to_owned(),
+            default_tab_intent: "Move Tab".to_owned(),
+            blocked_tab_intent: "Blocked: {intent}".to_owned(),
+            copy_badge: "+ Copy".to_owned(),
+            hint_unpinned: "Unpinned".to_owned(),
+            hint_singleton_copy_blocked: "Singleton cannot copy; moving instead".to_owned(),
+            hint_alt_nest: "Alt Nest".to_owned(),
+            hint_ctrl_copy: "Ctrl Copy".to_owned(),
+            hint_level_step: "Wheel/Arrows Level".to_owned(),
+            hint_esc_cancel: "Esc Cancel".to_owned(),
+        }
+    }
+}
+
+impl DragHudLabels {
+    /// 返回对应 [`DropEffect`] 的本地化动作词。
+    #[must_use]
+    pub fn effect_label(&self, effect: DropEffect) -> &str {
+        match effect {
+            DropEffect::None => &self.effect_drag,
+            DropEffect::Copy => &self.effect_copy,
+            DropEffect::Move => &self.effect_move,
+            DropEffect::Link => &self.effect_link,
+        }
+    }
+
+    /// 格式化拖拽条目数文案（`<= 1` 使用 `single_item`，否则替换 `multiple_items` 中的 `{count}`）。
+    #[must_use]
+    pub fn format_item_count(&self, count: usize) -> String {
+        let n = count.max(1);
+        if n == 1 {
+            self.single_item.clone()
+        } else {
+            self.multiple_items.replace("{count}", &n.to_string())
+        }
+    }
+
+    /// 格式化目标容器后缀（替换 `to_target` 中的 `{target}`）。
+    #[must_use]
+    pub fn format_to_target(&self, target: &str) -> String {
+        self.to_target.replace("{target}", target)
+    }
+
+    /// 格式化外拖目标进程后缀（替换 `to_process` 中的 `{process}`）。
+    #[must_use]
+    pub fn format_to_process(&self, process: &str) -> String {
+        self.to_process.replace("{process}", process)
+    }
+}
+
 /// 统一无焦点拖拽反馈胶囊的完整业务规格。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DragFeedbackHudSpec {
@@ -129,6 +265,13 @@ pub enum DragFeedbackHudSpec {
         /// 非空时即使未按下修饰键也会在胶囊底部独立成行渲染。
         key_hints: Vec<String>,
     },
+    /// 为任意拖拽反馈规格注入自定义本地化标签集（与所有既有变体 100% 向后兼容）。
+    Localized {
+        /// 内层原始拖拽反馈规格。
+        spec: Box<Self>,
+        /// 自定义本地化文案表（装箱以避免拉大枚举体积）。
+        labels: Box<DragHudLabels>,
+    },
 }
 
 impl DragFeedbackHudSpec {
@@ -146,16 +289,63 @@ impl DragFeedbackHudSpec {
         }
     }
 
-    /// 为标签页拖拽规格附加常驻底部按键引导提示（非 `TabDrag` 变体原样返回）。
+    /// 为当前拖拽反馈规格设置或覆盖本地化标签集（重复调用时直接覆写而不嵌套装箱）。
+    #[must_use]
+    pub fn with_labels(self, labels: DragHudLabels) -> Self {
+        match self {
+            Self::Localized { spec, .. } => Self::Localized {
+                spec,
+                labels: Box::new(labels),
+            },
+            other => Self::Localized {
+                spec: Box::new(other),
+                labels: Box::new(labels),
+            },
+        }
+    }
+
+    /// 返回当前规格注入的自定义本地化标签集（未注入时返回 `None`，渲染回退英文默认）。
+    #[must_use]
+    pub fn labels(&self) -> Option<&DragHudLabels> {
+        match self {
+            Self::Localized { labels, .. } => Some(labels.as_ref()),
+            Self::InAppFileDrag { .. }
+            | Self::OutboundExternalDrag { .. }
+            | Self::InboundExternalDrag { .. }
+            | Self::TabDrag { .. } => None,
+        }
+    }
+
+    /// 解包外层 [`Self::Localized`]，返回内层基础拖拽反馈规格引用。
+    #[must_use]
+    pub fn inner_spec(&self) -> &Self {
+        let mut current = self;
+        while let Self::Localized { spec, .. } = current {
+            current = spec.as_ref();
+        }
+        current
+    }
+
+    /// 为标签页拖拽规格附加常驻底部按键引导提示（非 `TabDrag` 变体原样返回；自动穿透 `Localized`）。
     #[must_use]
     pub fn with_key_hints(mut self, hints: Vec<String>) -> Self {
-        if let Self::TabDrag { key_hints, .. } = &mut self {
-            *key_hints = hints;
+        match &mut self {
+            Self::TabDrag { key_hints, .. } => {
+                *key_hints = hints;
+            }
+            Self::Localized { spec, .. } => {
+                let updated = std::mem::replace(spec.as_mut(), Self::tab_drag(String::new()))
+                    .with_key_hints(hints);
+                **spec = updated;
+            }
+            Self::InAppFileDrag { .. }
+            | Self::OutboundExternalDrag { .. }
+            | Self::InboundExternalDrag { .. } => {}
         }
         self
     }
 
-    /// 根据当前标签拖拽上下文构造常驻底部按键引导提示条目列表。
+    /// 根据当前标签拖拽上下文构造常驻底部按键引导提示条目列表（默认英文）。
     ///
     /// - `can_nest`：当前是否允许按 `Alt` 嵌套为子工作台；
     /// - `can_copy`：当前是否允许按 `Ctrl` 复制标签（当 `singleton_copy_blocked` 为真时改为展示Singleton cannot copy提示）；
@@ -170,23 +360,43 @@ impl DragFeedbackHudSpec {
         singleton_copy_blocked: bool,
         unpinned_notice: bool,
     ) -> Vec<String> {
+        Self::build_tab_drag_key_hints_with_labels(
+            can_nest,
+            can_copy,
+            can_step_level,
+            singleton_copy_blocked,
+            unpinned_notice,
+            &DragHudLabels::default(),
+        )
+    }
+
+    /// 使用自定义 [`DragHudLabels`] 构造标签页拖拽常驻底部按键引导提示条目列表。
+    #[must_use]
+    pub fn build_tab_drag_key_hints_with_labels(
+        can_nest: bool,
+        can_copy: bool,
+        can_step_level: bool,
+        singleton_copy_blocked: bool,
+        unpinned_notice: bool,
+        labels: &DragHudLabels,
+    ) -> Vec<String> {
         let mut hints = Vec::with_capacity(5);
         if unpinned_notice {
-            hints.push("Unpinned".to_owned());
+            hints.push(labels.hint_unpinned.clone());
         }
         if singleton_copy_blocked {
-            hints.push("Singleton cannot copy; moving instead".to_owned());
+            hints.push(labels.hint_singleton_copy_blocked.clone());
         }
         if can_nest {
-            hints.push("Alt Nest".to_owned());
+            hints.push(labels.hint_alt_nest.clone());
         }
         if can_copy && !singleton_copy_blocked {
-            hints.push("Ctrl Copy".to_owned());
+            hints.push(labels.hint_ctrl_copy.clone());
         }
         if can_step_level {
-            hints.push("Wheel/Arrows Level".to_owned());
+            hints.push(labels.hint_level_step.clone());
         }
-        hints.push("Esc Cancel".to_owned());
+        hints.push(labels.hint_esc_cancel.clone());
         hints
     }
 }
@@ -293,15 +503,6 @@ pub struct DragFeedbackHudLayout {
     pub preferred_size: Vec2,
 }
 
-fn format_item_count(count: usize, singular: &str, plural: &str) -> String {
-    let n = count.max(1);
-    if n == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{n} {plural}")
-    }
-}
-
 fn clean_optional_text(text: Option<&str>) -> Option<String> {
     text.map(str::trim)
         .filter(|s| !s.is_empty())
@@ -316,10 +517,33 @@ fn estimate_text_width(text: &str, ascii_px: f32, wide_px: f32) -> f32 {
 }
 
 /// 将 [`DragFeedbackHudSpec`] 编译为确定性的纯渲染描述 [`DragFeedbackHudLayout`]。
+///
+/// 若 `spec` 通过 [`DragFeedbackHudSpec::with_labels`] 注入了自定义 [`DragHudLabels`]，
+/// 自动使用该本地化文案表；否则回退至 [`DragHudLabels::default`]（英文）。
 #[must_use]
 pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayout {
+    if let DragFeedbackHudSpec::Localized {
+        spec: inner,
+        labels,
+    } = spec
+    {
+        build_drag_hud_layout_with_labels(inner, labels)
+    } else {
+        build_drag_hud_layout_with_labels(spec, &DragHudLabels::default())
+    }
+}
+
+/// 使用显式指定的 [`DragHudLabels`] 将 [`DragFeedbackHudSpec`] 编译为纯渲染描述 [`DragFeedbackHudLayout`]。
+///
+/// 若 `spec` 本身携带 [`DragFeedbackHudSpec::Localized`]，本函数中的 `labels` 参数拥有更高优先级。
+#[must_use]
+pub fn build_drag_hud_layout_with_labels(
+    spec: &DragFeedbackHudSpec,
+    labels: &DragHudLabels,
+) -> DragFeedbackHudLayout {
+    let base_spec = spec.inner_spec();
     let (primary_label, secondary_label, key_hints_label, badge_label, hold_progress, tone) =
-        match spec {
+        match base_spec {
             DragFeedbackHudSpec::InAppFileDrag {
                 effect,
                 item_count,
@@ -329,7 +553,7 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
             } => {
                 if let Some(reason) = clean_optional_text(reject_reason.as_deref()) {
                     (
-                        "Drop Blocked".to_owned(),
+                        labels.drop_blocked.clone(),
                         Some(reason),
                         None,
                         None,
@@ -337,15 +561,13 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
                         DragHudTone::Blocked,
                     )
                 } else {
-                    let verb = match effect {
-                        DropEffect::None => "Drag",
-                        DropEffect::Copy => "Copy",
-                        DropEffect::Move => "Move",
-                        DropEffect::Link => "Link",
-                    };
-                    let items = format_item_count(*item_count, "item", "items");
+                    let verb = labels.effect_label(*effect);
+                    let items = labels.format_item_count(*item_count);
                     let primary = match clean_optional_text(target_label.as_deref()) {
-                        Some(target) => format!("{verb} {items} to {target}"),
+                        Some(target) => {
+                            let suffix = labels.format_to_target(&target);
+                            format!("{verb} {items} {suffix}")
+                        }
                         None => format!("{verb} {items}"),
                     };
                     let clamped_progress = hold_progress.map(|p| {
@@ -357,9 +579,9 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
                     });
                     let secondary = clamped_progress.map(|p| {
                         if p >= 1.0 {
-                            "Ready to drop".to_owned()
+                            labels.ready_to_drop.clone()
                         } else {
-                            "Hold to confirm".to_owned()
+                            labels.hold_to_confirm.clone()
                         }
                     });
                     let tone = match effect {
@@ -381,15 +603,20 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
                 let reason = clean_optional_text(reject_reason.as_deref());
                 if *blocked || reason.is_some() || *effect == DropEffect::None {
                     let primary = match proc_name {
-                        Some(proc_label) => format!("Blocked by {proc_label}"),
-                        None => "External Drop Blocked".to_owned(),
+                        Some(proc_label) => {
+                            labels.blocked_by_process.replace("{process}", &proc_label)
+                        }
+                        None => labels.external_drop_blocked.clone(),
                     };
                     (primary, reason, None, None, None, DragHudTone::Blocked)
                 } else {
-                    let verb = effect.label();
-                    let items = format_item_count(*item_count, "item", "items");
+                    let verb = labels.effect_label(*effect);
+                    let items = labels.format_item_count(*item_count);
                     let primary = match proc_name {
-                        Some(proc_label) => format!("{verb} {items} -> {proc_label}"),
+                        Some(proc_label) => {
+                            let suffix = labels.format_to_process(&proc_label);
+                            format!("{verb} {items} {suffix}")
+                        }
                         None => format!("{verb} {items}"),
                     };
                     let tone = if *effect == DropEffect::Copy {
@@ -408,7 +635,7 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
             } => {
                 if let Some(reason) = clean_optional_text(reject_reason.as_deref()) {
                     (
-                        "Import Blocked".to_owned(),
+                        labels.import_blocked.clone(),
                         Some(reason),
                         None,
                         None,
@@ -424,12 +651,13 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
                         } => {
                             let primary = if *item_count <= 1 {
                                 match clean_optional_text(primary_name.as_deref()) {
-                                    Some(name) => format!("Import {name}"),
-                                    None => "Import 1 file".to_owned(),
+                                    Some(name) => labels.import_named.replace("{name}", &name),
+                                    None => labels.import_single_file.clone(),
                                 }
                             } else {
-                                let files = format_item_count(*item_count, "file", "files");
-                                format!("Import {files}")
+                                labels
+                                    .import_multiple_files
+                                    .replace("{count}", &item_count.to_string())
                             };
                             let tone = if *effect == DropEffect::Copy {
                                 DragHudTone::Copy
@@ -440,9 +668,9 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
                         }
                         ExternalDropHint::ElevatedGenericImport => {
                             let secondary =
-                                target.or_else(|| Some("Elevated mode (WM_DROPFILES)".to_owned()));
+                                target.or_else(|| Some(labels.elevated_generic_secondary.clone()));
                             (
-                                "Drop files to import".to_owned(),
+                                labels.elevated_generic_primary.clone(),
                                 secondary,
                                 None,
                                 None,
@@ -464,14 +692,14 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
             } => {
                 let trimmed_intent = intent_label.trim();
                 let base_intent = if trimmed_intent.is_empty() {
-                    "Move Tab"
+                    labels.default_tab_intent.as_str()
                 } else {
                     trimmed_intent
                 };
                 let reason = clean_optional_text(reject_reason.as_deref());
                 let is_blocked = *blocked || reason.is_some();
                 let primary = if is_blocked {
-                    format!("Blocked: {base_intent}")
+                    labels.blocked_tab_intent.replace("{intent}", base_intent)
                 } else {
                     base_intent.to_owned()
                 };
@@ -503,7 +731,7 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
                 };
                 let secondary = reason.or(breadcrumb_text);
                 let badge = if *duplicate_copy {
-                    Some("+ Copy".to_owned())
+                    Some(labels.copy_badge.clone())
                 } else {
                     None
                 };
@@ -518,6 +746,7 @@ pub fn build_drag_hud_layout(spec: &DragFeedbackHudSpec) -> DragFeedbackHudLayou
                 };
                 (primary, secondary, hints_text, badge, None, tone)
             }
+            DragFeedbackHudSpec::Localized { .. } => unreachable!("inner_spec unwraps Localized"),
         };
 
     let badge_extra = badge_label
@@ -703,7 +932,7 @@ pub fn emit_drag_feedback_hud_with_text(
     // 3. 可选 `+ Copy` 角标。
     let mut badge_reserved_w = 0.0_f32;
     if let Some(badge) = &layout.badge_label {
-        let badge_w = (badge.chars().count() as f32 * 6.8 + 12.0).clamp(44.0, 84.0);
+        let badge_w = (estimate_text_width(badge, 6.8, 11.0) + 12.0).clamp(44.0, 96.0);
         let badge_h = 18.0_f32.min((rect.size.y - 8.0).max(12.0));
         if rect.size.x > badge_w + DRAG_HUD_PAD_X * 2.0 + 24.0 {
             let badge_rect = Rect::new(
@@ -2454,6 +2683,226 @@ mod tests {
         assert!(
             hud_glyphs > 0,
             "HUD primary/secondary/key-hint text must be shaped into glyph primitives"
+        );
+    }
+
+    #[test]
+    fn drag_hud_labels_default_preserves_english_and_custom_labels_override_all_dimensions() {
+        let custom = DragHudLabels {
+            drop_blocked: "Depot bloque".to_owned(),
+            external_drop_blocked: "Depot externe bloque".to_owned(),
+            blocked_by_process: "Bloque par {process}".to_owned(),
+            import_blocked: "Importation bloquee".to_owned(),
+            effect_drag: "Glisser".to_owned(),
+            effect_copy: "Copier".to_owned(),
+            effect_move: "Deplacer".to_owned(),
+            effect_link: "Lier".to_owned(),
+            single_item: "1 element".to_owned(),
+            multiple_items: "{count} elements".to_owned(),
+            to_target: "vers {target}".to_owned(),
+            to_process: "=> {process}".to_owned(),
+            hold_to_confirm: "Maintenir pour confirmer".to_owned(),
+            ready_to_drop: "Pret a deposer".to_owned(),
+            import_named: "Importer {name}".to_owned(),
+            import_single_file: "Importer 1 fichier".to_owned(),
+            import_multiple_files: "Importer {count} fichiers".to_owned(),
+            elevated_generic_primary: "Deposer des fichiers".to_owned(),
+            elevated_generic_secondary: "Mode eleve".to_owned(),
+            default_tab_intent: "Deplacer onglet".to_owned(),
+            blocked_tab_intent: "Bloque : {intent}".to_owned(),
+            copy_badge: "+ Copier".to_owned(),
+            hint_unpinned: "Detache".to_owned(),
+            hint_singleton_copy_blocked: "Unique non copiable".to_owned(),
+            hint_alt_nest: "Alt Imbriquer".to_owned(),
+            hint_ctrl_copy: "Ctrl Copier".to_owned(),
+            hint_level_step: "Molette Niveau".to_owned(),
+            hint_esc_cancel: "Echap Annuler".to_owned(),
+        };
+
+        // 1. 进程内拖拽（单条 / 多条 / 确认中 / 就绪 / 阻断）
+        let in_app_single = DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Copy,
+            item_count: 1,
+            target_label: Some("Docs".to_owned()),
+            hold_progress: Some(0.5),
+            reject_reason: None,
+        }
+        .with_labels(custom.clone());
+        assert_eq!(in_app_single.labels(), Some(&custom));
+        let layout_single = build_drag_hud_layout(&in_app_single);
+        assert_eq!(layout_single.primary_label, "Copier 1 element vers Docs");
+        assert_eq!(
+            layout_single.secondary_label.as_deref(),
+            Some("Maintenir pour confirmer")
+        );
+
+        let in_app_ready = DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Link,
+            item_count: 3,
+            target_label: Some("Assets".to_owned()),
+            hold_progress: Some(1.0),
+            reject_reason: None,
+        }
+        .with_labels(custom.clone());
+        let layout_ready = build_drag_hud_layout(&in_app_ready);
+        assert_eq!(layout_ready.primary_label, "Lier 3 elements vers Assets");
+        assert_eq!(
+            layout_ready.secondary_label.as_deref(),
+            Some("Pret a deposer")
+        );
+
+        let in_app_blocked = DragFeedbackHudSpec::InAppFileDrag {
+            effect: DropEffect::Move,
+            item_count: 2,
+            target_label: Some("Root".to_owned()),
+            hold_progress: None,
+            reject_reason: Some("Lecture seule".to_owned()),
+        }
+        .with_labels(custom.clone());
+        let layout_blocked = build_drag_hud_layout(&in_app_blocked);
+        assert_eq!(layout_blocked.primary_label, "Depot bloque");
+        assert_eq!(
+            layout_blocked.secondary_label.as_deref(),
+            Some("Lecture seule")
+        );
+        assert_eq!(layout_blocked.tone, DragHudTone::Blocked);
+
+        // 2. 外拖外部程序（允许 / 进程阻断 / 匿名阻断）
+        let outbound_ok = DragFeedbackHudSpec::OutboundExternalDrag {
+            effect: DropEffect::Move,
+            item_count: 2,
+            target_process: Some("explorer.exe".to_owned()),
+            blocked: false,
+            reject_reason: None,
+        }
+        .with_labels(custom.clone());
+        assert_eq!(
+            build_drag_hud_layout(&outbound_ok).primary_label,
+            "Deplacer 2 elements => explorer.exe"
+        );
+
+        let outbound_blocked_proc = DragFeedbackHudSpec::OutboundExternalDrag {
+            effect: DropEffect::None,
+            item_count: 1,
+            target_process: Some("notepad.exe".to_owned()),
+            blocked: true,
+            reject_reason: None,
+        }
+        .with_labels(custom.clone());
+        assert_eq!(
+            build_drag_hud_layout(&outbound_blocked_proc).primary_label,
+            "Bloque par notepad.exe"
+        );
+
+        let outbound_blocked_anon = DragFeedbackHudSpec::OutboundExternalDrag {
+            effect: DropEffect::None,
+            item_count: 1,
+            target_process: None,
+            blocked: true,
+            reject_reason: None,
+        }
+        .with_labels(custom.clone());
+        assert_eq!(
+            build_drag_hud_layout(&outbound_blocked_anon).primary_label,
+            "Depot externe bloque"
+        );
+
+        // 3. 外部拖入（阻断 / 单具名 / 单匿名 / 多文件 / 提权降级）
+        let inbound_blocked = DragFeedbackHudSpec::InboundExternalDrag {
+            hint: ExternalDropHint::ElevatedGenericImport,
+            effect: DropEffect::Copy,
+            target_label: None,
+            reject_reason: Some("Format non pris en charge".to_owned()),
+        }
+        .with_labels(custom.clone());
+        assert_eq!(
+            build_drag_hud_layout(&inbound_blocked).primary_label,
+            "Importation bloquee"
+        );
+
+        let inbound_named = DragFeedbackHudSpec::InboundExternalDrag {
+            hint: ExternalDropHint::ExactCount {
+                item_count: 1,
+                primary_name: Some("song.wav".to_owned()),
+            },
+            effect: DropEffect::Copy,
+            target_label: None,
+            reject_reason: None,
+        }
+        .with_labels(custom.clone());
+        assert_eq!(
+            build_drag_hud_layout(&inbound_named).primary_label,
+            "Importer song.wav"
+        );
+
+        let inbound_multi = DragFeedbackHudSpec::InboundExternalDrag {
+            hint: ExternalDropHint::ExactCount {
+                item_count: 5,
+                primary_name: None,
+            },
+            effect: DropEffect::Copy,
+            target_label: None,
+            reject_reason: None,
+        }
+        .with_labels(custom.clone());
+        assert_eq!(
+            build_drag_hud_layout(&inbound_multi).primary_label,
+            "Importer 5 fichiers"
+        );
+
+        let inbound_elev = DragFeedbackHudSpec::InboundExternalDrag {
+            hint: ExternalDropHint::ElevatedGenericImport,
+            effect: DropEffect::Copy,
+            target_label: None,
+            reject_reason: None,
+        }
+        .with_labels(custom.clone());
+        let elev_layout = build_drag_hud_layout(&inbound_elev);
+        assert_eq!(elev_layout.primary_label, "Deposer des fichiers");
+        assert_eq!(elev_layout.secondary_label.as_deref(), Some("Mode eleve"));
+
+        // 4. 标签页拖拽（空意图兜底 / 阻断前缀 / 复制角标 / 本地化按键提示）
+        let localized_hints = DragFeedbackHudSpec::build_tab_drag_key_hints_with_labels(
+            true, true, true, false, true, &custom,
+        );
+        assert_eq!(
+            localized_hints,
+            vec![
+                "Detache",
+                "Alt Imbriquer",
+                "Ctrl Copier",
+                "Molette Niveau",
+                "Echap Annuler",
+            ]
+        );
+        let tab_spec = DragFeedbackHudSpec::TabDrag {
+            intent_label: String::new(),
+            hierarchy_breadcrumb: Vec::new(),
+            duplicate_copy: true,
+            nest_mode: false,
+            blocked: true,
+            reject_reason: None,
+            key_hints: Vec::new(),
+        }
+        .with_labels(custom.clone())
+        .with_key_hints(localized_hints);
+        let tab_layout = build_drag_hud_layout(&tab_spec);
+        assert_eq!(tab_layout.primary_label, "Bloque : Deplacer onglet");
+        assert_eq!(tab_layout.badge_label.as_deref(), Some("+ Copier"));
+        assert_eq!(
+            tab_layout.key_hints_label.as_deref(),
+            Some("Detache · Alt Imbriquer · Ctrl Copier · Molette Niveau · Echap Annuler")
+        );
+
+        // 5. 重复调用 with_labels 直接覆盖而不嵌套装箱，且显式 build_drag_hud_layout_with_labels 优先。
+        let overridden = in_app_blocked.with_labels(DragHudLabels::default());
+        assert_eq!(
+            build_drag_hud_layout(&overridden).primary_label,
+            "Drop Blocked"
+        );
+        assert_eq!(
+            build_drag_hud_layout_with_labels(&overridden, &custom).primary_label,
+            "Depot bloque"
         );
     }
 }

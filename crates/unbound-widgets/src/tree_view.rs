@@ -86,6 +86,8 @@ pub struct TreeRowOptions {
     pub shortcut: Option<ShortcutDisplaySpec>,
     /// Whether this row is the active context-menu target.
     pub context_target: bool,
+    /// 是否为当前拖拽投放命中的单行目标（与选中态、普通悬停态视觉解耦）。
+    pub drop_target: bool,
     /// Per-row content opacity (`0.0..=1.0`, default `1.0`) applied to leading icon and label.
     pub opacity: f32,
     /// Optional bottom-right overlay badge rendered over the 16px leading icon at full opacity (`1.0`).
@@ -113,6 +115,7 @@ impl TreeRowOptions {
             hide_expand_chevron: false,
             shortcut: None,
             context_target: false,
+            drop_target: false,
             opacity: 1.0,
             icon_badge: None,
             trailing_icon_color: None,
@@ -146,6 +149,13 @@ impl TreeRowOptions {
     #[must_use]
     pub const fn with_context_target(mut self, context_target: bool) -> Self {
         self.context_target = context_target;
+        self
+    }
+
+    /// 配置该行是否为当前拖拽投放命中的单行目标。
+    #[must_use]
+    pub const fn with_drop_target(mut self, drop_target: bool) -> Self {
+        self.drop_target = drop_target;
         self
     }
 
@@ -266,6 +276,8 @@ pub struct TreeViewDesc {
     pub selection_indicator: bool,
     /// 行尾快捷键提示使用的平台方言。
     pub shortcut_dialect: KeyDisplayDialect,
+    /// 当前拖拽投放命中的单行目标（`occurrence_key`），供纯描述符渲染路径与 `TreeViewState::drop_target` 双向兼容。
+    pub drop_target: Option<u64>,
 }
 
 impl TreeViewDesc {
@@ -282,7 +294,15 @@ impl TreeViewDesc {
             indent_guides: true,
             selection_indicator: true,
             shortcut_dialect: KeyDisplayDialect::host_default(),
+            drop_target: None,
         }
+    }
+
+    /// 设置或清除当前拖拽投放命中的单行目标节点（仅高亮该单行，不影响选中态与普通悬停态）。
+    #[must_use]
+    pub const fn with_drop_target(mut self, drop_target: Option<u64>) -> Self {
+        self.drop_target = drop_target;
+        self
     }
 
     /// 设置行尾快捷键提示的显示方言。
@@ -371,6 +391,8 @@ pub struct TreeViewState {
     pub hovered: Option<u64>,
     /// 当前右键上下文菜单目标行（`occurrence_key`），用于在菜单打开期间保持目标行高亮锚点。
     pub context_target: Option<u64>,
+    /// 当前拖拽投放命中的单行目标（`occurrence_key`），与 `selected`、`hovered` 视觉层级解耦。
+    pub drop_target: Option<u64>,
     /// 当前正在重命名的行及其编辑器。
     pub renaming: Option<(u64, TextEditState)>,
     /// 待宿主消费的离散交互事件队列。
@@ -426,6 +448,7 @@ impl TreeViewState {
             focused: None,
             hovered: None,
             context_target: None,
+            drop_target: None,
             renaming: None,
             pending_events: Vec::new(),
             row_icons: FxHashMap::default(),
@@ -535,6 +558,43 @@ impl TreeViewState {
         self.context_target
     }
 
+    /// 设置或清除当前拖拽投放命中的单行目标（与 `selected`、`hovered` 完全独立）。
+    pub fn set_drop_target(&mut self, id: Option<u64>) {
+        self.drop_target = id;
+    }
+
+    /// 清除当前拖拽投放目标行高亮状态。
+    pub fn clear_drop_target(&mut self) {
+        self.drop_target = None;
+    }
+
+    /// 查询当前拖拽投放命中的单行目标（`occurrence_key`）。
+    #[must_use]
+    pub const fn drop_target(&self) -> Option<u64> {
+        self.drop_target
+    }
+
+    /// 判断指定行是否为当前拖拽投放目标。
+    #[must_use]
+    pub fn is_drop_target(&self, occurrence_key: u64) -> bool {
+        self.drop_target == Some(occurrence_key)
+    }
+
+    /// 根据指针坐标严格基于真实可见行几何执行投放命中测试，并更新 `drop_target`（不影响 `hovered` 或 `selected`）。
+    pub fn drop_target_at(&mut self, desc: &TreeViewDesc, point: Vec2) -> Option<u64> {
+        if !desc.rect.contains_point(point) {
+            self.drop_target = None;
+            return None;
+        }
+        let hit = self
+            .rows(desc)
+            .into_iter()
+            .find(|row| row.rect.contains_point(point))
+            .map(|row| row.row.id);
+        self.drop_target = hit;
+        hit
+    }
+
     /// Set or reset per-row content opacity (`0.0..=1.0`) for `occurrence_key`.
     pub fn set_row_opacity(&mut self, occurrence_key: u64, opacity: f32) {
         let clamped = opacity.clamp(0.0, 1.0);
@@ -626,6 +686,7 @@ impl TreeViewState {
             hide_expand_chevron: self.is_row_expand_chevron_hidden(occurrence_key),
             shortcut: self.row_shortcut(occurrence_key).cloned(),
             context_target: self.context_target == Some(occurrence_key),
+            drop_target: self.drop_target == Some(occurrence_key),
             opacity: self.row_opacity(occurrence_key),
             icon_badge: self.row_icon_badge(occurrence_key),
             trailing_icon_color: self.row_trailing_icon_color(occurrence_key),
@@ -1359,6 +1420,10 @@ pub struct TreeViewTokens {
     pub arrow: Token,
     /// 键盘焦点环。
     pub focus_ring: Token,
+    /// 拖拽投放目标行描边强调色。
+    pub drop_target_border: Token,
+    /// 拖拽投放目标行微底色填充令牌。
+    pub drop_target_fill: Token,
 }
 
 impl TreeViewTokens {
@@ -1375,6 +1440,8 @@ impl TreeViewTokens {
             guide: Token::DIVIDER,
             arrow: Token::TEXT_SECONDARY,
             focus_ring: Token::FOCUS_RING,
+            drop_target_border: Token::PRIMARY,
+            drop_target_fill: Token::PRIMARY,
         }
     }
 
@@ -1391,6 +1458,8 @@ impl TreeViewTokens {
             guide: Token::DIVIDER,
             arrow: Token::TEXT_SECONDARY,
             focus_ring: Token::FOCUS_RING,
+            drop_target_border: Token::PRIMARY,
+            drop_target_fill: Token::PRIMARY,
         }
     }
 }
@@ -1625,6 +1694,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     let rect = row.rect;
 
     let context_target = !disabled && options.context_target;
+    let drop_target = !disabled && (options.drop_target || desc.drop_target == Some(row.row.id));
     let fill = if !disabled && control.phase == PointerPhase::Pressed {
         Token::PRESSED
     } else if selected {
@@ -1634,9 +1704,12 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     } else {
         tokens.row
     };
-    // 右键上下文目标保活态：叠加 1.5px 柔和主题/聚焦描边；未选中时使用 row_hover 且不显示左侧 3px 选中指示条，
-    // 已选中时保留选中背景与选中条并叠加描边，确保与选中态视觉正交且图元数严格恒定。
-    let (border, border_width) = if let Some(highlight) = options.border_highlight {
+    // 拖拽投放目标态与右键上下文目标态均独立于选中态与普通悬停态：
+    // - 命中 `drop_target` 时叠加 2.0px accent 描边与低透明度 accent 微底色，同时完整保留原有 `selected`/`hovered` 背景与选中条；
+    // - 右键上下文目标保活态叠加 1.5px 柔和主题/聚焦描边，图元数严格恒定。
+    let (border, border_width) = if drop_target {
+        (tokens.drop_target_border, 2.0)
+    } else if let Some(highlight) = options.border_highlight {
         (highlight, 1.5)
     } else if context_target {
         (tokens.focus_ring, 1.5)
@@ -1663,7 +1736,11 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         0.0,
         row_z,
     ));
-    if let Some(tint_token) = options.tint_fill {
+    if drop_target {
+        let mut tint = surface(background, 4.0, tokens.drop_target_fill, row_z);
+        tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.14);
+        primitives.push(tint);
+    } else if let Some(tint_token) = options.tint_fill {
         let mut tint = surface(background, 4.0, tint_token, row_z);
         tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.10);
         primitives.push(tint);
@@ -3394,5 +3471,213 @@ mod tests {
             "clicking bottom of track must jump directly to bottom ({expected_max}), got {}",
             state.scroll_offset()
         );
+    }
+
+    #[test]
+    fn drop_target_state_hit_test_and_row_options_are_decoupled_from_selected_and_hovered() {
+        let mut st = state();
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, 200.0));
+        st.select(1, false);
+        st.hovered = Some(2);
+
+        assert_eq!(st.drop_target(), None);
+        assert!(!st.is_drop_target(1));
+        assert!(!st.row_options(1).drop_target);
+
+        // 通过坐标命中测试命中第二行（row 2），不得篡改 selected 或 hovered。
+        let visible = st.rows(&desc);
+        assert!(visible.len() >= 2);
+        let row2_center = visible[1].rect.center();
+        let hit = st.drop_target_at(&desc, row2_center);
+        assert_eq!(hit, Some(visible[1].row.id));
+        assert_eq!(st.drop_target(), Some(visible[1].row.id));
+        assert!(st.is_drop_target(visible[1].row.id));
+        assert!(st.row_options(visible[1].row.id).drop_target);
+        assert!(!st.row_options(visible[0].row.id).drop_target);
+        assert!(st.selected.contains(&1));
+        assert_eq!(st.hovered, Some(2));
+
+        // 指针移出视口后自动清空 drop_target，不污染 selected 与 hovered。
+        assert_eq!(st.drop_target_at(&desc, Vec2::new(-10.0, -10.0)), None);
+        assert_eq!(st.drop_target(), None);
+        assert!(!st.row_options(visible[1].row.id).drop_target);
+        assert!(st.selected.contains(&1));
+        assert_eq!(st.hovered, Some(2));
+
+        // 显式 set_drop_target 与 clear_drop_target 往返。
+        st.set_drop_target(Some(3));
+        assert_eq!(st.drop_target(), Some(3));
+        assert!(st.row_options(3).drop_target);
+        st.clear_drop_target();
+        assert_eq!(st.drop_target(), None);
+        assert!(!st.row_options(3).drop_target);
+    }
+
+    #[test]
+    fn drop_target_row_renders_single_row_accent_highlight_and_restores_cleanly() {
+        let base_desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 140.0))
+            .with_density(TreeViewDensity::Compact);
+        let row1 = TreeViewRow {
+            row: TreeRow::new(1, 0, true),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, TREE_ROW_COMPACT),
+        };
+        let row2 = TreeViewRow {
+            row: TreeRow::new(2, 0, false),
+            item: 1,
+            rect: Rect::new(0.0, TREE_ROW_COMPACT, 260.0, TREE_ROW_COMPACT),
+        };
+        let tokens = TreeViewTokens::navigation_pane();
+
+        let row1_idle = emit_tree_row_with_options(
+            &base_desc,
+            &row1,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let row2_idle = emit_tree_row_with_options(
+            &base_desc,
+            &row2,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+
+        // 仅将 row 2 设为 drop_target（通过 TreeViewDesc::with_drop_target）。
+        let target_desc = base_desc.clone().with_drop_target(Some(2));
+        let row1_with_other_target = emit_tree_row_with_options(
+            &target_desc,
+            &row1,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let row2_drop_target = emit_tree_row_with_options(
+            &target_desc,
+            &row2,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+
+        // 兄弟行 row 1 零变化。
+        assert_eq!(row1_with_other_target.primitives, row1_idle.primitives);
+
+        // 命中的单行 row 2 渲染 2.0px accent 边框与 0.14 透明度 accent 微底色。
+        let bg = row2_drop_target.primitives[0];
+        assert_eq!(bg.fill_token_or_uv, u32::from(tokens.row.raw()));
+        assert_eq!(
+            bg.border_token_or_tex,
+            u32::from(tokens.drop_target_border.raw())
+        );
+        assert_eq!(bg.border_width, unbound_math::f16::f32_to_f16(2.0));
+        assert!(row2_drop_target.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(tokens.drop_target_fill.raw())
+                && (p.opacity() - 0.14).abs() < 0.02
+        }));
+
+        // 与 selected 态正交：已选中且同时命中 drop_target 时保留选中底色与左侧 3px 选中指示条。
+        let row1_selected_drop = emit_tree_row_with_options(
+            &base_desc,
+            &row1,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_drop_target(true),
+            true,
+            ControlState {
+                selected: true,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+        assert_eq!(
+            row1_selected_drop.primitives[0].fill_token_or_uv,
+            u32::from(tokens.row_selected.raw())
+        );
+        assert_eq!(
+            row1_selected_drop.primitives[0].border_token_or_tex,
+            u32::from(tokens.drop_target_border.raw())
+        );
+        // 左侧选中条（宽 3.0px、填充 Token::PRIMARY）保持满不透明度。
+        let indicator = row1_selected_drop
+            .primitives
+            .iter()
+            .find(|p| {
+                (p.size[0] - 3.0).abs() < 0.01
+                    && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+            })
+            .expect("selection indicator primitive");
+        assert!((indicator.opacity() - 1.0).abs() < 0.01);
+
+        // 与 hovered 态正交：悬停且同时命中 drop_target 时保留悬停底色。
+        let row2_hovered_drop = emit_tree_row_with_options(
+            &base_desc,
+            &row2,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_drop_target(true),
+            false,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+        assert_eq!(
+            row2_hovered_drop.primitives[0].fill_token_or_uv,
+            u32::from(tokens.row_hover.raw())
+        );
+        assert_eq!(
+            row2_hovered_drop.primitives[0].border_token_or_tex,
+            u32::from(tokens.drop_target_border.raw())
+        );
+
+        // 禁用行不显示 drop_target 高亮。
+        let row2_disabled = emit_tree_row_with_options(
+            &target_desc,
+            &row2,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_drop_target(true),
+            false,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+        assert_eq!(
+            row2_disabled.primitives[0].border_token_or_tex,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(row2_disabled.primitives[0].border_width, 0);
+
+        // 清除 drop_target 后完整恢复，与初始图元逐字节一致，无任何残影或状态泄漏。
+        let cleared_desc = target_desc.with_drop_target(None);
+        let row2_restored = emit_tree_row_with_options(
+            &cleared_desc,
+            &row2,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        assert_eq!(row2_restored.primitives, row2_idle.primitives);
     }
 }
