@@ -96,7 +96,7 @@ impl<A: Application> AppRuntime<A> {
             desc.rect.max().x,
             desc.rect.max().y,
         ]);
-        self.collector.push_clip(clip_node, desc.rect);
+        self.collector.push_scroll_clip(clip_node, desc.rect);
 
         let font_size = unbound_widgets::TREE_FONT_SIZE;
         let mut any_row_hovered = false;
@@ -176,10 +176,11 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 unbound_widgets::PointerPhase::Idle
             };
+            let row_focus = self.ctx.focus_visual(row.row.id);
             let row_state = ControlState {
                 phase: row_phase,
-                focused: self.ctx.focus_visual(row.row.id).show_focus_ring,
-                focus_visible: self.ctx.focus_visual(row.row.id).show_focus_ring,
+                focused: row_focus.focused,
+                focus_visible: row_focus.show_focus_ring,
                 disabled: state.disabled,
                 selected: snap.selected,
             };
@@ -266,7 +267,7 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::PointerPhase::Idle
                 },
                 focused: state.focused,
-                focus_visible: state.focused,
+                focus_visible: state.focus_visible,
                 disabled: state.disabled,
                 selected: state.selected,
             };

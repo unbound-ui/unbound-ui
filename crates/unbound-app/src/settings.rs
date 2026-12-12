@@ -1896,7 +1896,7 @@ impl<'a> ViewBuilder<'a> {
                     left_inset, pad_y, pad_right, pad_y,
                 ))
                 .gap(if narrow && has_header_ctrl { 8.0 } else { 2.0 })
-                .flags(NodeFlags::INTERACTIVE)
+                .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE)
                 .receive_ancestor_hover();
             header_desc.min_width = Dim::px(0.0);
             header_desc.min_height = Dim::px(min_height);
