@@ -492,7 +492,8 @@ impl Application for GalleryApp {
             | AppEvent::VirtualDesktopChanged
             | AppEvent::ModifiersChanged { .. }
             | AppEvent::Custom { .. }
-            | AppEvent::Command { .. } => {}
+            | AppEvent::Command { .. }
+            | AppEvent::PathPickerDialogCompleted { .. } => {}
             AppEvent::PointerCancel { .. } | AppEvent::WindowFocused(false) => {
                 self.cancel_interactions();
             }

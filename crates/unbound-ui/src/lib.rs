@@ -83,11 +83,11 @@ pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
     FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, IdleReclaimCallback,
-    InterruptCallback, LaunchMode, LaunchOptions, OperationSilenceGuard, ResourceKey,
-    ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+    InterruptCallback, LaunchMode, LaunchOptions, OperationSilenceGuard, PathPickerDialogOptions,
+    ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
     ResourceTelemetrySnapshot, RovingPolicy, ScopeId, SemanticRegion, SemanticRegionSpace,
     TabNavigationMode, TextInputMode, TextOverflow, app_args, is_headless_requested,
-    launch_options, strip_framework_args,
+    launch_options, path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{

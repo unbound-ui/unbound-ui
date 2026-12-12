@@ -411,6 +411,26 @@ impl I18nBundle {
     }
 }
 
+/// 返回指定语言区域的 [`unbound_widgets::PathPickerLabels`] 本地化文案集合。
+#[must_use]
+pub fn path_picker_labels(locale: Locale) -> unbound_widgets::PathPickerLabels {
+    match locale {
+        Locale::EnUs => unbound_widgets::PathPickerLabels::default(),
+        Locale::ZhCn => unbound_widgets::PathPickerLabels {
+            placeholder_directory: "选择文件夹...".to_owned(),
+            placeholder_file: "选择文件...".to_owned(),
+            placeholder_save_file: "另存为...".to_owned(),
+            browse_label: "浏览...".to_owned(),
+            browse_tooltip: "浏览...".to_owned(),
+            error_empty: "路径不能为空".to_owned(),
+            error_control_character: "路径包含控制字符".to_owned(),
+            error_invalid_character: "路径包含非法字符“{ch}”".to_owned(),
+            error_trailing_dot_or_space: "路径分段不能以空格或点号结尾".to_owned(),
+            error_reserved_device_name: "路径包含保留设备名“{name}”".to_owned(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
