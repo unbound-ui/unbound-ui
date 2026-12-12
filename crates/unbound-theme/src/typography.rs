@@ -53,13 +53,17 @@ pub mod geometry {
     /// Win11 的分组卡片是 **近乎方角** 的 4px 圆角 + 极细描边，
     /// 靠「同一层云母上叠一层薄纱」制造层次，而不是靠大圆角加阴影——
     /// 后者是 Material / Fluent 旧版观感。
-    pub const CARD_RADIUS: f32 = 4.0;
+    #[deprecated(note = "use unbound_theme::CornerRole and CornerContext instead")]
+    pub const CARD_RADIUS: f32 = crate::corner::CornerRole::Card.base_radius();
     /// 控件圆角半径（按钮、输入框、下拉框）。
-    pub const CONTROL_RADIUS: f32 = 4.0;
+    #[deprecated(note = "use unbound_theme::CornerRole and CornerContext instead")]
+    pub const CONTROL_RADIUS: f32 = crate::corner::CornerRole::Control.base_radius();
     /// 导航项圆角半径（Win11 选中态的圆角矩形）。
-    pub const NAV_RADIUS: f32 = 4.0;
+    #[deprecated(note = "use unbound_theme::CornerRole and CornerContext instead")]
+    pub const NAV_RADIUS: f32 = crate::corner::CornerRole::Nav.base_radius();
     /// 胶囊 / 徽标圆角半径（高度的一半即胶囊）。
-    pub const CAPSULE_RADIUS: f32 = 8.0;
+    #[deprecated(note = "use unbound_theme::CornerRole and CornerContext instead")]
+    pub const CAPSULE_RADIUS: f32 = crate::corner::CornerRole::Capsule.base_radius();
 
     /// 导航项高度。
     pub const NAV_ITEM_HEIGHT: f32 = 34.0;
@@ -182,7 +186,8 @@ pub mod geometry {
     /// 导航树分区分隔线独占行高（`14px`，上下各留呼吸空白）。
     pub const TREE_DIVIDER_HEIGHT: f32 = 14.0;
     /// 列表/网格项选中圆角半径（`4px`）。
-    pub const ITEM_SELECTED_RADIUS: f32 = 4.0;
+    #[deprecated(note = "use unbound_theme::CornerRole and CornerContext instead")]
+    pub const ITEM_SELECTED_RADIUS: f32 = crate::corner::CornerRole::ItemSelected.base_radius();
     /// 设置页同节相邻独立卡片外框间距（Phase 1 实测 **`3px`**，叠上下各 `1px` 描边形成 `5px` 视觉缝隙）。
     pub const SETTINGS_CARD_STACK_GAP: f32 = 3.0;
     /// 设置页同节相邻独立卡片视觉填充缝隙（`1px` 上卡底边 + `3px` 画布背景 + `1px` 下卡顶边 = **`5px`**）。
@@ -227,7 +232,8 @@ pub mod geometry {
     /// Win11 可管理列表项右侧三点更多菜单触发器尺寸（Phase 1 实测 **`40×40px`**）。
     pub const SETTINGS_LIST_ITEM_MORE_BUTTON_SIZE: f32 = 40.0;
     /// 浮层容器圆角半径（菜单、气泡、弹窗等，对齐 WinUI 3 `OverlayCornerRadius = 8`）。
-    pub const OVERLAY_RADIUS: f32 = 8.0;
+    #[deprecated(note = "use unbound_theme::CornerRole and CornerContext instead")]
+    pub const OVERLAY_RADIUS: f32 = crate::corner::CornerRole::Overlay.base_radius();
 }
 
 /// 标题栏高度。
@@ -246,6 +252,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(deprecated)]
     fn win11_fluent_typography_and_geometry_scale_constants() {
         assert!((font_size::DISPLAY - 68.0).abs() < f32::EPSILON);
         assert!((font_size::TITLE - 28.0).abs() < f32::EPSILON);

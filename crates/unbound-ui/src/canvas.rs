@@ -10,7 +10,7 @@ use unbound_gpu::data::{
 };
 use unbound_icons::{IconAtlas, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2, f16};
-use unbound_theme::Token;
+use unbound_theme::{CornerContext, Token};
 use unbound_widgets::ergonomics::UiWidget;
 use unbound_widgets::overlay::BackdropRequest;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
@@ -31,6 +31,7 @@ pub struct UiCanvas<'a> {
     next_depth: u16,
     scale: f32,
     high_contrast: bool,
+    corner_context: CornerContext,
     text: &'a mut TextSystem,
     icon_atlas: &'a mut IconAtlas,
 }
@@ -60,6 +61,7 @@ impl<'a> UiCanvas<'a> {
             next_depth: 10,
             scale: if scale > 0.0 { scale } else { 1.0 },
             high_contrast: false,
+            corner_context: CornerContext::default(),
             text,
             icon_atlas,
         }
@@ -75,6 +77,70 @@ impl<'a> UiCanvas<'a> {
     /// 动态更新当前画布的高对比度标志。
     pub fn set_high_contrast(&mut self, high_contrast: bool) {
         self.high_contrast = high_contrast;
+    }
+
+    /// 配置当前画布的全局圆角解析上下文。
+    #[must_use]
+    pub const fn with_corner_context(mut self, corner: CornerContext) -> Self {
+        self.corner_context = corner;
+        self
+    }
+
+    /// 动态更新当前画布的全局圆角解析上下文。
+    pub const fn set_corner_context(&mut self, corner: CornerContext) {
+        self.corner_context = corner;
+    }
+
+    /// 读取当前画布的全局圆角解析上下文。
+    #[must_use]
+    pub const fn corner_context(&self) -> CornerContext {
+        self.corner_context
+    }
+
+    fn apply_corner_to_prim(&self, prim: &mut GpuPrimitiveInstance) {
+        if prim.is_corner_exempt() {
+            return;
+        }
+        let effective_n = self.corner_context.settings.effective_n();
+        match prim.prim_type() {
+            PrimType::ConcaveCorner => {
+                if self.corner_context.settings.is_sharp() {
+                    prim.corner_radii = [0; 4];
+                } else {
+                    // ConcaveCorner 的 `radii[2]` 与 `prim.size`/圆心几何强耦合，禁止单独缩放尺寸，仅同步曲率指数。
+                    prim.set_corner_n(effective_n);
+                }
+            }
+            PrimType::RoundedRect | PrimType::Image | PrimType::Stroke | PrimType::Shadow => {
+                let radii = f16::unpack_radii(prim.corner_radii);
+                let scaled = self.corner_context.apply_to_radii(radii, false);
+                prim.corner_radii = f16::pack_radii(scaled);
+                prim.set_corner_n(effective_n);
+            }
+            PrimType::Glyph
+            | PrimType::GlyphColor
+            | PrimType::Curve
+            | PrimType::Line
+            | PrimType::ProceduralGrid
+            | PrimType::Triangle
+            | PrimType::Arc => {}
+        }
+    }
+
+    fn apply_corner_to_clip_node(&self, clip: &mut GpuClipNode) {
+        if clip.is_corner_exempt() {
+            return;
+        }
+        let effective_n = self.corner_context.settings.effective_n();
+        if clip.radii_0 != [0; 4] {
+            let r0 = f16::unpack_radii(clip.radii_0);
+            clip.radii_0 = f16::pack_radii(self.corner_context.apply_to_radii(r0, false));
+        }
+        if clip.radii_1 != [0; 4] {
+            let r1 = f16::unpack_radii(clip.radii_1);
+            clip.radii_1 = f16::pack_radii(self.corner_context.apply_to_radii(r1, false));
+        }
+        clip.set_corner_n_pair(effective_n, effective_n);
     }
 
     /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（[`Self::new`] 的兼容别名）。
@@ -108,6 +174,36 @@ impl<'a> UiCanvas<'a> {
         self.clip_stack.push(idx);
     }
 
+    /// 压入遵循当前 [`CornerContext`] 的圆角裁剪矩形。
+    pub fn push_rounded_clip(&mut self, rect: Rect, radius: f32) {
+        let resolved = self.corner_context.resolve_radii([radius; 4], false);
+        self.push_rounded_clip_with_corner_n(rect, resolved.radii[0], resolved.corner_n);
+    }
+
+    /// 压入带显式超椭圆指数 `corner_n` 的圆角裁剪矩形（供 Showcase 对比实验等显式覆写）。
+    pub fn push_rounded_clip_with_corner_n(&mut self, rect: Rect, radius: f32, corner_n: f32) {
+        let idx = self.clips.len() as u32;
+        let half_w = (rect.size.x * 0.5).max(0.0);
+        let half_h = (rect.size.y * 0.5).max(0.0);
+        let mut node = GpuClipNode::from_aabb([
+            rect.origin.x,
+            rect.origin.y,
+            rect.origin.x + rect.size.x,
+            rect.origin.y + rect.size.y,
+        ]);
+        node.rounded_clip_0 = [
+            rect.origin.x + half_w,
+            rect.origin.y + half_h,
+            half_w,
+            half_h,
+        ];
+        node.radii_0 = f16::pack_radii([radius.max(0.0); 4]);
+        node.set_corner_n_pair(corner_n, corner_n);
+        node.set_corner_exempt(true);
+        self.clips.push(node);
+        self.clip_stack.push(idx);
+    }
+
     /// 弹出最近一次压入的裁剪矩形。
     pub fn pop_clip(&mut self) {
         let _ = self.clip_stack.pop();
@@ -124,15 +220,26 @@ impl<'a> UiCanvas<'a> {
         &self.semantic_regions
     }
 
-    /// 绘制实心圆角矩形。
+    /// 绘制实心圆角矩形（自动遵循当前 [`CornerContext`]）。
     pub fn rect(&mut self, rect: Rect, radius: f32, fill: Token) {
         let z = self.alloc_depth();
         let mut prim = surface(rect, radius, fill, z);
+        self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
         self.primitives.push(prim);
     }
 
-    /// 绘制带不透明度的实心圆角矩形（用于淡入/淡出过渡）。
+    /// 绘制带显式超椭圆指数 `corner_n` 的实心圆角矩形（豁免全局圆角覆盖，供对比实验使用）。
+    pub fn rect_with_corner_n(&mut self, rect: Rect, radius: f32, corner_n: f32, fill: Token) {
+        let z = self.alloc_depth();
+        let mut prim = surface(rect, radius, fill, z)
+            .with_corner_n(corner_n)
+            .with_corner_exempt();
+        prim.clip_idx = self.current_clip();
+        self.primitives.push(prim);
+    }
+
+    /// 绘制带不透明度的实心圆角矩形（用于淡入/淡出过渡，自动遵循当前 [`CornerContext`]）。
     pub fn rect_alpha(&mut self, rect: Rect, radius: f32, fill: Token, opacity: f32) {
         let alpha = opacity.clamp(0.0, 1.0);
         if alpha <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
@@ -140,12 +247,13 @@ impl<'a> UiCanvas<'a> {
         }
         let z = self.alloc_depth();
         let mut prim = surface(rect, radius, fill, z);
+        self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
         prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
         self.primitives.push(prim);
     }
 
-    /// 绘制带边框的圆角矩形。
+    /// 绘制带边框的圆角矩形（自动遵循当前 [`CornerContext`]）。
     pub fn outlined(
         &mut self,
         rect: Rect,
@@ -156,11 +264,30 @@ impl<'a> UiCanvas<'a> {
     ) {
         let z = self.alloc_depth();
         let mut prim = outlined(rect, radius, fill, border, border_width, 0.0, z);
+        self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
         self.primitives.push(prim);
     }
 
-    /// 绘制带不透明度的描边圆角矩形（用于浮层淡入/淡出自定义外观）。
+    /// 绘制带显式超椭圆指数 `corner_n` 的描边圆角矩形（豁免全局圆角覆盖，供对比实验使用）。
+    pub fn outlined_with_corner_n(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        corner_n: f32,
+        fill: Token,
+        border: Token,
+        border_width: f32,
+    ) {
+        let z = self.alloc_depth();
+        let mut prim = outlined(rect, radius, fill, border, border_width, 0.0, z)
+            .with_corner_n(corner_n)
+            .with_corner_exempt();
+        prim.clip_idx = self.current_clip();
+        self.primitives.push(prim);
+    }
+
+    /// 绘制带不透明度的描边圆角矩形（用于浮层淡入/淡出自定义外观，自动遵循当前 [`CornerContext`]）。
     pub fn outlined_alpha(
         &mut self,
         rect: Rect,
@@ -176,6 +303,7 @@ impl<'a> UiCanvas<'a> {
         }
         let z = self.alloc_depth();
         let mut prim = outlined(rect, radius, fill, border, border_width, 0.0, z);
+        self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
         prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
         self.primitives.push(prim);
@@ -187,8 +315,12 @@ impl<'a> UiCanvas<'a> {
         &self.backdrops
     }
 
-    /// 手动提交一条应用内亚克力/毛玻璃背板请求（深度自动对齐当前画布层级）。
+    /// 手动提交一条应用内亚克力/毛玻璃背板请求（深度自动对齐当前画布层级并应用当前 [`CornerContext`]）。
     pub fn push_backdrop(&mut self, mut request: BackdropRequest) {
+        request.corner_radii = self
+            .corner_context
+            .apply_to_radii(request.corner_radii, false);
+        request.corner_n = self.corner_context.settings.effective_n();
         if request.z == 0 {
             request.z = self.next_depth;
         }
@@ -209,7 +341,7 @@ impl<'a> UiCanvas<'a> {
             ImageChannelMask::Rgba,
             true,
         ));
-        let prim = GpuPrimitiveInstance {
+        let mut prim = GpuPrimitiveInstance {
             chunk_id: [0, 0],
             local_pos: [rect.origin.x, rect.origin.y],
             size: [rect.size.x, rect.size.y],
@@ -228,6 +360,7 @@ impl<'a> UiCanvas<'a> {
             z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, alpha),
             extra_payload_idx: payload_idx,
         };
+        self.apply_corner_to_prim(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -370,6 +503,7 @@ impl<'a> UiCanvas<'a> {
             })
             .flatten();
         for mut clip_node in output.clips {
+            self.apply_corner_to_clip_node(&mut clip_node);
             // 若画布外层已压入裁剪栈，则对局部裁剪节点的硬裁剪 AABB 求交，防止越出外层裁剪区。
             if let Some(outer) = parent_aabb {
                 clip_node.aabb_clip = [
@@ -384,7 +518,8 @@ impl<'a> UiCanvas<'a> {
 
         let base_z = self.alloc_depth();
         let mut max_z = base_z;
-        let surface_ctx = unbound_widgets::SurfaceContext::default();
+        let surface_ctx =
+            unbound_widgets::SurfaceContext::default().with_corner(self.corner_context);
         for chrome in output.surfaces {
             let resolved = chrome.resolve(surface_ctx);
             if let Some(mut req) = resolved.backdrop {
@@ -400,6 +535,7 @@ impl<'a> UiCanvas<'a> {
             }
         }
         for mut prim in output.primitives {
+            self.apply_corner_to_prim(&mut prim);
             if WidgetOutput::primitive_uses_payload(&prim) {
                 prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_offset);
             }
@@ -421,7 +557,10 @@ impl<'a> UiCanvas<'a> {
             self.payloads.extend(overlay.payloads);
 
             let ov_clip_offset = self.clips.len() as u32;
-            self.clips.extend(overlay.clips);
+            for mut clip in overlay.clips {
+                self.apply_corner_to_clip_node(&mut clip);
+                self.clips.push(clip);
+            }
             let bounds_clip = if overlay.clip_to_bounds {
                 let idx = self.clips.len() as u32;
                 self.clips.push(GpuClipNode::from_aabb([
@@ -439,6 +578,8 @@ impl<'a> UiCanvas<'a> {
             let mut ov_max_z = ov_base_z;
             let mut has_ov_backdrop = false;
             if let Some(mut req) = overlay.backdrop {
+                req.corner_radii = self.corner_context.apply_to_radii(req.corner_radii, false);
+                req.corner_n = self.corner_context.settings.effective_n();
                 req.z = ov_base_z;
                 self.backdrops.push(req);
                 has_ov_backdrop = true;
@@ -460,6 +601,7 @@ impl<'a> UiCanvas<'a> {
                 }
             }
             for mut prim in overlay.primitives {
+                self.apply_corner_to_prim(&mut prim);
                 if WidgetOutput::primitive_uses_payload(&prim) {
                     prim.extra_payload_idx =
                         prim.extra_payload_idx.saturating_add(ov_payload_offset);

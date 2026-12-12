@@ -9,6 +9,7 @@ pub mod backdrop;
 pub mod canvas;
 pub mod collections;
 pub mod components;
+pub mod corners;
 pub mod design;
 pub mod fonts;
 pub mod home;
@@ -114,6 +115,7 @@ impl CategoryId {
                 PageId::Elevation,
                 PageId::Vector,
                 PageId::Icons,
+                PageId::Corners,
             ],
             Self::Basic => &[
                 PageId::Buttons,
@@ -292,10 +294,12 @@ pub enum PageId {
     Backdrop,
     /// 统一图标系统专题页：覆盖全部 8 大主流图标形态、双色语义预设与平台合规边界。
     Icons,
+    /// 统一超椭圆圆角系统专题页：覆盖数学对比、全局联动墙与粗描边/阴影/裁剪放大检视。
+    Corners,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 29] = [
+    pub const ALL: [PageId; 30] = [
         PageId::Home,
         PageId::Colors,
         PageId::Typography,
@@ -325,6 +329,7 @@ impl PageId {
         PageId::TextRender,
         PageId::Backdrop,
         PageId::Icons,
+        PageId::Corners,
     ];
 
     #[must_use]
@@ -360,6 +365,7 @@ impl PageId {
             Self::TextRender => 26,
             Self::Backdrop => 27,
             Self::Icons => 28,
+            Self::Corners => 29,
         }
     }
 
@@ -378,7 +384,8 @@ impl PageId {
             | Self::Fonts
             | Self::Elevation
             | Self::Vector
-            | Self::Icons => CategoryId::Design,
+            | Self::Icons
+            | Self::Corners => CategoryId::Design,
             Self::Buttons | Self::Toggles | Self::Sliders | Self::TextField => CategoryId::Basic,
             Self::Flex | Self::Overlays | Self::DragDrop => CategoryId::Layout,
             Self::ListView | Self::Assets => CategoryId::Collections,
@@ -405,6 +412,7 @@ impl PageId {
             Self::Elevation => design::ELEVATION_INFO,
             Self::Vector => design::VECTOR_INFO,
             Self::Icons => icons::ICONS_INFO,
+            Self::Corners => corners::CORNERS_INFO,
             Self::Buttons => input::BUTTONS_INFO,
             Self::Toggles => input::TOGGLES_INFO,
             Self::Sliders => input::SLIDERS_INFO,
@@ -473,6 +481,11 @@ impl PageId {
                 "图标系统（8 大主流形态）",
                 "图标系统",
                 "统一图标管线覆盖内置 Fluent 矢量、SVG（单色/多色/双语义）、Path、字体与符号、位图与图像、Win11 双色预设、Windows 运行时系统图标及动态矢量图标。",
+            ),
+            Self::Corners => (
+                "圆角系统 / Corner System",
+                "圆角系统",
+                "统一超椭圆圆角体系覆盖 GPU 着色器、CPU 命中测试、语义圆角角色与 Win11 DWM 窗口，支持直角、切角、CSS n=2、小米 Alive n=3 与 iOS Squircle n=4.5。",
             ),
             Self::Buttons => (
                 "按钮与交互状态",
@@ -605,6 +618,7 @@ impl PageId {
             Self::Elevation => design::ELEVATION_EXAMPLES,
             Self::Vector => design::VECTOR_EXAMPLES,
             Self::Icons => icons::ICONS_EXAMPLES,
+            Self::Corners => corners::CORNERS_EXAMPLES,
             Self::Buttons => input::BUTTON_EXAMPLES,
             Self::Toggles => input::TOGGLE_EXAMPLES,
             Self::Sliders => input::SLIDER_EXAMPLES,
@@ -643,6 +657,7 @@ impl PageId {
             Self::Elevation => "阴影 层级 裁剪 圆角",
             Self::Vector => "矢量图形 路径 描边 曲线",
             Self::Icons => "图标 fluent svg path 字体 符号 位图 双色 win11 系统图标 动态图标",
+            Self::Corners => "圆角 超椭圆 小米 原研哉 连续曲率 squircle ios 直角 倒角 bevel",
             Self::Buttons => "按钮 交互状态 焦点环",
             Self::Toggles => "开关 复选框 单选 分段器",
             Self::Sliders => "滑块 进度条 磁吸 区间",
@@ -1313,6 +1328,10 @@ impl KnobSpec {
             "Auto Rotate" => "自动旋转",
             "Transparent Bg" => "透明背景",
             "Corner" => "停靠角落",
+            "Exponent n" => "超椭圆指数 n",
+            "CSS n=2 overlay" => "叠加 CSS n=2 参考线",
+            "Radius scale" => "圆角尺度",
+            "Curvature n" => "曲率指数 n",
             other => other,
         }
     }
@@ -1605,6 +1624,12 @@ impl KnobSpec {
             "1x" => "1x 关闭",
             "TopRight" => "右上",
             "BottomLeft" => "左下",
+            "Sharp" => "直角",
+            "Bevel" => "切角 n=1",
+            "CSS n=2" => "CSS 圆弧 n=2",
+            "Xiaomi n=3" => "小米 Alive n=3",
+            "iOS n=4.5" => "iOS 超椭圆 n=4.5",
+            "Generous" => "宽松",
             other => other,
         }
     }
@@ -1644,6 +1669,12 @@ pub enum DemoKind {
     Icons {
         section: usize,
     },
+    /// 超椭圆数学与小米 Alive n=3 对比实验室。
+    CornerSuperellipseLab,
+    /// 全局控件圆角联动墙与一键应用。
+    CornerComponentWall,
+    /// 粗描边、阴影与圆角裁剪三联放大检视台。
+    CornerFidelityLab,
     Buttons {
         icons: bool,
     },
@@ -1855,6 +1886,18 @@ impl ExampleDef {
             DemoKind::Icons { .. } => (
                 "10. 命令栏与查看器双色预设（46 项全展示）",
                 "46 个双层 R8 语义双色预设（含真实 AppBarButton 命令栏交互预览），支持强调色、高对比度与禁用态实时切换。",
+            ),
+            DemoKind::CornerSuperellipseLab => (
+                "超椭圆数学与小米 Alive n=3 对比实验室",
+                "并排对比标准 CSS n=2 圆弧、Bevel 切角（n=1）、小米 Alive（n=3）与 iOS Squircle（n=4.5），实时读取 6-bit GPU 编码与几何连续性。",
+            ),
+            DemoKind::CornerComponentWall => (
+                "全局控件联动墙与一键应用",
+                "实时预览卡片、按钮、输入框、焦点环与 CORNER_EXEMPT 正圆控件，支持一键写入全局外观设置并同步至 Showcase 窗口。",
+            ),
+            DemoKind::CornerFidelityLab => (
+                "粗描边、阴影与圆角裁剪放大检视台",
+                "三联放大检视梯度归一化等宽粗描边、远场钳制各向同性阴影与 80B GpuClipNode 超椭圆圆角裁剪贴合度。",
             ),
             DemoKind::Buttons { icons: false } => (
                 "按钮变体 (Button Variants)",
@@ -2145,6 +2188,9 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::Elevation { clipping } => design::elevation(ctx, clipping),
         DemoKind::Vector { shapes } => design::vector(ctx, shapes),
         DemoKind::Icons { section } => icons::draw_icons(ctx, section as u8),
+        DemoKind::CornerSuperellipseLab => corners::superellipse_lab(ctx),
+        DemoKind::CornerComponentWall => corners::component_wall(ctx),
+        DemoKind::CornerFidelityLab => corners::fidelity_lab(ctx),
         DemoKind::Buttons { icons } => input::buttons(ctx, icons),
         DemoKind::Selection { segmented } => input::selection(ctx, segmented),
         DemoKind::Sliders { progress } => input::sliders(ctx, progress),

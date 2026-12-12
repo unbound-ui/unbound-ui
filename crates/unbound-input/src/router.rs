@@ -688,8 +688,10 @@ mod tests {
     fn a_click_on_a_rounded_button_ignores_the_corner() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(5, 1, 0, rect(0.0, 0.0, 100.0, 100.0))
-                .with_shape(Shape::Rounded { radii: [30.0; 4] }),
+            HitRegion::new(5, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_shape(Shape::Rounded {
+                radii: [30.0; 4],
+                corner_n: 2.0,
+            }),
         ]);
         let corner = r.pointer_down(Vec2::new(2.0, 2.0), 0.0).unwrap();
         assert_eq!(corner.target(), None);

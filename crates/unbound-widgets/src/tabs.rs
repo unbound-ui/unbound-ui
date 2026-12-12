@@ -1466,7 +1466,7 @@ pub fn emit_tab(
 
     let hit = (!disabled).then(|| {
         HitRegion::new(item.id, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: hit_radii })
+            .with_shape(Shape::Rounded { radii: hit_radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let mut a11y = A11yNode::new(Role::Tab, item.title.clone(), rect)
@@ -1585,7 +1585,7 @@ pub fn emit_tab_close(
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(close_z), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4] })
+            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let title = desc
@@ -1705,7 +1705,7 @@ fn emit_tabs_add_scrolled(
     };
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
-            .with_shape(Shape::Rounded { radii: hit_radii })
+            .with_shape(Shape::Rounded { radii: hit_radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     WidgetOutput {
@@ -1834,6 +1834,7 @@ pub fn emit_tabs_add_dropdown(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
                 radii: [0.0, 4.0, 4.0, 0.0],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });

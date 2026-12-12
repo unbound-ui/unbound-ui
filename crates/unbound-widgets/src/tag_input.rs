@@ -655,6 +655,7 @@ pub fn render_tag_input_with_blink(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
                 radii: [TAG_RADIUS; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Text)
     });

@@ -8,7 +8,7 @@
 use smallvec::SmallVec;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::Rect;
-use unbound_theme::{ThemeKind, Token};
+use unbound_theme::{CornerContext, ThemeKind, Token};
 
 pub use unbound_theme::{SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle};
 
@@ -16,7 +16,7 @@ use crate::overlay::BackdropRequest;
 use crate::primitive::instance;
 
 /// 运行时表面材质解析上下文，由宿主每帧同步至 [`crate::SceneCollector`]。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SurfaceContext {
     /// 当前生效的主题模式（`Light` / `Dark` / `HighContrast`）。
     pub theme: ThemeKind,
@@ -24,6 +24,8 @@ pub struct SurfaceContext {
     pub style: SurfaceStyle,
     /// 只读操作系统透明效果策略信号（Windows `EnableTransparency` 等）。
     pub system_transparency_enabled: bool,
+    /// 全局圆角解析上下文（控制圆角半径缩放、直角归零与超椭圆曲率指数）。
+    pub corner: CornerContext,
 }
 
 impl Default for SurfaceContext {
@@ -32,7 +34,17 @@ impl Default for SurfaceContext {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
+            corner: CornerContext::default(),
         }
+    }
+}
+
+impl SurfaceContext {
+    /// 链式设置全局圆角解析上下文。
+    #[must_use]
+    pub const fn with_corner(mut self, corner: CornerContext) -> Self {
+        self.corner = corner;
+        self
     }
 }
 
@@ -200,9 +212,10 @@ impl SurfaceChrome {
             .max(0.0);
         let shadow = (self.elevation_shadow * recipe.shadow_scale).max(0.0);
 
+        let resolved_corner = ctx.corner.resolve_radii(self.corner_radii, false);
         let mut base = instance(
             self.rect,
-            self.corner_radii,
+            resolved_corner.radii,
             fill_token,
             border_token,
             border_width,
@@ -211,14 +224,15 @@ impl SurfaceChrome {
             SubElement::Background,
             self.z,
         );
+        base.set_corner_n(resolved_corner.corner_n);
         base.z_and_opacity =
             GpuPrimitiveInstance::pack_z_opacity(self.z, recipe.fill_opacity.clamp(0.0, 1.0));
         primitives.push(base);
 
         // `Acrylic` 风格下的 `Card` 附加 1px 顶部微高光描边，提升透底薄纱的边缘层次感。
         if recipe.top_highlight_token != Token::NONE {
-            let inset_left = self.corner_radii[0].max(0.0);
-            let inset_right = self.corner_radii[1].max(0.0);
+            let inset_left = resolved_corner.radii[0].max(0.0);
+            let inset_right = resolved_corner.radii[1].max(0.0);
             let highlight_w = (self.rect.size.x - inset_left - inset_right).max(0.0);
             if highlight_w > 0.0 {
                 let highlight_rect = Rect::new(
@@ -227,7 +241,7 @@ impl SurfaceChrome {
                     highlight_w,
                     1.0,
                 );
-                primitives.push(instance(
+                let mut highlight = instance(
                     highlight_rect,
                     [0.0; 4],
                     recipe.top_highlight_token,
@@ -237,7 +251,9 @@ impl SurfaceChrome {
                     PrimType::RoundedRect,
                     SubElement::Border,
                     self.z,
-                ));
+                );
+                highlight.set_corner_n(resolved_corner.corner_n);
+                primitives.push(highlight);
             }
         }
 
@@ -246,7 +262,11 @@ impl SurfaceChrome {
                 if let Some(blur) = recipe.effective_blur_radius() {
                     req.blur = blur;
                 }
-                backdrop = Some(req.with_corner_radii(self.corner_radii).with_z(self.z));
+                backdrop = Some(
+                    req.with_corner_radii(resolved_corner.radii)
+                        .with_corner_n(resolved_corner.corner_n)
+                        .with_z(self.z),
+                );
             }
         }
 
@@ -302,6 +322,7 @@ mod tests {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Flat,
             system_transparency_enabled: true,
+            ..SurfaceContext::default()
         });
         assert!(flat.backdrop.is_none());
         assert_eq!(flat.primitives.len(), 1);
@@ -312,6 +333,7 @@ mod tests {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: false,
+            ..SurfaceContext::default()
         });
         assert!(degraded.backdrop.is_none());
         assert_eq!(degraded.primitives[0].opacity(), 1.0);

@@ -43,7 +43,7 @@ pub use focus::{
 pub use hit::{
     ClipRect, DEBUG_LAYER, HitRegion, PORTAL_LAYER, ResizeEdge, Shape, UI_LAYER, pick, pick_index,
     pick_stack, point_in_obb, point_in_polygon, point_in_rotated_rect, resize_edge,
-    rounded_rect_sdf,
+    rounded_rect_sdf, superellipse_rect_sdf,
 };
 pub use keymap::{KeyBinding, KeyChord, KeyName, Keymap};
 pub use pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};

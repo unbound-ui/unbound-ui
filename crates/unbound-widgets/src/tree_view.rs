@@ -1968,7 +1968,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     // 行命中区位于 `desc.z + 1`，严格高于视口背景（`desc.z`），低于展开箭头（`desc.z + 2`）与滚动条（`desc.z + 5`）。
     let hit = (!disabled).then(|| {
         HitRegion::new(row.row.id, CONTROL_LAYER, u32::from(row_z), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4] })
+            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let mut a11y = A11yNode::new(Role::TreeItem, "", rect)

@@ -604,6 +604,7 @@ pub fn emit_multi_split(
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
             .with_shape(Shape::Rounded {
                 radii: [desc.radius; 4],
+                corner_n: 2.0,
             })
             .with_cursor(cursor)
     });

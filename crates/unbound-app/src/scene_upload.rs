@@ -75,6 +75,7 @@ pub fn collect_backdrops_for_theme(
                 luminosity_opacity,
                 noise_opacity,
                 saturation,
+                corner_n: b.corner_n,
             })
         })
         .collect()

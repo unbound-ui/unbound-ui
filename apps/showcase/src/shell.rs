@@ -124,7 +124,7 @@ const LANG_MENU_WIDTH: f32 = 148.0;
 /// 标题栏窗口缩放下拉菜单的面板最小宽度（绘制与无障碍语义节点共用）。
 const ZOOM_MENU_WIDTH: f32 = 132.0;
 
-/// 编译期完备性门禁：验证侧边栏 100% 覆盖全部 `PageId::ALL`（27 页）、全部 `WidgetCatalogId::ALL`（109 组件）以及 `PageId::Systems` 覆盖全部 21 个引擎子系统。
+/// 编译期完备性门禁：验证侧边栏 100% 覆盖全部 `PageId::ALL`（30 页）、全部 `WidgetCatalogId::ALL`（109 组件）以及 `PageId::Systems` 覆盖全部 21 个引擎子系统。
 const _: () = {
     let mut page_idx = 0;
     while page_idx < PageId::ALL.len() {
@@ -4175,6 +4175,18 @@ impl GalleryApp {
                 );
                 // 缓动演示的预设分段控件将引擎的标准曲线加载到交互式编辑器中。
                 //
+                if PageId::from_index(page as usize) == PageId::Corners && card == 0 && knob == 0 {
+                    let synced_n = match option {
+                        1 => Some(unbound_math::CORNER_N_BEVEL),
+                        2 => Some(unbound_math::CORNER_N_ROUND),
+                        3 => Some(unbound_math::CORNER_N_XIAOMI),
+                        4 => Some(unbound_math::CORNER_N_IOS_SQUIRCLE),
+                        _ => None,
+                    };
+                    if let Some(n) = synced_n {
+                        self.state.set_knob(PageId::Corners, 0, 1, n);
+                    }
+                }
                 if PageId::from_index(page as usize) == PageId::Springs && card == 1 && knob == 0 {
                     let bezier = match option {
                         0 => CubicBezier::EASE,
@@ -4776,6 +4788,19 @@ impl GalleryApp {
                     }
                 }
             }
+            PageId::Corners => {
+                if card == 1 && part == pages::corners::PART_APPLY_GLOBAL {
+                    let knobs = PageId::Corners.examples()[1].knobs;
+                    let preset_idx =
+                        self.state.knob(PageId::Corners, 1, 0, &knobs[0]).round() as usize;
+                    let scale_idx =
+                        self.state.knob(PageId::Corners, 1, 1, &knobs[1]).round() as usize;
+                    let custom_n = self.state.settings_state.appearance.corner.custom_n;
+                    self.state.settings_state.appearance.corner =
+                        pages::corners::wall_settings_from_knobs(preset_idx, scale_idx, custom_n);
+                    self.state.bump();
+                }
+            }
             PageId::Backdrop => {
                 if card == 0 {
                     // 部件编号由后景页定义：材质行 `1..=6`，来源行 `7..=9`。
@@ -5217,6 +5242,9 @@ impl GalleryApp {
                 let page_id = PageId::from_index(page as usize);
                 self.state
                     .set_knob(page_id, card as usize, knob as usize, value);
+                if page_id == PageId::Corners && card == 0 && knob == 1 {
+                    self.state.set_knob(PageId::Corners, 0, 0, 5.0);
+                }
                 if page_id == PageId::Springs && card == 0 && knob <= 1 {
                     if knob == 0 {
                         self.state.demo.spring.stiffness = value.max(1.0);

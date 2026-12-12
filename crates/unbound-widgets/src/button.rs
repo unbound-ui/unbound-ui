@@ -376,7 +376,7 @@ impl ButtonDesc {
     #[must_use]
     pub fn compact(mut self) -> Self {
         self.size = ButtonSize::Sm;
-        self.radius = unbound_theme::typography::geometry::CONTROL_RADIUS;
+        self.radius = unbound_theme::CornerRole::Control.base_radius();
         self.font_size = 12.5;
         self.shadow = 0.0;
         self
@@ -403,7 +403,7 @@ impl ButtonDesc {
             .with_variant(ButtonVariant::Subtle)
             .with_size(ButtonSize::Sm)
             .with_shadow(0.0)
-            .with_radius(unbound_theme::typography::geometry::CONTROL_RADIUS)
+            .with_radius(unbound_theme::CornerRole::Control.base_radius())
             .with_font_size(12.5)
             .left_align()
             .selected(active)
@@ -536,7 +536,7 @@ impl ButtonDesc {
             .with_variant(ButtonVariant::Subtle)
             .with_size(ButtonSize::Sm)
             .with_shadow(0.0)
-            .with_radius(unbound_theme::typography::geometry::CONTROL_RADIUS)
+            .with_radius(unbound_theme::CornerRole::Control.base_radius())
             .with_font_size(12.0)
     }
 
@@ -1097,7 +1097,7 @@ pub fn emit_button_with_tokens(
 
     let hit = (!blocked).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
-            .with_shape(Shape::Rounded { radii })
+            .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let mut a11y = A11yNode::new(Role::Button, desc.label.clone(), rect)

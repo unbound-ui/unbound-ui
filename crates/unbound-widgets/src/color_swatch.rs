@@ -133,7 +133,7 @@ pub fn emit_color_swatch(node: u64, desc: &ColorSwatchDesc, control: ControlStat
 
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
-            .with_shape(Shape::Rounded { radii: [radius; 4] })
+            .with_shape(Shape::Rounded { radii: [radius; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let mut a11y = A11yNode::new(Role::Button, desc.label.clone(), desc.rect)

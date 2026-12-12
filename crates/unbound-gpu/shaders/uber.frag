@@ -37,7 +37,7 @@ layout(location = 0) out vec4 out_color;
 // 第 0..2 位为子元素顺序，同时用于构成 64 位排序键的低字节。`FLAG_*` 位定义在
 // `common.glsl` 中，因为顶点着色器也需要 `FLAG_MSDF`。
 
-float clip_slot_coverage(vec4 rect, uvec2 radii_packed) {
+float clip_slot_coverage(vec4 rect, uvec2 radii_packed, float slot_corner_n) {
     vec2 center_rel = v_chunk_base + rect.xy;
     vec2 half_size = rect.zw;
     // 退化的“无限大”矩形为空操作：直接跳过 SDF 计算。
@@ -56,7 +56,8 @@ float clip_slot_coverage(vec4 rect, uvec2 radii_packed) {
             half_size = (max_s - min_s) * (0.5 / scale);
         }
     }
-    float sd = sd_rounded_box(v_rel - center_rel, half_size, unpack_radii(radii_packed));
+    float cn = (slot_corner_n > 0.0) ? slot_corner_n : 2.0;
+    float sd = sd_superellipse_box(v_rel - center_rel, half_size, unpack_radii(radii_packed), cn);
     // 世界空间单位下的抗锯齿宽度：varying 的导数给出每像素对应的世界单位，
     // 使边缘在任意缩放下恒为 1 像素宽。
     float aa = max(fwidth(v_rel.x), fwidth(v_rel.y));
@@ -663,6 +664,7 @@ vec4 evaluate_extended_inspector(vec4 sampled, vec4 raw_texel, InspectorParams e
 void main() {
     uint type_flags = v_tokens.z;
     uint prim_type = type_flags & 0xFFu;
+    float corner_n = unpack_corner_n(type_flags);
     uint flags = (type_flags >> 16) & 0xFFFFu;
     uint clip_idx = v_tokens.w;
 
@@ -686,7 +688,7 @@ void main() {
     // 二值硬边 SDF 裁剪 `step(sd, 0.0)`，避免旋转/仿射图元在屏幕 AABB 外角溢出条纹。
     bool is_glyph = prim_type == PRIM_GLYPH || prim_type == PRIM_GLYPH_COLOR;
     bool is_no_aa_image = prim_type == PRIM_IMAGE && (flags & FLAG_NO_AA) != 0u;
-    float sd = sd_rounded_box(p - center, half_size, v_radii);
+    float sd = sd_superellipse_box(p - center, half_size, v_radii, corner_n);
     float self_alpha = is_glyph
         ? 1.0
         : (is_no_aa_image ? step(sd, 0.0) : coverage_from_sd(sd, aa));
@@ -700,7 +702,11 @@ void main() {
     float shadow_alpha = 0.0;
     if (v_shadow > 0.0 && !is_inner_shadow) {
         float sigma = max(v_shadow * 0.5, 0.5);
-        shadow_alpha = box_shadow_alpha(sd, sigma) * theme_color(SHADOW_TOKEN).a;
+        // 高 n 超椭圆远场易出现对角线折痕，阴影距离场将超椭圆指数封顶至 4.5。
+        float sd_shadow = (corner_n > 4.5)
+            ? sd_superellipse_box(p - center, half_size, v_radii, 4.5)
+            : sd;
+        shadow_alpha = box_shadow_alpha(sd_shadow, sigma) * theme_color(SHADOW_TOKEN).a;
         // 绝不加深内部区域：虽然填充层会合成在上方，但阴影透出半透明填充会显得发脏。
         shadow_alpha *= 1.0 - self_alpha;
     }
@@ -1017,11 +1023,37 @@ void main() {
         surface = vec4(fill.rgb, fill.a * cov);
     } else if (prim_type == PRIM_CONCAVE_CORNER) {
         // 外凹圆角：实例矩形为 r × r，`v_radii.xy` 存放圆心局部坐标，`v_radii.z` 存放半径 r。
-        float radius = max(v_radii.z, 0.001);
-        float sd_concave = radius - length(v_local - v_radii.xy);
-        float aa_corner = max(fwidth(sd_concave), 1e-4);
-        float cov = coverage_from_sd(sd_concave, aa_corner);
-        surface = vec4(fill.rgb, fill.a * cov);
+        // 当半径退化为 0（直角折叠）时直接将覆盖率归零，不产生残留像素。
+        if (v_radii.z <= 1e-4) {
+            surface = vec4(fill.rgb, 0.0);
+        } else {
+            float radius = v_radii.z;
+            vec2 d_corner = v_local - v_radii.xy;
+            float sd_concave;
+            if (corner_n <= 0.0 || abs(corner_n - 2.0) < 1e-3) {
+                sd_concave = radius - length(d_corner);
+            } else {
+                float nc = clamp(corner_n, 1.0, 10.0);
+                vec2 u = abs(d_corner) / radius;
+                float m = max(u.x, u.y);
+                if (m <= 1e-6) {
+                    sd_concave = radius;
+                } else {
+                    vec2 t = u / m;
+                    float sum_t = pow(max(t.x, 0.0), nc) + pow(max(t.y, 0.0), nc);
+                    float norm_t = pow(max(sum_t, 1e-12), 1.0 / nc);
+                    float l = m * norm_t;
+                    vec2 grad = (nc <= 1.0001)
+                        ? vec2(1.0)
+                        : pow(max(t / max(norm_t, 1e-6), vec2(1e-6)), vec2(nc - 1.0));
+                    float g = length(grad);
+                    sd_concave = radius * (1.0 - l) / max(g, 1e-4);
+                }
+            }
+            float aa_corner = max(fwidth(sd_concave), 1e-4);
+            float cov = coverage_from_sd(sd_concave, aa_corner);
+            surface = vec4(fill.rgb, fill.a * cov);
+        }
     } else if (prim_type == PRIM_TRIANGLE) {
         // 任意填充三角形：内部共享边采用严格左上角半平面归属规则（零缝隙、零双重混合），
         // 外轮廓边（`pl.flags` 低 3 位标记）使用 1px 解析抗锯齿。
@@ -1062,7 +1094,16 @@ void main() {
         float inv_scale = 1.0 / max(pc.camera_zoom * pc.dpi_scale, 1e-5);
         float bw = v_border_pad.x > 0.0 ? v_border_pad.x : inv_scale;
         float outer = self_alpha;
-        float inner = coverage_from_sd(sd + bw, aa);
+        // 非标准圆弧且边框较粗时使用缩进超椭圆内轮廓，避免纯距离偏移带来的角部厚薄不均。
+        float inner_sd = (bw > 1.5 && abs(corner_n - 2.0) >= 0.05)
+            ? sd_superellipse_box(
+                  p - center,
+                  max(half_size - vec2(bw), vec2(0.0)),
+                  max(v_radii - vec4(bw), vec4(0.0)),
+                  corner_n
+              )
+            : (sd + bw);
+        float inner = coverage_from_sd(inner_sd, aa);
         float ring = clamp(outer - inner, 0.0, 1.0);
         surface = vec4(stroke.rgb, stroke.a * ring);
     } else if (v_border_pad.x > 0.0) {
@@ -1071,7 +1112,16 @@ void main() {
         // 外环覆盖率为 `self_alpha - inner_a` 而非 `1 - inner_a`：在图元外部 `inner_a` 为 0，
         // `1 - inner_a` 会把边框颜色涂满矩形周围的整个区域。
         vec4 border = resolve_color(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u);
-        float inner_a = coverage_from_sd(sd + v_border_pad.x, aa);
+        float bw = v_border_pad.x;
+        float inner_sd = (bw > 1.5 && abs(corner_n - 2.0) >= 0.05)
+            ? sd_superellipse_box(
+                  p - center,
+                  max(half_size - vec2(bw), vec2(0.0)),
+                  max(v_radii - vec4(bw), vec4(0.0)),
+                  corner_n
+              )
+            : (sd + bw);
+        float inner_a = coverage_from_sd(inner_sd, aa);
         float fill_a = surface.a * inner_a;
         float border_a = border.a * max(self_alpha - inner_a, 0.0);
         float a = fill_a + border_a;
@@ -1086,7 +1136,10 @@ void main() {
     // 子元素排序会将其绘制在内容之上。
     if (is_inner_shadow && !is_glyph) {
         float sigma = max(v_shadow * 0.5, 0.5);
-        float inner_a = (1.0 - box_shadow_alpha(sd, sigma)) * self_alpha;
+        float sd_shadow = (corner_n > 4.5)
+            ? sd_superellipse_box(p - center, half_size, v_radii, 4.5)
+            : sd;
+        float inner_a = (1.0 - box_shadow_alpha(sd_shadow, sigma)) * self_alpha;
         surface = vec4(fill.rgb, fill.a * inner_a);
     }
 
@@ -1110,8 +1163,8 @@ void main() {
     if (clip_idx != CLIP_NONE) {
         ClipBuf clips = ClipBuf(pc.clips_bda);
         ClipNode c = clips.c[clip_idx];
-        alpha *= clip_slot_coverage(c.rounded0, c.radii0);
-        alpha *= clip_slot_coverage(c.rounded1, c.radii1);
+        alpha *= clip_slot_coverage(c.rounded0, c.radii0, c.corner_n.x);
+        alpha *= clip_slot_coverage(c.rounded1, c.radii1, c.corner_n.y);
     }
 
     alpha *= opacity;

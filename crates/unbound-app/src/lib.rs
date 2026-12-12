@@ -1928,6 +1928,10 @@ pub struct AppContext {
     pub transparency_enabled: bool,
     /// 全局表面材质风格（默认 [`unbound_theme::SurfaceStyle::Acrylic`]，ADR-0085）。
     pub surface_style: unbound_theme::SurfaceStyle,
+    /// 全局圆角系统偏好设置（曲率预设、全局半径尺度与自定义超椭圆指数）。
+    pub corner_settings: unbound_theme::CornerSettings,
+    /// 应用通过 [`Self::set_corner_settings`] 或 [`Self::set_corner_preference`] 排队的原生窗口圆角偏好变更。
+    pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
     pub active_title_bar_height: f32,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
@@ -2178,6 +2182,8 @@ impl AppContext {
             backdrop_active: false,
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
+            corner_settings: unbound_theme::CornerSettings::default(),
+            pending_corner_preference: None,
             active_title_bar_height: 0.0,
             window_fullscreen: false,
             window_occluded: false,
@@ -3369,13 +3375,57 @@ impl AppContext {
         self.surface_style
     }
 
-    /// 构造当前帧的表面材质解析上下文（ADR-0085）。
+    /// 设置全局圆角系统偏好；当设置发生变化时自动映射 [`unbound_theme::WindowCornerTier`] 并入队原生窗口圆角偏好。
+    pub fn set_corner_settings(&mut self, settings: unbound_theme::CornerSettings) {
+        if self.corner_settings != settings {
+            self.corner_settings = settings;
+            let pref = match settings.window_corner_tier() {
+                unbound_theme::WindowCornerTier::DoNotRound => {
+                    unbound_platform::WindowCornerPreference::DoNotRound
+                }
+                unbound_theme::WindowCornerTier::RoundSmall => {
+                    unbound_platform::WindowCornerPreference::RoundSmall
+                }
+                unbound_theme::WindowCornerTier::Round => {
+                    unbound_platform::WindowCornerPreference::Round
+                }
+            };
+            self.pending_corner_preference = Some(pref);
+        }
+    }
+
+    /// 读取当前全局圆角系统偏好设置。
+    #[must_use]
+    pub const fn corner_settings(&self) -> unbound_theme::CornerSettings {
+        self.corner_settings
+    }
+
+    /// 构造当前帧的全局圆角解析上下文。
+    #[must_use]
+    pub const fn corner_context(&self) -> unbound_theme::CornerContext {
+        unbound_theme::CornerContext::new(self.corner_settings)
+    }
+
+    /// 显式入队原生窗口圆角偏好（由窗口运行器同步至 `NativeWindow::set_corner_preference`）。
+    pub fn set_corner_preference(&mut self, preference: unbound_platform::WindowCornerPreference) {
+        self.pending_corner_preference = Some(preference);
+    }
+
+    /// 取出待同步至原生窗口的圆角偏好变更。
+    pub fn take_pending_corner_preference(
+        &mut self,
+    ) -> Option<unbound_platform::WindowCornerPreference> {
+        self.pending_corner_preference.take()
+    }
+
+    /// 构造当前帧的表面材质解析上下文（ADR-0085，同步携带当前 [`unbound_theme::CornerContext`]）。
     #[must_use]
     pub const fn surface_context(&self) -> unbound_widgets::SurfaceContext {
         unbound_widgets::SurfaceContext {
             theme: self.theme,
             style: self.surface_style,
             system_transparency_enabled: self.transparency_enabled,
+            corner: self.corner_context(),
         }
     }
 
@@ -10498,7 +10548,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(padding))
             .gap(gap)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::SURFACE_SUNKEN.raw()))
             .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 1.0);
         desc.flex_shrink = 0.0;
@@ -10522,7 +10572,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(20.0))
             .gap(14.0)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
         card_desc.flex_shrink = 0.0;
@@ -10965,7 +11015,7 @@ impl<'a> ViewBuilder<'a> {
         };
         let radius = desc
             .radius
-            .max(unbound_theme::typography::geometry::CARD_RADIUS);
+            .max(unbound_theme::CornerRole::Card.base_radius());
         let mut node_desc = RawNodeDesc::container()
             .column()
             .width(width_dim)
@@ -11037,7 +11087,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(padding))
             .gap(gap)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
         desc.flex_shrink = 0.0;
@@ -11058,7 +11108,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(padding))
             .gap(gap)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::SURFACE_SUNKEN.raw()))
             .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 1.0);
         desc.flex_shrink = 0.0;
@@ -11083,7 +11133,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(0.0))
             .gap(0.0)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
         desc.flex_shrink = 0.0;
@@ -11353,7 +11403,7 @@ impl<'a> ViewBuilder<'a> {
                         .row()
                         .align(unbound_abi::Align::Center)
                         .padding(unbound_abi::Edges::ltrb(4.0, 2.0, 4.0, 2.0))
-                        .radius(unbound_theme::typography::geometry::CONTROL_RADIUS)
+                        .radius(unbound_theme::CornerRole::Control.base_radius())
                         .flags(NodeFlags::INTERACTIVE);
                     seg_desc.flex_shrink = 0.0;
                     if is_pressed {
@@ -11419,7 +11469,7 @@ impl<'a> ViewBuilder<'a> {
             .align(unbound_abi::Align::Center)
             .padding(unbound_abi::Edges::ltrb(0.0, 0.0, 12.0, 0.0))
             .gap(9.0)
-            .radius(unbound_theme::typography::geometry::NAV_RADIUS)
+            .radius(unbound_theme::CornerRole::Nav.base_radius())
             .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
         item_desc.min_width = Dim::px(0.0);
         item_desc.flex_shrink = 0.0;
@@ -11543,7 +11593,7 @@ impl<'a> ViewBuilder<'a> {
             .align(unbound_abi::Align::Center)
             .padding(unbound_abi::Edges::ltrb(16.0, 12.0, 16.0, 12.0))
             .gap(16.0)
-            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(bg_token.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0)
             .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);

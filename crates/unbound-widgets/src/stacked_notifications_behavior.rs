@@ -238,6 +238,7 @@ pub fn emit_stacked_notifications_behavior_with_shaper<
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(
                 Shape::Rounded {
                     radii: [CARD_RADIUS; 4],
+                    corner_n: 2.0,
                 },
             )
         }),

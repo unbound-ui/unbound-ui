@@ -516,7 +516,7 @@ pub fn emit_orientation_gizmo_3d(
                     u32::from(dot_z),
                     hit_rect,
                 )
-                .with_shape(Shape::Rounded { radii: [hit_r; 4] })
+                .with_shape(Shape::Rounded { radii: [hit_r; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer),
             );
         }

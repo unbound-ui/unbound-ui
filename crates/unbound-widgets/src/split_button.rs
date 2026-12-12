@@ -333,6 +333,7 @@ pub fn emit_split_button_with_glyphs(
             HitRegion::new(action_node, BUTTON_LAYER, u32::from(z + 4), main_rect)
                 .with_shape(Shape::Rounded {
                     radii: [desc.radius; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer),
         );
@@ -340,6 +341,7 @@ pub fn emit_split_button_with_glyphs(
             HitRegion::new(arrow_node, BUTTON_LAYER, u32::from(z + 4), arrow_rect)
                 .with_shape(Shape::Rounded {
                     radii: [desc.radius; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer),
         );
@@ -347,6 +349,7 @@ pub fn emit_split_button_with_glyphs(
             HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
                     radii: [desc.radius; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer),
         );

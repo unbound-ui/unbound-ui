@@ -275,7 +275,7 @@ pub fn emit_checkbox(
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4] })
+            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
     let mut a11y = A11yNode::new(Role::CheckBox, desc.label.clone(), desc.rect)

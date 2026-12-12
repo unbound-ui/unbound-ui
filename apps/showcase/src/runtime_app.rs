@@ -896,10 +896,13 @@ impl Application for GalleryApp {
                 kind.default_window_config(self.state.locale),
             ));
         }
-        // 同步主题与语言状态回运行时上下文。
+        // 同步主题、语言与全局圆角设置回运行时上下文。
         let theme_kind = crate::theme::kind(self.state.theme.is_dark());
         if ctx.theme != theme_kind {
             ctx.theme = theme_kind;
+        }
+        if ctx.corner_settings() != self.state.settings_state.appearance.corner {
+            ctx.set_corner_settings(self.state.settings_state.appearance.corner);
         }
         // 同步 3D 视口注册、网格上传、相机、着色参数、渲染缩放与离页注销指令。
         self.sync_viewport_3d_ops(ctx);

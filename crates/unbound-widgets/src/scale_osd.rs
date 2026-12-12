@@ -902,6 +902,7 @@ pub fn emit_scale_osd(
             HitRegion::new(node, PORTAL_LAYER, 0, rect)
                 .with_shape(Shape::Rounded {
                     radii: [pill_radius; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Default),
         );
@@ -920,6 +921,7 @@ pub fn emit_scale_osd(
                 HitRegion::new(out_id, PORTAL_LAYER, 1, out_r)
                     .with_shape(Shape::Rounded {
                         radii: [btn_radius; 4],
+                        corner_n: 2.0,
                     })
                     .with_cursor(CursorKind::Pointer),
                 out_a11y,
@@ -939,6 +941,7 @@ pub fn emit_scale_osd(
                 HitRegion::new(reset_id, PORTAL_LAYER, 1, reset_r)
                     .with_shape(Shape::Rounded {
                         radii: [reset_radius; 4],
+                        corner_n: 2.0,
                     })
                     .with_cursor(CursorKind::Pointer),
                 reset_a11y,
@@ -962,6 +965,7 @@ pub fn emit_scale_osd(
                 HitRegion::new(in_id, PORTAL_LAYER, 1, in_r)
                     .with_shape(Shape::Rounded {
                         radii: [btn_radius; 4],
+                        corner_n: 2.0,
                     })
                     .with_cursor(CursorKind::Pointer),
                 in_a11y,

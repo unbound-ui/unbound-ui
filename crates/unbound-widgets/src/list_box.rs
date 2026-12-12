@@ -444,6 +444,7 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
                     radii: [LIST_BOX_RADIUS; 4],
+                    corner_n: 2.0,
                 })
                 .with_cursor(CursorKind::Pointer)
         }),

@@ -357,7 +357,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             .gap(if narrow { 8.0 } else { 2.0 });
         if highlighted {
             row_desc = row_desc
-                .radius(geo::CARD_RADIUS)
+                .radius(unbound_theme::CornerRole::Card.base_radius())
                 .border(u32::from(unbound_theme::Token::PRIMARY.raw()), 1.5);
         }
         row_desc.min_width = Dim::px(0.0);
@@ -492,7 +492,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             .gap(if narrow { 8.0 } else { 2.0 });
         if highlighted {
             row_desc = row_desc
-                .radius(geo::CARD_RADIUS)
+                .radius(unbound_theme::CornerRole::Card.base_radius())
                 .border(u32::from(unbound_theme::Token::PRIMARY.raw()), 1.5);
         }
         row_desc.min_width = Dim::px(0.0);
@@ -997,7 +997,7 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
             .justify(Justify::Center)
             .padding(unbound_abi::Edges::ltrb(left_pad, 12.0, 9.0, 12.0))
             .gap(2.0)
-            .radius(geo::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(bg_token.raw()))
             .border(u32::from(border_token.raw()), 1.0)
             .flags(NodeFlags::INTERACTIVE)
@@ -1795,7 +1795,7 @@ impl<'a> ViewBuilder<'a> {
         use unbound_theme::typography::geometry as geo;
 
         let card_key = mix_key(key, 0xe49a_ca2d);
-        let card_radius = geo::CARD_RADIUS;
+        let card_radius = unbound_theme::CornerRole::Card.base_radius();
 
         let available_width = self
             .widget_rect(card_key)

@@ -451,7 +451,7 @@ impl<'a> ViewBuilder<'a> {
             .gap(10.0);
         if desc.highlighted {
             outer_desc = outer_desc
-                .radius(geo::CARD_RADIUS)
+                .radius(unbound_theme::CornerRole::Card.base_radius())
                 .border(u32::from(Token::PRIMARY.raw()), 1.5);
         }
         outer_desc.flex_shrink = 0.0;
@@ -627,7 +627,7 @@ impl<'a> ViewBuilder<'a> {
                 .height(Dim::px(desc.media_height))
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .radius(geo::CARD_RADIUS)
+                .radius(unbound_theme::CornerRole::Card.base_radius())
                 .fill_token(u32::from(Token::CARD_BG.raw()))
                 .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
             media_desc.flex_shrink = 0.0;
@@ -771,7 +771,7 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 12.0
             })
-            .radius(geo::CARD_RADIUS)
+            .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(Token::CARD_BG.raw()))
             .border(
                 u32::from(if desc.highlighted {

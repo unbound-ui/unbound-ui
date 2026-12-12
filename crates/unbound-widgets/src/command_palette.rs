@@ -696,6 +696,7 @@ pub fn emit_command_row(
         HitRegion::new(command.id, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
                 radii: [ROW_RADIUS; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });

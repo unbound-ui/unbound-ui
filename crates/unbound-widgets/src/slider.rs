@@ -535,13 +535,15 @@ pub fn emit_slider(
             tokens.track
         },
         z,
-    ));
+    )
+    .with_corner_exempt());
     primitives.push(surface(
         desc.fill_rect(),
         desc.track_height * 0.5,
         fill_slot(state, tokens),
         z,
-    ));
+    )
+    .with_corner_exempt());
 
     if desc.show_ticks {
         for ratio in desc.tick_ratios() {
@@ -573,40 +575,46 @@ pub fn emit_slider(
         tokens.thumb_border
     };
     let thumb = desc.thumb_rect();
-    primitives.push(outlined(
-        thumb,
-        desc.thumb_size * 0.5,
-        Token::SLIDER_THUMB_DISK,
-        thumb_border,
-        1.0,
-        0.0,
-        z,
-    ));
-    let dot = Rect::new(
-        thumb.origin.x + (thumb.size.x - SLIDER_THUMB_DOT) * 0.5,
-        thumb.origin.y + (thumb.size.y - SLIDER_THUMB_DOT) * 0.5,
-        SLIDER_THUMB_DOT,
-        SLIDER_THUMB_DOT,
-    );
-    primitives.push(surface(dot, SLIDER_THUMB_DOT * 0.5, thumb_fill, z));
-
-    if let Some(start) = desc.range_start_thumb_rect() {
-        primitives.push(outlined(
-            start,
+    primitives.push(
+        outlined(
+            thumb,
             desc.thumb_size * 0.5,
             Token::SLIDER_THUMB_DISK,
             thumb_border,
             1.0,
             0.0,
             z,
-        ));
+        )
+        .with_corner_exempt(),
+    );
+    let dot = Rect::new(
+        thumb.origin.x + (thumb.size.x - SLIDER_THUMB_DOT) * 0.5,
+        thumb.origin.y + (thumb.size.y - SLIDER_THUMB_DOT) * 0.5,
+        SLIDER_THUMB_DOT,
+        SLIDER_THUMB_DOT,
+    );
+    primitives.push(surface(dot, SLIDER_THUMB_DOT * 0.5, thumb_fill, z).with_corner_exempt());
+
+    if let Some(start) = desc.range_start_thumb_rect() {
+        primitives.push(
+            outlined(
+                start,
+                desc.thumb_size * 0.5,
+                Token::SLIDER_THUMB_DISK,
+                thumb_border,
+                1.0,
+                0.0,
+                z,
+            )
+            .with_corner_exempt(),
+        );
         let ring = Rect::new(
             start.origin.x + (start.size.x - SLIDER_THUMB_DOT) * 0.5,
             start.origin.y + (start.size.y - SLIDER_THUMB_DOT) * 0.5,
             SLIDER_THUMB_DOT,
             SLIDER_THUMB_DOT,
         );
-        primitives.push(surface(ring, SLIDER_THUMB_DOT * 0.5, thumb_fill, z));
+        primitives.push(surface(ring, SLIDER_THUMB_DOT * 0.5, thumb_fill, z).with_corner_exempt());
     }
 
     if desc.show_value_tooltip {
@@ -639,19 +647,23 @@ pub fn emit_slider(
 
     // 焦点环始终输出：焦点变化仅改变其不透明度而非图元池结构，因此聚焦只是绘制变更而非重传。
     //
-    primitives.push(focus_ring(
-        thumb.inflate(3.0),
-        desc.thumb_size * 0.5 + 3.0,
-        tokens.focus_ring,
-        2.0,
-        z,
-        state.focused,
-    ));
+    primitives.push(
+        focus_ring(
+            thumb.inflate(3.0),
+            desc.thumb_size * 0.5 + 3.0,
+            tokens.focus_ring,
+            2.0,
+            z,
+            state.focused,
+        )
+        .with_corner_exempt(),
+    );
 
     let hit = (!state.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
             .with_shape(Shape::Rounded {
                 radii: [desc.thumb_size * 0.5; 4],
+                corner_n: 2.0,
             })
             .with_cursor(CursorKind::Pointer)
     });

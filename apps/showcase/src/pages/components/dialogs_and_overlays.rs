@@ -308,7 +308,10 @@ fn emit_reopen_trigger(
     );
     out.hit = (!disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4] })
+            .with_shape(Shape::Rounded {
+                radii: [4.0; 4],
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     out.a11y = Some(
@@ -944,7 +947,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             push_glyphs(&mut out, &trig_g, ink_primary, desc.z);
             out.hit = (!disabled).then(|| {
                 HitRegion::new(node, BUTTON_LAYER, u32::from(desc.z), trig_r)
-                    .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                    .with_shape(Shape::Rounded {
+                        radii: [4.0; 4],
+                        corner_n: 2.0,
+                    })
                     .with_cursor(CursorKind::Pointer)
             });
             ctx.canvas.widget_output(id, node, &out);
@@ -1001,7 +1007,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             push_glyphs(&mut out, &trig_g, Token::TEXT_PRIMARY, desc.z);
             out.hit = Some(
                 HitRegion::new(node, BUTTON_LAYER, u32::from(desc.z), trig_r)
-                    .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                    .with_shape(Shape::Rounded {
+                        radii: [4.0; 4],
+                        corner_n: 2.0,
+                    })
                     .with_cursor(CursorKind::Pointer),
             );
             ctx.canvas.widget_output(id, node, &out);

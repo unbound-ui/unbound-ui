@@ -4557,6 +4557,7 @@ mod tests {
             theme: unbound_theme::ThemeKind::Dark,
             style: crate::SurfaceStyle::Flat,
             system_transparency_enabled: true,
+            corner: unbound_theme::CornerContext::default(),
         });
         flat_col.push(91, compact_out.output);
         assert!(flat_col.backdrops.is_empty());
