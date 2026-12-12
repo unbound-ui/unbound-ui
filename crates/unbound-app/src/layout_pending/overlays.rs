@@ -439,7 +439,7 @@ impl<A: Application> AppRuntime<A> {
         }
 
         let viewport_rect = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
-        let raster_scale = self.ctx.effective_scale;
+        let raster_scale = self.ctx.effective_scale();
         let mut text_ctx = unbound_widgets::TextCtx {
             engine: &mut self.text_engine,
             cache: &mut self.glyph_cache,

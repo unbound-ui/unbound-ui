@@ -1550,7 +1550,7 @@ mod tests {
     #[test]
     fn desc_at_auto_width_enforces_win11_quick_bar_floor_and_label_padding() {
         let mut state = ContextMenuState::new();
-        state.open_at(Vec2::new(40.0, 40.0), None);
+        state.open_at(Vec2::new(40.0, 40.0), 1, None);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
 
         // 5 项短标签快捷按钮应保底 5 * 60 + 6 * 2 = 312px。
