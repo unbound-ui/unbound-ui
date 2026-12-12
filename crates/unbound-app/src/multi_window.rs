@@ -169,6 +169,10 @@ pub struct WindowContext<A: Application> {
     screen_origin: (i32, i32),
     outer_bounds: ScreenRect,
     normal_bounds: Option<ScreenRect>,
+    /// 运行时生效的最小逻辑尺寸约束（`(0, 0)` 表示无最小限制）。
+    min_size: (u32, u32),
+    /// 运行时生效的最大逻辑尺寸约束（`None` 表示对应轴无最大限制）。
+    max_size: (Option<u32>, Option<u32>),
     was_suspended: bool,
     /// 零窗后台常驻与托盘休眠状态机（跟踪当前窗口可见性与 `HideToTray` 恢复意图）。
     residency: crate::WindowResidencyState,
@@ -263,6 +267,8 @@ impl<A: Application> WindowContext<A> {
             screen_origin: (initial_outer_bounds.x, initial_outer_bounds.y),
             outer_bounds: initial_outer_bounds,
             normal_bounds: Some(initial_outer_bounds),
+            min_size: config.effective_min_size(),
+            max_size: config.effective_max_size(),
             was_suspended: false,
             residency: {
                 let mut residency = crate::WindowResidencyState::new();
@@ -334,6 +340,77 @@ impl<A: Application> WindowContext<A> {
     #[must_use]
     pub const fn normal_bounds(&self) -> Option<ScreenRect> {
         self.normal_bounds
+    }
+
+    /// 返回当前生效的最小逻辑尺寸约束。
+    #[must_use]
+    pub const fn min_size(&self) -> (u32, u32) {
+        self.min_size
+    }
+
+    /// 返回当前生效的最大逻辑尺寸约束（`None` 表示对应轴无限制）。
+    #[must_use]
+    pub const fn max_size(&self) -> (Option<u32>, Option<u32>) {
+        self.max_size
+    }
+
+    /// 运行时更新最小逻辑尺寸约束（`None` 表示取消限制）。
+    pub fn set_min_size(&mut self, min_size: Option<(u32, u32)>) {
+        let (w, h) = min_size.unwrap_or((0, 0));
+        self.min_size = (w, h);
+        self.config.min_width = w;
+        self.config.min_height = h;
+    }
+
+    /// 运行时更新最大逻辑尺寸约束（`None` 表示取消限制；单轴 `0` 同样视为不限制）。
+    pub fn set_max_size(&mut self, max_size: Option<(u32, u32)>) {
+        let (max_w, max_h) = match max_size {
+            Some((w, h)) => ((w > 0).then_some(w), (h > 0).then_some(h)),
+            None => (None, None),
+        };
+        self.max_size = (max_w, max_h);
+        self.config.max_width = max_w;
+        self.config.max_height = max_h;
+    }
+
+    /// 按当前窗口的 `os_scale` 与 min/max 逻辑约束将目标物理像素尺寸钳制至合法范围。
+    #[must_use]
+    pub fn clamp_physical_size(&self, width: u32, height: u32) -> (u32, u32) {
+        let scale = if self.os_scale.is_finite() && self.os_scale > 0.0 {
+            self.os_scale
+        } else {
+            1.0
+        };
+        let min_w = if self.min_size.0 > 0 {
+            ((self.min_size.0 as f32) * scale).round().max(1.0) as u32
+        } else {
+            1
+        };
+        let min_h = if self.min_size.1 > 0 {
+            ((self.min_size.1 as f32) * scale).round().max(1.0) as u32
+        } else {
+            1
+        };
+        let max_w = self
+            .max_size
+            .0
+            .filter(|&w| w > 0)
+            .map(|w| (((w as f32) * scale).round().max(1.0) as u32).max(min_w));
+        let max_h = self
+            .max_size
+            .1
+            .filter(|&h| h > 0)
+            .map(|h| (((h as f32) * scale).round().max(1.0) as u32).max(min_h));
+
+        let mut clamped_w = width.max(1).max(min_w);
+        let mut clamped_h = height.max(1).max(min_h);
+        if let Some(mw) = max_w {
+            clamped_w = clamped_w.min(mw);
+        }
+        if let Some(mh) = max_h {
+            clamped_h = clamped_h.min(mh);
+        }
+        (clamped_w, clamped_h)
     }
 
     /// 设置窗口操作系统 DPI 缩放比例并同步至内部 [`AppRuntime`]。
@@ -1792,6 +1869,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .set_waker(Arc::new(SignalWaker(Arc::clone(waker))));
         }
         let visible = config.visible;
+        ctx.runtime.sync_supports_global_window_positioning(
+            self.floating_host
+                .capabilities()
+                .supports_global_positioning,
+        );
         ctx.runtime
             .set_window_screen_origin(ctx.screen_origin(), id);
         let _ = self.registry.insert(id, ctx);
@@ -1827,6 +1909,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let mut ctx = WindowContext::new(app, &config);
         ctx.set_screen_origin((outer_rect.x, outer_rect.y));
         ctx.set_outer_bounds(outer_rect);
+        ctx.runtime.sync_supports_global_window_positioning(
+            self.floating_host
+                .capabilities()
+                .supports_global_positioning,
+        );
         ctx.runtime
             .set_window_screen_origin((outer_rect.x, outer_rect.y), id);
         if let Some(waker) = &self.waker {
@@ -1981,6 +2068,32 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.window_outer_rect(id)
     }
 
+    /// 查询指定窗口当前是否处于最大化状态。
+    #[must_use]
+    pub fn is_maximized(&self, id: WindowId) -> bool {
+        self.registry
+            .get(id)
+            .is_some_and(|ctx| ctx.runtime.is_maximized())
+    }
+
+    /// 查询指定窗口在非最大化普通状态下的物理外框矩形。
+    #[must_use]
+    pub fn window_normal_bounds(&self, id: WindowId) -> Option<ScreenRect> {
+        self.registry.get(id).and_then(WindowContext::normal_bounds)
+    }
+
+    /// 查询指定窗口当前生效的最小逻辑尺寸约束。
+    #[must_use]
+    pub fn window_min_size(&self, id: WindowId) -> Option<(u32, u32)> {
+        self.registry.get(id).map(WindowContext::min_size)
+    }
+
+    /// 查询指定窗口当前生效的最大逻辑尺寸约束（`None` 表示对应轴无限制）。
+    #[must_use]
+    pub fn window_max_size(&self, id: WindowId) -> Option<(Option<u32>, Option<u32>)> {
+        self.registry.get(id).map(WindowContext::max_size)
+    }
+
     /// Returns physical screen geometry snapshots for all registered windows in this process.
     #[must_use]
     pub fn all_window_geometries(&self) -> Vec<WindowGeometry> {
@@ -2131,6 +2244,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 在无头模式下注入平台能力矩阵（用于测试 Win32 / X11 / Wayland 降级路径）。
     pub fn set_headless_capabilities(&mut self, caps: FloatingWindowCapabilities) {
         self.floating_host.set_capabilities(caps);
+        let ids: Vec<WindowId> = self.registry.iter().map(|slot| slot.id).collect();
+        for id in ids {
+            if let Some(ctx) = self.registry.get_mut(id) {
+                ctx.runtime
+                    .sync_supports_global_window_positioning(caps.supports_global_positioning);
+            }
+        }
     }
 
     /// 在无头模式下注入多显示器工作区列表（用于测试负坐标辅屏、避让与边缘磁吸）。
@@ -4050,42 +4170,45 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
             }
             WindowCommand::SetWindowOuterRect { id, rect } => {
-                let target_rect = if self
+                let supports_global = self
                     .floating_host
                     .capabilities()
-                    .supports_global_positioning
-                    && !self.headless_work_areas.is_empty()
+                    .supports_global_positioning;
+                if self.floating_host.get(*id).is_some() {
+                    let target_rect = if supports_global && !self.headless_work_areas.is_empty() {
+                        let monitor_bounds: Vec<unbound_platform::MonitorBounds> = self
+                            .headless_work_areas
+                            .iter()
+                            .map(|m| unbound_platform::MonitorBounds {
+                                monitor_rect: m.monitor_bounds,
+                                work_area: m.work_area,
+                                scale_factor: m.scale_factor,
+                                is_primary: m.is_primary,
+                            })
+                            .collect();
+                        if unbound_platform::is_rect_contained_in_work_areas(*rect, &monitor_bounds)
+                        {
+                            *rect
+                        } else {
+                            let area = self.select_work_area_for_rect(*rect);
+                            clamp_rect_to_work_area(*rect, area.work_area)
+                        }
+                    } else {
+                        *rect
+                    };
+                    if let Some(applied) = self.floating_host.set_outer_rect(*id, target_rect) {
+                        self.geometries_dirty = true;
+                        if supports_global {
+                            let sync = self.pending_floating_live_syncs.entry(*id).or_default();
+                            sync.outer_rect = Some(applied);
+                        }
+                    }
+                } else if let Some(applied) =
+                    self.apply_headless_standard_outer_rect(*id, *rect, true, true)
                 {
-                    let area = self.select_work_area_for_rect(*rect);
-                    clamp_rect_to_work_area(*rect, area.work_area)
-                } else {
-                    *rect
-                };
-                if let Some(applied) = self.floating_host.set_outer_rect(*id, target_rect) {
-                    self.geometries_dirty = true;
-                    if self
-                        .floating_host
-                        .capabilities()
-                        .supports_global_positioning
-                    {
+                    if supports_global {
                         let sync = self.pending_floating_live_syncs.entry(*id).or_default();
                         sync.outer_rect = Some(applied);
-                    }
-                } else if let Some(target_ctx) = self.registry.get_mut(*id) {
-                    target_ctx.set_screen_origin((target_rect.x, target_rect.y));
-                    target_ctx.set_outer_bounds(target_rect);
-                    target_ctx
-                        .runtime
-                        .set_window_screen_origin((target_rect.x, target_rect.y), *id);
-                    target_ctx.runtime.set_window_outer_bounds(target_rect);
-                    self.geometries_dirty = true;
-                    if self
-                        .floating_host
-                        .capabilities()
-                        .supports_global_positioning
-                    {
-                        let sync = self.pending_floating_live_syncs.entry(*id).or_default();
-                        sync.outer_rect = Some(target_rect);
                     }
                 }
             }
@@ -4113,6 +4236,65 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             _ => {}
         }
+    }
+
+    /// 在无头模式下将标准窗外框矩形写回虚拟窗口状态，同时同步目标显示器 DPI、尺寸约束与视口。
+    fn apply_headless_standard_outer_rect(
+        &mut self,
+        id: WindowId,
+        rect: ScreenRect,
+        apply_constraints: bool,
+        update_normal_bounds: bool,
+    ) -> Option<ScreenRect> {
+        let supports_global = self
+            .floating_host
+            .capabilities()
+            .supports_global_positioning;
+        let current_bounds = self.registry.get(id)?.outer_bounds();
+        let target_x = if supports_global {
+            rect.x
+        } else {
+            current_bounds.x
+        };
+        let target_y = if supports_global {
+            rect.y
+        } else {
+            current_bounds.y
+        };
+
+        let target_scale = if !self.headless_work_areas.is_empty() {
+            let probe = ScreenRect::new(target_x, target_y, rect.width.max(1), rect.height.max(1));
+            let area = self.select_work_area_for_rect(probe);
+            let s = area.scale_factor as f32;
+            (s.is_finite() && s > 0.0).then_some(s)
+        } else {
+            None
+        };
+
+        let ctx = self.registry.get_mut(id)?;
+        if let Some(scale) = target_scale {
+            ctx.os_scale = scale;
+        }
+        let (clamped_w, clamped_h) = if apply_constraints {
+            ctx.clamp_physical_size(rect.width, rect.height)
+        } else {
+            (rect.width.max(1), rect.height.max(1))
+        };
+        let applied = ScreenRect::new(target_x, target_y, clamped_w, clamped_h);
+        ctx.set_screen_origin((applied.x, applied.y));
+        ctx.set_outer_bounds(applied);
+        ctx.runtime
+            .set_window_screen_origin((applied.x, applied.y), id);
+        ctx.runtime.set_window_outer_bounds(applied);
+        ctx.runtime.sync_physical_viewport(
+            Vec2::new(applied.width as f32, applied.height as f32),
+            ctx.os_scale,
+        );
+        if update_normal_bounds && !ctx.runtime.is_maximized() {
+            ctx.set_normal_bounds(Some(applied));
+        }
+        self.geometries_dirty = true;
+        Some(applied)
     }
 
     fn flush_floating_live_sync(&mut self, id: WindowId, window: &NativeWindow) {
@@ -4319,6 +4501,103 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     self.registry.set_visible(source_id, visible);
                 }
+                WindowCommand::SetOuterRect(rect) => {
+                    let _ = self.apply_headless_standard_outer_rect(source_id, rect, true, true);
+                }
+                WindowCommand::SetOuterPosition { x, y } => {
+                    if self
+                        .floating_host
+                        .capabilities()
+                        .supports_global_positioning
+                    {
+                        if let Some(cur) = self
+                            .registry
+                            .get(source_id)
+                            .map(WindowContext::outer_bounds)
+                        {
+                            let rect = ScreenRect::new(x, y, cur.width, cur.height);
+                            let _ = self
+                                .apply_headless_standard_outer_rect(source_id, rect, false, true);
+                        }
+                    }
+                }
+                WindowCommand::SetInnerSize { width, height } => {
+                    if let Some(cur) = self
+                        .registry
+                        .get(source_id)
+                        .map(WindowContext::outer_bounds)
+                    {
+                        let rect = ScreenRect::new(cur.x, cur.y, width, height);
+                        let _ =
+                            self.apply_headless_standard_outer_rect(source_id, rect, true, true);
+                    }
+                }
+                WindowCommand::SetMinSize(min_size) => {
+                    let current = if let Some(ctx) = self.registry.get_mut(source_id) {
+                        ctx.set_min_size(min_size);
+                        (!ctx.runtime.is_maximized()).then(|| ctx.outer_bounds())
+                    } else {
+                        None
+                    };
+                    if let Some(rect) = current {
+                        let _ =
+                            self.apply_headless_standard_outer_rect(source_id, rect, true, true);
+                    }
+                }
+                WindowCommand::SetMaxSize(max_size) => {
+                    let current = if let Some(ctx) = self.registry.get_mut(source_id) {
+                        ctx.set_max_size(max_size);
+                        (!ctx.runtime.is_maximized()).then(|| ctx.outer_bounds())
+                    } else {
+                        None
+                    };
+                    if let Some(rect) = current {
+                        let _ =
+                            self.apply_headless_standard_outer_rect(source_id, rect, true, true);
+                    }
+                }
+                WindowCommand::SetMaximized {
+                    maximized,
+                    normal_bounds,
+                } => {
+                    if maximized {
+                        let ref_rect = if let Some(ctx) = self.registry.get_mut(source_id) {
+                            let cur = ctx.outer_bounds();
+                            if let Some(nb) = normal_bounds {
+                                ctx.set_normal_bounds(Some(nb));
+                            } else if !ctx.runtime.is_maximized() {
+                                ctx.set_normal_bounds(Some(cur));
+                            }
+                            ctx.runtime.sync_window_maximized(true);
+                            Some(normal_bounds.unwrap_or(cur))
+                        } else {
+                            None
+                        };
+                        if let Some(ref_rect) = ref_rect {
+                            if !self.headless_work_areas.is_empty() {
+                                let work_area = self.select_work_area_for_rect(ref_rect).work_area;
+                                let _ = self.apply_headless_standard_outer_rect(
+                                    source_id, work_area, false, false,
+                                );
+                            }
+                        }
+                    } else {
+                        let restore_target = if let Some(ctx) = self.registry.get_mut(source_id) {
+                            ctx.runtime.sync_window_maximized(false);
+                            normal_bounds.or_else(|| ctx.normal_bounds())
+                        } else {
+                            None
+                        };
+                        if let Some(target_rect) = restore_target {
+                            let _ = self.apply_headless_standard_outer_rect(
+                                source_id,
+                                target_rect,
+                                true,
+                                true,
+                            );
+                        }
+                    }
+                }
                 WindowCommand::StartDrag
                 | WindowCommand::Minimize
                 | WindowCommand::ToggleMaximize
@@ -4327,9 +4606,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 | WindowCommand::BeginExternalDrag(_)
                 | WindowCommand::SetImeCursorArea { .. }
                 | WindowCommand::ActivateForeground
-                | WindowCommand::SetOuterPosition { .. }
-                | WindowCommand::SetInnerSize { .. }
-                | WindowCommand::SetMaximized(_)
                 | WindowCommand::SetWindowRegion(_)
                 | WindowCommand::SetTaskbarProgress { .. } => {}
                 WindowCommand::BeginCrossWindowDrag {
@@ -4388,6 +4664,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if self.close_window(*target) {
                 self.pending_window_close_requests.push(*target);
             }
+        }
+        if self.geometries_dirty {
+            self.sync_all_window_geometries_to_runtimes();
         }
         to_close
     }
@@ -5065,8 +5344,22 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     WindowCommand::SetInnerSize { width, height } => {
                         window.set_inner_size(width, height);
                     }
-                    WindowCommand::SetMaximized(maximized) => {
-                        window.set_maximized(maximized);
+                    WindowCommand::SetOuterRect(rect) => {
+                        window.set_outer_rect(rect);
+                    }
+                    WindowCommand::SetMinSize(min_size) => {
+                        ctx.set_min_size(min_size);
+                        window.set_min_size(min_size);
+                    }
+                    WindowCommand::SetMaxSize(max_size) => {
+                        ctx.set_max_size(max_size);
+                        window.set_max_size(max_size);
+                    }
+                    WindowCommand::SetMaximized {
+                        maximized,
+                        normal_bounds,
+                    } => {
+                        window.set_maximized_with_bounds(maximized, normal_bounds);
                     }
                     WindowCommand::SetAlwaysOnTop(topmost) => {
                         deferred_floating.push(WindowCommand::SetWindowAlwaysOnTop { id, topmost });
@@ -6729,6 +7022,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         ctx.runtime.context_mut().window_always_on_top = window.is_always_on_top();
         ctx.runtime.context_mut().window_fullscreen = window.is_fullscreen();
+        ctx.runtime
+            .sync_supports_global_window_positioning(window.supports_global_window_positioning());
 
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 

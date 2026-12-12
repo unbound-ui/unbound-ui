@@ -692,6 +692,55 @@ impl<A: Application> VirtualDesktopHarness<A> {
         &self.monitors
     }
 
+    /// 返回当前虚拟显示器列表对应的 [`unbound_platform::MonitorBounds`] 快照，可直接传入多屏拓扑求解器。
+    #[must_use]
+    pub fn monitor_bounds(&self) -> Vec<unbound_platform::MonitorBounds> {
+        self.monitors
+            .iter()
+            .map(|m| unbound_platform::MonitorBounds {
+                monitor_rect: m.monitor_bounds,
+                work_area: m.work_area,
+                scale_factor: m.scale_factor,
+                is_primary: m.is_primary,
+            })
+            .collect()
+    }
+
+    /// 在无头模式下注入平台能力矩阵（用于测试 Win32 / X11 / Wayland 能力差异与降级路径）。
+    pub fn set_capabilities(&mut self, caps: unbound_platform::FloatingWindowCapabilities) {
+        self.coordinator.set_headless_capabilities(caps);
+    }
+
+    /// 查询指定窗口当前的屏幕物理外框矩形。
+    #[must_use]
+    pub fn window_outer_rect(&self, id: WindowId) -> Option<ScreenRect> {
+        self.coordinator.window_outer_rect(id)
+    }
+
+    /// 查询指定窗口当前是否处于最大化状态。
+    #[must_use]
+    pub fn is_window_maximized(&self, id: WindowId) -> bool {
+        self.coordinator.is_maximized(id)
+    }
+
+    /// 查询指定窗口在非最大化普通状态下的物理外框矩形。
+    #[must_use]
+    pub fn window_normal_bounds(&self, id: WindowId) -> Option<ScreenRect> {
+        self.coordinator.window_normal_bounds(id)
+    }
+
+    /// 查询指定窗口当前生效的最小逻辑尺寸约束。
+    #[must_use]
+    pub fn window_min_size(&self, id: WindowId) -> Option<(u32, u32)> {
+        self.coordinator.window_min_size(id)
+    }
+
+    /// 查询指定窗口当前生效的最大逻辑尺寸约束（`None` 表示对应轴无限制）。
+    #[must_use]
+    pub fn window_max_size(&self, id: WindowId) -> Option<(Option<u32>, Option<u32>)> {
+        self.coordinator.window_max_size(id)
+    }
+
     /// 配置手势会话租约超时时长（毫秒，链式构造）。
     #[must_use]
     pub fn with_gesture_lease_timeout_ms(mut self, timeout_ms: u64) -> Self {
