@@ -17,17 +17,20 @@ use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
 use unbound_icons::FluentIcon;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    CursorKind, FocusScope, HitRegion, RovingOrientation, RovingPolicy, ScopeId, Shape,
+    TabNavigationMode,
+};
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
     MotionSettings, ReducedMotionMode, SurfaceStyle, ThemeKind, ThemePreference, Token,
     WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale, typography,
 };
-use unbound_widgets::primitive::{focus_ring, instance, outlined};
+use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
     AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat,
-    ColorPickerDesc, ColorPickerState, ControlState, PathPickerDesc, PointerPhase,
+    ColorPickerDesc, ColorPickerState, ControlState, FocusVisualSpec, PathPickerDesc, PointerPhase,
     PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc,
     Severity, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget,
     WidgetIcon, WidgetInputEvent, WidgetOutput,
@@ -1463,7 +1466,7 @@ impl UiWidget for HexColorSwatchWidget {
             255,
         ];
 
-        let mut primitives = Vec::with_capacity(4);
+        let mut primitives = Vec::with_capacity(3);
         let payloads = vec![GpuPayload::gradient_linear_rgba(
             [0.0, 0.5],
             [1.0, 0.5],
@@ -1526,16 +1529,6 @@ impl UiWidget for HexColorSwatchWidget {
             GpuPrimitiveInstance::pack_z_opacity(z + 2, if self.selected { 1.0 } else { 0.0 });
         primitives.push(selection);
 
-        // 4. 键盘焦点环。
-        primitives.push(focus_ring(
-            ring.inflate(2.0),
-            radius + 4.5,
-            Token::FOCUS_RING,
-            2.0,
-            z + 3,
-            control.focused,
-        ));
-
         let hit = (!control.disabled).then(|| {
             HitRegion::new(node, 1, u32::from(z), rect)
                 .with_shape(Shape::Rounded { radii: [radius; 4] })
@@ -1552,6 +1545,8 @@ impl UiWidget for HexColorSwatchWidget {
             hit,
             a11y: Some(a11y),
             focusable: !control.disabled,
+            focus_visual: (control.focus_visible && !control.disabled)
+                .then(|| FocusVisualSpec::standard(ring, radius + 2.5)),
             ..WidgetOutput::default()
         }
     }
@@ -1682,69 +1677,72 @@ fn render_sidebar(
             .padding(Edges::ltrb(12.0, 0.0, 12.0, 0.0))
             .gap(10.0);
         header_desc.flex_shrink = 0.0;
-        sb.container(mix_key(sidebar_key, 0x10), header_desc, |header| {
-            let title = config.title_override.unwrap_or(strings.settings_title);
-            header.text_primary(
-                mix_key(sidebar_key, 0x1),
-                title,
-                typography::font_size::TITLE_LARGE,
-                typography::weight::SEMIBOLD,
-            );
+        sb.landmark_scope(ScopeId::from_raw(mix_key(sidebar_key, 0x10f6)), |sb| {
+            sb.container(mix_key(sidebar_key, 0x10), header_desc, |header| {
+                let title = config.title_override.unwrap_or(strings.settings_title);
+                header.text_primary(
+                    mix_key(sidebar_key, 0x1),
+                    title,
+                    typography::font_size::TITLE_LARGE,
+                    typography::weight::SEMIBOLD,
+                );
 
-            if registry.search_enabled() {
-                header.unscoped(|ui| {
-                    ui.text_input(
-                        SETTINGS_SEARCH_INPUT_KEY,
-                        TextInputDesc::new(Rect::ZERO)
-                            .placeholder(strings.search_placeholder)
-                            .clearable(true),
-                    );
-                });
-
-                if view_state.search_dropdown_open && !view_state.search_query.trim().is_empty() {
-                    let hits = SettingsSearchIndex::search(
-                        registry,
-                        &view_state.search_query,
-                        config.locale,
-                        config.max_search_results,
-                    );
-                    let mut res_desc = RawNodeDesc::container()
-                        .column()
-                        .width(Dim::percent(100.0))
-                        .padding(Edges::all(6.0))
-                        .gap(4.0)
-                        .radius(typography::geometry::CARD_RADIUS)
-                        .fill_token(u32::from(Token::CARD_BG.raw()))
-                        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
-                    res_desc.flex_shrink = 0.0;
-
-                    header.container(mix_key(sidebar_key, 0x2), res_desc, |list| {
-                        if hits.is_empty() {
-                            list.text_muted(
-                                mix_key(sidebar_key, 0x3),
-                                strings.search_no_results,
-                                typography::font_size::CAPTION,
-                            );
-                        } else {
-                            for (idx, hit) in hits.iter().enumerate() {
-                                let label = format!("{} — {}", hit.title, hit.module_title);
-                                let hit_key = encode_action_key(KIND_SEARCH_HIT, idx as u32);
-                                let nav_ev = SettingsEvent::ModuleNavigated {
-                                    module_id: hit.module_id.clone(),
-                                    subpage_id: hit.subpage_id.clone(),
-                                };
-                                list.unscoped(|ui| {
-                                    ui.button_action(
-                                        hit_key,
-                                        ButtonDesc::list_item(label, false),
-                                        nav_ev,
-                                    );
-                                });
-                            }
-                        }
+                if registry.search_enabled() {
+                    header.unscoped(|ui| {
+                        ui.text_input(
+                            SETTINGS_SEARCH_INPUT_KEY,
+                            TextInputDesc::new(Rect::ZERO)
+                                .placeholder(strings.search_placeholder)
+                                .clearable(true),
+                        );
                     });
+
+                    if view_state.search_dropdown_open && !view_state.search_query.trim().is_empty()
+                    {
+                        let hits = SettingsSearchIndex::search(
+                            registry,
+                            &view_state.search_query,
+                            config.locale,
+                            config.max_search_results,
+                        );
+                        let mut res_desc = RawNodeDesc::container()
+                            .column()
+                            .width(Dim::percent(100.0))
+                            .padding(Edges::all(6.0))
+                            .gap(4.0)
+                            .radius(typography::geometry::CARD_RADIUS)
+                            .fill_token(u32::from(Token::CARD_BG.raw()))
+                            .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+                        res_desc.flex_shrink = 0.0;
+
+                        header.container(mix_key(sidebar_key, 0x2), res_desc, |list| {
+                            if hits.is_empty() {
+                                list.text_muted(
+                                    mix_key(sidebar_key, 0x3),
+                                    strings.search_no_results,
+                                    typography::font_size::CAPTION,
+                                );
+                            } else {
+                                for (idx, hit) in hits.iter().enumerate() {
+                                    let label = format!("{} — {}", hit.title, hit.module_title);
+                                    let hit_key = encode_action_key(KIND_SEARCH_HIT, idx as u32);
+                                    let nav_ev = SettingsEvent::ModuleNavigated {
+                                        module_id: hit.module_id.clone(),
+                                        subpage_id: hit.subpage_id.clone(),
+                                    };
+                                    list.unscoped(|ui| {
+                                        ui.button_action(
+                                            hit_key,
+                                            ButtonDesc::list_item(label, false),
+                                            nav_ev,
+                                        );
+                                    });
+                                }
+                            }
+                        });
+                    }
                 }
-            }
+            });
         });
 
         // 导航项高 36px + 项间距 4px = Win11 40px 标准节距。
@@ -1767,24 +1765,30 @@ fn render_sidebar(
                     .width(Dim::percent(100.0))
                     .gap(4.0);
                 nav_list_desc.flex_shrink = 0.0;
-                nav.container(mix_key(sidebar_key, 0x20), nav_list_desc, |list| {
-                    for (idx, module) in registry.modules().iter().enumerate() {
-                        let selected = view_state.active_module == module.id;
-                        let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
-                        let nav_ev = SettingsEvent::ModuleNavigated {
-                            module_id: module.id.clone(),
-                            subpage_id: None,
-                        };
-                        list.unscoped(|ui| {
-                            ui.bind_action(item_key, nav_ev);
-                            ui.win11_nav_sidebar_item(
-                                item_key,
-                                module.icon.clone(),
-                                module.title_for(config.locale),
-                                selected,
-                            );
-                        });
-                    }
+                let nav_scope = FocusScope::new(ScopeId::from_raw(mix_key(sidebar_key, 0x20f6)))
+                    .with_navigation(TabNavigationMode::Once)
+                    .with_roving(RovingPolicy::linear(RovingOrientation::Vertical, true))
+                    .with_landmark(true);
+                nav.focus_scope(nav_scope, |nav| {
+                    nav.container(mix_key(sidebar_key, 0x20), nav_list_desc, |list| {
+                        for (idx, module) in registry.modules().iter().enumerate() {
+                            let selected = view_state.active_module == module.id;
+                            let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
+                            let nav_ev = SettingsEvent::ModuleNavigated {
+                                module_id: module.id.clone(),
+                                subpage_id: None,
+                            };
+                            list.unscoped(|ui| {
+                                ui.bind_action(item_key, nav_ev);
+                                ui.win11_nav_sidebar_item(
+                                    item_key,
+                                    module.icon.clone(),
+                                    module.title_for(config.locale),
+                                    selected,
+                                );
+                            });
+                        }
+                    });
                 });
             },
         );
@@ -1829,161 +1833,169 @@ fn render_content_pane(
     pane_desc.min_width = Dim::px(0.0);
     pane_desc.min_height = Dim::px(0.0);
 
-    root.container(mix_key(root_key, 0xc017_a000), pane_desc, |pane| {
-        if use_sticky_preview {
-            let mut header_wrap = RawNodeDesc::container()
-                .column()
-                .width(Dim::percent(100.0))
-                .align(Align::Center)
-                .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 12.0));
-            header_wrap.flex_shrink = 0.0;
-            pane.container(mix_key(root_key, 0xc017_a001), header_wrap, |center| {
-                center.readable_column_with_max_width(
-                    mix_key(root_key, 0xc017_a002),
-                    config.max_content_width,
-                    typography::geometry::SETTINGS_SECTION_GAP,
-                    |col| {
-                        render_module_header(col, root_key, config, view_state, registry, strings);
-                        render_settings_preview_card(
-                            col,
-                            mix_key(root_key, 0xc017_a003),
-                            config,
-                            state,
-                        );
-                    },
-                );
-            });
-        }
-
-        let scroll_top_pad = if use_sticky_preview { 4.0 } else { 24.0 };
-        let mut scroll_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0))
-            .padding(Edges::ltrb(page_pad_x, scroll_top_pad, page_pad_x, 32.0));
-        scroll_desc.flex_grow = 1.0;
-        scroll_desc.min_width = Dim::px(0.0);
-        scroll_desc.min_height = Dim::px(0.0);
-
-        pane.scroll_view_with_persistence(
-            view_state.content_scroll.id,
-            scroll_desc,
-            true,
-            view_state.content_scroll.persistence.clone(),
-            |scroll| {
-                let mut center_desc = RawNodeDesc::container()
+    root.landmark_scope(ScopeId::from_raw(mix_key(root_key, 0xc017_f600)), |root| {
+        root.container(mix_key(root_key, 0xc017_a000), pane_desc, |pane| {
+            if use_sticky_preview {
+                let mut header_wrap = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
-                    .align(Align::Center);
-                center_desc.flex_shrink = 0.0;
-
-                scroll.container(mix_key(root_key, 0xc017_ee11), center_desc, |center| {
+                    .align(Align::Center)
+                    .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 12.0));
+                header_wrap.flex_shrink = 0.0;
+                pane.container(mix_key(root_key, 0xc017_a001), header_wrap, |center| {
                     center.readable_column_with_max_width(
-                        mix_key(root_key, 0xc017_c010),
+                        mix_key(root_key, 0xc017_a002),
                         config.max_content_width,
                         typography::geometry::SETTINGS_SECTION_GAP,
                         |col| {
-                            if !use_sticky_preview {
-                                render_module_header(
-                                    col, root_key, config, view_state, registry, strings,
-                                );
-                            }
-
-                            match &view_state.active_module {
-                                SettingsModuleId::Builtin(builtin) => {
-                                    match builtin {
-                                        BuiltinSettingsModule::Appearance => {
-                                            render_appearance_module(
-                                                col,
-                                                root_key,
-                                                &inline_config,
-                                                state,
-                                                view_state,
-                                                strings,
-                                            );
-                                        }
-                                        BuiltinSettingsModule::Background => {
-                                            render_background_module(
-                                                col,
-                                                root_key,
-                                                &inline_config,
-                                                state,
-                                                view_state,
-                                                strings,
-                                            );
-                                        }
-                                        BuiltinSettingsModule::Display => {
-                                            render_display_module(
-                                                col, root_key, state, view_state, strings,
-                                            );
-                                        }
-                                        BuiltinSettingsModule::Language => {
-                                            render_language_module(
-                                                col, root_key, state, view_state, registry, strings,
-                                            );
-                                        }
-                                        BuiltinSettingsModule::Motion => {
-                                            render_motion_module(
-                                                col, root_key, state, view_state, strings,
-                                            );
-                                        }
-                                        BuiltinSettingsModule::Network => {
-                                            render_network_module(
-                                                col, root_key, state, view_state, strings, hooks,
-                                            );
-                                        }
-                                        BuiltinSettingsModule::Updates => {
-                                            render_updates_module(
-                                                col, root_key, state, view_state, strings, hooks,
-                                            );
-                                        }
-                                        BuiltinSettingsModule::PromptsAndBehavior => {
-                                            render_prompts_and_behavior_module(
-                                                col,
-                                                root_key,
-                                                &inline_config,
-                                                state,
-                                                view_state,
-                                                registry,
-                                                strings,
-                                                hooks,
-                                            );
-                                        }
-                                    }
-
-                                    hooks.render_module_extra(col, *builtin);
-
-                                    // 模块底部重置本页默认设置按钮。
-                                    let reset_key = encode_action_key(
-                                        KIND_RESET_MODULE,
-                                        builtin_module_index(*builtin),
-                                    );
-                                    let reset_ev = SettingsEvent::ResetRequested(Some(*builtin));
-                                    col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
-                                        row.unscoped(|ui| {
-                                            ui.button_action(
-                                                reset_key,
-                                                ButtonDesc::label(strings.reset_module)
-                                                    .variant(ButtonVariant::Subtle)
-                                                    .size(ButtonSize::Sm)
-                                                    .shell_icon(FluentIcon::Refresh),
-                                                reset_ev,
-                                            );
-                                        });
-                                    });
-                                }
-                                SettingsModuleId::Custom(custom_id) => {
-                                    hooks.render_custom_module(
-                                        col,
-                                        custom_id,
-                                        view_state.current_subpage(),
-                                    );
-                                }
-                            }
+                            render_module_header(
+                                col, root_key, config, view_state, registry, strings,
+                            );
+                            render_settings_preview_card(
+                                col,
+                                mix_key(root_key, 0xc017_a003),
+                                config,
+                                state,
+                            );
                         },
                     );
                 });
-            },
-        );
+            }
+
+            let scroll_top_pad = if use_sticky_preview { 4.0 } else { 24.0 };
+            let mut scroll_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .padding(Edges::ltrb(page_pad_x, scroll_top_pad, page_pad_x, 32.0));
+            scroll_desc.flex_grow = 1.0;
+            scroll_desc.min_width = Dim::px(0.0);
+            scroll_desc.min_height = Dim::px(0.0);
+
+            pane.scroll_view_with_persistence(
+                view_state.content_scroll.id,
+                scroll_desc,
+                true,
+                view_state.content_scroll.persistence.clone(),
+                |scroll| {
+                    let mut center_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .align(Align::Center);
+                    center_desc.flex_shrink = 0.0;
+
+                    scroll.container(mix_key(root_key, 0xc017_ee11), center_desc, |center| {
+                        center.readable_column_with_max_width(
+                            mix_key(root_key, 0xc017_c010),
+                            config.max_content_width,
+                            typography::geometry::SETTINGS_SECTION_GAP,
+                            |col| {
+                                if !use_sticky_preview {
+                                    render_module_header(
+                                        col, root_key, config, view_state, registry, strings,
+                                    );
+                                }
+
+                                match &view_state.active_module {
+                                    SettingsModuleId::Builtin(builtin) => {
+                                        match builtin {
+                                            BuiltinSettingsModule::Appearance => {
+                                                render_appearance_module(
+                                                    col,
+                                                    root_key,
+                                                    &inline_config,
+                                                    state,
+                                                    view_state,
+                                                    strings,
+                                                );
+                                            }
+                                            BuiltinSettingsModule::Background => {
+                                                render_background_module(
+                                                    col,
+                                                    root_key,
+                                                    &inline_config,
+                                                    state,
+                                                    view_state,
+                                                    strings,
+                                                );
+                                            }
+                                            BuiltinSettingsModule::Display => {
+                                                render_display_module(
+                                                    col, root_key, state, view_state, strings,
+                                                );
+                                            }
+                                            BuiltinSettingsModule::Language => {
+                                                render_language_module(
+                                                    col, root_key, state, view_state, registry,
+                                                    strings,
+                                                );
+                                            }
+                                            BuiltinSettingsModule::Motion => {
+                                                render_motion_module(
+                                                    col, root_key, state, view_state, strings,
+                                                );
+                                            }
+                                            BuiltinSettingsModule::Network => {
+                                                render_network_module(
+                                                    col, root_key, state, view_state, strings,
+                                                    hooks,
+                                                );
+                                            }
+                                            BuiltinSettingsModule::Updates => {
+                                                render_updates_module(
+                                                    col, root_key, state, view_state, strings,
+                                                    hooks,
+                                                );
+                                            }
+                                            BuiltinSettingsModule::PromptsAndBehavior => {
+                                                render_prompts_and_behavior_module(
+                                                    col,
+                                                    root_key,
+                                                    &inline_config,
+                                                    state,
+                                                    view_state,
+                                                    registry,
+                                                    strings,
+                                                    hooks,
+                                                );
+                                            }
+                                        }
+
+                                        hooks.render_module_extra(col, *builtin);
+
+                                        // 模块底部重置本页默认设置按钮。
+                                        let reset_key = encode_action_key(
+                                            KIND_RESET_MODULE,
+                                            builtin_module_index(*builtin),
+                                        );
+                                        let reset_ev =
+                                            SettingsEvent::ResetRequested(Some(*builtin));
+                                        col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
+                                            row.unscoped(|ui| {
+                                                ui.button_action(
+                                                    reset_key,
+                                                    ButtonDesc::label(strings.reset_module)
+                                                        .variant(ButtonVariant::Subtle)
+                                                        .size(ButtonSize::Sm)
+                                                        .shell_icon(FluentIcon::Refresh),
+                                                    reset_ev,
+                                                );
+                                            });
+                                        });
+                                    }
+                                    SettingsModuleId::Custom(custom_id) => {
+                                        hooks.render_custom_module(
+                                            col,
+                                            custom_id,
+                                            view_state.current_subpage(),
+                                        );
+                                    }
+                                }
+                            },
+                        );
+                    });
+                },
+            );
+        });
     });
 }
 

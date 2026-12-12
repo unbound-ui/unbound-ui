@@ -1409,13 +1409,14 @@ fn emit_case(
 
             // 选中色圆环：色相/饱和度坐标上的 2px 白环，直径 17px。
             let mut ring = WidgetOutput::default();
-            ring.primitives.push(primitive::focus_ring(
+            ring.primitives.push(primitive::outlined(
                 Rect::new(x + 141.0, y + 25.0, 17.0, 17.0),
                 8.5,
+                Token::NONE,
                 PARITY_WHITE,
                 2.0,
+                0.0,
                 720,
-                true,
             ));
             push(scene, ring);
 
@@ -2410,16 +2411,9 @@ fn emit_case(
                 &mut out.payloads,
             );
 
-            // 5. 焦点环
-            if control.focused && !disabled {
-                out.primitives.push(primitive::focus_ring(
-                    flyout_r,
-                    8.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    765,
-                    true,
-                ));
+            // 5. 声明式焦点视觉
+            if control.focus_visible && !disabled {
+                out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(flyout_r, 8.0));
             }
 
             push(scene, out);
@@ -3044,15 +3038,8 @@ fn emit_case(
                 100,
             ));
 
-            if control.focused && !disabled {
-                out.primitives.push(primitive::focus_ring(
-                    card_r.inflate(1.0),
-                    9.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    710,
-                    true,
-                ));
+            if control.focus_visible && !disabled {
+                out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(card_r, 8.0));
             }
 
             if disabled {
@@ -3126,15 +3113,8 @@ fn emit_case(
                 100,
             ));
 
-            if control.focused && !disabled {
-                out.primitives.push(primitive::focus_ring(
-                    border_r.inflate(1.0),
-                    9.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    710,
-                    true,
-                ));
+            if control.focus_visible && !disabled {
+                out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(border_r, 8.0));
             }
 
             if disabled {
@@ -3190,21 +3170,14 @@ fn emit_case(
                 700,
             );
             let mut out = fixture.output;
-            if control.focused && !control.disabled {
+            if control.focus_visible && !control.disabled {
                 let focus_r = Rect::new(
                     panel_rect.origin.x,
                     panel_rect.origin.y,
                     panel_w,
                     fixture.total_size.y,
                 );
-                out.primitives.push(primitive::focus_ring(
-                    focus_r.inflate(1.0),
-                    4.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    710,
-                    true,
-                ));
+                out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(focus_r, 4.0));
             }
             push(scene, out);
             Vec2::new(panel_w, fixture.total_size.y)
@@ -3242,15 +3215,9 @@ fn emit_case(
             out.primitives.extend(rows_fixture.output.primitives);
             out.payloads.extend(rows_fixture.output.payloads);
 
-            if control.focused && !control.disabled {
-                out.primitives.push(primitive::focus_ring(
-                    scroll_rect.inflate(1.0),
-                    4.0,
-                    Token::FOCUS_RING,
-                    2.0,
-                    710,
-                    true,
-                ));
+            if control.focus_visible && !control.disabled {
+                out.focus_visual =
+                    Some(unbound_widgets::FocusVisualSpec::standard(scroll_rect, 4.0));
             }
             push(scene, out);
             Vec2::new(scroll_w, scroll_h)
@@ -3458,14 +3425,10 @@ fn emit_case(
                     702,
                 ));
 
-                if control.focused && !disabled {
-                    out.primitives.push(primitive::focus_ring(
-                        content_rect.inflate(1.0),
-                        9.0,
-                        Token::FOCUS_RING,
-                        2.0,
-                        710,
-                        true,
+                if control.focus_visible && !disabled {
+                    out.focus_visual = Some(unbound_widgets::FocusVisualSpec::standard(
+                        content_rect,
+                        8.0,
                     ));
                 }
 
@@ -3530,15 +3493,9 @@ fn emit_case(
                 out.primitives
                     .push(primitive::surface(swipe_rect, 0.0, Token::CARD_BG, 702));
 
-                if control.focused && !disabled {
-                    out.primitives.push(primitive::focus_ring(
-                        swipe_rect.inflate(1.0),
-                        4.0,
-                        Token::FOCUS_RING,
-                        2.0,
-                        710,
-                        true,
-                    ));
+                if control.focus_visible && !disabled {
+                    out.focus_visual =
+                        Some(unbound_widgets::FocusVisualSpec::standard(swipe_rect, 4.0));
                 }
 
                 push(scene, out);
@@ -5028,8 +4985,58 @@ fn push(scene: &mut Gallery, mut output: unbound_widgets::WidgetOutput) {
         }
         scene.pending_icons.push(icon);
     }
+    let max_z = output
+        .primitives
+        .iter()
+        .map(unbound_gpu::data::GpuPrimitiveInstance::depth_u16)
+        .max()
+        .unwrap_or(710);
     scene.primitives.extend(output.primitives);
     scene.payloads.extend(output.payloads);
+    if let Some(spec) = output.focus_visual {
+        let (margin_x, margin_y) = spec.margin.outset();
+        let outer_rect = Rect::new(
+            spec.rect.origin.x - margin_x,
+            spec.rect.origin.y - margin_y,
+            spec.rect.size.x + margin_x * 2.0,
+            spec.rect.size.y + margin_y * 2.0,
+        );
+        let outer_w = unbound_widgets::FOCUS_ADORNER_OUTER_STROKE_WIDTH;
+        let inner_w = unbound_widgets::FOCUS_ADORNER_INNER_STROKE_WIDTH;
+        let inner_rect = Rect::new(
+            outer_rect.origin.x + outer_w,
+            outer_rect.origin.y + outer_w,
+            (outer_rect.size.x - outer_w * 2.0).max(0.0),
+            (outer_rect.size.y - outer_w * 2.0).max(0.0),
+        );
+        let (r_inner, r_outer) = spec.concentric_radii();
+        let z_inner = max_z.saturating_add(2);
+        let z_outer = max_z.saturating_add(3);
+        if spec.double_layer {
+            scene.primitives.push(primitive::instance(
+                inner_rect,
+                [r_inner; 4],
+                Token::NONE,
+                Token::FOCUS_RING_INNER,
+                inner_w,
+                0.0,
+                PrimType::Stroke,
+                SubElement::FocusRing,
+                z_inner,
+            ));
+        }
+        scene.primitives.push(primitive::instance(
+            outer_rect,
+            [r_outer; 4],
+            Token::NONE,
+            Token::FOCUS_RING,
+            outer_w,
+            0.0,
+            PrimType::Stroke,
+            SubElement::FocusRing,
+            z_outer,
+        ));
+    }
 }
 
 #[cfg(test)]

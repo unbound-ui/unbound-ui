@@ -77,6 +77,10 @@ const TOP_BAR_TOOLTIP_NODE: u64 = 95u64 << 56;
 const EDITOR_MENU_NODE: u64 = 96u64 << 56;
 /// 搜索下拉面板底部「清空历史」按钮的稳定节点标识。
 const SEARCH_CLEAR_HISTORY_NODE: u64 = 97u64 << 56;
+/// 展台标题栏与顶部工具栏地标焦点作用域标识（`F6` / `Shift+F6` 第 1 地标）。
+pub const SHOWCASE_TOP_BAR_LANDMARK_SCOPE: u64 = 98u64 << 56;
+/// 展台主内容区地标焦点作用域标识（`F6` / `Shift+F6` 第 3 地标）。
+pub const SHOWCASE_CONTENT_LANDMARK_SCOPE: u64 = 99u64 << 56;
 /// 搜索下拉面板底部状态与快捷键提示栏高度（逻辑像素）。
 const SEARCH_OVERLAY_FOOTER_HEIGHT: f32 = 28.0;
 
@@ -270,6 +274,8 @@ pub struct GalleryApp {
     /// 运行时在 `view` 之后立即将其纳入 `FocusManager`，因此它是输出，
     /// 绝非第二套事实来源。
     pub focus_order: Vec<u64>,
+    /// 上次重建产生的完整声明式焦点树指令（包含地标 `FocusScope`、侧边栏漫游作用域与叶节点）。
+    pub focus_emits: Vec<unbound_widgets::FocusEmit>,
     /// 上次重建产生的命中区域。
     ///
     /// 运行时在 `view` 之后立即将其纳入 `Router`；外壳不再保留自己的路由器。
@@ -309,6 +315,7 @@ pub struct GalleryApp {
     last_hover: Option<u64>,
     last_pressed: Option<u64>,
     last_focus: Option<u64>,
+    last_focus_visible: bool,
     last_viewport: (f32, f32),
     pointer: Vec2,
     panning: Option<Vec2>,
@@ -428,6 +435,8 @@ pub struct Interaction {
     pub pressed: Option<u64>,
     /// 当前聚焦的节点。
     pub focused: Option<u64>,
+    /// 是否应显示键盘焦点视觉框。
+    pub focus_visible: bool,
 }
 
 /// 外壳布局所依赖的输入。
@@ -494,6 +503,7 @@ impl GalleryApp {
             labels,
             layout,
             focus_order: Vec::new(),
+            focus_emits: Vec::new(),
             regions: Vec::new(),
             ranges: Vec::new(),
             scroll_zones: Vec::new(),
@@ -508,6 +518,7 @@ impl GalleryApp {
             last_hover: None,
             last_pressed: None,
             last_focus: None,
+            last_focus_visible: false,
             last_viewport: (0.0, 0.0),
             pointer: Vec2::ZERO,
             panning: None,
@@ -1547,6 +1558,7 @@ impl GalleryApp {
             || self.last_hover != inter.hovered
             || self.last_pressed != inter.pressed
             || self.last_focus != inter.focused
+            || self.last_focus_visible != inter.focus_visible
             || self.last_viewport != viewport
             || !self.nav_view.pane_width_spring.is_settled()
             || !self.nav_view.overlay_progress_spring.is_settled()
@@ -1857,35 +1869,75 @@ impl GalleryApp {
             scale,
             pixel_snap,
         )
-        .with_high_contrast(high_contrast);
+        .with_high_contrast(high_contrast)
+        .with_focus_visible(inter.focus_visible);
+        let nav_focused_item = focused.filter(|&id| {
+            matches!(
+                target::decode(id),
+                Some(
+                    Target::NavPage(_)
+                        | Target::NavCategory(_)
+                        | Target::NavComponent(_)
+                        | Target::NavOrigin(_)
+                        | Target::NavRoadmap(_)
+                        | Target::Footer(_)
+                )
+            )
+        });
+        nav_view.focused_item_id = if inter.focus_visible {
+            nav_focused_item
+        } else {
+            None
+        };
+        let nav_control_state = ControlState {
+            focused: nav_focused_item.is_some(),
+            focus_visible: nav_focused_item.is_some() && inter.focus_visible,
+            ..ControlState::default()
+        };
         let nav_output = {
             let mut text_ctx = canvas.text_ctx(atlas_clock);
             emit_navigation_view(
                 NAV_VIEW_NODE,
                 &nav_desc,
-                ControlState::default(),
+                nav_control_state,
                 nav_view,
                 &mut text_ctx,
             )
         };
         let resolved_nav_layout = nav_output.layout.clone();
         draw_background(&mut canvas, &layout, mica_visible);
-        let search_output = draw_top_bar(
-            &mut canvas,
-            state,
-            &layout,
-            &search_desc,
-            self.window_maximized,
-            nav_sync,
-            atlas_clock,
+        let mut search_output = WidgetOutput::default();
+        canvas.landmark_scope(
+            unbound_input::ScopeId::from_raw(SHOWCASE_TOP_BAR_LANDMARK_SCOPE),
+            |canvas| {
+                search_output = draw_top_bar(
+                    canvas,
+                    state,
+                    &layout,
+                    &search_desc,
+                    self.window_maximized,
+                    nav_sync,
+                    atlas_clock,
+                );
+            },
         );
         *search_scroll_area = search_output.scroll_areas.first().cloned();
         // NavigationView 前 2 个图元为窗格透明底与圆角内容区容器，需位于页面内容下方；
         // 其余窗格行、Overlay 浮层与子菜单 Flyout 在页面内容之上发射，确保紧凑/极简浮层覆盖页面。
         draw_navigation_view_shell_backdrop(&mut canvas, &nav_output.output, &layout);
-        draw_page(&mut canvas, state, &layout, &page_layout);
-        draw_shell_update_banner(&mut canvas, state, &layout, updater);
+        let page_focus_start = canvas.focus_cursor();
+        canvas.landmark_scope(
+            unbound_input::ScopeId::from_raw(SHOWCASE_CONTENT_LANDMARK_SCOPE),
+            |canvas| {
+                draw_page(canvas, state, &layout, &page_layout);
+                draw_shell_update_banner(canvas, state, &layout, updater);
+            },
+        );
+        let nav_focus_start = canvas.focus_cursor();
         draw_navigation_view_pane(&mut canvas, &nav_output.output, &resolved_nav_layout);
+        // 保持绘制 Z 序（侧边栏浮层在页面之上）不变，同时将逻辑焦点树与 F6 地标顺序锁定为：
+        // 标题栏/工具栏 → 侧边栏导航 → 主内容区。
+        canvas.swap_focus_segments(page_focus_start, nav_focus_start);
         draw_shell_update_badge(
             &mut canvas,
             &layout,
@@ -1984,6 +2036,7 @@ impl GalleryApp {
         self.state.demo.draw_calls = draw_calls;
         self.regions = output.regions;
         self.focus_order = output.focus_order;
+        self.focus_emits = output.focus_emits;
         self.ranges = output.ranges;
         self.scroll_zones = output.scroll_zones;
         self.semantics = output.semantics;
@@ -2010,6 +2063,7 @@ impl GalleryApp {
         self.last_hover = hover;
         self.last_pressed = pressed;
         self.last_focus = focused;
+        self.last_focus_visible = inter.focus_visible;
         self.last_viewport = viewport;
     }
 
@@ -6935,11 +6989,19 @@ fn draw_navigation_view_pane(
 
     let mut remapped_focus = Vec::with_capacity(nav_output.focus_emits.len());
     for emit in &nav_output.focus_emits {
-        if let unbound_widgets::FocusEmit::Node(focus_node) = emit {
-            if let Some(&(item_id, _)) = row_map.get(&focus_node.id.raw()) {
-                let mut cloned = *focus_node;
-                cloned.id = unbound_input::FocusId::new(item_id);
-                remapped_focus.push(unbound_widgets::FocusEmit::Node(cloned));
+        match emit {
+            unbound_widgets::FocusEmit::BeginScope(scope) => {
+                remapped_focus.push(unbound_widgets::FocusEmit::BeginScope(*scope));
+            }
+            unbound_widgets::FocusEmit::EndScope => {
+                remapped_focus.push(unbound_widgets::FocusEmit::EndScope);
+            }
+            unbound_widgets::FocusEmit::Node(focus_node) => {
+                if let Some(&(item_id, _)) = row_map.get(&focus_node.id.raw()) {
+                    let mut cloned = *focus_node;
+                    cloned.id = unbound_input::FocusId::new(item_id);
+                    remapped_focus.push(unbound_widgets::FocusEmit::Node(cloned));
+                }
             }
         }
     }
@@ -6957,6 +7019,7 @@ fn draw_navigation_view_pane(
         scroll_areas: Default::default(),
         overlays: nav_output.overlays.clone(),
         icons: nav_output.icons.clone(),
+        focus_visual: nav_output.focus_visual,
         ..Default::default()
     };
 
@@ -6971,33 +7034,31 @@ fn draw_navigation_view_pane(
         canvas.widget_output(WidgetCatalogId::NavigationView, 0, &pane_out);
     }
     // 按行记录精确的图元跨度 `[start, end)`，确保悬停单行导航项时的脏切片归因于该行自身。
+    // 焦点环已迁移至声明式 Focus Adorner，各行跨度由相邻导航行起始图元界定。
     let mut cursor = 0usize;
     let prims = &pane_out.primitives;
+    let approx = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.1 && (a[1] - b[1]).abs() < 0.1;
+    let mut row_starts: Vec<(u64, usize)> = Vec::new();
     for row in &nav_layout.rows {
         let Some(item_id) = row.item_id() else {
             continue;
         };
         let row_pos = [row.rect.origin.x, row.rect.origin.y];
         let row_size = [row.rect.size.x, row.rect.size.y];
-        let focus_rect = row.rect.inflate(3.0);
-        let focus_pos = [focus_rect.origin.x, focus_rect.origin.y];
-        let focus_size = [focus_rect.size.x, focus_rect.size.y];
-        let approx =
-            |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.1 && (a[1] - b[1]).abs() < 0.1;
         if let Some(rel_start) = prims[cursor..]
             .iter()
             .position(|p| approx(p.local_pos, row_pos) && approx(p.size, row_size))
         {
             let start_idx = cursor + rel_start;
-            if let Some(rel_end) = prims[start_idx..]
-                .iter()
-                .position(|p| approx(p.local_pos, focus_pos) && approx(p.size, focus_size))
-            {
-                let end_idx = start_idx + rel_end + 1;
-                canvas.record_exact_span(item_id, base_prim + start_idx, base_prim + end_idx);
-                cursor = end_idx;
-            }
+            row_starts.push((item_id, start_idx));
+            cursor = start_idx + 1;
         }
+    }
+    for (idx, &(item_id, start_idx)) in row_starts.iter().enumerate() {
+        let end_idx = row_starts
+            .get(idx + 1)
+            .map_or(prims.len(), |&(_, next_start)| next_start);
+        canvas.record_exact_span(item_id, base_prim + start_idx, base_prim + end_idx);
     }
 }
 

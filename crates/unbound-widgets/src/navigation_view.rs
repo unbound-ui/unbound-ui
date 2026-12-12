@@ -3221,6 +3221,14 @@ pub fn emit_navigation_view(
         .with_roving(unbound_input::RovingPolicy::linear(focus_orientation, true))
         .with_landmark(true)
         .with_enabled(!disabled);
+    // 清理行级 with_sub_control 预先写入根层的重复 FocusNode，确保所有导航行唯一归属于 nav_scope 漫游作用域。
+    out.focus_emits.retain(|emit| match emit {
+        crate::FocusEmit::Node(focus_node) => !layout.rows.iter().any(|row| {
+            row.item_id()
+                .is_some_and(|item_id| navigation_view_row_node(node, item_id) == focus_node.id.raw())
+        }),
+        _ => true,
+    });
     out.with_focus_scope(nav_scope, |o| {
         for row in &layout.rows {
             if let Some(item_id) = row.item_id() {
