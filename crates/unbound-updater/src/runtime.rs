@@ -346,6 +346,9 @@ pub enum UpdateStatusBadgeSnapshot {
 }
 
 /// 将 [`UpdateSettingsState`] 纯函数投影为 [`UpdateBannerSnapshot`]。
+///
+/// 静默启动失败抑制由 [`AppUpdaterRuntime::banner_snapshot`] 与 [`UpdateSettingsBridge`] 快照方法施加，
+/// 直接调用本纯函数不应用静默抑制。
 #[must_use]
 pub fn project_banner_snapshot(updates: &UpdateSettingsState) -> UpdateBannerSnapshot {
     project_banner_snapshot_with_suppression(updates, false)
@@ -447,6 +450,9 @@ fn project_banner_snapshot_with_suppression(
 }
 
 /// 将 [`UpdateSettingsState`] 纯函数投影为 [`UpdateStatusBadgeSnapshot`]。
+///
+/// 静默启动失败抑制由 [`AppUpdaterRuntime::badge_snapshot`] 与 [`UpdateSettingsBridge`] 快照方法施加，
+/// 直接调用本纯函数不应用静默抑制。
 #[must_use]
 pub fn project_badge_snapshot(updates: &UpdateSettingsState) -> UpdateStatusBadgeSnapshot {
     project_badge_snapshot_with_suppression(updates, false)

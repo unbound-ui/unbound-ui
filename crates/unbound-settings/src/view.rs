@@ -4082,6 +4082,31 @@ fn render_network_module(
             }
         });
 
+        fn mirror_draft_event(
+            net: &crate::state::NetworkSettingsState,
+            mutate: impl FnOnce(&mut Vec<crate::state::MirrorRuleView>) -> bool,
+        ) -> SettingsEvent {
+            let mut next = net.clone();
+            if mutate(&mut next.mirror_rules) {
+                next.is_dirty = true;
+            }
+            SettingsEvent::NetworkSettingsDraftChanged(next)
+        }
+        fn mirror_rule_draft_event(
+            net: &crate::state::NetworkSettingsState,
+            idx: usize,
+            mutate: impl FnOnce(&mut crate::state::MirrorRuleView),
+        ) -> SettingsEvent {
+            mirror_draft_event(net, |rules| {
+                if let Some(r) = rules.get_mut(idx) {
+                    mutate(r);
+                    true
+                } else {
+                    false
+                }
+            })
+        }
+
         let total = net.mirror_rules.len();
         for (idx, rule) in net.mirror_rules.iter().enumerate() {
             let row_key = mix_key(mod_key, 0x400 + idx as u64);
@@ -4179,16 +4204,13 @@ fn render_network_module(
                                     ),
                                 );
 
-                                let mut toggled_en = net.clone();
-                                if let Some(r) = toggled_en.mirror_rules.get_mut(idx) {
-                                    r.enabled = !r.enabled;
-                                    toggled_en.is_dirty = true;
-                                }
                                 let en_key =
                                     encode_action_key(KIND_MIRROR_TOGGLE_ENABLED, idx as u32);
                                 ctrl_ui.bind_action(
                                     en_key,
-                                    SettingsEvent::NetworkSettingsDraftChanged(toggled_en),
+                                    mirror_rule_draft_event(net, idx, |r| {
+                                        r.enabled = !r.enabled;
+                                    }),
                                 );
                                 ctrl_ui.switch(en_key, SwitchDesc::on(rule.enabled));
                             });
@@ -4218,14 +4240,12 @@ fn render_network_module(
                             MirrorRewriteMode::PrefixWrap => strings.network_mirror_mode_prefix,
                             MirrorRewriteMode::HostReplace => strings.network_mirror_mode_host,
                         };
-                        let mut toggled_mode = net.clone();
-                        if let Some(r) = toggled_mode.mirror_rules.get_mut(idx) {
+                        let toggled_mode = mirror_rule_draft_event(net, idx, |r| {
                             r.mode = match r.mode {
                                 MirrorRewriteMode::PrefixWrap => MirrorRewriteMode::HostReplace,
                                 MirrorRewriteMode::HostReplace => MirrorRewriteMode::PrefixWrap,
                             };
-                            toggled_mode.is_dirty = true;
-                        }
+                        });
                         body.row(
                             mix_key(row_key, 0x11),
                             strings.network_mirror_mode_label,
@@ -4237,18 +4257,16 @@ fn render_network_module(
                                         ButtonDesc::label(mode_label)
                                             .variant(ButtonVariant::Secondary)
                                             .size(ButtonSize::Sm),
-                                        SettingsEvent::NetworkSettingsDraftChanged(toggled_mode),
+                                        toggled_mode,
                                     );
                                 });
                             },
                         );
 
                         // 子行 3：镜像绕过代理开关。
-                        let mut toggled_bypass = net.clone();
-                        if let Some(r) = toggled_bypass.mirror_rules.get_mut(idx) {
+                        let toggled_bypass = mirror_rule_draft_event(net, idx, |r| {
                             r.bypass_proxy = !r.bypass_proxy;
-                            toggled_bypass.is_dirty = true;
-                        }
+                        });
                         body.row(
                             mix_key(row_key, 0x12),
                             strings.network_mirror_bypass_proxy,
@@ -4257,21 +4275,16 @@ fn render_network_module(
                                 right.unscoped(|u| {
                                     let bypass_key =
                                         encode_action_key(KIND_MIRROR_TOGGLE_BYPASS, idx as u32);
-                                    u.bind_action(
-                                        bypass_key,
-                                        SettingsEvent::NetworkSettingsDraftChanged(toggled_bypass),
-                                    );
+                                    u.bind_action(bypass_key, toggled_bypass);
                                     u.switch(bypass_key, SwitchDesc::on(rule.bypass_proxy));
                                 });
                             },
                         );
 
                         // 子行 4：失败回退原站开关。
-                        let mut toggled_fb = net.clone();
-                        if let Some(r) = toggled_fb.mirror_rules.get_mut(idx) {
+                        let toggled_fb = mirror_rule_draft_event(net, idx, |r| {
                             r.fallback_to_origin = !r.fallback_to_origin;
-                            toggled_fb.is_dirty = true;
-                        }
+                        });
                         body.row(
                             mix_key(row_key, 0x13),
                             strings.network_mirror_fallback,
@@ -4280,21 +4293,21 @@ fn render_network_module(
                                 right.unscoped(|u| {
                                     let fb_key =
                                         encode_action_key(KIND_MIRROR_TOGGLE_FALLBACK, idx as u32);
-                                    u.bind_action(
-                                        fb_key,
-                                        SettingsEvent::NetworkSettingsDraftChanged(toggled_fb),
-                                    );
+                                    u.bind_action(fb_key, toggled_fb);
                                     u.switch(fb_key, SwitchDesc::on(rule.fallback_to_origin));
                                 });
                             },
                         );
 
                         // 子行 5：优先级排序与删除操作。
-                        let mut removed = net.clone();
-                        if idx < removed.mirror_rules.len() {
-                            removed.mirror_rules.remove(idx);
-                            removed.is_dirty = true;
-                        }
+                        let removed = mirror_draft_event(net, |rules| {
+                            if idx < rules.len() {
+                                rules.remove(idx);
+                                true
+                            } else {
+                                false
+                            }
+                        });
                         body.row(
                             mix_key(row_key, 0x14),
                             strings.network_mirror_actions_label,
@@ -4335,7 +4348,7 @@ fn render_network_module(
                                                 .variant(ButtonVariant::Subtle)
                                                 .size(ButtonSize::Sm)
                                                 .shell_icon(FluentIcon::Delete),
-                                            SettingsEvent::NetworkSettingsDraftChanged(removed),
+                                            removed,
                                         );
                                     });
                                 });
@@ -6518,7 +6531,11 @@ mod tests {
         let exp0_key = super::settings_mirror_rule_expander_key(0);
         let exp1_key = super::settings_mirror_rule_expander_key(1);
 
-        for viewport in [Vec2::new(900.0, 720.0), Vec2::new(1920.0, 1080.0)] {
+        for viewport in [
+            Vec2::new(560.0, 720.0),
+            Vec2::new(900.0, 720.0),
+            Vec2::new(1920.0, 1080.0),
+        ] {
             let mut rt = AppRuntime::new(NetworkMirrorTestApp, viewport);
             let _ = rt.frame(0.0);
 
@@ -6528,6 +6545,7 @@ mod tests {
                 .get(rt.world().find_key(exp0_key).unwrap())
                 .unwrap();
             assert_eq!(hdr0_node.desc.min_height, Dim::px(68.0));
+            let hdr0_rect = rt.widget_rect(exp0_key).unwrap();
             let text_col_rect = rt
                 .widget_rect(unbound_app::mix_key(exp0_key, 0x5E77_0003))
                 .unwrap();
@@ -6541,6 +6559,65 @@ mod tests {
                 text_col_rect.origin.x + text_col_rect.size.x,
                 right_box_rect.origin.x
             );
+            let probe_rect = rt
+                .widget_rect(encode_action_key(super::KIND_MIRROR_PROBE_ONE, 0))
+                .expect("mirror probe button must exist in header");
+            let switch_rect = rt
+                .widget_rect(encode_action_key(super::KIND_MIRROR_TOGGLE_ENABLED, 0))
+                .expect("mirror enabled switch must exist in header");
+            assert!(
+                probe_rect.origin.x + probe_rect.size.x <= switch_rect.origin.x + 0.5,
+                "viewport {:?}: probe button right ({}) must not overlap switch left ({})",
+                viewport,
+                probe_rect.origin.x + probe_rect.size.x,
+                switch_rect.origin.x
+            );
+            // 头卡核心控件（测速按钮 + 启用开关）须在卡片边界内且与文本列零重叠（水平并排或窄窗折行）。
+            for (label, ctrl_rect) in [("probe", probe_rect), ("switch", switch_rect)] {
+                let no_horiz_overlap =
+                    text_col_rect.origin.x + text_col_rect.size.x <= ctrl_rect.origin.x + 0.5;
+                let no_vert_overlap =
+                    text_col_rect.origin.y + text_col_rect.size.y <= ctrl_rect.origin.y + 0.5;
+                assert!(
+                    no_horiz_overlap || no_vert_overlap,
+                    "viewport {:?}: {} ({:?}) must not overlap text_col ({:?})",
+                    viewport,
+                    label,
+                    ctrl_rect,
+                    text_col_rect
+                );
+                assert!(
+                    ctrl_rect.origin.x + ctrl_rect.size.x
+                        <= hdr0_rect.origin.x + hdr0_rect.size.x + 0.5,
+                    "viewport {:?}: {} right ({}) must fit inside header card ({})",
+                    viewport,
+                    label,
+                    ctrl_rect.origin.x + ctrl_rect.size.x,
+                    hdr0_rect.origin.x + hdr0_rect.size.x
+                );
+            }
+            if viewport.x < 640.0 {
+                // <640px 窄窗下头卡控件须响应式折行至文本列下方且与文本列纵向零重叠、水平不越界。
+                let deferred_ctrl_rect = rt
+                    .widget_rect(unbound_app::mix_key(exp0_key, 0x5E77_0008))
+                    .expect("narrow viewport (<640px) must wrap header controls into deferred row");
+                assert!(
+                    text_col_rect.origin.y + text_col_rect.size.y
+                        <= deferred_ctrl_rect.origin.y + 0.5,
+                    "viewport {:?}: wrapped header controls top ({}) must not overlap text_col bottom ({})",
+                    viewport,
+                    deferred_ctrl_rect.origin.y,
+                    text_col_rect.origin.y + text_col_rect.size.y
+                );
+                assert!(
+                    deferred_ctrl_rect.origin.x + deferred_ctrl_rect.size.x
+                        <= hdr0_rect.origin.x + hdr0_rect.size.x + 0.5,
+                    "viewport {:?}: wrapped header controls right ({}) must fit inside header card ({})",
+                    viewport,
+                    deferred_ctrl_rect.origin.x + deferred_ctrl_rect.size.x,
+                    hdr0_rect.origin.x + hdr0_rect.size.x
+                );
+            }
             assert!(
                 rt.widget_rect(unbound_app::mix_key(row0_key, 0x2))
                     .is_some()
