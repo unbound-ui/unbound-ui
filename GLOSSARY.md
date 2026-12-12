@@ -1271,8 +1271,8 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 
 ## 通用更新系统与共享网络镜像
 
-**共享网络档案 v2（`SharedNetworkProfile` v2）**：
-由 `unbound-updater` 在用户共享配置目录中持久化维护的跨应用网络代理与镜像重写档案（`schema_version = 2`），首次创建或由 v1 自动迁移时以 `builtin_mirrors_seeded` 标志一次性播种受控内置公开 HTTPS GitHub 镜像预设；播种完成后永久尊重用户对内置规则的编辑、排序、禁用或删除，不再强行复活，并配合会话内失败降权路由与显式「恢复内置镜像」入口保持可控。
+**共享网络档案 v3（`SharedNetworkProfile` v3）**：
+由 `unbound-updater` 在用户共享配置目录中持久化维护的跨应用网络代理与镜像重写档案（`schema_version = 3`，向后兼容读取 v1 与 v2），首次创建或由 v1 自动迁移时以 `builtin_mirrors_seeded` 标志一次性播种 2 条受控内置公开 HTTPS GitHub 镜像预设（`gh-proxy.com`、`ghfast.top`）；从 v1/v2 迁移至 v3 时仅定向清理未修改的旧内置 `ghproxy.net` 条目，完整保留用户自定义规则及对内置规则的编辑、排序、禁用或删除，并配合会话内失败降权路由与显式「恢复内置镜像」入口保持可控。
 *避免使用*：硬编码镜像域名列表、每次启动覆盖用户规则的默认配置
 
 **手动下载链接集合（`UpdateDownloadLinks`）**：

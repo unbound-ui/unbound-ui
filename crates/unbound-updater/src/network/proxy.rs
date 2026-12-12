@@ -387,14 +387,32 @@ pub struct DetectedSystemProxy {
     pub all_proxy: Option<String>,
     /// 探测到的 `NO_PROXY` 原始列表。
     pub no_proxy: Option<String>,
+    /// 探测到的 PAC 自动配置脚本 URL（脱敏）。
+    pub auto_config_url: Option<String>,
 }
 
 impl DetectedSystemProxy {
-    /// 是否探测到任意有效代理端点。
+    /// 是否探测到任意有效代理端点或 PAC 自动配置脚本。
     #[must_use]
     pub fn has_any_proxy(&self) -> bool {
-        self.https_proxy.is_some() || self.http_proxy.is_some() || self.all_proxy.is_some()
+        self.https_proxy.is_some()
+            || self.http_proxy.is_some()
+            || self.all_proxy.is_some()
+            || self.auto_config_url.is_some()
     }
+}
+
+/// Windows WinINET 注册表代理原始键值快照（用于跨平台纯函数解析与离线单测）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WinInetProxySettings {
+    /// `ProxyEnable` 注册表 DWORD 值（非 0 表示启用手动代理）。
+    pub proxy_enable: u32,
+    /// `ProxyServer` 注册表字符串值（支持单一 `host:port` 或分号分隔的 `http=...;https=...;socks=...`）。
+    pub proxy_server: Option<String>,
+    /// `ProxyOverride` 注册表字符串值（分号分隔的绕过规则列表）。
+    pub proxy_override: Option<String>,
+    /// `AutoConfigURL` 注册表字符串值（PAC 自动配置脚本地址）。
+    pub auto_config_url: Option<String>,
 }
 
 /// 将任意代理 URL 中的明文密码脱敏为 `[REDACTED]`。
@@ -417,7 +435,254 @@ pub fn redact_proxy_url(raw: &str) -> String {
     trimmed.to_string()
 }
 
-/// 探测当前进程环境中的系统代理设置并返回脱敏摘要。
+fn normalize_wininet_endpoint(raw: &str, default_scheme: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("{default_scheme}://{trimmed}")
+    };
+    let redacted = redact_proxy_url(&with_scheme);
+    if redacted.is_empty() {
+        None
+    } else {
+        Some(redacted)
+    }
+}
+
+fn normalize_wininet_proxy_override(raw: &str) -> Option<String> {
+    let entries: Vec<&str> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if entries.is_empty() {
+        None
+    } else {
+        Some(entries.join(","))
+    }
+}
+
+/// 将 Windows WinINET 注册表原始键值解析为脱敏后的 [`DetectedSystemProxy`]。
+///
+/// - 当 `proxy_enable == 0` 时忽略 `proxy_server` 与 `proxy_override`，但仍解析 `auto_config_url`；
+/// - `proxy_server` 同时支持单一端点（如 `127.0.0.1:7890`）与分协议映射
+///   （如 `http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892`）；
+/// - 所有代理与 PAC 地址均经 [`redact_proxy_url`] 脱敏，严禁泄露内嵌凭据。
+#[must_use]
+pub fn parse_wininet_proxy_settings(settings: &WinInetProxySettings) -> DetectedSystemProxy {
+    let mut detected = DetectedSystemProxy {
+        auto_config_url: settings
+            .auto_config_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+            .map(redact_proxy_url)
+            .filter(|v| !v.is_empty()),
+        ..DetectedSystemProxy::default()
+    };
+
+    if settings.proxy_enable == 0 {
+        return detected;
+    }
+
+    if let Some(raw_override) = settings.proxy_override.as_deref() {
+        detected.no_proxy = normalize_wininet_proxy_override(raw_override);
+    }
+
+    let Some(raw_server) = settings
+        .proxy_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return detected;
+    };
+
+    if raw_server.contains('=') {
+        for segment in raw_server.split(';') {
+            let trimmed = segment.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some((proto, addr)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let proto_lower = proto.trim().to_ascii_lowercase();
+            match proto_lower.as_str() {
+                "http" => {
+                    detected.http_proxy = normalize_wininet_endpoint(addr, "http");
+                }
+                "https" => {
+                    // WinINET 中 `https=host:port` 默认表示用于 HTTPS 流量的 HTTP CONNECT 代理
+                    detected.https_proxy = normalize_wininet_endpoint(addr, "http");
+                }
+                "socks" | "socks4" | "socks5" | "socks5h" => {
+                    detected.all_proxy = normalize_wininet_endpoint(addr, "socks5h");
+                }
+                _ => {}
+            }
+        }
+    } else {
+        let lower = raw_server.to_ascii_lowercase();
+        if lower.starts_with("socks") {
+            detected.all_proxy = normalize_wininet_endpoint(raw_server, "socks5h");
+        } else {
+            let endpoint = normalize_wininet_endpoint(raw_server, "http");
+            detected.http_proxy.clone_from(&endpoint);
+            detected.https_proxy = endpoint;
+        }
+    }
+
+    detected
+}
+
+#[cfg(windows)]
+mod wininet_registry {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    use super::WinInetProxySettings;
+
+    const INTERNET_SETTINGS_SUBKEY: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+    /// RAII 注册表句柄守卫，确保离开作用域时无条件调用 `RegCloseKey`。
+    struct RegKeyGuard(HKEY);
+
+    impl Drop for RegKeyGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: 仅在有效句柄上调用一次 `RegCloseKey`，对象销毁后不再使用。
+                let _ = unsafe { RegCloseKey(self.0) };
+            }
+        }
+    }
+
+    fn encode_wide_nul(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn query_reg_dword(hkey: HKEY, name: &str) -> Option<u32> {
+        let wide_name = encode_wide_nul(name);
+        let mut value_type = REG_VALUE_TYPE(0);
+        let mut data: u32 = 0;
+        let mut data_len = std::mem::size_of::<u32>() as u32;
+        // SAFETY: 传入以 NUL 结尾的 UTF-16 名称指针以及大小匹配的 `u32` 输出缓冲区。
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut value_type),
+                Some((&mut data as *mut u32).cast::<u8>()),
+                Some(&mut data_len),
+            )
+        };
+        if status == ERROR_SUCCESS
+            && value_type == REG_DWORD
+            && data_len == std::mem::size_of::<u32>() as u32
+        {
+            Some(data)
+        } else {
+            None
+        }
+    }
+
+    fn query_reg_string(hkey: HKEY, name: &str) -> Option<String> {
+        let wide_name = encode_wide_nul(name);
+        let mut value_type = REG_VALUE_TYPE(0);
+        let mut byte_len: u32 = 0;
+        // SAFETY: 首次调用仅查询值类型与所需字节长度，不写入缓冲区。
+        let probe_status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut value_type),
+                None,
+                Some(&mut byte_len),
+            )
+        };
+        if probe_status != ERROR_SUCCESS
+            || (value_type != REG_SZ && value_type != REG_EXPAND_SZ)
+            || byte_len == 0
+        {
+            return None;
+        }
+
+        let u16_len = (byte_len as usize).div_ceil(2);
+        let mut buf = vec![0u16; u16_len];
+        let mut actual_bytes = (buf.len() * 2) as u32;
+        // SAFETY: 缓冲区长度按字节对齐且不小于首次探测到的 `byte_len`。
+        let read_status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut value_type),
+                Some(buf.as_mut_ptr().cast::<u8>()),
+                Some(&mut actual_bytes),
+            )
+        };
+        if read_status != ERROR_SUCCESS {
+            return None;
+        }
+
+        let valid_u16 = (actual_bytes as usize / 2).min(buf.len());
+        let slice = &buf[..valid_u16];
+        let trimmed_end = slice
+            .iter()
+            .rposition(|&ch| ch != 0)
+            .map_or(0, |idx| idx + 1);
+        let decoded = String::from_utf16_lossy(&slice[..trimmed_end]);
+        let trimmed = decoded.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    pub(super) fn read_wininet_proxy_settings() -> Option<WinInetProxySettings> {
+        let subkey_wide = encode_wide_nul(INTERNET_SETTINGS_SUBKEY);
+        let mut raw_key = HKEY::default();
+        // SAFETY: 以只读权限 `KEY_READ` 打开当前用户的 WinINET Internet Settings 子键，
+        // 成功后立即交由 `RegKeyGuard` RAII 托管关闭。
+        let open_status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey_wide.as_ptr()),
+                Some(0),
+                KEY_READ,
+                &mut raw_key,
+            )
+        };
+        if open_status != ERROR_SUCCESS {
+            return None;
+        }
+        let guard = RegKeyGuard(raw_key);
+
+        Some(WinInetProxySettings {
+            proxy_enable: query_reg_dword(guard.0, "ProxyEnable").unwrap_or(0),
+            proxy_server: query_reg_string(guard.0, "ProxyServer"),
+            proxy_override: query_reg_string(guard.0, "ProxyOverride"),
+            auto_config_url: query_reg_string(guard.0, "AutoConfigURL"),
+        })
+    }
+}
+
+/// 探测当前进程环境与操作系统中的系统代理设置并返回脱敏摘要。
+///
+/// 保持环境变量优先（`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY`）；
+/// 当环境变量未配置任何代理时，在 Windows 下回退读取 WinINET 注册表代理与 PAC 设置。
 #[must_use]
 pub fn detect_system_proxy() -> DetectedSystemProxy {
     let read_first = |keys: &[&str]| -> Option<String> {
@@ -432,7 +697,7 @@ pub fn detect_system_proxy() -> DetectedSystemProxy {
         None
     };
 
-    DetectedSystemProxy {
+    let env_detected = DetectedSystemProxy {
         https_proxy: read_first(&["HTTPS_PROXY", "https_proxy"]),
         http_proxy: read_first(&["HTTP_PROXY", "http_proxy"]),
         all_proxy: read_first(&["ALL_PROXY", "all_proxy"]),
@@ -441,7 +706,25 @@ pub fn detect_system_proxy() -> DetectedSystemProxy {
             .or_else(|| env::var("no_proxy").ok())
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty()),
+        auto_config_url: None,
+    };
+
+    if env_detected.has_any_proxy() {
+        return env_detected;
     }
+
+    #[cfg(windows)]
+    {
+        if let Some(settings) = wininet_registry::read_wininet_proxy_settings() {
+            let mut win_detected = parse_wininet_proxy_settings(&settings);
+            if env_detected.no_proxy.is_some() {
+                win_detected.no_proxy = env_detected.no_proxy;
+            }
+            return win_detected;
+        }
+    }
+
+    env_detected
 }
 
 #[cfg(test)]
@@ -529,5 +812,89 @@ mod tests {
         let redacted = redact_proxy_url("http://user:topsecret@proxy.example.com:8080");
         assert!(!redacted.contains("topsecret"));
         assert!(redacted.contains("REDACTED"));
+    }
+
+    #[test]
+    fn wininet_parser_handles_single_proxy_per_protocol_map_and_redaction() {
+        // 1. 单一 host:port 映射同时覆盖 HTTP/HTTPS 并规范化分号分隔的 ProxyOverride
+        let single = parse_wininet_proxy_settings(&WinInetProxySettings {
+            proxy_enable: 1,
+            proxy_server: Some(String::from("127.0.0.1:7890")),
+            proxy_override: Some(String::from("localhost;127.0.0.1;*.corp.local;<local>")),
+            auto_config_url: None,
+        });
+        assert!(single.has_any_proxy());
+        assert_eq!(single.http_proxy.as_deref(), Some("http://127.0.0.1:7890/"));
+        assert_eq!(
+            single.https_proxy.as_deref(),
+            Some("http://127.0.0.1:7890/")
+        );
+        assert_eq!(single.all_proxy, None);
+        assert_eq!(
+            single.no_proxy.as_deref(),
+            Some("localhost,127.0.0.1,*.corp.local,<local>")
+        );
+
+        // 2. 分协议映射与密码脱敏
+        let mapped = parse_wininet_proxy_settings(&WinInetProxySettings {
+            proxy_enable: 1,
+            proxy_server: Some(String::from(
+                "http=alice:secret1@127.0.0.1:7890;https=bob:secret2@127.0.0.1:7891;socks=carol:secret3@127.0.0.1:7892",
+            )),
+            proxy_override: None,
+            auto_config_url: Some(String::from(
+                "http://pacuser:pacpass@pac.example.local/proxy.pac",
+            )),
+        });
+        assert!(mapped.has_any_proxy());
+        assert!(
+            mapped
+                .http_proxy
+                .as_deref()
+                .is_some_and(|v| v.contains("REDACTED") && !v.contains("secret1"))
+        );
+        assert!(
+            mapped
+                .https_proxy
+                .as_deref()
+                .is_some_and(|v| v.contains("REDACTED") && !v.contains("secret2"))
+        );
+        assert!(
+            mapped
+                .all_proxy
+                .as_deref()
+                .is_some_and(|v| v.starts_with("socks5h://")
+                    && v.contains("REDACTED")
+                    && !v.contains("secret3"))
+        );
+        assert!(
+            mapped
+                .auto_config_url
+                .as_deref()
+                .is_some_and(|v| v.contains("REDACTED") && !v.contains("pacpass"))
+        );
+    }
+
+    #[test]
+    fn wininet_parser_ignores_disabled_manual_proxy_but_preserves_pac() {
+        let pac_only = parse_wininet_proxy_settings(&WinInetProxySettings {
+            proxy_enable: 0,
+            proxy_server: Some(String::from("127.0.0.1:7890")),
+            proxy_override: Some(String::from("<local>")),
+            auto_config_url: Some(String::from("http://127.0.0.1:8080/proxy.pac")),
+        });
+        assert!(pac_only.has_any_proxy());
+        assert_eq!(pac_only.http_proxy, None);
+        assert_eq!(pac_only.https_proxy, None);
+        assert_eq!(pac_only.all_proxy, None);
+        assert_eq!(pac_only.no_proxy, None);
+        assert_eq!(
+            pac_only.auto_config_url.as_deref(),
+            Some("http://127.0.0.1:8080/proxy.pac")
+        );
+
+        let formatted = crate::runtime::format_detected_system_proxy(&pac_only);
+        assert!(formatted.contains("PAC=http://127.0.0.1:8080/proxy.pac"));
+        assert!(formatted.contains("PAC scripts are not evaluated automatically"));
     }
 }

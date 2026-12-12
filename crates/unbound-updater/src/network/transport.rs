@@ -56,6 +56,12 @@ const DEFAULT_RETRY_POLL_STEP_MS: u64 = 50;
 /// 遵守 `Retry-After` 响应头时的安全最大等待上限（秒）。
 const MAX_RETRY_AFTER_SECS: u64 = 60;
 
+/// 镜像手动探针测速允许跟随的最大 3xx 重定向跳数。
+const MAX_PROBE_REDIRECTS: usize = 3;
+
+/// 多候选失败诊断轨迹最多保留的条目数（有界防膨胀）。
+const MAX_FAILURE_TRACE_ENTRIES: usize = 6;
+
 /// 单次流式下载块进度回调：`(已下载字节, 可选总字节, 当前命中镜像名称)`。
 pub type DownloadChunkCallback<'a> = &'a mut dyn FnMut(u64, Option<u64>, Option<&str>);
 
@@ -586,6 +592,7 @@ impl MirrorHttpClient {
 
         let candidates = self.build_ordered_candidates(origin_url, req.options.allow_mirror);
         let mut last_err: Option<UpdaterError> = None;
+        let mut failure_traces: Vec<String> = Vec::new();
 
         for candidate in candidates {
             check_control_flags(cancel_flag, pause_flag)?;
@@ -608,7 +615,7 @@ impl MirrorHttpClient {
 
                 match outcome {
                     Ok(completed) => return Ok(completed),
-                    Err(CandidateAttemptError::Control(ctrl_err)) => return Err(ctrl_err),
+                    Err(CandidateAttemptError::Control(ctrl_err)) => return Err(*ctrl_err),
                     Err(CandidateAttemptError::Reset416AndRetry) if !reset_416_used => {
                         reset_416_used = true;
                         let _ = fs::remove_file(part_path);
@@ -616,7 +623,12 @@ impl MirrorHttpClient {
                         *meta = fresh_part_meta(origin_url.as_str(), req);
                         *resumed_from_part = false;
                     }
-                    Err(CandidateAttemptError::Retryable { err, retry_after }) => {
+                    Err(CandidateAttemptError::Retryable {
+                        err,
+                        retry_after,
+                        hop,
+                        endpoint,
+                    }) => {
                         if attempt < req.retry_policy.max_retries {
                             let delay = req.retry_policy.compute_delay(
                                 attempt,
@@ -631,37 +643,50 @@ impl MirrorHttpClient {
                             self.sleep_backoff(delay, cancel_flag, pause_flag)?;
                             continue;
                         }
+                        let err = *err;
                         self.record_mirror_failure(candidate.rule_id.as_deref());
+                        failure_traces.push(format_candidate_failure_trace(
+                            &candidate, hop, &endpoint, &err,
+                        ));
                         if candidate.rule_id.is_some() && candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
-                        return Err(err);
+                        return Err(attach_failure_traces(err, &failure_traces));
                     }
-                    Err(CandidateAttemptError::Fatal(err)) => {
+                    Err(CandidateAttemptError::Fatal { err, hop, endpoint }) => {
+                        let err = *err;
                         self.record_mirror_failure(candidate.rule_id.as_deref());
+                        failure_traces.push(format_candidate_failure_trace(
+                            &candidate, hop, &endpoint, &err,
+                        ));
                         if candidate.rule_id.is_some() && candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
-                        return Err(err);
+                        return Err(attach_failure_traces(err, &failure_traces));
                     }
                     Err(CandidateAttemptError::Reset416AndRetry) => {
-                        let err = err_or_416(candidate.target_url.as_str());
+                        let endpoint = sanitize_url_for_diag(&candidate.target_url);
+                        let err = err_or_416(&endpoint);
                         self.record_mirror_failure(candidate.rule_id.as_deref());
+                        failure_traces.push(format_candidate_failure_trace(
+                            &candidate, 0, &endpoint, &err,
+                        ));
                         if candidate.rule_id.is_some() && candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
-                        return Err(err);
+                        return Err(attach_failure_traces(err, &failure_traces));
                     }
                 }
             }
         }
 
-        Err(last_err.unwrap_or_else(|| {
+        let fallback_err = last_err.unwrap_or_else(|| {
             UpdaterError::network("all mirror candidates and origin download failed", None)
-        }))
+        });
+        Err(attach_failure_traces(fallback_err, &failure_traces))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -679,6 +704,10 @@ impl MirrorHttpClient {
         let cancel_flag = req.options.cancel_flag.as_deref();
         let pause_flag = req.options.pause_flag.as_deref();
 
+        let mirror_origin = candidate
+            .rule_id
+            .as_ref()
+            .map(|_| candidate.target_url.clone());
         let mut current_url = candidate.target_url.clone();
         let mut current_headers = req.options.headers.clone();
         if candidate.rule_id.is_some() || !is_same_origin(origin_url, &current_url) {
@@ -689,8 +718,9 @@ impl MirrorHttpClient {
         visited_urls.insert(current_url.as_str().to_string());
 
         let max_hops = req.options.max_redirects.max(1);
-        for _hop in 0..=max_hops {
-            check_control_flags(cancel_flag, pause_flag).map_err(CandidateAttemptError::Control)?;
+        for hop in 0..=max_hops {
+            check_control_flags(cancel_flag, pause_flag)
+                .map_err(|e| CandidateAttemptError::Control(Box::new(e)))?;
 
             let current_offset = part_file_len(part_path);
             let mut req_headers = current_headers.clone();
@@ -713,7 +743,10 @@ impl MirrorHttpClient {
                 }
             }
 
-            let client = self.select_client(&current_url, candidate.bypass_proxy);
+            // bypass_proxy 仅在与镜像首跳同源时生效；跳离镜像域后立即回归全局代理策略
+            let effective_bypass =
+                effective_bypass_proxy(candidate, mirror_origin.as_ref(), &current_url);
+            let client = self.select_client(&current_url, effective_bypass);
             let send_result = client
                 .request(Method::GET, current_url.clone())
                 .headers(req_headers)
@@ -728,8 +761,10 @@ impl MirrorHttpClient {
                         status_code,
                     );
                     return Err(CandidateAttemptError::Retryable {
-                        err,
+                        err: Box::new(err),
                         retry_after: None,
+                        hop,
+                        endpoint: sanitize_url_for_diag(&current_url),
                     });
                 }
             };
@@ -738,27 +773,21 @@ impl MirrorHttpClient {
             let status_u16 = status.as_u16();
 
             if status.is_redirection() {
-                let Some(location_val) = resp.headers().get(LOCATION) else {
-                    return Err(CandidateAttemptError::Fatal(UpdaterError::network(
-                        "redirect response missing Location header",
-                        Some(status_u16),
-                    )));
+                let resolved = match resolve_redirect_url(
+                    &current_url,
+                    status_u16,
+                    resp.headers(),
+                    &mut visited_urls,
+                ) {
+                    Ok(url) => url,
+                    Err(err) => {
+                        return Err(CandidateAttemptError::Fatal {
+                            err: Box::new(err),
+                            hop,
+                            endpoint: sanitize_url_for_diag(&current_url),
+                        });
+                    }
                 };
-                let location_str = location_val.to_str().map_err(|_| {
-                    CandidateAttemptError::Fatal(UpdaterError::InvalidUrl(String::from(
-                        "redirect Location header is not valid UTF-8",
-                    )))
-                })?;
-                let resolved = current_url.join(location_str).map_err(|err| {
-                    CandidateAttemptError::Fatal(UpdaterError::InvalidUrl(format!(
-                        "failed to resolve redirect `{location_str}`: {err}"
-                    )))
-                })?;
-                if !visited_urls.insert(resolved.as_str().to_string()) {
-                    return Err(CandidateAttemptError::Control(UpdaterError::RedirectLoop(
-                        format!("redirect loop detected at `{resolved}`"),
-                    )));
-                }
                 if !is_same_origin(&current_url, &resolved) {
                     strip_sensitive_auth_headers(&mut current_headers);
                 }
@@ -808,11 +837,16 @@ impl MirrorHttpClient {
                     .get(RETRY_AFTER)
                     .and_then(parse_retry_after_header);
                 return Err(CandidateAttemptError::Retryable {
-                    err: UpdaterError::network(
-                        format!("retryable HTTP status {status} from `{current_url}`"),
+                    err: Box::new(UpdaterError::network(
+                        format!(
+                            "http status {status_u16} from `{}`",
+                            sanitize_url_for_diag(&current_url)
+                        ),
                         Some(status_u16),
-                    ),
+                    )),
                     retry_after,
+                    hop,
+                    endpoint: sanitize_url_for_diag(&current_url),
                 });
             }
 
@@ -829,19 +863,30 @@ impl MirrorHttpClient {
                     total,
                 }) = content_range
                 else {
-                    return Err(CandidateAttemptError::Fatal(UpdaterError::network(
-                        format!("HTTP 206 missing valid Content-Range from `{current_url}`"),
-                        Some(206),
-                    )));
+                    return Err(CandidateAttemptError::Fatal {
+                        err: Box::new(UpdaterError::network(
+                            format!(
+                                "HTTP 206 missing valid Content-Range from `{}`",
+                                sanitize_url_for_diag(&current_url)
+                            ),
+                            Some(206),
+                        )),
+                        hop,
+                        endpoint: sanitize_url_for_diag(&current_url),
+                    });
                 };
 
                 if start != current_offset {
-                    return Err(CandidateAttemptError::Fatal(UpdaterError::network(
-                        format!(
-                            "HTTP 206 Content-Range start {start} does not match local offset {current_offset}"
-                        ),
-                        Some(206),
-                    )));
+                    return Err(CandidateAttemptError::Fatal {
+                        err: Box::new(UpdaterError::network(
+                            format!(
+                                "HTTP 206 Content-Range start {start} does not match local offset {current_offset}"
+                            ),
+                            Some(206),
+                        )),
+                        hop,
+                        endpoint: sanitize_url_for_diag(&current_url),
+                    });
                 }
 
                 // 跨镜像续传核心兜底：校验 Content-Range 总长度与既有元信息/预期长度一致
@@ -849,12 +894,16 @@ impl MirrorHttpClient {
                 if let (Some(expected_total), Some(remote_total)) = (known_total, total)
                     && expected_total != remote_total
                 {
-                    return Err(CandidateAttemptError::Fatal(UpdaterError::network(
-                        format!(
-                            "Content-Range total length mismatch: expected {expected_total}, got {remote_total}"
-                        ),
-                        Some(206),
-                    )));
+                    return Err(CandidateAttemptError::Fatal {
+                        err: Box::new(UpdaterError::network(
+                            format!(
+                                "Content-Range total length mismatch: expected {expected_total}, got {remote_total}"
+                            ),
+                            Some(206),
+                        )),
+                        hop,
+                        endpoint: sanitize_url_for_diag(&current_url),
+                    });
                 }
 
                 let effective_total = total.or(known_total);
@@ -871,7 +920,7 @@ impl MirrorHttpClient {
                     .create(true)
                     .append(true)
                     .open(part_path)
-                    .map_err(|e| CandidateAttemptError::Control(UpdaterError::Io(e)))?;
+                    .map_err(|e| CandidateAttemptError::Control(Box::new(UpdaterError::Io(e))))?;
 
                 if current_offset > 0 {
                     *resumed_from_part = true;
@@ -885,6 +934,8 @@ impl MirrorHttpClient {
                     cancel_flag,
                     pause_flag,
                     on_chunk,
+                    hop,
+                    &current_url,
                 )?;
 
                 return Ok(CompletedPartTransfer {
@@ -912,7 +963,7 @@ impl MirrorHttpClient {
                     .write(true)
                     .truncate(true)
                     .open(part_path)
-                    .map_err(|e| CandidateAttemptError::Control(UpdaterError::Io(e)))?;
+                    .map_err(|e| CandidateAttemptError::Control(Box::new(UpdaterError::Io(e))))?;
 
                 stream_response_to_file(
                     &mut resp,
@@ -923,6 +974,8 @@ impl MirrorHttpClient {
                     cancel_flag,
                     pause_flag,
                     on_chunk,
+                    hop,
+                    &current_url,
                 )?;
 
                 return Ok(CompletedPartTransfer {
@@ -933,15 +986,26 @@ impl MirrorHttpClient {
                 });
             }
 
-            return Err(CandidateAttemptError::Fatal(UpdaterError::network(
-                format!("unexpected HTTP status {status} from `{current_url}`"),
-                Some(status_u16),
-            )));
+            return Err(CandidateAttemptError::Fatal {
+                err: Box::new(UpdaterError::network(
+                    format!(
+                        "http status {status_u16} from `{}`",
+                        sanitize_url_for_diag(&current_url)
+                    ),
+                    Some(status_u16),
+                )),
+                hop,
+                endpoint: sanitize_url_for_diag(&current_url),
+            });
         }
 
-        Err(CandidateAttemptError::Control(UpdaterError::RedirectLoop(
-            format!("exceeded maximum redirect limit ({max_hops})"),
-        )))
+        Err(CandidateAttemptError::Fatal {
+            err: Box::new(UpdaterError::RedirectLoop(format!(
+                "exceeded maximum redirect limit ({max_hops})"
+            ))),
+            hop: max_hops,
+            endpoint: sanitize_url_for_diag(&current_url),
+        })
     }
 
     fn build_ordered_candidates(
@@ -989,219 +1053,192 @@ impl MirrorHttpClient {
         }
     }
 
+    /// 统一 GET 请求执行器：采用与断点续传对称的“外层有序候选队列 + 内层单候选重定向链”模型。
     fn execute_get(
         &self,
         origin_url: &Url,
         options: &MirrorRequestOptions,
         on_chunk: &mut Option<DownloadChunkCallback<'_>>,
     ) -> UpdaterResult<HttpDownloadResponse> {
-        let mut current_origin = origin_url.clone();
-        let mut current_headers = options.headers.clone();
-        let mut attempted_rule_ids: HashSet<String> = HashSet::new();
-        let mut visited_urls: HashSet<String> = HashSet::new();
-        visited_urls.insert(current_origin.as_str().to_string());
+        let candidates = self.build_ordered_candidates(origin_url, options.allow_mirror);
+        let mut last_err: Option<UpdaterError> = None;
+        let mut failure_traces: Vec<String> = Vec::new();
 
-        let max_hops = options.max_redirects.max(1);
-        for _hop in 0..=max_hops {
+        for candidate in candidates {
             check_control_flags(
                 options.cancel_flag.as_deref(),
                 options.pause_flag.as_deref(),
             )?;
 
-            // 为当前跳构建有序候选队列：[匹配镜像1, 匹配镜像2, ..., 原站]
-            let mut candidates: Vec<TransportCandidate> = Vec::new();
-            if options.allow_mirror {
-                let tracker = self
-                    .health_tracker
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for cand in build_rewrite_candidates_with_health(
-                    &self.profile.mirror_rules,
-                    &current_origin,
-                    &attempted_rule_ids,
-                    Some(&tracker),
-                ) {
-                    candidates.push(TransportCandidate {
-                        target_url: cand.rewritten_url,
-                        rule_id: Some(cand.rule_id),
-                        mirror_name: Some(cand.rule_name),
-                        bypass_proxy: cand.bypass_proxy,
-                        allow_fallback: cand.fallback_to_origin,
+            match self.try_get_candidate_once(origin_url, &candidate, options, on_chunk) {
+                Ok(resp) => {
+                    self.record_mirror_success(candidate.rule_id.as_deref());
+                    return Ok(resp);
+                }
+                Err(GetCandidateError::Control(ctrl_err)) => return Err(*ctrl_err),
+                Err(GetCandidateError::Failed { err, hop, endpoint }) => {
+                    let err = *err;
+                    self.record_mirror_failure(candidate.rule_id.as_deref());
+                    failure_traces.push(format_candidate_failure_trace(
+                        &candidate, hop, &endpoint, &err,
+                    ));
+                    if candidate.rule_id.is_some() && candidate.allow_fallback {
+                        last_err = Some(err);
+                        continue;
+                    }
+                    return Err(attach_failure_traces(err, &failure_traces));
+                }
+            }
+        }
+
+        let fallback_err = last_err.unwrap_or_else(|| {
+            UpdaterError::network("all mirror candidates and origin request failed", None)
+        });
+        Err(attach_failure_traces(fallback_err, &failure_traces))
+    }
+
+    fn try_get_candidate_once(
+        &self,
+        origin_url: &Url,
+        candidate: &TransportCandidate,
+        options: &MirrorRequestOptions,
+        on_chunk: &mut Option<DownloadChunkCallback<'_>>,
+    ) -> Result<HttpDownloadResponse, GetCandidateError> {
+        let mirror_origin = candidate
+            .rule_id
+            .as_ref()
+            .map(|_| candidate.target_url.clone());
+        let mut current_url = candidate.target_url.clone();
+        let mut current_headers = options.headers.clone();
+        if candidate.rule_id.is_some() || !is_same_origin(origin_url, &current_url) {
+            strip_sensitive_auth_headers(&mut current_headers);
+        }
+
+        let mut visited_urls: HashSet<String> = HashSet::new();
+        visited_urls.insert(current_url.as_str().to_string());
+
+        let max_hops = options.max_redirects.max(1);
+        for hop in 0..=max_hops {
+            check_control_flags(
+                options.cancel_flag.as_deref(),
+                options.pause_flag.as_deref(),
+            )
+            .map_err(|e| GetCandidateError::Control(Box::new(e)))?;
+
+            // bypass_proxy 仅在与镜像首跳同源时生效；跨源跳转后立即回归全局代理策略
+            let effective_bypass =
+                effective_bypass_proxy(candidate, mirror_origin.as_ref(), &current_url);
+            let client = self.select_client(&current_url, effective_bypass);
+            let send_result = client
+                .request(Method::GET, current_url.clone())
+                .headers(current_headers.clone())
+                .send();
+
+            let mut resp = match send_result {
+                Ok(resp) => resp,
+                Err(req_err) => {
+                    let err = UpdaterError::network(
+                        format!("HTTP request failed: {}", sanitize_reqwest_error(&req_err)),
+                        req_err.status().map(|s| s.as_u16()),
+                    );
+                    return Err(GetCandidateError::Failed {
+                        err: Box::new(err),
+                        hop,
+                        endpoint: sanitize_url_for_diag(&current_url),
                     });
                 }
-            }
-            // 原站兜底候选
-            candidates.push(TransportCandidate {
-                target_url: current_origin.clone(),
-                rule_id: None,
-                mirror_name: None,
-                bypass_proxy: false,
-                allow_fallback: false,
-            });
+            };
 
-            let mut last_err: Option<UpdaterError> = None;
-            let mut redirect_next: Option<(Url, Option<String>)> = None;
-
-            for TransportCandidate {
-                target_url,
-                rule_id,
-                mirror_name,
-                bypass_proxy,
-                allow_fallback,
-            } in candidates
-            {
-                check_control_flags(
-                    options.cancel_flag.as_deref(),
-                    options.pause_flag.as_deref(),
-                )?;
-
-                let is_mirrored = rule_id.is_some();
-                if let Some(ref rid) = rule_id {
-                    attempted_rule_ids.insert(rid.clone());
-                }
-
-                let mut req_headers = current_headers.clone();
-                if is_mirrored || !is_same_origin(origin_url, &target_url) {
-                    strip_sensitive_auth_headers(&mut req_headers);
-                }
-
-                let client = self.select_client(&target_url, bypass_proxy);
-                let send_result = client
-                    .request(Method::GET, target_url.clone())
-                    .headers(req_headers)
-                    .send();
-
-                match send_result {
-                    Ok(mut resp) => {
-                        let status = resp.status();
-                        if status.is_redirection() {
-                            let Some(location_val) = resp.headers().get(LOCATION) else {
-                                let err = UpdaterError::network(
-                                    "redirect response missing Location header",
-                                    Some(status.as_u16()),
-                                );
-                                self.record_mirror_failure(rule_id.as_deref());
-                                if is_mirrored && allow_fallback {
-                                    last_err = Some(err);
-                                    continue;
-                                }
-                                return Err(err);
-                            };
-                            let location_str = location_val.to_str().map_err(|_| {
-                                UpdaterError::InvalidUrl(String::from(
-                                    "redirect Location header is not valid UTF-8",
-                                ))
-                            })?;
-                            let resolved = target_url.join(location_str).map_err(|err| {
-                                UpdaterError::InvalidUrl(format!(
-                                    "failed to resolve redirect `{location_str}`: {err}"
-                                ))
-                            })?;
-                            if !visited_urls.insert(resolved.as_str().to_string()) {
-                                return Err(UpdaterError::RedirectLoop(format!(
-                                    "redirect loop detected at `{resolved}`"
-                                )));
-                            }
-                            redirect_next = Some((resolved, mirror_name));
-                            break;
-                        }
-
-                        if !status.is_success() {
-                            let err = UpdaterError::network(
-                                format!("unexpected HTTP status {status} from `{target_url}`"),
-                                Some(status.as_u16()),
-                            );
-                            self.record_mirror_failure(rule_id.as_deref());
-                            if is_mirrored && allow_fallback {
-                                last_err = Some(err);
-                                continue;
-                            }
-                            return Err(err);
-                        }
-
-                        let total = resp.content_length();
-                        let mut body =
-                            Vec::with_capacity(total.unwrap_or(0).min(16 * 1024 * 1024) as usize);
-                        let mut buf = [0u8; 32 * 1024];
-                        let mut downloaded: u64 = 0;
-
-                        let read_res = loop {
-                            check_control_flags(
-                                options.cancel_flag.as_deref(),
-                                options.pause_flag.as_deref(),
-                            )?;
-                            match resp.read(&mut buf) {
-                                Ok(0) => break Ok(()),
-                                Ok(n) => {
-                                    body.extend_from_slice(&buf[..n]);
-                                    downloaded = downloaded.saturating_add(n as u64);
-                                    if let Some(cb) = on_chunk.as_mut() {
-                                        cb(downloaded, total, mirror_name.as_deref());
-                                    }
-                                }
-                                Err(io_err) => {
-                                    break Err(UpdaterError::network(
-                                        format!("stream read interrupted: {io_err}"),
-                                        None,
-                                    ));
-                                }
-                            }
-                        };
-
-                        match read_res {
-                            Ok(()) => {
-                                self.record_mirror_success(rule_id.as_deref());
-                                return Ok(HttpDownloadResponse {
-                                    bytes: body,
-                                    status_code: status.as_u16(),
-                                    final_url: target_url.to_string(),
-                                    active_mirror_name: mirror_name,
-                                });
-                            }
-                            Err(err) => {
-                                self.record_mirror_failure(rule_id.as_deref());
-                                if is_mirrored && allow_fallback {
-                                    last_err = Some(err);
-                                    continue;
-                                }
-                                return Err(err);
-                            }
-                        }
+            let status = resp.status();
+            let status_u16 = status.as_u16();
+            if status.is_redirection() {
+                let resolved = match resolve_redirect_url(
+                    &current_url,
+                    status_u16,
+                    resp.headers(),
+                    &mut visited_urls,
+                ) {
+                    Ok(url) => url,
+                    Err(err) => {
+                        return Err(GetCandidateError::Failed {
+                            err: Box::new(err),
+                            hop,
+                            endpoint: sanitize_url_for_diag(&current_url),
+                        });
                     }
-                    Err(req_err) => {
-                        let err = UpdaterError::network(
-                            format!("HTTP request failed: {}", sanitize_reqwest_error(&req_err)),
-                            req_err.status().map(|s| s.as_u16()),
-                        );
-                        self.record_mirror_failure(rule_id.as_deref());
-                        if is_mirrored && allow_fallback {
-                            last_err = Some(err);
-                            continue;
-                        }
-                        return Err(err);
-                    }
-                }
-            }
-
-            if let Some((next_url, _)) = redirect_next {
-                if !is_same_origin(&current_origin, &next_url) {
+                };
+                if !is_same_origin(&current_url, &resolved) {
                     strip_sensitive_auth_headers(&mut current_headers);
                 }
-                current_origin = next_url;
+                current_url = resolved;
                 continue;
             }
 
-            return Err(last_err.unwrap_or_else(|| {
-                UpdaterError::network("all mirror candidates and origin request failed", None)
-            }));
+            if !status.is_success() {
+                return Err(GetCandidateError::Failed {
+                    err: Box::new(UpdaterError::network(
+                        format!(
+                            "http status {status_u16} from `{}`",
+                            sanitize_url_for_diag(&current_url)
+                        ),
+                        Some(status_u16),
+                    )),
+                    hop,
+                    endpoint: sanitize_url_for_diag(&current_url),
+                });
+            }
+
+            let total = resp.content_length();
+            let mut body = Vec::with_capacity(total.unwrap_or(0).min(16 * 1024 * 1024) as usize);
+            let mut buf = [0u8; 32 * 1024];
+            let mut downloaded: u64 = 0;
+
+            loop {
+                check_control_flags(
+                    options.cancel_flag.as_deref(),
+                    options.pause_flag.as_deref(),
+                )
+                .map_err(|e| GetCandidateError::Control(Box::new(e)))?;
+                match resp.read(&mut buf) {
+                    Ok(0) => {
+                        return Ok(HttpDownloadResponse {
+                            bytes: body,
+                            status_code: status_u16,
+                            final_url: current_url.to_string(),
+                            active_mirror_name: candidate.mirror_name.clone(),
+                        });
+                    }
+                    Ok(n) => {
+                        body.extend_from_slice(&buf[..n]);
+                        downloaded = downloaded.saturating_add(n as u64);
+                        if let Some(cb) = on_chunk.as_mut() {
+                            cb(downloaded, total, candidate.mirror_name.as_deref());
+                        }
+                    }
+                    Err(io_err) => {
+                        return Err(GetCandidateError::Failed {
+                            err: Box::new(UpdaterError::network(
+                                format!("stream read interrupted: {io_err}"),
+                                None,
+                            )),
+                            hop,
+                            endpoint: sanitize_url_for_diag(&current_url),
+                        });
+                    }
+                }
+            }
         }
 
-        Err(UpdaterError::RedirectLoop(format!(
-            "exceeded maximum redirect limit ({max_hops})"
-        )))
+        Err(GetCandidateError::Failed {
+            err: Box::new(UpdaterError::RedirectLoop(format!(
+                "exceeded maximum redirect limit ({max_hops})"
+            ))),
+            hop: max_hops,
+            endpoint: sanitize_url_for_diag(&current_url),
+        })
     }
 
-    /// 手动只读探针测速单条镜像规则（`HEAD` 回退 `Range: bytes=0-0` `GET`）。
+    /// 手动只读探针测速单条镜像规则（`HEAD` 回退 `Range: bytes=0-0` `GET`，对 3xx 跟随最多 3 跳）。
     ///
     /// 严禁由后台定时器自动调用；仅响应用户主动测速动作。
     #[must_use]
@@ -1242,90 +1279,132 @@ impl MirrorHttpClient {
             };
         };
 
-        let client = self.select_client(&probed_url, rule.bypass_proxy);
-        let started = Instant::now();
-
-        match client.request(Method::HEAD, probed_url.clone()).send() {
-            Ok(resp) => {
-                let status = resp.status();
-                let elapsed_ms = started.elapsed().as_millis() as u64;
-                // 若远端不支持 HEAD（405/501/403），回退至轻量 Range: bytes=0-0 GET
-                if matches!(status.as_u16(), 403 | 405 | 501) {
-                    return self.probe_with_range_get(rule, &probed_url, client);
-                }
-                let ok = status.is_success() || status.is_redirection();
-                let latency = ok.then_some(elapsed_ms);
-                MirrorProbeResult {
-                    rule_id: rule.id.clone(),
-                    probed_url: probed_url.to_string(),
-                    reachable: ok,
-                    latency_ms: latency,
-                    status_code: Some(status.as_u16()),
-                    method_used: "HEAD",
-                    band: MirrorLatencyBand::from_latency(latency),
-                    error: if ok {
-                        None
-                    } else {
-                        Some(format!("HTTP {status}"))
+        match self.probe_chain(rule, &probed_url, Method::HEAD, "HEAD") {
+            ProbeChainOutcome::Finished(result) => result,
+            ProbeChainOutcome::FallbackToRangeGet => {
+                match self.probe_chain(rule, &probed_url, Method::GET, "GET(Range)") {
+                    ProbeChainOutcome::Finished(result) => result,
+                    ProbeChainOutcome::FallbackToRangeGet => MirrorProbeResult {
+                        rule_id: rule.id.clone(),
+                        probed_url: probed_url.to_string(),
+                        reachable: false,
+                        latency_ms: None,
+                        status_code: None,
+                        method_used: "GET(Range)",
+                        band: MirrorLatencyBand::SlowOrFailed,
+                        error: Some(String::from("probe fallback failed unexpectedly")),
                     },
                 }
             }
-            Err(err) => MirrorProbeResult {
-                rule_id: rule.id.clone(),
-                probed_url: probed_url.to_string(),
-                reachable: false,
-                latency_ms: None,
-                status_code: err.status().map(|s| s.as_u16()),
-                method_used: "HEAD",
-                band: MirrorLatencyBand::SlowOrFailed,
-                error: Some(sanitize_reqwest_error(&err)),
-            },
         }
     }
 
-    fn probe_with_range_get(
+    fn probe_chain(
         &self,
         rule: &UrlMirrorRule,
-        probed_url: &Url,
-        client: &Client,
-    ) -> MirrorProbeResult {
+        start_url: &Url,
+        method: Method,
+        method_used: &'static str,
+    ) -> ProbeChainOutcome {
         let started = Instant::now();
-        let req = client
-            .request(Method::GET, probed_url.clone())
-            .header(RANGE, HeaderValue::from_static("bytes=0-0"));
-        match req.send() {
-            Ok(resp) => {
-                let status = resp.status();
-                let elapsed_ms = started.elapsed().as_millis() as u64;
-                let ok = status.is_success() || status.is_redirection();
-                let latency = ok.then_some(elapsed_ms);
-                MirrorProbeResult {
-                    rule_id: rule.id.clone(),
-                    probed_url: probed_url.to_string(),
-                    reachable: ok,
-                    latency_ms: latency,
-                    status_code: Some(status.as_u16()),
-                    method_used: "GET(Range)",
-                    band: MirrorLatencyBand::from_latency(latency),
-                    error: if ok {
-                        None
-                    } else {
-                        Some(format!("HTTP {status}"))
-                    },
+        let mut current_url = start_url.clone();
+        let mut visited_urls: HashSet<String> = HashSet::new();
+        visited_urls.insert(current_url.as_str().to_string());
+
+        for _hop in 0..=MAX_PROBE_REDIRECTS {
+            let effective_bypass = rule.bypass_proxy && is_same_origin(start_url, &current_url);
+            let client = self.select_client(&current_url, effective_bypass);
+            let mut req_builder = client.request(method.clone(), current_url.clone());
+            if method == Method::GET {
+                req_builder = req_builder.header(RANGE, HeaderValue::from_static("bytes=0-0"));
+            }
+
+            let resp = match req_builder.send() {
+                Ok(resp) => resp,
+                Err(err) => {
+                    return ProbeChainOutcome::Finished(MirrorProbeResult {
+                        rule_id: rule.id.clone(),
+                        probed_url: start_url.to_string(),
+                        reachable: false,
+                        latency_ms: None,
+                        status_code: err.status().map(|s| s.as_u16()),
+                        method_used,
+                        band: MirrorLatencyBand::SlowOrFailed,
+                        error: Some(sanitize_reqwest_error(&err)),
+                    });
+                }
+            };
+
+            let status = resp.status();
+            let status_u16 = status.as_u16();
+            // 若远端不支持 HEAD（403/405/501），回退至轻量 Range: bytes=0-0 GET
+            if method == Method::HEAD && matches!(status_u16, 403 | 405 | 501) {
+                return ProbeChainOutcome::FallbackToRangeGet;
+            }
+
+            if status.is_redirection() {
+                match resolve_redirect_url(
+                    &current_url,
+                    status_u16,
+                    resp.headers(),
+                    &mut visited_urls,
+                ) {
+                    Ok(next_url) => {
+                        current_url = next_url;
+                        continue;
+                    }
+                    Err(err) => {
+                        return ProbeChainOutcome::Finished(MirrorProbeResult {
+                            rule_id: rule.id.clone(),
+                            probed_url: start_url.to_string(),
+                            reachable: false,
+                            latency_ms: None,
+                            status_code: Some(status_u16),
+                            method_used,
+                            band: MirrorLatencyBand::SlowOrFailed,
+                            error: Some(err.to_string()),
+                        });
+                    }
                 }
             }
-            Err(err) => MirrorProbeResult {
+
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let ok = status.is_success();
+            let latency = ok.then_some(elapsed_ms);
+            return ProbeChainOutcome::Finished(MirrorProbeResult {
                 rule_id: rule.id.clone(),
-                probed_url: probed_url.to_string(),
-                reachable: false,
-                latency_ms: None,
-                status_code: err.status().map(|s| s.as_u16()),
-                method_used: "GET(Range)",
-                band: MirrorLatencyBand::SlowOrFailed,
-                error: Some(sanitize_reqwest_error(&err)),
-            },
+                probed_url: start_url.to_string(),
+                reachable: ok,
+                latency_ms: latency,
+                status_code: Some(status_u16),
+                method_used,
+                band: MirrorLatencyBand::from_latency(latency),
+                error: if ok {
+                    None
+                } else {
+                    Some(format!("HTTP {status}"))
+                },
+            });
         }
+
+        ProbeChainOutcome::Finished(MirrorProbeResult {
+            rule_id: rule.id.clone(),
+            probed_url: start_url.to_string(),
+            reachable: false,
+            latency_ms: None,
+            status_code: None,
+            method_used,
+            band: MirrorLatencyBand::SlowOrFailed,
+            error: Some(format!(
+                "exceeded maximum probe redirect limit ({MAX_PROBE_REDIRECTS})"
+            )),
+        })
     }
+}
+
+enum ProbeChainOutcome {
+    Finished(MirrorProbeResult),
+    FallbackToRangeGet,
 }
 
 struct TransportCandidate {
@@ -1343,18 +1422,165 @@ struct CompletedPartTransfer {
     active_mirror_name: Option<String>,
 }
 
+enum GetCandidateError {
+    Failed {
+        err: Box<UpdaterError>,
+        hop: usize,
+        endpoint: String,
+    },
+    Control(Box<UpdaterError>),
+}
+
 enum CandidateAttemptError {
     /// 可重试错误（瞬断 I/O、超时、5xx、429、408）。
     Retryable {
-        err: UpdaterError,
+        err: Box<UpdaterError>,
         retry_after: Option<Duration>,
+        hop: usize,
+        endpoint: String,
     },
     /// 416 区间不可满足，需删除 `.part` 并从 0 重下。
     Reset416AndRetry,
-    /// 当前候选不可重试错误（如 404 或跨镜像总长不匹配），允许回退下一候选。
-    Fatal(UpdaterError),
-    /// 控制或硬错误（取消、暂停、重定向环、本地磁盘 I/O），立即终止整个下载。
-    Control(UpdaterError),
+    /// 当前候选不可重试错误（如 404、非法重定向、协议降级、成环或跨镜像总长不匹配），允许回退下一候选。
+    Fatal {
+        err: Box<UpdaterError>,
+        hop: usize,
+        endpoint: String,
+    },
+    /// 控制或硬错误（取消、暂停、本地磁盘 I/O），立即终止整个下载。
+    Control(Box<UpdaterError>),
+}
+
+fn effective_bypass_proxy(
+    candidate: &TransportCandidate,
+    mirror_origin: Option<&Url>,
+    current_url: &Url,
+) -> bool {
+    candidate.bypass_proxy
+        && mirror_origin.is_some_and(|origin| is_same_origin(origin, current_url))
+}
+
+/// 将 URL 脱敏为仅保留 `scheme://host[:port]` 的安全诊断形式（剥离凭据、路径与 query）。
+fn sanitize_url_for_diag(url: &Url) -> String {
+    let scheme = url.scheme();
+    let host = url.host_str().unwrap_or("<unknown>");
+    if let Some(port) = url.port() {
+        format!("{scheme}://{host}:{port}")
+    } else {
+        format!("{scheme}://{host}")
+    }
+}
+
+/// 校验重定向目标 URL 的协议安全性：仅允许 `http`/`https`，且严禁 `https -> http` 协议降级。
+fn validate_redirect_target(current_url: &Url, target_url: &Url) -> Result<(), UpdaterError> {
+    let target_scheme = target_url.scheme();
+    if !target_scheme.eq_ignore_ascii_case("http") && !target_scheme.eq_ignore_ascii_case("https") {
+        return Err(UpdaterError::InvalidUrl(format!(
+            "unsupported redirect scheme `{target_scheme}` at `{}`",
+            sanitize_url_for_diag(target_url)
+        )));
+    }
+    if current_url.scheme().eq_ignore_ascii_case("https")
+        && target_scheme.eq_ignore_ascii_case("http")
+    {
+        return Err(UpdaterError::InvalidUrl(format!(
+            "blocked protocol downgrade from https to http at `{}`",
+            sanitize_url_for_diag(target_url)
+        )));
+    }
+    Ok(())
+}
+
+/// 解析单跳 3xx 重定向的 `Location` 头并执行协议校验与环路检测。
+fn resolve_redirect_url(
+    current_url: &Url,
+    status_u16: u16,
+    headers: &HeaderMap,
+    visited_urls: &mut HashSet<String>,
+) -> Result<Url, UpdaterError> {
+    let Some(location_val) = headers.get(LOCATION) else {
+        return Err(UpdaterError::network(
+            "redirect response missing Location header",
+            Some(status_u16),
+        ));
+    };
+    let location_str = location_val.to_str().map_err(|_| {
+        UpdaterError::InvalidUrl(String::from("redirect Location header is not valid UTF-8"))
+    })?;
+    let trimmed = location_str.trim();
+    if trimmed.is_empty() {
+        return Err(UpdaterError::InvalidUrl(String::from(
+            "redirect Location header is empty",
+        )));
+    }
+    let resolved = current_url.join(trimmed).map_err(|err| {
+        UpdaterError::InvalidUrl(format!("failed to resolve redirect location: {err}"))
+    })?;
+    validate_redirect_target(current_url, &resolved)?;
+    if !visited_urls.insert(resolved.as_str().to_string()) {
+        return Err(UpdaterError::RedirectLoop(format!(
+            "redirect loop detected at `{}`",
+            sanitize_url_for_diag(&resolved)
+        )));
+    }
+    Ok(resolved)
+}
+
+fn candidate_diag_label(candidate: &TransportCandidate) -> String {
+    match &candidate.rule_id {
+        Some(rule_id) => format!("mirror:{rule_id}"),
+        None => String::from("origin"),
+    }
+}
+
+fn format_candidate_failure_trace(
+    candidate: &TransportCandidate,
+    hop: usize,
+    endpoint: &str,
+    err: &UpdaterError,
+) -> String {
+    let label = candidate_diag_label(candidate);
+    let reason = match err {
+        UpdaterError::Network { message, .. } => message.clone(),
+        UpdaterError::RedirectLoop(msg) | UpdaterError::InvalidUrl(msg) => msg.clone(),
+        other => other.to_string(),
+    };
+    format!("{label} hop={hop} {endpoint}: {reason}")
+}
+
+fn format_bounded_failure_traces(traces: &[String]) -> String {
+    let shown: Vec<&str> = traces
+        .iter()
+        .take(MAX_FAILURE_TRACE_ENTRIES)
+        .map(String::as_str)
+        .collect();
+    let mut joined = shown.join("; ");
+    if traces.len() > MAX_FAILURE_TRACE_ENTRIES {
+        let omitted = traces.len() - MAX_FAILURE_TRACE_ENTRIES;
+        joined.push_str(&format!("; ... (+{omitted} more)"));
+    }
+    joined
+}
+
+fn attach_failure_traces(err: UpdaterError, traces: &[String]) -> UpdaterError {
+    if traces.is_empty() {
+        return err;
+    }
+    match err {
+        UpdaterError::Network {
+            status_code,
+            is_network_related,
+            ..
+        } => UpdaterError::Network {
+            message: format!(
+                "all attempted candidates failed [{}]",
+                format_bounded_failure_traces(traces)
+            ),
+            status_code,
+            is_network_related,
+        },
+        other => other,
+    }
 }
 
 fn err_or_416(url: &str) -> UpdaterError {
@@ -1374,20 +1600,23 @@ fn stream_response_to_file(
     cancel_flag: Option<&AtomicBool>,
     pause_flag: Option<&AtomicBool>,
     on_chunk: &mut Option<DownloadChunkCallback<'_>>,
+    hop: usize,
+    current_url: &Url,
 ) -> Result<(), CandidateAttemptError> {
     let mut buf = [0u8; 32 * 1024];
     let mut downloaded = initial_offset;
     loop {
-        check_control_flags(cancel_flag, pause_flag).map_err(CandidateAttemptError::Control)?;
+        check_control_flags(cancel_flag, pause_flag)
+            .map_err(|e| CandidateAttemptError::Control(Box::new(e)))?;
         match resp.read(&mut buf) {
             Ok(0) => {
                 file.flush()
-                    .map_err(|e| CandidateAttemptError::Control(UpdaterError::Io(e)))?;
+                    .map_err(|e| CandidateAttemptError::Control(Box::new(UpdaterError::Io(e))))?;
                 return Ok(());
             }
             Ok(n) => {
                 file.write_all(&buf[..n])
-                    .map_err(|e| CandidateAttemptError::Control(UpdaterError::Io(e)))?;
+                    .map_err(|e| CandidateAttemptError::Control(Box::new(UpdaterError::Io(e))))?;
                 downloaded = downloaded.saturating_add(n as u64);
                 if let Some(cb) = on_chunk.as_mut() {
                     cb(downloaded, total_bytes, mirror_name);
@@ -1396,8 +1625,13 @@ fn stream_response_to_file(
             Err(io_err) => {
                 let _ = file.flush();
                 return Err(CandidateAttemptError::Retryable {
-                    err: UpdaterError::network(format!("stream read interrupted: {io_err}"), None),
+                    err: Box::new(UpdaterError::network(
+                        format!("stream read interrupted: {io_err}"),
+                        None,
+                    )),
                     retry_after: None,
+                    hop,
+                    endpoint: sanitize_url_for_diag(current_url),
                 });
             }
         }
@@ -1586,16 +1820,88 @@ fn check_control_flags(
     Ok(())
 }
 
-fn sanitize_reqwest_error(err: &reqwest::Error) -> String {
-    // 仅保留脱敏后的错误类型与状态描述，避免把代理 URL 凭据输出到日志
-    if err.is_timeout() {
-        String::from("request timed out")
-    } else if err.is_connect() {
-        String::from("connection failed")
-    } else if let Some(status) = err.status() {
-        format!("HTTP status {status}")
+fn classify_error_messages(
+    is_timeout: bool,
+    is_connect: bool,
+    has_status: bool,
+    chain_messages: &[String],
+) -> &'static str {
+    let any_contains = |needles: &[&str]| -> bool {
+        chain_messages
+            .iter()
+            .any(|msg| needles.iter().any(|needle| msg.contains(needle)))
+    };
+
+    if is_timeout || any_contains(&["timed out", "timeout"]) {
+        "timeout"
+    } else if any_contains(&["proxy", "socks", "tunnel"]) {
+        "proxy connect"
+    } else if any_contains(&[
+        "dns",
+        "failed to lookup address",
+        "name or service not known",
+        "nodename nor servname",
+        "no such host",
+        "temporary failure in name resolution",
+        "getaddrinfo",
+    ]) {
+        "dns"
+    } else if any_contains(&[
+        "tls",
+        "ssl",
+        "certificate",
+        "handshake",
+        "schannel",
+        "native-tls",
+        "rustls",
+        "webpki",
+    ]) {
+        "tls"
+    } else if is_connect
+        || any_contains(&[
+            "connection refused",
+            "connection reset",
+            "network is unreachable",
+            "host is unreachable",
+            "error trying to connect",
+            "tcp connect",
+        ])
+    {
+        "tcp connect"
+    } else if has_status {
+        "http status"
     } else {
-        String::from("HTTP transport error")
+        "transport"
+    }
+}
+
+fn sanitize_reqwest_error(err: &reqwest::Error) -> String {
+    // 遍历 `source()` 错误链提取脱敏分层分类，严格剥离代理凭据与 query，仅保留 `scheme://host[:port]`
+    let mut chain_messages: Vec<String> = Vec::new();
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    let mut depth: usize = 0;
+    while let Some(node) = current {
+        chain_messages.push(node.to_string().to_ascii_lowercase());
+        depth += 1;
+        if depth >= 16 {
+            break;
+        }
+        current = node.source();
+    }
+
+    let category = classify_error_messages(
+        err.is_timeout(),
+        err.is_connect(),
+        err.status().is_some(),
+        &chain_messages,
+    );
+
+    if let Some(status) = err.status() {
+        format!("{category} (HTTP {})", status.as_u16())
+    } else if let Some(url) = err.url() {
+        format!("{category} ({})", sanitize_url_for_diag(url))
+    } else {
+        String::from(category)
     }
 }
 
@@ -2289,5 +2595,473 @@ mod tests {
         assert_eq!(result.method_used, "GET(Range)");
         assert_eq!(result.status_code, Some(206));
         assert!(result.latency_ms.is_some());
+    }
+
+    #[test]
+    fn redirect_validation_enforces_http_https_and_blocks_https_downgrade() {
+        let https_cur = Url::parse("https://mirror.example/file?token=secret").unwrap();
+        let http_target = Url::parse("http://cdn.example/file?sig=123").unwrap();
+        let ftp_target = Url::parse("ftp://cdn.example/file").unwrap();
+        let https_target = Url::parse("https://cdn.example/file?sig=123").unwrap();
+
+        let downgrade_err = validate_redirect_target(&https_cur, &http_target).unwrap_err();
+        let downgrade_msg = downgrade_err.to_string();
+        assert!(downgrade_msg.contains("downgrade"));
+        assert!(!downgrade_msg.contains("sig=123"));
+
+        let scheme_err = validate_redirect_target(&https_cur, &ftp_target).unwrap_err();
+        assert!(
+            scheme_err
+                .to_string()
+                .contains("unsupported redirect scheme")
+        );
+
+        assert!(validate_redirect_target(&https_cur, &https_target).is_ok());
+    }
+
+    #[test]
+    fn execute_get_mirror_redirect_anomalies_fall_back_to_origin_and_record_failure() {
+        // 镜像 1：返回重定向环
+        let (loop_mirror, loop_handle) = spawn_loopback_server(1, |_, _| {
+            String::from(
+                "HTTP/1.1 302 Found
+Location: /start
+Content-Length: 0
+Connection: close
+
+",
+            )
+        });
+        // 镜像 2：返回非法非 HTTP 协议跳转
+        let (bad_scheme_mirror, bad_scheme_handle) = spawn_loopback_server(1, |_, _| {
+            String::from(
+                "HTTP/1.1 302 Found
+Location: ftp://evil.invalid/pkg.bin
+Content-Length: 0
+Connection: close
+
+",
+            )
+        });
+        // 镜像 3：缺失 Location 头
+        let (no_loc_mirror, no_loc_handle) = spawn_loopback_server(1, |_, _| {
+            String::from(
+                "HTTP/1.1 302 Found
+Content-Length: 0
+Connection: close
+
+",
+            )
+        });
+        // 原站正常返回 200
+        let (origin_base, origin_handle) = spawn_loopback_server(1, |_, _| {
+            let body = "origin-survived";
+            format!(
+                "HTTP/1.1 200 OK
+Content-Length: {}
+Connection: close
+
+{}",
+                body.len(),
+                body
+            )
+        });
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        profile.mirror_rules = vec![
+            UrlMirrorRule {
+                id: String::from("m-loop"),
+                name: String::from("Loop Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![origin_base.clone()],
+                target: loop_mirror,
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+            UrlMirrorRule {
+                id: String::from("m-scheme"),
+                name: String::from("Bad Scheme Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![origin_base.clone()],
+                target: bad_scheme_mirror,
+                priority: 20,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+            UrlMirrorRule {
+                id: String::from("m-noloc"),
+                name: String::from("Missing Location Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![origin_base.clone()],
+                target: no_loc_mirror,
+                priority: 30,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+        ];
+
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+        let resp = client
+            .get_bytes(
+                &format!("{origin_base}/start"),
+                &MirrorRequestOptions::public_read_only(),
+                None,
+            )
+            .unwrap();
+
+        loop_handle.join().unwrap();
+        bad_scheme_handle.join().unwrap();
+        no_loc_handle.join().unwrap();
+        origin_handle.join().unwrap();
+
+        assert_eq!(resp.bytes, b"origin-survived");
+        assert_eq!(resp.active_mirror_name, None);
+        let tracker = client.health_tracker();
+        let guard = tracker.lock().unwrap();
+        assert_eq!(
+            guard.record("m-loop").map(|r| r.consecutive_failures),
+            Some(1)
+        );
+        assert_eq!(
+            guard.record("m-scheme").map(|r| r.consecutive_failures),
+            Some(1)
+        );
+        assert_eq!(
+            guard.record("m-noloc").map(|r| r.consecutive_failures),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn bypass_proxy_applies_only_to_mirror_origin_and_cross_origin_redirect_uses_proxy() {
+        // 1. 本地回环 HTTP 代理桩：拦截跳离镜像域后的跨域请求
+        let proxy_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let proxy_seen_clone = Arc::clone(&proxy_seen);
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy_handle = thread::spawn(move || {
+            let Ok((mut stream, _)) = proxy_listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req_text.lines().next().unwrap_or_default().to_string();
+            proxy_seen_clone.lock().unwrap().push(first_line);
+            let body = "intercepted-by-proxy";
+            let resp = format!(
+                "HTTP/1.1 200 OK
+Content-Length: {}
+Connection: close
+
+{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        // 2. 镜像桩（开启 bypass_proxy）：首跳直连命中后 302 跳转至跨域外部主机
+        let mirror_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mirror_seen_clone = Arc::clone(&mirror_seen);
+        let (mirror_base, mirror_handle) = spawn_loopback_server(1, move |req_line, _| {
+            mirror_seen_clone.lock().unwrap().push(req_line.to_string());
+            String::from(
+                "HTTP/1.1 302 Found
+Location: http://cdn.redirect-target.invalid/release/app.bin?sig=secret
+Content-Length: 0
+Connection: close
+
+",
+            )
+        });
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Manual;
+        profile.proxy.manual.host = String::from("127.0.0.1");
+        profile.proxy.manual.port = proxy_port;
+        profile.mirror_rules = vec![UrlMirrorRule {
+            id: String::from("m-bypass"),
+            name: String::from("Bypass Mirror"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![String::from("origin.invalid")],
+            target: mirror_base,
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: false,
+            last_latency_ms: None,
+            builtin: false,
+        }];
+
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+        let resp = client
+            .get_bytes(
+                "http://origin.invalid/release/app.bin",
+                &MirrorRequestOptions::public_read_only(),
+                None,
+            )
+            .unwrap();
+
+        mirror_handle.join().unwrap();
+        proxy_handle.join().unwrap();
+
+        assert_eq!(resp.bytes, b"intercepted-by-proxy");
+        assert_eq!(mirror_seen.lock().unwrap().len(), 1);
+        let proxied = proxy_seen.lock().unwrap();
+        assert_eq!(proxied.len(), 1);
+        assert!(
+            proxied[0].contains("http://cdn.redirect-target.invalid/release/app.bin?sig=secret"),
+            "cross-origin hop must revert to manual proxy, got: {}",
+            proxied[0]
+        );
+    }
+
+    #[test]
+    fn sanitize_error_classifies_layers_and_aggregates_bounded_redacted_traces() {
+        assert_eq!(classify_error_messages(true, false, false, &[]), "timeout");
+        assert_eq!(
+            classify_error_messages(
+                false,
+                true,
+                false,
+                &[String::from("proxy connect error: tunnel failed")]
+            ),
+            "proxy connect"
+        );
+        assert_eq!(
+            classify_error_messages(
+                false,
+                true,
+                false,
+                &[String::from(
+                    "dns error: failed to lookup address information"
+                )]
+            ),
+            "dns"
+        );
+        assert_eq!(
+            classify_error_messages(
+                false,
+                false,
+                false,
+                &[String::from("tls handshake certificate verify failed")]
+            ),
+            "tls"
+        );
+        assert_eq!(
+            classify_error_messages(
+                false,
+                true,
+                false,
+                &[String::from("tcp connect error: connection refused")]
+            ),
+            "tcp connect"
+        );
+        assert_eq!(
+            classify_error_messages(false, false, true, &[]),
+            "http status"
+        );
+        assert_eq!(
+            classify_error_messages(false, false, false, &[String::from("unexpected eof")]),
+            "transport"
+        );
+
+        let raw_url =
+            Url::parse("https://alice:topsecret@mirror.example:8443/path?token=xyz#frag").unwrap();
+        assert_eq!(
+            sanitize_url_for_diag(&raw_url),
+            "https://mirror.example:8443"
+        );
+
+        // 多候选全部失败时，错误消息应汇总脱敏轨迹且绝不泄露 query 中的敏感参数
+        let (m1_base, m1_handle) = spawn_loopback_server(1, |_, _| {
+            String::from(
+                "HTTP/1.1 503 Service Unavailable
+Content-Length: 0
+Connection: close
+
+",
+            )
+        });
+        let (origin_base, origin_handle) = spawn_loopback_server(1, |_, _| {
+            String::from(
+                "HTTP/1.1 502 Bad Gateway
+Content-Length: 0
+Connection: close
+
+",
+            )
+        });
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        profile.mirror_rules = vec![UrlMirrorRule {
+            id: String::from("m1-fail"),
+            name: String::from("Failing Mirror 1"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![origin_base.clone()],
+            target: m1_base,
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        }];
+
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+        let err = client
+            .get_bytes(
+                &format!("{origin_base}/manifest.json?api_secret=topsecret"),
+                &MirrorRequestOptions::public_read_only(),
+                None,
+            )
+            .unwrap_err();
+        m1_handle.join().unwrap();
+        origin_handle.join().unwrap();
+
+        let msg = err.to_string();
+        assert!(
+            msg.contains("mirror:m1-fail"),
+            "trace missing mirror id: {msg}"
+        );
+        assert!(msg.contains("origin"), "trace missing origin: {msg}");
+        assert!(msg.contains("hop=0"), "trace missing hop index: {msg}");
+        assert!(!msg.contains("topsecret"), "query secret leaked: {msg}");
+    }
+
+    #[test]
+    fn probe_mirror_rule_follows_up_to_three_redirects_and_eliminates_false_green() {
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+
+        // 1. 首跳 302 -> 200：真实可达
+        let (ok_base, ok_handle) = spawn_loopback_server(2, |req_line, _| {
+            if req_line.contains("/step1") {
+                String::from(
+                    "HTTP/1.1 302 Found
+Location: /final
+Content-Length: 0
+Connection: close
+
+",
+                )
+            } else {
+                String::from(
+                    "HTTP/1.1 200 OK
+Content-Length: 0
+Connection: close
+
+",
+                )
+            }
+        });
+        let ok_rule = UrlMirrorRule {
+            id: String::from("probe-ok"),
+            name: String::from("Probe 302 OK"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![String::from("origin.invalid")],
+            target: ok_base,
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        };
+        let ok_res = client.probe_mirror_rule(&ok_rule, Some("http://origin.invalid/step1"));
+        ok_handle.join().unwrap();
+        assert!(ok_res.reachable);
+        assert_eq!(ok_res.status_code, Some(200));
+
+        // 2. 首跳 302 -> 503：必须判为不可达，杜绝首跳假绿
+        let (bad_base, bad_handle) = spawn_loopback_server(2, |req_line, _| {
+            if req_line.contains("/step1") {
+                String::from(
+                    "HTTP/1.1 302 Found
+Location: /dead
+Content-Length: 0
+Connection: close
+
+",
+                )
+            } else {
+                String::from(
+                    "HTTP/1.1 503 Service Unavailable
+Content-Length: 0
+Connection: close
+
+",
+                )
+            }
+        });
+        let bad_rule = UrlMirrorRule {
+            id: String::from("probe-false-green"),
+            name: String::from("Probe False Green"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![String::from("origin.invalid")],
+            target: bad_base,
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        };
+        let bad_res = client.probe_mirror_rule(&bad_rule, Some("http://origin.invalid/step1"));
+        bad_handle.join().unwrap();
+        assert!(!bad_res.reachable);
+        assert_eq!(bad_res.status_code, Some(503));
+
+        // 3. 连续 4 跳 302（超过最大 3 跳上限）：必须判为不可达
+        let hop_idx = Arc::new(AtomicUsize::new(0));
+        let hop_idx_clone = Arc::clone(&hop_idx);
+        let (deep_base, deep_handle) = spawn_loopback_server(4, move |_, _| {
+            let next = hop_idx_clone.fetch_add(1, Ordering::SeqCst) + 1;
+            format!(
+                "HTTP/1.1 302 Found
+Location: /hop{next}
+Content-Length: 0
+Connection: close
+
+"
+            )
+        });
+        let deep_rule = UrlMirrorRule {
+            id: String::from("probe-deep"),
+            name: String::from("Probe Too Many Hops"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![String::from("origin.invalid")],
+            target: deep_base,
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        };
+        let deep_res = client.probe_mirror_rule(&deep_rule, Some("http://origin.invalid/hop0"));
+        deep_handle.join().unwrap();
+        assert!(!deep_res.reachable);
+        assert!(
+            deep_res
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("maximum probe redirect limit"))
+        );
     }
 }

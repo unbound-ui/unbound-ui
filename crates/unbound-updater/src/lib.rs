@@ -57,12 +57,13 @@ pub use network::{
     ManualProxyEndpoint, MirrorHealthRecord, MirrorHealthTier, MirrorHealthTracker,
     MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult, MirrorRequestOptions, MirrorRuleMode,
     NETWORK_PROFILE_FILE_NAME, NETWORK_PROFILE_SCHEMA_VERSION, NETWORK_PROFILE_SCHEMA_VERSION_V1,
-    NetworkProfileMode, NetworkProfileStore, NetworkProxyConfig, ParsedContentRange, ProxyAuth,
-    ProxyMode, ProxyProtocol, ResumableDownloadRequest, ResumablePartMeta, RetryPolicy,
-    RewrittenCandidate, SharedNetworkProfile, UrlMirrorRule, build_reqwest_client,
-    build_rewrite_candidates, build_rewrite_candidates_with_health,
-    build_rewrite_candidates_with_health_at, detect_system_proxy, is_loopback_host, is_same_origin,
-    parse_content_range, parse_retry_after_header, part_file_path, part_meta_path,
+    NETWORK_PROFILE_SCHEMA_VERSION_V2, NetworkProfileMode, NetworkProfileStore, NetworkProxyConfig,
+    ParsedContentRange, ProxyAuth, ProxyMode, ProxyProtocol, ResumableDownloadRequest,
+    ResumablePartMeta, RetryPolicy, RewrittenCandidate, SharedNetworkProfile, UrlMirrorRule,
+    WinInetProxySettings, build_reqwest_client, build_rewrite_candidates,
+    build_rewrite_candidates_with_health, build_rewrite_candidates_with_health_at,
+    detect_system_proxy, is_loopback_host, is_same_origin, parse_content_range,
+    parse_retry_after_header, parse_wininet_proxy_settings, part_file_path, part_meta_path,
     redact_proxy_url, resolve_shared_profile_path, sort_rules_by_latency,
     strip_sensitive_auth_headers, write_file_atomic_private,
 };
@@ -73,8 +74,8 @@ pub use progress::{
 pub use runtime::{
     AppUpdaterConfig, AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction,
     DEFAULT_MANAGED_READONLY_HINT, DefaultUpdaterBackend, UpdateBannerSnapshot,
-    UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterBackend, map_delta_metrics,
-    map_download_links, map_install_capability, network_settings_to_profile,
+    UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterBackend, format_detected_system_proxy,
+    map_delta_metrics, map_download_links, map_install_capability, network_settings_to_profile,
     profile_to_network_settings, project_badge_snapshot, project_banner_snapshot,
 };
 

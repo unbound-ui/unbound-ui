@@ -1,7 +1,7 @@
 //! URL 镜像重写规则（[`UrlMirrorRule`]）、受控内置 GitHub 镜像预设与会话降权防环路路由引擎。
 //!
 //! 安全与行为约束：
-//! - [`UrlMirrorRule::builtin_github_mirrors`] 提供 3 条受控内置公开 HTTPS GitHub 镜像预设，
+//! - [`UrlMirrorRule::builtin_github_mirrors`] 提供 2 条受控内置公开 HTTPS GitHub 镜像预设，
 //!   严格限定主机白名单与 HTTPS-only，且仅对显式声明 `allow_mirror = true` 的公开只读请求生效；
 //! - 发生镜像重写或跨域重定向时强制剥离敏感认证头，下载制品终态强制执行 SHA-256 校验；
 //! - [`UrlMirrorRule::common_source_skeletons`] 仍保留空白骨架，供用户按需配置其他自定义镜像源；
@@ -91,7 +91,7 @@ const fn default_true() -> bool {
 }
 
 impl UrlMirrorRule {
-    /// 生成内置的 3 条通用公开 HTTPS GitHub 镜像预设。
+    /// 生成内置的 2 条通用公开 HTTPS GitHub 镜像预设。
     ///
     /// 所有内置规则均固定为 `PrefixWrap`、`enabled = true`、`bypass_proxy = true`、
     /// `fallback_to_origin = true`、`builtin = true`，并严格限定匹配
@@ -122,22 +122,9 @@ impl UrlMirrorRule {
                 name: String::from("GitHub Mirror (ghfast.top)"),
                 enabled: true,
                 mode: MirrorRuleMode::PrefixWrap,
-                match_patterns: match_patterns.clone(),
+                match_patterns,
                 target: String::from("https://ghfast.top/"),
                 priority: 20,
-                bypass_proxy: true,
-                fallback_to_origin: true,
-                last_latency_ms: None,
-                builtin: true,
-            },
-            Self {
-                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}ghproxy-net"),
-                name: String::from("GitHub Mirror (ghproxy.net)"),
-                enabled: true,
-                mode: MirrorRuleMode::PrefixWrap,
-                match_patterns,
-                target: String::from("https://ghproxy.net/"),
-                priority: 30,
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: None,
@@ -696,13 +683,9 @@ mod tests {
     #[test]
     fn builtin_github_mirrors_are_https_only_and_strictly_host_whitelisted() {
         let builtins = UrlMirrorRule::builtin_github_mirrors();
-        assert_eq!(builtins.len(), 3);
+        assert_eq!(builtins.len(), 2);
 
-        let expected_targets = [
-            "https://gh-proxy.com/",
-            "https://ghfast.top/",
-            "https://ghproxy.net/",
-        ];
+        let expected_targets = ["https://gh-proxy.com/", "https://ghfast.top/"];
         for (rule, expected_target) in builtins.iter().zip(expected_targets) {
             assert!(rule.builtin);
             assert!(rule.is_builtin_github_mirror());
@@ -733,7 +716,7 @@ mod tests {
         for raw in allowed_urls {
             let origin = Url::parse(raw).unwrap();
             let candidates = build_rewrite_candidates(&builtins, &origin, &attempted);
-            assert_eq!(candidates.len(), 3, "expected 3 candidates for {raw}");
+            assert_eq!(candidates.len(), 2, "expected 2 candidates for {raw}");
             assert_eq!(
                 candidates[0].rewritten_url.as_str(),
                 format!("https://gh-proxy.com/{raw}")

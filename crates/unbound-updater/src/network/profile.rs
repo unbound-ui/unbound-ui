@@ -36,8 +36,14 @@ pub const ENV_NETWORK_PROFILE_PATH: &str = "UNBOUND_UI_NETWORK_PROFILE";
 pub const ENV_NETWORK_NAMESPACE: &str = "UNBOUND_UI_NETWORK_NAMESPACE";
 /// 历史 v1 共享网络档案 Schema 版本号（向后兼容读取并自动迁移）。
 pub const NETWORK_PROFILE_SCHEMA_VERSION_V1: u32 = 1;
-/// 当前共享网络档案 Schema 版本号（v2：含内置 GitHub 镜像一次性播种标记）。
-pub const NETWORK_PROFILE_SCHEMA_VERSION: u32 = 2;
+/// 历史 v2 共享网络档案 Schema 版本号（向后兼容读取并自动迁移至 v3）。
+pub const NETWORK_PROFILE_SCHEMA_VERSION_V2: u32 = 2;
+/// 当前共享网络档案 Schema 版本号（v3：内置 GitHub 镜像一次性播种 + 清理失效的 `ghproxy.net` 预设）。
+pub const NETWORK_PROFILE_SCHEMA_VERSION: u32 = 3;
+/// 已退役的旧内置 `ghproxy.net` 镜像规则 ID（v2 → v3 迁移时定向清理未修改条目）。
+const RETIRED_GHPROXY_NET_RULE_ID: &str = "builtin-github-ghproxy-net";
+/// 已退役的旧内置 `ghproxy.net` 镜像规范化目标地址（不含尾斜杠）。
+const RETIRED_GHPROXY_NET_TARGET_NORM: &str = "https://ghproxy.net";
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -98,13 +104,25 @@ impl SharedNetworkProfile {
         }
     }
 
-    /// 若档案处于 v1 或尚未执行一次性内置镜像播种，则迁移至 v2 并注入缺失的内置镜像预设。
+    /// 若档案低于当前 Schema 版本或尚未执行一次性内置镜像播种，则迁移至 v3。
     ///
-    /// 返回本次是否发生了迁移或播种变更。已置位 `builtin_mirrors_seeded = true` 的 v2 档案
-    /// 不会再被修改，完整尊重用户对内置镜像的编辑、禁用或删除。
+    /// - v1 / v2 升级至 v3 时，定向移除未修改的旧内置 `ghproxy.net` 规则
+    ///   （仅当 `id == "builtin-github-ghproxy-net"` 且 `target` 忽略尾斜杠与大小写后仍为
+    ///   `https://ghproxy.net` 时移除），完整保留用户自定义规则及对内置规则的手动修改；
+    /// - 未播种的档案仅注入一次当前内置公开 HTTPS GitHub 镜像预设并将
+    ///   `builtin_mirrors_seeded` 置为 `true`，此后永久尊重用户的编辑、禁用或删除；
+    /// - 返回本次是否发生了迁移或播种变更。
     pub fn migrate_if_needed(&mut self) -> bool {
         let mut changed = false;
         if self.schema_version < NETWORK_PROFILE_SCHEMA_VERSION {
+            self.mirror_rules.retain(|rule| {
+                !(rule.id == RETIRED_GHPROXY_NET_RULE_ID
+                    && rule
+                        .target
+                        .trim()
+                        .trim_end_matches('/')
+                        .eq_ignore_ascii_case(RETIRED_GHPROXY_NET_TARGET_NORM))
+            });
             self.schema_version = NETWORK_PROFILE_SCHEMA_VERSION;
             changed = true;
         }
@@ -504,12 +522,12 @@ mod tests {
     }
 
     #[test]
-    fn default_profile_is_v2_and_seeds_builtin_github_mirrors_once() {
+    fn default_profile_is_v3_and_seeds_builtin_github_mirrors_once() {
         let profile = SharedNetworkProfile::default();
         assert_eq!(profile.schema_version, NETWORK_PROFILE_SCHEMA_VERSION);
-        assert_eq!(profile.schema_version, 2);
+        assert_eq!(profile.schema_version, 3);
         assert!(profile.builtin_mirrors_seeded);
-        assert_eq!(profile.mirror_rules.len(), 3);
+        assert_eq!(profile.mirror_rules.len(), 2);
         assert!(
             profile
                 .mirror_rules
@@ -519,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_profile_migrates_to_v2_and_seeds_once_while_preserving_custom_rules() {
+    fn v1_profile_migrates_to_v3_and_seeds_once_while_preserving_custom_rules() {
         let v1_toml = r#"
 schema_version = 1
 
@@ -540,11 +558,11 @@ fallback_to_origin = true
 "#;
 
         let migrated = SharedNetworkProfile::from_toml_str(v1_toml).unwrap();
-        assert_eq!(migrated.schema_version, 2);
+        assert_eq!(migrated.schema_version, 3);
         assert!(migrated.builtin_mirrors_seeded);
         assert_eq!(migrated.proxy.mode, ProxyMode::Direct);
         assert_eq!(migrated.proxy.timeout_secs, 45);
-        assert_eq!(migrated.mirror_rules.len(), 4);
+        assert_eq!(migrated.mirror_rules.len(), 3);
         assert_eq!(migrated.mirror_rules[0].id, "custom-corp-mirror");
         assert!(!migrated.mirror_rules[0].builtin);
         assert_eq!(
@@ -553,15 +571,103 @@ fallback_to_origin = true
                 .iter()
                 .filter(|r| r.is_builtin_github_mirror())
                 .count(),
-            3
+            2
         );
 
         // JSON 格式的 v1 档案同样应迁移并播种一次
         let v1_json = r#"{"schema_version": 1, "proxy": {"mode": "auto"}, "mirror_rules": []}"#;
         let migrated_json = SharedNetworkProfile::from_json_str(v1_json).unwrap();
-        assert_eq!(migrated_json.schema_version, 2);
+        assert_eq!(migrated_json.schema_version, 3);
         assert!(migrated_json.builtin_mirrors_seeded);
-        assert_eq!(migrated_json.mirror_rules.len(), 3);
+        assert_eq!(migrated_json.mirror_rules.len(), 2);
+    }
+
+    #[test]
+    fn v2_to_v3_migration_removes_unmodified_ghproxy_net_and_preserves_user_edits() {
+        let v2_toml = r#"
+schema_version = 2
+builtin_mirrors_seeded = true
+
+[proxy]
+mode = "auto"
+timeout_secs = 30
+
+[[mirror_rules]]
+id = "builtin-github-gh-proxy"
+name = "GitHub Mirror (gh-proxy.com)"
+enabled = true
+mode = "prefix_wrap"
+match_patterns = ["github.com"]
+target = "https://gh-proxy.com/"
+priority = 10
+bypass_proxy = true
+fallback_to_origin = true
+builtin = true
+
+[[mirror_rules]]
+id = "builtin-github-ghproxy-net"
+name = "GitHub Mirror (ghproxy.net)"
+enabled = true
+mode = "prefix_wrap"
+match_patterns = ["github.com"]
+target = "HTTPS://GHPROXY.NET///"
+priority = 30
+bypass_proxy = true
+fallback_to_origin = true
+builtin = true
+
+[[mirror_rules]]
+id = "custom-ghproxy-net"
+name = "User Custom ghproxy.net"
+enabled = true
+mode = "prefix_wrap"
+match_patterns = ["github.com"]
+target = "https://ghproxy.net/"
+priority = 40
+bypass_proxy = true
+fallback_to_origin = true
+builtin = false
+"#;
+
+        let migrated = SharedNetworkProfile::from_toml_str(v2_toml).unwrap();
+        assert_eq!(migrated.schema_version, 3);
+        assert!(migrated.builtin_mirrors_seeded);
+        // 未修改的内置 ghproxy.net 已被移除，且不会强行复活已删的 ghfast.top，用户自定义规则完整保留
+        let ids: Vec<&str> = migrated
+            .mirror_rules
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["builtin-github-gh-proxy", "custom-ghproxy-net"]);
+
+        // 若用户修改过 builtin-github-ghproxy-net 的 target，则迁移时必须完整保留
+        let v2_edited_toml = r#"
+schema_version = 2
+builtin_mirrors_seeded = true
+
+[[mirror_rules]]
+id = "builtin-github-ghproxy-net"
+name = "My Repurposed Mirror"
+enabled = true
+mode = "prefix_wrap"
+match_patterns = ["github.com"]
+target = "https://my-private-mirror.example/"
+priority = 15
+bypass_proxy = true
+fallback_to_origin = true
+builtin = true
+"#;
+        let migrated_edited = SharedNetworkProfile::from_toml_str(v2_edited_toml).unwrap();
+        assert_eq!(migrated_edited.schema_version, 3);
+        assert_eq!(migrated_edited.mirror_rules.len(), 1);
+        assert_eq!(
+            migrated_edited.mirror_rules[0].id,
+            "builtin-github-ghproxy-net"
+        );
+        assert_eq!(
+            migrated_edited.mirror_rules[0].target,
+            "https://my-private-mirror.example/"
+        );
     }
 
     #[test]
@@ -571,9 +677,9 @@ fallback_to_origin = true
         let mut store =
             NetworkProfileStore::new(shared.clone(), None, NetworkProfileMode::InheritShared);
 
-        // 从默认 v2 档案出发：删除前两条内置规则，禁用并修改第 3 条内置规则
+        // 从默认 v3 档案出发：删除第 1 条内置规则，禁用并修改第 2 条内置规则
         let mut profile = SharedNetworkProfile::default();
-        profile.mirror_rules.drain(0..2);
+        profile.mirror_rules.remove(0);
         profile.mirror_rules[0].enabled = false;
         profile.mirror_rules[0].name = String::from("Renamed Builtin");
         profile.mirror_rules[0].priority = 99;
@@ -584,7 +690,7 @@ fallback_to_origin = true
             NetworkProfileStore::new(shared, None, NetworkProfileMode::InheritShared);
         let (loaded, reloaded) = fresh_store.reload_if_changed().unwrap();
         assert!(reloaded);
-        assert_eq!(loaded.schema_version, 2);
+        assert_eq!(loaded.schema_version, 3);
         assert!(loaded.builtin_mirrors_seeded);
         assert_eq!(loaded.mirror_rules.len(), 1);
         assert!(!loaded.mirror_rules[0].enabled);
@@ -637,19 +743,19 @@ fallback_to_origin = true
         });
 
         let restored = profile.restore_builtin_github_mirrors();
-        assert_eq!(restored, 3);
-        assert_eq!(profile.schema_version, 2);
+        assert_eq!(restored, 2);
+        assert_eq!(profile.schema_version, 3);
         assert!(profile.builtin_mirrors_seeded);
-        assert_eq!(profile.mirror_rules.len(), 5);
+        assert_eq!(profile.mirror_rules.len(), 4);
 
-        // 前 3 条为干净的默认内置镜像
+        // 前 2 条为干净的默认内置镜像
         let expected_builtins = UrlMirrorRule::builtin_github_mirrors();
-        assert_eq!(&profile.mirror_rules[0..3], expected_builtins.as_slice());
+        assert_eq!(&profile.mirror_rules[0..2], expected_builtins.as_slice());
         // 后 2 条为用户自定义规则，完整保留
-        assert_eq!(profile.mirror_rules[3].id, "user-rule-1");
-        assert_eq!(profile.mirror_rules[3].last_latency_ms, Some(42));
-        assert_eq!(profile.mirror_rules[4].id, "user-rule-2");
-        assert!(!profile.mirror_rules[4].enabled);
+        assert_eq!(profile.mirror_rules[2].id, "user-rule-1");
+        assert_eq!(profile.mirror_rules[2].last_latency_ms, Some(42));
+        assert_eq!(profile.mirror_rules[3].id, "user-rule-2");
+        assert!(!profile.mirror_rules[3].enabled);
     }
 
     #[test]
