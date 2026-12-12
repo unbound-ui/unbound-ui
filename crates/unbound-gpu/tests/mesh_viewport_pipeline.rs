@@ -781,3 +781,179 @@ fn mesh_viewport_submeshes_alpha_modes_and_vbo_ring_hot_update() {
         .expect("unregister viewport");
     renderer.destroy();
 }
+
+/// Builds a flat front-facing quad on `z = 0` (`+Z` normal) spanning `[-1.5, 1.5]` in X/Y.
+fn front_quad_mesh(color: [f32; 4]) -> (Vec<MeshVertex3D>, Vec<u32>) {
+    let normal = [0.0, 0.0, 1.0];
+    let corners = [
+        ([-1.5, -1.5, 0.0], [0.0, 0.0]),
+        ([1.5, -1.5, 0.0], [1.0, 0.0]),
+        ([1.5, 1.5, 0.0], [1.0, 1.0]),
+        ([-1.5, 1.5, 0.0], [0.0, 1.0]),
+    ];
+    let vertices = corners
+        .into_iter()
+        .map(|(pos, uv)| MeshVertex3D::new(pos, normal).with_color(color).with_uv(uv))
+        .collect();
+    (vertices, vec![0, 1, 2, 0, 2, 3])
+}
+
+fn center_pixel_rgba(rgba: &[u8], width: u32, height: u32) -> [u8; 4] {
+    let cx = (width / 2) as usize;
+    let cy = (height / 2) as usize;
+    let idx = (cy * width as usize + cx) * 4;
+    [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+}
+
+#[test]
+fn mesh_viewport_linear_lighting_aces_tonemap_and_srgb_readback() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+
+    let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+    let id = ViewportId::new(12680);
+
+    let cam = ViewportCamera3D {
+        orbit_yaw: 0.0,
+        orbit_pitch: 0.0,
+        distance: 3.0,
+        target: [0.0, 0.0, 0.0],
+        ..ViewportCamera3D::default()
+    };
+
+    let mut desc = ViewportRenderPassDesc::new(id);
+    desc.sample_count = ViewportMsaa::X1;
+    desc.depth_mode = ViewportDepthMode::Standard;
+    desc.clear_color = [0.0, 0.0, 0.0, 1.0];
+    desc.camera = cam;
+
+    let mid_gray_params = MeshViewportParams::default()
+        .with_shading_mode(MeshShadingMode::SolidLit)
+        .with_grid(false)
+        .with_aabb(false)
+        .with_roughness(0.9)
+        .with_metallic(0.0)
+        .with_key_light([0.0, 0.0, 1.0], 1.0, [1.0, 1.0, 1.0]);
+
+    renderer
+        .register_mesh_viewport(id, desc, mid_gray_params)
+        .expect("register mesh viewport");
+    renderer
+        .sync_viewport_target(id, desc, Some((64, 64)))
+        .expect("sync viewport target");
+
+    // 1. Mid-gray sRGB vertex albedo: linear lighting + ACES + linear_to_srgb lands in [130, 165]
+    //    (without linear_to_srgb it collapsed to ~110, causing double-gamma darkening in uber.frag).
+    let mid_gray = 128.0 / 255.0;
+    let (mid_verts, mid_indices) = front_quad_mesh([mid_gray, mid_gray, mid_gray, 1.0]);
+    renderer
+        .upload_viewport_mesh(id, &mid_verts, Some(&mid_indices), &[])
+        .expect("upload mid-gray quad");
+    renderer.render(&empty_scene(1)).expect("render mid-gray");
+    let rb_mid = renderer
+        .readback_viewport_rgba8(id)
+        .expect("readback mid-gray");
+    let px_mid = center_pixel_rgba(&rb_mid.rgba8, rb_mid.width, rb_mid.height);
+    for ch in 0..3 {
+        assert!(
+            (130..=165).contains(&px_mid[ch]),
+            "mid-gray sRGB readback channel {ch} expected in [130, 165], got {:?} (px={:?})",
+            px_mid[ch],
+            px_mid
+        );
+    }
+
+    // 2. Textured mid-gray Albedo (128/255) on white vertices must match untextured mid-gray
+    //    within +/-3 LSB, confirming texture-sampled Albedo also executes srgb_to_linear.
+    let mut gray_tex = vec![0u8; 8 * 8 * 4];
+    for p in gray_tex.chunks_exact_mut(4) {
+        p.copy_from_slice(&[128, 128, 128, 255]);
+    }
+    let tex_slot = renderer
+        .upload_external_texture(ManagedExternalTextureDesc::new(8, 8, false), &gray_tex)
+        .expect("upload mid-gray albedo texture");
+    let (white_verts, white_indices) = front_quad_mesh([1.0, 1.0, 1.0, 1.0]);
+    renderer
+        .upload_viewport_mesh(id, &white_verts, Some(&white_indices), &[])
+        .expect("upload white quad");
+    renderer
+        .update_viewport_mesh_params(
+            id,
+            mid_gray_params.with_surface_texture(MeshSurfaceTextureSlot::Albedo(tex_slot)),
+        )
+        .expect("bind mid-gray albedo texture");
+    renderer
+        .render(&empty_scene(2))
+        .expect("render textured mid-gray");
+    let rb_tex = renderer
+        .readback_viewport_rgba8(id)
+        .expect("readback textured mid-gray");
+    let px_tex = center_pixel_rgba(&rb_tex.rgba8, rb_tex.width, rb_tex.height);
+    for ch in 0..3 {
+        assert!(
+            px_tex[ch].abs_diff(px_mid[ch]) <= 3,
+            "textured mid-gray channel {ch} ({}) must match vertex mid-gray ({}) within 3 LSB",
+            px_tex[ch],
+            px_mid[ch]
+        );
+    }
+
+    // 3. Highlight scene (linear radiance > 1.0): ACES Filmic smoothly compresses highlights
+    //    without hard-clipping to 255 while preserving monotonic headroom across intensities.
+    let (bright_verts, bright_indices) = front_quad_mesh([0.85, 0.85, 0.85, 1.0]);
+    renderer
+        .upload_viewport_mesh(id, &bright_verts, Some(&bright_indices), &[])
+        .expect("upload bright quad");
+    let hi_params = mid_gray_params
+        .with_surface_texture(MeshSurfaceTextureSlot::None)
+        .with_roughness(0.5)
+        .with_key_light([0.0, 0.0, 1.0], 2.5, [1.0, 1.0, 1.0]);
+    renderer
+        .update_viewport_mesh_params(id, hi_params)
+        .expect("set highlight params");
+    renderer.render(&empty_scene(3)).expect("render highlight");
+    let rb_hi = renderer
+        .readback_viewport_rgba8(id)
+        .expect("readback highlight");
+    let px_hi = center_pixel_rgba(&rb_hi.rgba8, rb_hi.width, rb_hi.height);
+    for ch in 0..3 {
+        assert!(
+            (220..=248).contains(&px_hi[ch]),
+            "ACES highlight channel {ch} expected in [220, 248], got {} (px={:?})",
+            px_hi[ch],
+            px_hi
+        );
+    }
+
+    renderer
+        .update_viewport_mesh_params(
+            id,
+            hi_params.with_key_light([0.0, 0.0, 1.0], 5.0, [1.0, 1.0, 1.0]),
+        )
+        .expect("set stronger highlight params");
+    renderer
+        .render(&empty_scene(4))
+        .expect("render stronger highlight");
+    let rb_hi2 = renderer
+        .readback_viewport_rgba8(id)
+        .expect("readback stronger highlight");
+    let px_hi2 = center_pixel_rgba(&rb_hi2.rgba8, rb_hi2.width, rb_hi2.height);
+    for ch in 0..3 {
+        assert!(
+            px_hi2[ch] > px_hi[ch] && px_hi2[ch] <= 254,
+            "ACES highlight roll-off must stay monotonic without hard clip: I=2.5 -> {}, I=5.0 -> {}",
+            px_hi[ch],
+            px_hi2[ch]
+        );
+    }
+
+    renderer
+        .destroy_external_texture(tex_slot)
+        .expect("destroy mid-gray texture");
+    renderer
+        .unregister_viewport_pass(id)
+        .expect("unregister mesh viewport");
+    renderer.destroy();
+}
