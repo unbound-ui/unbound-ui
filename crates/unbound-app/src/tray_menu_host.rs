@@ -991,8 +991,9 @@ impl TrayCustomMenuHost {
 #[cfg(test)]
 mod tests {
     use super::{
-        TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMenuPresentationOutcome,
-        build_tray_menu_tree, compute_tray_menu_popup_rect,
+        CONTEXT_MENU_ITEM_HEIGHT, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT, TrayCustomMenuHost,
+        TrayCustomMenuPresentResult, TrayMenuPresentationOutcome, build_tray_menu_tree,
+        compute_tray_menu_popup_rect,
     };
     use std::sync::Arc;
     use unbound_icons::FluentIcon;
