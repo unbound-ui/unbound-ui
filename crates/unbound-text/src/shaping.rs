@@ -14,11 +14,12 @@
 use std::sync::Arc;
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, fontdb};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::settings::{InvalidationTier, LineBreakMode, TextRenderSettings};
+use crate::shared_font_db::{FontSyncOutcome, SharedFontDb, configure_default_families};
 
 /// 将所有影响塑形的属性打包为单一可比较的值。
 #[derive(Clone, Debug, PartialEq)]
@@ -286,6 +287,12 @@ impl ShapedText {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.glyphs.is_empty()
+    }
+
+    /// 当塑形结果中包含 `.notdef` 缺字字形（`glyph_id == 0`）时返回 `true`。
+    #[must_use]
+    pub fn has_missing_glyphs(&self) -> bool {
+        self.glyphs.iter().any(|g| g.glyph_id == 0)
     }
 
     /// 覆盖 `byte` 所在字形簇（cluster）的字形字节范围。
@@ -608,6 +615,12 @@ impl<K: Copy + Eq + core::hash::Hash, V: Clone> GenerationalCache<K, V> {
         self.current.insert(key, value);
     }
 
+    fn remove(&mut self, key: &K) -> bool {
+        let removed_current = self.current.remove(key).is_some();
+        let removed_previous = self.previous.remove(key).is_some();
+        removed_current || removed_previous
+    }
+
     fn clear(&mut self) {
         self.current.clear();
         self.previous.clear();
@@ -626,6 +639,16 @@ impl<K: Copy + Eq + core::hash::Hash, V: Clone> GenerationalCache<K, V> {
 /// 塑形引擎：持有字体系统与两级缓存。
 pub struct TextEngine {
     font_system: FontSystem,
+    /// 进程级共享字体库句柄（由 [`Self::new`] / [`Self::with_shared_font_db`] 绑定）。
+    shared_db: Option<Arc<SharedFontDb>>,
+    /// 当前引擎已同步到的共享字体库代际号。
+    synced_font_epoch: u64,
+    /// 通过 [`Self::load_font_bytes`] 注入本引擎的自定义内存字体（全量合并时需重放）。
+    custom_font_bytes: Vec<Arc<dyn AsRef<[u8]> + Send + Sync>>,
+    /// 核心字体冷启阶段触发过缺字或字体族缺失回退的塑形缓存键（全量补全后精准标脏）。
+    fallback_shape_keys: FxHashSet<(u64, u64)>,
+    /// 核心字体冷启阶段触发过缺字或字体族缺失回退的折行缓存键（全量补全后精准标脏）。
+    fallback_wrap_keys: FxHashSet<(u64, u64, u32)>,
     /// 跨调用复用，避免每个标签都分配一个 `Buffer`。
     buffer: Option<Buffer>,
     buffer_metrics: Option<(f32, f32)>,
@@ -872,94 +895,26 @@ impl Default for TextEngine {
 }
 
 impl TextEngine {
-    /// 加载系统字体。耗时约 50–150 ms；每个进程只需执行一次。
+    /// 基于进程级共享字体库创建文本塑形引擎。
+    ///
+    /// 首次调用仅按已知系统路径同步直读 3–5 个核心 UI 字体（目标 `<5 ms`），
+    /// 后续多窗口或重复构造仅做微秒级快照克隆，彻底消除重复全盘扫盘。
     #[must_use]
     pub fn new() -> Self {
-        Self::with_font_system(FontSystem::new())
+        Self::with_shared_font_db(SharedFontDb::global())
     }
 
-    /// 基于已有 `FontSystem` 构建（测试中可使用最小字体集）。
+    /// 基于指定的 [`SharedFontDb`] 构建文本塑形引擎（支持独立隔离测试与共享观测）。
     #[must_use]
-    pub fn with_font_system(mut font_system: FontSystem) -> Self {
-        #[cfg(windows)]
-        {
-            let db = font_system.db_mut();
-            // Windows 11 的系统 UI 字体是**可变字体** `Segoe UI Variable`
-            // （`SegUIVar.ttf`），而静态 `Segoe UI` 是 Windows 10 时代的字体：
-            // 两者字形轮廓、字距与重心都不同，与原生 Win11 界面并排时一眼可辨。
-            //
-            // fontdb 只枚举出 `Segoe UI Variable` 的单个 face（weight=400），
-            // 但 cosmic-text 会按 `wght` 变体轴匹配实际字重，swash 光栅化时
-            // 再把变体坐标注入轮廓——因此 400/600/700 三档都能取到正确的变体，
-            // 而不需要系统里真的存在三个静态字体文件。
-            //
-            // 老系统（Windows 10）没有该可变字体，此时回退到静态 `Segoe UI`，
-            // 保证不会出现「字体找不到 → 落到随机字体」的观感事故。
-            let has_variable_ui_font = db.faces().any(|face| {
-                face.families
-                    .iter()
-                    .any(|(family, _)| family == "Segoe UI Variable")
-            });
-            db.set_sans_serif_family(if has_variable_ui_font {
-                "Segoe UI Variable"
-            } else {
-                "Segoe UI"
-            });
-            let mono = select_windows_mono_family(|candidate| {
-                db.faces()
-                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
-            });
-            db.set_monospace_family(mono);
-        }
-        #[cfg(not(windows))]
-        {
-            let db = font_system.db_mut();
-            // WSL2 零配置中文字体兜底：原生 Linux 未安装 Noto/WenQuanYi CJK 字体时，
-            // 自动按需加载 WSL2 宿主挂载的 `/mnt/c/Windows/Fonts` 中文字体（微软雅黑/黑体），
-            // 避免界面中文全部退化为占位豆腐块。
-            let has_cjk = db.faces().any(|face| {
-                face.families.iter().any(|(family, _)| {
-                    matches!(
-                        family.as_str(),
-                        NOTO_SANS_CJK_SC
-                            | NOTO_SANS_CJK_TC
-                            | NOTO_SANS_CJK_JP
-                            | NOTO_SANS_CJK_KR
-                            | "WenQuanYi Zen Hei"
-                            | "WenQuanYi Micro Hei"
-                            | MS_YAHEI_UI
-                            | "Microsoft YaHei"
-                            | MS_JHENGHEI_UI
-                            | "SimHei"
-                    )
-                })
-            });
-            if !has_cjk {
-                for candidate in [
-                    "/mnt/c/Windows/Fonts/msyh.ttc",
-                    "/mnt/c/Windows/Fonts/msyhbd.ttc",
-                    "/mnt/c/Windows/Fonts/msyhl.ttc",
-                    "/mnt/c/Windows/Fonts/simhei.ttf",
-                ] {
-                    let path = std::path::Path::new(candidate);
-                    if path.is_file() {
-                        let _ = db.load_font_file(path);
-                    }
-                }
-            }
-            let sans = select_linux_sans_family(|candidate| {
-                db.faces()
-                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
-            });
-            let mono = select_linux_mono_family(|candidate| {
-                db.faces()
-                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
-            });
-            db.set_sans_serif_family(sans);
-            db.set_monospace_family(mono);
-        }
+    pub fn with_shared_font_db(shared_db: Arc<SharedFontDb>) -> Self {
+        let (font_system, synced_font_epoch) = shared_db.clone_font_system();
         Self {
             font_system,
+            shared_db: Some(shared_db),
+            synced_font_epoch,
+            custom_font_bytes: Vec::new(),
+            fallback_shape_keys: FxHashSet::default(),
+            fallback_wrap_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
             shape_cache: GenerationalCache::new(),
@@ -971,6 +926,246 @@ impl TextEngine {
             cjk_family_override: None,
             symbol_font_policy: SymbolFontPolicy::Auto,
         }
+    }
+
+    /// 创建零字体、零扫盘的空文本引擎（供纯几何控件占位上下文与隔离单测使用）。
+    #[must_use]
+    pub fn empty() -> Self {
+        let font_system =
+            FontSystem::new_with_locale_and_db("en-US".to_owned(), fontdb::Database::new());
+        Self {
+            font_system,
+            shared_db: None,
+            synced_font_epoch: 0,
+            custom_font_bytes: Vec::new(),
+            fallback_shape_keys: FxHashSet::default(),
+            fallback_wrap_keys: FxHashSet::default(),
+            buffer: None,
+            buffer_metrics: None,
+            shape_cache: GenerationalCache::new(),
+            layout_cache: GenerationalCache::new(),
+            wrap_cache: GenerationalCache::new(),
+            stats: TextCacheStats::default(),
+            max_cache_entries: 4096,
+            settings: TextRenderSettings::default(),
+            cjk_family_override: None,
+            symbol_font_policy: SymbolFontPolicy::Auto,
+        }
+    }
+
+    /// 基于已有 `FontSystem` 构建（测试中可使用最小字体集）。
+    #[must_use]
+    pub fn with_font_system(mut font_system: FontSystem) -> Self {
+        #[cfg(not(windows))]
+        {
+            let db = font_system.db_mut();
+            // 仅在调用方传入了非空字体库但缺少 CJK 字体时，按需补充 WSL2 宿主机中文字体；
+            // 传入空字体库（如符号字体策略单测）时不注入系统字体，保持测试隔离性。
+            let has_any_face = db.faces().next().is_some();
+            if has_any_face {
+                let has_cjk = db.faces().any(|face| {
+                    face.families.iter().any(|(family, _)| {
+                        matches!(
+                            family.as_str(),
+                            NOTO_SANS_CJK_SC
+                                | NOTO_SANS_CJK_TC
+                                | NOTO_SANS_CJK_JP
+                                | NOTO_SANS_CJK_KR
+                                | "WenQuanYi Zen Hei"
+                                | "WenQuanYi Micro Hei"
+                                | MS_YAHEI_UI
+                                | "Microsoft YaHei"
+                                | MS_JHENGHEI_UI
+                                | "SimHei"
+                        )
+                    })
+                });
+                if !has_cjk {
+                    for candidate in [
+                        "/mnt/c/Windows/Fonts/msyh.ttc",
+                        "/mnt/c/Windows/Fonts/msyhbd.ttc",
+                        "/mnt/c/Windows/Fonts/msyhl.ttc",
+                        "/mnt/c/Windows/Fonts/simhei.ttf",
+                    ] {
+                        let path = std::path::Path::new(candidate);
+                        if path.is_file() {
+                            let _ = db.load_font_file(path);
+                        }
+                    }
+                }
+            }
+        }
+        configure_default_families(font_system.db_mut());
+        Self {
+            font_system,
+            shared_db: None,
+            synced_font_epoch: 0,
+            custom_font_bytes: Vec::new(),
+            fallback_shape_keys: FxHashSet::default(),
+            fallback_wrap_keys: FxHashSet::default(),
+            buffer: None,
+            buffer_metrics: None,
+            shape_cache: GenerationalCache::new(),
+            layout_cache: GenerationalCache::new(),
+            wrap_cache: GenerationalCache::new(),
+            stats: TextCacheStats::default(),
+            max_cache_entries: 4096,
+            settings: TextRenderSettings::default(),
+            cjk_family_override: None,
+            symbol_font_policy: SymbolFontPolicy::Auto,
+        }
+    }
+
+    /// 触发关联共享字体库的后台全量系统字体补全（幂等）。
+    ///
+    /// 未绑定 [`SharedFontDb`] 时返回 `false`。
+    pub fn trigger_background_font_scan(&self) -> bool {
+        self.shared_db
+            .as_ref()
+            .is_some_and(|shared| shared.trigger_background_full_load())
+    }
+
+    /// 当前引擎关联的共享字体库是否已完成全量系统字体补全。
+    ///
+    /// 未绑定共享字体库的自定义引擎默认视为已完整就绪（返回 `true`）。
+    #[must_use]
+    pub fn is_full_fonts_loaded(&self) -> bool {
+        self.shared_db
+            .as_ref()
+            .is_none_or(|shared| shared.is_full_loaded())
+    }
+
+    /// 当前引擎已追踪的、在核心字体冷启阶段触发过缺字回退的段落缓存键数量。
+    #[must_use]
+    pub fn fallback_paragraph_count(&self) -> usize {
+        self.fallback_shape_keys.len() + self.fallback_wrap_keys.len()
+    }
+
+    /// 检查并同步共享字体库的最新代际。
+    ///
+    /// - 无变更时仅执行一次原子读取（零锁、零分配）；
+    /// - 后台全量字体合并完成时，无长锁切入最新全量 `fontdb` 快照（核心字体 `fontdb::ID`
+    ///   严格不变），**仅逐出首帧曾触发缺字/缺族回退的段落缓存**，常规命中核心字体的段落
+    ///   保持 100% 缓存命中、绝不触发无意义全量重排。
+    pub fn sync_shared_fonts(&mut self) -> FontSyncOutcome {
+        let Some(shared_db) = self.shared_db.as_ref() else {
+            return FontSyncOutcome::unchanged(self.synced_font_epoch);
+        };
+        let latest_epoch = shared_db.epoch();
+        if latest_epoch == self.synced_font_epoch {
+            return FontSyncOutcome::unchanged(latest_epoch);
+        }
+
+        let (mut new_font_system, new_epoch) = shared_db.clone_font_system();
+        if !self.custom_font_bytes.is_empty() {
+            for bytes in &self.custom_font_bytes {
+                let _ = new_font_system
+                    .db_mut()
+                    .load_font_source(fontdb::Source::Binary(Arc::clone(bytes)));
+            }
+            self.font_system = new_font_system;
+            self.synced_font_epoch = new_epoch;
+            let invalidated = self.fallback_shape_keys.len() + self.fallback_wrap_keys.len();
+            self.clear_caches();
+            return FontSyncOutcome {
+                synced: true,
+                new_epoch,
+                invalidated_fallback_entries: invalidated,
+                full_reload: true,
+            };
+        }
+
+        self.font_system = new_font_system;
+        self.synced_font_epoch = new_epoch;
+        self.buffer = None;
+        self.buffer_metrics = None;
+
+        // 仅精准标脏并逐出曾触发缺字/缺族回退的段落，常规命中核心字体的缓存条目原样保留。
+        let mut invalidated = 0usize;
+        for key in self.fallback_shape_keys.drain() {
+            let removed_shape = self.shape_cache.remove(&key);
+            let removed_layout = self.layout_cache.remove(&key);
+            if removed_shape || removed_layout {
+                invalidated += 1;
+            }
+        }
+        for key in self.fallback_wrap_keys.drain() {
+            if self.wrap_cache.remove(&key) {
+                invalidated += 1;
+            }
+        }
+        self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
+
+        FontSyncOutcome {
+            synced: true,
+            new_epoch,
+            invalidated_fallback_entries: invalidated,
+            full_reload: false,
+        }
+    }
+
+    /// 当前是否处于仅核心字体冷启阶段（尚未同步到全量系统字体）。
+    #[inline]
+    fn is_core_only(&self) -> bool {
+        self.shared_db
+            .as_ref()
+            .is_some_and(|shared| !shared.is_full_loaded())
+    }
+
+    /// 样式是否显式请求了当前核心字体集合中尚未加载的字体族。
+    fn style_requests_unavailable_family(&self, style: &TextStyle) -> bool {
+        let Some(family) = style.family.as_deref() else {
+            return false;
+        };
+        if family.is_empty() || family.eq_ignore_ascii_case("monospace") {
+            return false;
+        }
+        if (family.eq_ignore_ascii_case("Segoe UI Variable Text")
+            || family.eq_ignore_ascii_case("Segoe UI Variable Display")
+            || family.eq_ignore_ascii_case("Segoe UI Variable Small"))
+            && self.font_family_available("Segoe UI Variable")
+        {
+            return false;
+        }
+        !self.font_family_available(family)
+    }
+
+    /// 东亚文本期望的首选系统 CJK 字体族是否在当前核心字体集合中缺失。
+    fn east_asian_fallback_missing(&self, text: &str, style: &TextStyle) -> bool {
+        if style.family.is_some() || !text.chars().any(is_east_asian_char) {
+            return false;
+        }
+        if let Some(override_family) = self.cjk_family_override {
+            if !self.font_family_available(override_family) {
+                return true;
+            }
+        }
+        let mut has_kana = false;
+        let mut has_hangul = false;
+        for ch in text.chars() {
+            match ch as u32 {
+                0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9D => has_kana = true,
+                0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7A3 => has_hangul = true,
+                _ => {}
+            }
+        }
+        #[cfg(windows)]
+        let preferred = if has_kana {
+            YU_GOTHIC_UI
+        } else if has_hangul {
+            MALGUN_GOTHIC
+        } else {
+            MS_YAHEI_UI
+        };
+        #[cfg(not(windows))]
+        let preferred = if has_kana {
+            NOTO_SANS_CJK_JP
+        } else if has_hangul {
+            NOTO_SANS_CJK_KR
+        } else {
+            NOTO_SANS_CJK_SC
+        };
+        !self.font_family_available(preferred)
     }
 
     /// 显式指定东亚文字使用的系统字体族。
@@ -1062,10 +1257,14 @@ impl TextEngine {
     /// 格式错误的字节块不会加载任何字体并返回 `0`，而不会 panic。
     ///
     pub fn load_font_bytes(&mut self, data: Vec<u8>) -> usize {
+        let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data);
         let faces = self
             .font_system
             .db_mut()
-            .load_font_source(fontdb::Source::Binary(Arc::new(data)));
+            .load_font_source(fontdb::Source::Binary(Arc::clone(&shared)));
+        if !faces.is_empty() {
+            self.custom_font_bytes.push(shared);
+        }
         self.clear_caches();
         faces.len()
     }
@@ -1080,6 +1279,8 @@ impl TextEngine {
         self.shape_cache.clear();
         self.layout_cache.clear();
         self.wrap_cache.clear();
+        self.fallback_shape_keys.clear();
+        self.fallback_wrap_keys.clear();
         self.buffer = None;
         self.buffer_metrics = None;
     }
@@ -1226,6 +1427,7 @@ impl TextEngine {
 
     /// 对 `text` 进行塑形（带缓存）。
     pub fn shape(&mut self, text: &str, style: &TextStyle) -> Arc<ShapedText> {
+        let _ = self.sync_shared_fonts();
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
         let key = (Self::hash_text(text), style_hash);
@@ -1235,6 +1437,13 @@ impl TextEngine {
         }
         self.stats.shape_misses += 1;
         let shaped = Arc::new(self.shape_uncached(text, style));
+        if self.is_core_only()
+            && (shaped.has_missing_glyphs()
+                || self.style_requests_unavailable_family(style)
+                || self.east_asian_fallback_missing(text, style))
+        {
+            self.fallback_shape_keys.insert(key);
+        }
         self.shape_cache
             .insert(key, Arc::clone(&shaped), self.max_cache_entries);
         self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
@@ -1252,6 +1461,7 @@ impl TextEngine {
     /// 返回 `None` 表示 DirectWrite 不可用（非 Windows、字体缺失或簇数量
     /// 不一致），调用方应回退到 [`Self::shape`] 的原生结果。
     pub fn shape_laid_out(&mut self, text: &str, style: &TextStyle) -> Option<Arc<ShapedText>> {
+        let _ = self.sync_shared_fonts();
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
         let key = (Self::hash_text(text), style_hash);
@@ -1452,6 +1662,7 @@ impl TextEngine {
         style: &TextStyle,
         max_width: f32,
     ) -> Arc<ShapedText> {
+        let _ = self.sync_shared_fonts();
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
         let width_key = (max_width.max(1.0) * 4.0).round() as u32;
@@ -1463,6 +1674,13 @@ impl TextEngine {
         }
         self.stats.shape_misses += 1;
         let shaped = Arc::new(self.shape_wrapped_uncached(text, style, width_key as f32 * 0.25));
+        if self.is_core_only()
+            && (shaped.has_missing_glyphs()
+                || self.style_requests_unavailable_family(style)
+                || self.east_asian_fallback_missing(text, style))
+        {
+            self.fallback_shape_keys.insert(key);
+        }
         self.shape_cache
             .insert(key, Arc::clone(&shaped), self.max_cache_entries);
         self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
@@ -1504,6 +1722,7 @@ impl TextEngine {
     /// 将 `text` 按 `max_width` 折行（带缓存）。宽度量化为 ¼ px，
     /// 使平滑缩放面板时能够复用缓存结果。
     pub fn wrap(&mut self, text: &str, style: &TextStyle, max_width: f32) -> Arc<WrappedText> {
+        let _ = self.sync_shared_fonts();
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
@@ -1513,14 +1732,33 @@ impl TextEngine {
             return cached;
         }
         self.stats.wrap_misses += 1;
-        let wrapped = Arc::new(self.wrap_uncached(text, style, width_key as f32 * 0.25));
+        let (wrapped, has_missing) =
+            self.wrap_uncached_with_missing(text, style, width_key as f32 * 0.25);
+        if self.is_core_only()
+            && (has_missing
+                || self.style_requests_unavailable_family(style)
+                || self.east_asian_fallback_missing(text, style))
+        {
+            self.fallback_wrap_keys.insert(key);
+        }
+        let wrapped = Arc::new(wrapped);
         self.wrap_cache
             .insert(key, Arc::clone(&wrapped), self.max_cache_entries);
         self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
         wrapped
     }
 
+    #[cfg(test)]
     fn wrap_uncached(&mut self, text: &str, style: &TextStyle, max_width: f32) -> WrappedText {
+        self.wrap_uncached_with_missing(text, style, max_width).0
+    }
+
+    fn wrap_uncached_with_missing(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: f32,
+    ) -> (WrappedText, bool) {
         let metrics = self.effective_metrics(style);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         let wrap = match self.settings.line_break {
@@ -1540,8 +1778,12 @@ impl TextEngine {
         let mut height: f32 = 0.0;
         let mut width: f32 = 0.0;
         let mut line_height = metrics.line_height;
+        let mut has_missing = false;
         let line_starts = source_line_starts(text);
         for run in buffer.layout_runs() {
+            if !has_missing && run.glyphs.iter().any(|g| g.glyph_id == 0) {
+                has_missing = true;
+            }
             line_height = run.line_height;
             height = height.max(run.line_top + run.line_height);
             width = width.max(run.line_w);
@@ -1559,12 +1801,15 @@ impl TextEngine {
                 baseline: run.line_y,
             });
         }
-        WrappedText {
-            lines,
-            width,
-            height,
-            line_height,
-        }
+        (
+            WrappedText {
+                lines,
+                width,
+                height,
+                line_height,
+            },
+            has_missing,
+        )
     }
 
     /// 对 `text` 进行塑形，并在超出 `max_width` 时以 `…` 省略截断。
@@ -1635,6 +1880,7 @@ impl TextEngine {
         spans: &[TextSpan],
         max_width: Option<f32>,
     ) -> Arc<ShapedText> {
+        let _ = self.sync_shared_fonts();
         const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
         const FNV_PRIME: u64 = 0x100_0000_01b3;
         let mut style_hash = FNV_OFFSET;
@@ -1712,6 +1958,15 @@ impl TextEngine {
             self.settings.bidi,
             metrics.line_height,
         ));
+        if self.is_core_only()
+            && (shaped.has_missing_glyphs()
+                || self.style_requests_unavailable_family(base)
+                || spans
+                    .iter()
+                    .any(|span| self.style_requests_unavailable_family(&span.style)))
+        {
+            self.fallback_shape_keys.insert(key);
+        }
         self.shape_cache
             .insert(key, Arc::clone(&shaped), self.max_cache_entries);
         self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
@@ -2356,5 +2611,127 @@ mod tests {
             wrapped.height,
             wrapped.line_height
         );
+    }
+
+    #[test]
+    fn empty_text_engine_has_zero_faces_and_no_shared_db() {
+        let mut e = TextEngine::empty();
+        assert_eq!(e.font_system_mut().db().faces().count(), 0);
+        assert!(e.is_full_fonts_loaded());
+        assert!(!e.trigger_background_font_scan());
+        assert_eq!(e.fallback_paragraph_count(), 0);
+    }
+
+    #[test]
+    fn multiple_engines_share_process_font_db_without_rescanning() {
+        let shared = Arc::new(SharedFontDb::new_system());
+        let mut e1 = TextEngine::with_shared_font_db(Arc::clone(&shared));
+        let mut e2 = TextEngine::with_shared_font_db(Arc::clone(&shared));
+        let mut e3 = TextEngine::with_shared_font_db(Arc::clone(&shared));
+        let style = TextStyle::sized(14.0);
+        assert!(!e1.shape("Window A", &style).is_empty());
+        assert!(!e2.shape("Window B", &style).is_empty());
+        assert!(!e3.shape("Window C", &style).is_empty());
+        let stats = shared.stats();
+        assert_eq!(stats.core_load_count, 1);
+        assert_eq!(stats.full_scan_count, 0);
+    }
+
+    #[test]
+    fn background_merge_invalidates_only_fallback_paragraphs_and_preserves_normal_cache() {
+        use std::time::Duration;
+
+        let shared = Arc::new(SharedFontDb::new_system());
+        let mut engine = TextEngine::with_shared_font_db(Arc::clone(&shared));
+
+        // 1. 常规 UI 文本命中核心字体，不计入缺字回退集合。
+        let normal_style = TextStyle::sized(14.0);
+        let normal_first = engine.shape("Settings Overview", &normal_style);
+        assert!(!normal_first.has_missing_glyphs());
+        assert_eq!(engine.fallback_paragraph_count(), 0);
+
+        // 2. 请求尚未加载的非核心字体族，触发冷启阶段回退追踪。
+        let fallback_style = TextStyle {
+            font_size: 14.0,
+            family: Some("UnboundNonExistentFallbackFamily".to_owned()),
+            ..TextStyle::default()
+        };
+        let fallback_first = engine.shape("Fallback Heading", &fallback_style);
+        assert_eq!(engine.fallback_paragraph_count(), 1);
+
+        // 3. 触发后台全量补全并等待完成。
+        assert!(engine.trigger_background_font_scan());
+        assert!(shared.wait_for_full_load(Duration::from_secs(15)));
+
+        // 4. 同步共享字体代际：仅逐出缺字/缺族回退条目，常规缓存保持完整。
+        let outcome = engine.sync_shared_fonts();
+        assert!(outcome.synced);
+        assert!(!outcome.full_reload);
+        assert_eq!(outcome.invalidated_fallback_entries, 1);
+        assert_eq!(engine.fallback_paragraph_count(), 0);
+
+        // 常规段落必须直接命中旧缓存（同一 Arc 指针，零重排）。
+        let hits_before = engine.stats().shape_hits;
+        let normal_second = engine.shape("Settings Overview", &normal_style);
+        assert!(
+            Arc::ptr_eq(&normal_first, &normal_second),
+            "normal core-font paragraph must not be reshaped after background full font merge"
+        );
+        assert_eq!(engine.stats().shape_hits, hits_before + 1);
+
+        // 回退段落已被精准标脏，再次塑形应触发增量重排（新 Arc 指针）。
+        let misses_before = engine.stats().shape_misses;
+        let fallback_second = engine.shape("Fallback Heading", &fallback_style);
+        assert!(
+            !Arc::ptr_eq(&fallback_first, &fallback_second),
+            "fallback paragraph must be dirtied and reshaped after background full font merge"
+        );
+        assert_eq!(engine.stats().shape_misses, misses_before + 1);
+    }
+
+    #[test]
+    fn background_merge_with_zero_fallback_paragraphs_invalidates_nothing() {
+        use std::time::Duration;
+
+        let shared = Arc::new(SharedFontDb::new_system());
+        let mut engine = TextEngine::with_shared_font_db(Arc::clone(&shared));
+        let style = TextStyle::sized(15.0);
+        let first = engine.shape("Fast Cold Start", &style);
+        assert_eq!(engine.fallback_paragraph_count(), 0);
+
+        assert!(engine.trigger_background_font_scan());
+        assert!(shared.wait_for_full_load(Duration::from_secs(15)));
+
+        let outcome = engine.sync_shared_fonts();
+        assert!(outcome.synced);
+        assert_eq!(outcome.invalidated_fallback_entries, 0);
+
+        let second = engine.shape("Fast Cold Start", &style);
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn concurrent_shaping_across_threads_during_background_load_has_no_deadlock() {
+        use std::time::Duration;
+
+        let shared = Arc::new(SharedFontDb::new_system());
+        let mut handles = Vec::new();
+        for idx in 0..4 {
+            let shared_clone = Arc::clone(&shared);
+            handles.push(std::thread::spawn(move || {
+                let mut engine = TextEngine::with_shared_font_db(shared_clone);
+                let style = TextStyle::sized(14.0);
+                for iter in 0..10 {
+                    let text = format!("Worker {idx} line {iter}");
+                    let shaped = engine.shape(&text, &style);
+                    assert!(!shaped.is_empty());
+                }
+            }));
+        }
+        assert!(shared.trigger_background_full_load());
+        for handle in handles {
+            handle.join().expect("worker thread must not panic");
+        }
+        assert!(shared.wait_for_full_load(Duration::from_secs(15)));
     }
 }

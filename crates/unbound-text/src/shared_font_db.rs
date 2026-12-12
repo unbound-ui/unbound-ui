@@ -1,0 +1,863 @@
+//! 进程级共享字体库、核心 UI 字体直通冷启与后台全量补全。
+//!
+//! 传统启动路径每次调用 `cosmic_text::FontSystem::new()` 都会触发全盘系统字体扫描，
+//! 耗时约 50–150 ms；在多窗口、调试器窗口或控件局部引擎重复构造场景下会成倍放大。
+//!
+//! 本模块提供三层优化：
+//! 1. **进程级共享**：通过 [`SharedFontDb`] 在进程内共享底层 `fontdb::Database` 快照，
+//!    多次创建 `TextEngine` 仅做微秒级内存表克隆，彻底消除重复扫盘；
+//! 2. **核心 UI 字体直通冷启**：同步冷启路径仅按已知系统路径直读 3–5 个核心 UI 字体
+//!    （Windows：`SegUIVar.ttf`/`segoeui.ttf`、`msyh.ttc`、`SegoeFluentIcons.ttf`/`segmdl2.ttf`、
+//!    `CascadiaMono.ttf`/`consola.ttf`、`seguiemj.ttf`；Linux：核心 Sans / CJK / Mono / Emoji），
+//!    将主线程字体冷启压至 `<5 ms`；
+//! 3. **后台低优先级全量补全与无长锁平滑合并**：First Present 后通过
+//!    [`SharedFontDb::trigger_background_full_load`] 在独立后台线程枚举全量系统字体，
+//!    全程不持有读写锁，仅在最终交换快照时短暂加写锁，并通过完成通知钩子唤醒界面层，
+//!    同时严格保持既有核心字体的 `fontdb::ID` 不变，确保未缺字的常规段落零重排。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use cosmic_text::{FontSystem, fontdb};
+use rustc_hash::FxHashSet;
+
+#[cfg(windows)]
+use crate::shaping::select_windows_mono_family;
+#[cfg(not(windows))]
+use crate::shaping::{select_linux_mono_family, select_linux_sans_family};
+
+/// 状态值：仅已加载核心 UI 字体集合。
+const STATE_CORE_ONLY: u8 = 0;
+/// 状态值：后台线程正在枚举全量系统字体。
+const STATE_BACKGROUND_LOADING: u8 = 1;
+/// 状态值：全量系统字体已合并就绪。
+const STATE_FULL_LOADED: u8 = 2;
+
+/// 共享字体库加载阶段。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FontLoadState {
+    /// 仅核心 UI 字体已同步直读就绪。
+    CoreOnly,
+    /// 后台线程正在异步扫描全量系统字体。
+    BackgroundLoading,
+    /// 全量系统字体已完成无长锁合并。
+    FullLoaded,
+}
+
+impl FontLoadState {
+    fn from_raw(raw: u8) -> Self {
+        match raw {
+            STATE_BACKGROUND_LOADING => Self::BackgroundLoading,
+            STATE_FULL_LOADED => Self::FullLoaded,
+            _ => Self::CoreOnly,
+        }
+    }
+}
+
+/// 进程级共享字体库运行时统计指标（供诊断、性能追踪与测试断言使用）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SharedFontStats {
+    /// 当前加载阶段。
+    pub state: FontLoadState,
+    /// 当前字体代际号（核心字体就绪为 `1`，全量合并完成后递增）。
+    pub epoch: u64,
+    /// 核心 UI 字体直通加载次数（进程全局实例恒为 `1`）。
+    pub core_load_count: u64,
+    /// 后台全量系统字体扫描完成次数（进程全局实例至多为 `1`）。
+    pub full_scan_count: u64,
+    /// 核心 UI 字体冷启耗时（微秒）。
+    pub core_load_duration_us: u64,
+    /// 后台全量扫描与合并耗时（微秒，未完成时为 `0`）。
+    pub full_scan_duration_us: u64,
+    /// 核心冷启阶段的字体面数量。
+    pub core_face_count: usize,
+    /// 当前共享库中的总字体面数量。
+    pub total_face_count: usize,
+}
+
+/// 单个 `TextEngine` 与共享字体库同步代际后的结果摘要。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontSyncOutcome {
+    /// 本次是否实际合并了更新的字体库代际。
+    pub synced: bool,
+    /// 同步后引擎所持有的字体代际号。
+    pub new_epoch: u64,
+    /// 精准标脏并逐出的缺字回退缓存条目数量（常规未缺字段落保持命中、不计入）。
+    pub invalidated_fallback_entries: usize,
+    /// 是否因存在自定义内存字体而触发了整表缓存清空。
+    pub full_reload: bool,
+}
+
+impl FontSyncOutcome {
+    /// 构造未发生代际变更的快速路径结果。
+    #[must_use]
+    pub const fn unchanged(epoch: u64) -> Self {
+        Self {
+            synced: false,
+            new_epoch: epoch,
+            invalidated_fallback_entries: 0,
+            full_reload: false,
+        }
+    }
+}
+
+type FullLoaderFn = Arc<dyn Fn(&mut fontdb::Database, &[PathBuf]) + Send + Sync>;
+type CompletionHook = Box<dyn FnOnce() + Send + 'static>;
+
+struct SharedFontSnapshot {
+    db: fontdb::Database,
+    core_loaded_paths: Vec<PathBuf>,
+    total_face_count: usize,
+}
+
+struct HookState {
+    hooks: Vec<CompletionHook>,
+    completed: bool,
+}
+
+/// 进程级共享字体库。
+///
+/// 内部以极短读锁向各 `TextEngine` 分发 `fontdb::Database` 克隆，并在后台全量扫描
+/// 完成后以极短写锁原子替换快照，确保核心字体的 `fontdb::ID` 跨代际严格稳定。
+pub struct SharedFontDb {
+    locale: String,
+    state: AtomicU8,
+    epoch: AtomicU64,
+    core_load_count: AtomicU64,
+    full_scan_count: AtomicU64,
+    core_load_duration_us: AtomicU64,
+    full_scan_duration_us: AtomicU64,
+    core_face_count: AtomicUsize,
+    snapshot: RwLock<SharedFontSnapshot>,
+    hook_state: Mutex<HookState>,
+    completion_cv: Condvar,
+    full_loader: FullLoaderFn,
+}
+
+impl core::fmt::Debug for SharedFontDb {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SharedFontDb")
+            .field("locale", &self.locale)
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
+    }
+}
+
+static GLOBAL_SHARED_FONT_DB: OnceLock<Arc<SharedFontDb>> = OnceLock::new();
+
+impl SharedFontDb {
+    /// 获取进程级全局共享字体库单例（首次访问时同步直读核心 UI 字体）。
+    #[must_use]
+    pub fn global() -> Arc<Self> {
+        Arc::clone(GLOBAL_SHARED_FONT_DB.get_or_init(|| Arc::new(Self::new_system())))
+    }
+
+    /// 创建独立于进程单例的系统共享字体库实例（主要用于基准与隔离测试）。
+    #[must_use]
+    pub fn new_system() -> Self {
+        let started = Instant::now();
+        let (db, core_loaded_paths) = load_core_ui_fonts();
+        let core_duration_us = duration_to_u64_us(started.elapsed());
+        let core_face_count = db.faces().count();
+        Self {
+            locale: detect_system_locale(),
+            state: AtomicU8::new(STATE_CORE_ONLY),
+            epoch: AtomicU64::new(1),
+            core_load_count: AtomicU64::new(1),
+            full_scan_count: AtomicU64::new(0),
+            core_load_duration_us: AtomicU64::new(core_duration_us),
+            full_scan_duration_us: AtomicU64::new(0),
+            core_face_count: AtomicUsize::new(core_face_count),
+            snapshot: RwLock::new(SharedFontSnapshot {
+                db,
+                core_loaded_paths,
+                total_face_count: core_face_count,
+            }),
+            hook_state: Mutex::new(HookState {
+                hooks: Vec::new(),
+                completed: false,
+            }),
+            completion_cv: Condvar::new(),
+            full_loader: Arc::new(merge_system_fonts_into_db),
+        }
+    }
+
+    /// 使用自定义核心字体库与后台补全加载器创建隔离实例（用于 L1/L2 确定性单测）。
+    #[must_use]
+    pub fn with_custom_loader(
+        locale: impl Into<String>,
+        mut core_db: fontdb::Database,
+        core_loaded_paths: Vec<PathBuf>,
+        full_loader: impl Fn(&mut fontdb::Database, &[PathBuf]) + Send + Sync + 'static,
+    ) -> Self {
+        configure_default_families(&mut core_db);
+        let core_face_count = core_db.faces().count();
+        Self {
+            locale: locale.into(),
+            state: AtomicU8::new(STATE_CORE_ONLY),
+            epoch: AtomicU64::new(1),
+            core_load_count: AtomicU64::new(1),
+            full_scan_count: AtomicU64::new(0),
+            core_load_duration_us: AtomicU64::new(0),
+            full_scan_duration_us: AtomicU64::new(0),
+            core_face_count: AtomicUsize::new(core_face_count),
+            snapshot: RwLock::new(SharedFontSnapshot {
+                db: core_db,
+                core_loaded_paths,
+                total_face_count: core_face_count,
+            }),
+            hook_state: Mutex::new(HookState {
+                hooks: Vec::new(),
+                completed: false,
+            }),
+            completion_cv: Condvar::new(),
+            full_loader: Arc::new(full_loader),
+        }
+    }
+
+    /// 返回当前字体库代际号（单调递增，零锁原子读取）。
+    #[inline]
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    /// 返回当前加载阶段（零锁原子读取）。
+    #[inline]
+    #[must_use]
+    pub fn load_state(&self) -> FontLoadState {
+        FontLoadState::from_raw(self.state.load(Ordering::Acquire))
+    }
+
+    /// 全量系统字体是否已完成合并。
+    #[inline]
+    #[must_use]
+    pub fn is_full_loaded(&self) -> bool {
+        self.state.load(Ordering::Acquire) == STATE_FULL_LOADED
+    }
+
+    /// 返回共享字体库统计快照。
+    #[must_use]
+    pub fn stats(&self) -> SharedFontStats {
+        let total_face_count = self
+            .snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .total_face_count;
+        SharedFontStats {
+            state: self.load_state(),
+            epoch: self.epoch(),
+            core_load_count: self.core_load_count.load(Ordering::Acquire),
+            full_scan_count: self.full_scan_count.load(Ordering::Acquire),
+            core_load_duration_us: self.core_load_duration_us.load(Ordering::Acquire),
+            full_scan_duration_us: self.full_scan_duration_us.load(Ordering::Acquire),
+            core_face_count: self.core_face_count.load(Ordering::Acquire),
+            total_face_count,
+        }
+    }
+
+    /// 从当前共享快照快速克隆一份 `FontSystem` 及其对应的代际号。
+    ///
+    /// 仅短暂持有读锁克隆内存字体元信息表，不执行任何磁盘扫描。
+    #[must_use]
+    pub fn clone_font_system(&self) -> (FontSystem, u64) {
+        let db = {
+            let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            guard.db.clone()
+        };
+        let epoch = self.epoch.load(Ordering::Acquire);
+        (
+            FontSystem::new_with_locale_and_db(self.locale.clone(), db),
+            epoch,
+        )
+    }
+
+    /// 触发后台低优先级线程异步补全全量系统字体。
+    ///
+    /// 幂等：同一实例仅会启动一次后台扫描线程。首次成功触发返回 `true`，
+    /// 若已在扫描中或已完成则返回 `false`。
+    pub fn trigger_background_full_load(self: &Arc<Self>) -> bool {
+        if self
+            .state
+            .compare_exchange(
+                STATE_CORE_ONLY,
+                STATE_BACKGROUND_LOADING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return false;
+        }
+
+        let shared = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("unbound-font-scan".to_owned())
+            .spawn(move || {
+                // 礼让时间片，避免与主线程首帧渲染及交互争抢 CPU。
+                std::thread::yield_now();
+                shared.run_full_load_worker();
+            });
+
+        if spawned.is_err() {
+            // 极端情况下创建后台线程失败：回退到同步补全，确保调用方与钩子不永久悬空。
+            self.run_full_load_worker();
+        }
+        true
+    }
+
+    /// 注册全量系统字体合并完成通知钩子（例如唤醒 `WakeHandle` 驱动增量重排）。
+    ///
+    /// 若注册时全量字体已就绪，将立即在当前线程执行钩子，绝不遗漏通知。
+    pub fn on_full_fonts_ready(&self, hook: impl FnOnce() + Send + 'static) {
+        let invoke_now = {
+            let mut guard = self
+                .hook_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.completed {
+                true
+            } else {
+                guard.hooks.push(Box::new(hook));
+                return;
+            }
+        };
+        if invoke_now {
+            hook();
+        }
+    }
+
+    /// 等待后台全量系统字体补全完成（带超时保护，供测试与显式同步场景使用）。
+    ///
+    /// 返回 `true` 表示全量字体已就绪，`false` 表示等待超时。
+    #[must_use]
+    pub fn wait_for_full_load(&self, timeout: Duration) -> bool {
+        if self.is_full_loaded() {
+            return true;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut guard = self
+            .hook_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while !guard.completed {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (next_guard, wait_res) = self
+                .completion_cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard = next_guard;
+            if wait_res.timed_out() && !guard.completed {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 在后台线程中执行全量扫描、无长锁合并快照并触发全部完成通知钩子。
+    fn run_full_load_worker(&self) {
+        let started = Instant::now();
+
+        // 1. 短暂持有读锁拷贝核心字体基线与已加载路径，立即释放锁。
+        let (mut merged_db, core_paths) = {
+            let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            (guard.db.clone(), guard.core_loaded_paths.clone())
+        };
+
+        // 2. 在完全无锁状态下执行耗时的系统字体目录扫描与增量合并，
+        //    保留所有既有核心字体的 fontdb::ID 不变。
+        (self.full_loader)(&mut merged_db, &core_paths);
+        configure_default_families(&mut merged_db);
+        let total_faces = merged_db.faces().count();
+
+        // 3. 短暂持有写锁原子替换快照，立即释放锁。
+        {
+            let mut guard = self
+                .snapshot
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.db = merged_db;
+            guard.total_face_count = total_faces;
+        }
+
+        let elapsed_us = duration_to_u64_us(started.elapsed());
+        self.full_scan_duration_us
+            .store(elapsed_us, Ordering::Release);
+        self.full_scan_count.fetch_add(1, Ordering::AcqRel);
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.state.store(STATE_FULL_LOADED, Ordering::Release);
+
+        // 4. 取出全部完成钩子并通知等待者，随后在锁外逐一回调。
+        let hooks = {
+            let mut guard = self
+                .hook_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.completed = true;
+            self.completion_cv.notify_all();
+            core::mem::take(&mut guard.hooks)
+        };
+        for hook in hooks {
+            hook();
+        }
+    }
+}
+
+/// 获取进程级全局共享字体库实例。
+#[must_use]
+pub fn global_shared_font_db() -> Arc<SharedFontDb> {
+    SharedFontDb::global()
+}
+
+/// 触发进程级全局共享字体库的后台全量系统字体补全（幂等）。
+pub fn trigger_background_font_scan() -> bool {
+    SharedFontDb::global().trigger_background_full_load()
+}
+
+/// 为进程级全局共享字体库注册全量字体就绪通知钩子。
+pub fn on_full_fonts_ready(hook: impl FnOnce() + Send + 'static) {
+    SharedFontDb::global().on_full_fonts_ready(hook);
+}
+
+/// 返回进程级全局共享字体库的统计指标（若尚未初始化则返回 `None`，绝不触发加载）。
+#[must_use]
+pub fn shared_font_stats() -> Option<SharedFontStats> {
+    GLOBAL_SHARED_FONT_DB.get().map(|db| db.stats())
+}
+
+/// 将持续时间安全转换为微秒 `u64`。
+fn duration_to_u64_us(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// 解析当前环境 locale 标签（零外部依赖，失败回退 `en-US`）。
+fn detect_system_locale() -> String {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(raw) = std::env::var(key) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed == "C" || trimmed == "POSIX" {
+                continue;
+            }
+            let base = trimmed
+                .split('.')
+                .next()
+                .unwrap_or(trimmed)
+                .split('@')
+                .next()
+                .unwrap_or(trimmed)
+                .replace('_', "-");
+            if !base.is_empty() {
+                return base;
+            }
+        }
+    }
+    "en-US".to_owned()
+}
+
+/// 按当前平台配置 `fontdb::Database` 的默认无衬线与等宽字体族。
+pub(crate) fn configure_default_families(db: &mut fontdb::Database) {
+    #[cfg(windows)]
+    {
+        // Windows 11 系统 UI 字体为可变字体 `Segoe UI Variable`（`SegUIVar.ttf`），
+        // Win10 环境缺失时回退至静态 `Segoe UI`。
+        let has_variable_ui_font = db.faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(family, _)| family == "Segoe UI Variable")
+        });
+        db.set_sans_serif_family(if has_variable_ui_font {
+            "Segoe UI Variable"
+        } else {
+            "Segoe UI"
+        });
+        let mono = select_windows_mono_family(|candidate| {
+            db.faces()
+                .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+        });
+        db.set_monospace_family(mono);
+    }
+    #[cfg(not(windows))]
+    {
+        let sans = select_linux_sans_family(|candidate| {
+            db.faces()
+                .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+        });
+        let mono = select_linux_mono_family(|candidate| {
+            db.faces()
+                .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+        });
+        db.set_sans_serif_family(sans);
+        db.set_monospace_family(mono);
+    }
+}
+
+/// 尝试从候选路径列表中直读首个存在的字体文件，成功时记录路径并返回 `true`。
+fn try_load_first_existing(
+    db: &mut fontdb::Database,
+    candidates: &[PathBuf],
+    loaded_paths: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
+    for path in candidates {
+        if path.is_file() && db.load_font_file(path).is_ok() {
+            loaded_paths.push(path.clone());
+            return Some(path.clone());
+        }
+    }
+    None
+}
+
+/// 同步直读当前平台 3–5 个核心 UI 字体（目标 `<5 ms`）。
+///
+/// 若当前运行环境极为特殊、所有已知核心路径均不存在，则安全回退到全盘扫描以保证可用性。
+fn load_core_ui_fonts() -> (fontdb::Database, Vec<PathBuf>) {
+    let mut db = fontdb::Database::new();
+    let mut loaded_paths = Vec::with_capacity(6);
+
+    #[cfg(windows)]
+    {
+        let fonts_dir = std::env::var_os("WINDIR")
+            .map(|dir| PathBuf::from(dir).join("Fonts"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+
+        // 1. 核心 UI 无衬线字体：Win11 可变体优先，Win10 回退静态 Segoe UI。
+        let ui_sans = try_load_first_existing(
+            &mut db,
+            &[
+                fonts_dir.join("SegUIVar.ttf"),
+                fonts_dir.join("segoeui.ttf"),
+            ],
+            &mut loaded_paths,
+        );
+        if ui_sans
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n.eq_ignore_ascii_case("segoeui.ttf"))
+        {
+            let bold_path = fonts_dir.join("segoeuib.ttf");
+            if bold_path.is_file() && db.load_font_file(&bold_path).is_ok() {
+                loaded_paths.push(bold_path);
+            }
+        }
+
+        // 2. 核心 CJK 简体中文 UI 字体（Microsoft YaHei UI / Microsoft YaHei）。
+        let _ = try_load_first_existing(
+            &mut db,
+            &[
+                fonts_dir.join("msyh.ttc"),
+                fonts_dir.join("msyh.ttf"),
+                fonts_dir.join("simhei.ttf"),
+            ],
+            &mut loaded_paths,
+        );
+
+        // 3. 系统符号图标字体（Win11 Segoe Fluent Icons，Win10 回退 Segoe MDL2 Assets）。
+        let _ = try_load_first_existing(
+            &mut db,
+            &[
+                fonts_dir.join("SegoeFluentIcons.ttf"),
+                fonts_dir.join("segmdl2.ttf"),
+            ],
+            &mut loaded_paths,
+        );
+
+        // 4. 核心等宽字体（Win11 Cascadia Mono，回退 Consolas / Courier New）。
+        let _ = try_load_first_existing(
+            &mut db,
+            &[
+                fonts_dir.join("CascadiaMono.ttf"),
+                fonts_dir.join("consola.ttf"),
+                fonts_dir.join("cour.ttf"),
+            ],
+            &mut loaded_paths,
+        );
+
+        // 5. 核心彩色/单色 Emoji 字体（Segoe UI Emoji）。
+        let _ = try_load_first_existing(
+            &mut db,
+            &[fonts_dir.join("seguiemj.ttf")],
+            &mut loaded_paths,
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        // 1. 核心无衬线字体（Noto Sans / DejaVu Sans / Liberation Sans）。
+        let _ = try_load_first_existing(
+            &mut db,
+            &[
+                PathBuf::from("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+                PathBuf::from("/usr/share/fonts/opentype/noto/NotoSans-Regular.otf"),
+                PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+                PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+                PathBuf::from("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
+            ],
+            &mut loaded_paths,
+        );
+
+        // 2. 核心 CJK 字体（Noto CJK / WenQuanYi / WSL2 宿主机微软雅黑兜底）。
+        let _ = try_load_first_existing(
+            &mut db,
+            &[
+                PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+                PathBuf::from("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
+                PathBuf::from("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+                PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+                PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"),
+                PathBuf::from("/mnt/c/Windows/Fonts/msyh.ttc"),
+                PathBuf::from("/mnt/c/Windows/Fonts/simhei.ttf"),
+            ],
+            &mut loaded_paths,
+        );
+
+        // 3. 核心等宽字体（Noto Sans Mono / DejaVu Sans Mono / Liberation Mono）。
+        let _ = try_load_first_existing(
+            &mut db,
+            &[
+                PathBuf::from("/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf"),
+                PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+                PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"),
+                PathBuf::from("/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf"),
+            ],
+            &mut loaded_paths,
+        );
+
+        // 4. 可选彩色 Emoji 字体（若系统已安装）。
+        let _ = try_load_first_existing(
+            &mut db,
+            &[PathBuf::from(
+                "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+            )],
+            &mut loaded_paths,
+        );
+    }
+
+    // 兜底保护：若已知核心路径全部缺失（非标准容器或极简环境），自动回退全盘扫描。
+    if db.faces().next().is_none() {
+        db.load_system_fonts();
+    }
+
+    configure_default_families(&mut db);
+    (db, loaded_paths)
+}
+
+/// 标准化字体文件路径用于去重比较（Windows 大小写不敏感）。
+fn normalize_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        raw.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        raw.into_owned()
+    }
+}
+
+/// 在后台线程中枚举全量系统字体，并将尚未加载的字体文件追加到 `base_db` 中。
+///
+/// 通过仅追加未在 `core_loaded_paths` 中的新文件，保证所有既有核心字体的
+/// `fontdb::ID` 在合并前后保持 100% 一致。
+fn merge_system_fonts_into_db(base_db: &mut fontdb::Database, core_loaded_paths: &[PathBuf]) {
+    let mut seen_paths: FxHashSet<String> = core_loaded_paths
+        .iter()
+        .map(|p| normalize_path_key(p))
+        .collect();
+
+    let mut scanned = fontdb::Database::new();
+    scanned.load_system_fonts();
+
+    let mut pending_files: Vec<PathBuf> = Vec::new();
+    let mut pending_binaries: Vec<Arc<dyn AsRef<[u8]> + Sync + Send>> = Vec::new();
+    let mut seen_binaries: FxHashSet<usize> = FxHashSet::default();
+
+    for face in scanned.faces() {
+        match &face.source {
+            fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
+                let key = normalize_path_key(path);
+                if seen_paths.insert(key) {
+                    pending_files.push(path.clone());
+                }
+            }
+            fontdb::Source::Binary(bytes) => {
+                let ptr = Arc::as_ptr(bytes) as *const () as usize;
+                if seen_binaries.insert(ptr) {
+                    pending_binaries.push(Arc::clone(bytes));
+                }
+            }
+        }
+    }
+
+    for path in pending_files {
+        let _ = base_db.load_font_file(path);
+    }
+    for bytes in pending_binaries {
+        let _ = base_db.load_font_source(fontdb::Source::Binary(bytes));
+    }
+
+    // 非 Windows WSL2 兜底：若系统仍无 CJK 字体，按需补充宿主机微软雅黑。
+    #[cfg(not(windows))]
+    {
+        use crate::shaping::{
+            MS_JHENGHEI_UI, MS_YAHEI_UI, NOTO_SANS_CJK_JP, NOTO_SANS_CJK_KR, NOTO_SANS_CJK_SC,
+            NOTO_SANS_CJK_TC,
+        };
+        let has_cjk = base_db.faces().any(|face| {
+            face.families.iter().any(|(family, _)| {
+                matches!(
+                    family.as_str(),
+                    NOTO_SANS_CJK_SC
+                        | NOTO_SANS_CJK_TC
+                        | NOTO_SANS_CJK_JP
+                        | NOTO_SANS_CJK_KR
+                        | "WenQuanYi Zen Hei"
+                        | "WenQuanYi Micro Hei"
+                        | MS_YAHEI_UI
+                        | "Microsoft YaHei"
+                        | MS_JHENGHEI_UI
+                        | "SimHei"
+                )
+            })
+        });
+        if !has_cjk {
+            for candidate in [
+                "/mnt/c/Windows/Fonts/msyh.ttc",
+                "/mnt/c/Windows/Fonts/msyhbd.ttc",
+                "/mnt/c/Windows/Fonts/msyhl.ttc",
+                "/mnt/c/Windows/Fonts/simhei.ttf",
+            ] {
+                let path = Path::new(candidate);
+                if path.is_file() && seen_paths.insert(normalize_path_key(path)) {
+                    let _ = base_db.load_font_file(path);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn core_cold_start_loads_core_fonts_without_full_system_scan() {
+        let shared = Arc::new(SharedFontDb::new_system());
+        let stats = shared.stats();
+        assert_eq!(stats.state, FontLoadState::CoreOnly);
+        assert_eq!(stats.epoch, 1);
+        assert_eq!(stats.core_load_count, 1);
+        assert_eq!(stats.full_scan_count, 0);
+        assert!(
+            stats.core_face_count > 0,
+            "core UI fonts must provide at least one face"
+        );
+    }
+
+    #[test]
+    fn repeated_font_system_clones_share_db_without_rescanning() {
+        let shared = Arc::new(SharedFontDb::new_system());
+        let started = Instant::now();
+        let mut epochs = Vec::new();
+        for _ in 0..8 {
+            let (fs, epoch) = shared.clone_font_system();
+            assert!(fs.db().faces().next().is_some());
+            epochs.push(epoch);
+        }
+        let elapsed = started.elapsed();
+        assert!(epochs.iter().all(|&e| e == 1));
+        assert_eq!(shared.stats().core_load_count, 1);
+        assert_eq!(shared.stats().full_scan_count, 0);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cloning shared core font db 8 times should be fast, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn background_full_load_is_idempotent_non_blocking_and_invokes_hooks() {
+        let gate_enter = Arc::new(Barrier::new(2));
+        let gate_release = Arc::new(Barrier::new(2));
+        let enter_bg = Arc::clone(&gate_enter);
+        let release_bg = Arc::clone(&gate_release);
+
+        let shared = Arc::new(SharedFontDb::with_custom_loader(
+            "en-US",
+            fontdb::Database::new(),
+            Vec::new(),
+            move |_db, _core_paths| {
+                enter_bg.wait();
+                release_bg.wait();
+            },
+        ));
+
+        let hook_before = Arc::new(AtomicBool::new(false));
+        let hook_before_flag = Arc::clone(&hook_before);
+        shared.on_full_fonts_ready(move || {
+            hook_before_flag.store(true, Ordering::Release);
+        });
+
+        assert!(shared.trigger_background_full_load());
+        // 重复触发必须幂等返回 false。
+        assert!(!shared.trigger_background_full_load());
+
+        // 等待后台线程进入加载回调。
+        gate_enter.wait();
+        assert_eq!(shared.load_state(), FontLoadState::BackgroundLoading);
+
+        // 后台扫描期间，主线程仍可无阻塞地读取快照（证明后台扫描不持锁）。
+        let (_fs, epoch_during_scan) = shared.clone_font_system();
+        assert_eq!(epoch_during_scan, 1);
+        assert!(!hook_before.load(Ordering::Acquire));
+
+        // 放行后台线程并等待完成。
+        gate_release.wait();
+        assert!(shared.wait_for_full_load(Duration::from_secs(5)));
+        assert_eq!(shared.load_state(), FontLoadState::FullLoaded);
+        assert_eq!(shared.epoch(), 2);
+        assert_eq!(shared.stats().full_scan_count, 1);
+        assert!(hook_before.load(Ordering::Acquire));
+
+        // 已完成后再注册钩子应立即同步触发，绝不遗漏。
+        let hook_after = Arc::new(AtomicBool::new(false));
+        let hook_after_flag = Arc::clone(&hook_after);
+        shared.on_full_fonts_ready(move || {
+            hook_after_flag.store(true, Ordering::Release);
+        });
+        assert!(hook_after.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn background_merge_preserves_existing_core_face_ids() {
+        let shared = Arc::new(SharedFontDb::new_system());
+        let (core_fs, _) = shared.clone_font_system();
+        let core_ids: Vec<(fontdb::ID, String)> = core_fs
+            .db()
+            .faces()
+            .map(|f| (f.id, f.post_script_name.clone()))
+            .collect();
+        assert!(!core_ids.is_empty());
+
+        assert!(shared.trigger_background_full_load());
+        assert!(shared.wait_for_full_load(Duration::from_secs(15)));
+
+        let (full_fs, full_epoch) = shared.clone_font_system();
+        assert_eq!(full_epoch, 2);
+        for (id, ps_name) in &core_ids {
+            let face = full_fs
+                .db()
+                .face(*id)
+                .expect("core fontdb::ID must stay valid after background merge");
+            assert_eq!(
+                &face.post_script_name, ps_name,
+                "core fontdb::ID must keep pointing to the same face"
+            );
+        }
+    }
+}
