@@ -146,4 +146,29 @@ mod tests {
         assert_ne!(sort_hist().spirv, sort_scatter().spirv);
         assert_ne!(blur_down().spirv, VIDEO_CONVERT_COMP.spirv);
     }
+
+    #[test]
+    fn blur_shaders_match_storage_formats_and_clamp_uv_bounds() {
+        let backdrop_down = include_str!("../shaders/backdrop_blur_down.comp");
+        let backdrop_up = include_str!("../shaders/backdrop_blur_up.comp");
+        let tex_down = include_str!("../shaders/blur_down.comp");
+        let tex_up = include_str!("../shaders/blur_up.comp");
+
+        assert!(backdrop_down.contains("rgba16f"));
+        assert!(backdrop_up.contains("rgba16f"));
+        assert!(tex_down.contains("rgba8"));
+        assert!(tex_up.contains("rgba8"));
+
+        for (name, src) in [
+            ("backdrop_blur_down.comp", backdrop_down),
+            ("backdrop_blur_up.comp", backdrop_up),
+            ("blur_down.comp", tex_down),
+            ("blur_up.comp", tex_up),
+        ] {
+            assert!(
+                src.contains("uv_min") && src.contains("uv_max") && src.contains("clamp("),
+                "{name} must clamp all texture taps to [uv_min, uv_max]"
+            );
+        }
+    }
 }
