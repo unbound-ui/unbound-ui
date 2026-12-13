@@ -1047,6 +1047,8 @@ pub struct MultiWindowConfig<A: Application> {
     pub splash: crate::splash::SplashConfig,
     /// 可选的外部启动就绪句柄（未提供时主窗首帧自动就绪并在最短防闪烁驻留后淡出）。
     pub startup_handle: Option<crate::splash::StartupHandle>,
+    /// 可选的应用级 Vulkan 管线缓存文件路径（未提供时回退框架默认 OS 缓存路径）。
+    pub pipeline_cache_path: Option<std::path::PathBuf>,
     /// 多窗口共享的控制面网关启动配置。
     #[cfg(feature = "control-plane")]
     pub control_plane_config: ControlPlaneConfig,
@@ -1078,6 +1080,7 @@ impl<A: Application> MultiWindowConfig<A> {
             app_icon: None,
             splash: crate::splash::SplashConfig::disabled(),
             startup_handle: None,
+            pipeline_cache_path: None,
             #[cfg(feature = "control-plane")]
             control_plane_config: ControlPlaneConfig::default(),
             #[cfg(feature = "control-plane")]
@@ -1127,6 +1130,13 @@ impl<A: Application> MultiWindowConfig<A> {
     #[must_use]
     pub fn with_startup_handle(mut self, handle: crate::splash::StartupHandle) -> Self {
         self.startup_handle = Some(handle);
+        self
+    }
+
+    /// 绑定应用级 Vulkan 管线缓存文件路径（便携模式或自定义数据目录可借此隔离管线缓存）。
+    #[must_use]
+    pub fn with_pipeline_cache_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.pipeline_cache_path = Some(path.into());
         self
     }
 
@@ -1378,6 +1388,7 @@ pub struct MultiWindowCoordinator<A: Application> {
     app_icon: crate::icon::AppIcon,
     primary_splash: crate::splash::SplashConfig,
     primary_startup_handle: Option<crate::splash::StartupHandle>,
+    pipeline_cache_path: Option<std::path::PathBuf>,
     primary_deferred_show: bool,
     /// 启动期里程碑零侵入追踪器（未启用时零运行时开销）。
     startup_trace: crate::startup_trace::StartupTrace,
@@ -1538,6 +1549,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             app_icon: crate::icon::AppIcon::framework_default(),
             primary_splash: crate::splash::SplashConfig::disabled(),
             primary_startup_handle: None,
+            pipeline_cache_path: None,
             primary_deferred_show: false,
             startup_trace: crate::startup_trace::StartupTrace::disabled(),
             preloaded_gpu: None,
@@ -5039,6 +5051,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     "VK_KHR_dynamic_rendering".to_string(),
                     "VK_KHR_synchronization2".to_string(),
                 ],
+                pipeline_cache_path: self.pipeline_cache_path.clone(),
                 ..Default::default()
             };
             let (gpu, _attempts) =
@@ -5264,6 +5277,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         "VK_KHR_dynamic_rendering".to_string(),
                         "VK_KHR_synchronization2".to_string(),
                     ],
+                    pipeline_cache_path: self.pipeline_cache_path.clone(),
                     ..Default::default()
                 };
                 Gpu::new(gpu_config)
@@ -8334,7 +8348,9 @@ where
         let _ = unbound_text::global_shared_font_db();
     }));
     #[cfg(windows)]
-    let preloaded_gpu = Some(std::thread::spawn(|| {
+    let preloaded_cache_path = config.pipeline_cache_path.clone();
+    #[cfg(windows)]
+    let preloaded_gpu = Some(std::thread::spawn(move || {
         let gpu_config = GpuConfig {
             app_name: "Unbound Multi-Window App".to_string(),
             instance_extensions: vec![
@@ -8350,6 +8366,7 @@ where
                 "VK_KHR_dynamic_rendering".to_string(),
                 "VK_KHR_synchronization2".to_string(),
             ],
+            pipeline_cache_path: preloaded_cache_path,
             ..Default::default()
         };
         Gpu::new(gpu_config)
@@ -8375,6 +8392,7 @@ where
     coordinator.app_icon = resolved_icon;
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
+    coordinator.pipeline_cache_path = config.pipeline_cache_path;
     coordinator.primary_deferred_show = deferred_show;
     coordinator.startup_trace = startup_trace;
     coordinator.preloaded_gpu = preloaded_gpu;
@@ -8414,9 +8432,11 @@ where
         config.primary_config.width = w.max(1);
         config.primary_config.height = h.max(1);
 
-        let gpu_handle = std::thread::spawn(|| {
+        let headless_cache_path = config.pipeline_cache_path.clone();
+        let gpu_handle = std::thread::spawn(move || {
             let gpu_config = GpuConfig {
                 app_name: "Unbound Headless Startup Bench".to_string(),
+                pipeline_cache_path: headless_cache_path,
                 ..Default::default()
             };
             Gpu::new(gpu_config)
@@ -8474,15 +8494,23 @@ where
                         }
                     }
                 }
+                startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
+                let _ = unbound_text::trigger_background_font_scan();
+                startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
                 renderer.destroy();
+            } else {
+                startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
+                let _ = unbound_text::trigger_background_font_scan();
+                startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
             }
             if let Ok(owned) = Arc::try_unwrap(gpu) {
                 owned.destroy();
             }
+        } else {
+            startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
+            let _ = unbound_text::trigger_background_font_scan();
+            startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
         }
-        startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
-        let _ = unbound_text::trigger_background_font_scan();
-        startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
         let _ = startup_trace.emit_to(&mut std::io::stderr());
         return Ok(());
     }
@@ -12973,5 +13001,16 @@ mod tests {
             .lut_for_tray_theme(TrayThemeMode::System);
         assert!(after_dark);
         assert_ne!(after_lut, before_lut);
+    }
+
+    #[test]
+    fn multi_window_config_with_pipeline_cache_path_stores_custom_path() {
+        let default_cfg = MultiWindowConfig::<TaggedApp>::default();
+        assert!(default_cfg.pipeline_cache_path.is_none());
+
+        let custom = std::path::PathBuf::from("custom_cache/vk_pipeline_cache.bin");
+        let cfg =
+            MultiWindowConfig::<TaggedApp>::default().with_pipeline_cache_path(custom.clone());
+        assert_eq!(cfg.pipeline_cache_path, Some(custom));
     }
 }
