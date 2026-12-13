@@ -1567,8 +1567,9 @@ pub use content_presenter::{
     ContentPresenterDesc, emit_content_presenter, emit_content_presenter_with_shaper,
 };
 pub use frame::{
-    FrameDesc, NavigationTransitionInfo, PageTransitionState, PageTransitionTransform, emit_frame,
-    emit_frame_with_shaper,
+    FrameDesc, NavigationAxis, NavigationTransitionInfo, PageTransitionFrame, PageTransitionState,
+    PageTransitionTransform, TransitionMode, emit_frame, emit_frame_with_shaper,
+    infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
 pub use grid_panel::{
     GridCell, GridPanelDesc, GridTrack, emit_grid_panel, emit_grid_panel_with_shaper,

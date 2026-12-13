@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_anim::Spring;
+use unbound_anim::{MotionPolicy, Spring};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
@@ -16,6 +16,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::frame::{NavigationTransitionInfo, infer_horizontal_transition};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{
     concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined,
@@ -722,6 +723,40 @@ impl TabsDesc {
         None
     }
 
+    /// 根据新旧标签索引自动推导水平标签页切换转场方向。
+    ///
+    /// 首次呈现返回 [`NavigationTransitionInfo::Entrance`]，同页返回 [`NavigationTransitionInfo::Suppress`]，
+    /// 向右切返回 [`NavigationTransitionInfo::SlideFromRight`]，向左切返回 [`NavigationTransitionInfo::SlideFromLeft`]。
+    #[must_use]
+    pub const fn infer_transition(
+        &self,
+        previous_index: Option<usize>,
+        next_index: usize,
+    ) -> NavigationTransitionInfo {
+        infer_horizontal_transition(previous_index, next_index)
+    }
+
+    /// 根据新旧标签稳定标识自动推导水平标签页切换转场方向。
+    #[must_use]
+    pub fn infer_transition_by_id(
+        &self,
+        previous_id: Option<u64>,
+        next_id: u64,
+    ) -> NavigationTransitionInfo {
+        if previous_id == Some(next_id) {
+            return NavigationTransitionInfo::Suppress;
+        }
+        let Some(prev_id) = previous_id else {
+            return NavigationTransitionInfo::Entrance;
+        };
+        let prev_index = self.items.iter().position(|item| item.id == prev_id);
+        let next_index = self.items.iter().position(|item| item.id == next_id);
+        match (prev_index, next_index) {
+            (Some(prev), Some(next)) => infer_horizontal_transition(Some(prev), next),
+            _ => NavigationTransitionInfo::Entrance,
+        }
+    }
+
     /// 处理左键点击：优先检测独立关闭按钮与“+”按钮，避免误触标签选中。
     pub fn handle_left_click(&self, state: &mut TabsState, pos: Vec2) -> Option<TabViewEvent> {
         if let Some(index) = self.hit_test_close(state.scroll_x, pos) {
@@ -902,6 +937,8 @@ pub struct TabsState {
     pub dragging: Option<TabDragSession>,
     /// 触发离窗撕裂的逻辑像素阈值（默认 [`TAB_TEAR_OFF_THRESHOLD`]）。
     pub tear_off_threshold: f32,
+    /// 全局动效治理策略（控制减弱动效瞬切与全局速率倍率）。
+    motion_policy: MotionPolicy,
     /// 弹簧是否已定位到静止目标。
     initialised: bool,
 }
@@ -923,6 +960,7 @@ impl TabsState {
             scroll_x: 0.0,
             dragging: None,
             tear_off_threshold: TAB_TEAR_OFF_THRESHOLD,
+            motion_policy: MotionPolicy::normal(),
             initialised: false,
         }
     }
@@ -989,12 +1027,29 @@ impl TabsState {
         self.initialised = true;
     }
 
+    /// 返回当前生效的全局 [`MotionPolicy`]。
+    #[must_use]
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.motion_policy
+    }
+
+    /// 设置全局 [`MotionPolicy`]；开启减弱动效时立即吸附指示器弹簧至目标值。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        if self.motion_policy.reduced_motion {
+            let target_x = self.indicator_x.target;
+            let target_w = self.indicator_w.target;
+            self.indicator_x.snap_to(target_x);
+            self.indicator_w.snap_to(target_w);
+        }
+    }
+
     /// 将弹簧目标对准当前激活标签页。
     ///
-    /// 每帧在 [`Self::advance`] 之前调用一次；调用方读取
+    /// 每帧在 [`Self::advance`] 或 [`Self::advance_with_policy`] 之前调用一次；调用方读取
     /// [`Self::is_animating`] 以决定是否需要下一帧。
     pub fn sync(&mut self, desc: &TabsDesc) {
-        if !self.initialised {
+        if !self.initialised || self.motion_policy.reduced_motion {
             self.snap(desc);
             return;
         }
@@ -1003,10 +1058,18 @@ impl TabsState {
         self.indicator_w.set_target(width);
     }
 
-    /// 推进弹簧物理步进 `dt` 秒，返回是否仍在运动。
+    /// 推进弹簧物理步进 `dt` 秒（遵循内部 [`MotionPolicy`]），返回是否仍在运动。
     pub fn advance(&mut self, dt: f32) -> bool {
-        let moving_x = self.indicator_x.step(dt);
-        let moving_w = self.indicator_w.step(dt);
+        self.advance_with_policy(dt, self.motion_policy)
+    }
+
+    /// 在显式传入的 [`MotionPolicy`] 约束下推进指示器弹簧 `dt` 秒，返回是否仍在运动。
+    ///
+    /// 当 `policy.reduced_motion == true` 时单步瞬切至终态并返回 `false`；
+    /// 否则按 `policy.speed_scale` 等比缩放步进时长。
+    pub fn advance_with_policy(&mut self, dt: f32, policy: MotionPolicy) -> bool {
+        let moving_x = self.indicator_x.step_with_policy(dt, policy);
+        let moving_w = self.indicator_w.step_with_policy(dt, policy);
         moving_x || moving_w
     }
 
@@ -3201,5 +3264,74 @@ mod tests {
                 screen_pos: [crossed.x.round() as i32, crossed.y.round() as i32],
             })
         );
+    }
+
+    #[test]
+    fn tabs_infer_transition_derives_horizontal_direction() {
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 480.0, TAB_STRIP_HEIGHT),
+            &["Alpha", "Beta", "Gamma"],
+        );
+        assert_eq!(
+            desc.infer_transition(None, 0),
+            crate::frame::NavigationTransitionInfo::Entrance
+        );
+        assert_eq!(
+            desc.infer_transition(Some(1), 1),
+            crate::frame::NavigationTransitionInfo::Suppress
+        );
+        assert_eq!(
+            desc.infer_transition(Some(0), 2),
+            crate::frame::NavigationTransitionInfo::SlideFromRight
+        );
+        assert_eq!(
+            desc.infer_transition(Some(2), 1),
+            crate::frame::NavigationTransitionInfo::SlideFromLeft
+        );
+        assert_eq!(
+            desc.infer_transition_by_id(Some(1), 3),
+            crate::frame::NavigationTransitionInfo::SlideFromRight
+        );
+        assert_eq!(
+            desc.infer_transition_by_id(Some(3), 1),
+            crate::frame::NavigationTransitionInfo::SlideFromLeft
+        );
+        assert_eq!(
+            desc.infer_transition_by_id(None, 1),
+            crate::frame::NavigationTransitionInfo::Entrance
+        );
+    }
+
+    #[test]
+    fn tabs_state_respects_motion_policy_speed_and_reduced_motion() {
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 480.0, TAB_STRIP_HEIGHT),
+            &["First", "Second", "Third"],
+        );
+        let mut normal = TabsState::new(0);
+        normal.sync(&desc);
+        normal.activate(&desc, 2);
+        normal.sync(&desc);
+
+        let mut fast = TabsState::new(0);
+        fast.sync(&desc);
+        fast.activate(&desc, 2);
+        fast.sync(&desc);
+
+        assert!(normal.advance_with_policy(0.016, unbound_anim::MotionPolicy::normal()));
+        let _ = fast.advance_with_policy(0.016, unbound_anim::MotionPolicy::new(false, 2.0));
+        assert!(
+            fast.indicator_x.value > normal.indicator_x.value,
+            "2x speed_scale must advance indicator further in the same dt"
+        );
+
+        let mut reduced = TabsState::new(0);
+        reduced.sync(&desc);
+        reduced.activate(&desc, 2);
+        reduced.sync(&desc);
+        assert!(reduced.is_animating());
+        assert!(!reduced.advance_with_policy(0.001, unbound_anim::MotionPolicy::reduced()));
+        assert!(!reduced.is_animating());
+        assert_eq!(reduced.indicator_x.value, reduced.indicator_target(&desc).0);
     }
 }
