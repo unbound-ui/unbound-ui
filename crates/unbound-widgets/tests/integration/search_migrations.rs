@@ -1,15 +1,21 @@
 //! lang-allow: 拼音检索与全仓迁移测试样本
 //! Spec #555（Ticket #559–#562）跨组件检索迁移与 `TreeSearchFilter` 验收集成测试套件。
 
+use std::sync::{Mutex, MutexGuard};
+
 use rustc_hash::FxHashSet;
 use unbound_input::{CommandId, CommandMeta, CommandRegistry, KeyChord, KeymapOverrides};
 use unbound_math::Rect;
-use unbound_text::{PinyinConfig, SearchConfig, SearchMatcher, ShuangpinScheme};
+use unbound_text::{
+    PinyinConfig, SearchConfig, SearchMatcher, ShuangpinScheme, global_pinyin_config,
+    set_global_pinyin_config, set_global_shuangpin_scheme,
+};
 use unbound_widgets::address_bar::{AddressBarDesc, AddressBarEvent, AddressBarState};
 use unbound_widgets::cascader::{CascaderDesc, CascaderOption, CascaderState};
 use unbound_widgets::combobox::{ComboItem, ComboboxDesc, ComboboxState};
 use unbound_widgets::command_palette::{Command, CommandPaletteState};
 use unbound_widgets::generic_data_table::GenericDataTableState;
+use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState};
 use unbound_widgets::navigation_view::{
     NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem, NavigationViewState,
 };
@@ -17,6 +23,7 @@ use unbound_widgets::property_grid::{
     PropertyDesc, PropertyGridDesc, PropertySection, PropertyValue,
 };
 use unbound_widgets::select::{SelectDesc, SelectSearchState};
+use unbound_widgets::shortcut_bar::{KeybindingManagerState, ShortcutEntry};
 use unbound_widgets::shortcut_manager::ShortcutManagerState;
 use unbound_widgets::tag_input::{TagInputDesc, TagInputState};
 use unbound_widgets::text_input::TextInputEvent;
@@ -727,4 +734,192 @@ fn tree_view_search_filter_and_restore_expanded_state() {
     if let Some(node1) = state.row(1) {
         assert!(node1.expanded);
     }
+}
+
+/// 串行化修改全局拼音配置的集成测试，退出时自动恢复原有配置。
+static GLOBAL_PINYIN_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+struct GlobalPinyinGuard {
+    previous: PinyinConfig,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl GlobalPinyinGuard {
+    fn lock() -> Self {
+        let lock = GLOBAL_PINYIN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = global_pinyin_config();
+        set_global_pinyin_config(PinyinConfig::new());
+        Self {
+            previous,
+            _lock: lock,
+        }
+    }
+}
+
+impl Drop for GlobalPinyinGuard {
+    fn drop(&mut self) {
+        set_global_pinyin_config(self.previous);
+    }
+}
+
+#[test]
+fn shortcut_bar_filter_supports_pinyin_all_shuangpin_separators_fuzzy_and_global_config() {
+    let _guard = GlobalPinyinGuard::lock();
+    let mgr = KeybindingManagerState::new(vec![
+        ShortcutEntry::new("file.save_shot", "保存截图", "Ctrl+S")
+            .with_short_label("保存")
+            .with_context("global"),
+        ShortcutEntry::new("settings.open", "设置偏好", "Ctrl+,")
+            .with_short_label("设置")
+            .with_context("global"),
+        ShortcutEntry::new("viewport_frame_sel", "框选聚焦", "Ctrl+Shift+F")
+            .with_context("viewport"),
+        ShortcutEntry::new("file.export_png", "导出图片", "Ctrl+E").with_context("global"),
+    ]);
+
+    // 空查询与纯空白查询应按原顺序返回全部条目，且明细为 None
+    let all_with_outcomes = mgr.filter_with_outcomes("   ", SearchConfig::new());
+    assert_eq!(all_with_outcomes.len(), 4);
+    assert!(all_with_outcomes.iter().all(|(_, outcome)| outcome.is_none()));
+
+    // 英文组合键与上下文子串匹配
+    let chord_hits = mgr.filter("ctrl+s");
+    assert!(!chord_hits.is_empty());
+    assert_eq!(chord_hits[0].action_id, "file.save_shot");
+    let ctx_hits = mgr.filter("viewport");
+    assert_eq!(ctx_hits.len(), 1);
+    assert_eq!(ctx_hits[0].action_id, "viewport_frame_sel");
+
+    // 全拼与简拼首字母匹配，且返回高亮明细
+    let full_pinyin = mgr.filter_with_outcomes("baocun", SearchConfig::new());
+    assert_eq!(full_pinyin.len(), 1);
+    assert_eq!(full_pinyin[0].0.action_id, "file.save_shot");
+    assert!(full_pinyin[0].1.as_ref().is_some_and(|o| o.score > 0));
+
+    let initials = mgr.filter("bcjt");
+    assert_eq!(initials.len(), 1);
+    assert_eq!(initials[0].action_id, "file.save_shot");
+
+    // 6 套双拼方案逐一验证（"保存" 与 "设置"）
+    let scheme_cases = [
+        (ShuangpinScheme::Xiaohe, "bccy", "uevi"),
+        (ShuangpinScheme::Natural, "bkcp", "uevi"),
+        (ShuangpinScheme::Microsoft, "bkcp", "uevi"),
+        (ShuangpinScheme::Sogou, "bkcp", "uevi"),
+        (ShuangpinScheme::Ziguang, "bqcm", "ieui"),
+        (ShuangpinScheme::SmartAbc, "bkcn", "veai"),
+    ];
+    for (scheme, save_code, settings_code) in scheme_cases {
+        let cfg = SearchConfig::new().with_shuangpin_scheme(scheme);
+        let save_hits = mgr.filter_with_config(save_code, cfg);
+        assert_eq!(
+            save_hits.first().map(|e| e.action_id.as_str()),
+            Some("file.save_shot"),
+            "scheme {scheme:?} should match save via {save_code}"
+        );
+        let settings_hits = mgr.filter_with_config(settings_code, cfg);
+        assert_eq!(
+            settings_hits.first().map(|e| e.action_id.as_str()),
+            Some("settings.open"),
+            "scheme {scheme:?} should match settings via {settings_code}"
+        );
+    }
+
+    // 实时跟随全局拼音配置切换：默认小鹤命中 bccy；切换紫光后命中 bqcm/ieui 且不再命中 bccy
+    assert_eq!(
+        mgr.filter("bccy").first().map(|e| e.action_id.as_str()),
+        Some("file.save_shot")
+    );
+    set_global_shuangpin_scheme(ShuangpinScheme::Ziguang);
+    assert_eq!(
+        mgr.filter("bqcm").first().map(|e| e.action_id.as_str()),
+        Some("file.save_shot")
+    );
+    assert_eq!(
+        mgr.filter("ieui").first().map(|e| e.action_id.as_str()),
+        Some("settings.open")
+    );
+    assert!(mgr.filter("bccy").is_empty());
+
+    // 连接符容错（忽略 `_`）与离散模糊子序列匹配
+    let sep_hits = mgr.filter("viewportframe");
+    assert_eq!(sep_hits.len(), 1);
+    assert_eq!(sep_hits[0].action_id, "viewport_frame_sel");
+
+    let fuzzy_hits = mgr.filter("expng");
+    assert_eq!(fuzzy_hits.len(), 1);
+    assert_eq!(fuzzy_hits[0].action_id, "file.export_png");
+
+    // 负向：无匹配项返回空列表
+    assert!(mgr.filter("nonexistent_shortcut_bar").is_empty());
+}
+
+#[test]
+fn menu_typeahead_supports_chinese_pinyin_initials_polyphones_and_global_config() {
+    let _guard = GlobalPinyinGuard::lock();
+    let desc = MenuDesc::new(
+        Rect::new(0.0, 0.0, 220.0, 320.0),
+        vec![
+            MenuItem::action("文件"),
+            MenuItem::action("重命名"),
+            MenuItem::action("行高调整"),
+            MenuItem::action("设置"),
+            MenuItem::action("删除").disabled(),
+            MenuItem::action("Window"),
+            MenuItem::separator(),
+            MenuItem::action("长按提示"),
+        ],
+    );
+    let mut state = MenuState::new();
+
+    // 中英混排同首字母循环跳转（'w'/'W' 在 "文件" 与 "Window" 间循环）
+    assert_eq!(state.typeahead(&desc, 'w'), Some(0));
+    assert_eq!(state.typeahead(&desc, 'W'), Some(5));
+    assert_eq!(state.typeahead(&desc, 'w'), Some(0));
+
+    // 多音字 "重"（zhong/chong）与 "长"（chang/zhang）双读音首字母跳转与循环
+    assert_eq!(state.typeahead(&desc, 'z'), Some(1));
+    assert_eq!(state.typeahead(&desc, 'z'), Some(7));
+    assert_eq!(state.typeahead(&desc, 'z'), Some(1));
+
+    assert_eq!(state.typeahead(&desc, 'c'), Some(7));
+    assert_eq!(state.typeahead(&desc, 'c'), Some(1));
+
+    // 多音字 "行"（xing/hang/heng）支持 'x' 与 'h' 跳转
+    assert_eq!(state.typeahead(&desc, 'x'), Some(2));
+    state.highlighted = None;
+    assert_eq!(state.typeahead(&desc, 'h'), Some(2));
+
+    // 禁用项 "删除" 与分隔符被跳过，仅命中可选的 "设置"
+    assert_eq!(state.typeahead(&desc, 's'), Some(3));
+    assert_eq!(state.typeahead(&desc, 's'), Some(3));
+
+    // 默认小鹤双拼声母键：sh -> 'u' 命中 "设置"，zh -> 'v' 在 "长按提示"/"重命名" 间循环
+    state.highlighted = None;
+    assert_eq!(state.typeahead(&desc, 'u'), Some(3));
+    assert_eq!(state.typeahead(&desc, 'v'), Some(7));
+    assert_eq!(state.typeahead(&desc, 'v'), Some(1));
+
+    // 切换全局双拼方案为紫光（sh -> 'i', zh -> 'u'），实时生效
+    set_global_shuangpin_scheme(ShuangpinScheme::Ziguang);
+    state.highlighted = None;
+    assert_eq!(state.typeahead(&desc, 'i'), Some(3));
+    assert_eq!(state.typeahead(&desc, 'u'), Some(7));
+    assert_eq!(state.typeahead(&desc, 'u'), Some(1));
+
+    // 关闭全局拼音首字母与双拼首字母开关后，仅保留直接首字符匹配
+    set_global_pinyin_config(
+        PinyinConfig::new()
+            .with_full_initials(false)
+            .with_shuangpin_initials(false),
+    );
+    state.highlighted = None;
+    assert_eq!(state.typeahead(&desc, 'x'), None);
+    assert_eq!(state.typeahead(&desc, 'w'), Some(5));
+    assert_eq!(state.typeahead(&desc, '文'), Some(0));
+
+    // 控制字符不改变当前高亮
+    assert_eq!(state.typeahead(&desc, '\n'), Some(0));
 }
