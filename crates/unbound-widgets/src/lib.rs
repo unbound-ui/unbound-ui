@@ -2932,7 +2932,7 @@ pub struct SceneCollector {
     /// `rebuild_semantic_hierarchy` 复用缓冲区：暂存旧子列表以规避借用冲突。
     sem_existing_scratch: Vec<u64>,
     /// 本帧采集构建的声明式焦点拓扑树（供帧末交由 [`unbound_input::FocusManager::reconcile`] 调和）。
-    focus_tree: FocusTree,
+    pub focus_tree: FocusTree,
     /// 本帧收集到的全部可滚动区域（按绘制顺序排列，涵盖控件输出与壳层显式注册）。
     pub scroll_areas: Vec<ScrollableArea>,
     /// 按控件标识索引的各自图元区间。

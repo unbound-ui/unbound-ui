@@ -6613,6 +6613,25 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     }
                     needs_redraw = true;
                 }
+                PlatformEvent::Focused(focused) => {
+                    if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
+                        surf.set_window_focused(*focused);
+                    }
+                    if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                        host_ctx
+                            .runtime
+                            .set_devtools_undocked_window_focused(*focused);
+                        let ime_allowed = host_ctx.runtime.is_devtools_undocked_ime_allowed();
+                        if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
+                            surf.sync_ime(window, ime_allowed);
+                            let area = host_ctx
+                                .runtime
+                                .devtools_undocked_ime_cursor_area(surf.scale());
+                            surf.sync_ime_cursor_area(window, area);
+                        }
+                    }
+                    needs_redraw = true;
+                }
                 PlatformEvent::RedrawRequested => {
                     if let Some(surf) = self.devtools_windows.get_mut(&host_id) {
                         surf.mark_dirty();
@@ -7331,6 +7350,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     if let Err(err) = surf.render(&frame, &theme_lut) {
                         eprintln!("[unbound-app] {err}");
                     }
+                    surf.sync_ime(window, host_ctx.runtime.is_devtools_undocked_ime_allowed());
+                    let area = host_ctx.runtime.devtools_undocked_ime_cursor_area(scale);
+                    surf.sync_ime_cursor_area(window, area);
                 }
                 self.devtools_windows.insert(host_id, surf);
             }

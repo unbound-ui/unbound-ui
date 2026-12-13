@@ -569,11 +569,6 @@ impl<A: Application> AppRuntime<A> {
         if let Some(exploded_flags) = self.handle_exploded_key(key, pressed, modifiers) {
             return (exploded_flags, true);
         }
-        if let Some(devtools_flags) = self.handle_devtools_key(key, pressed, modifiers) {
-            let devtools_text_focused = self.is_devtools_text_input_focused();
-            let consumed = devtools_flags != DirtyFlags::NONE || !devtools_text_focused;
-            return (devtools_flags, consumed);
-        }
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
             self.exit_auto_scroll();
             return (DirtyFlags::PAINT, true);
@@ -746,6 +741,16 @@ impl<A: Application> AppRuntime<A> {
                     crate::overlay_manager::OverlayEscapeResult::PassThrough => {}
                 }
             }
+        }
+
+        // ── 停靠态 DevTools Step 2.5–5 窗口无关 InputArbiter 统一驱动（严格位于宿主 Step 2 IME 与 Step 2.5 强模态之后）──
+        if let Some((devtools_flags, consumed)) = self.dispatch_devtools_key_via_arbiter(
+            crate::devtools_input_host::DevToolsSurfaceMode::Docked,
+            key,
+            pressed,
+            modifiers,
+        ) {
+            return (devtools_flags, consumed);
         }
 
         // ── 第 3 级：文本编辑保护与聚焦节点冒泡（聚焦节点 → 祖先链，支持 Propagation::Stop）──

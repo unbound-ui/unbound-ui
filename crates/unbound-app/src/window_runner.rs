@@ -236,7 +236,9 @@ pub(crate) fn focused_ime_cursor_area<A: Application>(
         } => unbound_math::Rect::new(area[0], area[1], area[2], area[3]),
         _ => {
             let focused_key = runtime.context().focused_raw()?;
-            runtime.widget_rect(focused_key)?
+            runtime
+                .widget_rect(focused_key)
+                .or_else(|| runtime.devtools_docked_focused_rect())?
         }
     };
     scale_logical_rect_to_physical_ime_area(rect, runtime.ctx.effective_scale())
@@ -2875,6 +2877,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     self.runtime.set_devtools_undocked_window_focused(*focused);
                     if let Some(surf) = self.devtools_window.as_mut() {
                         surf.sync_ime(window, self.runtime.is_devtools_undocked_ime_allowed());
+                        let area = self.runtime.devtools_undocked_ime_cursor_area(surf.scale());
+                        surf.sync_ime_cursor_area(window, area);
                     }
                     needs_redraw = true;
                 }
@@ -3386,6 +3390,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         eprintln!("[unbound-app] {err}");
                     }
                     surf.sync_ime(window, self.runtime.is_devtools_undocked_ime_allowed());
+                    let area = self.runtime.devtools_undocked_ime_cursor_area(scale);
+                    surf.sync_ime_cursor_area(window, area);
                 }
                 self.devtools_window = Some(surf);
             }

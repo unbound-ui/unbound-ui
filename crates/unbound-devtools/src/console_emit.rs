@@ -1166,6 +1166,7 @@ where
             context_menu_item_rects: Vec::new(),
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
+            focus_payload: super::FocusPayload::new(),
         };
     }
 
@@ -1305,15 +1306,17 @@ where
     } else {
         state.console_scroll.offset().y
     };
-    super::emit::emit_devtools_vertical_scrollbar(
-        &mut out,
-        devtools_console_scroll_key(),
-        detail_rect,
-        content_height,
-        effective_scroll_y,
-        state.hovered_key,
-        z_content_text + 6,
-    );
+    emitter
+        .focus_payload
+        .extend(super::emit::emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_console_scroll_key(),
+            detail_rect,
+            content_height,
+            effective_scroll_y,
+            state.hovered_key,
+            z_content_text + 6,
+        ));
 
     let layout = DevToolsPanelLayout {
         panel_rect,
@@ -1327,6 +1330,8 @@ where
         breadcrumb_rect: Rect::ZERO,
     };
 
+    let focus_payload =
+        super::emit::finalize_devtools_focus_payload(&layout, state, &out, emitter.focus_payload);
     DevToolsPanelOutput {
         output: out,
         layout,
@@ -1341,5 +1346,6 @@ where
         context_menu_item_rects: Vec::new(),
         vram_preview_binding: None,
         vram_preview_primitive_index: None,
+        focus_payload,
     }
 }
