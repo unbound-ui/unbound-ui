@@ -61,6 +61,7 @@ mod runtime_headless;
 mod runtime_subsystems;
 mod scale_osd_runtime;
 mod scroll_persistence;
+mod search_pinyin_prelude;
 mod selectable_notice_text;
 mod settings_and_select;
 mod shortcut_command_system;
