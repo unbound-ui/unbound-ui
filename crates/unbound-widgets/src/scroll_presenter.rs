@@ -4,7 +4,7 @@
 //! 支持基于缩放因子的内容排版，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -197,7 +197,18 @@ pub fn emit_scroll_presenter_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Group, "ScrollPresenter", desc.rect).disabled(disabled)),
+        a11y: Some({
+            let mut node = A11yNode::new(Role::ScrollView, "Scroll presenter", desc.rect)
+                .disabled(disabled)
+                .with_focusable(!disabled);
+            if !disabled {
+                node = node.with_actions(A11yActions::from_iter([
+                    A11yAction::Focus,
+                    A11yAction::ScrollIntoView,
+                ]));
+            }
+            node
+        }),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

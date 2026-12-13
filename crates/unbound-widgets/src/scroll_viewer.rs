@@ -4,7 +4,7 @@
 //! 内部滚动内容行以及右侧经典垂直滚动轨道与滑块，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -225,7 +225,18 @@ pub fn emit_scroll_viewer_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Group, "ScrollViewer", desc.rect).disabled(disabled)),
+        a11y: Some({
+            let mut node = A11yNode::new(Role::ScrollView, "Scroll viewer", desc.rect)
+                .disabled(disabled)
+                .with_focusable(!disabled);
+            if !disabled {
+                node = node.with_actions(A11yActions::from_iter([
+                    A11yAction::Focus,
+                    A11yAction::ScrollIntoView,
+                ]));
+            }
+            node
+        }),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

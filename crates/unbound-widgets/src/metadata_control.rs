@@ -221,7 +221,7 @@ pub fn emit_metadata_control_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Group, a11y_name, desc.rect).disabled(disabled)),
+        a11y: Some(A11yNode::new(Role::DescriptionList, a11y_name, desc.rect).disabled(disabled)),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

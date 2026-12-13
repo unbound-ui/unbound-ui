@@ -1,7 +1,7 @@
 //! 单分区折叠面板（Collapsible / Disclosure），支持弹簧展开进度。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
@@ -200,9 +200,22 @@ pub fn emit_collapsible(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z + 1), header_r)
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::DisclosureTriangle, desc.title.clone(), header_r)
-        .disabled(state.disabled);
-    a11y.expanded = Some(desc.open);
+    let title = if desc.title.trim().is_empty() {
+        "Collapsible section".to_owned()
+    } else {
+        desc.title.clone()
+    };
+    let mut a11y = A11yNode::new(Role::DisclosureTriangle, title, header_r)
+        .clickable()
+        .disabled(state.disabled)
+        .expanded(desc.open);
+    if !state.disabled {
+        a11y.actions.insert(if desc.open {
+            A11yAction::Collapse
+        } else {
+            A11yAction::Expand
+        });
+    }
 
     WidgetOutput {
         primitives,

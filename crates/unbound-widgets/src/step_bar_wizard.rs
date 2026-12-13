@@ -283,7 +283,19 @@ pub fn emit_step_bar_wizard_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQu
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Group, desc.label.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(
+            A11yNode::new(
+                Role::List,
+                if desc.label.trim().is_empty() {
+                    "Step wizard".to_owned()
+                } else {
+                    desc.label.clone()
+                },
+                desc.rect,
+            )
+            .clickable()
+            .disabled(disabled),
+        ),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

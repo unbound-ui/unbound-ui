@@ -1545,7 +1545,11 @@ pub fn emit_terminal_view_with_colored_glyphs(
             .with_cursor(CursorKind::Text)
     });
 
-    out.a11y = Some(A11yNode::new(Role::Terminal, "TerminalView", rect).disabled(control.disabled));
+    out.a11y = Some(
+        A11yNode::new(Role::Terminal, "Terminal", rect)
+            .clickable()
+            .disabled(control.disabled),
+    );
     out.focusable = !control.disabled;
     out
 }

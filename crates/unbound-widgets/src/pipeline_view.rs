@@ -364,7 +364,7 @@ pub fn emit_pipeline_view(
         hit: (!control.disabled)
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
         a11y: Some(
-            A11yNode::new(Role::Group, "Pipeline View", r)
+            A11yNode::new(Role::List, "Pipeline View", r).clickable()
                 .expanded(desc.logs_expanded || !desc.expanded_stages.is_empty())
                 .disabled(control.disabled),
         ),

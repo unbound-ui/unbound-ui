@@ -442,7 +442,9 @@ pub fn emit_node_graph(
         ));
     }
 
-    let mut a11y = A11yNode::new(Role::Group, "Node graph", Rect::new(0.0, 0.0, 0.0, 0.0));
+    let mut a11y = A11yNode::new(Role::Canvas, "Node graph", Rect::new(0.0, 0.0, 0.0, 0.0))
+        .with_size_of_set(nodes.len())
+        .with_focusable(true);
     a11y.value = format!("{} nodes", nodes.len());
 
     NodeGraphOutput {

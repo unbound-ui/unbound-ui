@@ -3,7 +3,7 @@
 //! 对齐 Windows Community Toolkit 8.2 `StackedNotificationsBehavior`：
 //! 展示顶部当前活动通知卡片、底部堆叠队列层次卡片与排队摘要，并在 24 态下维持恒定图元数。
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
@@ -237,7 +237,17 @@ pub fn emit_stacked_notifications_behavior_with_shaper<
             )
         }),
         a11y: Some(
-            A11yNode::new(Role::Status, desc.active.title.clone(), desc.rect).disabled(disabled),
+            A11yNode::new(
+                Role::Status,
+                if desc.active.title.trim().is_empty() {
+                    "Notification".to_owned()
+                } else {
+                    desc.active.title.clone()
+                },
+                desc.rect,
+            )
+            .with_live(Live::Polite)
+            .disabled(disabled),
         ),
         focusable: !disabled,
         focus_visual,

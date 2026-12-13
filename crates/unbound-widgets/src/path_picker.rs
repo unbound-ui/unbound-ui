@@ -7,6 +7,8 @@
 //!   [`resolve_path_picker_compact`]（带滞回区间的宽窄态判定）与
 //!   [`append_subdir_if_missing`]（选中目录末尾缺省子目录名时自动补全）。
 
+use accesskit::Role;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_theme::CornerRole;
@@ -744,6 +746,81 @@ impl PathPickerDesc {
             self.expanded_browse_button_desc()
         }
     }
+
+    /// 构造路径选择器组合容器的无障碍语义节点。
+    #[must_use]
+    pub fn a11y_node(&self, root_key: u64, bounds: Rect, current_text: &str) -> A11yNode {
+        let label = if self.placeholder.trim().is_empty() {
+            "Path picker".to_owned()
+        } else {
+            self.placeholder.clone()
+        };
+        let (_, helper) = self.effective_validation(current_text);
+        let mut node = A11yNode::new(Role::Group, label, bounds)
+            .with_value(current_text)
+            .read_only(self.read_only)
+            .disabled(self.disabled)
+            .with_focusable(!self.disabled)
+            .with_active_descendant(Self::input_key(root_key));
+        if let Some(desc_text) = helper.filter(|s| !s.trim().is_empty()) {
+            node = node.with_description(desc_text);
+        }
+        node
+    }
+
+    /// 构造路径选择器内部输入框与浏览按钮的子语义节点列表。
+    #[must_use]
+    pub fn sub_a11y_nodes(
+        &self,
+        root_key: u64,
+        bounds: Rect,
+        current_text: &str,
+    ) -> Vec<(u64, A11yNode)> {
+        let btn_w = self.browse_button_width.min(bounds.size.x * 0.4).max(0.0);
+        let input_w = (bounds.size.x - btn_w - self.gap).max(0.0);
+        let input_rect = Rect::new(bounds.origin.x, bounds.origin.y, input_w, bounds.size.y);
+        let btn_rect = Rect::new(
+            bounds.origin.x + input_w + self.gap,
+            bounds.origin.y,
+            btn_w,
+            bounds.size.y,
+        );
+
+        let input_label = if self.placeholder.trim().is_empty() {
+            "Path".to_owned()
+        } else {
+            self.placeholder.clone()
+        };
+        let mut input_actions = A11yActions::NONE;
+        if !self.disabled {
+            input_actions.insert(A11yAction::Click);
+            input_actions.insert(A11yAction::Focus);
+            if !self.read_only {
+                input_actions.insert(A11yAction::SetValue);
+            }
+        }
+        let input_node = A11yNode::new(Role::TextInput, input_label, input_rect)
+            .with_value(current_text)
+            .with_placeholder(self.placeholder.clone())
+            .read_only(self.read_only)
+            .disabled(self.disabled)
+            .with_focusable(!self.disabled)
+            .with_actions(input_actions);
+
+        let browse_label = if self.effective_browse_tooltip().trim().is_empty() {
+            "Browse".to_owned()
+        } else {
+            self.effective_browse_tooltip().to_owned()
+        };
+        let browse_node = A11yNode::new(Role::Button, browse_label, btn_rect)
+            .clickable()
+            .disabled(self.disabled);
+
+        vec![
+            (Self::input_key(root_key), input_node),
+            (Self::browse_key(root_key), browse_node),
+        ]
+    }
 }
 
 #[cfg(test)]
@@ -1032,5 +1109,32 @@ mod tests {
         assert!(!resolve_path_picker_compact(350.0, false));
         assert!(resolve_path_picker_compact(0.0, true));
         assert!(!resolve_path_picker_compact(f32::NAN, false));
+    }
+
+    #[test]
+    fn path_picker_exposes_container_and_child_a11y_nodes() {
+        let desc = PathPickerDesc::directory("/tmp/demo")
+            .with_placeholder("Workspace root")
+            .with_browse_tooltip("Choose folder");
+        let rect = Rect::new(0.0, 0.0, 320.0, 32.0);
+        let root_key = 42;
+        let container = desc.a11y_node(root_key, rect, "/tmp/demo");
+        assert_eq!(container.role, Role::Group);
+        assert_eq!(container.label, "Workspace root");
+        assert_eq!(container.value, "/tmp/demo");
+        assert_eq!(
+            container.active_descendant,
+            Some(PathPickerDesc::input_key(root_key))
+        );
+        assert!(container.focusable);
+
+        let children = desc.sub_a11y_nodes(root_key, rect, "/tmp/demo");
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].1.role, Role::TextInput);
+        assert!(children[0].1.actions.contains(A11yAction::SetValue));
+        assert!(children[0].1.actions.contains(A11yAction::Focus));
+        assert_eq!(children[1].1.role, Role::Button);
+        assert_eq!(children[1].1.label, "Choose folder");
+        assert!(children[1].1.actions.contains(A11yAction::Click));
     }
 }

@@ -90,6 +90,8 @@ pub struct VirtualGridDesc {
     pub overscan_rows: usize,
     /// 无障碍标签。
     pub label: String,
+    /// 可选条目级无障碍名称（按条目索引对齐；缺失时基于网格名称与 1-based 序号派生）。
+    pub item_labels: Vec<String>,
     /// 绘制 z-index。
     pub z: u16,
 }
@@ -108,8 +110,16 @@ impl VirtualGridDesc {
             padding: 8.0,
             overscan_rows: 1,
             label: "Virtual Grid".to_owned(),
+            item_labels: Vec::new(),
             z: 20,
         }
+    }
+
+    /// 设置条目级无障碍名称列表。
+    #[must_use]
+    pub fn with_item_labels(mut self, labels: Vec<String>) -> Self {
+        self.item_labels = labels;
+        self
     }
 
     /// 设置列宽计算策略。
@@ -602,9 +612,24 @@ pub fn emit_virtual_grid(
             .with_cursor(CursorKind::Default)
     });
 
-    let a11y = A11yNode::new(Role::Grid, desc.label.clone(), r)
+    let grid_label = if desc.label.trim().is_empty() {
+        "Virtual Grid".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::Grid, grid_label.clone(), r)
         .with_value(format!("{} items", desc.item_count))
-        .disabled(control.disabled);
+        .disabled(control.disabled)
+        .with_focusable(!control.disabled)
+        .with_size_of_set(desc.item_count)
+        .with_scroll_y(f64::from(state.scroll_y), f64::from(desc.max_scroll_y()));
+    if let Some(active_idx) = state
+        .focused_index
+        .or(state.selected_index)
+        .filter(|&i| i < desc.item_count)
+    {
+        a11y = a11y.with_active_descendant(virtual_grid_cell_node(node, active_idx));
+    }
 
     let mut out = WidgetOutput {
         primitives,
@@ -626,12 +651,20 @@ pub fn emit_virtual_grid(
     if !control.disabled {
         for (idx, cell_r, is_selected) in visible_cells {
             let cell_id = virtual_grid_cell_node(node, idx);
+            let cell_label = desc
+                .item_labels
+                .get(idx)
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("{grid_label} {}", idx + 1), str::to_owned);
             out.with_sub_control(
                 cell_id,
                 HitRegion::new(cell_id, CONTROL_LAYER, u32::from(z) + 1, cell_r)
                     .with_cursor(CursorKind::Pointer),
-                A11yNode::new(Role::Cell, format!("Grid Item {idx}"), cell_r)
+                A11yNode::new(Role::Cell, cell_label, cell_r)
                     .selected(is_selected)
+                    .with_position_in_set(idx + 1, desc.item_count)
                     .clickable(),
                 true,
             );
@@ -961,5 +994,24 @@ mod tests {
         ));
         assert!(tall_state.reduce_scrollbar_pointer(&tall_desc, ScrollPointerEvent::Release));
         assert!(!tall_state.is_dragging_scrollbar());
+    }
+
+    #[test]
+    fn virtual_grid_emits_set_size_pos_in_set_and_active_descendant() {
+        let desc = VirtualGridDesc::new(Rect::new(0.0, 0.0, 320.0, 240.0), 12)
+            .with_item_labels(vec!["Alpha".to_owned(), "Beta".to_owned()]);
+        let mut state = VirtualGridState::new();
+        state.focused_index = Some(1);
+        let out = emit_virtual_grid(50, &desc, &state, ControlState::default(), &[]);
+        let grid = out.a11y.expect("grid a11y");
+        assert_eq!(grid.role, Role::Grid);
+        assert_eq!(grid.size_of_set, Some(12));
+        assert_eq!(grid.active_descendant, Some(virtual_grid_cell_node(50, 1)));
+        assert!(!out.sub_a11y.is_empty());
+        assert_eq!(out.sub_a11y[0].1.label, "Alpha");
+        assert_eq!(out.sub_a11y[0].1.pos_in_set, Some(1));
+        assert_eq!(out.sub_a11y[0].1.size_of_set, Some(12));
+        assert_eq!(out.sub_a11y[1].1.label, "Beta");
+        assert!(!out.sub_a11y.iter().any(|(_, n)| n.label.starts_with("Grid Item")));
     }
 }

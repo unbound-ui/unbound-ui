@@ -231,6 +231,7 @@ pub fn emit_virtual_masonry(
     let heights = [0.78_f32, 1.0, 0.85, 0.96, 0.72, 0.90];
     let mut col_y = [rect.origin.y + pad; 4];
 
+    let mut item_rects = Vec::with_capacity(heights.len());
     for (i, &height_scale) in heights.iter().enumerate() {
         let col = i % col_count;
         let x = rect.origin.x + pad + col as f32 * (col_w + desc.gap);
@@ -238,6 +239,7 @@ pub fn emit_virtual_masonry(
         let h = (max_cell_h * height_scale).min((rect.max().y - pad - y).max(4.0));
         let item_rect = Rect::new(x, y, col_w, h);
         col_y[col] = y + h + desc.gap;
+        item_rects.push(item_rect);
 
         out.primitives.push(surface(
             item_rect,
@@ -296,7 +298,26 @@ pub fn emit_virtual_masonry(
             .with_cursor(CursorKind::Pointer)
     });
 
-    out.a11y = Some(A11yNode::new(Role::Grid, "VirtualMasonry", rect).disabled(control.disabled));
+    let mut a11y = A11yNode::new(Role::Grid, "Virtual masonry", rect)
+        .disabled(control.disabled)
+        .with_focusable(!control.disabled)
+        .with_size_of_set(desc.item_count);
+    let visible_items = desc.item_count.min(item_rects.len());
+    if !control.disabled && visible_items > 0 {
+        for (i, &item_rect) in item_rects.iter().take(visible_items).enumerate() {
+            let item_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5300 + i as u64);
+            if i == 0 {
+                a11y = a11y.with_active_descendant(item_key);
+            }
+            out.sub_a11y.push((
+                item_key,
+                A11yNode::new(Role::Cell, format!("Masonry item {}", i + 1), item_rect)
+                    .clickable()
+                    .with_position_in_set(i + 1, desc.item_count),
+            ));
+        }
+    }
+    out.a11y = Some(a11y);
     out.focusable = !control.disabled;
     out
 }

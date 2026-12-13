@@ -8,7 +8,7 @@
 
 use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::GpuPrimitiveInstance;
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
@@ -96,6 +96,8 @@ pub struct TreeRowOptions {
     pub border_highlight: Option<Token>,
     /// 行背景叠加的可选低透明度语义微底色令牌。
     pub tint_fill: Option<Token>,
+    /// 行级无障碍可读名称（为空时回退至基于索引的兜底名称）。
+    pub label: Option<String>,
 }
 
 impl Default for TreeRowOptions {
@@ -119,7 +121,15 @@ impl TreeRowOptions {
             trailing_icon_color: None,
             border_highlight: None,
             tint_fill: None,
+            label: None,
         }
+    }
+
+    /// 设置行级无障碍可读名称。
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// 配置右侧尾缀图标。
@@ -690,6 +700,7 @@ impl TreeViewState {
             trailing_icon_color: self.row_trailing_icon_color(occurrence_key),
             border_highlight: self.row_border_highlight(occurrence_key),
             tint_fill: self.row_tint_fill(occurrence_key),
+            label: None,
         }
     }
 
@@ -1963,9 +1974,16 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::TreeItem, "", rect)
+    let row_label = options
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("Tree item {}", row.item + 1), str::to_owned);
+    let mut a11y = A11yNode::new(Role::TreeItem, row_label, rect)
         .clickable()
-        .disabled(disabled);
+        .disabled(disabled)
+        .with_pos_in_set(row.item + 1);
     if !shortcut_a11y.is_empty() {
         a11y.description = shortcut_a11y;
     }
@@ -1973,6 +1991,13 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     a11y.level = u32::from(row.row.depth) + 1;
     if show_chevron {
         a11y.expanded = Some(row.row.expanded);
+        if !disabled {
+            a11y.actions.insert(if row.row.expanded {
+                A11yAction::Collapse
+            } else {
+                A11yAction::Expand
+            });
+        }
     }
 
     // 遵循 #1120 虚拟化大集合单焦点实体约束：单行不注册独立 FocusNode，由容器级焦点节点统一承载键盘导航。
@@ -2103,6 +2128,7 @@ pub fn emit_tree_background_with_hit(
         u32::from(desc.z),
         desc.rect,
     ));
+    out.a11y = Some(A11yNode::new(Role::Tree, "Tree view", desc.rect).with_focusable(true));
     out.focusable = true;
     out
 }
@@ -2120,6 +2146,17 @@ pub fn emit_tree_background_with_state(
     disabled: bool,
 ) -> WidgetOutput {
     let mut out = emit_tree_background_with_hit(node, desc, tokens);
+    let mut tree_a11y = A11yNode::new(Role::Tree, "Tree view", desc.rect)
+        .disabled(disabled)
+        .with_focusable(!disabled)
+        .with_size_of_set(state.tree.row_count());
+    if let Some(active) = state
+        .focused
+        .or_else(|| state.selected.iter().next().copied())
+    {
+        tree_a11y = tree_a11y.with_active_descendant(active);
+    }
+    out.a11y = Some(tree_a11y);
     out.focusable = !disabled;
     out.text_input_mode = if !disabled && state.rename_editor().is_some() {
         unbound_input::TextInputMode::active_with_cursor_area(
@@ -3673,5 +3710,42 @@ mod tests {
             tokens,
         );
         assert_eq!(row2_restored.primitives, row2_idle.primitives);
+    }
+
+    #[test]
+    fn tree_row_and_background_expose_full_a11y_semantics() {
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 200.0));
+        let mut state = TreeViewState::new(TREE_ROW);
+        state.rebuild(&[root(10), root(11)], |_| Vec::new());
+        state.focused = Some(10);
+        let bg = emit_tree_background_with_state(1, &desc, &state, TreeViewTokens::standard(), false);
+        let tree_a11y = bg.a11y.expect("tree background a11y");
+        assert_eq!(tree_a11y.role, Role::Tree);
+        assert_eq!(tree_a11y.size_of_set, Some(2));
+        assert_eq!(tree_a11y.active_descendant, Some(10));
+
+        let row = TreeViewRow {
+            row: TreeRow::new(10, 0, true),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, 36.0),
+        };
+        let opts = TreeRowOptions::new().with_label("Documents");
+        let out = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            opts,
+            true,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+        let row_a11y = out.a11y.expect("tree row a11y");
+        assert_eq!(row_a11y.role, Role::TreeItem);
+        assert_eq!(row_a11y.label, "Documents");
+        assert_eq!(row_a11y.level, 1);
+        assert_eq!(row_a11y.pos_in_set, Some(1));
+        assert_eq!(row_a11y.expanded, Some(false));
+        assert!(row_a11y.actions.contains(A11yAction::Expand));
     }
 }
