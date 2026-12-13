@@ -6574,6 +6574,7 @@ pub struct ViewBuilder<'a> {
     declared_overlays: &'a mut FxHashSet<u64>,
     overlay_pending_ranges: &'a mut Vec<(u64, NodeId, usize, usize)>,
     pending_flyout_placements: &'a mut Vec<crate::flyout::PendingFlyoutPlacement>,
+    popup_resize_session: &'a crate::resizable_popup::PopupResizeSession,
     avoidance_exclusion_zones: &'a mut Vec<crate::flyout::FrameExclusionZoneDecl>,
     window_content_overlay: &'a mut WindowContentOverlayState,
     workspace_pending_ranges: &'a mut Vec<(usize, usize)>,
@@ -15916,6 +15917,11 @@ struct ActiveContextMenuSliderMeta {
 }
 
 /// 正在进行指针捕获拖拽的上下文菜单嵌入式滑块会话。
+#[derive(Copy, Clone, Debug)]
+struct ActiveFlyoutResizeDrag {
+    moved: bool,
+}
+
 #[derive(Clone, Debug)]
 struct ActiveContextMenuSliderDrag {
     /// 所属上下文菜单的用户键（`ViewBuilder::context_menu` 有效键）。
@@ -16435,6 +16441,8 @@ pub struct AppRuntime<A: Application> {
     native_popup_dismiss_suppress: Option<NativePopupAnchorSuppress>,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
+    active_resizable_flyouts: Vec<crate::flyout::ActiveResizableFlyout>,
+    active_flyout_resize_drag: Option<ActiveFlyoutResizeDrag>,
     /// 本帧新打开且启用 `auto_focus_on_open` 的 Flyout 焦点作用域列表（在 `reconcile_focus_tree` 中入焦）。
     pending_flyout_auto_focus_scopes: Vec<(u64, ScopeId)>,
     /// 本帧因可用空间不足触发局部子树重排的 Flyout 确定性计数器（快路径为 0，单压缩为 1）。
@@ -16706,6 +16714,8 @@ impl<A: Application> AppRuntime<A> {
             resize_settle_deadline_ms: None,
             native_popup_dismiss_suppress: None,
             pending_flyout_placements: Vec::new(),
+            active_resizable_flyouts: Vec::new(),
+            active_flyout_resize_drag: None,
             pending_flyout_auto_focus_scopes: Vec::new(),
             flyout_subtree_relayout_count: 0,
             last_frame_split_z_tiers: 0,
@@ -21195,6 +21205,7 @@ impl<A: Application> AppRuntime<A> {
             .as_ref()
             .is_some_and(|drag| drag.menu_owner_key == node)
         {
+            self.active_flyout_resize_drag = None;
             self.active_context_menu_slider_drag = None;
             self.suppress_context_menu_slider_click = false;
             let _ = self.router.cancel();
@@ -22839,6 +22850,7 @@ impl<A: Application> AppRuntime<A> {
                 declared_overlays: &mut declared_overlays,
                 overlay_pending_ranges: &mut overlay_pending_ranges,
                 pending_flyout_placements: &mut self.pending_flyout_placements,
+                popup_resize_session: &self.popup_resize_session,
                 avoidance_exclusion_zones: &mut self.pending_frame_exclusion_zones,
                 window_content_overlay: &mut self.window_content_overlay,
                 workspace_pending_ranges: &mut workspace_pending_ranges,
@@ -26528,6 +26540,33 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
+    fn resolve_resizable_flyout_handle(
+        &self,
+        node_key: u64,
+    ) -> Option<(u64, ResizeHandle, ResizableSpec, Rect)> {
+        for entry in self.active_resizable_flyouts.iter().rev() {
+            if let Some(handle) = ResizeHandle::decode_handle_node_key(entry.overlay_key, node_key)
+                && (entry.handle_mask & handle.bit()) != 0
+            {
+                return Some((entry.overlay_key, handle, entry.spec.clone(), entry.rect));
+            }
+        }
+        None
+    }
+
+    fn try_drag_active_flyout_resize(&mut self, position: Vec2) -> Option<DirtyFlags> {
+        let drag = self.active_flyout_resize_drag.as_mut()?;
+        if let Some(active) = self.popup_resize_session.active()
+            && (position - active.start_pointer).length_squared() > 1e-4
+        {
+            drag.moved = true;
+        }
+        let _ = self.update_popup_resize_preview(position);
+        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        self.mark(dirty);
+        Some(dirty)
+    }
+
     fn reduce_pointer(&mut self, event: PointerEvent) -> DirtyFlags {
         match event {
             PointerEvent::Down {
@@ -26544,6 +26583,32 @@ impl<A: Application> AppRuntime<A> {
                     self.suppress_context_menu_slider_click = false;
                     self.last_click_consumed_target = None;
                     if let Some(node) = target {
+                        if let Some((overlay_key, handle, spec, rect)) =
+                            self.resolve_resizable_flyout_handle(node)
+                        {
+                            if click_count >= 2 && spec.double_click_reset {
+                                let _ = self.reset_popup_size(overlay_key, &spec);
+                                self.active_flyout_resize_drag = None;
+                                self.suppress_next_double_click = true;
+                            } else {
+                                let _ = self.begin_popup_resize(
+                                    overlay_key,
+                                    &spec,
+                                    handle,
+                                    ResizeBehaviorMode::SingleEdge,
+                                    position,
+                                    rect.size,
+                                );
+                                self.active_flyout_resize_drag =
+                                    Some(ActiveFlyoutResizeDrag { moved: false });
+                            }
+                            self.last_pointer_down_target = None;
+                            self.last_pointer_down_path.clear();
+                            self.force_rebuild = true;
+                            let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            self.mark(dirty);
+                            return dirty;
+                        }
                         if let Some((menu_owner_key, path, slider)) =
                             self.resolve_context_menu_slider(node)
                         {
@@ -26777,6 +26842,9 @@ impl<A: Application> AppRuntime<A> {
                 delta: _,
                 target,
             } => {
+                if let Some(dirty) = self.try_drag_active_flyout_resize(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
                     return dirty;
                 }
@@ -26795,6 +26863,9 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
+                if let Some(dirty) = self.try_drag_active_flyout_resize(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
                     return dirty;
                 }
@@ -26813,6 +26884,9 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 delta,
             } => {
+                if let Some(dirty) = self.try_drag_active_flyout_resize(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
                     return dirty;
                 }
@@ -26831,6 +26905,9 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
+                if button == PointerButton::Left && self.active_flyout_resize_drag.is_some() {
+                    return DirtyFlags::NONE;
+                }
                 if button == PointerButton::Left && self.active_context_menu_slider_drag.is_some() {
                     return DirtyFlags::NONE;
                 }
@@ -26855,6 +26932,19 @@ impl<A: Application> AppRuntime<A> {
                 button,
             } => {
                 if button == PointerButton::Left {
+                    if let Some(drag) = self.active_flyout_resize_drag.take() {
+                        if drag.moved {
+                            let _ = self.commit_popup_resize();
+                        } else {
+                            let _ = self.cancel_popup_resize();
+                        }
+                        self.last_pointer_down_target = None;
+                        self.last_pointer_down_path.clear();
+                        self.force_rebuild = true;
+                        let dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        self.mark(dirty);
+                        return dirty;
+                    }
                     if let Some(drag) = self.active_context_menu_slider_drag.take() {
                         let value = drag.spec.value_from_track_x(drag.track_rect, position.x);
                         self.update_active_context_menu_slider_value(
@@ -27001,6 +27091,11 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 count,
             } => {
+                if self.resolve_resizable_flyout_handle(target).is_some() {
+                    self.last_pointer_down_target = None;
+                    self.last_pointer_down_path.clear();
+                    return DirtyFlags::NONE;
+                }
                 if core::mem::take(&mut self.suppress_context_menu_slider_click) {
                     self.suppress_next_double_click = true;
                     self.last_pointer_down_target = None;
@@ -27205,6 +27300,9 @@ impl<A: Application> AppRuntime<A> {
                 dirty
             }
             PointerEvent::DoubleClick { target, position } => {
+                if self.resolve_resizable_flyout_handle(target).is_some() {
+                    return DirtyFlags::NONE;
+                }
                 let suppressed = core::mem::take(&mut self.suppress_scrollbar_double_click)
                     || core::mem::take(&mut self.suppress_next_double_click);
                 if suppressed

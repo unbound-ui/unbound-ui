@@ -32,6 +32,7 @@ use unbound_widgets::{
 };
 use unbound_world::{NodeDebugMeta, NodeId};
 
+use crate::resizable_popup::ResizableSpec;
 use crate::{PendingWidget, ViewBuilder, WidgetSpec};
 
 /// GPU 管线单帧允许的最大后景模糊切分层数（与 `unbound_gpu::MAX_BACKDROP_TIERS` 对齐）。
@@ -475,6 +476,8 @@ pub struct FlyoutDesc {
     /// 浮层打开首帧是否自动将焦点移入浮层 `FocusScope`（`Popover` / `Modal` 默认 `true`，
     /// `Tooltip` / `WindowOverlay` 默认 `false`；输入附着型下拉应显式关闭以避免抢占输入焦点）。
     pub auto_focus_on_open: bool,
+    /// 可选可拖拽调尺寸规格（`None` 表示不可拖拽调整尺寸；启用后自动挂载热区并按作用域管理期望尺寸）。
+    pub resizable: Option<ResizableSpec>,
 }
 
 impl FlyoutDesc {
@@ -500,6 +503,7 @@ impl FlyoutDesc {
             is_dragging_or_resizing: false,
             escape_dismissible: true,
             auto_focus_on_open: true,
+            resizable: None,
         }
     }
 
@@ -536,6 +540,7 @@ impl FlyoutDesc {
             is_dragging_or_resizing: false,
             escape_dismissible: true,
             auto_focus_on_open: true,
+            resizable: None,
         }
     }
 
@@ -695,6 +700,13 @@ impl FlyoutDesc {
         self
     }
 
+    /// 启用可拖拽调尺寸能力（显式传入 [`ResizableSpec`]，包含状态生命周期作用域与边界约束）。
+    #[must_use]
+    pub fn with_resizable(mut self, spec: ResizableSpec) -> Self {
+        self.resizable = Some(spec);
+        self
+    }
+
     /// 解析最终生效的 `SurfaceOverride`（主窗内联绘制路径：仅对拖拽/缩放过渡帧或超 `MAX_FLYOUT_BACKDROP_TIERS` 降级，
     /// 不再仅凭 `prefer_native_popup` 声明位静态降级）。
     #[must_use]
@@ -781,6 +793,40 @@ pub(crate) struct PendingFlyoutPlacement {
     pub(crate) is_dragging_or_resizing: bool,
     pub(crate) avoidance: Option<FlyoutAvoidanceConfig>,
     pub(crate) auto_focus_scope: Option<unbound_input::ScopeId>,
+    pub(crate) resizable: Option<ResizableSpec>,
+}
+
+impl PendingFlyoutPlacement {
+    /// 解析在给定安全视口尺寸下的最小允许尺寸（启用 `resizable` 时尊重 `spec.min_size`）。
+    #[must_use]
+    pub(crate) fn resolved_min_size(&self, safe_size: Vec2) -> Vec2 {
+        if let Some(ref spec) = self.resizable {
+            let safe_w = safe_size.x.max(1.0);
+            let safe_h = safe_size.y.max(1.0);
+            let min_w = if spec.min_size.x.is_finite() {
+                spec.min_size.x.max(1.0).min(safe_w)
+            } else {
+                1.0
+            };
+            let min_h = if spec.min_size.y.is_finite() {
+                spec.min_size.y.max(1.0).min(safe_h)
+            } else {
+                1.0
+            };
+            Vec2::new(min_w, min_h)
+        } else {
+            self.sizing.min_size(safe_size)
+        }
+    }
+}
+
+/// 当帧活跃的可拖拽调尺寸 `Flyout` 运行时元数据（供指针派发与双击复位反解）。
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveResizableFlyout {
+    pub(crate) overlay_key: u64,
+    pub(crate) spec: ResizableSpec,
+    pub(crate) rect: Rect,
+    pub(crate) handle_mask: u8,
 }
 
 /// 非重叠同级 `Flyout` `split_z` 合批计算输入项。
@@ -1390,24 +1436,47 @@ impl<'a> ViewBuilder<'a> {
             .portal_root();
         container_desc.flex_shrink = 0.0;
 
-        match desc.sizing.width {
-            FlyoutExtent::Fixed(w) => {
-                container_desc = container_desc.width(Dim::px(w.max(1.0).min(safe_size.x)));
+        // 若启用可拖拽调尺寸且当前存在预览或作用域保存的期望尺寸，仅按当帧安全视口钳制为
+        // `effective_size` 用于布局测量，绝不回写或污染已保存的 `desired_size`。
+        let resolved_effective_size = desc.resizable.as_ref().and_then(|spec| {
+            let mut store = self.widget_state.borrow_mut();
+            store.retain_key(effective_key);
+            let desired = self.popup_resize_session.resolve_desired_size(
+                effective_key,
+                spec,
+                store.popup_sizes(),
+            )?;
+            spec.resolve_effective_size(desired, self.ctx.viewport, margin)
+        });
+        let is_popup_resizing = self.popup_resize_session.is_dragging_popup(effective_key);
+        let effective_dragging = desc.is_dragging_or_resizing || is_popup_resizing;
+
+        if let Some(eff_size) = resolved_effective_size {
+            container_desc = container_desc
+                .width(Dim::px(eff_size.x.max(1.0).min(safe_size.x)))
+                .height(Dim::px(eff_size.y.max(1.0).min(safe_size.y)));
+        } else {
+            match desc.sizing.width {
+                FlyoutExtent::Fixed(w) => {
+                    container_desc = container_desc.width(Dim::px(w.max(1.0).min(safe_size.x)));
+                }
+                FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
+                    container_desc = container_desc.width(Dim::AUTO);
+                    container_desc.min_width = Dim::px(desc.sizing.width.resolved_min(safe_size.x));
+                    container_desc.max_width = Dim::px(desc.sizing.width.resolved_max(safe_size.x));
+                }
             }
-            FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
-                container_desc = container_desc.width(Dim::AUTO);
-                container_desc.min_width = Dim::px(desc.sizing.width.resolved_min(safe_size.x));
-                container_desc.max_width = Dim::px(desc.sizing.width.resolved_max(safe_size.x));
-            }
-        }
-        match desc.sizing.height {
-            FlyoutExtent::Fixed(h) => {
-                container_desc = container_desc.height(Dim::px(h.max(1.0).min(safe_size.y)));
-            }
-            FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
-                container_desc = container_desc.height(Dim::AUTO);
-                container_desc.min_height = Dim::px(desc.sizing.height.resolved_min(safe_size.y));
-                container_desc.max_height = Dim::px(desc.sizing.height.resolved_max(safe_size.y));
+            match desc.sizing.height {
+                FlyoutExtent::Fixed(h) => {
+                    container_desc = container_desc.height(Dim::px(h.max(1.0).min(safe_size.y)));
+                }
+                FlyoutExtent::Auto { .. } | FlyoutExtent::Capped { .. } => {
+                    container_desc = container_desc.height(Dim::AUTO);
+                    container_desc.min_height =
+                        Dim::px(desc.sizing.height.resolved_min(safe_size.y));
+                    container_desc.max_height =
+                        Dim::px(desc.sizing.height.resolved_max(safe_size.y));
+                }
             }
         }
         if let FlyoutPlacement::Floating { origin } = desc.placement {
@@ -1431,7 +1500,7 @@ impl<'a> ViewBuilder<'a> {
 
         let pending_start = self.pending.len();
         // 先插入 `SurfaceChrome::overlay` 底板，确保其位于全部子内容之前发射。
-        let initial_override = desc.resolve_surface_override(0, false);
+        let initial_override = desc.resolve_surface_override(0, is_popup_resizing);
         let chrome = SurfaceChrome::overlay(Rect::ZERO, initial_z)
             .with_node(effective_key)
             .with_radius(desc.radius)
@@ -1511,11 +1580,12 @@ impl<'a> ViewBuilder<'a> {
             kind: desc.kind,
             parent_overlay: resolved_parent,
             explicit_surface_override: desc.surface_override,
-            is_dragging_or_resizing: desc.is_dragging_or_resizing,
+            is_dragging_or_resizing: effective_dragging,
             avoidance: desc.avoidance,
             auto_focus_scope: (!was_open && desc.auto_focus_on_open)
                 .then_some(overlay_scope_id)
                 .flatten(),
+            resizable: desc.resizable,
         });
 
         overlay_node
