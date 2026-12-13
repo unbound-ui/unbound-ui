@@ -165,6 +165,7 @@ impl<A: Application> AppRuntime<A> {
         desc.sync_shortcuts(&self.command_registry, &self.keymap_overrides);
         resolve_quick_action_icons(&self.asset_hub, &mut desc.quick_actions);
         resolve_menu_item_icons(&self.asset_hub, &mut desc.items);
+        let root_desc = desc.clone();
         let raw_open_path = self
             .context_menu_submenu_paths
             .get(owner_key)
@@ -199,6 +200,12 @@ impl<A: Application> AppRuntime<A> {
         }
 
         let mut root_state = menu_state.clone();
+        if let Some(rt_state) = self.context_menu_runtime_states.get(owner_key)
+            && rt_state.session_token == *session_token
+            && rt_state.menu.highlighted.is_some()
+        {
+            root_state.highlighted = rt_state.menu.highlighted;
+        }
         root_state.open_path = open_submenu_path.clone();
         let scroll_offset = root_state.scroll_offset();
         let row_phases = context_menu_row_phases(
@@ -445,6 +452,7 @@ impl<A: Application> AppRuntime<A> {
             owner_key: *owner_key,
             session_token: *session_token,
             root_panel_key: entry.key,
+            desc: root_desc,
             quick_actions,
             open_submenu_path,
             levels,

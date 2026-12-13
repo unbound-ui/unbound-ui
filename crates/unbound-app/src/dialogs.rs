@@ -16,7 +16,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, DimUnit, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
 use unbound_icons::FluentIcon;
-use unbound_input::FocusCause;
+use unbound_input::{DefaultActionPolicy, EscapePolicy, FocusCause};
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::Token;
@@ -630,6 +630,10 @@ pub struct StandardAlertDialog {
     pub max_height: f32,
     /// 显式初始焦点偏好（高危 `Destructive` 时强制纠偏为 [`AlertFocus::Cancel`]）。
     pub initial_focus: Option<AlertFocus>,
+    /// 显式覆盖弹窗安全默认动作策略（高危 `Destructive` 默认 `CancelSafe`，严禁设为 `Confirm`）。
+    pub default_action: Option<DefaultActionPolicy>,
+    /// 显式覆盖弹窗 `Escape` 策略（未设置时由 `escape_dismissible` 映射为 `Dismiss` 或 `StrongModal`）。
+    pub escape_policy: Option<EscapePolicy>,
 }
 
 impl StandardAlertDialog {
@@ -654,6 +658,8 @@ impl StandardAlertDialog {
             max_width: DEFAULT_ALERT_DIALOG_WIDTH,
             max_height: DEFAULT_ALERT_DIALOG_MAX_HEIGHT,
             initial_focus: None,
+            default_action: None,
+            escape_policy: None,
         }
     }
 
@@ -870,6 +876,7 @@ impl StandardAlertDialog {
         self
     }
 
+
     /// 控制是否允许点击遮罩层关闭。
     #[must_use]
     pub fn scrim_dismissible(mut self, enabled: bool) -> Self {
@@ -912,6 +919,52 @@ impl StandardAlertDialog {
     pub fn initial_focus(mut self, focus: AlertFocus) -> Self {
         self.initial_focus = Some(focus);
         self
+    }
+
+    /// 显式设置弹窗安全默认动作策略。
+    #[must_use]
+    pub fn default_action(mut self, policy: DefaultActionPolicy) -> Self {
+        self.default_action = Some(policy);
+        self
+    }
+
+    /// 显式设置弹窗 `Escape` 处理策略（设为 `StrongModal` 时同步禁用 `escape_dismissible`）。
+    #[must_use]
+    pub fn escape_policy(mut self, policy: EscapePolicy) -> Self {
+        self.escape_policy = Some(policy);
+        self.escape_dismissible = matches!(policy, EscapePolicy::Dismiss);
+        self
+    }
+
+    /// 解析最终生效的安全默认动作策略：
+    /// - 高危 `Destructive` 弹窗严禁 `Confirm`，默认 `CancelSafe(cancel.key)`（仅允许显式降为 `None`）；
+    /// - 普通确认弹窗默认 `Confirm(confirm.key)`。
+    #[must_use]
+    pub const fn resolved_default_action(&self) -> DefaultActionPolicy {
+        if self.is_destructive() {
+            match self.default_action {
+                Some(DefaultActionPolicy::None) => DefaultActionPolicy::None,
+                Some(DefaultActionPolicy::CancelSafe(target)) => {
+                    DefaultActionPolicy::CancelSafe(target)
+                }
+                _ => DefaultActionPolicy::CancelSafe(self.cancel.key),
+            }
+        } else {
+            match self.default_action {
+                Some(policy) => policy,
+                None => DefaultActionPolicy::Confirm(self.confirm.key),
+            }
+        }
+    }
+
+    /// 解析最终生效的 `Escape` 策略。
+    #[must_use]
+    pub const fn resolved_escape_policy(&self) -> EscapePolicy {
+        match self.escape_policy {
+            Some(policy) => policy,
+            None if self.escape_dismissible => EscapePolicy::Dismiss,
+            None => EscapePolicy::StrongModal,
+        }
     }
 
     /// 判断当前弹窗是否处于高危破坏性语义。
@@ -1116,6 +1169,10 @@ pub struct StandardModal {
     pub focus_scope: Vec<u64>,
     /// 模态卡片在视口内的定位策略（默认 [`ModalPlacement::Center`]）。
     pub placement: ModalPlacement,
+    /// 模态框安全默认动作策略（默认 [`DefaultActionPolicy::None`]）。
+    pub default_action: Option<DefaultActionPolicy>,
+    /// 模态框 `Escape` 处理策略（未设置时由 `escape_dismissible` 推导为 `Dismiss` 或 `StrongModal`）。
+    pub escape_policy: Option<EscapePolicy>,
 }
 
 impl StandardModal {
@@ -1141,6 +1198,8 @@ impl StandardModal {
             title_bar_height: 44.0,
             focus_scope: Vec::new(),
             placement: ModalPlacement::Center,
+            default_action: None,
+            escape_policy: None,
         }
     }
 
@@ -1306,6 +1365,40 @@ impl StandardModal {
         }
     }
 
+    /// 显式设置模态框安全默认动作策略。
+    #[must_use]
+    pub fn default_action(mut self, policy: DefaultActionPolicy) -> Self {
+        self.default_action = Some(policy);
+        self
+    }
+
+    /// 显式设置模态框 `Escape` 策略（设为 `StrongModal` 时同步禁用 `escape_dismissible`）。
+    #[must_use]
+    pub fn escape_policy(mut self, policy: EscapePolicy) -> Self {
+        self.escape_policy = Some(policy);
+        self.escape_dismissible = matches!(policy, EscapePolicy::Dismiss);
+        self
+    }
+
+    /// 解析最终生效的安全默认动作策略。
+    #[must_use]
+    pub const fn resolved_default_action(&self) -> DefaultActionPolicy {
+        match self.default_action {
+            Some(policy) => policy,
+            None => DefaultActionPolicy::None,
+        }
+    }
+
+    /// 解析最终生效的 `Escape` 策略。
+    #[must_use]
+    pub const fn resolved_escape_policy(&self) -> EscapePolicy {
+        match self.escape_policy {
+            Some(policy) => policy,
+            None if self.escape_dismissible => EscapePolicy::Dismiss,
+            None => EscapePolicy::StrongModal,
+        }
+    }
+
     /// 解析卡片容器键。
     #[must_use]
     pub const fn resolved_card_key(&self) -> u64 {
@@ -1453,6 +1546,10 @@ struct ModalScrimSpec {
     initial_focus_key: Option<u64>,
     /// 是否允许按 `Esc` 退栈关闭。
     escape_dismissible: bool,
+    /// `Escape` 处理策略（`Dismiss` 或 `StrongModal`）。
+    escape_policy: EscapePolicy,
+    /// 安全默认动作策略（未加作用域前缀的按钮键）。
+    default_action: DefaultActionPolicy,
     /// 是否允许点击遮罩层触发交互关闭。
     scrim_dismissible: bool,
     /// 是否在遮罩层容器上启用 flex 居中（`Center` 为 `true`，非居中绝对定位为 `false`）。
@@ -1474,10 +1571,24 @@ impl<'a> ViewBuilder<'a> {
 
         let was_open = self.overlays.stack().contains(effective_key);
         let modal_scope_id = unbound_input::ScopeId::from_raw(effective_key);
-        let entry = OverlayEntry::modal(effective_key, spec.card_rect, modal_scope_id);
-        let _ = self
-            .overlays
-            .open_declared_with_escape(entry, spec.escape_dismissible, self.focus);
+        let scoped_default_action = match spec.default_action {
+            DefaultActionPolicy::Confirm(target) => {
+                DefaultActionPolicy::Confirm(self.scoped_key(target))
+            }
+            DefaultActionPolicy::CancelSafe(target) => {
+                DefaultActionPolicy::CancelSafe(self.scoped_key(target))
+            }
+            DefaultActionPolicy::None => DefaultActionPolicy::None,
+        };
+        let entry = OverlayEntry::modal(effective_key, spec.card_rect, modal_scope_id)
+            .with_default_action(scoped_default_action)
+            .with_escape_policy(spec.escape_policy);
+        let _ = self.overlays.open_declared_with_escape_policy(
+            entry,
+            spec.escape_dismissible,
+            spec.escape_policy,
+            self.focus,
+        );
 
         if let Some(init_key) = spec.initial_focus_key {
             let current_in_scope = self.focus.focused().is_some_and(|focused| {
@@ -1651,6 +1762,8 @@ impl<'a> ViewBuilder<'a> {
             scoped_focus,
             initial_focus_key: dialog.resolved_initial_focus_key(),
             escape_dismissible: dialog.escape_dismissible,
+            escape_policy: dialog.resolved_escape_policy(),
+            default_action: dialog.resolved_default_action(),
             scrim_dismissible: dialog.scrim_dismissible,
             center_children: true,
         };
@@ -1865,6 +1978,8 @@ impl<'a> ViewBuilder<'a> {
             scoped_focus,
             initial_focus_key: None,
             escape_dismissible: modal.escape_dismissible,
+            escape_policy: modal.resolved_escape_policy(),
+            default_action: modal.resolved_default_action(),
             scrim_dismissible: modal.scrim_dismissible,
             center_children: is_centered,
         };

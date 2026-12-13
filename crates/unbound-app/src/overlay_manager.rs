@@ -5,12 +5,71 @@
 //! 点击外部级联轻关闭、按 [`OverlayEscapeFilter`] 过滤的 `Escape` 逐层退栈。
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_input::{FocusCause, FocusChanged, FocusManager, FocusTrapLevel, FocusTree, ScopeId};
+use unbound_input::{
+    DefaultActionPolicy, EscapePolicy, FocusCause, FocusChanged, FocusManager, FocusTrapLevel,
+    FocusTree, ScopeId,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::{
-    OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayKind, OverlayLayerKind,
-    OverlayStack,
+    OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEscapeOutcome,
+    OverlayKind, OverlayLayerKind, OverlayStack,
 };
+
+/// 顶层浮层键盘会话类型（ADR-0108 Step 2.5）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayKeyboardSessionKind {
+    /// 菜单 / 上下文菜单（保持 `auto_focus_on_open = false`，由 Step 2.5 顶层槽驱动）。
+    Menu,
+    /// 下拉选择框弹层（保持焦点在触发器，展开态截获导航/确认/关闭键）。
+    Select,
+    /// 可搜索组合框弹层（保持焦点在文本框，仅截获导航/确认/关闭键，放行字符与编辑键）。
+    Combobox,
+    /// 模态对话框（放行至 Step 3 聚焦节点冒泡，未消费 `Enter` 时落入 `DefaultActionPolicy`）。
+    ModalDialog,
+    /// 气泡框（放行至 Step 3，未消费时按 `Esc` 退栈）。
+    Popover,
+}
+
+impl OverlayKeyboardSessionKind {
+    /// 从 [`OverlayKind`] 推导默认键盘会话类型（`Tooltip` / `WindowOverlay` 不登记键盘会话）。
+    #[must_use]
+    pub const fn from_overlay_kind(kind: OverlayKind) -> Option<Self> {
+        match kind {
+            OverlayKind::Menu => Some(Self::Menu),
+            OverlayKind::Modal => Some(Self::ModalDialog),
+            OverlayKind::Popover => Some(Self::Popover),
+            OverlayKind::Tooltip | OverlayKind::WindowOverlay => None,
+        }
+    }
+}
+
+/// 挂载在浮层条目上的运行时键盘会话元数据。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OverlayKeyboardSession {
+    /// 浮层条目节点键。
+    pub overlay_node: u64,
+    /// 浮层键盘会话类型。
+    pub kind: OverlayKeyboardSessionKind,
+    /// 宿主控件节点键（如触发器、文本框或菜单拥有者键）。
+    pub host_node: u64,
+    /// 弹窗安全默认动作策略。
+    pub default_action: DefaultActionPolicy,
+    /// 浮层 `Escape` 键处理策略。
+    pub escape_policy: EscapePolicy,
+    /// 首次入栈时的帧号（用于首帧惯性抑制，防止呼出弹窗当帧残留 `Enter` 误确认）。
+    pub opened_frame_id: u64,
+}
+
+/// [`OverlayManager`] 处理 `Escape` 键的强类型裁决结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayEscapeResult {
+    /// 栈中无匹配可关闭浮层且未被强模态吞没，允许 `Esc` 向后透传。
+    PassThrough,
+    /// 顶层可关闭临时浮层已被退栈（携带关闭的节点键）。
+    Dismissed(u64),
+    /// 栈顶存在 [`EscapePolicy::StrongModal`] 强模态，吞没 `Esc` 且严禁向下穿透（携带强模态节点键）。
+    SwallowedByStrongModal(u64),
+}
 
 /// 协调已打开的覆盖层、确定性 [`OverlayHub`] 退栈表、作用域焦点陷阱与全路径焦点恢复栈。
 #[derive(Debug, Default)]
@@ -19,6 +78,10 @@ pub struct OverlayManager {
     hub: OverlayHub,
     /// 记录已登记陷阱与恢复栈的浮层节点键到其声明式 [`ScopeId`] 的映射。
     overlay_scopes: FxHashMap<u64, ScopeId>,
+    /// 逐层浮层键盘会话与默认动作/强模态策略表。
+    sessions: FxHashMap<u64, OverlayKeyboardSession>,
+    /// 当前运行时帧号（由主循环同步，用于记录浮层首次入栈帧以执行首帧惯性抑制）。
+    current_frame_id: u64,
     dismissed: FxHashSet<u64>,
     declarative: FxHashSet<u64>,
     newly_declared: FxHashSet<u64>,
@@ -73,8 +136,72 @@ impl OverlayManager {
             .register_with_escape(id, kind, priority, escape_dismissible)
     }
 
-    /// 从 [`OverlayHub`] 注销指定浮层。
+    /// 同步当前运行时帧号（用于记录新打开浮层的 `opened_frame_id`）。
+    pub fn set_frame_id(&mut self, frame_id: u64) {
+        self.current_frame_id = frame_id;
+    }
+
+    /// 返回当前已同步的运行时帧号。
+    #[must_use]
+    pub const fn current_frame_id(&self) -> u64 {
+        self.current_frame_id
+    }
+
+    /// 登记或原地更新指定浮层的键盘会话元数据（若同节点已登记则保留原始 `opened_frame_id`）。
+    pub fn register_keyboard_session(&mut self, mut session: OverlayKeyboardSession) {
+        if let Some(existing) = self.sessions.get(&session.overlay_node) {
+            session.opened_frame_id = existing.opened_frame_id;
+        }
+        self.sessions.insert(session.overlay_node, session);
+    }
+
+    /// 按浮层节点键查询已登记的键盘会话元数据。
+    #[must_use]
+    pub fn keyboard_session(&self, node: u64) -> Option<&OverlayKeyboardSession> {
+        self.sessions.get(&node)
+    }
+
+    /// 返回当前浮层栈顶活跃的键盘会话（优先匹配 `OverlayHub` 中 `(priority, order)` 最高条目）。
+    #[must_use]
+    pub fn top_keyboard_session(&self) -> Option<&OverlayKeyboardSession> {
+        let top_hub_id = self
+            .hub
+            .entries()
+            .iter()
+            .filter(|entry| self.sessions.contains_key(&entry.id))
+            .max_by_key(|entry| (entry.priority, entry.order))
+            .map(|entry| entry.id);
+        if let Some(id) = top_hub_id {
+            return self.sessions.get(&id);
+        }
+        self.stack
+            .entries()
+            .iter()
+            .rev()
+            .find_map(|entry| self.sessions.get(&entry.node))
+    }
+
+    /// 返回当前浮层栈顶活跃模态浮层的节点键（无活动模态时返回 `None`）。
+    #[must_use]
+    pub fn top_modal_node(&self) -> Option<u64> {
+        self.stack
+            .entries()
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == OverlayKind::Modal)
+            .map(|entry| entry.node)
+    }
+
+    /// 返回当前浮层栈顶活跃模态浮层对应的键盘会话（含 `DefaultActionPolicy` 与 `opened_frame_id`）。
+    #[must_use]
+    pub fn top_modal_session(&self) -> Option<&OverlayKeyboardSession> {
+        let modal_node = self.top_modal_node()?;
+        self.sessions.get(&modal_node)
+    }
+
+    /// 从 [`OverlayHub`] 注销指定浮层并移除其键盘会话。
     pub fn unregister_hub_overlay(&mut self, id: u64) -> bool {
+        self.sessions.remove(&id);
         self.hub.unregister(id)
     }
 
@@ -124,11 +251,47 @@ impl OverlayManager {
         self.open(entry, focus)
     }
 
+    /// 根据 `OverlayEntry` 同步登记浮层键盘会话（首次打开记录 `current_frame_id`）。
+    fn sync_session_from_entry(&mut self, entry: &OverlayEntry, escape_policy: EscapePolicy) {
+        let Some(kind) = OverlayKeyboardSessionKind::from_overlay_kind(entry.kind) else {
+            return;
+        };
+        let host_node = entry
+            .geometry_anchor
+            .or(entry.lifecycle_anchor)
+            .unwrap_or(entry.node);
+        self.register_keyboard_session(OverlayKeyboardSession {
+            overlay_node: entry.node,
+            kind,
+            host_node,
+            default_action: entry.default_action,
+            escape_policy,
+            opened_frame_id: self.current_frame_id,
+        });
+    }
+
     /// 声明式打开覆盖层并显式控制 `Esc` 关闭开关（用于标准弹窗与模态框）。
     pub fn open_declared_with_escape(
         &mut self,
-        entry: OverlayEntry,
+        mut entry: OverlayEntry,
         escape_dismissible: bool,
+        focus: &mut FocusManager,
+    ) -> u64 {
+        let effective_policy = if !escape_dismissible && entry.kind == OverlayKind::Modal {
+            EscapePolicy::StrongModal
+        } else {
+            entry.escape_policy
+        };
+        entry.escape_policy = effective_policy;
+        self.open_declared_with_escape_policy(entry, escape_dismissible, effective_policy, focus)
+    }
+
+    /// 声明式打开覆盖层并显式指定 [`EscapePolicy`] 与 `Esc` 关闭开关。
+    pub fn open_declared_with_escape_policy(
+        &mut self,
+        mut entry: OverlayEntry,
+        escape_dismissible: bool,
+        escape_policy: EscapePolicy,
         focus: &mut FocusManager,
     ) -> u64 {
         let node = entry.node;
@@ -136,6 +299,7 @@ impl OverlayManager {
         if self.dismissed.contains(&node) {
             return node;
         }
+        entry.escape_policy = escape_policy;
         let layer_kind = OverlayLayerKind::from(entry.kind);
         let is_first_declared = self.declarative.insert(node);
         let already_open = self.stack.contains(node);
@@ -146,10 +310,15 @@ impl OverlayManager {
             self.dismiss_exclusive_group_peers(group, node, focus);
         }
         self.register_focus_trap_on_open(&entry, already_open, focus);
+        self.sync_session_from_entry(&entry, escape_policy);
         let key = self.stack.push(entry);
-        let _ = self
-            .hub
-            .register_with_escape(node, layer_kind, 0, escape_dismissible);
+        let _ = self.hub.register_with_escape_policy(
+            node,
+            layer_kind,
+            0,
+            escape_dismissible,
+            escape_policy,
+        );
         key
     }
 
@@ -160,14 +329,24 @@ impl OverlayManager {
     pub fn open(&mut self, entry: OverlayEntry, focus: &mut FocusManager) -> u64 {
         let node = entry.node;
         let layer_kind = OverlayLayerKind::from(entry.kind);
+        let escape_policy = entry.escape_policy;
+        let escape_dismissible =
+            layer_kind.consumes_escape() && !matches!(escape_policy, EscapePolicy::StrongModal);
         self.dismissed.remove(&node);
         if let Some(group) = entry.exclusive_group {
             self.dismiss_exclusive_group_peers(group, node, focus);
         }
         let already_open = self.stack.contains(node);
         self.register_focus_trap_on_open(&entry, already_open, focus);
+        self.sync_session_from_entry(&entry, escape_policy);
         let key = self.stack.push(entry);
-        let _ = self.hub.register(node, layer_kind);
+        let _ = self.hub.register_with_escape_policy(
+            node,
+            layer_kind,
+            0,
+            escape_dismissible,
+            escape_policy,
+        );
         key
     }
 
@@ -179,6 +358,7 @@ impl OverlayManager {
             return false;
         }
         self.newly_declared.remove(&node);
+        self.sessions.remove(&node);
         self.dismissed.insert(node);
         if closed_stack {
             let _ = self.restore_and_sync(node, focus, tree, false);
@@ -197,6 +377,7 @@ impl OverlayManager {
     ) -> Option<u64> {
         let closed = self.stack.close_outside(point)?;
         self.hub.unregister(closed);
+        self.sessions.remove(&closed);
         self.dismissed.insert(closed);
         let _ = self.restore_and_sync_with_cause(closed, focus, tree, false, true);
         Some(closed)
@@ -217,6 +398,7 @@ impl OverlayManager {
         let last_idx = closed_nodes.len().saturating_sub(1);
         for (idx, &closed) in closed_nodes.iter().enumerate() {
             self.hub.unregister(closed);
+            self.sessions.remove(&closed);
             self.dismissed.insert(closed);
             // 级联关闭多层时仅在最外层（最后弹出层）执行焦点恢复，避免中间已被卸载的子浮层反复写焦。
             let skip_this = skip_restore || idx < last_idx;
@@ -225,23 +407,61 @@ impl OverlayManager {
         closed_nodes
     }
 
-    /// 预览按默认 [`OverlayEscapeFilter::TransientOnly`] 按下 `Escape` 时将被关闭的最顶层浮层节点键。
+    /// 预览按指定 [`OverlayEscapeFilter`] 按下 `Escape` 时的确定性裁决结果（不修改栈状态）。
+    ///
+    /// 当栈顶有效模态为 [`EscapePolicy::StrongModal`] 时，立即终止向下扫描并返回
+    /// [`OverlayEscapeResult::SwallowedByStrongModal`]，彻底阻断 `Esc` 穿透底层浮层。
     #[must_use]
-    pub fn top_escape_dismissible_layer(&self) -> Option<u64> {
-        if let Some(entry) = self
-            .hub
-            .peek_escape_target(OverlayEscapeFilter::TransientOnly)
-        {
-            return Some(entry.id);
+    pub fn peek_escape_outcome(&self, filter: OverlayEscapeFilter) -> OverlayEscapeResult {
+        match self.hub.peek_escape_outcome(filter) {
+            OverlayHubEscapeOutcome::SwallowedByStrongModal(modal_id) => {
+                return OverlayEscapeResult::SwallowedByStrongModal(modal_id);
+            }
+            OverlayHubEscapeOutcome::Dismiss(entry) => {
+                return OverlayEscapeResult::Dismissed(entry.id);
+            }
+            OverlayHubEscapeOutcome::PassThrough => {}
         }
         // 兼容直接经 `stack_mut().push(...)` 写入但未同步注册至 `hub` 的调用路径；
-        // 已在 `hub` 中显式注册为 `escape_dismissible == false` 的条目绝不越权命中。
-        self.stack
-            .entries()
-            .iter()
-            .rev()
-            .find(|entry| entry.kind.escape_closes() && !self.hub.contains(entry.node))
-            .map(|entry| entry.node)
+        // 自顶向下扫描：遇到强模态立即吞没，已注册在 `hub` 的条目绝不越权命中。
+        if filter == OverlayEscapeFilter::TransientOnly {
+            for entry in self.stack.entries().iter().rev() {
+                if self.hub.contains(entry.node) {
+                    continue;
+                }
+                if entry.kind == OverlayKind::Modal
+                    && matches!(entry.escape_policy, EscapePolicy::StrongModal)
+                {
+                    return OverlayEscapeResult::SwallowedByStrongModal(entry.node);
+                }
+                if entry.kind.escape_closes() {
+                    return OverlayEscapeResult::Dismissed(entry.node);
+                }
+            }
+        }
+        OverlayEscapeResult::PassThrough
+    }
+
+    /// 判断当前栈顶是否存在 [`EscapePolicy::StrongModal`] 强模态吞没 `Escape`。
+    #[must_use]
+    pub fn is_escape_swallowed_by_strong_modal(&self) -> bool {
+        matches!(
+            self.peek_escape_outcome(OverlayEscapeFilter::TransientOnly),
+            OverlayEscapeResult::SwallowedByStrongModal(_)
+        )
+    }
+
+    /// 预览按默认 [`OverlayEscapeFilter::TransientOnly`] 按下 `Escape` 时将被关闭的最顶层浮层节点键。
+    ///
+    /// 当栈顶存在 [`EscapePolicy::StrongModal`] 强模态时返回 `None`，严禁向下穿透命中底层浮层。
+    #[must_use]
+    pub fn top_escape_dismissible_layer(&self) -> Option<u64> {
+        match self.peek_escape_outcome(OverlayEscapeFilter::TransientOnly) {
+            OverlayEscapeResult::Dismissed(id) => Some(id),
+            OverlayEscapeResult::SwallowedByStrongModal(_) | OverlayEscapeResult::PassThrough => {
+                None
+            }
+        }
     }
 
     /// 判断顶层是否存在可按 `Escape` 关闭的浮层，且当前聚焦节点不在该顶层浮层子树内。
@@ -266,48 +486,87 @@ impl OverlayManager {
         !is_descendant_fn(focused_key, top_layer)
     }
 
+    /// 处理 `Escape` 键并返回强类型裁决结果（区分正常退栈、强模态吞没与透传）。
+    pub fn handle_escape_outcome(
+        &mut self,
+        focus: &mut FocusManager,
+        tree: &FocusTree,
+    ) -> OverlayEscapeResult {
+        self.handle_escape_outcome_with_filter(OverlayEscapeFilter::TransientOnly, focus, tree)
+    }
+
+    /// 按指定 [`OverlayEscapeFilter`] 处理 `Escape` 键并返回强类型裁决结果。
+    pub fn handle_escape_outcome_with_filter(
+        &mut self,
+        filter: OverlayEscapeFilter,
+        focus: &mut FocusManager,
+        tree: &FocusTree,
+    ) -> OverlayEscapeResult {
+        match self.hub.dismiss_top_on_escape_outcome(filter) {
+            OverlayHubEscapeOutcome::SwallowedByStrongModal(modal_id) => {
+                return OverlayEscapeResult::SwallowedByStrongModal(modal_id);
+            }
+            OverlayHubEscapeOutcome::Dismiss(entry) => {
+                let closed = entry.id;
+                let closed_stack = self.stack.close(closed);
+                self.sessions.remove(&closed);
+                self.dismissed.insert(closed);
+                if closed_stack {
+                    let _ = self.restore_and_sync(closed, focus, tree, false);
+                }
+                return OverlayEscapeResult::Dismissed(closed);
+            }
+            OverlayHubEscapeOutcome::PassThrough => {}
+        }
+        if filter == OverlayEscapeFilter::TransientOnly {
+            let mut stack_decision = OverlayEscapeResult::PassThrough;
+            for entry in self.stack.entries().iter().rev() {
+                if self.hub.contains(entry.node) {
+                    continue;
+                }
+                if entry.kind == OverlayKind::Modal
+                    && matches!(entry.escape_policy, EscapePolicy::StrongModal)
+                {
+                    stack_decision = OverlayEscapeResult::SwallowedByStrongModal(entry.node);
+                    break;
+                }
+                if entry.kind.escape_closes() {
+                    stack_decision = OverlayEscapeResult::Dismissed(entry.node);
+                    break;
+                }
+            }
+            if let OverlayEscapeResult::Dismissed(closed) = stack_decision {
+                let _ = self.stack.close(closed);
+                self.sessions.remove(&closed);
+                self.dismissed.insert(closed);
+                let _ = self.restore_and_sync(closed, focus, tree, false);
+            }
+            return stack_decision;
+        }
+        OverlayEscapeResult::PassThrough
+    }
+
     /// 处理 `Escape` 键：按默认 [`OverlayEscapeFilter::TransientOnly`] 过滤，
-    /// 跳过常驻浮层（`Persistent`），关闭最顶层临时弹层并恢复焦点。
+    /// 跳过常驻浮层（`Persistent`），关闭最顶层临时弹层并恢复焦点；若栈顶为强模态则吞没返回 `None`。
     pub fn handle_escape(&mut self, focus: &mut FocusManager, tree: &FocusTree) -> Option<u64> {
         self.handle_escape_with_filter(OverlayEscapeFilter::TransientOnly, focus, tree)
     }
 
     /// 按指定 [`OverlayEscapeFilter`] 确定性关闭最顶层匹配的浮层（不依赖焦点链）。
     ///
-    /// 若不存在匹配浮层（例如仅存在 `Persistent` 常驻浮层或栈为空），返回 `None` 以便 `Esc` 透传。
+    /// 若不存在匹配浮层或被 [`EscapePolicy::StrongModal`] 吞没，返回 `None`。
     pub fn handle_escape_with_filter(
         &mut self,
         filter: OverlayEscapeFilter,
         focus: &mut FocusManager,
         tree: &FocusTree,
     ) -> Option<u64> {
-        if let Some(entry) = self.hub.dismiss_top_on_escape(filter) {
-            let closed = entry.id;
-            let closed_stack = self.stack.close(closed);
-            self.dismissed.insert(closed);
-            if closed_stack {
-                let _ = self.restore_and_sync(closed, focus, tree, false);
-            }
-            return Some(closed);
-        }
-        // 兼容直接经 `stack_mut().push(...)` 写入但未同步注册至 `hub` 的调用路径；
-        // 已在 `hub` 中显式注册为 `escape_dismissible == false` 的条目绝不越权关闭。
-        if filter == OverlayEscapeFilter::TransientOnly {
-            if let Some(closed) = self
-                .stack
-                .entries()
-                .iter()
-                .rev()
-                .find(|entry| entry.kind.escape_closes() && !self.hub.contains(entry.node))
-                .map(|entry| entry.node)
-            {
-                let _ = self.stack.close(closed);
-                self.dismissed.insert(closed);
-                let _ = self.restore_and_sync(closed, focus, tree, false);
-                return Some(closed);
+        match self.handle_escape_outcome_with_filter(filter, focus, tree) {
+            OverlayEscapeResult::Dismissed(closed) => Some(closed),
+            OverlayEscapeResult::SwallowedByStrongModal(_) | OverlayEscapeResult::PassThrough => {
+                None
             }
         }
-        None
     }
 
     /// 清理锚点已不存在的覆盖层、标记为已关闭并统一触发恢复栈还原，返回所有被裁剪的浮层节点键。
@@ -324,6 +583,7 @@ impl OverlayManager {
             for node in before_nodes {
                 if !self.stack.contains(node) {
                     self.hub.unregister(node);
+                    self.sessions.remove(&node);
                     self.newly_declared.remove(&node);
                     // 标记为已关闭，防止应用尚未收到 `OverlayDismissed` 回执前因锚点短暂重现引发振荡。
                     self.dismissed.insert(node);
@@ -371,6 +631,7 @@ impl OverlayManager {
             let removed_stack = self.stack.close(node);
             let removed_hub = self.hub.unregister(node);
             if removed_stack || removed_hub {
+                self.sessions.remove(&node);
                 self.dismissed.insert(node);
                 if removed_stack {
                     let skip_restore = !restore_focus || idx < last_idx;
@@ -407,6 +668,7 @@ impl OverlayManager {
         for node in stale_declared {
             self.declarative.remove(&node);
             self.newly_declared.remove(&node);
+            self.sessions.remove(&node);
             let closed_stack = self.stack.close(node);
             let closed_hub = self.hub.unregister(node);
             if closed_stack {
@@ -483,6 +745,7 @@ impl OverlayManager {
             let closed_stack = self.stack.close(peer);
             let closed_hub = self.hub.unregister(peer);
             self.newly_declared.remove(&peer);
+            self.sessions.remove(&peer);
             self.dismissed.insert(peer);
             if let Some(scope) = self.overlay_scopes.remove(&peer) {
                 let _ = focus.pop_trap(scope);

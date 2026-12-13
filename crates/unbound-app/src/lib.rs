@@ -13655,6 +13655,16 @@ impl<'a> ViewBuilder<'a> {
                 0,
                 true,
             );
+            self.overlays.register_keyboard_session(
+                crate::overlay_manager::OverlayKeyboardSession {
+                    overlay_node: popup_key,
+                    kind: crate::overlay_manager::OverlayKeyboardSessionKind::Select,
+                    host_node: select_key,
+                    default_action: unbound_input::DefaultActionPolicy::None,
+                    escape_policy: unbound_input::EscapePolicy::Dismiss,
+                    opened_frame_id: self.overlays.current_frame_id(),
+                },
+            );
             self.active_select_popups.push(ActiveSelectPopup {
                 select_key,
                 bounds: placed,
@@ -14902,6 +14912,8 @@ struct ActiveContextMenu {
     session_token: unbound_widgets::SessionToken,
     /// 根菜单面板的节点键（用于反解顶部快捷操作按钮热区）。
     root_panel_key: u64,
+    /// 本帧已解析的根菜单描述快照（供 Step 2.5 `ContextMenuState::handle_keyboard_session` 驱动）。
+    desc: unbound_widgets::MenuDesc,
     /// 顶部快捷操作按钮交互与工具提示元数据列表。
     quick_actions: Vec<ActiveContextMenuQuickActionMeta>,
     /// 当前展开的级联子菜单路径（支持多级嵌套）。
@@ -15030,6 +15042,16 @@ pub struct AppRuntime<A: Application> {
     pressed_key_session: Option<keyboard_dispatch::PressedKeySession>,
     /// 上次同步观测到的顶层模态焦点陷阱作用域（用于监测新模态入栈并原子清零按压会话）。
     last_active_modal_scope: Option<ScopeId>,
+    /// 布局求解后待执行的嵌套 `BringIntoView` 请求（仅键盘/程序化移焦、ActiveDescendant 或无障碍动作触发）。
+    pending_bring_into_view: Option<keyboard_dispatch::BringIntoViewRequest>,
+    /// 上一次同步至 `Semantics` 的 `(host, active_descendant)` 快照，用于变更检测与旧宿主清理。
+    last_projected_active_descendant: Option<(u64, u64)>,
+    /// 当前是否处于 `Enter` 物理按住态（供模态默认动作惯性抑制判定）。
+    enter_key_held: bool,
+    /// 新模态入栈时若 `Enter` 正处于按住态，则置位直至收到对应的 `Enter` 松手事件。
+    enter_key_suppressed_until_release: bool,
+    /// 运行时托管的上下文菜单键盘会话状态表（按 `owner_key` 保留高亮、级联路径与 Typeahead 缓冲）。
+    context_menu_runtime_states: FxHashMap<u64, unbound_widgets::ContextMenuState>,
     collector: SceneCollector,
     previous_primitives: Vec<GpuPrimitiveInstance>,
     previous_payloads: Vec<GpuPayload>,
@@ -15389,6 +15411,11 @@ impl<A: Application> AppRuntime<A> {
             pending_focus_request: None,
             pressed_key_session: None,
             last_active_modal_scope: None,
+            pending_bring_into_view: None,
+            last_projected_active_descendant: None,
+            enter_key_held: false,
+            enter_key_suppressed_until_release: false,
+            context_menu_runtime_states: FxHashMap::default(),
             collector: SceneCollector::new(ROOT),
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
@@ -19811,7 +19838,9 @@ impl<A: Application> AppRuntime<A> {
             let Some(data) = self.world.get(id) else {
                 break;
             };
-            if data.desc.key == overlay_key {
+            if data.desc.key == overlay_key
+                || self.hit_owners.get(&data.desc.key).copied() == Some(overlay_key)
+            {
                 return true;
             }
             if data.parent == id {
@@ -19830,6 +19859,7 @@ impl<A: Application> AppRuntime<A> {
     ) -> DirtyFlags {
         self.context_menu_submenu_paths.remove(&node);
         self.context_menu_lazy_dispatched.remove(&node);
+        self.context_menu_runtime_states.remove(&node);
         if self
             .active_context_menu_slider_drag
             .as_ref()
@@ -20175,28 +20205,42 @@ impl<A: Application> AppRuntime<A> {
         tier
     }
 
-    /// 处理无障碍动作：`A11yAction::Focus` 统一转为 `FocusManager` 的 `Programmatic` 聚焦请求。
+    /// 处理无障碍动作：先经 `InputArbiter` 模态门禁校验，再桥接焦点、点击激活与 `BringIntoView`。
     pub fn a11y(&mut self, target: u64, action: A11yAction, value: Option<String>) -> DirtyFlags {
+        let top_modal = self.overlays.top_modal_node();
+        let target_in_modal = top_modal
+            .is_none_or(|modal_key| self.is_node_descendant_of_overlay(target, modal_key));
+        if !crate::input_arbiter::InputArbiter::allows_a11y_target(top_modal, target_in_modal) {
+            return DirtyFlags::NONE;
+        }
+        let target_disabled = self
+            .collector
+            .semantics
+            .get(target)
+            .is_some_and(|node| node.disabled);
         let mut focus_dirty = DirtyFlags::NONE;
         match action {
             A11yAction::Focus => {
-                let fid = FocusId::new(target);
-                let changed = if self.collector.focus_tree().is_focusable(fid) {
-                    self.focus
-                        .request_focus_in_tree(
-                            self.collector.focus_tree(),
-                            fid,
-                            FocusCause::Programmatic,
-                        )
-                        .is_some()
-                } else {
-                    self.focus.request_focus(fid, FocusCause::Programmatic);
-                    self.pending_focus_request = Some((target, FocusCause::Programmatic));
-                    true
-                };
-                if changed {
-                    self.sync_focus_context();
-                    focus_dirty = DirtyFlags::PAINT;
+                if !target_disabled {
+                    let fid = FocusId::new(target);
+                    let changed = if self.collector.focus_tree().is_focusable(fid) {
+                        self.focus
+                            .request_focus_in_tree(
+                                self.collector.focus_tree(),
+                                fid,
+                                FocusCause::Programmatic,
+                            )
+                            .is_some()
+                    } else {
+                        self.focus.request_focus(fid, FocusCause::Programmatic);
+                        self.pending_focus_request = Some((target, FocusCause::Programmatic));
+                        true
+                    };
+                    if changed {
+                        self.sync_focus_context();
+                        self.request_bring_into_view(target);
+                        focus_dirty = focus_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    }
                 }
             }
             A11yAction::Blur => {
@@ -20204,6 +20248,15 @@ impl<A: Application> AppRuntime<A> {
                     self.sync_focus_context();
                     focus_dirty = DirtyFlags::PAINT;
                 }
+            }
+            A11yAction::Click => {
+                if !target_disabled {
+                    focus_dirty = focus_dirty.merge(self.synthesize_keyboard_click(target));
+                }
+            }
+            A11yAction::ScrollIntoView => {
+                self.request_bring_into_view(target);
+                focus_dirty = focus_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
             _ => {}
         }
@@ -20603,6 +20656,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn frame(&mut self, dt: f32) -> FrameReport {
         self.sync_devtools_context_overrides();
         self.frame_count = self.frame_count.wrapping_add(1);
+        self.overlays.set_frame_id(self.frame_count);
         self.icon_atlas.begin_frame(self.frame_count);
         self.advance(dt);
         // 界面语言切换会改变东亚字体族（简中 / 繁中 / 日文 / 韩文的汉字字形不同）。
@@ -21036,6 +21090,7 @@ impl<A: Application> AppRuntime<A> {
             self.register_docked_devtools_focus_scope();
             layout_elapsed_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
             let focus_reconciled = self.reconcile_focus_tree();
+            let bring_into_view_moved = self.process_pending_bring_into_view();
             if convergence_pass == 0 {
                 let path_picker_repass = self.reconcile_adaptive_path_pickers();
                 let layout_query = LayoutQuery {
@@ -21055,6 +21110,10 @@ impl<A: Application> AppRuntime<A> {
                     } else {
                         post_layout_dirty
                     };
+                    continue;
+                }
+                if bring_into_view_moved {
+                    pass_dirty = DirtyFlags::ALL;
                     continue;
                 }
                 if focus_reconciled {
@@ -21117,6 +21176,7 @@ impl<A: Application> AppRuntime<A> {
         self.apply_semantic_regions();
         // 在所有语义来源（控件、语义标注、ScaleOsd、自绘子区）齐备后清扫本帧消失节点。
         let _ = self.collector.semantics.end_frame();
+        self.sync_a11y_projection();
         self.dispatch_lifecycle();
 
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
@@ -27023,6 +27083,268 @@ impl<A: Application> AppRuntime<A> {
     /// 在布局发射完成、图元定稿前对 `FocusTree` 执行帧内调和与 `PendingFocus` 兑现。
     ///
     /// 返回 `true` 表示焦点发生变更（需要触发同帧 `DirtyFlags::PAINT` 收敛重绘）。
+    /// 请求在本次布局求解完成后，沿祖先链自内向外将目标节点滚动进入安全可见视口。
+    pub fn request_bring_into_view(&mut self, target: u64) {
+        self.pending_bring_into_view = Some(keyboard_dispatch::BringIntoViewRequest::new(target));
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// 收集节点 `target` 沿世界树祖先链自内向外经过的所有活跃 [`unbound_widgets::ScrollableArea`]。
+    fn ancestor_scroll_areas_inner_to_outer(
+        &self,
+        target: u64,
+    ) -> Vec<unbound_widgets::ScrollableArea> {
+        if self.scroll_areas.is_empty() {
+            return Vec::new();
+        }
+        let mut result = Vec::new();
+        let mut seen = FxHashSet::default();
+        let mut push_if_scroll = |key: u64| {
+            if seen.insert(key)
+                && let Some(area) = self.scroll_areas.iter().rev().find(|a| a.id == key)
+            {
+                result.push(area.clone());
+            }
+        };
+        let owner_key = self.hit_owners.get(&target).copied();
+        let mut curr_id = self
+            .node_keys
+            .get(&target)
+            .copied()
+            .or_else(|| owner_key.and_then(|k| self.node_keys.get(&k).copied()))
+            .or_else(|| self.world.find_key(target))
+            .or_else(|| owner_key.and_then(|k| self.world.find_key(k)));
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(id) = curr_id else {
+                break;
+            };
+            let Some(data) = self.world.get(id) else {
+                break;
+            };
+            if data.desc.key != 0 {
+                push_if_scroll(data.desc.key);
+                if let Some(hit_owner) = self.hit_owners.get(&data.desc.key).copied() {
+                    push_if_scroll(hit_owner);
+                }
+            }
+            if data.parent == id {
+                break;
+            }
+            curr_id = Some(data.parent);
+        }
+        result
+    }
+
+    /// 在布局求解与 `finalize_scroll_areas_and_overlays` 之后执行待处理的嵌套 `BringIntoView`。
+    ///
+    /// 返回 `true` 表示至少有一个祖先 `ScrollableArea` 产生了有效滚动位移，需要触发同帧重排收敛。
+    fn process_pending_bring_into_view(&mut self) -> bool {
+        let Some(req) = self.pending_bring_into_view.take() else {
+            return false;
+        };
+        let Some(target_rect) = self
+            .widget_rect(req.target)
+            .or_else(|| self.collector.semantics.get(req.target).map(|n| n.bounds))
+        else {
+            return false;
+        };
+        let ancestor_areas = self.ancestor_scroll_areas_inner_to_outer(req.target);
+        if ancestor_areas.is_empty() {
+            return false;
+        }
+        let layers: Vec<keyboard_dispatch::NestedScrollLayer> = {
+            let store = self.widget_state.borrow();
+            ancestor_areas
+                .iter()
+                .map(|area| {
+                    let current_offset = store
+                        .get::<unbound_widgets::ScrollState>(area.id)
+                        .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset);
+                    let max_x = if area.axis.horizontal() {
+                        (area.content_size.x - area.viewport.size.x).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let max_y = if area.axis.vertical() {
+                        (area.content_size.y - area.viewport.size.y).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    keyboard_dispatch::NestedScrollLayer {
+                        viewport: area.viewport,
+                        sticky_insets: area.sticky_insets,
+                        current_offset,
+                        max_offset: Vec2::new(max_x, max_y),
+                    }
+                })
+                .collect()
+        };
+        let deltas = keyboard_dispatch::compute_nested_bring_into_view_deltas(
+            target_rect,
+            keyboard_dispatch::FOCUS_VISUAL_MARGIN,
+            &layers,
+        );
+        let mut moved_any = false;
+        for ((area, layer), delta) in ancestor_areas.iter().zip(layers.iter()).zip(deltas) {
+            if delta.length() <= 0.01 {
+                continue;
+            }
+            let area_id = area.id;
+            let next_offset = layer.current_offset + delta;
+            self.scroll_persistence.cancel_on_user_interrupt(area_id);
+            let desc = area.to_scroll_view_desc();
+            let after_offset = {
+                let mut store = self.widget_state.borrow_mut();
+                let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                    area_id,
+                    unbound_widgets::ScrollState::new,
+                );
+                let before = state.offset();
+                state.jump_to(&desc, next_offset);
+                let after = state.offset();
+                ((after - before).length() > 0.01).then_some(after)
+            };
+            if let Some(after) = after_offset {
+                moved_any = true;
+                self.force_rebuild = true;
+                let _ = self.dispatch(AppEvent::ScrollChanged {
+                    target: area_id,
+                    offset: after,
+                });
+            }
+        }
+        if moved_any {
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        moved_any
+    }
+
+    /// Step 4 滚区键盘翻页：沿聚焦节点祖先链找到最近的可滚 `ScrollableArea`，执行 `PageUp`/`PageDown`/`Home`/`End`。
+    pub(crate) fn try_scroll_nearest_ancestor(
+        &mut self,
+        action: keyboard_dispatch::ScrollPageAction,
+    ) -> Option<DirtyFlags> {
+        let areas: Vec<unbound_widgets::ScrollableArea> = if let Some(focused_key) =
+            self.ctx.focused_raw()
+        {
+            let ancestors = self.ancestor_scroll_areas_inner_to_outer(focused_key);
+            if ancestors.is_empty() {
+                // 若聚焦节点不在特定滚区子树内，当仅存在单个可滚区域时保守回退；否则不误滚。
+                if self.scroll_areas.len() == 1 {
+                    self.scroll_areas.clone()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                ancestors
+            }
+        } else if self.scroll_areas.len() == 1 {
+            self.scroll_areas.clone()
+        } else {
+            Vec::new()
+        };
+        for area in areas {
+            if !area.axis.vertical() {
+                continue;
+            }
+            let max_y = (area.content_size.y - area.viewport.size.y).max(0.0);
+            if max_y <= 0.5 {
+                continue;
+            }
+            let page_step = area.viewport.size.y * keyboard_dispatch::SCROLL_PAGE_VIEWPORT_RATIO;
+            let desc = area.to_scroll_view_desc();
+            let moved = {
+                let mut store = self.widget_state.borrow_mut();
+                let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                    area.id,
+                    unbound_widgets::ScrollState::new,
+                );
+                let before = state.offset();
+                let target_y = match action {
+                    keyboard_dispatch::ScrollPageAction::PageUp => (before.y - page_step).max(0.0),
+                    keyboard_dispatch::ScrollPageAction::PageDown => {
+                        (before.y + page_step).min(max_y)
+                    }
+                    keyboard_dispatch::ScrollPageAction::Home => 0.0,
+                    keyboard_dispatch::ScrollPageAction::End => max_y,
+                };
+                state.jump_to(&desc, Vec2::new(before.x, target_y));
+                let after = state.offset();
+                ((after - before).length() > 0.01).then_some(after)
+            };
+            if let Some(after) = moved {
+                self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                self.force_rebuild = true;
+                let mut dirty = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                dirty = dirty.merge(self.dispatch(AppEvent::ScrollChanged {
+                    target: area.id,
+                    offset: after,
+                }));
+                return Some(dirty);
+            }
+            return Some(DirtyFlags::NONE);
+        }
+        None
+    }
+
+    /// 同帧将 `FocusManager::active_descendant()` 与 `OverlayManager::top_modal_node()` 同步至 `Semantics`。
+    pub(crate) fn sync_a11y_projection(&mut self) {
+        let current_ad = self
+            .focus
+            .active_descendant()
+            .map(|(host, desc)| (host.raw(), desc.raw()));
+        if self.last_projected_active_descendant != current_ad {
+            if let Some((prev_host, _)) = self.last_projected_active_descendant
+                && current_ad.map(|(host, _)| host) != Some(prev_host)
+            {
+                self.collector
+                    .semantics
+                    .set_active_descendant(prev_host, None);
+            }
+            self.last_projected_active_descendant = current_ad;
+            if let Some((host, desc)) = current_ad {
+                self.collector
+                    .semantics
+                    .set_active_descendant(host, Some(desc));
+                self.pending_bring_into_view =
+                    Some(keyboard_dispatch::BringIntoViewRequest::new(desc));
+            }
+        } else if let Some((host, desc)) = current_ad {
+            self.collector
+                .semantics
+                .set_active_descendant(host, Some(desc));
+        }
+
+        let top_modal = self.overlays.top_modal_node();
+        if let Some(modal_key) = top_modal {
+            if self.collector.semantics.get(modal_key).is_none() {
+                let bounds = self
+                    .overlays
+                    .stack()
+                    .entries()
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.node == modal_key)
+                    .map_or(
+                        Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y),
+                        |entry| entry.bounds,
+                    );
+                let mut modal_node = unbound_a11y::A11yNode::new(Role::Dialog, "Modal", bounds);
+                modal_node.modal = true;
+                self.collector.semantics.upsert(modal_key, modal_node);
+            }
+            let sem_root = self.collector.semantics.root();
+            let root_children: Vec<u64> = self.collector.semantics.children_of(sem_root).to_vec();
+            for child_id in root_children {
+                if child_id != modal_key && self.is_node_descendant_of_overlay(child_id, modal_key)
+                {
+                    self.collector.semantics.reparent(child_id, modal_key);
+                }
+            }
+        }
+        self.collector.semantics.set_active_modal_root(top_modal);
+    }
+
     fn reconcile_focus_tree(&mut self) -> bool {
         let auto_focus_scopes = core::mem::take(&mut self.pending_flyout_auto_focus_scopes);
         if let Some((key, cause)) = self.pending_focus_request.take() {
@@ -27048,6 +27370,13 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         let changed = self.focus.reconcile(self.collector.focus_tree());
+        if let Some(ref fc) = changed
+            && matches!(fc.cause, FocusCause::Keyboard | FocusCause::Programmatic)
+            && let Some(next) = fc.to
+        {
+            self.pending_bring_into_view =
+                Some(keyboard_dispatch::BringIntoViewRequest::new(next.raw()));
+        }
         self.sync_focus_context();
         if changed.is_some() {
             self.mark(DirtyFlags::PAINT);
@@ -27079,6 +27408,7 @@ impl<A: Application> AppRuntime<A> {
         self.collector
             .semantics
             .sync_focus(focused.map(FocusId::raw), self.focus.window_active());
+        self.sync_a11y_projection();
         if let Some(prev_fid) = prev_focused
             && prev_focused != focused
         {

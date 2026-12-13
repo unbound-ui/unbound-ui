@@ -302,6 +302,17 @@ impl InputArbiter {
     pub const fn is_text_input_protected(snapshot: &InputArbiterSnapshot) -> bool {
         snapshot.ime_preedit_active || snapshot.text_input_active
     }
+
+    /// 校验外部无障碍动作是否被活动模态门禁允许（ADR-0108）：
+    /// - 无活动模态时放行全部目标；
+    /// - 存在活动模态时仅放行属于该模态子树内的目标节点，彻底拒绝背景子树击穿。
+    #[must_use]
+    pub const fn allows_a11y_target(top_modal_node: Option<u64>, target_in_modal: bool) -> bool {
+        match top_modal_node {
+            Some(_) => target_in_modal,
+            None => true,
+        }
+    }
 }
 
 #[cfg(test)]

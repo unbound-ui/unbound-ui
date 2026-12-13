@@ -8,8 +8,12 @@
 //!   与 `WidgetIntent` 绑定目标解析。
 
 pub mod activation;
+pub mod bring_into_view;
 pub mod key_capture;
+pub mod overlay_session;
 pub mod routing;
+#[cfg(test)]
+mod session_tests;
 
 use std::any::Any;
 
@@ -17,14 +21,24 @@ use unbound_input::{
     ActivationPolicy, F6Result, FocusId, InputChord, ShortcutInputEvent,
 };
 use unbound_math::Vec2;
-use unbound_widgets::WidgetIntent;
+use unbound_widgets::{ContextMenuKeyAction, ContextMenuState, WidgetIntent};
 
 pub use activation::{
     ActivationDecision, ActivationKey, PressedKeySession, evaluate_activation_key,
     should_suppress_space_text,
 };
+pub use bring_into_view::{
+    BringIntoViewRequest, FOCUS_VISUAL_MARGIN, NestedScrollLayer, SCROLL_PAGE_VIEWPORT_RATIO,
+    ScrollPageAction, classify_scroll_page_key, compute_minimal_scroll_delta,
+    compute_nested_bring_into_view_deltas,
+};
 pub use key_capture::{
     KeyCaptureMatch, KeyCaptureTarget, matches_key_capture_policy, resolve_step35_key_capture,
+};
+pub use overlay_session::{
+    DefaultActionDecision, DefaultActionEvalInput, evaluate_modal_default_action,
+    map_app_key_to_context_key, should_combobox_session_intercept,
+    should_select_session_intercept,
 };
 pub use routing::{
     IntentHostKind, MountedWidgetRoute, RovingFollowDecision, evaluate_roving_follow_focus,
@@ -71,10 +85,330 @@ impl<A: Application> AppRuntime<A> {
         let modal_pushed = current_modal.is_some() && current_modal != self.last_active_modal_scope;
         self.last_active_modal_scope = current_modal;
         if modal_pushed {
+            if self.enter_key_held {
+                self.enter_key_suppressed_until_release = true;
+            }
             self.clear_pressed_key_session()
         } else {
             false
         }
+    }
+
+    /// 判断当前聚焦节点是否为多行文本输入控件（`TextArea` / `CodeEditor` / `TextInputMode::MultiLine`）。
+    fn is_focused_multiline_text_input(&self, focused_key: Option<u64>) -> bool {
+        let Some(key) = focused_key else {
+            return false;
+        };
+        if self
+            .collector
+            .semantics
+            .get(key)
+            .is_some_and(|node| node.role == accesskit::Role::MultilineTextInput)
+        {
+            return true;
+        }
+        let Some(route) = self.resolve_mounted_widget_route(key) else {
+            return false;
+        };
+        self.mounted_widgets
+            .get(&route.host_key)
+            .is_some_and(|(_, widget)| {
+                let any = widget.as_any();
+                any.is::<unbound_widgets::TextAreaDesc>()
+                    || any.is::<unbound_widgets::CodeEditorDesc>()
+            })
+    }
+
+    /// 冒泡末位兜底评估顶层模态的 `DefaultActionPolicy`（带首帧惯性抑制、连发抑制与残余按压抑制）。
+    fn try_trigger_modal_default_action(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+        enter_residual_suppressed: bool,
+        focused_key: Option<u64>,
+        focus_policy: ActivationPolicy,
+    ) -> Option<DirtyFlags> {
+        let session = self.overlays.top_modal_session()?;
+        let decision = evaluate_modal_default_action(DefaultActionEvalInput {
+            policy: session.default_action,
+            opened_frame_id: session.opened_frame_id,
+            current_frame_id: self.frame_count,
+            key,
+            pressed,
+            modifiers,
+            is_repeat: self.ctx.is_key_repeat(),
+            enter_suppressed_until_release: enter_residual_suppressed,
+            ime_preedit_active: self.ctx.ime_preedit_active,
+            focused_activation_policy: focus_policy,
+            focused_is_multiline_text: self.is_focused_multiline_text_input(focused_key),
+        });
+        let DefaultActionDecision::Trigger(target_key) = decision else {
+            return None;
+        };
+        if self
+            .collector
+            .semantics
+            .get(target_key)
+            .is_some_and(|node| node.disabled)
+        {
+            return None;
+        }
+        let mut dirty = self.synthesize_keyboard_click(target_key);
+        if self.dismiss_managed_tooltip(true) {
+            dirty = dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        Some(dirty)
+    }
+
+    /// Step 2.5：顶层上下文菜单键盘会话分发（完整支持上下/Home/End/左右子菜单/Typeahead/Enter/Space/Esc）。
+    fn try_dispatch_step25_context_menu(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
+        // `Escape` 交由 Step 4 `OverlayManager` 统一按 ADR-0061 契约关闭全部菜单层级并同步清理受管 Tooltip；
+        // 逐级收起子菜单由 `Left` 方向键经 `handle_keyboard_session` 完成。
+        if !pressed || key == AppKey::Escape || self.active_context_menus.is_empty() {
+            return None;
+        }
+        let ctx_key = map_app_key_to_context_key(key, modifiers)?;
+        let (owner_key, session_token, root_panel_key, desc, open_path, initial_hl, levels) = {
+            let menu = self.active_context_menus.last()?;
+            let hl = menu.levels.first().and_then(|lvl| lvl.highlighted);
+            let levels_panels: Vec<(Vec<usize>, u64)> = menu
+                .levels
+                .iter()
+                .map(|lvl| (lvl.path.clone(), lvl.panel_key))
+                .collect();
+            (
+                menu.owner_key,
+                menu.session_token,
+                menu.root_panel_key,
+                menu.desc.clone(),
+                menu.open_submenu_path.clone(),
+                hl,
+                levels_panels,
+            )
+        };
+        let rt_state = self
+            .context_menu_runtime_states
+            .entry(owner_key)
+            .or_insert_with(|| {
+                let mut st = ContextMenuState::new();
+                st.open = true;
+                st.session_token = session_token;
+                st.menu.open_path = open_path.clone();
+                st.menu.highlighted = initial_hl;
+                st
+            });
+        if rt_state.session_token != session_token || !rt_state.open {
+            rt_state.open = true;
+            rt_state.session_token = session_token;
+            rt_state.menu.open_path = open_path;
+            rt_state.menu.highlighted = initial_hl;
+        }
+        let action = rt_state.handle_keyboard_session(&desc, ctx_key);
+        let next_open_path = rt_state.menu.open_path.clone();
+        let next_hl = rt_state.menu.highlighted;
+
+        let resolve_panel_key = |path: &[usize]| -> u64 {
+            levels
+                .iter()
+                .find(|(p, _)| p.as_slice() == path)
+                .map_or(root_panel_key, |(_, pk)| *pk)
+        };
+
+        match action {
+            ContextMenuKeyAction::Moved(hl) => {
+                if let Some(idx) = hl {
+                    let panel_key = resolve_panel_key(&next_open_path);
+                    let item_node = unbound_widgets::menu_item_node(panel_key, idx);
+                    self.focus
+                        .set_active_descendant(FocusId::new(owner_key), FocusId::new(item_node));
+                }
+                self.sync_focus_context();
+                self.force_rebuild = true;
+                Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+            }
+            ContextMenuKeyAction::SubmenuOpened {
+                open_path,
+                highlighted,
+            }
+            | ContextMenuKeyAction::SubmenuClosed {
+                open_path,
+                highlighted,
+            } => {
+                if open_path.is_empty() {
+                    self.context_menu_submenu_paths.remove(&owner_key);
+                } else {
+                    self.context_menu_submenu_paths
+                        .insert(owner_key, open_path.clone());
+                }
+                if let Some(idx) = highlighted.or(next_hl) {
+                    let panel_key = resolve_panel_key(&open_path);
+                    let item_node = unbound_widgets::menu_item_node(panel_key, idx);
+                    self.focus
+                        .set_active_descendant(FocusId::new(owner_key), FocusId::new(item_node));
+                }
+                self.sync_focus_context();
+                self.force_rebuild = true;
+                Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+            }
+            ContextMenuKeyAction::Activated {
+                open_path,
+                item_index,
+            } => {
+                let panel_key = resolve_panel_key(&open_path);
+                let item_node = unbound_widgets::menu_item_node(panel_key, item_index);
+                self.focus.clear_active_descendant();
+                let mut dirty = self.synthesize_keyboard_click(item_node);
+                let _ = self
+                    .overlays
+                    .close(owner_key, &mut self.focus, self.collector.focus_tree());
+                dirty = self.finalize_escape_dismissed_overlay(owner_key, dirty);
+                self.force_rebuild = true;
+                Some(dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT))
+            }
+            ContextMenuKeyAction::Dismissed => {
+                self.focus.clear_active_descendant();
+                let _ = self
+                    .overlays
+                    .close(owner_key, &mut self.focus, self.collector.focus_tree());
+                let dirty = self.finalize_escape_dismissed_overlay(owner_key, DirtyFlags::NONE);
+                self.force_rebuild = true;
+                Some(dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT))
+            }
+            ContextMenuKeyAction::Ignored => None,
+        }
+    }
+
+    /// Step 2.5：顶层展开态 `Select` 弹层键盘会话分发（截获导航/确认/关闭并同步 `ActiveDescendant`）。
+    fn try_dispatch_step25_select_popup(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
+        if !pressed || !should_select_session_intercept(key, modifiers) {
+            return None;
+        }
+        let popup = self.active_select_popups.last()?.clone();
+        let select_key = popup.select_key;
+        let (rect, widget) = self.mounted_widgets.get(&select_key).cloned()?;
+        let chord = key.chord(modifiers);
+        let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+        let reduce_ctx = unbound_widgets::WidgetReduceCtx {
+            host_key: select_key,
+            is_key_repeat: self.ctx.is_key_repeat(),
+            active_sub_key: None,
+        };
+        let (outcome, still_open, highlighted) = {
+            let mut store = self.widget_state.borrow_mut();
+            let outcome = widget.reduce_erased(select_key, rect, &w_evt, &reduce_ctx, &mut store);
+            let st = store.get::<unbound_widgets::SelectState>(select_key);
+            (
+                outcome,
+                st.is_some_and(|s| s.open),
+                st.and_then(|s| s.highlighted),
+            )
+        };
+        if !outcome.consumed {
+            return None;
+        }
+        let mut dirty = DirtyFlags::ALL;
+        if still_open {
+            if let Some(idx) = highlighted {
+                let opt_key = popup
+                    .option_keys
+                    .get(idx)
+                    .copied()
+                    .unwrap_or_else(|| crate::select_option_key(select_key, idx));
+                self.focus
+                    .set_active_descendant(FocusId::new(select_key), FocusId::new(opt_key));
+            }
+        } else {
+            self.focus.clear_active_descendant();
+            let popup_key = crate::select_popup_key(select_key);
+            let _ = self
+                .overlays
+                .close(popup_key, &mut self.focus, self.collector.focus_tree());
+            dirty = self.finalize_escape_dismissed_overlay(popup_key, dirty);
+        }
+        if let Some(intent) = outcome.intent {
+            dirty = dirty.merge(self.dispatch_widget_intent(select_key, None, intent));
+        } else {
+            let _ = self.sync_form_binding(select_key);
+        }
+        self.sync_focus_context();
+        self.force_rebuild = true;
+        Some(dirty)
+    }
+
+    /// Step 2.5：展开态 `Combobox` 键盘会话分发（仅截获导航与确认键，放行字符与编辑键给输入框）。
+    fn try_dispatch_step25_combobox(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
+        if !pressed || !should_combobox_session_intercept(key, modifiers) {
+            return None;
+        }
+        let focused_key = self.ctx.focused_raw()?;
+        let route = self.resolve_mounted_widget_route(focused_key)?;
+        let (rect, widget) = self.mounted_widgets.get(&route.host_key).cloned()?;
+        if !widget.as_any().is::<unbound_widgets::ComboboxDesc>() {
+            return None;
+        }
+        let is_open = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ComboboxState>(route.host_key)
+            .is_some_and(unbound_widgets::ComboboxState::is_open);
+        if !is_open {
+            return None;
+        }
+        let chord = key.chord(modifiers);
+        let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+        let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+        let (outcome, still_open, highlighted) = {
+            let mut store = self.widget_state.borrow_mut();
+            let outcome =
+                widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
+            let st = store.get::<unbound_widgets::ComboboxState>(route.host_key);
+            (
+                outcome,
+                st.is_some_and(unbound_widgets::ComboboxState::is_open),
+                st.and_then(unbound_widgets::ComboboxState::highlighted),
+            )
+        };
+        if !outcome.consumed {
+            return None;
+        }
+        let mut dirty = DirtyFlags::ALL;
+        if still_open {
+            if let Some(idx) = highlighted {
+                let opt_key = crate::select_option_key(route.host_key, idx);
+                self.focus
+                    .set_active_descendant(FocusId::new(route.host_key), FocusId::new(opt_key));
+            }
+        } else {
+            self.focus.clear_active_descendant();
+        }
+        if let Some(intent) = outcome.intent {
+            dirty = dirty.merge(self.dispatch_widget_intent(
+                route.host_key,
+                route.active_sub_key,
+                intent,
+            ));
+        } else {
+            let _ = self.sync_form_binding(route.host_key);
+        }
+        self.sync_focus_context();
+        self.force_rebuild = true;
+        Some(dirty)
     }
 
     /// 将命中的主热区键、子热区键或子焦点键解析为 `(host_key, active_sub_key)` 透明路由。
@@ -186,6 +520,15 @@ impl<A: Application> AppRuntime<A> {
         if self.sync_modal_stack_press_guard() {
             flags = flags.merge(DirtyFlags::PAINT);
         }
+        let enter_residual_suppressed = self.enter_key_suppressed_until_release;
+        if key == AppKey::Enter {
+            if pressed {
+                self.enter_key_held = true;
+            } else {
+                self.enter_key_held = false;
+                self.enter_key_suppressed_until_release = false;
+            }
+        }
         let prev_focus = self
             .ctx
             .focused_raw()
@@ -291,65 +634,7 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // 浮层与聚焦控件的 Escape 三段降级（第 2 段：聚焦文本/编辑态控件 → 第 3 段：顶层可关闭浮层）：
-        // 当焦点位于顶层浮层子树内的应用自定义节点上时放行至第 3 级先冒泡；
-        // 其余场景（无焦点、顶层浮层高于焦点或聚焦于已挂载内置控件）由运行时短路收口，避免向 `app.reduce` 泄漏 `Key(Escape)`。
-        if pressed
-            && key == AppKey::Escape
-            && self.overlays.top_escape_dismissible_layer().is_some()
-        {
-            let focused_raw = self.ctx.focused_raw();
-            let focused_is_managed_select = focused_raw.is_some_and(|k| {
-                self.widget_state
-                    .borrow()
-                    .get::<unbound_widgets::SelectState>(k)
-                    .is_some()
-            });
-            if self.ctx.is_text_input_active()
-                && let Some(focused_key) = focused_raw
-                && let Some(route) = self.resolve_mounted_widget_route(focused_key)
-                && let Some((rect, widget)) = self.mounted_widgets.get(&route.host_key).cloned()
-            {
-                let chord = key.chord(modifiers);
-                let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
-                let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
-                let mut store = self.widget_state.borrow_mut();
-                let outcome =
-                    widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
-                drop(store);
-                if outcome.consumed {
-                    if let Some(intent) = outcome.intent {
-                        let intent_dirty = self.dispatch_widget_intent(
-                            route.host_key,
-                            route.active_sub_key,
-                            intent,
-                        );
-                        flags = flags.merge(intent_dirty);
-                    } else {
-                        let _ = self.sync_form_binding(route.host_key);
-                    }
-                    self.force_rebuild = true;
-                    flags = flags.merge(DirtyFlags::ALL);
-                    self.mark(flags);
-                    return (flags, true);
-                }
-            }
-            let overlay_above_focus = self
-                .overlays
-                .has_escape_dismissible_above_focus(focused_raw, |focused, top_overlay| {
-                    self.is_node_descendant_of_overlay(focused, top_overlay)
-                });
-            if (overlay_above_focus || focused_is_managed_select)
-                && let Some(node) = self
-                    .overlays
-                    .handle_escape(&mut self.focus, self.collector.focus_tree())
-            {
-                flags = self.finalize_escape_dismissed_overlay(node, flags);
-                self.mark(flags);
-                return (flags, true);
-            }
-        }
-
+        // ── 第 2.5 级：顶层浮层键盘会话（OverlayKeyboardSession：ContextMenu / Select / Combobox）──
         // 上下文菜单嵌入式滑块行优先处理左右方向键步进。
         if pressed && matches!(key, AppKey::Left | AppKey::Right) {
             let direction = if key == AppKey::Right { 1 } else { -1 };
@@ -357,6 +642,108 @@ impl<A: Application> AppRuntime<A> {
                 flags = flags.merge(slider_dirty);
                 self.mark(flags);
                 return (flags, true);
+            }
+        }
+        if let Some(menu_dirty) = self.try_dispatch_step25_context_menu(key, pressed, modifiers) {
+            flags = flags.merge(menu_dirty);
+            self.mark(flags);
+            return (flags, true);
+        }
+        if let Some(select_dirty) = self.try_dispatch_step25_select_popup(key, pressed, modifiers)
+        {
+            flags = flags.merge(select_dirty);
+            self.mark(flags);
+            return (flags, true);
+        }
+        if let Some(combo_dirty) = self.try_dispatch_step25_combobox(key, pressed, modifiers) {
+            flags = flags.merge(combo_dirty);
+            self.mark(flags);
+            return (flags, true);
+        }
+
+        // 浮层与聚焦控件的 Escape 三段降级（含 EscapePolicy::StrongModal 零穿透硬屏障）：
+        if pressed && key == AppKey::Escape {
+            let escape_peek = self.overlays.peek_escape_outcome(unbound_widgets::OverlayEscapeFilter::All);
+            if escape_peek != crate::overlay_manager::OverlayEscapeResult::PassThrough {
+                let focused_raw = self.ctx.focused_raw();
+                let focused_is_managed_select = focused_raw.is_some_and(|k| {
+                    self.widget_state
+                        .borrow()
+                        .get::<unbound_widgets::SelectState>(k)
+                        .is_some()
+                });
+                if self.ctx.is_text_input_active()
+                    && let Some(focused_key) = focused_raw
+                    && let Some(route) = self.resolve_mounted_widget_route(focused_key)
+                    && let Some((rect, widget)) = self.mounted_widgets.get(&route.host_key).cloned()
+                {
+                    let chord = key.chord(modifiers);
+                    let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+                    let reduce_ctx = route.to_reduce_ctx(self.ctx.is_key_repeat());
+                    let mut store = self.widget_state.borrow_mut();
+                    let outcome =
+                        widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
+                    drop(store);
+                    if outcome.consumed {
+                        if let Some(intent) = outcome.intent {
+                            let intent_dirty = self.dispatch_widget_intent(
+                                route.host_key,
+                                route.active_sub_key,
+                                intent,
+                            );
+                            flags = flags.merge(intent_dirty);
+                        } else {
+                            let _ = self.sync_form_binding(route.host_key);
+                        }
+                        self.force_rebuild = true;
+                        flags = flags.merge(DirtyFlags::ALL);
+                        self.mark(flags);
+                        return (flags, true);
+                    }
+                }
+                match escape_peek {
+                    crate::overlay_manager::OverlayEscapeResult::SwallowedByStrongModal(
+                        modal_key,
+                    ) => {
+                        let focused_inside = focused_raw.is_some_and(|fk| {
+                            self.is_node_descendant_of_overlay(fk, modal_key)
+                        });
+                        if !focused_inside {
+                            self.mark(flags);
+                            return (flags, true);
+                        }
+                    }
+                    crate::overlay_manager::OverlayEscapeResult::Dismissed(_) => {
+                        let overlay_above_focus = self
+                            .overlays
+                            .has_escape_dismissible_above_focus(
+                                focused_raw,
+                                |focused, top_overlay| {
+                                    self.is_node_descendant_of_overlay(focused, top_overlay)
+                                },
+                            );
+                        if overlay_above_focus || focused_is_managed_select {
+                            match self
+                                .overlays
+                                .handle_escape_outcome(&mut self.focus, self.collector.focus_tree())
+                            {
+                                crate::overlay_manager::OverlayEscapeResult::Dismissed(node) => {
+                                    flags = self.finalize_escape_dismissed_overlay(node, flags);
+                                    self.mark(flags);
+                                    return (flags, true);
+                                }
+                                crate::overlay_manager::OverlayEscapeResult::SwallowedByStrongModal(
+                                    _,
+                                ) => {
+                                    self.mark(flags);
+                                    return (flags, true);
+                                }
+                                crate::overlay_manager::OverlayEscapeResult::PassThrough => {}
+                            }
+                        }
+                    }
+                    crate::overlay_manager::OverlayEscapeResult::PassThrough => {}
+                }
             }
         }
 
@@ -446,6 +833,29 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
+        // 模态安全默认动作兜底（单行 TextInput 按 Enter 且 Step 3 未消费时，绝不越权抢占多行 TextArea/IME）。
+        if pressed && key == AppKey::Enter && text_edit_protected {
+            let focused_key = self
+                .ctx
+                .focused_raw()
+                .filter(|_| !occludes_workspace || focused_in_active_overlay);
+            let focus_policy = focused_key
+                .and_then(|k| self.collector.focus_tree().node(FocusId::new(k)))
+                .map_or(ActivationPolicy::None, |node| node.activation);
+            if let Some(default_dirty) = self.try_trigger_modal_default_action(
+                key,
+                pressed,
+                modifiers,
+                enter_residual_suppressed,
+                focused_key,
+                focus_policy,
+            ) {
+                flags = flags.merge(default_dirty);
+                self.mark(flags);
+                return (flags, true);
+            }
+        }
+
         // 文本编辑保护键（裸字符 / Shift+字符 / 编辑导航键）在文本输入激活态下不再继续落入 L4/L5 快捷键；
         // 但返回 `consumed = false`，确保原生窗口层（如 `window_host_core`）继续向运行时补发 `AppEvent::Text`。
         if pressed && text_edit_protected {
@@ -466,15 +876,22 @@ impl<A: Application> AppRuntime<A> {
 
         // ── 第 4 级：L1 框架托管导航、浮层 Esc 与声明式 ActivationPolicy 激活 ──
         if pressed {
-            // 4a. 严格三段降级 Esc：顶层可关闭浮层 → Scale OSD；无浮层时绝不擅自 blur()。
+            // 4a. 严格三段降级 Esc：顶层强模态硬吞没 / 可关闭浮层退栈 → Scale OSD；无浮层时绝不擅自 blur()。
             if key == AppKey::Escape {
-                if let Some(node) = self
+                match self
                     .overlays
-                    .handle_escape(&mut self.focus, self.collector.focus_tree())
+                    .handle_escape_outcome(&mut self.focus, self.collector.focus_tree())
                 {
-                    flags = self.finalize_escape_dismissed_overlay(node, flags);
-                    self.mark(flags);
-                    return (flags, true);
+                    crate::overlay_manager::OverlayEscapeResult::Dismissed(node) => {
+                        flags = self.finalize_escape_dismissed_overlay(node, flags);
+                        self.mark(flags);
+                        return (flags, true);
+                    }
+                    crate::overlay_manager::OverlayEscapeResult::SwallowedByStrongModal(_) => {
+                        self.mark(flags);
+                        return (flags, true);
+                    }
+                    crate::overlay_manager::OverlayEscapeResult::PassThrough => {}
                 }
                 if self.ctx.is_scale_osd_visible() {
                     self.ctx.dismiss_scale_osd();
@@ -490,8 +907,11 @@ impl<A: Application> AppRuntime<A> {
                 let changed = self
                     .focus
                     .handle_key(self.collector.focus_tree(), focus_key);
-                if changed.is_some() {
-                    flags = flags.merge(DirtyFlags::PAINT);
+                if let Some(ref fc) = changed {
+                    if let Some(next_fid) = fc.to {
+                        self.request_bring_into_view(next_fid.raw());
+                    }
+                    flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 }
                 self.sync_focus_context();
                 if self.update_managed_tooltip_focus() {
@@ -504,8 +924,11 @@ impl<A: Application> AppRuntime<A> {
             // 4c. F6 / Shift+F6 区域循环（模态强隔离 + 非模态 Landmark 自适应）。
             if let Some(backwards) = InputArbiter::framework_f6_backwards(key, modifiers) {
                 match self.focus.handle_f6(self.collector.focus_tree(), backwards) {
-                    F6Result::Moved(_) => {
-                        flags = flags.merge(DirtyFlags::PAINT);
+                    F6Result::Moved(fc) => {
+                        if let Some(next_fid) = fc.to {
+                            self.request_bring_into_view(next_fid.raw());
+                        }
+                        flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                         self.sync_focus_context();
                         if self.update_managed_tooltip_focus() {
                             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -551,7 +974,10 @@ impl<A: Application> AppRuntime<A> {
                         self.focus.active_modal_scope(),
                         &changed,
                     );
-                    flags = flags.merge(DirtyFlags::PAINT);
+                    if let Some(next_fid) = changed.to {
+                        self.request_bring_into_view(next_fid.raw());
+                    }
+                    flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                     self.sync_focus_context();
                     if let Some(follow) = follow_decision {
                         let follow_dirty = if let Some(route) =
@@ -653,6 +1079,34 @@ impl<A: Application> AppRuntime<A> {
             if self.dismiss_managed_tooltip(true) {
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
+            self.mark(flags);
+            return (flags, true);
+        }
+
+        // 4g. 模态安全默认动作冒泡末位兜底（不抢占已激活的 Button/Link/focusable_container）。
+        if pressed
+            && key == AppKey::Enter
+            && let Some(default_dirty) = self.try_trigger_modal_default_action(
+                key,
+                pressed,
+                modifiers,
+                enter_residual_suppressed,
+                active_focused_key,
+                focus_policy,
+            )
+        {
+            flags = flags.merge(default_dirty);
+            self.mark(flags);
+            return (flags, true);
+        }
+
+        // 4h. 最近可滚祖先 `ScrollableArea` 的键盘翻页（`PageUp`/`PageDown` = 0.85 * viewport、`Home`/`End`）。
+        if pressed
+            && !text_input_active
+            && let Some(page_action) = classify_scroll_page_key(key, modifiers)
+            && let Some(scroll_dirty) = self.try_scroll_nearest_ancestor(page_action)
+        {
+            flags = flags.merge(scroll_dirty);
             self.mark(flags);
             return (flags, true);
         }
