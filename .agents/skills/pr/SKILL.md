@@ -1,9 +1,7 @@
 ---
 name: pr
 description: >-
-
   在撰写 Pull Request（PR）正文时使用。
-
 metadata:
   credits:
     skill: show-me
@@ -11,7 +9,6 @@ metadata:
     organisation: Humanlayer
     url: "https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md"
 ---
-
 
 撰写 PR 正文时使用以下模板：
 
@@ -175,4 +172,3 @@ function expandSkill(command: string): string {
 说明这次合入是**单向门**还是**双向门**。双向门可以退回，单向门不能。回滚成本低的 PR 风险更低；涉及破坏性操作或难以逆转决策的改动属于单向门。
 
 **Blast Radius（爆炸半径）**指本次 PR 引入改动的潜在影响面。综合考虑各种可能性，例如布局偏移、对下游调用方的破坏、移动端响应式适配等。
-

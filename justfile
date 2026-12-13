@@ -20,9 +20,9 @@ import '.pengj-templates/just/worktree.just'
 
 import '.pengj-templates/just/rust-ci.just'
 
-import '.pengj-templates/just/rust-workspace.just'
-
 import '.pengj-templates/just/release.just'
+
+import '.pengj-templates/just/rust-workspace.just'
 
 
 # 列出所有可用任务
