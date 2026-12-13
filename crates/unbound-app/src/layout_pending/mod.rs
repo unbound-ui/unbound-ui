@@ -391,14 +391,9 @@ impl<A: Application> AppRuntime<A> {
                 .set_active_z_guard(Some((entry.z_base, crate::z_band_for_base(entry.z_base))));
             match &entry.spec {
                 WidgetSpec::UiWidget(..) => self.emit_ui_widget(entry, ctx),
-                WidgetSpec::Button(..) => self.emit_button(entry, ctx),
-                WidgetSpec::Checkbox(..) => self.emit_checkbox(entry, ctx),
-                WidgetSpec::Switch(..) => self.emit_switch(entry, ctx),
-                WidgetSpec::Slider(..) => self.emit_slider(entry, ctx),
                 WidgetSpec::Progress { .. } => self.emit_progress(entry, ctx),
                 WidgetSpec::Badge(..) => self.emit_badge(entry, ctx),
                 WidgetSpec::Divider(..) => self.emit_divider(entry, ctx),
-                WidgetSpec::Alert(..) => self.emit_alert(entry, ctx),
                 WidgetSpec::Image(..) => self.emit_image(entry, ctx),
                 WidgetSpec::ProceduralGrid(..) => self.emit_procedural_grid(entry, ctx),
                 WidgetSpec::GradientSurface(..) => self.emit_gradient_surface(entry, ctx),
@@ -432,7 +427,6 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::CustomViewport(..) => self.emit_custom_viewport(entry, ctx),
                 WidgetSpec::CustomLayoutWidget { .. } => self.emit_custom_layout_widget(entry, ctx),
                 WidgetSpec::TreeView(..) => self.emit_tree_view(entry, ctx),
-                WidgetSpec::AddressBar { .. } => self.emit_address_bar(entry, ctx),
                 WidgetSpec::ColumnHeaderBar(..) => self.emit_column_header_bar(entry, ctx),
                 WidgetSpec::Dock { .. } => self.emit_dock(entry, ctx),
                 WidgetSpec::Minimap { .. } => self.emit_minimap(entry, ctx),

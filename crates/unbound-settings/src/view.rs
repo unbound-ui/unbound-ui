@@ -34,7 +34,7 @@ use unbound_widgets::{
     ColorPickerDesc, ColorPickerState, ControlState, FocusVisualSpec, PathPickerDesc, PointerPhase,
     PreviewBackdropVisual, PreviewThemeMode, ProgressDesc, SelectDesc, SettingsPreviewCardDesc,
     Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc,
-    UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput,
+    UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 use unbound_app::i18n::Locale;
@@ -4638,11 +4638,17 @@ impl UiWidget for DisabledButtonWidget {
         self.inner.intrinsic_size(text_ctx)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        self.inner.reduce(state, rect, event)
+        self.inner.reduce(state, rect, event, ctx)
     }
 
     fn emit_laid_out(
@@ -5566,11 +5572,17 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
         self.inner.intrinsic_size(text_ctx)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        self.inner.reduce(state, rect, event)
+        self.inner.reduce(state, rect, event, ctx)
     }
 
     fn emit_laid_out(

@@ -20,6 +20,7 @@ use unbound_theme::typography::{self, geometry as geo};
 use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonVariant, ControlState, ProgressDesc, SettingsIconSlot,
     SettingsIconSlotWidget, ShellIconDesc, TextCtx, TextInputDesc, UiWidget, WidgetInputEvent,
+    WidgetReduceCtx, WidgetReduceOutcome,
     WidgetOutput,
 };
 
@@ -401,11 +402,17 @@ impl UiWidget for HeroPrimaryButtonWidget {
         Vec2::new(width, geo::SETTINGS_UPDATE_HERO_BUTTON_HEIGHT)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        self.inner.reduce(state, rect, event)
+        self.inner.reduce(state, rect, event, ctx)
     }
 
     fn emit_laid_out(

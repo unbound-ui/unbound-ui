@@ -1227,8 +1227,8 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
         rect,
         &unbound_widgets::ergonomics::WidgetInputEvent::Wheel {
             delta: Vec2::new(-3.0, 0.0),
-        },
-    );
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed;
     assert!(!wheel_changed);
     assert_eq!(state.scroll_x, 0.0);
 
@@ -1286,8 +1286,8 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
         rect,
         &unbound_widgets::ergonomics::WidgetInputEvent::Wheel {
             delta: Vec2::new(-2.0, 0.0),
-        },
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!(state.scroll_x > 0.0);
 }
 
@@ -1326,7 +1326,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     };
 
     // 首次 ArrowDown 应留在逻辑行 0 的第 2 条视觉子行，列偏移 = max_cols + 5，且记住 preferred_visual_col = 5。
-    assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+    assert!(desc.reduce(&mut state, rect, &key("ArrowDown"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_line, 0);
     assert_eq!(state.cursor_col, max_cols + 5);
     assert_eq!(state.preferred_visual_col, Some(5));
@@ -1336,7 +1336,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
         .ensure_wrap_layout(max_cols, SoftWrapStrategy::Grapheme)
         .visual_row_count(0);
     for _ in 1..subs_line0 {
-        assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+        assert!(desc.reduce(&mut state, rect, &key("ArrowDown"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     }
     // 现在落在逻辑行 1 ("ab")，列被钳制为 2，但 preferred_visual_col 依然保持 Some(5)。
     assert_eq!(state.cursor_line, 1);
@@ -1344,29 +1344,29 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
     assert_eq!(state.preferred_visual_col, Some(5));
 
     // 再按一次 ArrowDown 进入逻辑行 2，应恢复至列 5！
-    assert!(desc.reduce(&mut state, rect, &key("ArrowDown")));
+    assert!(desc.reduce(&mut state, rect, &key("ArrowDown"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_line, 2);
     assert_eq!(state.cursor_col, 5);
     assert_eq!(state.preferred_visual_col, Some(5));
 
     // PageUp / PageDown 同样按视觉行步进并保持 preferred_visual_col。
-    assert!(desc.reduce(&mut state, rect, &key("PageUp")));
+    assert!(desc.reduce(&mut state, rect, &key("PageUp"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.preferred_visual_col, Some(5));
-    assert!(desc.reduce(&mut state, rect, &key("PageDown")));
+    assert!(desc.reduce(&mut state, rect, &key("PageDown"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.preferred_visual_col, Some(5));
 
     // 横向移动清空 preferred_visual_col。
-    assert!(desc.reduce(&mut state, rect, &key("ArrowRight")));
+    assert!(desc.reduce(&mut state, rect, &key("ArrowRight"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.preferred_visual_col, None);
 
     // 再次建立 preferred_visual_col 后输入文本编辑也应清空。
-    assert!(desc.reduce(&mut state, rect, &key("ArrowUp")));
+    assert!(desc.reduce(&mut state, rect, &key("ArrowUp"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert!(state.preferred_visual_col.is_some());
     assert!(desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::TextInput("X".to_owned())
-    ));
+        &WidgetInputEvent::TextInput("X".to_owned()), &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert_eq!(state.preferred_visual_col, None);
 }
 
@@ -1408,25 +1408,25 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
     state.move_cursor_to(0, mid_col, false);
 
     // 首次 Home -> 跳当前视觉子行首；再按 Home -> 跳逻辑行首 0。
-    assert!(wrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert!(wrap_desc.reduce(&mut state, rect, &key("Home"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_col, subs[1].char_start);
-    assert!(wrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert!(wrap_desc.reduce(&mut state, rect, &key("Home"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_col, 0);
 
     // 回到第 1 条续行中间：首次 End -> 跳当前视觉子行尾；再按 End -> 跳逻辑行尾。
     state.move_cursor_to(0, mid_col, false);
-    assert!(wrap_desc.reduce(&mut state, rect, &key("End")));
+    assert!(wrap_desc.reduce(&mut state, rect, &key("End"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_col, subs[1].char_end);
-    assert!(wrap_desc.reduce(&mut state, rect, &key("End")));
+    assert!(wrap_desc.reduce(&mut state, rect, &key("End"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_col, long_line.chars().count());
 
     // 关闭软换行时，Home / End 直跳逻辑行首 / 尾。
     let unwrap_desc = wrap_desc.clone().with_wrap_mode(SoftWrapMode::Off);
     state.move_cursor_to(0, mid_col, false);
-    assert!(unwrap_desc.reduce(&mut state, rect, &key("Home")));
+    assert!(unwrap_desc.reduce(&mut state, rect, &key("Home"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_col, 0);
     state.move_cursor_to(0, mid_col, false);
-    assert!(unwrap_desc.reduce(&mut state, rect, &key("End")));
+    assert!(unwrap_desc.reduce(&mut state, rect, &key("End"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_col, long_line.chars().count());
 }
 
@@ -1464,8 +1464,8 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
             pos: p_start,
             click_count: 1,
             shift: false,
-        }
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert_eq!(state.cursor_line, 0);
     assert_eq!(state.cursor_col, subs[1].char_start + 3);
 
@@ -1477,13 +1477,13 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
     assert!(desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::PointerDrag { pos: p_end }
-    ));
+        &WidgetInputEvent::PointerDrag { pos: p_end }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!(desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::PointerUp { pos: p_end }
-    ));
+        &WidgetInputEvent::PointerUp { pos: p_end }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert_eq!(
         state.selection,
         Some(((0, subs[1].char_start + 3), (0, subs[2].char_start + 4)))
@@ -1753,8 +1753,8 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
         &WidgetInputEvent::ImePreedit {
             text: preedit_text.to_owned(),
             cursor: Some(preedit_text.len()),
-        },
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     let preedit_out = desc.emit_laid_out(
         702,
         rect,
@@ -1796,7 +1796,7 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
     );
 
     // 取消 IME 预编辑：平滑回退至原布局，无下划线残留且视口不向上跳动。
-    assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::ImeCancel));
+    assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::ImeCancel, &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(
         state.scroll_y, initial_scroll_y,
         "ImeCancel must not cause viewport jump"
@@ -1839,13 +1839,13 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
         &WidgetInputEvent::ImePreedit {
             text: preedit_text.to_owned(),
             cursor: Some(preedit_text.len()),
-        },
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!(desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::ImeCommit(preedit_text.to_owned()),
-    ));
+        &WidgetInputEvent::ImeCommit(preedit_text.to_owned()), &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!(state.source.contains(preedit_text));
     assert!(state.ime_preedit.is_none());
     assert!(
@@ -1918,8 +1918,8 @@ fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
     assert!(desc_same.reduce(
         &mut state_a,
         layout_rect,
-        &WidgetInputEvent::TextInput("Z".to_owned()),
-    ));
+        &WidgetInputEvent::TextInput("Z".to_owned()), &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     let _ = desc_same.emit_laid_out(
         819,
         layout_rect,
@@ -2105,7 +2105,7 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
         })
     };
     state.move_cursor_to(0, 2, false);
-    assert!(word_desc.reduce(&mut state, rect, &key("ArrowDown")));
+    assert!(word_desc.reduce(&mut state, rect, &key("ArrowDown"), &unbound_widgets::WidgetReduceCtx::default()).consumed);
     assert_eq!(state.cursor_line, 0);
     assert_eq!(state.cursor_col, word_subs[1].char_start + 2);
     assert_eq!(state.preferred_visual_col, Some(2));
@@ -2127,19 +2127,19 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
             pos: p_start,
             click_count: 1,
             shift: false,
-        }
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert_eq!(state.cursor_col, word_subs[1].char_start + 1);
     assert!(word_desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::PointerDrag { pos: p_end }
-    ));
+        &WidgetInputEvent::PointerDrag { pos: p_end }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!(word_desc.reduce(
         &mut state,
         rect,
-        &WidgetInputEvent::PointerUp { pos: p_end }
-    ));
+        &WidgetInputEvent::PointerUp { pos: p_end }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert_eq!(
         state.selection,
         Some((
@@ -2158,8 +2158,8 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
         &WidgetInputEvent::ImePreedit {
             text: preedit.to_owned(),
             cursor: Some(preedit.len()),
-        },
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     let ime_out = word_desc.emit_laid_out(
         902,
         rect,
@@ -2323,8 +2323,8 @@ fn read_only_prehighlighted_slice_skips_secondary_wrap_and_locks_horizontal_scro
         rect,
         &WidgetInputEvent::Wheel {
             delta: Vec2::new(-3.0, 0.0),
-        },
-    );
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed;
     assert!(!wheel_changed);
     assert_eq!(state.scroll_x, 0.0);
 

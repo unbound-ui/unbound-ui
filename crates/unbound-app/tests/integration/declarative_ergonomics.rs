@@ -953,10 +953,10 @@ fn test_controlled_checkbox_widget_uses_measured_intrinsic_width() {
                 ui.widget(
                     LONG_CHK_KEY,
                     RawNodeDesc::container(),
-                    WidgetSpec::Checkbox(CheckboxDesc::new(
+                    WidgetSpec::UiWidget(std::sync::Arc::new(CheckboxDesc::new(
                         Rect::ZERO,
                         "A sufficiently long controlled checkbox label exceeding 120px",
-                    )),
+                    ))),
                 );
             });
         }
@@ -1155,48 +1155,48 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                     row.widget(
                         BTN_SHORT,
                         RawNodeDesc::container(),
-                        WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "OK")),
+                        WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, "OK"))),
                     );
                     row.widget(
                         BTN_CJK,
                         RawNodeDesc::container(),
-                        WidgetSpec::Button(ButtonDesc::new(
+                        WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(
                             Rect::ZERO,
                             "超长中文按钮标签用于验证受控控件真实文本测量防截断回退验证", // lang-ok: CJK layout measurement regression fixture
-                        )),
+                        ))),
                     );
                 });
                 ui.row(9511, |row| {
                     row.widget(
                         CHK_CJK,
                         RawNodeDesc::container(),
-                        WidgetSpec::Checkbox(CheckboxDesc::new(
+                        WidgetSpec::UiWidget(std::sync::Arc::new(CheckboxDesc::new(
                             Rect::ZERO,
                             "启用完整多语言字符宽度实时测量与布局防截断回归校验", // lang-ok: CJK layout measurement regression fixture
-                        )),
+                        ))),
                     );
                 });
                 ui.row(9512, |row| {
                     row.widget(
                         SWI_CJK,
                         RawNodeDesc::container(),
-                        WidgetSpec::Switch(SwitchDesc::new(
+                        WidgetSpec::UiWidget(std::sync::Arc::new(SwitchDesc::new(
                             Rect::ZERO,
                             "开启受控开关长中文标题与状态说明自动宽度扩展", // lang-ok: CJK layout measurement regression fixture
-                        )),
+                        ))),
                     );
                 });
                 ui.row(9513, |row| {
                     row.widget(
                         SLD_CJK,
                         RawNodeDesc::container(),
-                        WidgetSpec::Slider(SliderDesc::new(
+                        WidgetSpec::UiWidget(std::sync::Arc::new(SliderDesc::new(
                             Rect::ZERO,
                             "长时间运行采样阈值与高精度平滑插值系数调节滑块扩展标签文案", // lang-ok: CJK layout measurement regression fixture
                             0.5,
                             0.0,
                             1.0,
-                        )),
+                        ))),
                     );
                 });
                 ui.row(9514, |row| {
@@ -1233,7 +1233,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                     row.widget(
                         ALT_CJK,
                         RawNodeDesc::container(),
-                        WidgetSpec::Alert(
+                        WidgetSpec::UiWidget(std::sync::Arc::new(
                             AlertDesc::new(
                                 Rect::ZERO,
                                 Severity::Warning,
@@ -1242,7 +1242,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                             .with_message(
                                 "当提示正文同样较长时，受控 Alert 应通过真实文本测量撑开宽度并保持双行高度。", // lang-ok: CJK layout measurement regression fixture
                             ),
-                        ),
+                        )),
                     );
                 });
             });
@@ -1354,12 +1354,12 @@ fn controlled_widget_specs_respect_explicit_rect_and_raw_node_size() {
                 ui.widget(
                     EXPLICIT_RECT_BTN,
                     RawNodeDesc::container(),
-                    WidgetSpec::Button(ButtonDesc::new(Rect::new(0.0, 0.0, 220.0, 40.0), "Go")),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::new(0.0, 0.0, 220.0, 40.0), "Go"))),
                 );
                 ui.widget(
                     EXPLICIT_NODE_SWI,
                     RawNodeDesc::container().size(260.0, 44.0),
-                    WidgetSpec::Switch(SwitchDesc::new(Rect::ZERO, "Sync")),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(SwitchDesc::new(Rect::ZERO, "Sync"))),
                 );
                 ui.widget(
                     EXPLICIT_RECT_BDG,

@@ -33,13 +33,13 @@ impl Application for LayoutApp {
                 row.widget(
                     21,
                     RawNodeDesc::container(),
-                    WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "Left")),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, "Left"))),
                 );
                 row.text(22, PROSE, TextStyle::sized(14.0));
                 row.widget(
                     23,
                     RawNodeDesc::container(),
-                    WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "Right")),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, "Right"))),
                 );
             });
             column.grid(30, &[Dim::fr(1.0), Dim::fr(2.0)], |grid| {
@@ -47,14 +47,14 @@ impl Application for LayoutApp {
                     cell.widget(
                         310,
                         RawNodeDesc::container(),
-                        WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "A")),
+                        WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, "A"))),
                     );
                 });
                 grid.container(32, RawNodeDesc::container(), |cell| {
                     cell.widget(
                         320,
                         RawNodeDesc::container(),
-                        WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "B")),
+                        WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, "B"))),
                     );
                 });
             });
@@ -163,14 +163,14 @@ impl Application for BoundaryApp {
                 card.widget(
                     101,
                     RawNodeDesc::container(),
-                    WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, label)),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, label))),
                 );
             });
             row.container(200, boundary_desc, |card| {
                 card.widget(
                     201,
                     RawNodeDesc::container(),
-                    WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "Static")),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, "Static"))),
                 );
             });
         });

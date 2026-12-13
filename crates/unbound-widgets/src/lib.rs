@@ -1218,7 +1218,10 @@ pub use drawer::{
     DRAWER_BLUR, DRAWER_RADIUS, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, drawer_rect,
     emit_drawer,
 };
-pub use ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetTickOutcome};
+pub use ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome, WidgetTickOutcome,
+};
 pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
 pub use form::{
     FORM_FIELD_GAP, FORM_INPUT_HEIGHT, FORM_LABEL_GAP, FORM_LINE, FORM_MESSAGE_GAP, FormDesc,
@@ -3375,12 +3378,23 @@ impl SceneCollector {
         self.focus_tree.push_node(node);
     }
 
-    /// 回放一组声明式 [`FocusEmit`] 指令，并自动兜底闭合未配对的局部作用域以防止污染后续兄弟节点。
-    fn replay_focus_emits(&mut self, emits: impl IntoIterator<Item = FocusEmit>) {
+    /// 回放一组声明式 [`FocusEmit`] 指令，并自动兜底闭合未配对的局部作用域以防止污染后续兄弟节点；
+    /// 若提供宿主键 `owner_key`，同时将全部子 [`FocusNode`] 与 [`FocusScope`] 标识写入 `hit_owners`。
+    fn replay_focus_emits(
+        &mut self,
+        owner_key: Option<u64>,
+        emits: impl IntoIterator<Item = FocusEmit>,
+    ) {
         let mut open_depth: usize = 0;
         for emit in emits {
             match emit {
                 FocusEmit::BeginScope(scope) => {
+                    if let Some(owner) = owner_key {
+                        let scope_raw = scope.id.as_focus_id().raw();
+                        if scope_raw != 0 {
+                            self.hit_owners.push((scope_raw, owner));
+                        }
+                    }
                     self.focus_tree.begin_scope(scope);
                     open_depth = open_depth.saturating_add(1);
                 }
@@ -3391,6 +3405,12 @@ impl SceneCollector {
                     }
                 }
                 FocusEmit::Node(node) => {
+                    if let Some(owner) = owner_key {
+                        let node_raw = node.id.raw();
+                        if node_raw != 0 {
+                            self.hit_owners.push((node_raw, owner));
+                        }
+                    }
                     self.focus_tree.push_node(node);
                 }
             }
@@ -4393,11 +4413,14 @@ impl SceneCollector {
             FocusEmit::EndScope => false,
         });
         if output.focusable && !root_emitted {
+            if span_key != 0 {
+                self.hit_owners.push((span_key, owner_key));
+            }
             self.focus_tree.push_node(
                 FocusNode::new(FocusId::new(span_key)).with_text_input(output.text_input_mode),
             );
         }
-        self.replay_focus_emits(output.focus_emits);
+        self.replay_focus_emits(Some(owner_key), output.focus_emits);
         let mut last_overlay_z = None;
         for overlay in output.overlays {
             let oz =
@@ -4770,13 +4793,14 @@ impl SceneCollector {
             && (!overlay.focus_emits.is_empty()
                 || overlay.kind == crate::overlay::OverlayKind::Modal);
         if wrap_overlay_scope {
+            self.hit_owners.push((overlay.key, owner_key));
             let mut scope = FocusScope::new(ScopeId::from_raw(overlay.key));
             if overlay.kind == crate::overlay::OverlayKind::Modal {
                 scope = scope.with_navigation(TabNavigationMode::Cycle);
             }
             self.focus_tree.begin_scope(scope);
         }
-        self.replay_focus_emits(overlay.focus_emits);
+        self.replay_focus_emits(Some(owner_key), overlay.focus_emits);
         if wrap_overlay_scope {
             self.focus_tree.end_scope();
         }

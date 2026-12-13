@@ -32,6 +32,7 @@ use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::shell::IconButtonDesc;
 use unbound_widgets::{
     AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome,
 };
 use unbound_world::NodeId;
 
@@ -325,11 +326,17 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
         self.inner.intrinsic_size(text_ctx)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        self.inner.reduce(state, rect, event)
+        self.inner.reduce(state, rect, event, ctx)
     }
 
     fn emit_laid_out(

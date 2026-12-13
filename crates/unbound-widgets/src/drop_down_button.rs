@@ -12,7 +12,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -357,24 +357,33 @@ impl UiWidget for DropDownButtonDesc {
         Vec2::new(w, h)
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerDown { .. } => {
-                state.toggle();
-                true
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { .. } => {
+                    state.toggle();
+                    true
+                }
+                WidgetInputEvent::KeyDown(chord) => {
+                    let key = match chord.key {
+                        KeyName::Named("Enter") => Some(DropDownButtonKey::Enter),
+                        KeyName::Named("Space") => Some(DropDownButtonKey::Space),
+                        KeyName::Named("ArrowDown") => Some(DropDownButtonKey::ArrowDown),
+                        KeyName::Named("Escape") => Some(DropDownButtonKey::Escape),
+                        _ => None,
+                    };
+                    key.is_some_and(|k| state.handle_key(k))
+                }
+                _ => false,
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                let key = match chord.key {
-                    KeyName::Named("Enter") => Some(DropDownButtonKey::Enter),
-                    KeyName::Named("Space") => Some(DropDownButtonKey::Space),
-                    KeyName::Named("ArrowDown") => Some(DropDownButtonKey::ArrowDown),
-                    KeyName::Named("Escape") => Some(DropDownButtonKey::Escape),
-                    _ => None,
-                };
-                key.is_some_and(|k| state.handle_key(k))
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

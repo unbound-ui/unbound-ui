@@ -79,7 +79,9 @@ pub use unbound_app::splash::{
     StartupHandle,
 };
 pub use unbound_widgets as widgets;
-pub use unbound_widgets::ergonomics::UiWidget;
+pub use unbound_widgets::ergonomics::{
+    UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+};
 pub use welcome::{
     DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
     DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT, NoopWelcomeHooks, WELCOME_CLOSE_BUTTON_KEY,

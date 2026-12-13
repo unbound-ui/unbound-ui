@@ -237,7 +237,7 @@ fn disabled_checkbox_reduce_ignores_pointer_down() {
     ] {
         let checkbox = desc().with_state(initial).with_disabled(true);
         let mut state = initial;
-        let changed = checkbox.reduce(&mut state, checkbox.rect, &event);
+        let changed = checkbox.reduce(&mut state, checkbox.rect, &event, &unbound_widgets::WidgetReduceCtx::default()).consumed;
         assert!(!changed, "disabled checkbox must not react to pointer down");
         assert_eq!(
             state, initial,

@@ -40,7 +40,7 @@ use crate::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
 use crate::text_input::TextInputVisual;
 use crate::workspace_chrome::WorkspaceTabColorGroupTag;
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
 };
 
 /// 浮层默认宽度（逻辑像素）。
@@ -775,8 +775,14 @@ impl UiWidget for TabActionsFlyoutWidget {
         Vec2::ZERO
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
-        false
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(

@@ -127,7 +127,7 @@ fn emit_node(
         if node.action.is_some() {
             let mut button = ButtonDesc::new(Rect::new(0.0, 0.0, 320.0, 28.0), &node.text);
             button.variant = ButtonVariant::Secondary;
-            view.widget(key, desc, WidgetSpec::Button(button));
+            view.widget(key, desc, WidgetSpec::UiWidget(std::sync::Arc::new(button)));
         } else {
             let size = if desc.font_size > 0.0 {
                 desc.font_size

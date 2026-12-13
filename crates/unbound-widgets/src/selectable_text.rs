@@ -15,7 +15,7 @@ use unbound_text::selection::merge_line_rects;
 use unbound_theme::Token;
 
 use crate::copy_button::NoticeCopyState;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, instance};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
@@ -932,46 +932,55 @@ impl UiWidget for SelectableTextDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        state.sync_text(&self.text);
-        let lines = self.layout_lines(rect);
-        match event {
-            WidgetInputEvent::PointerDown {
-                pos,
-                click_count,
-                shift,
-            } => {
-                if !rect.contains_point(*pos) {
-                    return state.clear_selection();
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            state.sync_text(&self.text);
+            let lines = self.layout_lines(rect);
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos,
+                    click_count,
+                    shift,
+                } => {
+                    if !rect.contains_point(*pos) {
+                        return WidgetReduceOutcome::from_consumed(state.clear_selection());
+                    }
+                    if *click_count >= 3 {
+                        state.select_all()
+                    } else if *click_count == 2 {
+                        let idx = hit_test_selectable_lines(&self.text, &lines, *pos);
+                        state.selection_mut().select_word_at(&self.text, idx)
+                    } else {
+                        let idx = hit_test_selectable_lines(&self.text, &lines, *pos);
+                        state.selection_mut().begin_drag(&self.text, idx, *shift)
+                    }
                 }
-                if *click_count >= 3 {
-                    state.select_all()
-                } else if *click_count == 2 {
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if !state.selection().is_dragging() {
+                        return WidgetReduceOutcome::ignored();
+                    }
                     let idx = hit_test_selectable_lines(&self.text, &lines, *pos);
-                    state.selection_mut().select_word_at(&self.text, idx)
-                } else {
-                    let idx = hit_test_selectable_lines(&self.text, &lines, *pos);
-                    state.selection_mut().begin_drag(&self.text, idx, *shift)
+                    state.selection_mut().update_drag(&self.text, idx)
                 }
-            }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if !state.selection().is_dragging() {
-                    return false;
-                }
-                let idx = hit_test_selectable_lines(&self.text, &lines, *pos);
-                state.selection_mut().update_drag(&self.text, idx)
-            }
-            WidgetInputEvent::PointerUp { .. } => state.selection_mut().end_drag(),
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt => state.select_all(),
-                KeyName::Char('c' | 'C') if chord.ctrl && !chord.alt => {
-                    state.queue_copy_selection().is_some()
-                }
-                KeyName::Named("Escape") => state.clear_selection(),
+                WidgetInputEvent::PointerUp { .. } => state.selection_mut().end_drag(),
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt => state.select_all(),
+                    KeyName::Char('c' | 'C') if chord.ctrl && !chord.alt => {
+                        state.queue_copy_selection().is_some()
+                    }
+                    KeyName::Named("Escape") => state.clear_selection(),
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -1024,8 +1033,8 @@ mod tests {
                 pos: Vec2::new(click_x, click_y),
                 click_count: 2,
                 shift: false,
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert_eq!(state.selected_text(), Some("beta_two"));
 
         // 三击全选跨行完整文本。
@@ -1036,8 +1045,8 @@ mod tests {
                 pos: Vec2::new(click_x, click_y),
                 click_count: 3,
                 shift: false,
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert_eq!(state.selected_text(), Some("alpha beta_two\ngamma delta"));
     }
 
@@ -1054,7 +1063,7 @@ mod tests {
             shift: false,
             meta: false,
         };
-        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_a)));
+        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_a), &crate::WidgetReduceCtx::default()).consumed);
         assert_eq!(state.selected_text(), Some("Sync complete"));
 
         let ctrl_c = KeyChord {
@@ -1064,7 +1073,7 @@ mod tests {
             shift: false,
             meta: false,
         };
-        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_c)));
+        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_c), &crate::WidgetReduceCtx::default()).consumed);
         assert_eq!(
             state.take_pending_clipboard_copy().as_deref(),
             Some("Sync complete")

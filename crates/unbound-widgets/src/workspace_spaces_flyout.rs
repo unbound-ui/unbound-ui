@@ -24,7 +24,7 @@ use crate::inline_editable_text::{
 };
 use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
 use crate::primitive::{glyphs, outlined, surface};
-use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
+use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
 
 /// 浮层默认宽度（逻辑像素）。
 pub const WORKSPACE_SPACES_FLYOUT_WIDTH: f32 = 340.0;
@@ -383,8 +383,14 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
         Vec2::ZERO
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
-        false
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(

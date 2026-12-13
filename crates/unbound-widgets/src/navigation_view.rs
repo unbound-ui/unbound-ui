@@ -26,7 +26,7 @@ use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
 use crate::primitive::{glyphs, outlined, surface};
@@ -3781,31 +3781,40 @@ impl UiWidget for NavigationViewDesc {
         Vec2::new(w, h)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut laid = self.clone();
-        laid.rect = rect;
-        state.sync_viewport(&laid, rect.width());
-        let layout = laid.compute_layout(state);
-        state.scroll_max =
-            (layout.menu_content_height - layout.menu_viewport_rect.height()).max(0.0);
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut laid = self.clone();
+            laid.rect = rect;
+            state.sync_viewport(&laid, rect.width());
+            let layout = laid.compute_layout(state);
+            state.scroll_max =
+                (layout.menu_content_height - layout.menu_viewport_rect.height()).max(0.0);
 
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                state.handle_pointer_down(&laid, &layout, *pos)
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    state.handle_pointer_down(&laid, &layout, *pos)
+                }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    state.handle_pointer_drag(&laid, &layout, *pos)
+                }
+                WidgetInputEvent::PointerUp { pos } => state.handle_pointer_up(*pos),
+                WidgetInputEvent::Wheel { delta } => state.scroll_by(-delta.y),
+                WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
+                WidgetInputEvent::TextInput(text) if state.search_focused => {
+                    state
+                        .reduce_search_text(TextInputEvent::Insert(text.clone()))
+                        .changed
+                }
+                _ => false,
             }
-            WidgetInputEvent::PointerDrag { pos } => {
-                state.handle_pointer_drag(&laid, &layout, *pos)
-            }
-            WidgetInputEvent::PointerUp { pos } => state.handle_pointer_up(*pos),
-            WidgetInputEvent::Wheel { delta } => state.scroll_by(-delta.y),
-            WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
-            WidgetInputEvent::TextInput(text) if state.search_focused => {
-                state
-                    .reduce_search_text(TextInputEvent::Insert(text.clone()))
-                    .changed
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

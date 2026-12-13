@@ -20,7 +20,7 @@ use unbound_theme::Token;
 
 use crate::badge::BadgeVariant;
 use crate::button::BUTTON_LAYER;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{glyphs, instance, outlined, outset_outline, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
@@ -430,9 +430,18 @@ impl UiWidget for IconButtonDesc {
         Vec2::new(s, s)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        // 吞掉按压事件以防止在标题栏内使用时误触发窗口拖拽。
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            // 吞掉按压事件以防止在标题栏内使用时误触发窗口拖拽。
+            matches!(event, WidgetInputEvent::PointerDown { .. })
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -811,8 +820,14 @@ impl UiWidget for FeatureCardDesc {
         Vec2::new(self.rect.width().max(240.0), self.rect.height().max(84.0))
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }))
     }
 
     fn emit_laid_out(

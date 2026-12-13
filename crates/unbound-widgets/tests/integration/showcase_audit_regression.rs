@@ -254,8 +254,8 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
             pos: trigger.center(),
             click_count: 1,
             shift: false,
-        },
-    );
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed;
     assert!(toggled);
     assert!(
         interactive.open,

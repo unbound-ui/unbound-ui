@@ -13,7 +13,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ButtonSize, ButtonVariant};
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -745,38 +745,47 @@ impl UiWidget for ToggleSplitButtonDesc {
         self.measure_size(text_ctx)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled {
-            return false;
-        }
-        let mut desc = self.clone();
-        desc.rect = rect;
-        let main_r = desc.main_rect();
-        let dropdown_r = desc.dropdown_rect();
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                if dropdown_r.contains_point(*pos) {
-                    state.toggle_menu();
-                    true
-                } else if main_r.contains_point(*pos) {
-                    state.toggle();
-                    true
-                } else {
-                    false
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
+            }
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let main_r = desc.main_rect();
+            let dropdown_r = desc.dropdown_rect();
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if dropdown_r.contains_point(*pos) {
+                        state.toggle_menu();
+                        true
+                    } else if main_r.contains_point(*pos) {
+                        state.toggle();
+                        true
+                    } else {
+                        false
+                    }
                 }
+                WidgetInputEvent::KeyDown(chord) => {
+                    let key = match chord.key {
+                        KeyName::Named("Enter") => Some(ToggleSplitKey::Enter),
+                        KeyName::Named("Space") => Some(ToggleSplitKey::Space),
+                        KeyName::Named("ArrowDown") => Some(ToggleSplitKey::ArrowDown),
+                        KeyName::Named("Escape") => Some(ToggleSplitKey::Escape),
+                        _ => None,
+                    };
+                    key.is_some_and(|k| state.handle_key(ToggleSplitPart::Primary, k))
+                }
+                _ => false,
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                let key = match chord.key {
-                    KeyName::Named("Enter") => Some(ToggleSplitKey::Enter),
-                    KeyName::Named("Space") => Some(ToggleSplitKey::Space),
-                    KeyName::Named("ArrowDown") => Some(ToggleSplitKey::ArrowDown),
-                    KeyName::Named("Escape") => Some(ToggleSplitKey::Escape),
-                    _ => None,
-                };
-                key.is_some_and(|k| state.handle_key(ToggleSplitPart::Primary, k))
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -1032,8 +1041,8 @@ mod tests {
             click_count: 1,
             shift: false,
         };
-        assert!(!disabled_desc.reduce(&mut state, rect, &main_click));
-        assert!(!disabled_desc.reduce(&mut state, rect, &drop_click));
+        assert!(!disabled_desc.reduce(&mut state, rect, &main_click, &crate::WidgetReduceCtx::default()).consumed);
+        assert!(!disabled_desc.reduce(&mut state, rect, &drop_click, &crate::WidgetReduceCtx::default()).consumed);
         assert!(!state.checked);
         assert!(!state.menu_open);
 

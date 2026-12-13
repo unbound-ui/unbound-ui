@@ -393,13 +393,13 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
     assert!(ac_desc.reduce(
         &mut ac_state,
         rect,
-        &WidgetInputEvent::KeyDown(KeyChord::named("ArrowDown"))
-    ));
+        &WidgetInputEvent::KeyDown(KeyChord::named("ArrowDown")), &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!(ac_desc.reduce(
         &mut ac_state,
         rect,
-        &WidgetInputEvent::KeyDown(KeyChord::named("Enter"))
-    ));
+        &WidgetInputEvent::KeyDown(KeyChord::named("Enter")), &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert_eq!(ac_state.query, "vkCmdDispatch");
     assert!(!ac_state.open);
 
@@ -432,7 +432,7 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
         table_rect,
         &WidgetInputEvent::Wheel {
             delta: Vec2::new(0.0, -2.0)
-        }
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert_eq!(table_state.first_row_index(table_desc.row_height, 10, 4), 2);
 }

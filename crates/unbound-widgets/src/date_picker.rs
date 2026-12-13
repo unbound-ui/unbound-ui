@@ -20,7 +20,7 @@ use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::IconDrawCommand;
 use crate::switch::CONTROL_LAYER;
-use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
+use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
 
 /// 日历显示的单元格总数（6 行 × 7 列）。
 pub const CALENDAR_CELLS: usize = 42;
@@ -1464,19 +1464,28 @@ impl UiWidget for DatePickerDesc {
         Vec2::new(self.rect.size.x.max(300.0), self.rect.size.y.max(336.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled {
-            return false;
-        }
-        let mut desc = self.clone();
-        desc.rect = rect;
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => state.handle_click(&desc, *pos),
-            WidgetInputEvent::PointerDrag { pos } => state.handle_hover(&desc, *pos),
-            WidgetInputEvent::Wheel { delta } => state.handle_wheel(delta.y),
-            WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
-            _ => false,
-        }
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
+            }
+            let mut desc = self.clone();
+            desc.rect = rect;
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => state.handle_click(&desc, *pos),
+                WidgetInputEvent::PointerDrag { pos } => state.handle_hover(&desc, *pos),
+                WidgetInputEvent::Wheel { delta } => state.handle_wheel(delta.y),
+                WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

@@ -11,7 +11,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::{ThemeLut, Token};
 
 use crate::primitive::instance;
-use crate::{ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
+use crate::{ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
 
 /// 默认标题栏高度（逻辑像素）。
 ///
@@ -452,16 +452,25 @@ impl UiWidget for WindowCaptionButton {
         Vec2::new(TITLE_BAR_CAPTION_WIDTH, self.height)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            // 消费 PointerDown 以阻止按压控制按钮时事件继续冒泡到标题栏根容器触发窗口拖拽。
-            WidgetInputEvent::PointerDown { .. } => true,
-            // 键盘聚焦态按下裸 Enter / Space 时消费并激活（不拦截带 Alt 修饰的 Alt+Space）。
-            WidgetInputEvent::KeyDown(chord) if !chord.ctrl && !chord.alt && !chord.meta => {
-                matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"))
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                // 消费 PointerDown 以阻止按压控制按钮时事件继续冒泡到标题栏根容器触发窗口拖拽。
+                WidgetInputEvent::PointerDown { .. } => true,
+                // 键盘聚焦态按下裸 Enter / Space 时消费并激活（不拦截带 Alt 修饰的 Alt+Space）。
+                WidgetInputEvent::KeyDown(chord) if !chord.ctrl && !chord.alt && !chord.meta => {
+                    matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"))
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -1496,14 +1505,14 @@ mod tests {
                 pos: rect.center(),
                 click_count: 1,
                 shift: false,
-            }
-        ));
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed);
         // 释放不得吞掉，`Router` 合成的 `Click` 还要继续冒泡给应用层做拦截判定。
         assert!(!button.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::PointerUp { pos: rect.center() }
-        ));
+            &WidgetInputEvent::PointerUp { pos: rect.center() }, &crate::WidgetReduceCtx::default()
+        ).consumed);
     }
 
     #[test]
@@ -1998,16 +2007,16 @@ mod tests {
         assert!(button.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter"))
-        ));
+            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter")), &crate::WidgetReduceCtx::default()
+        ).consumed);
         assert!(button.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Space"))
-        ));
+            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Space")), &crate::WidgetReduceCtx::default()
+        ).consumed);
         let mut alt_space = unbound_input::KeyChord::named("Space");
         alt_space.alt = true;
-        assert!(!button.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(alt_space)));
+        assert!(!button.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(alt_space), &crate::WidgetReduceCtx::default()).consumed);
 
         // 无键盘焦点时：focusable 为 true、不绘制焦点环、无障碍节点含 Click/Focus 与自定义标签。
         let idle = button.emit_laid_out(3, rect, ControlState::default(), &(), &mut font);

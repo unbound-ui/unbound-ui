@@ -20,7 +20,7 @@ use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 use unbound_theme::typography::geometry as theme_geo;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, surface, surface_colored};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
@@ -1058,20 +1058,29 @@ impl UiWidget for SettingsCardDesc {
         Vec2::new(w, self.intrinsic_height())
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled || !self.is_click_enabled {
-            return false;
-        }
-        match event {
-            WidgetInputEvent::PointerDown { .. } => {
-                state.activate();
-                true
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled || !self.is_click_enabled {
+                return WidgetReduceOutcome::ignored();
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                state.handle_key(chord.key, self.is_click_enabled, false)
+            match event {
+                WidgetInputEvent::PointerDown { .. } => {
+                    state.activate();
+                    true
+                }
+                WidgetInputEvent::KeyDown(chord) => {
+                    state.handle_key(chord.key, self.is_click_enabled, false)
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

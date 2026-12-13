@@ -12,7 +12,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -174,14 +174,23 @@ impl UiWidget for HyperlinkButtonDesc {
         Vec2::new(w, h)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerDown { .. } => true,
-            WidgetInputEvent::KeyDown(chord) => {
-                matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"))
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { .. } => true,
+                WidgetInputEvent::KeyDown(chord) => {
+                    matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"))
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

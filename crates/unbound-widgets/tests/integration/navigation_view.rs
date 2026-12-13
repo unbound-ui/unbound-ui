@@ -672,8 +672,8 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
             pos: below_thumb,
             click_count: 1,
             shift: false,
-        }
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     // 点击轨道底端直接跳转至底部最大偏移。
     assert!((state.scroll_offset - state.scroll_max).abs() < 0.5);
 
@@ -685,8 +685,8 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
             pos: above_thumb,
             click_count: 1,
             shift: false,
-        }
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert_eq!(state.scroll_offset, 0.0);
 
     // 5. 滑块拖拽：按下滑块 -> 向下拖到底 -> 释放。
@@ -697,8 +697,8 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
             pos: thumb_hit.bounds.center(),
             click_count: 1,
             shift: false,
-        }
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!(state.scrollbar_drag.is_some());
     assert!(overflow_desc.reduce(
         &mut state,
@@ -708,16 +708,16 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 thumb_hit.bounds.center().x,
                 track_hit.bounds.max().y + 500.0
             ),
-        }
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!((state.scroll_offset - state.scroll_max).abs() < 0.5);
     assert!(overflow_desc.reduce(
         &mut state,
         rect,
         &WidgetInputEvent::PointerUp {
             pos: thumb_hit.bounds.center(),
-        }
-    ));
+        }, &unbound_widgets::WidgetReduceCtx::default()
+    ).consumed);
     assert!(state.scrollbar_drag.is_none());
 
     // 6. ScrollBarVisibility::Hidden 抑制发射。

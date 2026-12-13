@@ -14,7 +14,7 @@ use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::{ThemeKind, ThemePreference, Token};
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, IconDrawCommand, PointerPhase, WidgetOutput};
@@ -356,25 +356,34 @@ impl UiWidget for ThemeModeToggleDesc {
         Vec2::new(w.max(h), h)
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.state.disabled {
-            return false;
-        }
-        match event {
-            // `WidgetInputEvent::PointerDown` 仅携带位置与连击数，主键过滤由 `unbound-app` 派发层保证。
-            WidgetInputEvent::PointerDown { .. } => {
-                *state = state.cycle_three_state();
-                true
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.state.disabled {
+                return WidgetReduceOutcome::ignored();
             }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("Enter") | KeyName::Char(' ') => {
+            match event {
+                // `WidgetInputEvent::PointerDown` 仅携带位置与连击数，主键过滤由 `unbound-app` 派发层保证。
+                WidgetInputEvent::PointerDown { .. } => {
                     *state = state.cycle_three_state();
                     true
                 }
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("Enter") | KeyName::Char(' ') => {
+                        *state = state.cycle_three_state();
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

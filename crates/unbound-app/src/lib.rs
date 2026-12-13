@@ -480,7 +480,9 @@ pub use unbound_platform::{
     MainLoopPhase, WindowBackdropMaterial, WindowCornerPreference,
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
-pub use unbound_widgets::ergonomics::UiWidget;
+pub use unbound_widgets::ergonomics::{
+    UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+};
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
 pub use unbound_widgets::{
     MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,
@@ -913,20 +915,66 @@ macro_rules! ui_key {
     ($discriminator:expr) => {{ $crate::KeyDiscriminator::into_u64($discriminator) }};
 }
 
+/// 受控地址栏描述符包装器：将外部传入的 [`unbound_widgets::AddressBarState`] 快照收口至统一 [`unbound_widgets::UiWidget`] 挂载管线。
+#[derive(Clone, Debug)]
+pub(crate) struct ControlledAddressBarWidget {
+    pub(crate) desc: unbound_widgets::AddressBarDesc,
+    pub(crate) external_state: Box<unbound_widgets::AddressBarState>,
+}
+
+impl unbound_widgets::UiWidget for ControlledAddressBarWidget {
+    type State = unbound_widgets::AddressBarState;
+
+    fn initial_state(&self) -> Self::State {
+        (*self.external_state).clone()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        *state = (*self.external_state).clone();
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2 {
+        self.desc.intrinsic_size(text_ctx)
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &unbound_widgets::WidgetInputEvent,
+        ctx: &unbound_widgets::WidgetReduceCtx,
+    ) -> unbound_widgets::WidgetReduceOutcome {
+        self.desc.reduce(state, rect, event, ctx)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    ) -> WidgetOutput {
+        self.desc
+            .emit_laid_out(node, rect, control, state, text_ctx)
+    }
+}
+
 /// [`unbound_widgets::UiWidget`] 的类型擦除 trait 对象适配器。
 pub trait ErasedUiWidget: Send + Sync + core::fmt::Debug {
     /// 返回底层具体控件类型的动态引用（供运行时执行外部纹理句柄解析等桥接操作）。
     fn as_any(&self) -> &dyn core::any::Any;
     /// 使用真实文本整形计算控件的固有尺寸。
     fn intrinsic_size_erased(&self, text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2;
-    /// 将输入事件直接 reduce 到局部控件状态。
+    /// 将输入事件直接 reduce 到局部控件状态，返回消费状态与可选语义意图。
     fn reduce_erased(
         &self,
         key: u64,
         rect: Rect,
         event: &unbound_widgets::WidgetInputEvent,
+        ctx: &unbound_widgets::WidgetReduceCtx,
         store: &mut WidgetStateStore,
-    ) -> bool;
+    ) -> unbound_widgets::WidgetReduceOutcome;
     /// 确保控件状态已在状态池中挂载/初始化。
     fn ensure_state_erased(&self, key: u64, store: &mut WidgetStateStore);
     /// 按时间增量与全局动效策略步进控件持久化状态（ADR-0107）。
@@ -971,10 +1019,11 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
         key: u64,
         rect: Rect,
         event: &unbound_widgets::WidgetInputEvent,
+        ctx: &unbound_widgets::WidgetReduceCtx,
         store: &mut WidgetStateStore,
-    ) -> bool {
+    ) -> unbound_widgets::WidgetReduceOutcome {
         let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
-        self.reduce(state, rect, event)
+        self.reduce(state, rect, event, ctx)
     }
 
     fn tick_erased(
@@ -6017,8 +6066,6 @@ fn build_custom_viewport_spec(
 pub enum WidgetSpec {
     /// 实现自动固有尺寸测量与发射的声明式 [`UiWidget`]。
     UiWidget(Arc<dyn ErasedUiWidget>),
-    /// 扁平按钮。其描述符矩形会被布局后的矩形替换。
-    Button(ButtonDesc),
     /// 由文本引擎测量的自动换行段落（支持自定义语义颜色令牌）。
     Text {
         /// 段落文本内容。
@@ -6119,12 +6166,6 @@ pub enum WidgetSpec {
     },
     /// 声明式表面材质容器底板（绘制期读取容器精确布局矩形并经 [`SurfaceChrome`] 统一解析，ADR-0085）。
     SurfaceChrome(unbound_widgets::SurfaceChrome),
-    /// 复选框控件。
-    Checkbox(CheckboxDesc),
-    /// 切换开关。
-    Switch(SwitchDesc),
-    /// 连续滑动条。
-    Slider(SliderDesc),
     /// 进度条或环形进度指示器。
     Progress {
         /// 描述符（矩形由布局结果替换）。
@@ -6136,8 +6177,6 @@ pub enum WidgetSpec {
     Badge(BadgeDesc),
     /// 细分割线。
     Divider(DividerDesc),
-    /// 状态提示横幅。
-    Alert(AlertDesc),
     /// 图像控件（支持图集层与异步资产解析）。
     Image(unbound_widgets::ImageDesc),
     /// 单图元程序化 SDF 网格控件（次/主两级解析抗锯齿网格线）。
@@ -6167,14 +6206,6 @@ pub enum WidgetSpec {
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
     /// 虚拟树形视图（装箱以压缩 `PendingWidget` 体积）。
     TreeView(Box<TreeViewSpec>),
-    /// 双模路径地址栏。
-    AddressBar {
-        /// 地址栏描述符。
-        desc: unbound_widgets::AddressBarDesc,
-        /// 地址栏交互状态快照。
-        /// 地址栏交互状态快照（装箱：状态含两套文本编辑核心，直接内联会让整个枚举膨胀近 600 字节）。
-        state: Box<unbound_widgets::AddressBarState>,
-    },
     /// 通用可拖拽调宽与列尾过滤表头控件（装箱以压缩 `PendingWidget` 体积）。
     ColumnHeaderBar(Box<ColumnHeaderBarSpec>),
     /// 停靠面板树。
@@ -8214,14 +8245,9 @@ impl<'a> ViewBuilder<'a> {
         };
         let intrinsic = match &spec {
             WidgetSpec::UiWidget(_) => None,
-            WidgetSpec::Button(button) => explicit_rect_size(button.rect),
-            WidgetSpec::Checkbox(cb) => explicit_rect_size(cb.rect),
-            WidgetSpec::Switch(sw) => explicit_rect_size(sw.rect),
-            WidgetSpec::Slider(sl) => explicit_rect_size(sl.rect),
             WidgetSpec::Progress { desc: pr, .. } => explicit_rect_size(pr.rect),
             WidgetSpec::Badge(badge) => explicit_rect_size(badge.rect),
             WidgetSpec::Divider(div) => explicit_rect_size(div.rect),
-            WidgetSpec::Alert(alert) => explicit_rect_size(alert.rect),
             WidgetSpec::Image(img) => (img.rect.width() > 0.0 || img.rect.height() > 0.0)
                 .then_some(Vec2::new(img.rect.width(), img.rect.height())),
             WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
@@ -8251,14 +8277,6 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::TreeView(spec) => (spec.desc.rect.width() > 0.0
                 && spec.desc.rect.height() > 0.0)
                 .then_some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height())),
-            WidgetSpec::AddressBar { desc, .. } => (desc.rect.width() > 0.0).then_some(Vec2::new(
-                desc.rect.width(),
-                if desc.rect.height() > 0.0 {
-                    desc.rect.height()
-                } else {
-                    unbound_widgets::ADDRESS_BAR_HEIGHT
-                },
-            )),
             WidgetSpec::ColumnHeaderBar(spec) => {
                 let desc = &spec.desc;
                 (desc.rect.width() > 0.0).then_some(Vec2::new(
@@ -9839,34 +9857,9 @@ impl<'a> ViewBuilder<'a> {
                         *z = surface_floor.saturating_add(rel).min(band_max);
                     }
                 }
-                WidgetSpec::Button(b) => {
-                    if z_base.saturating_add(b.z) < control_floor {
-                        b.z = control_floor.saturating_sub(z_base);
-                    }
-                }
-                WidgetSpec::Checkbox(c) => {
-                    if z_base.saturating_add(c.z) < control_floor {
-                        c.z = control_floor.saturating_sub(z_base);
-                    }
-                }
-                WidgetSpec::Switch(s) => {
-                    if z_base.saturating_add(s.z) < control_floor {
-                        s.z = control_floor.saturating_sub(z_base);
-                    }
-                }
-                WidgetSpec::Slider(s) => {
-                    if z_base.saturating_add(s.z) < control_floor {
-                        s.z = control_floor.saturating_sub(z_base);
-                    }
-                }
                 WidgetSpec::Badge(b) => {
                     if z_base.saturating_add(b.z) < control_floor {
                         b.z = control_floor.saturating_sub(z_base);
-                    }
-                }
-                WidgetSpec::Alert(a) => {
-                    if z_base.saturating_add(a.z) < control_floor {
-                        a.z = control_floor.saturating_sub(z_base);
                     }
                 }
                 WidgetSpec::Divider(d) => {
@@ -10055,10 +10048,10 @@ impl<'a> ViewBuilder<'a> {
         self.widget(
             key,
             node_desc,
-            WidgetSpec::AddressBar {
+            WidgetSpec::UiWidget(Arc::new(ControlledAddressBarWidget {
                 desc,
-                state: Box::new(state.clone()),
-            },
+                external_state: Box::new(state.clone()),
+            })),
         )
     }
 
@@ -19789,7 +19782,11 @@ impl<A: Application> AppRuntime<A> {
                 let chord = key.chord(modifiers);
                 let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
                 let mut store = self.widget_state.borrow_mut();
-                let consumed = widget.reduce_erased(focused_key, rect, &w_evt, &mut store);
+                let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(focused_key)
+                    .with_key_repeat(self.ctx.is_key_repeat());
+                let consumed = widget
+                    .reduce_erased(focused_key, rect, &w_evt, &reduce_ctx, &mut store)
+                    .consumed;
                 drop(store);
                 if consumed {
                     let _ = self.sync_form_binding(focused_key);
@@ -24209,18 +24206,6 @@ impl<A: Application> AppRuntime<A> {
             for entry in &self.pending {
                 let intrinsic = match &entry.spec {
                     WidgetSpec::UiWidget(w) => Some(w.intrinsic_size_erased(&mut text_ctx)),
-                    WidgetSpec::Button(b) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(b, &mut text_ctx))
-                    }
-                    WidgetSpec::Checkbox(cb) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(cb, &mut text_ctx))
-                    }
-                    WidgetSpec::Switch(sw) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(sw, &mut text_ctx))
-                    }
-                    WidgetSpec::Slider(sl) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(sl, &mut text_ctx))
-                    }
                     WidgetSpec::Progress { desc, .. } => Some(
                         unbound_widgets::UiWidget::intrinsic_size(desc, &mut text_ctx),
                     ),
@@ -24231,9 +24216,6 @@ impl<A: Application> AppRuntime<A> {
                         div,
                         &mut text_ctx,
                     )),
-                    WidgetSpec::Alert(al) => {
-                        Some(unbound_widgets::UiWidget::intrinsic_size(al, &mut text_ctx))
-                    }
                     WidgetSpec::TextInline { text, style, .. } => {
                         let font_scale = self.ctx.font_scale();
                         let scaled_size = (style.font_size * font_scale).max(1.0);
@@ -24301,16 +24283,6 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::TreeView(spec) => (spec.desc.rect.width() > 0.0
                         && spec.desc.rect.height() > 0.0)
                         .then_some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height())),
-                    WidgetSpec::AddressBar { desc, .. } => {
-                        (desc.rect.width() > 0.0).then_some(Vec2::new(
-                            desc.rect.width(),
-                            if desc.rect.height() > 0.0 {
-                                desc.rect.height()
-                            } else {
-                                unbound_widgets::ADDRESS_BAR_HEIGHT
-                            },
-                        ))
-                    }
                     WidgetSpec::ColumnHeaderBar(spec) => {
                         (spec.desc.rect.width() > 0.0).then_some(Vec2::new(
                             spec.desc.rect.width(),
@@ -26457,8 +26429,10 @@ impl<A: Application> AppRuntime<A> {
                                     pos: leave_pos,
                                 };
                                 let mut store = self.widget_state.borrow_mut();
+                                let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(prev_key);
                                 let changed = prev_widget
-                                    .reduce_erased(prev_key, prev_rect, &w_evt, &mut store);
+                                    .reduce_erased(prev_key, prev_rect, &w_evt, &reduce_ctx, &mut store)
+                                    .consumed;
                                 drop(store);
                                 if changed {
                                     if self.sync_form_binding(prev_key) {
@@ -26477,7 +26451,10 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&target_key).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerMove { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(target_key, rect, &w_evt, &mut store);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(target_key);
+                        let changed = widget
+                            .reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store)
+                            .consumed;
                         drop(store);
                         if changed {
                             if self.sync_form_binding(target_key) {
@@ -26650,6 +26627,7 @@ impl<A: Application> AppRuntime<A> {
                                     || widget.as_any().is::<unbound_widgets::CalloutDesc>()
                                     || widget.as_any().is::<unbound_widgets::GrowlDesc>()
                                     || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
+                                    || widget.as_any().is::<ControlledAddressBarWidget>()
                                     || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
                             if !skip_non_left_widget {
                                 let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
@@ -26658,8 +26636,11 @@ impl<A: Application> AppRuntime<A> {
                                     shift: self.current_modifiers.shift,
                                 };
                                 let mut store = self.widget_state.borrow_mut();
-                                let changed =
-                                    widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                                let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+                                    .with_sub_key((*target_key != owner_key).then_some(*target_key));
+                                let changed = widget
+                                    .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
+                                    .consumed;
                                 let pending_copy = Self::take_widget_pending_clipboard_copy(
                                     widget.as_ref(),
                                     owner_key,
@@ -26700,7 +26681,10 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(*node, rect, &w_evt, &mut store);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(*node);
+                        let changed = widget
+                            .reduce_erased(*node, rect, &w_evt, &reduce_ctx, &mut store)
+                            .consumed;
                         drop(store);
                         if changed {
                             self.force_rebuild = true;
@@ -26722,8 +26706,12 @@ impl<A: Application> AppRuntime<A> {
                         {
                             let w_evt =
                                 unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
+                            let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+                                .with_sub_key((*node != owner_key).then_some(*node));
                             let mut store = self.widget_state.borrow_mut();
-                            let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                            let changed = widget
+                                .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
+                                .consumed;
                             drop(store);
                             if changed {
                                 if self.sync_form_binding(owner_key) {
@@ -26741,8 +26729,12 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(owner_key) = self.resolve_mounted_widget_key(*node) {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+                            .with_sub_key((*node != owner_key).then_some(*node));
                         let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                        let changed = widget
+                            .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
+                            .consumed;
                         drop(store);
                         if changed {
                             let is_split_pane = self
@@ -26771,8 +26763,12 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerUp { pos: *pos };
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+                            .with_sub_key((*target_key != owner_key).then_some(*target_key));
                         let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                        let changed = widget
+                            .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
+                            .consumed;
                         drop(store);
                         if changed {
                             let is_split_pane = self
@@ -26800,8 +26796,11 @@ impl<A: Application> AppRuntime<A> {
             } => {
                 if let Some((rect, widget)) = self.mounted_widgets.get(target_key).cloned() {
                     let w_evt = unbound_widgets::WidgetInputEvent::Wheel { delta: *delta };
+                    let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(*target_key);
                     let mut store = self.widget_state.borrow_mut();
-                    let changed = widget.reduce_erased(*target_key, rect, &w_evt, &mut store);
+                    let changed = widget
+                        .reduce_erased(*target_key, rect, &w_evt, &reduce_ctx, &mut store)
+                        .consumed;
                     drop(store);
                     if changed {
                         if self.sync_form_binding(*target_key) {
@@ -26817,8 +26816,11 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(focused_key) = self.ctx.focused_raw() {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&focused_key).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::TextInput(text.clone());
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(focused_key);
                         let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(focused_key, rect, &w_evt, &mut store);
+                        let changed = widget
+                            .reduce_erased(focused_key, rect, &w_evt, &reduce_ctx, &mut store)
+                            .consumed;
                         drop(store);
                         if changed {
                             if self.sync_form_binding(focused_key) {
@@ -27025,9 +27027,18 @@ impl<A: Application> AppRuntime<A> {
                                     if !paste_text.is_empty() {
                                         let w_evt =
                                             unbound_widgets::WidgetInputEvent::Paste(paste_text);
+                                        let reduce_ctx =
+                                            unbound_widgets::WidgetReduceCtx::new(target_key);
                                         let mut store = self.widget_state.borrow_mut();
                                         let pasted = widget
-                                            .reduce_erased(target_key, rect, &w_evt, &mut store);
+                                            .reduce_erased(
+                                                target_key,
+                                                rect,
+                                                &w_evt,
+                                                &reduce_ctx,
+                                                &mut store,
+                                            )
+                                            .consumed;
                                         drop(store);
                                         if pasted {
                                             if self.sync_form_binding(target_key) {
@@ -27054,9 +27065,12 @@ impl<A: Application> AppRuntime<A> {
                         if !clipboard_handled {
                             let chord = key.chord(*modifiers);
                             let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+                            let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(target_key)
+                                .with_key_repeat(self.ctx.is_key_repeat());
                             let mut store = self.widget_state.borrow_mut();
-                            let changed =
-                                widget.reduce_erased(target_key, rect, &w_evt, &mut store);
+                            let changed = widget
+                                .reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store)
+                                .consumed;
                             let pending_copy = Self::take_widget_pending_clipboard_copy(
                                 widget.as_ref(),
                                 target_key,
@@ -27110,9 +27124,11 @@ impl<A: Application> AppRuntime<A> {
                             None
                         };
                         if let Some(w_evt) = w_evt {
+                            let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(focused_key);
                             let mut store = self.widget_state.borrow_mut();
-                            let changed =
-                                widget.reduce_erased(focused_key, rect, &w_evt, &mut store);
+                            let changed = widget
+                                .reduce_erased(focused_key, rect, &w_evt, &reduce_ctx, &mut store)
+                                .consumed;
                             drop(store);
                             if changed {
                                 if self.sync_form_binding(focused_key) {

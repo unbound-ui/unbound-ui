@@ -674,6 +674,8 @@ pub enum WidgetInputEvent {
     ImeCancel,
     /// 聚焦时按下的组合键。
     KeyDown(unbound_input::KeyChord),
+    /// 聚焦时释放的组合键。
+    KeyUp(unbound_input::KeyChord),
     /// 剪贴板粘贴文本（由宿主读取系统剪贴板后派发）。
     Paste(String),
 }
@@ -734,6 +736,109 @@ impl WidgetTickOutcome {
     }
 }
 
+
+/// 传递给 [`UiWidget::reduce`] 的只读路由与输入上下文。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WidgetReduceCtx {
+    /// 当前挂载宿主控件的稳定键。
+    pub host_key: u64,
+    /// 若事件源于复合控件内部子焦点或子热区，则携带该子节点的稳定键。
+    pub active_sub_key: Option<u64>,
+    /// 当前键盘事件是否属于操作系统按键连发（`repeat`）。
+    pub is_key_repeat: bool,
+}
+
+impl WidgetReduceCtx {
+    /// 构造仅指定宿主控件键的上下文。
+    #[must_use]
+    pub const fn new(host_key: u64) -> Self {
+        Self {
+            host_key,
+            active_sub_key: None,
+            is_key_repeat: false,
+        }
+    }
+
+    /// 指定当前命中的复合控件子键。
+    #[must_use]
+    pub const fn with_sub_key(mut self, sub_key: Option<u64>) -> Self {
+        self.active_sub_key = sub_key;
+        self
+    }
+
+    /// 标记当前按键事件是否为系统连发。
+    #[must_use]
+    pub const fn with_key_repeat(mut self, is_key_repeat: bool) -> Self {
+        self.is_key_repeat = is_key_repeat;
+        self
+    }
+}
+
+/// 控件在 [`UiWidget::reduce`] 中产出的单向语义意图，供运行时同源桥接业务绑定或标准事件。
+#[derive(Clone, Debug, PartialEq)]
+pub enum WidgetIntent {
+    /// 离散激活意图（可选携带复合控件内部被激活的子键）。
+    Activate {
+        /// 被激活的子控件键；`None` 表示宿主控件本身。
+        sub_key: Option<u64>,
+    },
+    /// 离散索引选择变更（如 `Select`、`Segmented`、`Pivot`、`Tabs`、`RadioButtons`）。
+    SelectIndex(usize),
+    /// 布尔开关或勾选状态切换（如 `Checkbox`、`Switch`、`ToggleButton`）。
+    Toggle(bool),
+    /// 连续数值变更（如 `Slider`、`NumberInput`）。
+    ValueChanged(f32),
+    /// 折叠或展开状态变更（如 `SettingsExpander`、`Expander`）。
+    Expanded(bool),
+}
+
+/// [`UiWidget::reduce`] 的归约结果，统一表达事件消费状态与可选语义意图。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WidgetReduceOutcome {
+    /// 当前控件是否消费了该输入事件（为 `true` 时阻止后续默认激活或冒泡）。
+    pub consumed: bool,
+    /// 控件产出的可选单向语义意图。
+    pub intent: Option<WidgetIntent>,
+}
+
+impl WidgetReduceOutcome {
+    /// 表示事件已消费且无额外语义意图。
+    #[must_use]
+    pub const fn consumed() -> Self {
+        Self {
+            consumed: true,
+            intent: None,
+        }
+    }
+
+    /// 表示事件未被消费且无语义意图。
+    #[must_use]
+    pub const fn ignored() -> Self {
+        Self {
+            consumed: false,
+            intent: None,
+        }
+    }
+
+    /// 表示事件已消费并附带指定语义意图。
+    #[must_use]
+    pub const fn with_intent(intent: WidgetIntent) -> Self {
+        Self {
+            consumed: true,
+            intent: Some(intent),
+        }
+    }
+
+    /// 按既有布尔消费语义构造结果（`true` 对应已消费、`false` 对应忽略）。
+    #[must_use]
+    pub const fn from_consumed(consumed: bool) -> Self {
+        Self {
+            consumed,
+            intent: None,
+        }
+    }
+}
+
 /// 统一的声明式控件契约，涵盖自动布局测量、文本排版、状态归约、时间步进与图元发射。
 pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
     /// 存储在 `WidgetStateStore` 中的持久化控件状态。
@@ -750,9 +855,15 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
     /// 使用 `text_ctx` 进行真实字体测量，计算控件的自然（固有）尺寸。
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2;
 
-    /// 在持久化状态上归约控件级输入事件，若状态发生变更则返回 `true`。
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
-        false
+    /// 在持久化状态上归约控件级输入事件，返回消费状态与可选语义意图。
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::ignored()
     }
 
     /// 按时间步长 `dt`（秒）与全局动效策略推进控件内部动画状态（默认空实现，保持零破坏）。
@@ -1041,10 +1152,19 @@ impl DividerDesc {
 impl UiWidget for ButtonDesc {
     type State = ();
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        // 按下按钮即吞掉事件：按钮是离散交互控件，按压绝不能再冒泡给祖先。
-        // 例如标题栏里的按钮若不吞掉按压，就会冒泡到标题栏根容器，连带拖走整个窗口。
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            // 按下按钮即吞掉事件：按钮是离散交互控件，按压绝不能再冒泡给祖先。
+            // 例如标题栏里的按钮若不吞掉按压，就会冒泡到标题栏根容器，连带拖走整个窗口。
+            matches!(event, WidgetInputEvent::PointerDown { .. })
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
@@ -1191,18 +1311,27 @@ impl UiWidget for CheckboxDesc {
         Vec2::new(w, h)
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled {
-            return false;
-        }
-        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
-            *state = match *state {
-                CheckState::Checked => CheckState::Unchecked,
-                CheckState::Unchecked | CheckState::Indeterminate => CheckState::Checked,
-            };
-            return true;
-        }
-        false
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
+            }
+            if matches!(event, WidgetInputEvent::PointerDown { .. }) {
+                *state = match *state {
+                    CheckState::Checked => CheckState::Unchecked,
+                    CheckState::Unchecked | CheckState::Indeterminate => CheckState::Checked,
+                };
+                return WidgetReduceOutcome::consumed();
+            }
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -1303,12 +1432,21 @@ impl UiWidget for SwitchDesc {
         Vec2::new(w, h)
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
-            *state = !*state;
-            return true;
-        }
-        false
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if matches!(event, WidgetInputEvent::PointerDown { .. }) {
+                *state = !*state;
+                return WidgetReduceOutcome::consumed();
+            }
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -1477,39 +1615,48 @@ impl UiWidget for SliderDesc {
         }
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } | WidgetInputEvent::PointerDrag { pos } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                *state = value_from_pointer(*pos, &desc);
-                true
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } | WidgetInputEvent::PointerDrag { pos } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    *state = value_from_pointer(*pos, &desc);
+                    true
+                }
+                WidgetInputEvent::KeyDown(chord) => {
+                    let key = match chord.key {
+                        KeyName::Named("ArrowLeft") => SliderKey::Left,
+                        KeyName::Named("ArrowRight") => SliderKey::Right,
+                        KeyName::Named("ArrowUp") => SliderKey::Up,
+                        KeyName::Named("ArrowDown") => SliderKey::Down,
+                        KeyName::Named("PageUp") => SliderKey::PageUp,
+                        KeyName::Named("PageDown") => SliderKey::PageDown,
+                        KeyName::Named("Home") => SliderKey::Home,
+                        KeyName::Named("End") => SliderKey::End,
+                        _ => return WidgetReduceOutcome::ignored(),
+                    };
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    desc.value = *state;
+                    let next = reduce_slider_key(&desc, key);
+                    *state = if desc.snap_points.is_empty() {
+                        next
+                    } else {
+                        desc.snap_value(next)
+                    };
+                    true
+                }
+                _ => false,
             }
-            WidgetInputEvent::KeyDown(chord) => {
-                let key = match chord.key {
-                    KeyName::Named("ArrowLeft") => SliderKey::Left,
-                    KeyName::Named("ArrowRight") => SliderKey::Right,
-                    KeyName::Named("ArrowUp") => SliderKey::Up,
-                    KeyName::Named("ArrowDown") => SliderKey::Down,
-                    KeyName::Named("PageUp") => SliderKey::PageUp,
-                    KeyName::Named("PageDown") => SliderKey::PageDown,
-                    KeyName::Named("Home") => SliderKey::Home,
-                    KeyName::Named("End") => SliderKey::End,
-                    _ => return false,
-                };
-                let mut desc = self.clone();
-                desc.rect = rect;
-                desc.value = *state;
-                let next = reduce_slider_key(&desc, key);
-                *state = if desc.snap_points.is_empty() {
-                    next
-                } else {
-                    desc.snap_value(next)
-                };
-                true
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -1592,159 +1739,168 @@ impl UiWidget for TextInputDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled {
-            return false;
-        }
-        if self.read_only {
-            // 只读输入框仍需吞掉按压：命中它即代表用户想在其中选择/复制文本，
-            // 绝不能让事件继续冒泡到标题栏根容器触发窗口拖拽。
-            return matches!(event, WidgetInputEvent::PointerDown { .. });
-        }
-        match event {
-            // 按下输入框时：若命中可清除输入框右侧清除按钮则清空内容；
-            // 否则按点击位置估算字符索引，支持单击定位、双击选词、三击全选，并吞掉事件防止触发标题栏拖拽。
-            WidgetInputEvent::PointerDown {
-                pos, click_count, ..
-            } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                if self.clearable
-                    && !state.text().is_empty()
-                    && desc.clear_rect().contains_point(*pos)
-                {
-                    // 复用「全选 + 退格」既有编辑通路清空内容，使清除动作同样进入撤销历史。
-                    state.select_all();
-                    let outcome = reduce_text_input(&desc, state, &TextInputEvent::Backspace);
-                    return outcome.changed;
-                }
-                let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
-                if *click_count >= 3 {
-                    let _ = reduce_text_input(&desc, state, &TextInputEvent::TripleClick);
-                } else if *click_count == 2 {
-                    let _ =
-                        reduce_text_input(&desc, state, &TextInputEvent::DoubleClick { offset });
-                } else {
-                    let _ =
-                        reduce_text_input(&desc, state, &TextInputEvent::PointerDown { offset });
-                }
-                true
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
             }
-            WidgetInputEvent::PointerDrag { pos } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
-                reduce_text_input(&desc, state, &TextInputEvent::PointerDrag { offset }).changed
+            if self.read_only {
+                // 只读输入框仍需吞掉按压：命中它即代表用户想在其中选择/复制文本，
+                // 绝不能让事件继续冒泡到标题栏根容器触发窗口拖拽。
+                return WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }));
             }
-            WidgetInputEvent::PointerUp { .. } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                reduce_text_input(&desc, state, &TextInputEvent::PointerUp).changed
-            }
-            WidgetInputEvent::TextInput(text) => {
-                let outcome = reduce_text_input(self, state, &TextInputEvent::Insert(text.clone()));
-                outcome.changed
-            }
-            WidgetInputEvent::Paste(text) => {
-                let outcome = reduce_text_input(self, state, &TextInputEvent::Paste(text.clone()));
-                outcome.changed
-            }
-            WidgetInputEvent::ImePreedit { text, cursor } => {
-                let outcome = reduce_text_input(
-                    self,
-                    state,
-                    &TextInputEvent::ImePreedit {
-                        text: text.clone(),
-                        cursor: *cursor,
-                    },
-                );
-                outcome.changed
-            }
-            WidgetInputEvent::ImeCommit(text) => {
-                let outcome = reduce_text_input(
-                    self,
-                    state,
-                    &TextInputEvent::ImeCommit { text: text.clone() },
-                );
-                outcome.changed
-            }
-            WidgetInputEvent::ImeCancel => {
-                reduce_text_input(self, state, &TextInputEvent::ImeCancel).changed
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                let ev = match chord.key {
-                    KeyName::Named("Backspace") => {
-                        if chord.ctrl {
-                            Some(TextInputEvent::DeleteWordBack)
-                        } else {
-                            Some(TextInputEvent::Backspace)
-                        }
-                    }
-                    KeyName::Named("Delete") => {
-                        if chord.ctrl {
-                            Some(TextInputEvent::DeleteWordForward)
-                        } else {
-                            Some(TextInputEvent::Delete)
-                        }
-                    }
-                    KeyName::Named("ArrowLeft") => {
-                        if chord.ctrl {
-                            Some(TextInputEvent::MoveWordLeft {
-                                extend: chord.shift,
-                            })
-                        } else {
-                            Some(TextInputEvent::MoveLeft {
-                                extend: chord.shift,
-                            })
-                        }
-                    }
-                    KeyName::Named("ArrowRight") => {
-                        if chord.ctrl {
-                            Some(TextInputEvent::MoveWordRight {
-                                extend: chord.shift,
-                            })
-                        } else {
-                            Some(TextInputEvent::MoveRight {
-                                extend: chord.shift,
-                            })
-                        }
-                    }
-                    KeyName::Named("Home") => Some(TextInputEvent::Home {
-                        extend: chord.shift,
-                    }),
-                    KeyName::Named("End") => Some(TextInputEvent::End {
-                        extend: chord.shift,
-                    }),
-                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                        Some(TextInputEvent::SelectAll)
-                    }
-                    KeyName::Char('z' | 'Z')
-                        if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
+            match event {
+                // 按下输入框时：若命中可清除输入框右侧清除按钮则清空内容；
+                // 否则按点击位置估算字符索引，支持单击定位、双击选词、三击全选，并吞掉事件防止触发标题栏拖拽。
+                WidgetInputEvent::PointerDown {
+                    pos, click_count, ..
+                } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    if self.clearable
+                        && !state.text().is_empty()
+                        && desc.clear_rect().contains_point(*pos)
                     {
-                        Some(TextInputEvent::Undo)
+                        // 复用「全选 + 退格」既有编辑通路清空内容，使清除动作同样进入撤销历史。
+                        state.select_all();
+                        let outcome = reduce_text_input(&desc, state, &TextInputEvent::Backspace);
+                        return WidgetReduceOutcome::from_consumed(outcome.changed);
                     }
-                    KeyName::Char('z' | 'Z')
-                        if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
-                    {
-                        Some(TextInputEvent::Redo)
+                    let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
+                    if *click_count >= 3 {
+                        let _ = reduce_text_input(&desc, state, &TextInputEvent::TripleClick);
+                    } else if *click_count == 2 {
+                        let _ =
+                            reduce_text_input(&desc, state, &TextInputEvent::DoubleClick { offset });
+                    } else {
+                        let _ =
+                            reduce_text_input(&desc, state, &TextInputEvent::PointerDown { offset });
                     }
-                    KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
-                        Some(TextInputEvent::Redo)
-                    }
-                    KeyName::Named("Enter") if !chord.ctrl && !chord.alt && !chord.meta => {
-                        Some(TextInputEvent::Submit)
-                    }
-                    _ => None,
-                };
-                if let Some(input_ev) = ev {
-                    let outcome = reduce_text_input(self, state, &input_ev);
-                    outcome.changed || outcome.submitted
-                } else {
-                    false
+                    true
                 }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
+                    reduce_text_input(&desc, state, &TextInputEvent::PointerDrag { offset }).changed
+                }
+                WidgetInputEvent::PointerUp { .. } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    reduce_text_input(&desc, state, &TextInputEvent::PointerUp).changed
+                }
+                WidgetInputEvent::TextInput(text) => {
+                    let outcome = reduce_text_input(self, state, &TextInputEvent::Insert(text.clone()));
+                    outcome.changed
+                }
+                WidgetInputEvent::Paste(text) => {
+                    let outcome = reduce_text_input(self, state, &TextInputEvent::Paste(text.clone()));
+                    outcome.changed
+                }
+                WidgetInputEvent::ImePreedit { text, cursor } => {
+                    let outcome = reduce_text_input(
+                        self,
+                        state,
+                        &TextInputEvent::ImePreedit {
+                            text: text.clone(),
+                            cursor: *cursor,
+                        },
+                    );
+                    outcome.changed
+                }
+                WidgetInputEvent::ImeCommit(text) => {
+                    let outcome = reduce_text_input(
+                        self,
+                        state,
+                        &TextInputEvent::ImeCommit { text: text.clone() },
+                    );
+                    outcome.changed
+                }
+                WidgetInputEvent::ImeCancel => {
+                    reduce_text_input(self, state, &TextInputEvent::ImeCancel).changed
+                }
+                WidgetInputEvent::KeyDown(chord) => {
+                    let ev = match chord.key {
+                        KeyName::Named("Backspace") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::DeleteWordBack)
+                            } else {
+                                Some(TextInputEvent::Backspace)
+                            }
+                        }
+                        KeyName::Named("Delete") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::DeleteWordForward)
+                            } else {
+                                Some(TextInputEvent::Delete)
+                            }
+                        }
+                        KeyName::Named("ArrowLeft") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::MoveWordLeft {
+                                    extend: chord.shift,
+                                })
+                            } else {
+                                Some(TextInputEvent::MoveLeft {
+                                    extend: chord.shift,
+                                })
+                            }
+                        }
+                        KeyName::Named("ArrowRight") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::MoveWordRight {
+                                    extend: chord.shift,
+                                })
+                            } else {
+                                Some(TextInputEvent::MoveRight {
+                                    extend: chord.shift,
+                                })
+                            }
+                        }
+                        KeyName::Named("Home") => Some(TextInputEvent::Home {
+                            extend: chord.shift,
+                        }),
+                        KeyName::Named("End") => Some(TextInputEvent::End {
+                            extend: chord.shift,
+                        }),
+                        KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                            Some(TextInputEvent::SelectAll)
+                        }
+                        KeyName::Char('z' | 'Z')
+                            if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
+                        {
+                            Some(TextInputEvent::Undo)
+                        }
+                        KeyName::Char('z' | 'Z')
+                            if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
+                        {
+                            Some(TextInputEvent::Redo)
+                        }
+                        KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
+                            Some(TextInputEvent::Redo)
+                        }
+                        KeyName::Named("Enter") if !chord.ctrl && !chord.alt && !chord.meta => {
+                            Some(TextInputEvent::Submit)
+                        }
+                        _ => None,
+                    };
+                    if let Some(input_ev) = ev {
+                        let outcome = reduce_text_input(self, state, &input_ev);
+                        outcome.changed || outcome.submitted
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -1880,37 +2036,46 @@ impl UiWidget for SelectDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerDown { .. } => {
-                // 只负责开合：真正的选项切换发生在应用渲染的下拉列表里。
-                // 旧实现在按下时顺手把选中项跳到下一项，于是「点一下输入框」
-                // 会悄悄改掉用户的设置——这既不是 WinUI 的行为，也没法承载
-                // 「打开列表 → 选中某一项 → 应用变更」这条标准链路。
-                state.open = !state.open;
-                true
-            }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("ArrowDown") | KeyName::Named("ArrowRight") => {
-                    self.clone().step_selection(state, true);
-                    true
-                }
-                KeyName::Named("ArrowUp") | KeyName::Named("ArrowLeft") => {
-                    self.clone().step_selection(state, false);
-                    true
-                }
-                KeyName::Named("Enter") | KeyName::Named("Space") => {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { .. } => {
+                    // 只负责开合：真正的选项切换发生在应用渲染的下拉列表里。
+                    // 旧实现在按下时顺手把选中项跳到下一项，于是「点一下输入框」
+                    // 会悄悄改掉用户的设置——这既不是 WinUI 的行为，也没法承载
+                    // 「打开列表 → 选中某一项 → 应用变更」这条标准链路。
                     state.open = !state.open;
                     true
                 }
-                KeyName::Named("Escape") if state.open => {
-                    state.close();
-                    true
-                }
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("ArrowDown") | KeyName::Named("ArrowRight") => {
+                        self.clone().step_selection(state, true);
+                        true
+                    }
+                    KeyName::Named("ArrowUp") | KeyName::Named("ArrowLeft") => {
+                        self.clone().step_selection(state, false);
+                        true
+                    }
+                    KeyName::Named("Enter") | KeyName::Named("Space") => {
+                        state.open = !state.open;
+                        true
+                    }
+                    KeyName::Named("Escape") if state.open => {
+                        state.close();
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -2291,19 +2456,28 @@ impl UiWidget for AlertDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        if let WidgetInputEvent::PointerDown { pos, .. } = event
-            && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
-        {
-            let _ = state.queue_copy(desc.copy_text());
-            return true;
-        }
-        let full_text = desc.copy_text();
-        let content_r = desc.content_rect();
-        let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
-        crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            if let WidgetInputEvent::PointerDown { pos, .. } = event
+                && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
+            {
+                let _ = state.queue_copy(desc.copy_text());
+                return WidgetReduceOutcome::consumed();
+            }
+            let full_text = desc.copy_text();
+            let content_r = desc.content_rect();
+            let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
+            crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -2477,46 +2651,55 @@ impl UiWidget for DataGridDesc {
         Vec2::new(self.rect.width().max(280.0), self.rect.height().max(160.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                for r in 0..desc.visible_rows() {
-                    for c in 0..desc.visible_cols() {
-                        if desc.cell_rect(r, c).contains_point(*pos) {
-                            state.select_cell(r + desc.row_offset, c);
-                            return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    for r in 0..desc.visible_rows() {
+                        for c in 0..desc.visible_cols() {
+                            if desc.cell_rect(r, c).contains_point(*pos) {
+                                state.select_cell(r + desc.row_offset, c);
+                                return WidgetReduceOutcome::consumed();
+                            }
                         }
                     }
+                    false
                 }
-                false
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                let rows = self.visible_rows().max(1);
-                let cols = self.visible_cols().max(1);
-                match chord.key {
-                    KeyName::Named("ArrowUp") => {
-                        state.move_cell(-1, 0, rows, cols);
-                        true
+                WidgetInputEvent::KeyDown(chord) => {
+                    let rows = self.visible_rows().max(1);
+                    let cols = self.visible_cols().max(1);
+                    match chord.key {
+                        KeyName::Named("ArrowUp") => {
+                            state.move_cell(-1, 0, rows, cols);
+                            true
+                        }
+                        KeyName::Named("ArrowDown") => {
+                            state.move_cell(1, 0, rows, cols);
+                            true
+                        }
+                        KeyName::Named("ArrowLeft") => {
+                            state.move_cell(0, -1, rows, cols);
+                            true
+                        }
+                        KeyName::Named("ArrowRight") => {
+                            state.move_cell(0, 1, rows, cols);
+                            true
+                        }
+                        _ => false,
                     }
-                    KeyName::Named("ArrowDown") => {
-                        state.move_cell(1, 0, rows, cols);
-                        true
-                    }
-                    KeyName::Named("ArrowLeft") => {
-                        state.move_cell(0, -1, rows, cols);
-                        true
-                    }
-                    KeyName::Named("ArrowRight") => {
-                        state.move_cell(0, 1, rows, cols);
-                        true
-                    }
-                    _ => false,
                 }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -3242,297 +3425,306 @@ impl UiWidget for CodeEditorDesc {
         Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let read_only = self.read_only || state.read_only;
-        if let Some(strategy) = self.wrap_mode.strategy() {
-            state.set_wrap_strategy(strategy);
-        }
-        let wrap_enabled = self.wrap_mode.is_enabled();
-        let word_wrap = wrap_enabled && !self.uses_read_only_prehighlighted_slice();
-        let wrap_max_cols = |state: &CodeEditorState| -> usize {
-            self.effective_wrap_max_cols(rect.width(), state.line_count())
-        };
-        let ensure_visible = |state: &mut CodeEditorState| {
-            if word_wrap {
-                let max_cols = wrap_max_cols(state);
-                state.ensure_cursor_visible_wrapped(rect, max_cols);
-            } else {
-                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
-                state.ensure_cursor_visible_with_gutter(rect, gutter_w);
-                if wrap_enabled {
-                    state.scroll_x = 0.0;
-                }
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let read_only = self.read_only || state.read_only;
+            if let Some(strategy) = self.wrap_mode.strategy() {
+                state.set_wrap_strategy(strategy);
             }
-        };
-        match event {
-            WidgetInputEvent::PointerDown {
-                pos,
-                click_count,
-                shift,
-            } => {
-                let _ = state.cancel_ime();
-                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
-                let (line, col, trailing) = if word_wrap {
-                    let max_cols = wrap_max_cols(state);
-                    state.hit_test_wrapped_with_gutter(rect, *pos, gutter_w, max_cols)
-                } else {
-                    let (l, c) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
-                    (l, c, false)
-                };
-                if *click_count >= 3 {
-                    state.select_line(line);
-                    state.drag_selecting = false;
-                    state.drag_anchor = None;
-                } else if *click_count == 2 {
-                    state.select_word_at(line, col);
-                    state.drag_selecting = false;
-                    state.drag_anchor = None;
-                } else {
-                    state.move_cursor_to(line, col, *shift);
-                    state.cursor_wrap_end = trailing;
-                    state.drag_selecting = true;
-                    state.drag_anchor = if *shift {
-                        state.selection.map(|(a, _)| a).or(Some((line, col)))
-                    } else {
-                        Some((line, col))
-                    };
-                }
-                ensure_visible(state);
-                true
-            }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if !state.drag_selecting {
-                    return false;
-                }
-                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
-                let (line, col, trailing) = if word_wrap {
-                    let max_cols = wrap_max_cols(state);
-                    state.hit_test_wrapped_with_gutter(rect, *pos, gutter_w, max_cols)
-                } else {
-                    let (l, c) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
-                    (l, c, false)
-                };
-                let anchor = state
-                    .drag_anchor
-                    .unwrap_or((state.cursor_line, state.cursor_col));
-                state.cursor_line = line;
-                state.cursor_col = col;
-                state.cursor_wrap_end = trailing;
-                state.preferred_visual_col = None;
-                state.selection = if anchor == (line, col) {
-                    None
-                } else {
-                    Some((anchor, (line, col)))
-                };
-                ensure_visible(state);
-                true
-            }
-            WidgetInputEvent::PointerUp { .. } => {
-                if state.drag_selecting {
-                    state.drag_selecting = false;
-                    state.drag_anchor = None;
-                    true
-                } else {
-                    false
-                }
-            }
-            WidgetInputEvent::Wheel { delta } => {
-                let prev_x = state.scroll_x;
-                let prev_y = state.scroll_y;
+            let wrap_enabled = self.wrap_mode.is_enabled();
+            let word_wrap = wrap_enabled && !self.uses_read_only_prehighlighted_slice();
+            let wrap_max_cols = |state: &CodeEditorState| -> usize {
+                self.effective_wrap_max_cols(rect.width(), state.line_count())
+            };
+            let ensure_visible = |state: &mut CodeEditorState| {
                 if word_wrap {
-                    state.scroll_x = 0.0;
-                    if delta.y.abs() > 1e-4 {
-                        let max_cols = wrap_max_cols(state);
-                        state.scroll_by_lines_wrapped(-delta.y * 3.0, rect.height(), max_cols);
-                    }
+                    let max_cols = wrap_max_cols(state);
+                    state.ensure_cursor_visible_wrapped(rect, max_cols);
                 } else {
-                    if delta.y.abs() > 1e-4 {
-                        state.scroll_by_lines(-delta.y * 3.0, rect.height());
-                    }
+                    let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                    state.ensure_cursor_visible_with_gutter(rect, gutter_w);
                     if wrap_enabled {
                         state.scroll_x = 0.0;
-                    } else if delta.x.abs() > 1e-4 {
-                        let eff_font = state.font_size * crate::sanitize_widget_zoom(state.zoom);
-                        state.scroll_by_x(-delta.x * monospace_col_advance(eff_font) * 4.0);
                     }
                 }
-                (state.scroll_x - prev_x).abs() > 1e-4 || (state.scroll_y - prev_y).abs() > 1e-4
-            }
-            WidgetInputEvent::TextInput(text) => {
-                if read_only || text.is_empty() {
-                    return false;
-                }
-                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-                if normalized
-                    .chars()
-                    .all(|c| c.is_control() && c != '\n' && c != '\t')
-                {
-                    return false;
-                }
-                let changed = state.insert_text(&normalized);
-                if changed {
-                    ensure_visible(state);
-                }
-                changed
-            }
-            WidgetInputEvent::ImePreedit { text, cursor } => {
-                if read_only {
-                    return false;
-                }
-                let changed = state.set_ime_preedit(text.clone(), cursor.map(|c| (c, c)));
-                if changed {
-                    ensure_visible(state);
-                }
-                changed
-            }
-            WidgetInputEvent::ImeCommit(text) => {
-                if read_only {
-                    return false;
-                }
-                let changed = state.commit_ime(text);
-                if changed {
-                    ensure_visible(state);
-                }
-                changed
-            }
-            WidgetInputEvent::ImeCancel => state.cancel_ime(),
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("ArrowLeft") => {
-                    state.move_left(chord.shift);
-                    ensure_visible(state);
-                    true
-                }
-                KeyName::Named("ArrowRight") => {
-                    state.move_right(chord.shift);
-                    ensure_visible(state);
-                    true
-                }
-                KeyName::Named("ArrowUp") => {
-                    if word_wrap {
+            };
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos,
+                    click_count,
+                    shift,
+                } => {
+                    let _ = state.cancel_ime();
+                    let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                    let (line, col, trailing) = if word_wrap {
                         let max_cols = wrap_max_cols(state);
-                        state.move_up_wrapped(max_cols, chord.shift);
+                        state.hit_test_wrapped_with_gutter(rect, *pos, gutter_w, max_cols)
                     } else {
-                        state.move_up(chord.shift);
+                        let (l, c) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
+                        (l, c, false)
+                    };
+                    if *click_count >= 3 {
+                        state.select_line(line);
+                        state.drag_selecting = false;
+                        state.drag_anchor = None;
+                    } else if *click_count == 2 {
+                        state.select_word_at(line, col);
+                        state.drag_selecting = false;
+                        state.drag_anchor = None;
+                    } else {
+                        state.move_cursor_to(line, col, *shift);
+                        state.cursor_wrap_end = trailing;
+                        state.drag_selecting = true;
+                        state.drag_anchor = if *shift {
+                            state.selection.map(|(a, _)| a).or(Some((line, col)))
+                        } else {
+                            Some((line, col))
+                        };
                     }
                     ensure_visible(state);
                     true
                 }
-                KeyName::Named("ArrowDown") => {
-                    if word_wrap {
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if !state.drag_selecting {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                    let (line, col, trailing) = if word_wrap {
                         let max_cols = wrap_max_cols(state);
-                        state.move_down_wrapped(max_cols, chord.shift);
+                        state.hit_test_wrapped_with_gutter(rect, *pos, gutter_w, max_cols)
                     } else {
-                        state.move_down(chord.shift);
-                    }
+                        let (l, c) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
+                        (l, c, false)
+                    };
+                    let anchor = state
+                        .drag_anchor
+                        .unwrap_or((state.cursor_line, state.cursor_col));
+                    state.cursor_line = line;
+                    state.cursor_col = col;
+                    state.cursor_wrap_end = trailing;
+                    state.preferred_visual_col = None;
+                    state.selection = if anchor == (line, col) {
+                        None
+                    } else {
+                        Some((anchor, (line, col)))
+                    };
                     ensure_visible(state);
                     true
                 }
-                KeyName::Named("Home") => {
-                    if word_wrap {
-                        let max_cols = wrap_max_cols(state);
-                        state.move_line_start_wrapped(max_cols, chord.shift);
-                    } else {
-                        state.move_line_start(chord.shift);
-                    }
-                    ensure_visible(state);
-                    true
-                }
-                KeyName::Named("End") => {
-                    if word_wrap {
-                        let max_cols = wrap_max_cols(state);
-                        state.move_line_end_wrapped(max_cols, chord.shift);
-                    } else {
-                        state.move_line_end(chord.shift);
-                    }
-                    ensure_visible(state);
-                    true
-                }
-                KeyName::Named("PageUp") => {
-                    if word_wrap {
-                        let max_cols = wrap_max_cols(state);
-                        state.page_up_wrapped(rect.height(), max_cols, chord.shift);
-                    } else {
-                        state.page_up(rect.height(), chord.shift);
-                    }
-                    ensure_visible(state);
-                    true
-                }
-                KeyName::Named("PageDown") => {
-                    if word_wrap {
-                        let max_cols = wrap_max_cols(state);
-                        state.page_down_wrapped(rect.height(), max_cols, chord.shift);
-                    } else {
-                        state.page_down(rect.height(), chord.shift);
-                    }
-                    ensure_visible(state);
-                    true
-                }
-                KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                    state.select_all();
-                    true
-                }
-                KeyName::Named("Enter") => {
-                    if !read_only && state.insert_text("\n") {
-                        ensure_visible(state);
+                WidgetInputEvent::PointerUp { .. } => {
+                    if state.drag_selecting {
+                        state.drag_selecting = false;
+                        state.drag_anchor = None;
                         true
                     } else {
                         false
                     }
                 }
-                KeyName::Named("Tab") => {
-                    if !read_only && state.insert_text("    ") {
+                WidgetInputEvent::Wheel { delta } => {
+                    let prev_x = state.scroll_x;
+                    let prev_y = state.scroll_y;
+                    if word_wrap {
+                        state.scroll_x = 0.0;
+                        if delta.y.abs() > 1e-4 {
+                            let max_cols = wrap_max_cols(state);
+                            state.scroll_by_lines_wrapped(-delta.y * 3.0, rect.height(), max_cols);
+                        }
+                    } else {
+                        if delta.y.abs() > 1e-4 {
+                            state.scroll_by_lines(-delta.y * 3.0, rect.height());
+                        }
+                        if wrap_enabled {
+                            state.scroll_x = 0.0;
+                        } else if delta.x.abs() > 1e-4 {
+                            let eff_font = state.font_size * crate::sanitize_widget_zoom(state.zoom);
+                            state.scroll_by_x(-delta.x * monospace_col_advance(eff_font) * 4.0);
+                        }
+                    }
+                    (state.scroll_x - prev_x).abs() > 1e-4 || (state.scroll_y - prev_y).abs() > 1e-4
+                }
+                WidgetInputEvent::TextInput(text) => {
+                    if read_only || text.is_empty() {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                    if normalized
+                        .chars()
+                        .all(|c| c.is_control() && c != '\n' && c != '\t')
+                    {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let changed = state.insert_text(&normalized);
+                    if changed {
+                        ensure_visible(state);
+                    }
+                    changed
+                }
+                WidgetInputEvent::ImePreedit { text, cursor } => {
+                    if read_only {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let changed = state.set_ime_preedit(text.clone(), cursor.map(|c| (c, c)));
+                    if changed {
+                        ensure_visible(state);
+                    }
+                    changed
+                }
+                WidgetInputEvent::ImeCommit(text) => {
+                    if read_only {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let changed = state.commit_ime(text);
+                    if changed {
+                        ensure_visible(state);
+                    }
+                    changed
+                }
+                WidgetInputEvent::ImeCancel => state.cancel_ime(),
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("ArrowLeft") => {
+                        state.move_left(chord.shift);
                         ensure_visible(state);
                         true
-                    } else {
-                        false
                     }
-                }
-                KeyName::Named("Backspace") => {
-                    if !read_only && state.backspace() {
+                    KeyName::Named("ArrowRight") => {
+                        state.move_right(chord.shift);
                         ensure_visible(state);
                         true
-                    } else {
-                        false
                     }
-                }
-                KeyName::Named("Delete") => {
-                    if !read_only && state.delete_forward() {
+                    KeyName::Named("ArrowUp") => {
+                        if word_wrap {
+                            let max_cols = wrap_max_cols(state);
+                            state.move_up_wrapped(max_cols, chord.shift);
+                        } else {
+                            state.move_up(chord.shift);
+                        }
                         ensure_visible(state);
                         true
-                    } else {
-                        false
                     }
-                }
-                KeyName::Char('z' | 'Z')
-                    if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
-                {
-                    if !read_only && state.undo() {
+                    KeyName::Named("ArrowDown") => {
+                        if word_wrap {
+                            let max_cols = wrap_max_cols(state);
+                            state.move_down_wrapped(max_cols, chord.shift);
+                        } else {
+                            state.move_down(chord.shift);
+                        }
                         ensure_visible(state);
                         true
-                    } else {
-                        false
                     }
-                }
-                KeyName::Char('z' | 'Z')
-                    if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
-                {
-                    if !read_only && state.redo() {
+                    KeyName::Named("Home") => {
+                        if word_wrap {
+                            let max_cols = wrap_max_cols(state);
+                            state.move_line_start_wrapped(max_cols, chord.shift);
+                        } else {
+                            state.move_line_start(chord.shift);
+                        }
                         ensure_visible(state);
                         true
-                    } else {
-                        false
                     }
-                }
-                KeyName::Char('y' | 'Y')
-                    if !read_only && chord.ctrl && !chord.alt && !chord.meta && state.redo() =>
-                {
-                    ensure_visible(state);
-                    true
-                }
+                    KeyName::Named("End") => {
+                        if word_wrap {
+                            let max_cols = wrap_max_cols(state);
+                            state.move_line_end_wrapped(max_cols, chord.shift);
+                        } else {
+                            state.move_line_end(chord.shift);
+                        }
+                        ensure_visible(state);
+                        true
+                    }
+                    KeyName::Named("PageUp") => {
+                        if word_wrap {
+                            let max_cols = wrap_max_cols(state);
+                            state.page_up_wrapped(rect.height(), max_cols, chord.shift);
+                        } else {
+                            state.page_up(rect.height(), chord.shift);
+                        }
+                        ensure_visible(state);
+                        true
+                    }
+                    KeyName::Named("PageDown") => {
+                        if word_wrap {
+                            let max_cols = wrap_max_cols(state);
+                            state.page_down_wrapped(rect.height(), max_cols, chord.shift);
+                        } else {
+                            state.page_down(rect.height(), chord.shift);
+                        }
+                        ensure_visible(state);
+                        true
+                    }
+                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                        state.select_all();
+                        true
+                    }
+                    KeyName::Named("Enter") => {
+                        if !read_only && state.insert_text("\n") {
+                            ensure_visible(state);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyName::Named("Tab") => {
+                        if !read_only && state.insert_text("    ") {
+                            ensure_visible(state);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyName::Named("Backspace") => {
+                        if !read_only && state.backspace() {
+                            ensure_visible(state);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyName::Named("Delete") => {
+                        if !read_only && state.delete_forward() {
+                            ensure_visible(state);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyName::Char('z' | 'Z')
+                        if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
+                    {
+                        if !read_only && state.undo() {
+                            ensure_visible(state);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyName::Char('z' | 'Z')
+                        if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
+                    {
+                        if !read_only && state.redo() {
+                            ensure_visible(state);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyName::Char('y' | 'Y')
+                        if !read_only && chord.ctrl && !chord.alt && !chord.meta && state.redo() =>
+                    {
+                        ensure_visible(state);
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -4059,35 +4251,44 @@ impl UiWidget for PaginationDesc {
         Vec2::new(self.rect.width().max(260.0), self.rect.height().max(36.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if let WidgetInputEvent::PointerDown { pos, .. } = event {
-            let total_slots = PAGINATION_TOTAL_SLOTS;
-            let mut desc = self.clone();
-            desc.rect = rect;
-            if state.page >= 1 {
-                desc.current_page = state.page.clamp(1, desc.total_pages.max(1));
-            }
-            let slots = desc.visible_slots();
-            for idx in 0..total_slots {
-                if !desc.is_slot_visible(idx) {
-                    continue;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if let WidgetInputEvent::PointerDown { pos, .. } = event {
+                let total_slots = PAGINATION_TOTAL_SLOTS;
+                let mut desc = self.clone();
+                desc.rect = rect;
+                if state.page >= 1 {
+                    desc.current_page = state.page.clamp(1, desc.total_pages.max(1));
                 }
-                let r = desc.slot_rect(idx);
-                if r.contains_point(*pos) {
-                    if idx == 0 {
-                        state.page = desc.current_page.saturating_sub(1).max(1);
-                        return true;
-                    } else if idx == total_slots - 1 {
-                        state.page = (desc.current_page + 1).min(desc.total_pages.max(1));
-                        return true;
-                    } else if let Some(p) = slots[idx - 1] {
-                        state.page = p;
-                        return true;
+                let slots = desc.visible_slots();
+                for idx in 0..total_slots {
+                    if !desc.is_slot_visible(idx) {
+                        continue;
+                    }
+                    let r = desc.slot_rect(idx);
+                    if r.contains_point(*pos) {
+                        if idx == 0 {
+                            state.page = desc.current_page.saturating_sub(1).max(1);
+                            return WidgetReduceOutcome::consumed();
+                        } else if idx == total_slots - 1 {
+                            state.page = (desc.current_page + 1).min(desc.total_pages.max(1));
+                            return WidgetReduceOutcome::consumed();
+                        } else if let Some(p) = slots[idx - 1] {
+                            state.page = p;
+                            return WidgetReduceOutcome::consumed();
+                        }
                     }
                 }
             }
-        }
-        false
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -4340,12 +4541,21 @@ impl UiWidget for SplitButtonDesc {
         Vec2::new((m.x + DROPDOWN_WIDTH + 32.0).max(120.0), 36.0)
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
-            state.menu_open = !state.menu_open;
-            return true;
-        }
-        false
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if matches!(event, WidgetInputEvent::PointerDown { .. }) {
+                state.menu_open = !state.menu_open;
+                return WidgetReduceOutcome::consumed();
+            }
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -4390,12 +4600,21 @@ impl UiWidget for ToggleButtonDesc {
         Vec2::new((m.x + 28.0).max(64.0), 36.0)
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
-            state.toggle();
-            return true;
-        }
-        false
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if matches!(event, WidgetInputEvent::PointerDown { .. }) {
+                state.toggle();
+                return WidgetReduceOutcome::consumed();
+            }
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -4606,34 +4825,43 @@ impl UiWidget for CalloutDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        if let WidgetInputEvent::PointerDown { pos, .. } = event {
-            if !state.closed && desc.copy_rect().is_some_and(|r| r.contains_point(*pos)) {
-                let _ = state.queue_copy(desc.copy_text());
-                return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            if let WidgetInputEvent::PointerDown { pos, .. } = event {
+                if !state.closed && desc.copy_rect().is_some_and(|r| r.contains_point(*pos)) {
+                    let _ = state.queue_copy(desc.copy_text());
+                    return WidgetReduceOutcome::consumed();
+                }
+                if desc.closable
+                    && (state.closed || desc.close_rect().is_some_and(|r| r.contains_point(*pos)))
+                {
+                    state.closed = !state.closed;
+                    return WidgetReduceOutcome::consumed();
+                }
             }
-            if desc.closable
-                && (state.closed || desc.close_rect().is_some_and(|r| r.contains_point(*pos)))
-            {
-                state.closed = !state.closed;
-                return true;
+            if state.closed {
+                return WidgetReduceOutcome::ignored();
             }
-        }
-        if state.closed {
-            return false;
-        }
-        let full_text = desc.copy_text();
-        let content_r = desc.content_rect();
-        let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
-        crate::selectable_text::reduce_notice_selection(
-            state.copy_state_mut(),
-            &full_text,
-            &lines,
-            content_r,
-            event,
-        )
+            let full_text = desc.copy_text();
+            let content_r = desc.content_rect();
+            let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
+            crate::selectable_text::reduce_notice_selection(
+                state.copy_state_mut(),
+                &full_text,
+                &lines,
+                content_r,
+                event,
+            )
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -4815,183 +5043,192 @@ impl UiWidget for TerminalViewDesc {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(200.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        state.refresh_cache(&desc);
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            state.refresh_cache(&desc);
 
-        let row_count = state.visible_indices.len();
-        let line_h = desc.effective_line_height(rect);
-        let pad_y = desc.effective_vertical_padding();
-        let viewport_h = f64::from(desc.viewport_rect().height().max(1.0));
-        let vlist = crate::virtual_views::FixedVirtualList::new(row_count, line_h)
-            .with_padding(unbound_abi::Edges::xy(0.0, pad_y));
-        let max_scroll = (vlist.total_height_f64() - viewport_h).max(0.0);
-        let page_rows = (viewport_h / f64::from(line_h)).floor().max(1.0) as usize;
+            let row_count = state.visible_indices.len();
+            let line_h = desc.effective_line_height(rect);
+            let pad_y = desc.effective_vertical_padding();
+            let viewport_h = f64::from(desc.viewport_rect().height().max(1.0));
+            let vlist = crate::virtual_views::FixedVirtualList::new(row_count, line_h)
+                .with_padding(unbound_abi::Edges::xy(0.0, pad_y));
+            let max_scroll = (vlist.total_height_f64() - viewport_h).max(0.0);
+            let page_rows = (viewport_h / f64::from(line_h)).floor().max(1.0) as usize;
 
-        match event {
-            WidgetInputEvent::PointerDown {
-                pos, click_count, ..
-            } => {
-                if row_count == 0 {
-                    state.selection = None;
-                    state.dragging_selection = false;
-                    return false;
-                }
-                let (vis_row, col) = terminal_hit_row_col(&desc, state, rect, *pos, row_count);
-                state.cursor_line = vis_row;
-                let source_row = state
-                    .visible_indices
-                    .get(vis_row)
-                    .copied()
-                    .unwrap_or(vis_row);
-                let plain = plain_text_for_source_row(&desc, source_row);
-                let line_chars = plain.chars().count();
-                if *click_count >= 3 {
-                    state.selection = Some(((vis_row, 0), (vis_row, line_chars)));
-                    state.dragging_selection = false;
-                } else if *click_count == 2 {
-                    let (w0, w1) = terminal_word_bounds_at_char(&plain, col);
-                    state.selection = Some(((vis_row, w0), (vis_row, w1)));
-                    state.dragging_selection = false;
-                } else {
-                    state.selection = Some(((vis_row, col), (vis_row, col)));
-                    state.dragging_selection = true;
-                }
-                true
-            }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if !state.dragging_selection || row_count == 0 {
-                    return false;
-                }
-                let (vis_row, col) = terminal_hit_row_col(&desc, state, rect, *pos, row_count);
-                state.cursor_line = vis_row;
-                if let Some((anchor, _)) = state.selection {
-                    state.selection = Some((anchor, (vis_row, col)));
-                } else {
-                    state.selection = Some(((vis_row, col), (vis_row, col)));
-                }
-                true
-            }
-            WidgetInputEvent::PointerUp { .. } => {
-                if !state.dragging_selection {
-                    return false;
-                }
-                state.dragging_selection = false;
-                if let Some((anchor, head)) = state.selection {
-                    if anchor == head {
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos, click_count, ..
+                } => {
+                    if row_count == 0 {
                         state.selection = None;
+                        state.dragging_selection = false;
+                        return WidgetReduceOutcome::ignored();
                     }
+                    let (vis_row, col) = terminal_hit_row_col(&desc, state, rect, *pos, row_count);
+                    state.cursor_line = vis_row;
+                    let source_row = state
+                        .visible_indices
+                        .get(vis_row)
+                        .copied()
+                        .unwrap_or(vis_row);
+                    let plain = plain_text_for_source_row(&desc, source_row);
+                    let line_chars = plain.chars().count();
+                    if *click_count >= 3 {
+                        state.selection = Some(((vis_row, 0), (vis_row, line_chars)));
+                        state.dragging_selection = false;
+                    } else if *click_count == 2 {
+                        let (w0, w1) = terminal_word_bounds_at_char(&plain, col);
+                        state.selection = Some(((vis_row, w0), (vis_row, w1)));
+                        state.dragging_selection = false;
+                    } else {
+                        state.selection = Some(((vis_row, col), (vis_row, col)));
+                        state.dragging_selection = true;
+                    }
+                    true
                 }
-                true
-            }
-            WidgetInputEvent::Wheel { delta } => {
-                if max_scroll <= 0.0 {
-                    return false;
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if !state.dragging_selection || row_count == 0 {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let (vis_row, col) = terminal_hit_row_col(&desc, state, rect, *pos, row_count);
+                    state.cursor_line = vis_row;
+                    if let Some((anchor, _)) = state.selection {
+                        state.selection = Some((anchor, (vis_row, col)));
+                    } else {
+                        state.selection = Some(((vis_row, col), (vis_row, col)));
+                    }
+                    true
                 }
-                let step = -f64::from(delta.y) * f64::from(line_h) * 3.0;
-                let next = (state.scroll_y + step).clamp(0.0, max_scroll);
-                if (next - state.scroll_y).abs() > 0.01 {
-                    state.scroll_y = next;
-                    state.follow_tail_active =
-                        max_scroll <= 0.0 || (max_scroll - next) <= f64::from(line_h) * 0.5;
-                    return true;
+                WidgetInputEvent::PointerUp { .. } => {
+                    if !state.dragging_selection {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    state.dragging_selection = false;
+                    if let Some((anchor, head)) = state.selection {
+                        if anchor == head {
+                            state.selection = None;
+                        }
+                    }
+                    true
                 }
-                false
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                if row_count == 0 {
-                    return false;
+                WidgetInputEvent::Wheel { delta } => {
+                    if max_scroll <= 0.0 {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let step = -f64::from(delta.y) * f64::from(line_h) * 3.0;
+                    let next = (state.scroll_y + step).clamp(0.0, max_scroll);
+                    if (next - state.scroll_y).abs() > 0.01 {
+                        state.scroll_y = next;
+                        state.follow_tail_active =
+                            max_scroll <= 0.0 || (max_scroll - next) <= f64::from(line_h) * 0.5;
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
-                let last_row = row_count - 1;
-                match chord.key {
-                    KeyName::Named("ArrowUp") => {
-                        let prev = state.cursor_line;
-                        state.cursor_line = state.cursor_line.saturating_sub(1);
-                        let row_top = vlist.item_offset_f64(state.cursor_line);
-                        if row_top < state.scroll_y {
-                            state.scroll_y = row_top.clamp(0.0, max_scroll);
+                WidgetInputEvent::KeyDown(chord) => {
+                    if row_count == 0 {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let last_row = row_count - 1;
+                    match chord.key {
+                        KeyName::Named("ArrowUp") => {
+                            let prev = state.cursor_line;
+                            state.cursor_line = state.cursor_line.saturating_sub(1);
+                            let row_top = vlist.item_offset_f64(state.cursor_line);
+                            if row_top < state.scroll_y {
+                                state.scroll_y = row_top.clamp(0.0, max_scroll);
+                            }
+                            state.follow_tail_active = false;
+                            if chord.shift {
+                                let anchor = state.selection.map_or((prev, 0), |(a, _)| a);
+                                state.selection = Some((anchor, (state.cursor_line, 0)));
+                            }
+                            true
                         }
-                        state.follow_tail_active = false;
-                        if chord.shift {
-                            let anchor = state.selection.map_or((prev, 0), |(a, _)| a);
-                            state.selection = Some((anchor, (state.cursor_line, 0)));
+                        KeyName::Named("ArrowDown") => {
+                            let prev = state.cursor_line;
+                            state.cursor_line = (state.cursor_line + 1).min(last_row);
+                            let row_bottom =
+                                vlist.item_offset_f64(state.cursor_line) + f64::from(line_h);
+                            if row_bottom > state.scroll_y + viewport_h {
+                                state.scroll_y = (row_bottom - viewport_h).clamp(0.0, max_scroll);
+                            }
+                            state.follow_tail_active = max_scroll <= 0.0
+                                || (max_scroll - state.scroll_y) <= f64::from(line_h) * 0.5;
+                            if chord.shift {
+                                let anchor = state.selection.map_or((prev, 0), |(a, _)| a);
+                                state.selection = Some((anchor, (state.cursor_line, 0)));
+                            }
+                            true
                         }
-                        true
-                    }
-                    KeyName::Named("ArrowDown") => {
-                        let prev = state.cursor_line;
-                        state.cursor_line = (state.cursor_line + 1).min(last_row);
-                        let row_bottom =
-                            vlist.item_offset_f64(state.cursor_line) + f64::from(line_h);
-                        if row_bottom > state.scroll_y + viewport_h {
-                            state.scroll_y = (row_bottom - viewport_h).clamp(0.0, max_scroll);
-                        }
-                        state.follow_tail_active = max_scroll <= 0.0
-                            || (max_scroll - state.scroll_y) <= f64::from(line_h) * 0.5;
-                        if chord.shift {
-                            let anchor = state.selection.map_or((prev, 0), |(a, _)| a);
-                            state.selection = Some((anchor, (state.cursor_line, 0)));
-                        }
-                        true
-                    }
-                    KeyName::Named("PageUp") => {
-                        state.cursor_line = state.cursor_line.saturating_sub(page_rows);
-                        state.scroll_y = (state.scroll_y - f64::from(line_h) * (page_rows as f64))
-                            .clamp(0.0, max_scroll);
-                        state.follow_tail_active = false;
-                        true
-                    }
-                    KeyName::Named("PageDown") => {
-                        state.cursor_line = (state.cursor_line + page_rows).min(last_row);
-                        state.scroll_y = (state.scroll_y + f64::from(line_h) * (page_rows as f64))
-                            .clamp(0.0, max_scroll);
-                        state.follow_tail_active = max_scroll <= 0.0
-                            || (max_scroll - state.scroll_y) <= f64::from(line_h) * 0.5;
-                        true
-                    }
-                    KeyName::Named("Home") => {
-                        state.cursor_line = 0;
-                        state.scroll_y = 0.0;
-                        state.follow_tail_active = false;
-                        true
-                    }
-                    KeyName::Named("End") => {
-                        state.cursor_line = last_row;
-                        state.scroll_y = max_scroll;
-                        state.follow_tail_active = true;
-                        true
-                    }
-                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                        let last_src = state
-                            .visible_indices
-                            .get(last_row)
-                            .copied()
-                            .unwrap_or(last_row);
-                        let last_len = plain_text_for_source_row(&desc, last_src).chars().count();
-                        state.selection = Some(((0, 0), (last_row, last_len)));
-                        true
-                    }
-                    KeyName::Named("F3") => {
-                        let target = if chord.shift {
-                            state.prev_match()
-                        } else {
-                            state.next_match()
-                        };
-                        if let Some(target_row) = target {
-                            state.scroll_y = vlist
-                                .scroll_offset_for_index_f64(target_row, viewport_h)
+                        KeyName::Named("PageUp") => {
+                            state.cursor_line = state.cursor_line.saturating_sub(page_rows);
+                            state.scroll_y = (state.scroll_y - f64::from(line_h) * (page_rows as f64))
                                 .clamp(0.0, max_scroll);
                             state.follow_tail_active = false;
-                            return true;
+                            true
                         }
-                        false
+                        KeyName::Named("PageDown") => {
+                            state.cursor_line = (state.cursor_line + page_rows).min(last_row);
+                            state.scroll_y = (state.scroll_y + f64::from(line_h) * (page_rows as f64))
+                                .clamp(0.0, max_scroll);
+                            state.follow_tail_active = max_scroll <= 0.0
+                                || (max_scroll - state.scroll_y) <= f64::from(line_h) * 0.5;
+                            true
+                        }
+                        KeyName::Named("Home") => {
+                            state.cursor_line = 0;
+                            state.scroll_y = 0.0;
+                            state.follow_tail_active = false;
+                            true
+                        }
+                        KeyName::Named("End") => {
+                            state.cursor_line = last_row;
+                            state.scroll_y = max_scroll;
+                            state.follow_tail_active = true;
+                            true
+                        }
+                        KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                            let last_src = state
+                                .visible_indices
+                                .get(last_row)
+                                .copied()
+                                .unwrap_or(last_row);
+                            let last_len = plain_text_for_source_row(&desc, last_src).chars().count();
+                            state.selection = Some(((0, 0), (last_row, last_len)));
+                            true
+                        }
+                        KeyName::Named("F3") => {
+                            let target = if chord.shift {
+                                state.prev_match()
+                            } else {
+                                state.next_match()
+                            };
+                            if let Some(target_row) = target {
+                                state.scroll_y = vlist
+                                    .scroll_offset_for_index_f64(target_row, viewport_h)
+                                    .clamp(0.0, max_scroll);
+                                state.follow_tail_active = false;
+                                return WidgetReduceOutcome::consumed();
+                            }
+                            false
+                        }
+                        _ => false,
                     }
-                    _ => false,
                 }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -5297,59 +5534,68 @@ impl UiWidget for AddressBarDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        match event {
-            WidgetInputEvent::PointerDown {
-                pos, click_count, ..
-            } => {
-                if state.handle_pointer_down(&desc, *pos, *click_count, false, 0) {
-                    true
-                } else {
-                    state.handle_click(&desc, *pos)
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos, click_count, ..
+                } => {
+                    if state.handle_pointer_down(&desc, *pos, *click_count, false, 0) {
+                        true
+                    } else {
+                        state.handle_click(&desc, *pos)
+                    }
                 }
-            }
-            WidgetInputEvent::PointerDrag { pos } => state.handle_pointer_drag(&desc, *pos),
-            WidgetInputEvent::PointerUp { .. } => state.handle_pointer_up(),
-            WidgetInputEvent::KeyDown(chord) => {
-                // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
-                // `KeyDown` 仅处理导航、编辑控制键与 Ctrl/Alt 快捷键，避免 `KeyChord` 归一化小写。
-                if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
-                {
-                    false
-                } else {
-                    state.handle_key(&desc, *chord)
+                WidgetInputEvent::PointerDrag { pos } => state.handle_pointer_drag(&desc, *pos),
+                WidgetInputEvent::PointerUp { .. } => state.handle_pointer_up(),
+                WidgetInputEvent::KeyDown(chord) => {
+                    // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
+                    // `KeyDown` 仅处理导航、编辑控制键与 Ctrl/Alt 快捷键，避免 `KeyChord` 归一化小写。
+                    if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
+                    {
+                        false
+                    } else {
+                        state.handle_key(&desc, *chord)
+                    }
                 }
+                WidgetInputEvent::TextInput(text) => {
+                    state
+                        .handle_text_event(&desc, &TextInputEvent::Insert(text.clone()))
+                        .changed
+                }
+                WidgetInputEvent::ImePreedit { text, cursor } => {
+                    state
+                        .handle_text_event(
+                            &desc,
+                            &TextInputEvent::ImePreedit {
+                                text: text.clone(),
+                                cursor: *cursor,
+                            },
+                        )
+                        .changed
+                }
+                WidgetInputEvent::ImeCommit(text) => {
+                    state
+                        .handle_text_event(&desc, &TextInputEvent::ImeCommit { text: text.clone() })
+                        .changed
+                }
+                WidgetInputEvent::ImeCancel => {
+                    state
+                        .handle_text_event(&desc, &TextInputEvent::ImeCancel)
+                        .changed
+                }
+                _ => false,
             }
-            WidgetInputEvent::TextInput(text) => {
-                state
-                    .handle_text_event(&desc, &TextInputEvent::Insert(text.clone()))
-                    .changed
-            }
-            WidgetInputEvent::ImePreedit { text, cursor } => {
-                state
-                    .handle_text_event(
-                        &desc,
-                        &TextInputEvent::ImePreedit {
-                            text: text.clone(),
-                            cursor: *cursor,
-                        },
-                    )
-                    .changed
-            }
-            WidgetInputEvent::ImeCommit(text) => {
-                state
-                    .handle_text_event(&desc, &TextInputEvent::ImeCommit { text: text.clone() })
-                    .changed
-            }
-            WidgetInputEvent::ImeCancel => {
-                state
-                    .handle_text_event(&desc, &TextInputEvent::ImeCancel)
-                    .changed
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -5651,8 +5897,14 @@ impl UiWidget for ShortcutBarDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        state.reduce(self, rect, event, None)
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::from_consumed(state.reduce(self, rect, event, None))
     }
 
     fn emit_laid_out(
@@ -5877,88 +6129,97 @@ impl UiWidget for SchemaFormDesc {
         Vec2::new(self.rect.width().max(280.0), self.rect.height().max(h))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if let WidgetInputEvent::PointerDown { pos, .. } = event {
-            let rows = self.layout_rows_in(rect);
-            let Some(hit) = self.hit_test_in(rect, *pos) else {
-                return false;
-            };
-            match hit {
-                SchemaFormEvent::ResetDot(idx) => {
-                    let Some(field) = self.fields.get(idx) else {
-                        return false;
-                    };
-                    state.reset_field(field);
-                    state.record_event(SchemaFormEvent::ResetDot(idx));
-                    return true;
-                }
-                SchemaFormEvent::TrailingAction(idx) => {
-                    let Some(field) = self.fields.get(idx) else {
-                        return false;
-                    };
-                    if !state.is_field_enabled(field) {
-                        return false;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if let WidgetInputEvent::PointerDown { pos, .. } = event {
+                let rows = self.layout_rows_in(rect);
+                let Some(hit) = self.hit_test_in(rect, *pos) else {
+                    return WidgetReduceOutcome::ignored();
+                };
+                match hit {
+                    SchemaFormEvent::ResetDot(idx) => {
+                        let Some(field) = self.fields.get(idx) else {
+                            return WidgetReduceOutcome::ignored();
+                        };
+                        state.reset_field(field);
+                        state.record_event(SchemaFormEvent::ResetDot(idx));
+                        return WidgetReduceOutcome::consumed();
                     }
-                    state.record_event(SchemaFormEvent::TrailingAction(idx));
-                    return true;
-                }
-                SchemaFormEvent::ControlClicked(idx) => {
-                    let Some(field) = self.fields.get(idx) else {
-                        return false;
-                    };
-                    if !state.is_field_enabled(field) {
-                        return false;
-                    }
-                    let Some(row) = rows.get(idx) else {
-                        return false;
-                    };
-                    let current = state
-                        .get(&field.key)
-                        .cloned()
-                        .unwrap_or_else(|| field.default_value.clone());
-                    match (&field.kind, current) {
-                        (
-                            crate::schema_form::SchemaFieldKind::Switch,
-                            crate::schema_form::SchemaValue::Bool(b),
-                        ) => {
-                            state.set(field.key.clone(), crate::schema_form::SchemaValue::Bool(!b));
-                            state.record_event(SchemaFormEvent::ControlClicked(idx));
-                            return true;
+                    SchemaFormEvent::TrailingAction(idx) => {
+                        let Some(field) = self.fields.get(idx) else {
+                            return WidgetReduceOutcome::ignored();
+                        };
+                        if !state.is_field_enabled(field) {
+                            return WidgetReduceOutcome::ignored();
                         }
-                        (
-                            crate::schema_form::SchemaFieldKind::Select { options },
-                            crate::schema_form::SchemaValue::EnumIndex(cur_i),
-                        ) => {
-                            if !options.is_empty() {
-                                let next = (cur_i + 1) % options.len();
+                        state.record_event(SchemaFormEvent::TrailingAction(idx));
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    SchemaFormEvent::ControlClicked(idx) => {
+                        let Some(field) = self.fields.get(idx) else {
+                            return WidgetReduceOutcome::ignored();
+                        };
+                        if !state.is_field_enabled(field) {
+                            return WidgetReduceOutcome::ignored();
+                        }
+                        let Some(row) = rows.get(idx) else {
+                            return WidgetReduceOutcome::ignored();
+                        };
+                        let current = state
+                            .get(&field.key)
+                            .cloned()
+                            .unwrap_or_else(|| field.default_value.clone());
+                        match (&field.kind, current) {
+                            (
+                                crate::schema_form::SchemaFieldKind::Switch,
+                                crate::schema_form::SchemaValue::Bool(b),
+                            ) => {
+                                state.set(field.key.clone(), crate::schema_form::SchemaValue::Bool(!b));
+                                state.record_event(SchemaFormEvent::ControlClicked(idx));
+                                return WidgetReduceOutcome::consumed();
+                            }
+                            (
+                                crate::schema_form::SchemaFieldKind::Select { options },
+                                crate::schema_form::SchemaValue::EnumIndex(cur_i),
+                            ) => {
+                                if !options.is_empty() {
+                                    let next = (cur_i + 1) % options.len();
+                                    state.set(
+                                        field.key.clone(),
+                                        crate::schema_form::SchemaValue::EnumIndex(next),
+                                    );
+                                    state.record_event(SchemaFormEvent::ControlClicked(idx));
+                                    return WidgetReduceOutcome::consumed();
+                                }
+                            }
+                            (
+                                crate::schema_form::SchemaFieldKind::Number { min, max, step, .. },
+                                crate::schema_form::SchemaValue::Number(cur_v),
+                            ) => {
+                                let ctrl_mid = row.control_rect.center().x;
+                                let delta = if pos.x >= ctrl_mid { *step } else { -*step };
+                                let next = (cur_v + delta).clamp(*min, *max);
                                 state.set(
                                     field.key.clone(),
-                                    crate::schema_form::SchemaValue::EnumIndex(next),
+                                    crate::schema_form::SchemaValue::Number(next),
                                 );
                                 state.record_event(SchemaFormEvent::ControlClicked(idx));
-                                return true;
+                                return WidgetReduceOutcome::consumed();
                             }
+                            _ => {}
                         }
-                        (
-                            crate::schema_form::SchemaFieldKind::Number { min, max, step, .. },
-                            crate::schema_form::SchemaValue::Number(cur_v),
-                        ) => {
-                            let ctrl_mid = row.control_rect.center().x;
-                            let delta = if pos.x >= ctrl_mid { *step } else { -*step };
-                            let next = (cur_v + delta).clamp(*min, *max);
-                            state.set(
-                                field.key.clone(),
-                                crate::schema_form::SchemaValue::Number(next),
-                            );
-                            state.record_event(SchemaFormEvent::ControlClicked(idx));
-                            return true;
-                        }
-                        _ => {}
                     }
                 }
             }
-        }
-        false
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -6053,88 +6314,97 @@ impl UiWidget for GenericDataTableDesc {
         Vec2::new(self.rect.width().max(300.0), self.rect.height().max(h))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let visible_len = self.effective_visible_len(state);
-        let col_widths = self.effective_column_widths(rect.width());
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                let header_bottom = rect.origin.y + 33.0;
-                if pos.y <= header_bottom {
-                    let mut col_x = rect.origin.x;
-                    for (idx, col) in self.columns.iter().enumerate() {
-                        let col_w = col_widths.get(idx).copied().unwrap_or(col.width);
-                        if pos.x >= col_x && pos.x < col_x + col_w {
-                            if col.sortable {
-                                state.cycle_sort(idx);
-                                return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let visible_len = self.effective_visible_len(state);
+            let col_widths = self.effective_column_widths(rect.width());
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let header_bottom = rect.origin.y + 33.0;
+                    if pos.y <= header_bottom {
+                        let mut col_x = rect.origin.x;
+                        for (idx, col) in self.columns.iter().enumerate() {
+                            let col_w = col_widths.get(idx).copied().unwrap_or(col.width);
+                            if pos.x >= col_x && pos.x < col_x + col_w {
+                                if col.sortable {
+                                    state.cycle_sort(idx);
+                                    return WidgetReduceOutcome::consumed();
+                                }
+                                break;
                             }
-                            break;
+                            col_x += col_w;
                         }
-                        col_x += col_w;
+                        return WidgetReduceOutcome::ignored();
                     }
-                    return false;
-                }
-                let body_y = pos.y - header_bottom;
-                let slot_idx = (body_y / self.row_height.max(1.0)).floor() as usize;
-                if slot_idx < self.visible_row_slots {
-                    let first_row = self.effective_first_row_index(state, visible_len);
-                    let logical_idx = first_row + slot_idx;
-                    if logical_idx < visible_len {
-                        state.focused_row = Some(logical_idx);
-                        state.selected_rows = vec![logical_idx];
-                        return true;
-                    }
-                }
-                false
-            }
-            WidgetInputEvent::Wheel { delta } => {
-                if visible_len <= self.visible_row_slots {
-                    return false;
-                }
-                let max_scroll =
-                    (visible_len.saturating_sub(self.visible_row_slots) as f32) * self.row_height;
-                let next =
-                    (state.scroll_offset_y - delta.y * self.row_height).clamp(0.0, max_scroll);
-                if (next - state.scroll_offset_y).abs() > 0.01 {
-                    state.scroll_offset_y = next;
-                    return true;
-                }
-                false
-            }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("ArrowUp") => {
-                    state.move_focus(visible_len, -1);
-                    if let Some(focused) = state.focused_row {
-                        let first = state.first_row_index(
-                            self.row_height,
-                            visible_len,
-                            self.visible_row_slots,
-                        );
-                        if focused < first {
-                            state.scroll_offset_y = focused as f32 * self.row_height;
+                    let body_y = pos.y - header_bottom;
+                    let slot_idx = (body_y / self.row_height.max(1.0)).floor() as usize;
+                    if slot_idx < self.visible_row_slots {
+                        let first_row = self.effective_first_row_index(state, visible_len);
+                        let logical_idx = first_row + slot_idx;
+                        if logical_idx < visible_len {
+                            state.focused_row = Some(logical_idx);
+                            state.selected_rows = vec![logical_idx];
+                            return WidgetReduceOutcome::consumed();
                         }
                     }
-                    true
+                    false
                 }
-                KeyName::Named("ArrowDown") => {
-                    state.move_focus(visible_len, 1);
-                    if let Some(focused) = state.focused_row {
-                        let first = state.first_row_index(
-                            self.row_height,
-                            visible_len,
-                            self.visible_row_slots,
-                        );
-                        if focused >= first + self.visible_row_slots {
-                            state.scroll_offset_y =
-                                (focused + 1 - self.visible_row_slots) as f32 * self.row_height;
-                        }
+                WidgetInputEvent::Wheel { delta } => {
+                    if visible_len <= self.visible_row_slots {
+                        return WidgetReduceOutcome::ignored();
                     }
-                    true
+                    let max_scroll =
+                        (visible_len.saturating_sub(self.visible_row_slots) as f32) * self.row_height;
+                    let next =
+                        (state.scroll_offset_y - delta.y * self.row_height).clamp(0.0, max_scroll);
+                    if (next - state.scroll_offset_y).abs() > 0.01 {
+                        state.scroll_offset_y = next;
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("ArrowUp") => {
+                        state.move_focus(visible_len, -1);
+                        if let Some(focused) = state.focused_row {
+                            let first = state.first_row_index(
+                                self.row_height,
+                                visible_len,
+                                self.visible_row_slots,
+                            );
+                            if focused < first {
+                                state.scroll_offset_y = focused as f32 * self.row_height;
+                            }
+                        }
+                        true
+                    }
+                    KeyName::Named("ArrowDown") => {
+                        state.move_focus(visible_len, 1);
+                        if let Some(focused) = state.focused_row {
+                            let first = state.first_row_index(
+                                self.row_height,
+                                visible_len,
+                                self.visible_row_slots,
+                            );
+                            if focused >= first + self.visible_row_slots {
+                                state.scroll_offset_y =
+                                    (focused + 1 - self.visible_row_slots) as f32 * self.row_height;
+                            }
+                        }
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -6359,30 +6629,39 @@ impl UiWidget for crate::hotkey_input::HotkeyInputDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                let clear_r = Rect::new(
-                    rect.max().x - 20.0,
-                    rect.origin.y + (rect.height() - 16.0) * 0.5,
-                    16.0,
-                    16.0,
-                );
-                if clear_r.contains_point(*pos)
-                    && (state.chord.is_some() || state.sequence.is_some())
-                {
-                    state.clear();
-                    return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let clear_r = Rect::new(
+                        rect.max().x - 20.0,
+                        rect.origin.y + (rect.height() - 16.0) * 0.5,
+                        16.0,
+                        16.0,
+                    );
+                    if clear_r.contains_point(*pos)
+                        && (state.chord.is_some() || state.sequence.is_some())
+                    {
+                        state.clear();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    state.recording = !state.recording;
+                    true
                 }
-                state.recording = !state.recording;
-                true
+                WidgetInputEvent::KeyDown(chord) if state.recording => {
+                    let _ = state.handle_key(*chord, &[]);
+                    true
+                }
+                _ => false,
             }
-            WidgetInputEvent::KeyDown(chord) if state.recording => {
-                let _ = state.handle_key(*chord, &[]);
-                true
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -6465,8 +6744,14 @@ impl UiWidget for crate::color_swatch::ColorSwatchDesc {
         )
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }))
     }
 
     fn emit_laid_out(
@@ -6504,65 +6789,74 @@ impl UiWidget for crate::color_picker::ColorPickerDesc {
         Vec2::new(self.rect.width().max(220.0), self.rect.height().max(180.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        let layout = desc.layout();
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                if layout.sv.contains_point(*pos) {
-                    state.begin(crate::color_picker::ColorPart::Sv);
-                    state.set_from_pointer(
-                        crate::color_picker::ColorPart::Sv,
-                        pos.x,
-                        pos.y,
-                        layout.sv,
-                    );
-                    return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let layout = desc.layout();
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if layout.sv.contains_point(*pos) {
+                        state.begin(crate::color_picker::ColorPart::Sv);
+                        state.set_from_pointer(
+                            crate::color_picker::ColorPart::Sv,
+                            pos.x,
+                            pos.y,
+                            layout.sv,
+                        );
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.hue.contains_point(*pos) {
+                        state.begin(crate::color_picker::ColorPart::Hue);
+                        state.set_from_pointer(
+                            crate::color_picker::ColorPart::Hue,
+                            pos.x,
+                            pos.y,
+                            layout.hue,
+                        );
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.alpha.contains_point(*pos) {
+                        state.begin(crate::color_picker::ColorPart::Alpha);
+                        state.set_from_pointer(
+                            crate::color_picker::ColorPart::Alpha,
+                            pos.x,
+                            pos.y,
+                            layout.alpha,
+                        );
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
-                if layout.hue.contains_point(*pos) {
-                    state.begin(crate::color_picker::ColorPart::Hue);
-                    state.set_from_pointer(
-                        crate::color_picker::ColorPart::Hue,
-                        pos.x,
-                        pos.y,
-                        layout.hue,
-                    );
-                    return true;
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if let Some(part) = state.active() {
+                        let target_r = match part {
+                            crate::color_picker::ColorPart::Sv => layout.sv,
+                            crate::color_picker::ColorPart::Hue => layout.hue,
+                            crate::color_picker::ColorPart::Alpha => layout.alpha,
+                        };
+                        state.set_from_pointer(part, pos.x, pos.y, target_r);
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
-                if layout.alpha.contains_point(*pos) {
-                    state.begin(crate::color_picker::ColorPart::Alpha);
-                    state.set_from_pointer(
-                        crate::color_picker::ColorPart::Alpha,
-                        pos.x,
-                        pos.y,
-                        layout.alpha,
-                    );
-                    return true;
+                WidgetInputEvent::PointerUp { .. } => {
+                    if state.active().is_some() {
+                        state.end();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
-                false
+                _ => false,
             }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if let Some(part) = state.active() {
-                    let target_r = match part {
-                        crate::color_picker::ColorPart::Sv => layout.sv,
-                        crate::color_picker::ColorPart::Hue => layout.hue,
-                        crate::color_picker::ColorPart::Alpha => layout.alpha,
-                    };
-                    state.set_from_pointer(part, pos.x, pos.y, target_r);
-                    return true;
-                }
-                false
-            }
-            WidgetInputEvent::PointerUp { .. } => {
-                if state.active().is_some() {
-                    state.end();
-                    return true;
-                }
-                false
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -6770,30 +7064,39 @@ impl UiWidget for crate::number_input::NumberInputDesc {
         Vec2::new(self.rect.width().max(120.0), self.rect.height().max(32.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                if crate::number_input::spin_up_rect(rect).contains_point(*pos) {
-                    return state.step_by(1, &desc);
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if crate::number_input::spin_up_rect(rect).contains_point(*pos) {
+                        return WidgetReduceOutcome::from_consumed(state.step_by(1, &desc));
+                    }
+                    if crate::number_input::spin_down_rect(rect).contains_point(*pos) {
+                        return WidgetReduceOutcome::from_consumed(state.step_by(-1, &desc));
+                    }
+                    state.begin_drag(pos.x);
+                    true
                 }
-                if crate::number_input::spin_down_rect(rect).contains_point(*pos) {
-                    return state.step_by(-1, &desc);
+                WidgetInputEvent::PointerDrag { pos } => state.drag_to(pos.x, false, false, &desc),
+                WidgetInputEvent::PointerUp { .. } => {
+                    if state.is_dragging() {
+                        state.end_drag();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
-                state.begin_drag(pos.x);
-                true
+                _ => false,
             }
-            WidgetInputEvent::PointerDrag { pos } => state.drag_to(pos.x, false, false, &desc),
-            WidgetInputEvent::PointerUp { .. } => {
-                if state.is_dragging() {
-                    state.end_drag();
-                    return true;
-                }
-                false
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -6840,35 +7143,44 @@ impl UiWidget for crate::combobox::ComboboxDesc {
         Vec2::new(self.rect.width().max(180.0), self.rect.height().max(34.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerDown { .. } => {
-                if state.is_open() {
-                    state.close();
-                } else {
-                    state.open(self);
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { .. } => {
+                    if state.is_open() {
+                        state.close();
+                    } else {
+                        state.open(self);
+                    }
+                    true
                 }
-                true
-            }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("ArrowDown") => {
-                    state.key(self, crate::combobox::ComboboxKey::Down).handled
-                }
-                KeyName::Named("ArrowUp") => {
-                    state.key(self, crate::combobox::ComboboxKey::Up).handled
-                }
-                KeyName::Named("Enter") => {
-                    state.key(self, crate::combobox::ComboboxKey::Enter).handled
-                }
-                KeyName::Named("Escape") => {
-                    state
-                        .key(self, crate::combobox::ComboboxKey::Escape)
-                        .handled
-                }
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("ArrowDown") => {
+                        state.key(self, crate::combobox::ComboboxKey::Down).handled
+                    }
+                    KeyName::Named("ArrowUp") => {
+                        state.key(self, crate::combobox::ComboboxKey::Up).handled
+                    }
+                    KeyName::Named("Enter") => {
+                        state.key(self, crate::combobox::ComboboxKey::Enter).handled
+                    }
+                    KeyName::Named("Escape") => {
+                        state
+                            .key(self, crate::combobox::ComboboxKey::Escape)
+                            .handled
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -6937,84 +7249,93 @@ impl UiWidget for crate::autocomplete::AutoCompleteDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let filtered: Vec<String> = state
-            .filter(&self.suggestions)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let visible_count = filtered.len().min(6);
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                if state.open && visible_count > 0 {
-                    let row_h = 26.0;
-                    let popup_r = Rect::new(
-                        rect.origin.x,
-                        rect.max().y + 4.0,
-                        rect.width(),
-                        visible_count as f32 * row_h + 8.0,
-                    );
-                    if popup_r.contains_point(*pos) {
-                        let idx =
-                            ((pos.y - (popup_r.origin.y + 4.0)).max(0.0) / row_h).floor() as usize;
-                        if let Some(chosen) = filtered.get(idx) {
-                            state.query = chosen.clone();
-                            state.highlighted = idx;
-                            state.open = false;
-                            return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let filtered: Vec<String> = state
+                .filter(&self.suggestions)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let visible_count = filtered.len().min(6);
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if state.open && visible_count > 0 {
+                        let row_h = 26.0;
+                        let popup_r = Rect::new(
+                            rect.origin.x,
+                            rect.max().y + 4.0,
+                            rect.width(),
+                            visible_count as f32 * row_h + 8.0,
+                        );
+                        if popup_r.contains_point(*pos) {
+                            let idx =
+                                ((pos.y - (popup_r.origin.y + 4.0)).max(0.0) / row_h).floor() as usize;
+                            if let Some(chosen) = filtered.get(idx) {
+                                state.query = chosen.clone();
+                                state.highlighted = idx;
+                                state.open = false;
+                                return WidgetReduceOutcome::consumed();
+                            }
                         }
                     }
+                    state.open = !state.open;
+                    true
                 }
-                state.open = !state.open;
-                true
-            }
-            WidgetInputEvent::TextInput(txt) => {
-                state.query.push_str(txt);
-                state.highlighted = 0;
-                state.open = true;
-                true
-            }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("Backspace") => {
-                    state.query.pop();
+                WidgetInputEvent::TextInput(txt) => {
+                    state.query.push_str(txt);
                     state.highlighted = 0;
                     state.open = true;
                     true
                 }
-                KeyName::Named("ArrowDown") => {
-                    if !state.open {
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("Backspace") => {
+                        state.query.pop();
+                        state.highlighted = 0;
                         state.open = true;
-                    } else if visible_count > 0 {
-                        state.highlighted = (state.highlighted + 1) % visible_count;
+                        true
                     }
-                    true
-                }
-                KeyName::Named("ArrowUp") => {
-                    if !state.open {
-                        state.open = true;
-                    } else if visible_count > 0 {
-                        state.highlighted = (state.highlighted + visible_count - 1) % visible_count;
-                    }
-                    true
-                }
-                KeyName::Named("Enter") => {
-                    if state.open {
-                        if let Some(chosen) = filtered.get(state.highlighted) {
-                            state.query = chosen.clone();
+                    KeyName::Named("ArrowDown") => {
+                        if !state.open {
+                            state.open = true;
+                        } else if visible_count > 0 {
+                            state.highlighted = (state.highlighted + 1) % visible_count;
                         }
-                        state.open = false;
-                        return true;
+                        true
                     }
-                    false
-                }
-                KeyName::Named("Escape") => {
-                    state.open = false;
-                    true
-                }
+                    KeyName::Named("ArrowUp") => {
+                        if !state.open {
+                            state.open = true;
+                        } else if visible_count > 0 {
+                            state.highlighted = (state.highlighted + visible_count - 1) % visible_count;
+                        }
+                        true
+                    }
+                    KeyName::Named("Enter") => {
+                        if state.open {
+                            if let Some(chosen) = filtered.get(state.highlighted) {
+                                state.query = chosen.clone();
+                            }
+                            state.open = false;
+                            return WidgetReduceOutcome::consumed();
+                        }
+                        false
+                    }
+                    KeyName::Named("Escape") => {
+                        state.open = false;
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7096,29 +7417,38 @@ impl UiWidget for crate::tabs::TabsDesc {
         Vec2::new(w, self.rect.height().max(crate::tabs::TAB_STRIP_HEIGHT))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if let WidgetInputEvent::PointerDown { pos, .. } = event {
-            let mut desc = self.clone();
-            desc.rect = rect;
-            if desc.hit_test_close(state.scroll_x, *pos).is_some()
-                || desc.hit_test_add(state.scroll_x, *pos)
-                || desc.hit_test_add_dropdown(state.scroll_x, *pos)
-            {
-                return true;
-            }
-            let left_origin = rect.origin.x + desc.shell_left_inset();
-            let rel_x = pos.x - left_origin + state.scroll_x;
-            let tab_w = desc.effective_tab_width().max(1.0);
-            if rel_x >= 0.0 && pos.x <= left_origin + desc.strip_width() {
-                let idx = (rel_x / tab_w).floor() as usize;
-                if idx < desc.count() {
-                    state.activate(&desc, idx);
-                    state.snap(&desc);
-                    return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if let WidgetInputEvent::PointerDown { pos, .. } = event {
+                let mut desc = self.clone();
+                desc.rect = rect;
+                if desc.hit_test_close(state.scroll_x, *pos).is_some()
+                    || desc.hit_test_add(state.scroll_x, *pos)
+                    || desc.hit_test_add_dropdown(state.scroll_x, *pos)
+                {
+                    return WidgetReduceOutcome::consumed();
+                }
+                let left_origin = rect.origin.x + desc.shell_left_inset();
+                let rel_x = pos.x - left_origin + state.scroll_x;
+                let tab_w = desc.effective_tab_width().max(1.0);
+                if rel_x >= 0.0 && pos.x <= left_origin + desc.strip_width() {
+                    let idx = (rel_x / tab_w).floor() as usize;
+                    if idx < desc.count() {
+                        state.activate(&desc, idx);
+                        state.snap(&desc);
+                        return WidgetReduceOutcome::consumed();
+                    }
                 }
             }
-        }
-        false
+            false
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7170,23 +7500,32 @@ impl UiWidget for crate::chart::ChartDesc {
         Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        match event {
-            WidgetInputEvent::PointerMove { pos }
-            | WidgetInputEvent::PointerDown { pos, .. }
-            | WidgetInputEvent::PointerDrag { pos } => {
-                if rect.contains_point(*pos) {
-                    state.hover(*pos);
-                    true
-                } else if state.pointer.is_some() {
-                    state.clear();
-                    true
-                } else {
-                    false
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerMove { pos }
+                | WidgetInputEvent::PointerDown { pos, .. }
+                | WidgetInputEvent::PointerDrag { pos } => {
+                    if rect.contains_point(*pos) {
+                        state.hover(*pos);
+                        true
+                    } else if state.pointer.is_some() {
+                        state.clear();
+                        true
+                    } else {
+                        false
+                    }
                 }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7248,30 +7587,39 @@ impl UiWidget for crate::split_pane::SplitPaneDesc {
         Vec2::new(self.rect.width().max(240.0), self.rect.height().max(160.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                state.begin_drag(&desc, *pos);
-                true
-            }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if state.dragging {
-                    state.drag_to(&desc, *pos);
-                    return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    state.begin_drag(&desc, *pos);
+                    true
                 }
-                false
-            }
-            WidgetInputEvent::PointerUp { .. } => {
-                if state.dragging {
-                    state.end_drag();
-                    return true;
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if state.dragging {
+                        state.drag_to(&desc, *pos);
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
-                false
+                WidgetInputEvent::PointerUp { .. } => {
+                    if state.dragging {
+                        state.end_drag();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7331,70 +7679,79 @@ impl UiWidget for crate::media_transport_controls::MediaProgressBarDesc {
         Vec2::new(self.rect.width().max(200.0), self.rect.height().max(24.0))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        let track = desc.track_rect(true);
-        match event {
-            WidgetInputEvent::PointerMove { pos } => {
-                if rect.contains_point(*pos) {
-                    let prev = state.hover_ratio();
-                    let next = state.update_hover(pos.x, track);
-                    prev.is_none_or(|p| (p - next).abs() > 1e-4)
-                } else if state.hover_ratio().is_some() {
-                    state.clear_hover();
-                    true
-                } else {
-                    false
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let track = desc.track_rect(true);
+            match event {
+                WidgetInputEvent::PointerMove { pos } => {
+                    if rect.contains_point(*pos) {
+                        let prev = state.hover_ratio();
+                        let next = state.update_hover(pos.x, track);
+                        prev.is_none_or(|p| (p - next).abs() > 1e-4)
+                    } else if state.hover_ratio().is_some() {
+                        state.clear_hover();
+                        true
+                    } else {
+                        false
+                    }
                 }
-            }
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                if rect.contains_point(*pos) {
-                    state.begin_scrub(pos.x, track);
-                    true
-                } else {
-                    false
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if rect.contains_point(*pos) {
+                        state.begin_scrub(pos.x, track);
+                        true
+                    } else {
+                        false
+                    }
                 }
-            }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if state.is_scrubbing() {
-                    state.update_scrub(pos.x, track);
-                    true
-                } else {
-                    false
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if state.is_scrubbing() {
+                        state.update_scrub(pos.x, track);
+                        true
+                    } else {
+                        false
+                    }
                 }
-            }
-            WidgetInputEvent::PointerUp { pos } => {
-                if state.is_scrubbing() {
-                    state.update_scrub(pos.x, track);
-                    state.end_scrub();
-                    true
-                } else {
-                    false
+                WidgetInputEvent::PointerUp { pos } => {
+                    if state.is_scrubbing() {
+                        state.update_scrub(pos.x, track);
+                        state.end_scrub();
+                        true
+                    } else {
+                        false
+                    }
                 }
-            }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("ArrowLeft") => {
-                    state
-                        .step_seconds(-crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS);
-                    true
-                }
-                KeyName::Named("ArrowRight") => {
-                    state.step_seconds(crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS);
-                    true
-                }
-                KeyName::Named("Home") => {
-                    state.seek_to_ratio(0.0);
-                    true
-                }
-                KeyName::Named("End") => {
-                    state.seek_to_ratio(1.0);
-                    true
-                }
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("ArrowLeft") => {
+                        state
+                            .step_seconds(-crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS);
+                        true
+                    }
+                    KeyName::Named("ArrowRight") => {
+                        state.step_seconds(crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS);
+                        true
+                    }
+                    KeyName::Named("Home") => {
+                        state.seek_to_ratio(0.0);
+                        true
+                    }
+                    KeyName::Named("End") => {
+                        state.seek_to_ratio(1.0);
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7430,136 +7787,145 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
         Vec2::new(self.rect.width().max(min_w), self.rect.height().max(min_h))
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        let layout = desc.compute_layout();
-        match event {
-            WidgetInputEvent::PointerMove { pos } => {
-                let inside = rect.contains_point(*pos);
-                let mut changed = state.is_hovered() != inside;
-                state.set_hovered(inside);
-                if layout.progress_bar.contains_point(*pos) {
-                    let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
-                        layout.progress_bar,
-                    );
-                    let track = p_desc.track_rect(true);
-                    let prev = state.progress.hover_ratio();
-                    let next = state.progress.update_hover(pos.x, track);
-                    if prev.is_none_or(|p| (p - next).abs() > 1e-4) {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let layout = desc.compute_layout();
+            match event {
+                WidgetInputEvent::PointerMove { pos } => {
+                    let inside = rect.contains_point(*pos);
+                    let mut changed = state.is_hovered() != inside;
+                    state.set_hovered(inside);
+                    if layout.progress_bar.contains_point(*pos) {
+                        let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                            layout.progress_bar,
+                        );
+                        let track = p_desc.track_rect(true);
+                        let prev = state.progress.hover_ratio();
+                        let next = state.progress.update_hover(pos.x, track);
+                        if prev.is_none_or(|p| (p - next).abs() > 1e-4) {
+                            changed = true;
+                        }
+                    } else if state.progress.hover_ratio().is_some() {
+                        state.progress.clear_hover();
                         changed = true;
                     }
-                } else if state.progress.hover_ratio().is_some() {
-                    state.progress.clear_hover();
-                    changed = true;
+                    changed
                 }
-                changed
-            }
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                if layout.progress_bar.contains_point(*pos) {
-                    let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
-                        layout.progress_bar,
-                    );
-                    state.progress.begin_scrub(pos.x, p_desc.track_rect(true));
-                    return true;
-                }
-                if layout.play_pause.contains_point(*pos) {
-                    state.toggle_play_pause();
-                    return true;
-                }
-                if layout.step_backward.is_some_and(|r| r.contains_point(*pos)) {
-                    state.step_backward();
-                    return true;
-                }
-                if layout.step_forward.is_some_and(|r| r.contains_point(*pos)) {
-                    state.step_forward();
-                    return true;
-                }
-                if layout.volume_toggle.is_some_and(|r| r.contains_point(*pos)) {
-                    state.toggle_mute();
-                    return true;
-                }
-                if let Some(vol_rect) = layout.volume_slider.filter(|r| r.contains_point(*pos)) {
-                    let ratio =
-                        crate::media_transport_controls::media_ratio_from_x(pos.x, vol_rect);
-                    state.set_volume(ratio);
-                    state.set_volume_scrubbing(true);
-                    return true;
-                }
-                if layout.time_label.contains_point(*pos) {
-                    state.progress.toggle_time_mode();
-                    return true;
-                }
-                if layout.playback_rate.is_some_and(|r| r.contains_point(*pos)) {
-                    state.cycle_playback_rate();
-                    return true;
-                }
-                if layout.audio_track.is_some_and(|r| r.contains_point(*pos)) {
-                    state.cycle_audio_track();
-                    return true;
-                }
-                if layout.repeat_mode.is_some_and(|r| r.contains_point(*pos)) {
-                    state.cycle_repeat_mode();
-                    return true;
-                }
-                if layout.fullscreen.is_some_and(|r| r.contains_point(*pos)) {
-                    state.toggle_fullscreen();
-                    return true;
-                }
-                false
-            }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if state.progress.is_scrubbing() {
-                    let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
-                        layout.progress_bar,
-                    );
-                    state.progress.update_scrub(pos.x, p_desc.track_rect(true));
-                    return true;
-                }
-                if state.is_volume_scrubbing() {
-                    if let Some(vol_rect) = layout.volume_slider {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if layout.progress_bar.contains_point(*pos) {
+                        let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                            layout.progress_bar,
+                        );
+                        state.progress.begin_scrub(pos.x, p_desc.track_rect(true));
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.play_pause.contains_point(*pos) {
+                        state.toggle_play_pause();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.step_backward.is_some_and(|r| r.contains_point(*pos)) {
+                        state.step_backward();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.step_forward.is_some_and(|r| r.contains_point(*pos)) {
+                        state.step_forward();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.volume_toggle.is_some_and(|r| r.contains_point(*pos)) {
+                        state.toggle_mute();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if let Some(vol_rect) = layout.volume_slider.filter(|r| r.contains_point(*pos)) {
                         let ratio =
                             crate::media_transport_controls::media_ratio_from_x(pos.x, vol_rect);
                         state.set_volume(ratio);
-                        return true;
+                        state.set_volume_scrubbing(true);
+                        return WidgetReduceOutcome::consumed();
                     }
+                    if layout.time_label.contains_point(*pos) {
+                        state.progress.toggle_time_mode();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.playback_rate.is_some_and(|r| r.contains_point(*pos)) {
+                        state.cycle_playback_rate();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.audio_track.is_some_and(|r| r.contains_point(*pos)) {
+                        state.cycle_audio_track();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.repeat_mode.is_some_and(|r| r.contains_point(*pos)) {
+                        state.cycle_repeat_mode();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.fullscreen.is_some_and(|r| r.contains_point(*pos)) {
+                        state.toggle_fullscreen();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
-                false
-            }
-            WidgetInputEvent::PointerUp { pos } => {
-                let mut changed = false;
-                if state.progress.is_scrubbing() {
-                    let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
-                        layout.progress_bar,
-                    );
-                    let track = p_desc.track_rect(true);
-                    state.progress.update_scrub(pos.x, track);
-                    state.progress.end_scrub();
-                    changed = true;
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if state.progress.is_scrubbing() {
+                        let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                            layout.progress_bar,
+                        );
+                        state.progress.update_scrub(pos.x, p_desc.track_rect(true));
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if state.is_volume_scrubbing() {
+                        if let Some(vol_rect) = layout.volume_slider {
+                            let ratio =
+                                crate::media_transport_controls::media_ratio_from_x(pos.x, vol_rect);
+                            state.set_volume(ratio);
+                            return WidgetReduceOutcome::consumed();
+                        }
+                    }
+                    false
                 }
-                if state.is_volume_scrubbing() {
-                    state.set_volume_scrubbing(false);
-                    changed = true;
+                WidgetInputEvent::PointerUp { pos } => {
+                    let mut changed = false;
+                    if state.progress.is_scrubbing() {
+                        let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                            layout.progress_bar,
+                        );
+                        let track = p_desc.track_rect(true);
+                        state.progress.update_scrub(pos.x, track);
+                        state.progress.end_scrub();
+                        changed = true;
+                    }
+                    if state.is_volume_scrubbing() {
+                        state.set_volume_scrubbing(false);
+                        changed = true;
+                    }
+                    changed
                 }
-                changed
-            }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Named("Space") => {
-                    state.toggle_play_pause();
-                    true
-                }
-                KeyName::Named("ArrowLeft") => {
-                    state.step_backward();
-                    true
-                }
-                KeyName::Named("ArrowRight") => {
-                    state.step_forward();
-                    true
-                }
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("Space") => {
+                        state.toggle_play_pause();
+                        true
+                    }
+                    KeyName::Named("ArrowLeft") => {
+                        state.step_backward();
+                        true
+                    }
+                    KeyName::Named("ArrowRight") => {
+                        state.step_forward();
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7647,50 +8013,59 @@ impl UiWidget for SegmentedDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        match event {
-            WidgetInputEvent::PointerMove { pos } => {
-                let next_hover = desc
-                    .slot_index_at(*pos)
-                    .filter(|&idx| !desc.is_disabled(idx));
-                if state.hovered_slot != next_hover {
-                    state.hovered_slot = next_hover;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            match event {
+                WidgetInputEvent::PointerMove { pos } => {
+                    let next_hover = desc
+                        .slot_index_at(*pos)
+                        .filter(|&idx| !desc.is_disabled(idx));
+                    if state.hovered_slot != next_hover {
+                        state.hovered_slot = next_hover;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let Some(idx) = desc.slot_index_at(*pos) else {
+                        return WidgetReduceOutcome::ignored();
+                    };
+                    if desc.is_disabled(idx) {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    state.pressed_slot = Some(idx);
+                    state.hovered_slot = Some(idx);
+                    state.selected = idx;
                     true
-                } else {
-                    false
                 }
-            }
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                let Some(idx) = desc.slot_index_at(*pos) else {
-                    return false;
-                };
-                if desc.is_disabled(idx) {
-                    return false;
+                WidgetInputEvent::PointerUp { .. } => state.pressed_slot.take().is_some(),
+                WidgetInputEvent::KeyDown(chord) => {
+                    let key = match chord.key {
+                        KeyName::Named("ArrowLeft") => SegmentedKey::ArrowLeft,
+                        KeyName::Named("ArrowRight") => SegmentedKey::ArrowRight,
+                        _ => return WidgetReduceOutcome::ignored(),
+                    };
+                    let next = reduce_segmented_key(&desc, state.selected, key);
+                    if next != state.selected && !desc.is_disabled(next) {
+                        state.selected = next;
+                        true
+                    } else {
+                        false
+                    }
                 }
-                state.pressed_slot = Some(idx);
-                state.hovered_slot = Some(idx);
-                state.selected = idx;
-                true
+                _ => false,
             }
-            WidgetInputEvent::PointerUp { .. } => state.pressed_slot.take().is_some(),
-            WidgetInputEvent::KeyDown(chord) => {
-                let key = match chord.key {
-                    KeyName::Named("ArrowLeft") => SegmentedKey::ArrowLeft,
-                    KeyName::Named("ArrowRight") => SegmentedKey::ArrowRight,
-                    _ => return false,
-                };
-                let next = reduce_segmented_key(&desc, state.selected, key);
-                if next != state.selected && !desc.is_disabled(next) {
-                    state.selected = next;
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7784,33 +8159,42 @@ impl UiWidget for BannerDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        if let WidgetInputEvent::PointerDown { pos, .. } = event
-            && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
-        {
-            let _ = state.queue_copy(desc.copy_text());
-            return true;
-        }
-        let content_r = desc.content_rect();
-        let text_r = Rect::new(
-            content_r.origin.x,
-            rect.origin.y,
-            content_r.width(),
-            rect.height(),
-        );
-        let lines = crate::selectable_text::notice_selectable_lines(
-            "",
-            &desc.message,
-            None,
-            13.0,
-            400,
-            Some(text_r),
-            13.0,
-            400,
-        );
-        crate::selectable_text::reduce_notice_selection(state, &desc.message, &lines, text_r, event)
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            if let WidgetInputEvent::PointerDown { pos, .. } = event
+                && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
+            {
+                let _ = state.queue_copy(desc.copy_text());
+                return WidgetReduceOutcome::consumed();
+            }
+            let content_r = desc.content_rect();
+            let text_r = Rect::new(
+                content_r.origin.x,
+                rect.origin.y,
+                content_r.width(),
+                rect.height(),
+            );
+            let lines = crate::selectable_text::notice_selectable_lines(
+                "",
+                &desc.message,
+                None,
+                13.0,
+                400,
+                Some(text_r),
+                13.0,
+                400,
+            );
+            crate::selectable_text::reduce_notice_selection(state, &desc.message, &lines, text_r, event)
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7891,19 +8275,28 @@ impl UiWidget for crate::growl::GrowlDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        if let WidgetInputEvent::PointerDown { pos, .. } = event
-            && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
-        {
-            let _ = state.queue_copy(desc.copy_text());
-            return true;
-        }
-        let full_text = desc.copy_text();
-        let content_r = desc.content_rect();
-        let lines = growl_notice_lines(&desc);
-        crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            if let WidgetInputEvent::PointerDown { pos, .. } = event
+                && desc.copy_rect().is_some_and(|r| r.contains_point(*pos))
+            {
+                let _ = state.queue_copy(desc.copy_text());
+                return WidgetReduceOutcome::consumed();
+            }
+            let full_text = desc.copy_text();
+            let content_r = desc.content_rect();
+            let lines = growl_notice_lines(&desc);
+            crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -7977,27 +8370,36 @@ impl UiWidget for crate::toast::ToastEntry {
         Vec2::new(width, height)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let offset_y = self.y_spring.value + self.layout_y_spring.value;
-        let shifted = Rect::new(
-            rect.origin.x,
-            rect.origin.y + offset_y,
-            rect.width(),
-            rect.height(),
-        );
-        if let WidgetInputEvent::PointerDown { pos, .. } = event
-            && self
-                .copy_rect(shifted)
-                .is_some_and(|r| r.contains_point(*pos))
-        {
-            let _ = state.queue_copy(self.copy_text());
-            return true;
-        }
-        let title = self.display_title();
-        let full_text = crate::copy_button::format_copyable_notice_text(&title, &self.message);
-        let content_r = self.content_rect(shifted);
-        let lines = dual_line_notice_lines(&title, &self.message, shifted, content_r);
-        crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let offset_y = self.y_spring.value + self.layout_y_spring.value;
+            let shifted = Rect::new(
+                rect.origin.x,
+                rect.origin.y + offset_y,
+                rect.width(),
+                rect.height(),
+            );
+            if let WidgetInputEvent::PointerDown { pos, .. } = event
+                && self
+                    .copy_rect(shifted)
+                    .is_some_and(|r| r.contains_point(*pos))
+            {
+                let _ = state.queue_copy(self.copy_text());
+                return WidgetReduceOutcome::consumed();
+            }
+            let title = self.display_title();
+            let full_text = crate::copy_button::format_copyable_notice_text(&title, &self.message);
+            let content_r = self.content_rect(shifted);
+            let lines = dual_line_notice_lines(&title, &self.message, shifted, content_r);
+            crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -8069,195 +8471,204 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled {
-            return false;
-        }
-        let mut desc = self.clone();
-        desc.rect = rect;
-        match event {
-            WidgetInputEvent::PointerDown {
-                pos, click_count, ..
-            } => {
-                if !state.edit.text().is_empty() && desc.clear_button_rect().contains_point(*pos) {
-                    let out = crate::search_box::reduce_search_box(
-                        &desc,
-                        state,
-                        &crate::search_box::SearchBoxEvent::ClickClear,
-                    );
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
+            }
+            let mut desc = self.clone();
+            desc.rect = rect;
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos, click_count, ..
+                } => {
+                    if !state.edit.text().is_empty() && desc.clear_button_rect().contains_point(*pos) {
+                        let out = crate::search_box::reduce_search_box(
+                            &desc,
+                            state,
+                            &crate::search_box::SearchBoxEvent::ClickClear,
+                        );
+                        state.focused = true;
+                        return WidgetReduceOutcome::from_consumed(out.handled || out.query_changed);
+                    }
+                    if !rect.contains_point(*pos) {
+                        return WidgetReduceOutcome::ignored();
+                    }
                     state.focused = true;
-                    return out.handled || out.query_changed;
-                }
-                if !rect.contains_point(*pos) {
-                    return false;
-                }
-                state.focused = true;
-                let _ = crate::search_box::reduce_search_box(
-                    &desc,
-                    state,
-                    &crate::search_box::SearchBoxEvent::ClickTrigger { now_ms: 0 },
-                );
-                if *click_count >= 2 {
-                    state.edit.select_all();
-                } else {
-                    let text_start_x = rect.origin.x + 28.0;
-                    let approx_char_w = (self.font_size * 0.56).max(6.0);
-                    let rel_x = (pos.x - text_start_x).max(0.0);
-                    let target_chars = (rel_x / approx_char_w).round() as usize;
-                    let byte_idx = state
-                        .edit
-                        .text()
-                        .char_indices()
-                        .nth(target_chars)
-                        .map_or_else(|| state.edit.text().len(), |(idx, _)| idx);
-                    state.edit.set_cursor(byte_idx, false);
-                }
-                true
-            }
-            WidgetInputEvent::TextInput(text) => {
-                crate::search_box::reduce_search_box(
-                    &desc,
-                    state,
-                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(text.clone())),
-                )
-                .handled
-            }
-            WidgetInputEvent::ImePreedit { text, cursor } => {
-                crate::search_box::reduce_search_box(
-                    &desc,
-                    state,
-                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImePreedit {
-                        text: text.clone(),
-                        cursor: *cursor,
-                    }),
-                )
-                .handled
-            }
-            WidgetInputEvent::ImeCommit(text) => {
-                crate::search_box::reduce_search_box(
-                    &desc,
-                    state,
-                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCommit {
-                        text: text.clone(),
-                    }),
-                )
-                .handled
-            }
-            WidgetInputEvent::ImeCancel => {
-                crate::search_box::reduce_search_box(
-                    &desc,
-                    state,
-                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCancel),
-                )
-                .handled
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
-                let nav_key = match chord.key {
-                    KeyName::Named("Escape") => Some(crate::search_box::SearchBoxKey::Escape),
-                    KeyName::Named("Enter") => Some(crate::search_box::SearchBoxKey::Enter),
-                    KeyName::Named("ArrowDown") => Some(crate::search_box::SearchBoxKey::ArrowDown),
-                    KeyName::Named("ArrowUp") => Some(crate::search_box::SearchBoxKey::ArrowUp),
-                    KeyName::Named("PageDown") => Some(crate::search_box::SearchBoxKey::PageDown),
-                    KeyName::Named("PageUp") => Some(crate::search_box::SearchBoxKey::PageUp),
-                    KeyName::Named("Tab") => Some(crate::search_box::SearchBoxKey::Tab),
-                    KeyName::Named("ArrowRight")
-                        if self.completion == crate::search_box::CompletionMode::InlineGhost
-                            && state.edit.cursor() == state.edit.text().len() =>
-                    {
-                        Some(crate::search_box::SearchBoxKey::ArrowRight)
-                    }
-                    _ => None,
-                };
-                if let Some(sb_key) = nav_key {
-                    let out = crate::search_box::reduce_search_box(
+                    let _ = crate::search_box::reduce_search_box(
                         &desc,
                         state,
-                        &crate::search_box::SearchBoxEvent::Key {
-                            key: sb_key,
-                            ctrl: chord.ctrl,
-                            alt: chord.alt,
-                            shift: chord.shift,
-                        },
+                        &crate::search_box::SearchBoxEvent::ClickTrigger { now_ms: 0 },
                     );
-                    if out.handled {
-                        return true;
+                    if *click_count >= 2 {
+                        state.edit.select_all();
+                    } else {
+                        let text_start_x = rect.origin.x + 28.0;
+                        let approx_char_w = (self.font_size * 0.56).max(6.0);
+                        let rel_x = (pos.x - text_start_x).max(0.0);
+                        let target_chars = (rel_x / approx_char_w).round() as usize;
+                        let byte_idx = state
+                            .edit
+                            .text()
+                            .char_indices()
+                            .nth(target_chars)
+                            .map_or_else(|| state.edit.text().len(), |(idx, _)| idx);
+                        state.edit.set_cursor(byte_idx, false);
                     }
+                    true
                 }
-                let text_ev = match chord.key {
-                    KeyName::Named("Backspace") => {
-                        if chord.ctrl {
-                            Some(TextInputEvent::DeleteWordBack)
-                        } else {
-                            Some(TextInputEvent::Backspace)
-                        }
-                    }
-                    KeyName::Named("Delete") => {
-                        if chord.ctrl {
-                            Some(TextInputEvent::DeleteWordForward)
-                        } else {
-                            Some(TextInputEvent::Delete)
-                        }
-                    }
-                    KeyName::Named("ArrowLeft") => {
-                        if chord.ctrl {
-                            Some(TextInputEvent::MoveWordLeft {
-                                extend: chord.shift,
-                            })
-                        } else {
-                            Some(TextInputEvent::MoveLeft {
-                                extend: chord.shift,
-                            })
-                        }
-                    }
-                    KeyName::Named("ArrowRight") => {
-                        if chord.ctrl {
-                            Some(TextInputEvent::MoveWordRight {
-                                extend: chord.shift,
-                            })
-                        } else {
-                            Some(TextInputEvent::MoveRight {
-                                extend: chord.shift,
-                            })
-                        }
-                    }
-                    KeyName::Named("Home") => Some(TextInputEvent::Home {
-                        extend: chord.shift,
-                    }),
-                    KeyName::Named("End") => Some(TextInputEvent::End {
-                        extend: chord.shift,
-                    }),
-                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                        Some(TextInputEvent::SelectAll)
-                    }
-                    KeyName::Char('z' | 'Z')
-                        if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
-                    {
-                        Some(TextInputEvent::Undo)
-                    }
-                    KeyName::Char('z' | 'Z')
-                        if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
-                    {
-                        Some(TextInputEvent::Redo)
-                    }
-                    KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
-                        Some(TextInputEvent::Redo)
-                    }
-                    _ => None,
-                };
-                if let Some(ev) = text_ev {
+                WidgetInputEvent::TextInput(text) => {
                     crate::search_box::reduce_search_box(
                         &desc,
                         state,
-                        &crate::search_box::SearchBoxEvent::Text(ev),
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(text.clone())),
                     )
                     .handled
-                } else {
-                    false
                 }
+                WidgetInputEvent::ImePreedit { text, cursor } => {
+                    crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImePreedit {
+                            text: text.clone(),
+                            cursor: *cursor,
+                        }),
+                    )
+                    .handled
+                }
+                WidgetInputEvent::ImeCommit(text) => {
+                    crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCommit {
+                            text: text.clone(),
+                        }),
+                    )
+                    .handled
+                }
+                WidgetInputEvent::ImeCancel => {
+                    crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCancel),
+                    )
+                    .handled
+                }
+                WidgetInputEvent::KeyDown(chord) => {
+                    // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
+                    let nav_key = match chord.key {
+                        KeyName::Named("Escape") => Some(crate::search_box::SearchBoxKey::Escape),
+                        KeyName::Named("Enter") => Some(crate::search_box::SearchBoxKey::Enter),
+                        KeyName::Named("ArrowDown") => Some(crate::search_box::SearchBoxKey::ArrowDown),
+                        KeyName::Named("ArrowUp") => Some(crate::search_box::SearchBoxKey::ArrowUp),
+                        KeyName::Named("PageDown") => Some(crate::search_box::SearchBoxKey::PageDown),
+                        KeyName::Named("PageUp") => Some(crate::search_box::SearchBoxKey::PageUp),
+                        KeyName::Named("Tab") => Some(crate::search_box::SearchBoxKey::Tab),
+                        KeyName::Named("ArrowRight")
+                            if self.completion == crate::search_box::CompletionMode::InlineGhost
+                                && state.edit.cursor() == state.edit.text().len() =>
+                        {
+                            Some(crate::search_box::SearchBoxKey::ArrowRight)
+                        }
+                        _ => None,
+                    };
+                    if let Some(sb_key) = nav_key {
+                        let out = crate::search_box::reduce_search_box(
+                            &desc,
+                            state,
+                            &crate::search_box::SearchBoxEvent::Key {
+                                key: sb_key,
+                                ctrl: chord.ctrl,
+                                alt: chord.alt,
+                                shift: chord.shift,
+                            },
+                        );
+                        if out.handled {
+                            return WidgetReduceOutcome::consumed();
+                        }
+                    }
+                    let text_ev = match chord.key {
+                        KeyName::Named("Backspace") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::DeleteWordBack)
+                            } else {
+                                Some(TextInputEvent::Backspace)
+                            }
+                        }
+                        KeyName::Named("Delete") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::DeleteWordForward)
+                            } else {
+                                Some(TextInputEvent::Delete)
+                            }
+                        }
+                        KeyName::Named("ArrowLeft") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::MoveWordLeft {
+                                    extend: chord.shift,
+                                })
+                            } else {
+                                Some(TextInputEvent::MoveLeft {
+                                    extend: chord.shift,
+                                })
+                            }
+                        }
+                        KeyName::Named("ArrowRight") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::MoveWordRight {
+                                    extend: chord.shift,
+                                })
+                            } else {
+                                Some(TextInputEvent::MoveRight {
+                                    extend: chord.shift,
+                                })
+                            }
+                        }
+                        KeyName::Named("Home") => Some(TextInputEvent::Home {
+                            extend: chord.shift,
+                        }),
+                        KeyName::Named("End") => Some(TextInputEvent::End {
+                            extend: chord.shift,
+                        }),
+                        KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                            Some(TextInputEvent::SelectAll)
+                        }
+                        KeyName::Char('z' | 'Z')
+                            if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
+                        {
+                            Some(TextInputEvent::Undo)
+                        }
+                        KeyName::Char('z' | 'Z')
+                            if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
+                        {
+                            Some(TextInputEvent::Redo)
+                        }
+                        KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
+                            Some(TextInputEvent::Redo)
+                        }
+                        _ => None,
+                    };
+                    if let Some(ev) = text_ev {
+                        crate::search_box::reduce_search_box(
+                            &desc,
+                            state,
+                            &crate::search_box::SearchBoxEvent::Text(ev),
+                        )
+                        .handled
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -8549,116 +8960,125 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        state.sync_external_value(&self.value);
-        let mut desc = self.clone();
-        desc.rect = rect;
-        let font_size = crate::text_input::TEXT_INPUT_FONT_SIZE;
-        let byte_index_at = |x: f32, text: &str| -> usize {
-            let text_start_x = desc.text_rect().origin.x;
-            let approx_char_w = (font_size * 0.56).max(6.0);
-            let rel_x = (x - text_start_x).max(0.0);
-            let target_chars = (rel_x / approx_char_w).round() as usize;
-            text.char_indices()
-                .nth(target_chars)
-                .map_or(text.len(), |(idx, _)| idx)
-        };
-        match event {
-            WidgetInputEvent::PointerDown {
-                pos,
-                click_count,
-                shift,
-            } => {
-                if desc.show_copy_button && desc.copy_button_rect().contains_point(*pos) {
-                    let _ = state.queue_copy_selection_or_all();
-                    state.set_dragging(false);
-                    return true;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            state.sync_external_value(&self.value);
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let font_size = crate::text_input::TEXT_INPUT_FONT_SIZE;
+            let byte_index_at = |x: f32, text: &str| -> usize {
+                let text_start_x = desc.text_rect().origin.x;
+                let approx_char_w = (font_size * 0.56).max(6.0);
+                let rel_x = (x - text_start_x).max(0.0);
+                let target_chars = (rel_x / approx_char_w).round() as usize;
+                text.char_indices()
+                    .nth(target_chars)
+                    .map_or(text.len(), |(idx, _)| idx)
+            };
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos,
+                    click_count,
+                    shift,
+                } => {
+                    if desc.show_copy_button && desc.copy_button_rect().contains_point(*pos) {
+                        let _ = state.queue_copy_selection_or_all();
+                        state.set_dragging(false);
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if !rect.contains_point(*pos) {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    if *click_count >= 2 {
+                        state.select_all();
+                        state.set_dragging(false);
+                    } else {
+                        let idx = byte_index_at(pos.x, state.value());
+                        state.edit_mut().set_cursor(idx, *shift);
+                        state.set_dragging(true);
+                    }
+                    true
                 }
-                if !rect.contains_point(*pos) {
-                    return false;
-                }
-                if *click_count >= 2 {
-                    state.select_all();
-                    state.set_dragging(false);
-                } else {
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if !state.is_dragging() {
+                        return WidgetReduceOutcome::ignored();
+                    }
                     let idx = byte_index_at(pos.x, state.value());
-                    state.edit_mut().set_cursor(idx, *shift);
-                    state.set_dragging(true);
-                }
-                true
-            }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if !state.is_dragging() {
-                    return false;
-                }
-                let idx = byte_index_at(pos.x, state.value());
-                state.edit_mut().set_cursor(idx, true);
-                true
-            }
-            WidgetInputEvent::PointerUp { .. } => {
-                if state.is_dragging() {
-                    state.set_dragging(false);
-                    return true;
-                }
-                false
-            }
-            WidgetInputEvent::KeyDown(chord) => match chord.key {
-                KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt => {
-                    state.select_all();
+                    state.edit_mut().set_cursor(idx, true);
                     true
                 }
-                KeyName::Char('c' | 'C') if chord.ctrl && !chord.alt => {
-                    let _ = state.queue_copy_selection_or_all();
-                    true
+                WidgetInputEvent::PointerUp { .. } => {
+                    if state.is_dragging() {
+                        state.set_dragging(false);
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
                 }
-                KeyName::Named("ArrowLeft") => {
-                    let ev = if chord.ctrl {
-                        TextInputEvent::MoveWordLeft {
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt => {
+                        state.select_all();
+                        true
+                    }
+                    KeyName::Char('c' | 'C') if chord.ctrl && !chord.alt => {
+                        let _ = state.queue_copy_selection_or_all();
+                        true
+                    }
+                    KeyName::Named("ArrowLeft") => {
+                        let ev = if chord.ctrl {
+                            TextInputEvent::MoveWordLeft {
+                                extend: chord.shift,
+                            }
+                        } else {
+                            TextInputEvent::MoveLeft {
+                                extend: chord.shift,
+                            }
+                        };
+                        let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                        let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        true
+                    }
+                    KeyName::Named("ArrowRight") => {
+                        let ev = if chord.ctrl {
+                            TextInputEvent::MoveWordRight {
+                                extend: chord.shift,
+                            }
+                        } else {
+                            TextInputEvent::MoveRight {
+                                extend: chord.shift,
+                            }
+                        };
+                        let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                        let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        true
+                    }
+                    KeyName::Named("Home") => {
+                        let ev = TextInputEvent::Home {
                             extend: chord.shift,
-                        }
-                    } else {
-                        TextInputEvent::MoveLeft {
+                        };
+                        let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                        let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        true
+                    }
+                    KeyName::Named("End") => {
+                        let ev = TextInputEvent::End {
                             extend: chord.shift,
-                        }
-                    };
-                    let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
-                    let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
-                    true
-                }
-                KeyName::Named("ArrowRight") => {
-                    let ev = if chord.ctrl {
-                        TextInputEvent::MoveWordRight {
-                            extend: chord.shift,
-                        }
-                    } else {
-                        TextInputEvent::MoveRight {
-                            extend: chord.shift,
-                        }
-                    };
-                    let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
-                    let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
-                    true
-                }
-                KeyName::Named("Home") => {
-                    let ev = TextInputEvent::Home {
-                        extend: chord.shift,
-                    };
-                    let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
-                    let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
-                    true
-                }
-                KeyName::Named("End") => {
-                    let ev = TextInputEvent::End {
-                        extend: chord.shift,
-                    };
-                    let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
-                    let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
-                    true
-                }
+                        };
+                        let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                        let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        true
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        }
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -8935,8 +9355,8 @@ mod tests {
                 pos: Vec2::new(120.0, 16.0),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &WidgetReduceCtx::default()
+        ).consumed;
         assert!(!clicked_disabled);
         assert_eq!(state.selected, 0);
 
@@ -8948,8 +9368,8 @@ mod tests {
                 pos: Vec2::new(200.0, 16.0),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &WidgetReduceCtx::default()
+        ).consumed;
         assert!(clicked_enabled);
         assert_eq!(state.selected, 2);
 
@@ -9000,8 +9420,8 @@ mod tests {
                 pos: slot2_center,
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &WidgetReduceCtx::default()
+        ).consumed;
         assert!(changed);
         assert_eq!(state.page, 2);
     }
@@ -9186,8 +9606,8 @@ mod tests {
         let pasted = desc.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::Paste("sub/file.txt".to_owned()),
-        );
+            &WidgetInputEvent::Paste("sub/file.txt".to_owned()), &WidgetReduceCtx::default()
+        ).consumed;
         assert!(pasted);
         assert_eq!(state.text(), "prefix/sub/file.txt");
         assert!(!state.has_pending_submit());
@@ -9195,8 +9615,8 @@ mod tests {
         let submitted = desc.reduce(
             &mut state,
             rect,
-            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter")),
-        );
+            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter")), &WidgetReduceCtx::default()
+        ).consumed;
         assert!(submitted);
         assert!(state.take_pending_submit());
         assert!(!state.has_pending_submit());
@@ -9205,7 +9625,7 @@ mod tests {
         // 带 Ctrl 修饰的 Enter 不触发默认单行提交。
         let mut ctrl_enter = unbound_input::KeyChord::named("Enter");
         ctrl_enter.ctrl = true;
-        assert!(!desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_enter)));
+        assert!(!desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_enter), &WidgetReduceCtx::default()).consumed);
         assert!(!state.has_pending_submit());
     }
 }
