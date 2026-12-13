@@ -1,46 +1,39 @@
 //! 内置全局设置搜索引擎。
 //!
 //! 面向 [`SettingsRegistry`] 中的全部已注册模块（内置与自定义扩展）及全部设置项，
-//! 提供大小写不敏感子串匹配、多词空格分词 AND 匹配以及跨语种中英关键词兜底检索，
+//! 统一接入 [`unbound_text::search::SearchMatcher`]，提供多字段加权评分、多词空格分词 `AND` 匹配、
+//! 中英双语兜底、全拼、6 套双拼、全拼/双拼首字母、连接符容错与短字段模糊子序列检索，
+//! 并实时跟随全局拼音配置（[`unbound_text::pinyin::global_pinyin_epoch`]）变更，
 //! 按相关度得分降序、再按模块注册顺序稳定返回命中结果。
 
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{PROMPT_ID_WINDOW_CLOSE, PromptDescriptor};
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 
 use super::module::{BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsRegistry};
 
-/// 标题完全匹配单 token 得分（当前界面语种）。
-const SCORE_TITLE_EXACT_PRIMARY: u32 = 120;
-/// 标题完全匹配单 token 得分（另一语种）。
-const SCORE_TITLE_EXACT_ALT: u32 = 110;
-/// 标题前缀匹配单 token 得分（当前界面语种）。
-const SCORE_TITLE_PREFIX_PRIMARY: u32 = 90;
-/// 标题前缀匹配单 token 得分（另一语种）。
-const SCORE_TITLE_PREFIX_ALT: u32 = 80;
-/// 标题子串匹配单 token 得分（当前界面语种）。
-const SCORE_TITLE_CONTAINS_PRIMARY: u32 = 70;
-/// 标题子串匹配单 token 得分（另一语种）。
-const SCORE_TITLE_CONTAINS_ALT: u32 = 62;
-/// 关键词完全匹配单 token 得分。
-const SCORE_KEYWORD_EXACT: u32 = 60;
-/// 关键词前缀匹配单 token 得分。
-const SCORE_KEYWORD_PREFIX: u32 = 50;
-/// 关键词子串匹配单 token 得分。
-const SCORE_KEYWORD_CONTAINS: u32 = 42;
-/// 描述子串匹配单 token 得分（当前界面语种）。
-const SCORE_DESC_PRIMARY: u32 = 35;
-/// 描述子串匹配单 token 得分（另一语种）。
-const SCORE_DESC_ALT: u32 = 28;
-/// 模块标题子串匹配单 token 得分。
-const SCORE_MODULE_TITLE: u32 = 20;
-/// 设置项 ID 子串匹配单 token 得分。
-const SCORE_ITEM_ID: u32 = 15;
+/// 标题字段权重（当前界面语种）。
+const WEIGHT_TITLE_PRIMARY: u32 = 120;
+/// 标题字段权重（另一语种）。
+const WEIGHT_TITLE_ALT: u32 = 110;
+/// 双语关键词字段权重。
+const WEIGHT_KEYWORD: u32 = 60;
+/// 描述字段权重（当前界面语种）。
+const WEIGHT_DESC_PRIMARY: u32 = 35;
+/// 描述字段权重（另一语种）。
+const WEIGHT_DESC_ALT: u32 = 28;
+/// 模块标题字段权重（当前界面语种）。
+const WEIGHT_MODULE_TITLE_PRIMARY: u32 = 22;
+/// 模块标题字段权重（另一语种）。
+const WEIGHT_MODULE_TITLE_ALT: u32 = 20;
+/// 设置项稳定 ID 字段权重。
+const WEIGHT_ITEM_ID: u32 = 15;
 /// 完整查询短语精确命中标题的额外加分。
-const BONUS_FULL_QUERY_TITLE_EXACT: u32 = 80;
+const BONUS_FULL_QUERY_TITLE_EXACT: u32 = 80_000;
 /// 完整查询短语前缀命中标题的额外加分。
-const BONUS_FULL_QUERY_TITLE_PREFIX: u32 = 40;
+const BONUS_FULL_QUERY_TITLE_PREFIX: u32 = 40_000;
 /// 完整查询短语子串命中标题的额外加分。
-const BONUS_FULL_QUERY_TITLE_CONTAINS: u32 = 20;
+const BONUS_FULL_QUERY_TITLE_CONTAINS: u32 = 20_000;
 
 /// 全局设置搜索单条命中结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,13 +58,23 @@ pub struct SettingsSearchHit {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct SettingsSearchIndex;
 
+/// 单次全局设置检索的查询与匹配器上下文。
+struct SearchQueryContext<'a> {
+    locale: Locale,
+    trimmed_query: &'a str,
+    full_query_lower: String,
+    primary_matcher: SearchMatcher,
+    fuzzy_matcher: Option<SearchMatcher>,
+}
+
 impl SettingsSearchIndex {
     /// 在 `registry` 中检索与 `query` 匹配的设置项。
     ///
     /// 规则：
     /// 1. 若 `registry.search_enabled()` 为 `false`、`max_results == 0` 或查询为空白，返回空列表；
-    /// 2. 按空白字符分词执行大小写不敏感 AND 匹配（每个词都必须至少命中标题、描述、模块标题、双语关键词或 `item_id` 之一）；
-    /// 3. 无论当前 `locale` 是中文还是英文，中英双语标题、描述与关键词均参与检索；
+    /// 2. 委托 [`SearchMatcher`] 执行多字段加权与空白分词 `AND` 匹配，默认实时跟随全局拼音配置
+    ///    （支持中文原文、全拼、6 套双拼、首字母、连接符容错及短标识字段模糊子序列）；
+    /// 3. 无论当前 `locale` 是中文还是英文，中英双语标题、描述、模块标题与关键词均参与检索；
     /// 4. 结果按 `score` 降序、再按模块注册顺序与模块内项顺序稳定排序，并截断至 `max_results`。
     #[must_use]
     pub fn search(
@@ -79,6 +82,20 @@ impl SettingsSearchIndex {
         query: &str,
         locale: Locale,
         max_results: usize,
+    ) -> Vec<SettingsSearchHit> {
+        Self::search_with_config(registry, query, locale, max_results, SearchConfig::new())
+    }
+
+    /// 使用指定 [`SearchConfig`] 在 `registry` 中检索与 `query` 匹配的设置项。
+    ///
+    /// 当 `config.pinyin` 为 `None` 时，每次检索实时读取全局拼音配置，不残留旧双拼方案缓存。
+    #[must_use]
+    pub fn search_with_config(
+        registry: &SettingsRegistry,
+        query: &str,
+        locale: Locale,
+        max_results: usize,
+        config: SearchConfig,
     ) -> Vec<SettingsSearchHit> {
         if !registry.search_enabled() || max_results == 0 {
             return Vec::new();
@@ -88,30 +105,26 @@ impl SettingsSearchIndex {
             return Vec::new();
         }
 
-        let full_query = trimmed.to_lowercase();
-        let tokens: Vec<String> = trimmed.split_whitespace().map(str::to_lowercase).collect();
-        if tokens.is_empty() {
-            return Vec::new();
-        }
+        let ctx = SearchQueryContext {
+            locale,
+            trimmed_query: trimmed,
+            full_query_lower: trimmed.to_lowercase(),
+            primary_matcher: SearchMatcher::with_config(
+                config.with_enable_fuzzy_subsequence(false),
+            ),
+            fuzzy_matcher: config
+                .enable_fuzzy_subsequence
+                .then(|| SearchMatcher::with_config(config)),
+        };
 
         let mut scored: Vec<(usize, usize, SettingsSearchHit)> = Vec::new();
 
         for (module_idx, module) in registry.modules().iter().enumerate() {
-            let module_title_display = module.title_for(locale);
-            let mod_title_primary = module_title_display.to_lowercase();
-            let mod_title_alt = locale
-                .pick(&module.title_zh, &module.title_en)
-                .to_lowercase();
+            let mod_title_primary = module.title_for(locale);
+            let mod_title_alt = locale.pick(module.title_zh.as_str(), module.title_en.as_str());
 
             for (item_idx, item) in module.items.iter().enumerate() {
-                if let Some(score) = score_item(
-                    item,
-                    locale,
-                    &full_query,
-                    &tokens,
-                    &mod_title_primary,
-                    &mod_title_alt,
-                ) {
+                if let Some(score) = score_item(item, mod_title_primary, mod_title_alt, &ctx) {
                     scored.push((
                         module_idx,
                         item_idx,
@@ -121,7 +134,7 @@ impl SettingsSearchIndex {
                             item_id: item.item_id.clone(),
                             title: item.title_for(locale).to_owned(),
                             description: item.description_for(locale).to_owned(),
-                            module_title: module_title_display.to_owned(),
+                            module_title: mod_title_primary.to_owned(),
                             score,
                         },
                     ));
@@ -137,14 +150,7 @@ impl SettingsSearchIndex {
                         continue;
                     }
                     let meta = prompt_descriptor_to_item_meta(desc);
-                    if let Some(score) = score_item(
-                        &meta,
-                        locale,
-                        &full_query,
-                        &tokens,
-                        &mod_title_primary,
-                        &mod_title_alt,
-                    ) {
+                    if let Some(score) = score_item(&meta, mod_title_primary, mod_title_alt, &ctx) {
                         scored.push((
                             module_idx,
                             base_idx + desc_idx,
@@ -154,7 +160,7 @@ impl SettingsSearchIndex {
                                 item_id: meta.item_id,
                                 title: desc.title_for(locale).to_owned(),
                                 description: desc.description_for(locale).to_owned(),
-                                module_title: module_title_display.to_owned(),
+                                module_title: mod_title_primary.to_owned(),
                                 score,
                             },
                         ));
@@ -195,100 +201,285 @@ fn prompt_descriptor_to_item_meta(desc: &PromptDescriptor) -> SettingsItemMeta {
     }
 }
 
-/// 计算单个设置项对分词查询的相关度得分；任一 token 未命中则返回 `None`。
+/// 计算单个设置项对查询的相关度得分；任一分词未命中则返回 `None`。
+///
+/// 第一阶段使用关闭离散子序列回退的 [`SearchMatcher`] 在全部字段（标题、关键词、模块标题、ID、描述）
+/// 上执行精确、连续子串、连接符容错、全拼、6 套双拼与首字母匹配；
+/// 仅当第一阶段未命中且配置启用了模糊子序列时，在短标识字段（标题、关键词、模块标题、ID）上执行
+/// 模糊子序列回退，避免长描述句子产生跨词噪声误命中。
 fn score_item(
     item: &SettingsItemMeta,
-    locale: Locale,
-    full_query: &str,
-    tokens: &[String],
     mod_title_primary: &str,
     mod_title_alt: &str,
+    ctx: &SearchQueryContext<'_>,
 ) -> Option<u32> {
-    let title_primary = item.title_for(locale).to_lowercase();
-    let title_alt = locale.pick(&item.title_zh, &item.title_en).to_lowercase();
-    let desc_primary = item.description_for(locale).to_lowercase();
-    let desc_alt = locale
-        .pick(&item.description_zh, &item.description_en)
-        .to_lowercase();
-    let item_id_lower = item.item_id.to_lowercase();
-    let keywords_lower: Vec<String> = item.keywords.iter().map(|kw| kw.to_lowercase()).collect();
+    let title_primary = item.title_for(ctx.locale);
+    let title_alt = ctx
+        .locale
+        .pick(item.title_zh.as_str(), item.title_en.as_str());
+    let desc_primary = item.description_for(ctx.locale);
+    let desc_alt = ctx
+        .locale
+        .pick(item.description_zh.as_str(), item.description_en.as_str());
 
-    let mut total_score: u32 = 0;
-
-    for token in tokens {
-        let mut best_token_score: u32 = 0;
-
-        // 标题匹配（当前语种优先级略高于另一语种）。
-        best_token_score = best_token_score.max(score_title(&title_primary, token, true));
-        best_token_score = best_token_score.max(score_title(&title_alt, token, false));
-
-        // 中英双语关键词兜底匹配。
-        for kw in &keywords_lower {
-            if kw == token {
-                best_token_score = best_token_score.max(SCORE_KEYWORD_EXACT);
-            } else if kw.starts_with(token.as_str()) {
-                best_token_score = best_token_score.max(SCORE_KEYWORD_PREFIX);
-            } else if kw.contains(token.as_str()) {
-                best_token_score = best_token_score.max(SCORE_KEYWORD_CONTAINS);
-            }
-        }
-
-        // 描述文本匹配。
-        if desc_primary.contains(token.as_str()) {
-            best_token_score = best_token_score.max(SCORE_DESC_PRIMARY);
-        }
-        if desc_alt.contains(token.as_str()) {
-            best_token_score = best_token_score.max(SCORE_DESC_ALT);
-        }
-
-        // 所属模块标题与稳定 ID 匹配。
-        if mod_title_primary.contains(token.as_str()) || mod_title_alt.contains(token.as_str()) {
-            best_token_score = best_token_score.max(SCORE_MODULE_TITLE);
-        }
-        if item_id_lower.contains(token.as_str()) {
-            best_token_score = best_token_score.max(SCORE_ITEM_ID);
-        }
-
-        // 多词 AND 语义：任意词未命中即淘汰该设置项。
-        if best_token_score == 0 {
-            return None;
-        }
-        total_score = total_score.saturating_add(best_token_score);
+    let mut fields = Vec::with_capacity(7 + item.keywords.len());
+    fields.push(SearchField::new(title_primary, WEIGHT_TITLE_PRIMARY));
+    fields.push(SearchField::new(title_alt, WEIGHT_TITLE_ALT));
+    for kw in &item.keywords {
+        fields.push(SearchField::new(kw.as_str(), WEIGHT_KEYWORD));
     }
+    fields.push(SearchField::new(
+        mod_title_primary,
+        WEIGHT_MODULE_TITLE_PRIMARY,
+    ));
+    fields.push(SearchField::new(mod_title_alt, WEIGHT_MODULE_TITLE_ALT));
+    fields.push(SearchField::new(item.item_id.as_str(), WEIGHT_ITEM_ID));
+    let short_fields_len = fields.len();
+    fields.push(SearchField::new(desc_primary, WEIGHT_DESC_PRIMARY));
+    fields.push(SearchField::new(desc_alt, WEIGHT_DESC_ALT));
 
-    // 整句短语直接命中标题时给予额外排序加权。
-    if title_primary == full_query || title_alt == full_query {
+    let outcome = ctx
+        .primary_matcher
+        .match_fields(&fields, ctx.trimmed_query)
+        .or_else(|| {
+            ctx.fuzzy_matcher
+                .as_ref()?
+                .match_fields(&fields[..short_fields_len], ctx.trimmed_query)
+        })?;
+
+    let mut total_score = outcome.score;
+
+    // 整句短语直接命中标题时给予额外排序加权，确保精确标题短语稳定排在多词分散命中之上。
+    let title_primary_lower = title_primary.to_lowercase();
+    let title_alt_lower = title_alt.to_lowercase();
+    let full = ctx.full_query_lower.as_str();
+    if title_primary_lower == full || title_alt_lower == full {
         total_score = total_score.saturating_add(BONUS_FULL_QUERY_TITLE_EXACT);
-    } else if title_primary.starts_with(full_query) || title_alt.starts_with(full_query) {
+    } else if title_primary_lower.starts_with(full) || title_alt_lower.starts_with(full) {
         total_score = total_score.saturating_add(BONUS_FULL_QUERY_TITLE_PREFIX);
-    } else if title_primary.contains(full_query) || title_alt.contains(full_query) {
+    } else if title_primary_lower.contains(full) || title_alt_lower.contains(full) {
         total_score = total_score.saturating_add(BONUS_FULL_QUERY_TITLE_CONTAINS);
     }
 
     Some(total_score)
 }
 
-/// 计算单个 token 对标题字段的匹配分。
-fn score_title(title: &str, token: &str, is_primary: bool) -> u32 {
-    if title == token {
-        if is_primary {
-            SCORE_TITLE_EXACT_PRIMARY
-        } else {
-            SCORE_TITLE_EXACT_ALT
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use unbound_app::i18n::Locale;
+    use unbound_text::pinyin::{
+        PinyinConfig, ShuangpinScheme, global_pinyin_config, global_pinyin_epoch,
+        set_global_pinyin_config, set_global_shuangpin_scheme,
+    };
+    use unbound_text::search::SearchConfig;
+
+    use super::SettingsSearchIndex;
+    use crate::module::{
+        BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsRegistry,
+    };
+
+    /// 串行化修改全局拼音配置的测试互斥锁，防止并发测试互相干扰。
+    static GLOBAL_PINYIN_LOCK: Mutex<()> = Mutex::new(());
+
+    /// RAII 守卫：确保测试退出（含 panic）后恢复原全局拼音配置。
+    struct GlobalPinyinGuard {
+        prev: PinyinConfig,
+    }
+
+    impl GlobalPinyinGuard {
+        fn new() -> Self {
+            Self {
+                prev: global_pinyin_config(),
+            }
         }
-    } else if title.starts_with(token) {
-        if is_primary {
-            SCORE_TITLE_PREFIX_PRIMARY
-        } else {
-            SCORE_TITLE_PREFIX_ALT
+    }
+
+    impl Drop for GlobalPinyinGuard {
+        fn drop(&mut self) {
+            set_global_pinyin_config(self.prev);
         }
-    } else if title.contains(token) {
-        if is_primary {
-            SCORE_TITLE_CONTAINS_PRIMARY
-        } else {
-            SCORE_TITLE_CONTAINS_ALT
+    }
+
+    #[test]
+    fn full_pinyin_initials_and_exact_ranking_match_chinese_settings() {
+        let registry = SettingsRegistry::with_default_modules();
+
+        // 精确中文标题 > 全拼 > 简拼首字母，得分严格单调递减。
+        let direct = SettingsSearchIndex::search(&registry, "应用主题", Locale::ZhCn, 10); // lang-ok: 中文拼音检索测试样本
+        let full_py = SettingsSearchIndex::search(&registry, "yingyongzhuti", Locale::ZhCn, 10);
+        let initials = SettingsSearchIndex::search(&registry, "yyzt", Locale::ZhCn, 10);
+
+        assert!(!direct.is_empty());
+        assert!(!full_py.is_empty());
+        assert!(!initials.is_empty());
+        assert_eq!(direct[0].item_id, "appearance.theme");
+        assert_eq!(full_py[0].item_id, "appearance.theme");
+        assert_eq!(initials[0].item_id, "appearance.theme");
+        assert!(
+            direct[0].score > full_py[0].score,
+            "exact Chinese match ({}) must rank above full pinyin ({})",
+            direct[0].score,
+            full_py[0].score
+        );
+        assert!(
+            full_py[0].score > initials[0].score,
+            "full pinyin ({}) must rank above pinyin initials ({})",
+            full_py[0].score,
+            initials[0].score
+        );
+
+        // 英文界面下同样支持中文全拼与简拼首字母兜底检索。
+        let cross_locale =
+            SettingsSearchIndex::search(&registry, "biaomiancaizhi", Locale::EnUs, 10);
+        assert!(!cross_locale.is_empty());
+        assert_eq!(cross_locale[0].item_id, "appearance.surface_style");
+
+        let cross_initials = SettingsSearchIndex::search(&registry, "bmcz", Locale::EnUs, 10);
+        assert!(!cross_initials.is_empty());
+        assert_eq!(cross_initials[0].item_id, "appearance.surface_style");
+
+        // 多词组合 AND 检索：模块分类全拼 + 设置项标题全拼、中文全拼 + 英文关键词混排。
+        let multi_py = SettingsSearchIndex::search(&registry, "waiguan zhuti", Locale::ZhCn, 10);
+        assert!(!multi_py.is_empty());
+        assert_eq!(multi_py[0].item_id, "appearance.theme");
+
+        let mixed = SettingsSearchIndex::search(&registry, "chuangkou mica", Locale::ZhCn, 10);
+        assert!(!mixed.is_empty());
+        assert_eq!(mixed[0].item_id, "appearance.backdrop");
+    }
+
+    #[test]
+    fn all_six_shuangpin_schemes_match_chinese_settings() {
+        let mut registry = SettingsRegistry::with_default_modules();
+        // 注入含零声母与 üe 韵母的自定义设置项，完整区分微软/搜狗与其他 4 套双拼方案。
+        registry.register_extra_items(
+            BuiltinSettingsModule::Appearance,
+            vec![SettingsItemMeta {
+                item_id: "appearance.security_policy".to_owned(),
+                module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+                subpage_id: None,
+                title_en: "Security policy".to_owned(),
+                title_zh: "安全策略".to_owned(), // lang-ok: 中文拼音检索测试样本
+                description_en: "Configure security policy presets".to_owned(),
+                description_zh: "配置安全策略预设".to_owned(), // lang-ok: 中文拼音检索测试样本
+                keywords: vec!["security".to_owned(), "策略".to_owned()], // lang-ok: 中文拼音检索测试样本
+            }],
+        );
+
+        // 1. 内置设置项「表面材质」（biao mian cai zhi）覆盖 6 套双拼方案。
+        for (scheme, code) in [
+            (ShuangpinScheme::Xiaohe, "bnmmcdvi"),
+            (ShuangpinScheme::Natural, "bcmmclvi"),
+            (ShuangpinScheme::Microsoft, "bcmmclvi"),
+            (ShuangpinScheme::Sogou, "bcmmclvi"),
+            (ShuangpinScheme::Ziguang, "bbmfcpui"),
+            (ShuangpinScheme::SmartAbc, "bzmwclai"),
+        ] {
+            let cfg = SearchConfig::new().with_shuangpin_scheme(scheme);
+            let hits = SettingsSearchIndex::search_with_config(
+                &registry,
+                code,
+                Locale::ZhCn,
+                10,
+                cfg,
+            );
+            assert!(
+                hits.first().is_some_and(|h| h.item_id == "appearance.surface_style"),
+                "scheme {scheme:?} code `{code}` must rank appearance.surface_style first, got: {hits:?}"
+            );
         }
-    } else {
-        0
+
+        // 2. 自定义设置项「安全策略」（an quan ce lve）区分零声母与 üe 键位。
+        for (scheme, code) in [
+            (ShuangpinScheme::Xiaohe, "anqrcelt"),
+            (ShuangpinScheme::Natural, "anqrcelt"),
+            (ShuangpinScheme::Microsoft, "ojqrcelv"),
+            (ShuangpinScheme::Sogou, "ojqrcelv"),
+            (ShuangpinScheme::Ziguang, "orqlcelt"),
+            (ShuangpinScheme::SmartAbc, "ojqpcelt"),
+        ] {
+            let cfg = SearchConfig::new().with_shuangpin_scheme(scheme);
+            let hits = SettingsSearchIndex::search_with_config(
+                &registry,
+                code,
+                Locale::ZhCn,
+                10,
+                cfg,
+            );
+            assert!(
+                hits.first().is_some_and(|h| h.item_id == "appearance.security_policy"),
+                "scheme {scheme:?} code `{code}` must rank appearance.security_policy first, got: {hits:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn switching_global_shuangpin_scheme_updates_epoch_and_results_immediately() {
+        let _lock = GLOBAL_PINYIN_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = GlobalPinyinGuard::new();
+        let registry = SettingsRegistry::with_default_modules();
+
+        // 切到小鹤双拼：「应用主题」小鹤编码为 ykysvuti，紫光编码 yyyhuuti 不应命中。
+        set_global_pinyin_config(PinyinConfig::new().with_scheme(ShuangpinScheme::Xiaohe));
+        let epoch_xiaohe = global_pinyin_epoch();
+
+        let xiaohe_hits = SettingsSearchIndex::search(&registry, "ykysvuti", Locale::ZhCn, 10);
+        assert_eq!(
+            xiaohe_hits.first().map(|h| h.item_id.as_str()),
+            Some("appearance.theme")
+        );
+        let stale_ziguang = SettingsSearchIndex::search(&registry, "yyyhuuti", Locale::ZhCn, 10);
+        assert!(
+            stale_ziguang.is_empty(),
+            "Ziguang code must not match under Xiaohe scheme, got: {stale_ziguang:?}"
+        );
+
+        // 运行时切换全局双拼方案为紫光双拼：epoch 递增，紫光编码立即命中且旧小鹤编码立刻失效。
+        set_global_shuangpin_scheme(ShuangpinScheme::Ziguang);
+        let epoch_ziguang = global_pinyin_epoch();
+        assert!(epoch_ziguang > epoch_xiaohe);
+
+        let ziguang_hits = SettingsSearchIndex::search(&registry, "yyyhuuti", Locale::ZhCn, 10);
+        assert_eq!(
+            ziguang_hits.first().map(|h| h.item_id.as_str()),
+            Some("appearance.theme")
+        );
+        let stale_xiaohe = SettingsSearchIndex::search(&registry, "ykysvuti", Locale::ZhCn, 10);
+        assert!(
+            stale_xiaohe.is_empty(),
+            "Xiaohe code must not match after switching global scheme to Ziguang, got: {stale_xiaohe:?}"
+        );
+    }
+
+    #[test]
+    fn separator_tolerance_fuzzy_subsequence_and_empty_boundaries() {
+        let mut registry = SettingsRegistry::with_default_modules();
+
+        // 连接符容错：省略下划线仍可命中 `appearance.surface_style`。
+        let sep_hits = SettingsSearchIndex::search(&registry, "surfacestyle", Locale::EnUs, 10);
+        assert!(
+            sep_hits
+                .iter()
+                .any(|h| h.item_id == "appearance.surface_style"),
+            "separator-stripped query should match appearance.surface_style, got: {sep_hits:?}"
+        );
+
+        // 短标识字段模糊子序列：`apptm` 命中 `App theme`。
+        let fuzzy_hits = SettingsSearchIndex::search(&registry, "apptm", Locale::EnUs, 10);
+        assert!(
+            fuzzy_hits.iter().any(|h| h.item_id == "appearance.theme"),
+            "short-field fuzzy subsequence should match appearance.theme, got: {fuzzy_hits:?}"
+        );
+
+        // 空查询、纯空白、max_results == 0 与禁用搜索边界均返回空集。
+        assert!(SettingsSearchIndex::search(&registry, "", Locale::ZhCn, 10).is_empty());
+        assert!(SettingsSearchIndex::search(&registry, "  \t\n ", Locale::EnUs, 10).is_empty());
+        assert!(SettingsSearchIndex::search(&registry, "zhuti", Locale::ZhCn, 0).is_empty());
+        registry.set_search_enabled(false);
+        assert!(SettingsSearchIndex::search(&registry, "zhuti", Locale::ZhCn, 10).is_empty());
     }
 }
