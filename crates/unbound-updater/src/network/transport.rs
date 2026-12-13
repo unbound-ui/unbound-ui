@@ -37,7 +37,10 @@ use crate::network::mirror::{
     detect_local_region_hint, is_same_origin,
 };
 use crate::network::profile::{SharedNetworkProfile, write_file_atomic_private};
+use pengj_updater::ManifestSignatureVerifier;
+
 use crate::network::proxy::{NetworkProxyConfig, ProxyMode, detect_system_proxy, is_loopback_host};
+use crate::network::remote_mirrors::SignedMirrorCatalog;
 
 /// 默认最大 HTTP 重定向跳数。
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
@@ -613,6 +616,16 @@ impl MirrorHttpClient {
             UpdaterError::InvalidUrl(format!("failed to parse `{origin_url}`: {err}"))
         })?;
         self.execute_get(&parsed_origin, options, &mut on_chunk)
+    }
+
+    /// 拉取并严格通过 Ed25519 验签的远程内置镜像目录（`mirrors.json`）。
+    pub fn fetch_signed_mirror_catalog(
+        &self,
+        catalog_url: &str,
+        verifier: &dyn ManifestSignatureVerifier,
+    ) -> UpdaterResult<SignedMirrorCatalog> {
+        let response = self.get_bytes(catalog_url, &MirrorRequestOptions::default(), None)?;
+        SignedMirrorCatalog::parse_and_verify(&response.bytes, verifier)
     }
 
     /// 单流 HTTP `Range` 磁盘断点续传下载（写入 `<dest>.part` 与 `<dest>.part.meta.json`）。

@@ -3207,3 +3207,39 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
         );
     }
 }
+
+#[test]
+fn mirror_routing_mode_dropdown_decodes_all_three_modes_and_marks_dirty() {
+    use super::{MirrorRoutingMode, SETTINGS_SELECT_MIRROR_ROUTING_KEY, SettingsActionDecoder};
+    use unbound_app::settings::select_option_key;
+
+    let state = SettingsState::default();
+    let registry = SettingsRegistry::with_default_modules();
+    let mut view = SettingsViewState::default();
+
+    for (idx, expected) in [
+        (0usize, MirrorRoutingMode::Auto),
+        (1usize, MirrorRoutingMode::DirectOnly),
+        (2usize, MirrorRoutingMode::MirrorFirst),
+    ] {
+        let key = select_option_key(SETTINGS_SELECT_MIRROR_ROUTING_KEY, idx);
+        let ev = SettingsActionDecoder::decode(key, &state, &mut view, &registry)
+            .expect("mirror routing option key must decode");
+        match ev {
+            SettingsEvent::NetworkSettingsDraftChanged(draft) => {
+                assert_eq!(draft.mirror_routing_mode, expected);
+                assert!(draft.is_dirty);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    for locale in [Locale::EnUs, Locale::ZhCn] {
+        let strings = SettingsStrings::for_locale(locale);
+        assert!(!strings.network_mirror_routing_label.is_empty());
+        assert!(!strings.network_mirror_routing_desc.is_empty());
+        assert!(!strings.network_mirror_routing_auto.is_empty());
+        assert!(!strings.network_mirror_routing_direct.is_empty());
+        assert!(!strings.network_mirror_routing_mirror_first.is_empty());
+    }
+}
