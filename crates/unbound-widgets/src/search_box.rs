@@ -39,8 +39,8 @@ use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
-    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
-    ValidationState, emit_text_input, reduce_text_input,
+    TEXT_INPUT_CLIP_IDX, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+    TextInputVisual, ValidationState, emit_text_input, reduce_text_input,
 };
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
@@ -597,6 +597,27 @@ impl SearchBoxDesc {
                 ValidationState::None
             })
             .max_bytes(self.max_bytes)
+    }
+
+    /// 计算搜索框文本内容区的可见裁剪与布局矩形（用于局部文本裁剪、水平滚动视口与指针命中）。
+    ///
+    /// 左侧固定预留放大镜图标槽（`ICON_SLOT_WIDTH = 28px`），右侧按需预留清空按钮或快捷键徽章空间。
+    #[must_use]
+    pub fn text_content_rect(&self, has_text: bool, disabled: bool) -> Rect {
+        let left_pad = ICON_SLOT_WIDTH;
+        let right_pad = if has_text && !disabled {
+            CLEAR_BUTTON_SIZE + 10.0
+        } else if let Some(badge) = self.shortcut_badge.as_deref() {
+            KbdSize::Sm.measure_key_width(badge) + 12.0
+        } else {
+            10.0
+        };
+        Rect::new(
+            self.rect.origin.x + left_pad,
+            self.rect.origin.y + 2.0,
+            (self.rect.width() - left_pad - right_pad).max(0.0),
+            (self.rect.height() - 4.0).max(0.0),
+        )
     }
 
     /// 计算清空按钮矩形。
@@ -1864,6 +1885,11 @@ where
         &visual.text_visual,
         &mut input_glyphs,
     );
+    // 将文本内容区局部裁剪收窄到放大镜图标槽与右侧清空按钮/快捷键徽章之间，防止长查询文本遮挡装饰元素。
+    let text_clip_rect = desc.text_content_rect(!state.edit.text().is_empty(), control.disabled);
+    if let Some(clip) = out.clips.get_mut(TEXT_INPUT_CLIP_IDX as usize) {
+        *clip = unbound_gpu::GpuClipNode::from_aabb(text_clip_rect.to_min_max_array());
+    }
     // 按 #1121 混合模型包裹外层自聚焦 FocusScope，并在内部挂载携带 TextInputMode 的编辑节点。
     let inner_emits = core::mem::take(&mut out.focus_emits);
     let inner_input_mode = out.text_input_mode;
@@ -1909,8 +1935,9 @@ where
         .with_z(desc.z.saturating_add(1)),
     ));
 
-    // InlineGhost 幽灵后缀字形。
+    // InlineGhost 幽灵后缀字形同样绑定至文本内容区局部裁剪节点，避免溢出搜索框右缘。
     if desc.completion == CompletionMode::InlineGhost && !visual.ghost_glyphs.is_empty() {
+        let ghost_start = out.primitives.len();
         emit_glyphs(
             visual.ghost_glyphs,
             Token::TEXT_SECONDARY,
@@ -1918,6 +1945,9 @@ where
             &mut out.primitives,
             &mut out.payloads,
         );
+        for prim in &mut out.primitives[ghost_start..] {
+            prim.clip_idx = TEXT_INPUT_CLIP_IDX;
+        }
     }
 
     // 非空查询时渲染右侧清空按钮（FluentIcon::Close）。

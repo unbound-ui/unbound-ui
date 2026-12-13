@@ -5,12 +5,17 @@
 //! 从而沿用与窗口外壳相同的路径验证点击、文本光标与无障碍值。
 //!
 
+use unbound_gpu::data::{CLIP_NONE, PrimType};
 use unbound_headless::driver::TestApp;
-use unbound_input::CursorKind;
+use unbound_input::{CursorKind, KeyChord};
 use unbound_math::{Rect, Vec2};
+use unbound_text::{GlyphCache, GlyphQuad, TextEngine};
+use unbound_widgets::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx};
+use unbound_widgets::path_picker::PathPickerDesc;
+use unbound_widgets::search_box::SearchBoxDesc;
 use unbound_widgets::text_input::{
-    TextEditState, TextInputDesc, TextInputEvent, TextInputVisual, TextInputWidget,
-    ValidationState, emit_text_input, reduce_text_input,
+    TEXT_INPUT_CLIP_IDX, TextEditState, TextInputDesc, TextInputEvent, TextInputVisual,
+    TextInputWidget, ValidationState, emit_text_input, reduce_text_input,
 };
 use unbound_widgets::{ControlState, WidgetHarness};
 
@@ -290,4 +295,306 @@ fn the_clear_affordance_sits_inside_the_trailing_padding() {
     assert!((clear.max().x - (desc.rect.max().x - 4.0)).abs() < 0.01);
     assert!(clear.max().y <= desc.rect.max().y);
     assert!(clear.origin.x >= desc.rect.origin.x);
+}
+
+fn make_text_ctx<'a>(engine: &'a mut TextEngine, cache: &'a mut GlyphCache) -> TextCtx<'a> {
+    TextCtx {
+        engine,
+        cache,
+        atlas_clock: 1,
+        raster_scale: 1.0,
+        caret_blink_visible: true,
+    }
+}
+
+#[test]
+fn emit_text_input_binds_text_clip_to_glyphs_selection_caret_and_preedit() {
+    let input_desc = desc();
+    let mut edit = TextEditState::with_text("C:\\Users\\dev\\very-long-workspace-path\\project");
+    reduce_text_input(
+        &input_desc,
+        &mut edit,
+        &TextInputEvent::ImePreedit {
+            text: "abc".into(),
+            cursor: None,
+        },
+    );
+    let visual = TextInputVisual {
+        caret: Rect::new(44.0, 26.0, 1.5, 20.0),
+        selection: Some(Rect::new(32.0, 26.0, 48.0, 20.0)),
+        preedit: Some(Rect::new(40.0, 44.0, 24.0, 2.0)),
+        caret_visible: true,
+    };
+    let mut glyphs = vec![GlyphQuad {
+        rect: Rect::new(32.0, 28.0, 320.0, 16.0),
+        uv: [0.0, 0.0, 1.0, 1.0],
+        layer: 0,
+        color: false,
+        msdf: false,
+        phase: 0,
+    }];
+    let focused = ControlState {
+        focused: true,
+        ..ControlState::default()
+    };
+    let output = emit_text_input(FIELD, &input_desc, focused, &edit, &visual, &mut glyphs);
+
+    assert_eq!(output.clips.len(), 2);
+    assert_eq!(
+        output.clips[TEXT_INPUT_CLIP_IDX as usize].aabb_clip,
+        input_desc.text_content_rect().to_min_max_array()
+    );
+    // 选区（3）、光标（4）、预编辑下划线（5）与全部字形图元均须绑定局部文本裁剪节点。
+    assert_eq!(output.primitives[3].clip_idx, TEXT_INPUT_CLIP_IDX);
+    assert_eq!(output.primitives[4].clip_idx, TEXT_INPUT_CLIP_IDX);
+    assert_eq!(output.primitives[5].clip_idx, TEXT_INPUT_CLIP_IDX);
+    let glyph_prims: Vec<_> = output
+        .primitives
+        .iter()
+        .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+        .collect();
+    assert!(!glyph_prims.is_empty());
+    assert!(
+        glyph_prims
+            .iter()
+            .all(|p| p.clip_idx == TEXT_INPUT_CLIP_IDX && p.clip_idx != CLIP_NONE)
+    );
+}
+
+#[test]
+fn copyable_text_input_clips_text_before_copy_button() {
+    let copyable_desc = desc().copyable(true);
+    let edit = TextEditState::with_text("C:\\Users\\dev\\very-long-workspace-path\\archive");
+    let output = emit_text_input(
+        FIELD,
+        &copyable_desc,
+        ControlState::default(),
+        &edit,
+        &TextInputVisual::default(),
+        &mut [],
+    );
+
+    let text_clip = output.clips[TEXT_INPUT_CLIP_IDX as usize].aabb_clip;
+    let copy_rect = copyable_desc.copy_rect();
+    assert!(
+        text_clip[2] <= copy_rect.origin.x,
+        "text clip right edge ({}) must not overlap copy button origin.x ({})",
+        text_clip[2],
+        copy_rect.origin.x
+    );
+    assert!(
+        text_clip[2] < desc().text_content_rect().max().x,
+        "copyable text clip right edge must shrink compared to non-copyable input"
+    );
+}
+
+#[test]
+fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_blur() {
+    let rect = Rect::new(20.0, 20.0, 180.0, 32.0);
+    let long_path = "C:\\Users\\dev\\unbound-ui\\crates\\unbound-widgets\\src\\text_input.rs";
+    let input_desc = TextInputDesc::new(rect).with_placeholder("Enter path");
+    let mut state = input_desc.initial_state();
+    let reduce_ctx = WidgetReduceCtx::new(FIELD);
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    // 粘贴超长路径并聚焦发射：scroll_x 必须大于 0 且光标与所有字形绑定局部文本裁剪。
+    let paste_out = input_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::Paste(long_path.to_owned()),
+        &reduce_ctx,
+    );
+    assert!(paste_out.consumed);
+    let focused = ControlState {
+        focused: true,
+        ..ControlState::default()
+    };
+    let focused_out = input_desc.emit_laid_out(FIELD, rect, focused, &state, &mut text_ctx);
+    let scrolled_x = state.scroll_x();
+    assert!(
+        scrolled_x > 0.0,
+        "long path at end caret must scroll horizontally when focused, got {scrolled_x}"
+    );
+    let text_r = input_desc.text_content_rect();
+    let caret = focused_out.primitives[4];
+    assert!(
+        caret.local_pos[0] >= text_r.origin.x - 0.5
+            && caret.local_pos[0] + caret.size[0] <= text_r.max().x + 0.5,
+        "focused caret {:?}..{} must stay within visible text rect {:?}",
+        caret.local_pos[0],
+        caret.local_pos[0] + caret.size[0],
+        text_r
+    );
+    assert!(
+        focused_out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .all(|p| p.clip_idx == TEXT_INPUT_CLIP_IDX && p.clip_idx != CLIP_NONE)
+    );
+
+    // 聚焦滚动状态下点击可见文本区左侧附近，指针命中必须计入 scroll_x，光标不会落回开头 0。
+    let click_pos = Vec2::new(text_r.origin.x + 12.0, rect.origin.y + rect.height() * 0.5);
+    let click_scrolled = input_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDown {
+            pos: click_pos,
+            click_count: 1,
+            shift: false,
+        },
+        &reduce_ctx,
+    );
+    assert!(click_scrolled.consumed);
+    let scrolled_hit_cursor = state.cursor();
+    assert!(
+        scrolled_hit_cursor > 8,
+        "pointer hit while scrolled ({scrolled_x}) must include scroll_x, got {scrolled_hit_cursor}"
+    );
+
+    // 按 Home 回到开头后，聚焦发射应将 scroll_x 拉回 0；再按 End 应重新滚向末尾。
+    let _ = input_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::KeyDown(KeyChord::named("Home")),
+        &reduce_ctx,
+    );
+    let _ = input_desc.emit_laid_out(FIELD, rect, focused, &state, &mut text_ctx);
+    assert_eq!(state.scroll_x(), 0.0);
+
+    let _ = input_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::KeyDown(KeyChord::named("End")),
+        &reduce_ctx,
+    );
+    let _ = input_desc.emit_laid_out(FIELD, rect, focused, &state, &mut text_ctx);
+    assert!(state.scroll_x() > 0.0);
+
+    // 失焦后 emit_laid_out 必须将 scroll_x 归零左对齐展示开头。
+    let blurred = ControlState::default();
+    let blurred_out = input_desc.emit_laid_out(FIELD, rect, blurred, &state, &mut text_ctx);
+    assert_eq!(state.scroll_x(), 0.0);
+    let first_glyph = blurred_out
+        .primitives
+        .iter()
+        .find(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+        .expect("blurred text input should emit glyphs");
+    assert!(
+        first_glyph.local_pos[0] >= text_r.origin.x - 1.0,
+        "blurred first glyph x ({}) should align near text_r.origin.x ({})",
+        first_glyph.local_pos[0],
+        text_r.origin.x
+    );
+
+    // 失焦归零后点击同一左侧坐标，命中位置应回到开头附近（远小于滚动态命中偏移）。
+    let _ = input_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDown {
+            pos: click_pos,
+            click_count: 1,
+            shift: false,
+        },
+        &reduce_ctx,
+    );
+    assert!(
+        state.cursor() < scrolled_hit_cursor,
+        "pointer hit after blur reset ({}) should be earlier than scrolled hit ({})",
+        state.cursor(),
+        scrolled_hit_cursor
+    );
+}
+
+#[test]
+fn declarative_search_box_clips_between_icon_and_clear_and_syncs_scroll_x() {
+    let rect = Rect::new(16.0, 16.0, 200.0, 32.0);
+    let search_desc = SearchBoxDesc::new(rect).with_placeholder("Search files...");
+    let mut state = search_desc.initial_state();
+    let reduce_ctx = WidgetReduceCtx::new(FIELD);
+
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    let long_query = "very_long_search_query_for_settings_and_asset_paths_overflow_verification";
+    let _ = search_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::Paste(long_query.to_owned()),
+        &reduce_ctx,
+    );
+    let focused = ControlState {
+        focused: true,
+        ..ControlState::default()
+    };
+    let focused_out = search_desc.emit_laid_out(FIELD, rect, focused, &state, &mut text_ctx);
+    assert!(state.edit.scroll_x() > 0.0);
+
+    // 搜索框文本裁剪区左边界须避开左侧放大镜槽（+28px），右边界须避开右侧清空按钮。
+    let text_clip = focused_out.clips[TEXT_INPUT_CLIP_IDX as usize].aabb_clip;
+    let clear_rect = search_desc.clear_button_rect();
+    assert!(text_clip[0] >= rect.origin.x + 28.0 - 0.01);
+    assert!(text_clip[2] <= clear_rect.origin.x);
+    assert!(
+        focused_out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .all(|p| p.clip_idx != CLIP_NONE)
+    );
+
+    // 滚动态点击搜索文本区左侧须计入 scroll_x。
+    let click_pos = Vec2::new(text_clip[0] + 10.0, rect.origin.y + rect.height() * 0.5);
+    let _ = search_desc.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDown {
+            pos: click_pos,
+            click_count: 1,
+            shift: false,
+        },
+        &reduce_ctx,
+    );
+    assert!(
+        state.edit.cursor() > 6,
+        "search box pointer hit while scrolled must account for scroll_x, got {}",
+        state.edit.cursor()
+    );
+
+    // 失焦后归零 scroll_x。
+    let _ = search_desc.emit_laid_out(FIELD, rect, ControlState::default(), &state, &mut text_ctx);
+    assert_eq!(state.edit.scroll_x(), 0.0);
+}
+
+#[test]
+fn path_picker_input_clips_long_path_and_syncs_horizontal_scroll() {
+    let long_path = "D:\\MediaLibrary\\Projects\\2026\\AssetMigration\\VeryLongSubDir";
+    let picker = PathPickerDesc::directory(long_path);
+    let input_desc = picker.text_input_desc(long_path);
+    let rect = Rect::new(10.0, 10.0, 180.0, 32.0);
+    let mut state = input_desc.initial_state();
+    let mut engine = TextEngine::new();
+    let mut cache = GlyphCache::new();
+    let mut text_ctx = make_text_ctx(&mut engine, &mut cache);
+
+    let focused = ControlState {
+        focused: true,
+        ..ControlState::default()
+    };
+    let focused_out = input_desc.emit_laid_out(FIELD, rect, focused, &state, &mut text_ctx);
+    assert!(state.scroll_x() > 0.0);
+    assert!(
+        focused_out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .all(|p| p.clip_idx == TEXT_INPUT_CLIP_IDX && p.clip_idx != CLIP_NONE)
+    );
+
+    let _ = input_desc.emit_laid_out(FIELD, rect, ControlState::default(), &state, &mut text_ctx);
+    assert_eq!(state.scroll_x(), 0.0);
 }
