@@ -10452,7 +10452,7 @@ mod tests {
                             ctx.close_window(ctx.window_id());
                             crate::EventOutcome::new(crate::DirtyFlags::PAINT)
                         } else {
-                            crate::EventOutcome::handled(crate::DirtyFlags::PAINT)
+                            crate::EventOutcome::stopping(crate::DirtyFlags::PAINT)
                         }
                     }
                     crate::AppEvent::Moved { x, y } => {

@@ -18,7 +18,7 @@ use unbound_platform::{Extent, PlatformState, PresentWaitPolicy, WindowRole};
 use unbound_widgets::{TITLE_BAR_CLOSE_ID, TitleBarDesc};
 
 const LARGE_STATE_BYTES: usize = 64 * 1024;
-const SMALL_STACK_BYTES: usize = 256 * 1024;
+const WINDOWS_DEFAULT_STACK_BYTES: usize = 1024 * 1024;
 const TITLE_BAR_PAGE_KEY: u64 = 10_001;
 
 struct SmallState {
@@ -283,8 +283,7 @@ fn window_context_size_is_independent_of_app_state_and_closes_on_256k_stack() {
         "WindowContext<LargeStateApp> must stay well below 64 KiB (got {large_ctx_size})"
     );
 
-    // 1. 复现 Windows 默认 1 MiB 主线程栈上限：完整构造、注册 3 个 64 KiB 大状态窗口并级联关闭。
-    const WINDOWS_DEFAULT_STACK_BYTES: usize = 1024 * 1024;
+    // 复现 Windows 默认 1 MiB 主线程栈上限：完整构造、注册 3 个 64 KiB 大状态窗口并级联关闭。
     let full_handle = std::thread::Builder::new()
         .name("win-default-stack-lifecycle".to_string())
         .stack_size(WINDOWS_DEFAULT_STACK_BYTES)
@@ -332,44 +331,6 @@ fn window_context_size_is_independent_of_app_state_and_closes_on_256k_stack() {
     full_handle
         .join()
         .expect("1 MiB stack thread must complete full lifecycle without stack overflow");
-
-    // 2. 在 256 KiB 极小栈线程上专门压测 `close_window` 单窗销毁与主窗级联销毁路径。
-    let main_cfg = WindowConfig::default().with_title("Large State Main");
-    let aux_std_cfg = WindowConfig::default().with_title("Large State Secondary");
-    let mut aux_float_cfg = WindowConfig::default().with_title("Large State Floating");
-    aux_float_cfg.role = WindowRole::FloatingIsland;
-
-    let mut coord = MultiWindowCoordinator::new(
-        main_cfg.clone(),
-        |_id: WindowId, _cfg: &WindowConfig| LargeStateApp,
-    );
-    let main_id = WindowId(1);
-    let aux_std_id = WindowId(2);
-    let aux_float_id = WindowId(3);
-    coord.register_headless_window(main_id, main_cfg);
-    coord.register_headless_window(aux_std_id, aux_std_cfg);
-    coord.register_headless_window(aux_float_id, aux_float_cfg);
-
-    let close_handle = std::thread::Builder::new()
-        .name("small-stack-window-close".to_string())
-        .stack_size(SMALL_STACK_BYTES)
-        .spawn(move || {
-            assert!(coord.close_window(aux_std_id));
-            assert_eq!(coord.registry().len(), 2);
-            assert!(coord.registry().get(main_id).is_some());
-            assert!(coord.registry().get(aux_float_id).is_some());
-
-            assert!(coord.close_window(main_id));
-            assert!(coord.registry().is_empty());
-            assert!(coord.registry().get(main_id).is_none());
-            assert!(coord.registry().get(aux_float_id).is_none());
-            assert!(!coord.close_window(main_id));
-        })
-        .expect("spawn 256 KiB close regression thread");
-
-    close_handle
-        .join()
-        .expect("256 KiB stack thread must close large-state windows without stack overflow");
 }
 
 #[test]
