@@ -20,8 +20,8 @@ use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::{MAX_APP_ZOOM, MIN_APP_ZOOM, ThemeKind, Token, step_ui_scale, typography};
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonVariant, ColorSwatchDesc, PointerPhase, SwitchDesc, WidgetOutput,
-    emit_color_swatch,
+    ButtonDesc, ButtonSize, ButtonVariant, ColorSwatchDesc, PointerPhase, SliderDesc, SwitchDesc,
+    WidgetOutput, emit_color_swatch,
 };
 
 pub use unbound_app::i18n::Locale;
@@ -34,7 +34,7 @@ pub use unbound_app::settings::{
 pub use unbound_settings::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_BLUR_PRESETS, BG_OPACITY_PRESETS,
     BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
-    DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
+    DEFAULT_BACKDROP_STRENGTH, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
     DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DevToolsPolicy,
     DisplaySettings, FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
     MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PROMPT_ACTION_ASK,
@@ -47,7 +47,8 @@ pub use unbound_settings::{
     SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
     SETTINGS_SELECT_CORNER_SCALE_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
     SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
-    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_THEME_CARD_DARK_KEY,
+    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
+    SETTINGS_THEME_CARD_DARK_KEY,
     SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
     SETTINGS_THEME_CARD_SYSTEM_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
     SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
@@ -57,8 +58,8 @@ pub use unbound_settings::{
     backdrop_preference_to_window_backdrop, decode_action_key, encode_action_key, format_hex_rgb,
     parse_hex_rgb, render_builtin_module_cards, render_builtin_module_cards_with_hooks,
     render_settings_preview_card, render_settings_view, render_theme_preview_card_selector,
-    settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
-    window_close_prompt_descriptor,
+    sanitize_backdrop_strength, settings_prompt_decision_clear_key,
+    settings_prompt_decision_select_key, window_close_prompt_descriptor,
 };
 pub use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerContext, CornerOverride,
@@ -74,6 +75,7 @@ pub use unbound_widgets::{
     emit_theme_mode_toggle,
 };
 
+use crate::app::{AppContext, BackdropPreference};
 use crate::canvas::UiCanvas;
 use crate::layout::WidgetRouter;
 
@@ -162,6 +164,7 @@ enum CanvasAction {
     NavigateBack,
     ApplyHexAccent,
     ApplyHexBackground,
+    SetBackdropStrengthTrack(Rect),
     Emit(SettingsEvent),
 }
 
@@ -203,6 +206,7 @@ impl SettingsCanvasView {
     #[must_use]
     pub fn new(state: SettingsState, registry: SettingsRegistry) -> Self {
         let mut view_state = SettingsViewState::new();
+        view_state.backdrop_strength_input = state.appearance.effective_backdrop_strength();
         if let Some(first) = registry.modules().first() {
             view_state.active_module = first.id.clone();
         }
@@ -266,6 +270,11 @@ impl SettingsCanvasView {
     #[must_use]
     pub const fn effective_theme_kind(&self) -> ThemeKind {
         self.state.effective_theme_kind(self.system_dark)
+    }
+
+    /// 将当前设置视图中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度与界面缩放同步至门面 [`AppContext`]。
+    pub fn sync_to_app_context(&self, ctx: &mut AppContext) {
+        apply_settings_to_facade_context(&self.state, ctx, self.system_dark);
     }
 
     /// 按标准三态顺序循环切换主题（`Light -> Dark -> System -> Light`），同步更新本地状态并返回事件。
@@ -345,9 +354,19 @@ impl SettingsCanvasView {
                     events.push(ev);
                 }
             }
+            CanvasAction::SetBackdropStrengthTrack(track_rect) => {
+                self.active_input = None;
+                let strength = slider_value_from_x(pos.x, track_rect);
+                self.view_state.backdrop_strength_input = strength;
+                let ev = SettingsEvent::BackdropStrengthChanged(strength);
+                apply_event(&mut self.state, &ev);
+                events.push(ev);
+            }
             CanvasAction::Emit(ev) => {
                 self.active_input = None;
                 apply_event(&mut self.state, &ev);
+                self.view_state.backdrop_strength_input =
+                    self.state.appearance.effective_backdrop_strength();
                 events.push(ev);
             }
         }
@@ -1079,6 +1098,11 @@ impl SettingsCanvasView {
         match bg.mode {
             BackgroundMode::FollowDesktop => {
                 y = self.draw_backdrop_card(canvas, x, y, w, strings);
+                if self.state.appearance.backdrop != BackdropPreferenceKind::None
+                    && self.effective_theme_kind() != ThemeKind::HighContrast
+                {
+                    y = self.draw_backdrop_strength_card(canvas, x, y, w, strings);
+                }
             }
             BackgroundMode::Video => {
                 let row_rect = Rect::new(x, y, w, 52.0);
@@ -1362,6 +1386,65 @@ impl SettingsCanvasView {
                 ),
             ],
         )
+    }
+
+    /// 绘制跟随桌面模式下非 `None` 后景材质的后景效果强度滑块卡片（`0%–100%`，步进 `0.01`）。
+    fn draw_backdrop_strength_card(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let strength = self.state.appearance.effective_backdrop_strength();
+        self.view_state.backdrop_strength_input = strength;
+        let pct = (strength * 100.0).round().clamp(0.0, 100.0) as u32;
+        let pct_label = format!("{pct}%");
+
+        let card_h = 58.0;
+        let card = Rect::new(x, y, w, card_h);
+        let (border, border_w) = self.card_border_style(Some("appearance.backdrop_strength"));
+        canvas.outlined(card, 4.0, Token::CARD_BG, border, border_w);
+
+        let slider_w = 180.0_f32.min((w - 196.0).max(96.0));
+        let pct_w = 44.0;
+        let right_block_w = slider_w + pct_w + 12.0;
+        let text_w = (w - right_block_w - 32.0).max(0.0);
+
+        canvas.text_elided(
+            Rect::new(x + 16.0, y + 10.0, text_w, 20.0),
+            strings.backdrop_strength_label,
+            typography::font_size::BODY,
+            Token::TEXT_PRIMARY,
+        );
+        canvas.text_elided(
+            Rect::new(x + 16.0, y + 31.0, text_w, 18.0),
+            strings.backdrop_strength_description,
+            typography::font_size::CAPTION,
+            Token::TEXT_SECONDARY,
+        );
+
+        let slider_x = x + w - 16.0 - slider_w;
+        let slider_y = y + (card_h - 32.0) * 0.5;
+        let pct_rect = Rect::new(slider_x - pct_w - 8.0, slider_y, pct_w, 32.0);
+        canvas.text_elided(
+            pct_rect,
+            &pct_label,
+            typography::font_size::BODY,
+            Token::TEXT_SECONDARY,
+        );
+
+        let slider_rect = Rect::new(slider_x, slider_y, slider_w, 32.0);
+        let ctrl = self.router.control_state(slider_rect, false, false);
+        let slider_desc = SliderDesc::new(slider_rect, "", strength, 0.0, 1.0).with_step(0.01);
+        let node_id = self.alloc_node_id();
+        canvas.emit_widget(node_id, &slider_desc, slider_rect, ctrl, &strength);
+        self.register_hit(
+            slider_rect,
+            CanvasAction::SetBackdropStrengthTrack(slider_rect),
+        );
+        y + card_h + 8.0
     }
 
     /// 绘制自定义媒体背景模糊强度卡片（默认 `0%` 清晰直出）。
@@ -2203,6 +2286,34 @@ impl SettingsCanvasView {
     }
 }
 
+/// 将 [`SettingsState`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度与界面缩放
+/// 统一同步至门面 [`AppContext`]（非 `FollowDesktop` 或高对比度下自动挂起窗口后景，不篡改持久化值）。
+pub fn apply_settings_to_facade_context(
+    state: &SettingsState,
+    ctx: &mut AppContext,
+    system_dark: bool,
+) {
+    let effective_theme = state.effective_theme_kind(system_dark);
+    ctx.set_theme(effective_theme);
+    ctx.set_surface_style(state.appearance.surface_style);
+    ctx.set_corner_settings(state.appearance.corner);
+    let target_backdrop =
+        state.effective_window_backdrop(effective_theme, ctx.transparency_enabled());
+    ctx.set_backdrop(BackdropPreference::from_window_backdrop(Some(
+        target_backdrop,
+    )));
+    ctx.set_backdrop_strength(state.appearance.effective_backdrop_strength());
+    let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
+}
+
+/// 将水平滑块槽内指针横坐标换算为 `0.0..=1.0`（步进 `0.01`）的后景强度值。
+fn slider_value_from_x(x: f32, rect: Rect) -> f32 {
+    let pad = 8.0_f32.min(rect.size.x * 0.25);
+    let span = (rect.size.x - pad * 2.0).max(1.0);
+    let ratio = ((x - (rect.origin.x + pad)) / span).clamp(0.0, 1.0);
+    sanitize_backdrop_strength((ratio * 100.0).round() / 100.0)
+}
+
 /// 按字符宽度估算分段选项按钮宽度（ASCII 约 `8px`，CJK 等宽非 ASCII 字符约 `14px`）。
 fn estimate_option_button_width(label: &str) -> f32 {
     let text_w: f32 = label
@@ -2475,5 +2586,129 @@ mod tests {
                 "custom media mode {mode:?} must render draw_blur_card with blur preset hits"
             );
         }
+    }
+
+    #[test]
+    fn backdrop_strength_slider_visibility_click_dispatch_and_facade_sync() {
+        use crate::app::{AppConfig, AppContext, BackdropPreference, FacadeAppAdapter, UnboundApp};
+        use unbound_platform::WindowBackdropMaterial;
+        use unbound_theme::{BackdropPreferenceKind, BackgroundMode, ThemePreference};
+
+        let mut view = SettingsCanvasView::with_defaults();
+        view.view_state
+            .navigate_to(BuiltinSettingsModule::Background, None);
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        // 1. FollowDesktop + Mica + Dark：渲染后景强度滑块并可点击触发 BackdropStrengthChanged。
+        view.state.background.mode = BackgroundMode::FollowDesktop;
+        view.state.appearance.backdrop = BackdropPreferenceKind::Mica;
+        view.state.appearance.theme = ThemePreference::Dark;
+        let track_rect = {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 960.0),
+                Locale::EnUs,
+            );
+            view.router
+                .targets()
+                .iter()
+                .find_map(|(_, action)| match action {
+                    super::CanvasAction::SetBackdropStrengthTrack(r) => Some(*r),
+                    _ => None,
+                })
+                .expect("FollowDesktop + Mica must render backdrop_strength slider")
+        };
+
+        let mid = track_rect.center();
+        let events = view.handle_click(mid);
+        assert_eq!(events.len(), 1);
+        match events[0] {
+            SettingsEvent::BackdropStrengthChanged(v) => {
+                assert!((v - 0.5).abs() <= 0.02, "expected ~0.5 at midpoint, got {v}");
+                assert!((view.state.appearance.backdrop_strength - v).abs() < 1e-6);
+                assert!((view.view_state.backdrop_strength_input - v).abs() < 1e-6);
+            }
+            ref other => panic!("expected BackdropStrengthChanged, got {other:?}"),
+        }
+
+        // 2. Backdrop = None、HighContrast 或自定义图片模式下隐藏滑块，且不篡改持久化值。
+        let saved_strength = view.state.appearance.backdrop_strength;
+        view.state.appearance.backdrop = BackdropPreferenceKind::None;
+        {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 960.0),
+                Locale::EnUs,
+            );
+            assert!(
+                !view.router.targets().iter().any(|(_, a)| matches!(
+                    a,
+                    super::CanvasAction::SetBackdropStrengthTrack(_)
+                )),
+                "BackdropPreferenceKind::None must hide backdrop_strength slider"
+            );
+        }
+        assert!((view.state.appearance.backdrop_strength - saved_strength).abs() < 1e-6);
+
+        view.state.appearance.backdrop = BackdropPreferenceKind::Acrylic;
+        view.state.appearance.theme = ThemePreference::HighContrast;
+        {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 960.0),
+                Locale::EnUs,
+            );
+            assert!(
+                !view.router.targets().iter().any(|(_, a)| matches!(
+                    a,
+                    super::CanvasAction::SetBackdropStrengthTrack(_)
+                )),
+                "HighContrast theme must hide backdrop_strength slider"
+            );
+        }
+
+        // 3. sync_to_app_context 经 FacadeAppAdapter 将后景材质与强度同步至底层 AppRuntime。
+        view.state.appearance.theme = ThemePreference::Dark;
+        view.state.appearance.backdrop = BackdropPreferenceKind::Acrylic;
+        view.state.appearance.backdrop_strength = 0.42;
+
+        struct SettingsSyncApp {
+            view: SettingsCanvasView,
+            synced: bool,
+        }
+        impl UnboundApp for SettingsSyncApp {
+            fn title(&self) -> &str {
+                "SettingsSync"
+            }
+            fn on_pointer_move(&mut self, ctx: &mut AppContext, _x: f32, _y: f32) {
+                if !self.synced {
+                    self.synced = true;
+                    self.view.sync_to_app_context(ctx);
+                }
+            }
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+
+        let adapter = FacadeAppAdapter::new(
+            AppConfig::default(),
+            SettingsSyncApp {
+                view,
+                synced: false,
+            },
+        );
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(800.0, 600.0));
+        let _ = rt.dispatch(unbound_app::AppEvent::PointerMove {
+            pos: Vec2::new(10.0, 10.0),
+            hovered: None,
+        });
+        assert_eq!(rt.backdrop(), Some(WindowBackdropMaterial::Acrylic));
+        assert!((rt.backdrop_strength() - 0.42).abs() < 1e-6);
+        assert_eq!(rt.app().ui_context().backdrop(), BackdropPreference::Acrylic);
+        assert!((rt.app().ui_context().backdrop_strength() - 0.42).abs() < 1e-6);
     }
 }

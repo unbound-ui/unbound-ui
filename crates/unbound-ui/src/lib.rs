@@ -48,7 +48,8 @@ pub use navigation::{
 };
 pub use settings::{
     AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
-    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DEFAULT_BACKGROUND_BLUR_STRENGTH,
+    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DEFAULT_BACKDROP_STRENGTH,
+    DEFAULT_BACKGROUND_BLUR_STRENGTH,
     DisplaySettings, FontSettings, JsonSettingsStore, LanguageSettings, Locale, LocaleOption,
     MAX_BACKGROUND_BLUR_RADIUS, MotionSettings, NoopSettingsHooks, PROMPT_ACTION_ASK,
     PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
@@ -58,7 +59,8 @@ pub use settings::{
     SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY,
     SETTINGS_SELECT_CORNER_PRESET_KEY, SETTINGS_SELECT_CORNER_SCALE_KEY,
     SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
-    SETTINGS_SLIDER_CORNER_N_KEY, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
+    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY, SettingsActionDecoder,
+    SettingsCanvasView, SettingsCard,
     SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
     SettingsExpandableListItem, SettingsExpanderBody, SettingsExtensionSlot, SettingsHeroHeader,
     SettingsIconSlot, SettingsIconSlotWidget, SettingsItemMeta, SettingsListItemCard,
@@ -66,9 +68,10 @@ pub use settings::{
     SettingsPreviewCardDesc, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
     SettingsSearchIndex, SettingsSection, SettingsState, SettingsStrings, SettingsUpdateHero,
     SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc, WIN11_ACCENT_PALETTE,
-    WIN11_SOLID_BACKGROUND_PALETTE, apply_event, background_blur_radius, compute_readability_scrim,
-    compute_readability_scrim_for_surface, format_settings_metadata,
-    resolve_effective_backdrop_preference, settings_prompt_decision_clear_key,
+    WIN11_SOLID_BACKGROUND_PALETTE, apply_event, apply_settings_to_facade_context,
+    background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,
+    format_settings_metadata, resolve_effective_backdrop_preference, sanitize_backdrop_strength,
+    settings_prompt_decision_clear_key,
     settings_prompt_decision_select_key, window_close_prompt_descriptor,
 };
 pub use text::TextSystem;
