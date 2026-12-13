@@ -61,3 +61,12 @@ ADR-0080 为 `unbound-ui` 建立了 `GpuMemoryLedger` 12 类标量分类账、TL
 - **约束**：
   - 交换链（`Swapchain`）图像在不同平台与合成器下不一定暴露独立显存分配句柄，其字节数仍通过尺寸、格式与图像数估算并显式标注 `is_estimated = true`。
   - 非阻塞离屏读回在请求发起后需等待目标 GPU 围栏就绪（通常 1–2 帧），调用方应通过 `poll_texture_readback` 异步消费结果。
+
+## VRAM 治理校准（2026-12-13，#1581 / #1585）
+
+1. **运行时移除 `AtlasPage` 冗余 `TRANSFER_SRC_BIT`**：
+   - 与本 ADR 决策 3 保持一致，默认运行时 `AtlasPage` 仅携带 `TRANSFER_DST | SAMPLED`，不再默认附加 `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`，以恢复硬件隐式显存压缩（DCC / CCS / AFBC）；
+   - `atlas-readback` 像素回读单测与调试路径通过 `cfg(test)` / 调试标志隔离启用 `TRANSFER_SRC_BIT`，运行时 DevTools 纹理导出与吸管继续严格走 `Renderer::submit_texture_readback` 的离屏采样 Blit 路径（零运行时 `ImageUsageFlags` 侵入）。
+2. **异步 Staging 环与离屏目标懒分配账本校准**：
+   - `ExternalTextureManager` 与 `AtlasSet` 迁入帧初主命令缓冲区异步 Staging 环后，`VramStagingBreakdown::core_staging_bytes` 合并统计 `Renderer.staging` 与 `ExternalTextureManager` 异步 Staging 环，`atlas_staging_bytes` 统计 `AtlasSet` 异步 Staging 环，`deferred_staging_bytes` 同步汇总五路延迟销毁 Staging 缓冲，维持 `staging_breakdown.total_bytes() == ledger.staging_bytes` 严格恒等式；
+   - 窗口模式 `Renderer.target` 改为 `Option<RenderTarget>` 懒分配，未分配时 `pipeline_internal_bytes` 中离屏主目标占用为 `0`；当调用方在上传外部纹理/图集后立即发起 `submit_texture_readback`（尚未执行主帧渲染）时，读回命令缓冲区会在采样 Blit 前以一次性延迟回收 Staging 刷入排队中的异步像素上传，确保零 `end_single_time` 且读回像素准确。

@@ -187,7 +187,7 @@ pub struct VramResourceSummary {
 /// 5 路宿主可见 Staging 缓冲分解（含延迟退役队列中的 Staging 缓冲）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct VramStagingBreakdown {
-    /// 核心渲染器通用回读与上传 Staging 缓冲字节数。
+    /// 核心渲染器通用回读 Staging 与 `ExternalTextureManager` 帧初异步 Staging 环总字节数。
     pub core_staging_bytes: u64,
     /// `TileAtlasManager` Staging 环与延迟销毁队列总字节数。
     pub tile_atlas_staging_bytes: u64,
@@ -195,7 +195,7 @@ pub struct VramStagingBreakdown {
     pub bc7_atlas_staging_bytes: u64,
     /// `VideoSurfaceManager` Staging 环与延迟销毁队列总字节数。
     pub video_staging_bytes: u64,
-    /// `AtlasSet` 持久化同步上传 Staging 缓冲字节数。
+    /// `AtlasSet` 帧初异步 Staging 环与持久化回退 Staging 总字节数。
     pub atlas_staging_bytes: u64,
     /// 上述各子系统中处于延迟销毁队列等待围栏退役的 Staging 字节数汇总。
     pub deferred_staging_bytes: u64,
