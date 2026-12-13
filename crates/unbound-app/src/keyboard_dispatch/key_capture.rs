@@ -1,4 +1,4 @@
-//! Step 3.5 `KeyCapturePolicy` 作用域按键让渡契约（ADR-0107）。
+//! Step 3.5 `KeyCapturePolicy` 作用域按键让渡契约（ADR-0108）。
 //!
 //! 在 Step 3（聚焦控件消费与冒泡）未消费之后、Step 4（框架导航与激活）及
 //! Step 5（作用域/全局快捷键）之前，沿当前焦点所属的祖先 `FocusScope` 链由内向外

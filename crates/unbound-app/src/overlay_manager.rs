@@ -15,7 +15,7 @@ use unbound_widgets::overlay::{
     OverlayKind, OverlayLayerKind, OverlayStack,
 };
 
-/// 顶层浮层键盘会话类型（ADR-0108 Step 2.5）。
+/// 顶层浮层键盘会话类型（ADR-0109 Step 2.5）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayKeyboardSessionKind {
     /// 菜单 / 上下文菜单（保持 `auto_focus_on_open = false`，由 Step 2.5 顶层槽驱动）。

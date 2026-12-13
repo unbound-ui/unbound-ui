@@ -1,8 +1,8 @@
-# ADR-0107：统一键盘语义层核心架构与单向受控意图流
+# ADR-0108：统一键盘语义层核心架构与单向受控意图流
 
 - **状态**：已采纳（2026-12-13）
 - **关联议题**：`unbound-ui/unbound-ui#1401`、`#1472`、`#1473`、`#1475`
-- **关联 ADR**：[ADR-0087（桌面级焦点树、输入仲裁与浮层焦点陷阱架构）](0087-desktop-focus-and-input-arbitration-architecture.md)、[ADR-0108（浮层键盘会话、安全默认动作、自动 BringIntoView 与无障碍同源单帧投影）](0108-overlay-keyboard-session-bring-into-view-and-a11y-projection.md)
+- **关联 ADR**：[ADR-0087（桌面级焦点树、输入仲裁与浮层焦点陷阱架构）](0087-desktop-focus-and-input-arbitration-architecture.md)、[ADR-0109（浮层键盘会话、安全默认动作、自动 BringIntoView 与无障碍同源单帧投影）](0109-overlay-keyboard-session-bring-into-view-and-a11y-projection.md)
 
 ## 背景
 
@@ -19,7 +19,7 @@
 
 ### 1. 纯值策略下沉、`keyboard_dispatch/` 物理抽离与逐窗状态隔离
 
-- **纯值策略下沉至 `unbound-input`**：将跨 crate 共享的纯值策略类型（`ActivationPolicy`、`RovingActivation`、`KeyCapturePolicy` 以及配套于 ADR-0108 的 `DefaultActionPolicy`、`EscapePolicy`）全部下沉至 `crates/unbound-input/src/focus/types.rs`，保持 `unbound-input` 位于依赖图最底层，供 `unbound-widgets` 与 `unbound-app` 零循环依赖地声明与消费。
+- **纯值策略下沉至 `unbound-input`**：将跨 crate 共享的纯值策略类型（`ActivationPolicy`、`RovingActivation`、`KeyCapturePolicy` 以及配套于 ADR-0109 的 `DefaultActionPolicy`、`EscapePolicy`）全部下沉至 `crates/unbound-input/src/focus/types.rs`，保持 `unbound-input` 位于依赖图最底层，供 `unbound-widgets` 与 `unbound-app` 零循环依赖地声明与消费。
 - **物理抽离 `keyboard_dispatch/`**：从庞大的 `crates/unbound-app/src/lib.rs` 中将键盘路由、按压激活会话与作用域让渡仲裁物理抽离至独立模块群 `crates/unbound-app/src/keyboard_dispatch/`（`mod.rs` / `activation.rs` / `routing.rs` / `key_capture.rs`），并将核心决策逻辑纯函数化以支持无头单元测试。
 - **逐窗隔离状态归属**：按键按压会话 `pressed_key_session: Option<PressedKeySession>` 存放于逐窗隔离的 `AppRuntime<A>` 实例内部，严格继承 ADR-0087 的多窗口独立隔离原则，严禁引入进程全局静态状态。
 

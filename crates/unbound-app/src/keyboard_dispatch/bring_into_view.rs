@@ -1,4 +1,4 @@
-//! 布局后嵌套自动 `BringIntoView` 最小位移求解与 Step 4 滚区键盘翻页（ADR-0108）。
+//! 布局后嵌套自动 `BringIntoView` 最小位移求解与 Step 4 滚区键盘翻页（ADR-0109）。
 //!
 //! 本模块提供纯几何与按键分类函数，支持高覆盖率无头单测：
 //! - `compute_minimal_scroll_delta`：外扩 `FocusVisualMargin`（默认 `4.0px`）并扣减

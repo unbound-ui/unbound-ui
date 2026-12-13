@@ -1,4 +1,4 @@
-//! 声明式 `ActivationPolicy` 决策与逐窗 `PressedKeySession` 按压激活会话（ADR-0107）。
+//! 声明式 `ActivationPolicy` 决策与逐窗 `PressedKeySession` 按压激活会话（ADR-0108）。
 //!
 //! 本模块所有核心决策均为纯函数，独立于 `AppRuntime` 可直接无头单测：
 //! - `Button`：`Enter` 非重复 `KeyDown` 立即合成单次 `Click`；`Space` 非重复 `KeyDown`

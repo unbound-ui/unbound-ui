@@ -303,7 +303,7 @@ impl InputArbiter {
         snapshot.ime_preedit_active || snapshot.text_input_active
     }
 
-    /// 校验外部无障碍动作是否被活动模态门禁允许（ADR-0108）：
+    /// 校验外部无障碍动作是否被活动模态门禁允许（ADR-0109）：
     /// - 无活动模态时放行全部目标；
     /// - 存在活动模态时仅放行属于该模态子树内的目标节点，彻底拒绝背景子树击穿。
     #[must_use]

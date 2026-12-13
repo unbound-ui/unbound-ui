@@ -1,12 +1,12 @@
-# ADR-0108：浮层键盘会话、安全默认动作、自动 BringIntoView 与无障碍同源单帧投影
+# ADR-0109：浮层键盘会话、安全默认动作、自动 BringIntoView 与无障碍同源单帧投影
 
 - **状态**：已采纳（2026-12-13）
 - **关联议题**：`unbound-ui/unbound-ui#1401`、`#1471`、`#1475`、`#1476`
-- **关联 ADR**：[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0087（桌面级焦点树、输入仲裁与浮层焦点陷阱架构）](0087-desktop-focus-and-input-arbitration-architecture.md)、[ADR-0106（统一 Flyout 控件、单帧自适应测量管线、三层正交边界与多浮层亚克力合批）](0106-unified-flyout-adaptive-layout-avoidance-and-backdrop-batching.md)、[ADR-0107（统一键盘语义层核心架构与单向受控意图流）](0107-unified-keyboard-semantics-and-intent-flow.md)（并承接下游 `dunting` ADR-0073 永删确认安全红线）
+- **关联 ADR**：[ADR-0057（变换感知裁剪、遮蔽态状态冻结与受控滚动单一真源）](0057-transform-aware-clipping-occlusion-freeze-and-scroll-source-of-truth.md)、[ADR-0060（统一浮层通道与五段式 Z 域分层不变量）](0060-unified-overlay-surface-channel-and-z-band-invariants.md)、[ADR-0087（桌面级焦点树、输入仲裁与浮层焦点陷阱架构）](0087-desktop-focus-and-input-arbitration-architecture.md)、[ADR-0106（统一 Flyout 控件、单帧自适应测量管线、三层正交边界与多浮层亚克力合批）](0106-unified-flyout-adaptive-layout-avoidance-and-backdrop-batching.md)、[ADR-0108（统一键盘语义层核心架构与单向受控意图流）](0108-unified-keyboard-semantics-and-intent-flow.md)（并承接下游 `dunting` ADR-0073 永删确认安全红线）
 
 ## 背景
 
-在确立统一键盘语义层核心分发机制（ADR-0107）之后，桌面级键盘与无障碍体验仍存在四类端到端闭环缺口：
+在确立统一键盘语义层核心分发机制（ADR-0108）之后，桌面级键盘与无障碍体验仍存在四类端到端闭环缺口：
 
 1. **浮层键盘会话分散且存在并发改造边界**：右键菜单、下拉选择框与组合框缺少统一的运行时顶层键盘分发槽，子菜单多级展开/收起与首字母定位未接入主循环；同时在途 PR `#1393`（`feat/flyout-unify-1391`）已确立 Flyout 自动入焦策略，必须严守零冲突边界。
 2. **高危弹窗安全风险与强模态 `Esc` 穿透**：既有 `AlertDialogState::handle_key` 将 `Enter` 无条件映射为 `Confirmed`，在焦点位于取消按钮或快捷键连发首帧时存在误删风险；布尔型 `escape_dismissible` 在栈顶为禁 `Esc` 强模态时会继续向下扫描并穿透关闭底层浮层，迫使下游应用手写双层拦截胶水。
@@ -15,7 +15,7 @@
 
 ## 决策
 
-与 ADR-0107 配套，确立浮层键盘会话、弹窗安全策略、自动 `BringIntoView`、AccessKit 单源同帧投影以及 P1 28 控件无头验收门禁五项核心架构决策：
+与 ADR-0108 配套，确立浮层键盘会话、弹窗安全策略、自动 `BringIntoView`、AccessKit 单源同帧投影以及 P1 28 控件无头验收门禁五项核心架构决策：
 
 ### 1. Step 2.5 `OverlayKeyboardSession` 顶层分发槽与 PR `#1393` 零冲突边界
 
@@ -30,7 +30,7 @@
 
 - **声明式 `DefaultActionPolicy`**：定义 `DefaultActionPolicy::{Confirm(u64), CancelSafe(u64), None}` 并挂载于 `OverlayEntry`、`StandardModal` 与 `StandardAlertDialog`：
   - `Destructive` 严重级别强制默认 `CancelSafe(cancel_btn)` 并将初始焦点锁定至取消按钮（承接 `dunting` ADR-0073 高危永删防误触红线）；普通确认弹窗默认 `Confirm(primary_btn)`；复杂自定义表单可选 `None`。
-  - **冒泡末位兜底**：仅在 Step 3 聚焦节点冒泡未消费 `Enter` 后生效；若当前焦点位于 `ActivationPolicy::Button`/`Link`、多行 `TextArea` 或处于 IME 组合态，绝不越权抢占 `Enter`；若焦点位于 `Checkbox`/`Switch`（ADR-0107 裁定 `Toggle` 放行 `Enter`）或单行 `TextInput`，可自然落入默认动作。
+  - **冒泡末位兜底**：仅在 Step 3 聚焦节点冒泡未消费 `Enter` 后生效；若当前焦点位于 `ActivationPolicy::Button`/`Link`、多行 `TextArea` 或处于 IME 组合态，绝不越权抢占 `Enter`；若焦点位于 `Checkbox`/`Switch`（ADR-0108 裁定 `Toggle` 放行 `Enter`）或单行 `TextInput`，可自然落入默认动作。
   - **首帧惯性抑制**：模态首次入栈时记录 `opened_frame_id`，抑制首帧 `Enter`、`repeat == true` 以及呼出弹窗前尚未抬起的残留 `Enter` 按压会话，杜绝快捷键连发误确认。
 - **枚举化 `EscapePolicy` 强模态防穿透**：以 `EscapePolicy::{Dismiss, StrongModal}` 取代布尔 `escape_dismissible`。当浮层栈顶有效模态声明为 `StrongModal` 时，`OverlayManager` 的 `Esc` 处理链路**立即终止向下扫描并返回被强模态吞没状态**，彻底阻断 `Esc` 向下穿透关闭底层 `Menu`/`Popover`/`CommandPalette`。
 - 正式废弃 `AlertDialogState::handle_key` 中无条件 `Enter => Confirmed` 的不安全语义。

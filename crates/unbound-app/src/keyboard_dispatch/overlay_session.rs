@@ -1,4 +1,4 @@
-//! Step 2.5 顶层浮层键盘会话与弹窗安全默认动作纯逻辑仲裁（ADR-0108）。
+//! Step 2.5 顶层浮层键盘会话与弹窗安全默认动作纯逻辑仲裁（ADR-0109）。
 //!
 //! 本模块封装无状态纯函数，供 `keyboard_dispatch/mod.rs` 在主循环中调用并支持无头单测：
 //! - `map_app_key_to_context_key`：将主运行时按键映射为 `ContextKey`（含 `Home`/`End`/`Space`/首字母定位）；

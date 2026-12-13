@@ -1,7 +1,7 @@
 //! `#1487` `[8/8]` 统一键盘语义与无障碍 6 条 CI 硬门禁集成测试。
 //!
 //! 全部基于真实 [`KeyboardA11yHarness`]（薄封装 [`HeadlessTestHarness`](unbound_app::HeadlessTestHarness)）
-//! 驱动完整帧循环，验证 ADR-0107 / ADR-0108 确立的 6 条硬门禁不变量。
+//! 驱动完整帧循环，验证 ADR-0108 / ADR-0109 确立的 6 条硬门禁不变量。
 
 use unbound_abi::{Dim, Edges, RawNodeDesc};
 use unbound_app::{

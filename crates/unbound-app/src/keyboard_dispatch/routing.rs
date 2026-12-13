@@ -1,4 +1,4 @@
-//! 复合子键透明路由、双模 `RovingActivation` 与 `WidgetIntent` 目标解析（ADR-0107）。
+//! 复合子键透明路由、双模 `RovingActivation` 与 `WidgetIntent` 目标解析（ADR-0108）。
 //!
 //! 本模块封装无状态纯函数，便于直接单测验证：
 //! - `resolve_mounted_widget_route`：将聚焦子键或子热区键透明映射至宿主 `mounted_widgets`
