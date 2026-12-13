@@ -9177,12 +9177,6 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式旋转加载环快捷方式（`SpinnerDesc::spinning()` 自动向框架注册动画保活，ADR-0107）。
-    #[track_caller]
-    pub fn spinner(&mut self, key: u64, desc: unbound_widgets::SpinnerDesc) -> NodeId {
-        self.add(key, desc)
-    }
-
     /// 声明式动态矢量图标快捷方式（持续循环预设自动向框架注册动画保活，ADR-0107）。
     #[track_caller]
     pub fn animated_icon(&mut self, key: u64, desc: unbound_widgets::AnimatedIconDesc) -> NodeId {
@@ -12036,10 +12030,24 @@ impl<'a> ViewBuilder<'a> {
     /// 该作用域内所有通过 `use_state` 访问的控件状态键均会自动归属于 `scope_id`，
     /// 使内容切换宿主在切离休眠时可按 `scope_id` 无损冻结与恢复。
     pub fn with_state_scope<R>(&mut self, scope_id: u64, build: impl FnOnce(&mut Self) -> R) -> R {
+        struct StateScopeExitGuard {
+            widget_state: Rc<RefCell<WidgetStateStore>>,
+            scope_id: u64,
+        }
+        impl Drop for StateScopeExitGuard {
+            fn drop(&mut self) {
+                if let Ok(mut store) = self.widget_state.try_borrow_mut() {
+                    store.exit_scope(self.scope_id);
+                }
+            }
+        }
+
         self.widget_state.borrow_mut().enter_scope(scope_id);
-        let result = self.scope(scope_id, build);
-        self.widget_state.borrow_mut().exit_scope(scope_id);
-        result
+        let _guard = StateScopeExitGuard {
+            widget_state: Rc::clone(&self.widget_state),
+            scope_id,
+        };
+        self.scope(scope_id, build)
     }
 
     /// 在带转场变换与不透明度作用域的图层容器内构建页面子树（`content_transition_host` 内部复用）。
@@ -12455,7 +12463,7 @@ impl<'a> ViewBuilder<'a> {
         self.add_with_layout(raw_key, layout, SkeletonBoxWidget::new(desc, policy))
     }
 
-    /// 声明解析矢量加载环快捷方式（基于 `primitive::arc_stroke`，消费全局 `MotionPolicy`）。
+    /// 声明解析矢量加载环快捷方式（`SpinnerDesc::spinning()` 走 ADR-0107 自驱保活与 Tier 2 直写，显式相位走 `SpinnerWidget` 并消费全局 `MotionPolicy`）。
     #[track_caller]
     pub fn spinner(
         &mut self,
@@ -12463,6 +12471,9 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::SpinnerDesc,
     ) -> NodeId {
         let raw_key = key.into_u64();
+        if desc.is_spinning() {
+            return self.add(raw_key, desc);
+        }
         let effective_key = self.scoped_key(raw_key);
         let policy = self.ctx.motion_policy;
         if !policy.reduced_motion {

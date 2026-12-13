@@ -1,4 +1,4 @@
-# ADR-0107：声明式内容切换宿主、作用域级状态冻结（`ScopedFreeze`）与内置防闪烁加载门控（`LoadingGateState`）
+# ADR-0110：声明式内容切换宿主、作用域级状态冻结（`ScopedFreeze`）与内置防闪烁加载门控（`LoadingGateState`）
 
 - **状态**：已采纳（2026-12-13）
 - **关联工单**：`unbound-ui/unbound-ui#1422`、`#1423`、`#1424`、`#1425`、`#1426`、`#1427`

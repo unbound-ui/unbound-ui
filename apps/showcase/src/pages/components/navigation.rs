@@ -2,6 +2,7 @@
 //! lang-allow: bilingual showcase labels and widget API snippets
 
 use accesskit::Role;
+use unbound_app::{ContentPageSpec, ContentTransitionHostDesc, MountPolicy};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_widgets::address_bar::{
@@ -12,7 +13,6 @@ use unbound_widgets::breadcrumb::{
     BreadcrumbDesc, BreadcrumbState, BreadcrumbTokens, Crumb, emit_crumb, emit_crumb_ellipsis,
     emit_crumb_separator,
 };
-use unbound_app::{ContentPageSpec, ContentTransitionHostDesc, MountPolicy};
 use unbound_widgets::frame::{
     FrameDesc, NavigationTransitionInfo, TransitionMode, emit_frame_with_shaper,
 };
@@ -687,7 +687,10 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     } else {
         "Eager"
     };
-    let transition_summary = format!("{transition_label} · {}", transition_info_label(inferred_dir));
+    let transition_summary = format!(
+        "{transition_label} · {}",
+        transition_info_label(inferred_dir)
+    );
     draw_detail_card(
         ctx,
         content_r,
@@ -698,7 +701,10 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             (locale.pick("Position", "位置"), &tab_num),
             (locale.pick("Chrome Style", "外观样式"), style_str),
             (locale.pick("Transition", "转场模式"), &transition_summary),
-            (locale.pick("MountPolicy", "保活策略"), effective_policy_mode),
+            (
+                locale.pick("MountPolicy", "保活策略"),
+                effective_policy_mode,
+            ),
         ],
         Some(tip),
     );

@@ -307,42 +307,30 @@ pub fn emit_spinner(desc: &SpinnerDesc, state: ControlState) -> WidgetOutput {
 #[must_use]
 pub fn emit_loading_overlay(desc: &LoadingOverlayDesc, state: ControlState) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(3);
-    let mut payloads = Vec::with_capacity(3);
+    let mut scrim = surface(desc.rect, 6.0, Token::SURFACE_SUNKEN, desc.z);
+    scrim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+        scrim.depth_u16(),
+        if desc.active { 0.65 } else { 0.0 },
+    );
+    primitives.push(scrim);
 
-    if desc.active {
-        surface(
-            desc.rect,
-            0.0,
-            Token::SCRIM,
-            0.55,
-            desc.z,
-            &mut primitives,
-            &mut payloads,
-        );
-
-        let spin_sz = 32.0_f32.min(desc.rect.width().min(desc.rect.height()) * 0.5);
-        let spin_rect = Rect::new(
-            desc.rect.origin.x + (desc.rect.width() - spin_sz) * 0.5,
-            desc.rect.origin.y + (desc.rect.height() - spin_sz) * 0.5,
-            spin_sz,
-            spin_sz,
-        );
-        let spin_out = emit_spinner(
-            &SpinnerDesc::new(spin_rect, desc.phase)
-                .with_label(desc.label.clone())
-                .with_z(desc.z + 1),
-            state,
-        );
-        primitives.extend(spin_out.primitives);
-        payloads.extend(spin_out.payloads);
-    } else {
-        for _ in 0..3 {
-            primitives.push(GpuPrimitiveInstance::default());
-            payloads.push(None);
+    // 小/大两档 20/32；WinUI `ProgressRing` 的默认 Width/Height = 32。
+    let spin_sz = desc.rect.width().min(desc.rect.height()).clamp(20.0, 32.0);
+    let spin_rect = Rect::new(
+        desc.rect.origin.x + (desc.rect.width() - spin_sz) * 0.5,
+        desc.rect.origin.y + (desc.rect.height() - spin_sz) * 0.5,
+        spin_sz,
+        spin_sz,
+    );
+    let spin = emit_spinner(&SpinnerDesc::new(spin_rect, desc.phase), state);
+    for mut p in spin.primitives {
+        if !desc.active {
+            p.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(p.depth_u16(), 0.0);
         }
+        primitives.push(p);
     }
 
-    let mut a11y = A11yNode::new(Role::Status, desc.label.clone(), desc.rect)
+    let mut a11y = A11yNode::new(Role::ProgressIndicator, desc.label.clone(), desc.rect)
         .disabled(state.disabled)
         .with_live(Live::Polite);
     if desc.active {
@@ -351,8 +339,8 @@ pub fn emit_loading_overlay(desc: &LoadingOverlayDesc, state: ControlState) -> W
 
     WidgetOutput {
         primitives,
-        payloads,
-        hit: if desc.active { Some(desc.rect) } else { None },
+        payloads: spin.payloads,
+        hit: None,
         a11y: Some(a11y),
         focusable: false,
         ..Default::default()

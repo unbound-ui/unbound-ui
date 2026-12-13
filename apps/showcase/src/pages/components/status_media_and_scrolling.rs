@@ -10,16 +10,14 @@ use unbound_widgets::primitive::{glyphs as push_glyphs, outlined, surface};
 use unbound_widgets::{
     AlertDesc, AnimatedIconDesc, AnimatedVisualPlayerDesc, AnnotatedScrollBarDesc, AvatarDesc,
     AvatarGroupDesc, BadgeDesc, BadgeVariant, BannerDesc, BitmapIconDesc, CameraPreviewDesc,
-    CaptureElementDesc, ImageCropperDesc, ImageDesc, ImageExDesc, ImageIconDesc,
-    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc,
-    LoadingPlaceholder, LoadingRevealMode, LottieVisualSourceDesc, MapControlDesc,
-    MarqueeTextDesc,
-    MediaPlayerElementDesc, MediaTransportControlsDesc, MediaTransportControlsState,
-    MediaTransportLayout, ObjectFit, ParallaxViewDesc, PathIconDesc, Presence, ProgressDesc,
-    ProgressState, RadialGaugeDesc, RadialGradientBrushDesc, RefreshContainerDesc, RivePlayerDesc,
-    ScrollBarVisibility, ScrollPresenterDesc, ScrollState, ScrollViewDesc, ScrollViewerDesc,
-    Severity, ShieldDesc, SkeletonBlockSpec, SkeletonPreset, SkeletonState, SpinnerDesc,
-    SpinnerState, SymbolIconDesc,
+    CaptureElementDesc, ImageCropperDesc, ImageDesc, ImageExDesc, ImageIconDesc, LoadingGateConfig,
+    LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder, LoadingRevealMode,
+    LottieVisualSourceDesc, MapControlDesc, MarqueeTextDesc, MediaPlayerElementDesc,
+    MediaTransportControlsDesc, MediaTransportControlsState, MediaTransportLayout, ObjectFit,
+    ParallaxViewDesc, PathIconDesc, Presence, ProgressDesc, ProgressState, RadialGaugeDesc,
+    RadialGradientBrushDesc, RefreshContainerDesc, RivePlayerDesc, ScrollBarVisibility,
+    ScrollPresenterDesc, ScrollState, ScrollViewDesc, ScrollViewerDesc, Severity, ShieldDesc,
+    SkeletonBlockSpec, SkeletonPreset, SkeletonState, SpinnerDesc, SpinnerState, SymbolIconDesc,
     TaskActivityItem, TaskHudDesc, TaskStatus, TileControlDesc, WebView2Desc, WidgetCatalogId,
     WidgetOutput, emit_alert, emit_animated_icon, emit_animated_visual_player_with_shaper,
     emit_annotated_scroll_bar, emit_avatar, emit_avatar_group, emit_badge, emit_banner,
@@ -1072,7 +1070,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
 
             // 通过真实 LoadingGateState 状态机演练延迟防闪、显现、就绪衔接与完全就绪。
-            let gate_cfg = LoadingGateConfig::default().with_reveal_mode(LoadingRevealMode::Entrance);
+            let gate_cfg =
+                LoadingGateConfig::default().with_reveal_mode(LoadingRevealMode::Entrance);
             let mut gate = LoadingGateState::loading(gate_cfg);
             match gate_idx {
                 1 => {

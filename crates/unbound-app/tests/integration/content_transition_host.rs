@@ -10,6 +10,7 @@
 //! 5. `MotionPolicy::reduced()` 0ms 瞬切与零连续帧。
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
@@ -43,10 +44,22 @@ struct HostDemoState {
     ever_rendered: RefCell<Vec<u64>>,
     /// 最近一帧在各页面内读取到的局部状态 `(page_id, visits, tag)`。
     observed_local: RefCell<Vec<(u64, u32, u64)>>,
+    /// 各页面局部状态在当前作用域混洗后的有效 `WidgetStateStore` 键映射。
+    scoped_state_keys: RefCell<HashMap<u64, u64>>,
     /// 运行时派发的全部 `LifecycleEvent::Unmounted` 键列表。
     unmounted_keys: Vec<u64>,
     /// 为页面局部状态写入测试标记（`Some((page_id, tag))`）。
     assign_tag: Option<(u64, u64)>,
+}
+
+impl HostDemoState {
+    fn scoped_state_key(&self, page_id: u64) -> u64 {
+        let map = self.scoped_state_keys.borrow();
+        let Some(&key) = map.get(&page_id) else {
+            panic!("scoped state key for page {page_id} must be recorded before assertion");
+        };
+        key
+    }
 }
 
 struct HostDemoApp {
@@ -68,6 +81,7 @@ impl Application for HostDemoApp {
             rendered_pages: RefCell::new(Vec::new()),
             ever_rendered: RefCell::new(Vec::new()),
             observed_local: RefCell::new(Vec::new()),
+            scoped_state_keys: RefCell::new(HashMap::new()),
             unmounted_keys: Vec::new(),
             assign_tag: None,
         }
@@ -110,6 +124,11 @@ impl Application for HostDemoApp {
                 }
             }
             let local_key = PAGE_STATE_LOCAL_KEY + page_id;
+            let eff_key = page_ui.scoped_key(local_key);
+            state
+                .scoped_state_keys
+                .borrow_mut()
+                .insert(page_id, eff_key);
             {
                 let mut local = page_ui.use_state::<PageLocalState>(local_key);
                 local.visits += 1;
@@ -126,8 +145,8 @@ impl Application for HostDemoApp {
             let body_desc = RawNodeDesc::container()
                 .width(Dim::px(240.0))
                 .height(Dim::px(120.0))
-                .fill_rgba(0x3366_99FF);
-            page_ui.leaf(0x9000 + page_id, body_desc);
+                .fill_rgba([0x33, 0x66, 0x99, 0xFF]);
+            page_ui.container(0x9000 + page_id, body_desc, |_| {});
         });
     }
 }
@@ -169,11 +188,7 @@ fn dual_slide_clips_container_overlays_outgoing_and_settles_to_zero_dirty() {
         panic!("content_transition_host node must exist in world");
     };
     assert!(
-        rt.world()
-            .node(host_node_id)
-            .desc
-            .flags
-            .contains(NodeFlags::CLIP),
+        rt.world().node(host_node_id).desc.has(NodeFlags::CLIP),
         "content_transition_host outer container must enforce NodeFlags::CLIP"
     );
     // 内部绘制图元均须处于裁剪作用域内（clip_idx != CLIP_NONE）。
@@ -195,8 +210,9 @@ fn dual_slide_clips_container_overlays_outgoing_and_settles_to_zero_dirty() {
         rendered_during_slide.contains(&1) && rendered_during_slide.contains(&2),
         "DualSlide must keep outgoing page 1 rendered alongside incoming page 2, got {rendered_during_slide:?}"
     );
+    let page1_key = rt.state().scoped_state_key(1);
     assert!(
-        !rt.state().unmounted_keys.contains(&(PAGE_STATE_LOCAL_KEY + 1)),
+        !rt.state().unmounted_keys.contains(&page1_key),
         "outgoing page 1 must be protected from state GC during DualSlide"
     );
 
@@ -221,7 +237,7 @@ fn dual_slide_clips_container_overlays_outgoing_and_settles_to_zero_dirty() {
     let rendered_after_settle = rt.state().rendered_pages.borrow().clone();
     assert_eq!(rendered_after_settle, vec![2]);
     assert!(
-        !rt.state().unmounted_keys.contains(&(PAGE_STATE_LOCAL_KEY + 1)),
+        !rt.state().unmounted_keys.contains(&page1_key),
         "LazyKeepAlive frozen page 1 must never emit LifecycleEvent::Unmounted"
     );
 }
@@ -255,8 +271,10 @@ fn scoped_freeze_lazy_keep_alive_lru_and_lazy_unmount() {
     let _ = rt.resize(Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
     rt.state_mut().assign_tag = None;
+    let page1_key = rt.state().scoped_state_key(1);
+    let page2_key = rt.state().scoped_state_key(2);
     assert!(
-        !rt.state().unmounted_keys.contains(&(PAGE_STATE_LOCAL_KEY + 1)),
+        !rt.state().unmounted_keys.contains(&page1_key),
         "page 1 must stay frozen without Unmounted"
     );
 
@@ -272,11 +290,11 @@ fn scoped_freeze_lazy_keep_alive_lru_and_lazy_unmount() {
     let _ = rt.resize(Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
     assert!(
-        rt.state().unmounted_keys.contains(&(PAGE_STATE_LOCAL_KEY + 2)),
+        rt.state().unmounted_keys.contains(&page2_key),
         "LRU eviction must unmount least-recently-used frozen page 2"
     );
     assert!(
-        !rt.state().unmounted_keys.contains(&(PAGE_STATE_LOCAL_KEY + 1)),
+        !rt.state().unmounted_keys.contains(&page1_key),
         "more recently used page 1 must remain cached"
     );
 
@@ -294,11 +312,9 @@ fn scoped_freeze_lazy_keep_alive_lru_and_lazy_unmount() {
     rt_unmount.state_mut().active_page = 20;
     let _ = rt_unmount.resize(Vec2::new(800.0, 600.0));
     let _ = rt_unmount.frame(1.0 / 60.0);
+    let page10_key = rt_unmount.state().scoped_state_key(10);
     assert!(
-        rt_unmount
-            .state()
-            .unmounted_keys
-            .contains(&(PAGE_STATE_LOCAL_KEY + 10)),
+        rt_unmount.state().unmounted_keys.contains(&page10_key),
         "LazyUnmount must immediately reclaim page 10 once exited"
     );
 }
@@ -371,10 +387,7 @@ impl Application for AsyncScrollHostApp {
         let persist_key = PersistKey::new("host:tab/async_list");
         let page = ContentPageSpec::new(1)
             .with_loading(state.loading)
-            .with_loading_config(
-                LoadingGateConfig::immediate()
-                    .with_min_visible_ms(120),
-            )
+            .with_loading_config(LoadingGateConfig::immediate().with_min_visible_ms(120))
             .with_loading_preset(SkeletonPreset::list(4))
             .with_scroll_persist_key(persist_key.clone());
 

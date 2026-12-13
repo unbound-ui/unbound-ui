@@ -1118,8 +1118,10 @@ impl NavigationViewState {
             return;
         }
         self.selected_item_id = item_id;
-        // 触发选中指示条连接滑动弹性伸长。
-        self.indicator_len_spring.velocity += 220.0;
+        // 触发选中指示条连接滑动弹性伸长（减弱动效或禁用动效时不注入初速度）。
+        if self.animations_enabled && !self.motion_policy.reduced_motion {
+            self.indicator_len_spring.velocity += 220.0;
+        }
         self.events.push(NavigationViewEvent::SelectionChanged {
             selected_item_id: item_id,
             is_settings_selected: is_settings || item_id == Some(NAVIGATION_VIEW_SETTINGS_ID),

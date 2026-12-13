@@ -12,6 +12,7 @@ use accesskit::{Live, Role};
 use unbound_anim::MotionPolicy;
 use unbound_gpu::data::PrimType;
 use unbound_math::Rect;
+use unbound_widgets::ControlState;
 use unbound_widgets::frame::{
     NavigationAxis, NavigationTransitionInfo, PageTransitionState, PageTransitionTransform,
     TransitionMode, infer_horizontal_transition, infer_navigation_transition,
@@ -28,7 +29,6 @@ use unbound_widgets::skeleton::{
 };
 use unbound_widgets::spinner::{SpinnerDesc, SpinnerState, emit_spinner};
 use unbound_widgets::tabs::{TabsDesc, TabsState};
-use unbound_widgets::ControlState;
 
 #[test]
 fn dual_slide_single_enter_and_cross_fade_transition_modes() {
@@ -181,11 +181,9 @@ fn top_horizontal_and_left_vertical_direction_inference() {
     // NavigationView：Top 模式左右推导，Left 模式上下推导，跨层级与 Settings 页脚微升。
     let items = vec![
         NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
-        NavigationViewMenuItem::item(
-            NavigationViewItem::new(2, "Library").with_children(vec![
-                NavigationViewMenuItem::item(NavigationViewItem::new(21, "Pinned")),
-            ]),
-        ),
+        NavigationViewMenuItem::item(NavigationViewItem::new(2, "Library").with_children(vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(21, "Pinned")),
+        ])),
         NavigationViewMenuItem::item(NavigationViewItem::new(3, "Analytics")),
     ];
     let top_nav = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1200.0, 720.0), items.clone())
@@ -273,7 +271,10 @@ fn motion_policy_speed_scale_and_reduced_motion_alignment() {
     assert!(nav_state.is_animating());
     assert!(!nav_state.tick_with_policy(0.001, &nav_desc, MotionPolicy::reduced()));
     assert!(!nav_state.is_animating());
-    assert_eq!(nav_state.pane_width_spring.value, nav_desc.compact_pane_length);
+    assert_eq!(
+        nav_state.pane_width_spring.value,
+        nav_desc.compact_pane_length
+    );
 
     // 4. SkeletonState 与 SpinnerState：reduced_motion 停止请求连续帧且骨架降级为静态块。
     let mut sk = SkeletonState::new();
@@ -345,7 +346,7 @@ fn six_skeleton_presets_and_analytic_spinner_fallback_contract() {
         };
         assert_eq!(a11y.role, Role::Status);
         assert_eq!(a11y.live, Some(Live::Polite));
-        assert_eq!(a11y.value.as_deref(), Some("busy"));
+        assert_eq!(a11y.value, "busy");
     }
 
     // SettingsCards 预设默认遵守 69px 卡高 + 3px 间距几何契约。

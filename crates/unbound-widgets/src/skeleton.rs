@@ -454,7 +454,7 @@ fn push_clipped_block(
     out.push(desc);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn layout_list(
     bounds: Rect,
     rows: usize,
@@ -529,7 +529,7 @@ fn layout_list(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn layout_card_grid(
     bounds: Rect,
     columns: usize,
@@ -696,7 +696,7 @@ fn layout_settings_cards(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn layout_detail_split(
     bounds: Rect,
     left_ratio: f32,

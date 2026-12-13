@@ -857,6 +857,7 @@ mod tests {
             ],
             1,
         );
+        store.begin_frame();
         let sync1 = state.sync(&desc1, policy, &mut store);
         assert_eq!(sync1.mount_outcome.render_scopes, vec![1]);
         store.with_scope(1, |s| {
@@ -866,6 +867,7 @@ mod tests {
 
         // 第 2 帧：切至第 2 页，DualSlide 期间第 1 页仍受保护且未被冻结。
         let desc2 = ContentTransitionHostDesc::tabs(desc1.pages.clone(), 2);
+        store.begin_frame();
         let sync2 = state.sync(&desc2, policy, &mut store);
         assert_eq!(sync2.frame.effective_mode, TransitionMode::DualSlide);
         assert_eq!(sync2.frame.incoming_route_id, 2);
@@ -891,6 +893,7 @@ mod tests {
             steps += 1;
             assert!(steps < 60, "transition must converge within bounded steps");
         }
+        store.begin_frame();
         let sync3 = state.sync(&desc2, policy, &mut store);
         assert_eq!(sync3.frame.outgoing_route_id, None);
         assert_eq!(sync3.mount_outcome.render_scopes, vec![2]);
@@ -905,9 +908,11 @@ mod tests {
 
         // 切至第 3 页并待转场结束：第 2 页覆写为 LazyUnmount，过渡结束后即刻卸载。
         let desc3 = ContentTransitionHostDesc::tabs(desc1.pages, 3);
+        store.begin_frame();
         let sync4 = state.sync(&desc3, policy, &mut store);
         assert_eq!(sync4.frame.outgoing_route_id, Some(2));
         while state.tick(0.05, policy) {}
+        store.begin_frame();
         let sync5 = state.sync(&desc3, policy, &mut store);
         assert!(sync5.mount_outcome.evicted_scopes.contains(&2));
         assert_eq!(state.mount_controller().phase(2), MountPhase::Unmounted);
@@ -1029,12 +1034,13 @@ mod tests {
 
     #[test]
     fn app_runtime_drives_content_transition_host_and_loading_shortcuts_to_idle() {
-        use unbound_abi::{NodeFlags, TextStyle};
+        use unbound_abi::NodeFlags;
         use unbound_math::{Rect, Vec2};
         use unbound_widgets::{LoadingOverlayDesc, SkeletonDesc, SpinnerDesc};
 
         use crate::{
-            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, TextStyle,
+            ViewBuilder,
         };
 
         struct HostTestState {

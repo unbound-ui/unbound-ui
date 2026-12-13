@@ -507,10 +507,8 @@ impl GalleryApp {
         let init_nav_desc = build_navigation_view_desc(&state, init_viewport, None, true);
         let nav_view = NavigationViewState::from_desc(&init_nav_desc);
         let init_page_scope = Self::page_scope_id(state.active_page);
-        let mut content_host = ContentTransitionHostState::new(
-            init_page_scope,
-            MountPolicy::lazy_keep_alive(Some(8)),
-        );
+        let mut content_host =
+            ContentTransitionHostState::new(init_page_scope, MountPolicy::lazy_keep_alive(Some(8)));
         let mut content_scope_store = WidgetStateStore::new();
         let init_host_desc = build_shell_content_host_desc(&state, init_nav_desc.pane_display_mode);
         let _ = content_host.sync(
@@ -664,6 +662,7 @@ impl GalleryApp {
     ) {
         let prev_scope = self.content_host.active_page_id();
         let host_desc = build_shell_content_host_desc(&self.state, pane_mode);
+        self.content_scope_store.begin_frame();
         let sync_res = self.content_host.sync(
             &host_desc,
             self.content_motion_policy,
@@ -672,7 +671,7 @@ impl GalleryApp {
         let active_scope = Self::page_scope_id(self.state.active_page);
         self.content_scope_store.enter_scope(active_scope);
         let saved_scroll = self.content_scope_store.use_state::<f32>(active_scope);
-        *saved_scroll = self.state.scroll;
+        *saved_scroll = self.state.content_scroll;
         self.content_scope_store.exit_scope(active_scope);
         let _ = self.content_scope_store.end_frame();
         if prime_step
