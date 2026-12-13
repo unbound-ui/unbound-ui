@@ -643,7 +643,7 @@ fn notice_family_copy_button_keeps_24_state_and_copied_stable_shape() {
         (
             "Toast",
             Box::new(move |copied, state| {
-                let mut entry = ToastEntry::new(5, "Notice", Severity::Success);
+                let mut entry = ToastEntry::new(5, "Notice", Severity::Success).copyable(true);
                 entry.copied = copied;
                 entry.y_spring.value = 0.0;
                 entry.opacity_spring.value = 1.0;
@@ -663,11 +663,26 @@ fn notice_family_copy_button_keeps_24_state_and_copied_stable_shape() {
             });
             for &state in &all_states {
                 let mut out = build(copied, state);
-                assert_eq!(out.icons.len(), 1, "{name} must emit 1 copy icon command");
-                assert_eq!(out.icons[0].source, expected, "{name} icon mismatch");
-                raw_counts.push(out.primitives.len());
+                let is_overlay = !out.overlays.is_empty();
+                if is_overlay {
+                    let ov = &out.overlays[0];
+                    assert!(
+                        ov.icons.iter().any(|ic| ic.source == expected),
+                        "{name} overlay must emit {expected:?}"
+                    );
+                    raw_counts.push(ov.primitives.len());
+                } else {
+                    assert_eq!(out.icons.len(), 1, "{name} must emit 1 copy icon command");
+                    assert_eq!(out.icons[0].source, expected, "{name} icon mismatch");
+                    raw_counts.push(out.primitives.len());
+                }
                 IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
-                resolved_counts.push(out.primitives.len());
+                let resolved_len = if is_overlay {
+                    out.overlays[0].primitives.len()
+                } else {
+                    out.primitives.len()
+                };
+                resolved_counts.push(resolved_len);
             }
         }
         assert!(

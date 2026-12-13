@@ -2446,15 +2446,14 @@ where
             let mut entry = ToastEntry::new(1, "Saved", sev).with_message("All changes stored.");
             entry.y_spring.value = 0.0;
             entry.opacity_spring.value = 1.0;
-            let toast_r = Rect::new(o.x, o.y, rect.size.x.min(340.0), 64.0);
-            let mut glyphs = shape(
-                "Saved",
-                Vec2::new(toast_r.origin.x + 36.0, toast_r.origin.y + 12.0),
-                13.0,
-            );
+            let toast_w = rect.size.x.min(340.0);
+            let toast_h = entry.estimated_height(toast_w);
+            let toast_r = Rect::new(o.x, o.y, toast_w, toast_h);
+            let content = entry.content_rect(toast_r);
+            let mut glyphs = shape("Saved", Vec2::new(content.origin.x, content.origin.y), 13.5);
             glyphs.extend(shape(
                 "All changes stored.",
-                Vec2::new(toast_r.origin.x + 36.0, toast_r.origin.y + 32.0),
+                Vec2::new(content.origin.x, content.origin.y + 20.0),
                 12.0,
             ));
             crate::toast::emit_toast(node, &entry, toast_r, &glyphs, state).output
