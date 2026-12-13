@@ -779,6 +779,190 @@ fn perf_status_bar_item_uses_outline_without_touching_layout_border() {
 }
 
 // ---------------------------------------------------------------------------
+// 4c. 设置行（含带图标变体）、SettingsUpdateHero 与设置列表项卡片高亮切换零布局回归。
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct SettingsHighlightState {
+    highlighted: bool,
+}
+
+struct SettingsHighlightApp;
+
+const SETTINGS_PLAIN_ROW_KEY: u64 = 481;
+const SETTINGS_ICON_ROW_KEY: u64 = 482;
+const SETTINGS_HERO_KEY: u64 = 483;
+const SETTINGS_LIST_ITEM_KEY: u64 = 484;
+
+impl Application for SettingsHighlightApp {
+    type State = SettingsHighlightState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        SettingsHighlightState::default()
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let hl = state.highlighted;
+        ui.container(
+            480,
+            RawNodeDesc::container()
+                .column()
+                .size(720.0, 640.0)
+                .gap(8.0),
+            |col| {
+                col.settings_section(485, "General", |sec| {
+                    sec.row_highlighted(
+                        SETTINGS_PLAIN_ROW_KEY,
+                        "Startup",
+                        "Launch automatically",
+                        hl,
+                        |right, key| {
+                            right.switch(
+                                mix_key(key, 0x1),
+                                SwitchDesc::new(Rect::new(0.0, 0.0, 40.0, 20.0), "Startup"),
+                            );
+                        },
+                    );
+                    sec.row_with_icon_highlighted(
+                        SETTINGS_ICON_ROW_KEY,
+                        FluentIcon::Settings,
+                        "Notifications",
+                        "Show toast alerts",
+                        hl,
+                        |right, key| {
+                            right.switch(
+                                mix_key(key, 0x1),
+                                SwitchDesc::new(Rect::new(0.0, 0.0, 40.0, 20.0), "Alerts"),
+                            );
+                        },
+                    );
+                });
+
+                col.settings_update_hero(
+                    SETTINGS_HERO_KEY,
+                    SettingsUpdateHero::new(
+                        SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Sync)),
+                        "Up to date",
+                        "Last checked: Today",
+                        486,
+                        "Check now",
+                    )
+                    .with_highlighted(hl),
+                );
+
+                col.settings_list_item_card(
+                    SETTINGS_LIST_ITEM_KEY,
+                    SettingsListItemCard::new(
+                        SettingsIconSlot::fluent(FluentIcon::Info),
+                        "Runtime Package",
+                        ["v1.0.0", "12 MB"],
+                    )
+                    .with_highlighted(hl),
+                    |_| {},
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn settings_containers_highlight_toggle_uses_outline_with_zero_relayout() {
+    let mut harness = HeadlessTestHarness::new(SettingsHighlightApp, 720, 640);
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    let targets = [
+        (SETTINGS_PLAIN_ROW_KEY, 0.0_f32),
+        (SETTINGS_ICON_ROW_KEY, 0.0_f32),
+        (SETTINGS_HERO_KEY, 0.0_f32),
+        (SETTINGS_LIST_ITEM_KEY, 1.0_f32),
+    ];
+
+    let rects_before: Vec<Rect> = targets
+        .iter()
+        .map(|&(key, expected_border)| {
+            let world = harness.runtime().world();
+            let Some(id) = world.find_key(key) else {
+                panic!("settings container key {key} must exist before highlight");
+            };
+            let node = world.node(id);
+            assert!(
+                approx_eq(node.desc.border_width, expected_border, 1e-4),
+                "container {key} initial border_width mismatch"
+            );
+            assert!(
+                approx_eq(node.desc.outline_width, 0.0, 1e-4),
+                "container {key} must have no outline before highlight"
+            );
+            node.world_rect
+        })
+        .collect();
+
+    harness.runtime_mut().state_mut().highlighted = true;
+    harness.runtime_mut().invalidate();
+    let _ = harness.step_frame(1.0 / 60.0);
+
+    let layout_stats = harness.runtime().last_layout_stats();
+    assert_eq!(
+        layout_stats.boundaries_solved, 0,
+        "toggling settings highlight must solve zero layout boundaries"
+    );
+    assert_eq!(
+        layout_stats.nodes_visited, 0,
+        "toggling settings highlight must visit zero layout nodes"
+    );
+
+    for (idx, &(key, expected_border)) in targets.iter().enumerate() {
+        let world = harness.runtime().world();
+        let Some(id) = world.find_key(key) else {
+            panic!("settings container key {key} must exist after highlight");
+        };
+        let node = world.node(id);
+        assert_eq!(
+            node.world_rect, rects_before[idx],
+            "container {key} rect must not shift when highlighted"
+        );
+        assert!(
+            approx_eq(node.desc.border_width, expected_border, 1e-4),
+            "container {key} border_width must remain constant when highlighted"
+        );
+        assert!(
+            approx_eq(node.desc.outline_width, 1.5, 1e-4),
+            "container {key} must express highlight via 1.5px outline"
+        );
+        assert_eq!(node.desc.outline_color, u32::from(Token::PRIMARY.raw()));
+        assert_eq!(node.desc.outline_z_offset, OUTLINE_Z_ELEVATED);
+    }
+
+    let primary_raw = u32::from(Token::PRIMARY.raw());
+    let elevated_primary_strokes = harness
+        .runtime()
+        .scene()
+        .primitives
+        .iter()
+        .filter(|p| {
+            let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags);
+            ty == PrimType::Stroke
+                && (flags & PrimFlags::DIRECT_RGBA_BORDER.bits()) == 0
+                && p.border_token_or_tex == primary_raw
+                && p.depth_u16() == OUTLINE_Z_ELEVATED
+        })
+        .count();
+    assert_eq!(
+        elevated_primary_strokes, 4,
+        "all 4 highlighted settings containers must emit elevated PRIMARY BoxOutline strokes"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // 5. L3 Offscreen GPU pixel-level verification gates (#1038).
 // ---------------------------------------------------------------------------
 
