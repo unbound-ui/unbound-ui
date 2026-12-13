@@ -734,6 +734,34 @@ pub(crate) const fn resolve_borderless_nc_action(
     }
 }
 
+/// Win32 `WM_PAINT`（`0x000F`）消息的处理决策。
+///
+/// 在透明 Vulkan 交换链（`clear_alpha = 0.0`）叠加 DWM Mica 材质场景下，绝不可将 `WM_PAINT`
+/// 透传给 `DefWindowProcW`（后者内部调用 `BeginPaint`/`EndPaint` 触碰 `CS_OWNDC` GDI 重定向表面，
+/// 存在透出纯白矩形的潜伏风险）；必须统一通过 `ValidateRect(hwnd, None)` 清除脏区并返回 `LRESULT(0)`。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Win32PaintAction {
+    /// 仅调用 `ValidateRect(hwnd, None)` 并返回 `LRESULT(0)`（窗口最小化或已销毁时跳过重绘请求）。
+    ValidateOnly,
+    /// 调用 `ValidateRect(hwnd, None)` 并标记 `redraw_requested = true` 以防遮挡恢复后丢帧，返回 `LRESULT(0)`。
+    ValidateAndRequestRedraw,
+}
+
+/// 决策 Win32 `WM_PAINT` 消息的响应策略（永不透传 `DefWindowProcW`）。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn resolve_win32_paint_action(
+    is_iconic: bool,
+    is_destroyed: bool,
+) -> Win32PaintAction {
+    if is_iconic || is_destroyed {
+        Win32PaintAction::ValidateOnly
+    } else {
+        Win32PaintAction::ValidateAndRequestRedraw
+    }
+}
+
 /// 判定系统消息是否应触发桌面壁纸/纯色背景刷新事件（`PlatformEvent::WallpaperChanged`）。
 ///
 /// 覆盖两类系统广播：
@@ -860,7 +888,7 @@ mod win32 {
     };
     use ::windows::Win32::Graphics::Gdi::{
         ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-        MonitorFromWindow, ScreenToClient,
+        MonitorFromWindow, ScreenToClient, ValidateRect,
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -904,11 +932,11 @@ mod win32 {
         WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
         WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
         WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW,
-        WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
-        WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
-        WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
+        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
+        WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE,
+        WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP,
+        WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1708,6 +1736,20 @@ mod win32 {
                     },
                 }
             }
+            WM_PAINT => {
+                // 显式拦截 WM_PAINT：通过 ValidateRect 清除脏区并返回 0，
+                // 严禁透传 DefWindowProcW 触发 BeginPaint/EndPaint 触碰 CS_OWNDC GDI 重定向表面。
+                let is_iconic = unsafe { IsIconic(hwnd) }.as_bool();
+                let is_destroyed = data.destroyed.load(Ordering::Acquire);
+                let _ = unsafe { ValidateRect(Some(hwnd), None) };
+                if matches!(
+                    resolve_win32_paint_action(is_iconic, is_destroyed),
+                    Win32PaintAction::ValidateAndRequestRedraw
+                ) {
+                    data.redraw_requested.store(true, Ordering::Release);
+                }
+                LRESULT(0)
+            }
             WM_NCHITTEST => {
                 if win32_nchittest_passthrough(data.click_through.load(Ordering::Acquire)).is_some()
                 {
@@ -1898,12 +1940,20 @@ mod win32 {
                     }
                     return LRESULT(0);
                 }
+                let was_minimized = data.minimized.get();
                 if (size_type == SIZE_RESTORED || size_type == SIZE_MAXIMIZED)
                     && data.minimized.replace(false)
                 {
                     data.events
                         .borrow_mut()
                         .push(PlatformEvent::Minimized(false));
+                    let _ = crate::win32_frame::win32::resync_dwm_glass_margins_if_needed(
+                        hwnd.0 as isize,
+                        crate::win32_frame::DwmMarginResyncTrigger::SizeEvent {
+                            was_minimized,
+                            size_type,
+                        },
+                    );
                 }
                 if unsafe { IsIconic(hwnd) }.as_bool() {
                     return LRESULT(0);
@@ -2039,6 +2089,10 @@ mod win32 {
                         (sug_w.max(1), sug_h.max(1))
                     }
                 };
+                let _ = crate::win32_frame::win32::resync_dwm_glass_margins_if_needed(
+                    hwnd.0 as isize,
+                    crate::win32_frame::DwmMarginResyncTrigger::DpiChanged,
+                );
                 let in_modal =
                     MainLoopHeartbeat::global().snapshot().phase == MainLoopPhase::ModalLoop;
                 if super::should_post_wake_on_size_change(wake_w, wake_h, in_modal) {
@@ -4621,5 +4675,25 @@ mod deferred_integration_tests {
         let mut ghost_state = DeferredWindowIntegrations::new(false, true);
         assert_eq!(ghost_state.poll_attach_after_reveal(true), Some(false));
         assert_eq!(ghost_state.poll_attach_after_reveal(true), None);
+    }
+
+    #[test]
+    fn resolve_win32_paint_action_never_passes_through_and_requests_redraw_when_active() {
+        assert_eq!(
+            resolve_win32_paint_action(false, false),
+            Win32PaintAction::ValidateAndRequestRedraw
+        );
+        assert_eq!(
+            resolve_win32_paint_action(true, false),
+            Win32PaintAction::ValidateOnly
+        );
+        assert_eq!(
+            resolve_win32_paint_action(false, true),
+            Win32PaintAction::ValidateOnly
+        );
+        assert_eq!(
+            resolve_win32_paint_action(true, true),
+            Win32PaintAction::ValidateOnly
+        );
     }
 }

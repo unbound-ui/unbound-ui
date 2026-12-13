@@ -216,6 +216,12 @@ impl<A: Application> WindowContext<A> {
     /// 基于给定应用实例与窗口配置创建独立窗口上下文。
     #[must_use]
     pub fn new(app: A, config: &WindowConfig) -> Self {
+        *Self::new_boxed(app, config)
+    }
+
+    /// 直接在堆上构造独立窗口上下文，避免调用方在栈上传递或移动完整 `WindowContext<A>`。
+    #[must_use]
+    pub fn new_boxed(app: A, config: &WindowConfig) -> Box<Self> {
         let (w, h) = (config.width.max(1), config.height.max(1));
         let viewport = Vec2::new(w as f32, h as f32);
         let initial_outer_bounds = match config.position {
@@ -246,7 +252,7 @@ impl<A: Application> WindowContext<A> {
             }
             _ => config.surface_alpha,
         };
-        Self {
+        Box::new(Self {
             runtime,
             pacer: FramePacer::new(config.refresh),
             renderer: None,
@@ -298,7 +304,7 @@ impl<A: Application> WindowContext<A> {
             explicit_ime_area_set: false,
             native_hwnd: None,
             drag_proxy_bound_snapshot: None,
-        }
+        })
     }
 
     /// 返回窗口客户区左上角在屏幕物理坐标系中的原点。
@@ -1047,6 +1053,8 @@ pub struct MultiWindowConfig<A: Application> {
     pub splash: crate::splash::SplashConfig,
     /// 可选的外部启动就绪句柄（未提供时主窗首帧自动就绪并在最短防闪烁驻留后淡出）。
     pub startup_handle: Option<crate::splash::StartupHandle>,
+    /// 可选的应用级 Vulkan 管线缓存文件路径（未提供时回退框架默认 OS 缓存路径）。
+    pub pipeline_cache_path: Option<std::path::PathBuf>,
     /// 多窗口共享的控制面网关启动配置。
     #[cfg(feature = "control-plane")]
     pub control_plane_config: ControlPlaneConfig,
@@ -1078,6 +1086,7 @@ impl<A: Application> MultiWindowConfig<A> {
             app_icon: None,
             splash: crate::splash::SplashConfig::disabled(),
             startup_handle: None,
+            pipeline_cache_path: None,
             #[cfg(feature = "control-plane")]
             control_plane_config: ControlPlaneConfig::default(),
             #[cfg(feature = "control-plane")]
@@ -1127,6 +1136,13 @@ impl<A: Application> MultiWindowConfig<A> {
     #[must_use]
     pub fn with_startup_handle(mut self, handle: crate::splash::StartupHandle) -> Self {
         self.startup_handle = Some(handle);
+        self
+    }
+
+    /// 绑定应用级 Vulkan 管线缓存文件路径（便携模式或自定义数据目录可借此隔离管线缓存）。
+    #[must_use]
+    pub fn with_pipeline_cache_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.pipeline_cache_path = Some(path.into());
         self
     }
 
@@ -1350,7 +1366,7 @@ pub struct DragProxyCompositePayload {
 }
 
 pub struct MultiWindowCoordinator<A: Application> {
-    registry: WindowRegistry<WindowContext<A>>,
+    registry: WindowRegistry<Box<WindowContext<A>>>,
     shared_gpu: Option<Arc<Gpu>>,
     pending_windows: VecDeque<PendingWindowRequest>,
     pending_created_configs: VecDeque<PendingWindowRequest>,
@@ -1378,6 +1394,7 @@ pub struct MultiWindowCoordinator<A: Application> {
     app_icon: crate::icon::AppIcon,
     primary_splash: crate::splash::SplashConfig,
     primary_startup_handle: Option<crate::splash::StartupHandle>,
+    pipeline_cache_path: Option<std::path::PathBuf>,
     primary_deferred_show: bool,
     /// 启动期里程碑零侵入追踪器（未启用时零运行时开销）。
     startup_trace: crate::startup_trace::StartupTrace,
@@ -1538,6 +1555,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             app_icon: crate::icon::AppIcon::framework_default(),
             primary_splash: crate::splash::SplashConfig::disabled(),
             primary_startup_handle: None,
+            pipeline_cache_path: None,
             primary_deferred_show: false,
             startup_trace: crate::startup_trace::StartupTrace::disabled(),
             preloaded_gpu: None,
@@ -1784,12 +1802,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
     /// 借用多窗口注册表。
     #[must_use]
-    pub fn registry(&self) -> &WindowRegistry<WindowContext<A>> {
+    pub fn registry(&self) -> &WindowRegistry<Box<WindowContext<A>>> {
         &self.registry
     }
 
     /// 可变借用多窗口注册表。
-    pub fn registry_mut(&mut self) -> &mut WindowRegistry<WindowContext<A>> {
+    pub fn registry_mut(&mut self) -> &mut WindowRegistry<Box<WindowContext<A>>> {
         &mut self.registry
     }
 
@@ -2038,7 +2056,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return;
         }
         let app = self.factory.create(id, &config);
-        let mut ctx = WindowContext::new(app, &config);
+        let mut ctx = WindowContext::new_boxed(app, &config);
         if let Some(waker) = &self.waker {
             ctx.runtime
                 .set_waker(Arc::new(SignalWaker(Arc::clone(waker))));
@@ -2081,7 +2099,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let visible = config.visible;
 
         let app = self.factory.create(id, &config);
-        let mut ctx = WindowContext::new(app, &config);
+        let mut ctx = WindowContext::new_boxed(app, &config);
         ctx.set_screen_origin((outer_rect.x, outer_rect.y));
         ctx.set_outer_bounds(outer_rect);
         ctx.runtime.sync_supports_global_window_positioning(
@@ -2228,7 +2246,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.floating_host
             .get(id)
             .map(|s| s.outer_rect)
-            .or_else(|| self.registry.get(id).map(WindowContext::outer_bounds))
+            .or_else(|| self.registry.get(id).map(|ctx| ctx.outer_bounds()))
     }
 
     /// Returns the outer top-left position of the given window in physical screen coordinates.
@@ -2254,19 +2272,19 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 查询指定窗口在非最大化普通状态下的物理外框矩形。
     #[must_use]
     pub fn window_normal_bounds(&self, id: WindowId) -> Option<ScreenRect> {
-        self.registry.get(id).and_then(WindowContext::normal_bounds)
+        self.registry.get(id).and_then(|ctx| ctx.normal_bounds())
     }
 
     /// 查询指定窗口当前生效的最小逻辑尺寸约束。
     #[must_use]
     pub fn window_min_size(&self, id: WindowId) -> Option<(u32, u32)> {
-        self.registry.get(id).map(WindowContext::min_size)
+        self.registry.get(id).map(|ctx| ctx.min_size())
     }
 
     /// 查询指定窗口当前生效的最大逻辑尺寸约束（`None` 表示对应轴无限制）。
     #[must_use]
     pub fn window_max_size(&self, id: WindowId) -> Option<(Option<u32>, Option<u32>)> {
-        self.registry.get(id).map(WindowContext::max_size)
+        self.registry.get(id).map(|ctx| ctx.max_size())
     }
 
     /// Returns physical screen geometry snapshots for all registered windows in this process.
@@ -2533,7 +2551,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     /// 判断窗口槽位是否满足跨窗停靠命中条件（可见、非点击穿透、非幽灵窗、非原生弹窗）。
-    fn is_window_dock_hittable(&self, slot: &WindowSlot<WindowContext<A>>) -> bool {
+    fn is_window_dock_hittable(&self, slot: &WindowSlot<Box<WindowContext<A>>>) -> bool {
         if self.native_popup_owners.contains_key(&slot.id) {
             return false;
         }
@@ -4048,7 +4066,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     pub fn dispatch_close_requested(&mut self, id: WindowId) -> bool {
         let visible_count = self.visible_window_count();
         let has_live_tray = self.has_live_tray();
-        let action = {
+        let (policy, action) = {
             let Some(ctx) = self.registry.get_mut(id) else {
                 return false;
             };
@@ -4057,10 +4075,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .residency
                 .handle_close_request(policy, visible_count, has_live_tray);
             if action == crate::CloseAction::HideToTray {
+                let _ = ctx.deferred_reveal.cancel();
+                let _ = ctx.deferred_hide.cancel();
                 ctx.pacer.set_visible(false);
                 ctx.was_suspended = true;
             }
-            action
+            (policy, action)
         };
         match action {
             crate::CloseAction::HideToTray => {
@@ -4074,10 +4094,18 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 true
             }
             crate::CloseAction::DispatchToApp => {
-                if let Some(ctx) = self.registry.get_mut(id) {
-                    let _ = ctx.runtime.request_close();
+                let stopped = self.registry.get_mut(id).is_some_and(|ctx| {
+                    ctx.runtime.request_close_outcome().propagation == crate::Propagation::Stop
+                });
+                let (_, handled_close_or_hide) = self.route_window_commands_inner(id, false);
+                if policy != crate::WindowClosePolicy::Custom
+                    && !stopped
+                    && !handled_close_or_hide
+                    && self.registry.get(id).is_some()
+                    && self.close_window(id)
+                {
+                    self.pending_window_close_requests.push(id);
                 }
-                let _ = self.route_window_commands(id);
                 self.registry.get(id).is_none()
             }
         }
@@ -4687,13 +4715,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
     ///
     /// 返回需要关闭的目标窗口 ID 列表。
     pub fn route_window_commands(&mut self, source_id: WindowId) -> Vec<WindowId> {
+        self.route_window_commands_inner(source_id, true).0
+    }
+
+    /// 无头命令路由内部实现：支持 `allow_request_close` 防同帧重入护栏，并返回
+    /// `(to_close, handled_close_or_hide)` 供 `ExitOnLastWindow` 策略判定是否需要默认关窗兜底。
+    fn route_window_commands_inner(
+        &mut self,
+        source_id: WindowId,
+        allow_request_close: bool,
+    ) -> (Vec<WindowId>, bool) {
         let mut to_close = Vec::new();
+        let mut handled_close_or_hide = false;
+        let mut handled_request_close = false;
         let Some(cmds) = self
             .registry
             .get_mut(source_id)
             .map(|ctx| ctx.runtime.drain_window_commands())
         else {
-            return to_close;
+            return (to_close, false);
         };
         for cmd in cmds {
             match cmd {
@@ -4720,9 +4760,70 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         .push_back(PendingWindowRequest::floating(resolved, source_id, tag));
                 }
                 WindowCommand::CloseWindow(target) | WindowCommand::CloseFloatingWindow(target) => {
+                    handled_close_or_hide = true;
                     to_close.push(target);
                 }
+                WindowCommand::RequestClose => {
+                    // 防循环重入护栏：同帧内仅处理首次 `RequestClose`，忽略回调中嵌套推入的重入请求。
+                    if !allow_request_close
+                        || handled_request_close
+                        || to_close.contains(&source_id)
+                    {
+                        continue;
+                    }
+                    handled_request_close = true;
+                    let visible_count = self.visible_window_count();
+                    let has_live_tray = self.has_live_tray();
+                    let policy_and_action = self.registry.get_mut(source_id).map(|ctx| {
+                        let policy = ctx.runtime.window_close_policy();
+                        let action = ctx.residency.handle_close_request(
+                            policy,
+                            visible_count,
+                            has_live_tray,
+                        );
+                        if action == crate::CloseAction::HideToTray {
+                            let _ = ctx.deferred_reveal.cancel();
+                            let _ = ctx.deferred_hide.cancel();
+                            ctx.pacer.set_visible(false);
+                            ctx.was_suspended = true;
+                        }
+                        (policy, action)
+                    });
+                    if let Some((policy, action)) = policy_and_action {
+                        match action {
+                            crate::CloseAction::HideToTray => {
+                                self.registry.set_visible(source_id, false);
+                                handled_close_or_hide = true;
+                            }
+                            crate::CloseAction::Exit => {
+                                to_close.push(source_id);
+                                handled_close_or_hide = true;
+                            }
+                            crate::CloseAction::DispatchToApp => {
+                                let stopped = self.registry.get_mut(source_id).is_some_and(|ctx| {
+                                    ctx.runtime.request_close_outcome().propagation
+                                        == crate::Propagation::Stop
+                                });
+                                let (nested_to_close, nested_handled_close_or_hide) =
+                                    self.route_window_commands_inner(source_id, false);
+                                to_close.extend(nested_to_close);
+                                if nested_handled_close_or_hide {
+                                    handled_close_or_hide = true;
+                                }
+                                if policy != crate::WindowClosePolicy::Custom
+                                    && !stopped
+                                    && !nested_handled_close_or_hide
+                                    && self.registry.get(source_id).is_some()
+                                {
+                                    to_close.push(source_id);
+                                    handled_close_or_hide = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 WindowCommand::Close => {
+                    handled_close_or_hide = true;
                     to_close.push(source_id);
                 }
                 WindowCommand::SetThrottlePolicy(policy) => {
@@ -4764,6 +4865,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     self.apply_floating_command_state(&cmd);
                 }
                 WindowCommand::SetVisible(visible) => {
+                    if !visible {
+                        handled_close_or_hide = true;
+                    }
                     if let Some(ctx) = self.registry.get_mut(source_id) {
                         let _ = ctx.deferred_hide.cancel();
                         if !visible {
@@ -4782,6 +4886,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     self.registry.set_visible(source_id, visible);
                 }
                 WindowCommand::HideAfterCleanPresent => {
+                    handled_close_or_hide = true;
                     let mut stay_visible = false;
                     if let Some(ctx) = self.registry.get_mut(source_id) {
                         let currently_visible = ctx.residency.is_visible();
@@ -4821,10 +4926,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         .capabilities()
                         .supports_global_positioning
                     {
-                        if let Some(cur) = self
-                            .registry
-                            .get(source_id)
-                            .map(WindowContext::outer_bounds)
+                        if let Some(cur) =
+                            self.registry.get(source_id).map(|ctx| ctx.outer_bounds())
                         {
                             let rect = ScreenRect::new(x, y, cur.width, cur.height);
                             let _ = self
@@ -4833,11 +4936,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                 }
                 WindowCommand::SetInnerSize { width, height } => {
-                    if let Some(cur) = self
-                        .registry
-                        .get(source_id)
-                        .map(WindowContext::outer_bounds)
-                    {
+                    if let Some(cur) = self.registry.get(source_id).map(|ctx| ctx.outer_bounds()) {
                         let rect = ScreenRect::new(cur.x, cur.y, width, height);
                         let _ =
                             self.apply_headless_standard_outer_rect(source_id, rect, true, true);
@@ -4983,7 +5082,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if self.geometries_dirty {
             self.sync_all_window_geometries_to_runtimes();
         }
-        to_close
+        (to_close, handled_close_or_hide)
     }
 
     /// 在共享设备丢失或释放时，同步失效所有已注册窗口的 BC7 图集与降级缓存并标记重绘。
@@ -5039,6 +5138,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     "VK_KHR_dynamic_rendering".to_string(),
                     "VK_KHR_synchronization2".to_string(),
                 ],
+                pipeline_cache_path: self.pipeline_cache_path.clone(),
                 ..Default::default()
             };
             let (gpu, _attempts) =
@@ -5206,7 +5306,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     ) {
         let id = platform_window_id(window);
         let app = self.factory.create(id, &config);
-        let mut ctx = WindowContext::new(app, &config);
+        let mut ctx = WindowContext::new_boxed(app, &config);
         ctx.app_icon = self.app_icon.clone();
         if self.configure_primary_splash_for_ctx(&mut ctx, config.role)
             && ctx.deferred_show_on_first_frame
@@ -5264,6 +5364,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         "VK_KHR_dynamic_rendering".to_string(),
                         "VK_KHR_synchronization2".to_string(),
                     ],
+                    pipeline_cache_path: self.pipeline_cache_path.clone(),
                     ..Default::default()
                 };
                 Gpu::new(gpu_config)
@@ -5547,9 +5648,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
         state: &mut PlatformState,
         window: &NativeWindow,
     ) -> (Flow, Option<bool>) {
+        let (flow, explicit_visible, _) =
+            self.drain_window_commands_live_inner(id, state, window, true);
+        (flow, explicit_visible)
+    }
+
+    /// 原生窗口命令排空内部实现：支持 `allow_request_close` 防同帧重入护栏，并返回
+    /// `(flow, explicit_visible, handled_close_or_hide)` 供 `ExitOnLastWindow` 兜底闭环判定。
+    fn drain_window_commands_live_inner(
+        &mut self,
+        id: WindowId,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        allow_request_close: bool,
+    ) -> (Flow, Option<bool>, bool) {
         let mut outbound_drag = None;
         let mut close_targets = Vec::new();
         let mut close_self = false;
+        let mut requested_close = false;
+        let mut handled_close_or_hide = false;
         let mut explicit_visible = None;
         let mut deferred_visible = false;
         let mut deferred_floating = Vec::new();
@@ -5576,8 +5693,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     WindowCommand::ToggleMaximize => {
                         window.set_maximized(!window.is_maximized());
                     }
+                    WindowCommand::RequestClose => {
+                        // 防循环重入护栏：同帧内仅记录一次 `RequestClose`，忽略嵌套重入。
+                        if allow_request_close {
+                            requested_close = true;
+                        }
+                    }
                     WindowCommand::Close => {
                         close_self = true;
+                        handled_close_or_hide = true;
                     }
                     WindowCommand::ShowSystemMenu { pos } => {
                         let os_scale = (window.scale_factor() as f32).max(0.5);
@@ -5637,6 +5761,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     WindowCommand::CloseWindow(target)
                     | WindowCommand::CloseFloatingWindow(target) => {
+                        handled_close_or_hide = true;
                         if target == id {
                             close_self = true;
                         } else {
@@ -5657,6 +5782,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         ctx.explicit_ime_area_set = true;
                     }
                     WindowCommand::SetVisible(visible) => {
+                        if !visible {
+                            handled_close_or_hide = true;
+                        }
                         explicit_visible = Some(visible);
                         if visible {
                             let _ = ctx.deferred_hide.cancel();
@@ -5688,6 +5816,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         }
                     }
                     WindowCommand::HideAfterCleanPresent => {
+                        handled_close_or_hide = true;
                         explicit_visible = Some(false);
                         if ctx.arm_deferred_hide(state, window) {
                             deferred_visible = true;
@@ -5957,6 +6086,65 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         self.flush_floating_live_sync(id, window);
 
+        if requested_close && !close_self {
+            let visible_count = self.visible_window_count();
+            let has_live_tray = self.has_live_tray();
+            let policy_and_action = self.registry.get_mut(id).map(|ctx| {
+                let policy = ctx.runtime.window_close_policy();
+                let action =
+                    ctx.residency
+                        .handle_close_request(policy, visible_count, has_live_tray);
+                if action == crate::CloseAction::HideToTray {
+                    let _ = ctx.deferred_reveal.cancel();
+                    let _ = ctx.deferred_hide.cancel();
+                    window.set_visible(false);
+                    ctx.pacer.set_visible(false);
+                    state.pacer.set_visible(false);
+                    ctx.was_suspended = true;
+                }
+                (policy, action)
+            });
+            if let Some((policy, action)) = policy_and_action {
+                match action {
+                    crate::CloseAction::HideToTray => {
+                        self.registry.set_visible(id, false);
+                        explicit_visible = Some(false);
+                        handled_close_or_hide = true;
+                    }
+                    crate::CloseAction::Exit => {
+                        close_self = true;
+                        handled_close_or_hide = true;
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        let stopped = self.registry.get_mut(id).is_some_and(|ctx| {
+                            let outcome = ctx.runtime.request_close_outcome();
+                            ctx.pacer.note_activity(Instant::now());
+                            outcome.propagation == crate::Propagation::Stop
+                        });
+                        let (nested_flow, nested_visible, nested_handled_close_or_hide) =
+                            self.drain_window_commands_live_inner(id, state, window, false);
+                        if nested_visible.is_some() {
+                            explicit_visible = nested_visible;
+                        }
+                        if nested_handled_close_or_hide {
+                            handled_close_or_hide = true;
+                        }
+                        if nested_flow == Flow::Exit {
+                            return (Flow::Exit, explicit_visible, true);
+                        }
+                        if policy != crate::WindowClosePolicy::Custom
+                            && !stopped
+                            && !nested_handled_close_or_hide
+                            && self.registry.get(id).is_some()
+                        {
+                            close_self = true;
+                            handled_close_or_hide = true;
+                        }
+                    }
+                }
+            }
+        }
+
         for target in close_targets {
             if self.close_window(target) {
                 self.pending_window_close_requests.push(target);
@@ -5969,10 +6157,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 self.pending_window_close_requests.push(id);
             }
             if self.registry.is_empty() {
-                return (Flow::Exit, explicit_visible);
+                return (Flow::Exit, explicit_visible, true);
             }
         }
-        (Flow::Continue, explicit_visible)
+        (Flow::Continue, explicit_visible, handled_close_or_hide)
     }
 
     /// 返回多窗口协调器中是否存在支持自定义菜单的存活托盘实例。
@@ -6861,6 +7049,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut geometry_changed = false;
         let mut visibility_changed: Option<bool> = None;
         let mut force_close_self = false;
+        let mut from_close_requested_dispatch = false;
+        let mut fallback_close_on_unhandled = false;
         let mut tray_appearance_sync: Option<bool> = None;
         match event {
             PlatformEvent::Resized(_) => {
@@ -7185,9 +7375,17 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         force_close_self = true;
                     }
                     crate::CloseAction::DispatchToApp => {
-                        // 先交由目标窗口应用层拦截或放行；紧随其后的命令排空阶段执行显式关窗命令。
-                        let _ = ctx.runtime.request_close();
+                        // 先交由目标窗口应用层拦截或放行；紧随其后的命令排空阶段执行显式关窗命令，
+                        // 若策略不为 `Custom`（含 `ExitOnLastWindow` 与 `HideToTray` 多可见窗分支）
+                        // 且应用未拦截也未自行关闭/隐藏，则执行兜底关窗。
+                        from_close_requested_dispatch = true;
+                        let outcome = ctx.runtime.request_close_outcome();
                         ctx.pacer.note_activity(Instant::now());
+                        if policy != crate::WindowClosePolicy::Custom
+                            && outcome.propagation != crate::Propagation::Stop
+                        {
+                            fallback_close_on_unhandled = true;
+                        }
                     }
                 }
             }
@@ -7257,16 +7455,48 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return Flow::Continue;
         }
-        let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
-        if tray_dirty {
-            dirty = true;
-        }
-        if tray_flow == Flow::Exit {
-            return Flow::Exit;
-        }
-        self.flush_floating_live_sync(id, window);
-        if self.drain_window_commands_live(id, state, window) == Flow::Exit {
-            return Flow::Exit;
+        if from_close_requested_dispatch {
+            // `CloseRequested` 同帧须先以防重入护栏排空窗口命令并结算兜底关窗，
+            // 再执行托盘事件排空，避免托盘排空提前消耗命令并击穿防重入或误触发默认强关。
+            self.flush_floating_live_sync(id, window);
+            let (cmd_flow, _, handled_close_or_hide) =
+                self.drain_window_commands_live_inner(id, state, window, false);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            if fallback_close_on_unhandled
+                && !handled_close_or_hide
+                && self.registry.get(id).is_some()
+            {
+                window.request_close();
+                if self.close_window(id) {
+                    self.pending_window_close_requests.push(id);
+                }
+                if self.registry.is_empty() {
+                    return Flow::Exit;
+                }
+                return Flow::Continue;
+            }
+            let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
+            if tray_dirty {
+                dirty = true;
+            }
+            if tray_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+        } else {
+            let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
+            if tray_dirty {
+                dirty = true;
+            }
+            if tray_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            self.flush_floating_live_sync(id, window);
+            let (cmd_flow, _, _) = self.drain_window_commands_live_inner(id, state, window, true);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
         }
         let _ = self.poll_deferred_hide_timeout(id, Instant::now(), state, window);
         if self.should_exit_windowless_now() {
@@ -8342,7 +8572,9 @@ where
         let _ = unbound_text::global_shared_font_db();
     }));
     #[cfg(windows)]
-    let preloaded_gpu = Some(std::thread::spawn(|| {
+    let preloaded_cache_path = config.pipeline_cache_path.clone();
+    #[cfg(windows)]
+    let preloaded_gpu = Some(std::thread::spawn(move || {
         let gpu_config = GpuConfig {
             app_name: "Unbound Multi-Window App".to_string(),
             instance_extensions: vec![
@@ -8358,6 +8590,7 @@ where
                 "VK_KHR_dynamic_rendering".to_string(),
                 "VK_KHR_synchronization2".to_string(),
             ],
+            pipeline_cache_path: preloaded_cache_path,
             ..Default::default()
         };
         Gpu::new(gpu_config)
@@ -8383,6 +8616,7 @@ where
     coordinator.app_icon = resolved_icon;
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
+    coordinator.pipeline_cache_path = config.pipeline_cache_path;
     coordinator.primary_deferred_show = deferred_show;
     coordinator.startup_trace = startup_trace;
     coordinator.preloaded_gpu = preloaded_gpu;
@@ -8422,9 +8656,11 @@ where
         config.primary_config.width = w.max(1);
         config.primary_config.height = h.max(1);
 
-        let gpu_handle = std::thread::spawn(|| {
+        let headless_cache_path = config.pipeline_cache_path.clone();
+        let gpu_handle = std::thread::spawn(move || {
             let gpu_config = GpuConfig {
                 app_name: "Unbound Headless Startup Bench".to_string(),
+                pipeline_cache_path: headless_cache_path,
                 ..Default::default()
             };
             Gpu::new(gpu_config)
@@ -8482,15 +8718,23 @@ where
                         }
                     }
                 }
+                startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
+                let _ = unbound_text::trigger_background_font_scan();
+                startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
                 renderer.destroy();
+            } else {
+                startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
+                let _ = unbound_text::trigger_background_font_scan();
+                startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
             }
             if let Ok(owned) = Arc::try_unwrap(gpu) {
                 owned.destroy();
             }
+        } else {
+            startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
+            let _ = unbound_text::trigger_background_font_scan();
+            startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
         }
-        startup_trace.mark(crate::startup_trace::StartupMilestone::FirstPresent);
-        let _ = unbound_text::trigger_background_font_scan();
-        startup_trace.mark(crate::startup_trace::StartupMilestone::InteractiveReady);
         let _ = startup_trace.emit_to(&mut std::io::stderr());
         return Ok(());
     }
@@ -10214,8 +10458,10 @@ mod tests {
                     crate::AppEvent::CloseRequested => {
                         if self.allow_close {
                             ctx.close_window(ctx.window_id());
+                            crate::EventOutcome::new(crate::DirtyFlags::PAINT)
+                        } else {
+                            crate::EventOutcome::stopping(crate::DirtyFlags::PAINT)
                         }
-                        crate::EventOutcome::new(crate::DirtyFlags::PAINT)
                     }
                     crate::AppEvent::Moved { x, y } => {
                         self.moved.push((x, y));
@@ -11422,7 +11668,7 @@ mod tests {
             window_id: win32_primary_id,
             events: Vec::new(),
         };
-        let mut primary_ctx = WindowContext::new(primary_app, &primary_cfg);
+        let mut primary_ctx = WindowContext::new_boxed(primary_app, &primary_cfg);
         assert!(
             coord.configure_primary_splash_for_ctx(&mut primary_ctx, primary_cfg.role),
             "non-WindowId(1) primary window must arm splash and deferred show"
@@ -12885,7 +13131,7 @@ mod tests {
         let prewarmed_id = WindowId(502);
         let backend = MockTrayBackend::new();
 
-        let mut owner_ctx = WindowContext::new(TrayTestApp, &WindowConfig::default());
+        let mut owner_ctx = WindowContext::new_boxed(TrayTestApp, &WindowConfig::default());
         owner_ctx
             .runtime
             .set_tray_backend(Arc::new(backend.clone()));
@@ -12981,5 +13227,16 @@ mod tests {
             .lut_for_tray_theme(TrayThemeMode::System);
         assert!(after_dark);
         assert_ne!(after_lut, before_lut);
+    }
+
+    #[test]
+    fn multi_window_config_with_pipeline_cache_path_stores_custom_path() {
+        let default_cfg = MultiWindowConfig::<TaggedApp>::default();
+        assert!(default_cfg.pipeline_cache_path.is_none());
+
+        let custom = std::path::PathBuf::from("custom_cache/vk_pipeline_cache.bin");
+        let cfg =
+            MultiWindowConfig::<TaggedApp>::default().with_pipeline_cache_path(custom.clone());
+        assert_eq!(cfg.pipeline_cache_path, Some(custom));
     }
 }

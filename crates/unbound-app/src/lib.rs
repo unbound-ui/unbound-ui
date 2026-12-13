@@ -5816,7 +5816,10 @@ pub(crate) struct CustomViewportNodePolicy {
     pub consume_wheel: bool,
 }
 
-fn build_custom_viewport_spec(desc: &unbound_widgets::CustomViewportDesc<'_>) -> WidgetSpec {
+fn build_custom_viewport_spec(
+    desc: &unbound_widgets::CustomViewportDesc<'_>,
+    effective_z: u16,
+) -> WidgetSpec {
     WidgetSpec::CustomViewport {
         viewport_id: desc.viewport_id,
         size: desc.size,
@@ -5834,7 +5837,7 @@ fn build_custom_viewport_spec(desc: &unbound_widgets::CustomViewportDesc<'_>) ->
         consume_wheel: desc.consume_wheel,
         cursor: desc.cursor,
         alt: desc.alt.to_owned(),
-        z: desc.z,
+        z: effective_z,
     }
 }
 
@@ -9311,6 +9314,20 @@ impl<'a> ViewBuilder<'a> {
         self.custom_viewport_with_layout(key, node_desc, desc)
     }
 
+    /// 计算 `CustomViewport` 在当前节点深度与所属 `ZBand` 下的有效相对 Z 偏移。
+    ///
+    /// 以当前节点深度对应的祖先容器 `InteractiveHit` 深度上限（`base_depth_z + 1`）作为
+    /// 相对 Z 保底下限，从框架层杜绝带填充色或 `NodeFlags::INTERACTIVE` 的祖先容器反杀
+    /// 子 `CustomViewport`；同时将其绝对深度封顶于所属 `ZBand` 上界之内（预留 1 档给
+    /// 视口边框图元 `z + 1`），严禁跨带越界压过更高层级。
+    fn effective_custom_viewport_z(&self, requested_z: u16) -> u16 {
+        let base_depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        let min_rel_z = base_depth_z.saturating_add(1);
+        let band_max = z_band_for_base(self.z_base).max();
+        let max_rel_z = band_max.saturating_sub(1).saturating_sub(self.z_base);
+        requested_z.max(min_rel_z).min(max_rel_z)
+    }
+
     /// 带自定义容器布局约束的声明式外部 GPU 视口控件。
     #[track_caller]
     pub fn custom_viewport_with_layout(
@@ -9320,15 +9337,17 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::CustomViewportDesc<'_>,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let spec = build_custom_viewport_spec(&desc);
+        let effective_z = self.effective_custom_viewport_z(desc.z);
+        let spec = build_custom_viewport_spec(&desc, effective_z);
         self.widget(raw_key, node_desc, spec)
     }
 
     /// 统一单容器外部 GPU 视口，支持在同一布局容器内挂载任意覆盖层子控件。
     ///
-    /// 容器本身负责承载离屏 GPU 表面与命中边界，同时将 `overlay` 子树的绘制与命中顺序
-    /// 统一抬升至视口表面之上（保持在 `PORTAL_Z_BASE` 以下），确保上层 HUD 按钮与控件
-    /// 优先拦截指针点击而不被底层视口抢占。
+    /// 容器本身负责承载离屏 GPU 表面与命中边界（自动以祖先 `InteractiveHit` 深度上限为
+    /// 保底下限并在当前 `ZBand` 内封顶），同时将同 `ZBand` 内的 `overlay` 子树绘制与命中
+    /// 顺序相对抬升至视口表面之上并严格封顶于当前 `ZBand` 上界，确保上层 HUD 按钮与控件
+    /// 恒定高于视口表面且绝不跨带压过更高层级。
     #[track_caller]
     pub fn custom_viewport_with_overlay(
         &mut self,
@@ -9338,7 +9357,8 @@ impl<'a> ViewBuilder<'a> {
         overlay: impl FnOnce(&mut Self),
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let vp_abs_z = self.z_base.saturating_add(desc.z);
+        let effective_z = self.effective_custom_viewport_z(desc.z);
+        let vp_abs_z = self.z_base.saturating_add(effective_z);
         node_desc.key = raw_key;
         if node_desc.width == Dim::AUTO && desc.size.x.is_finite() && desc.size.x > 0.0 {
             node_desc.width = Dim::px(desc.size.x);
@@ -9346,7 +9366,7 @@ impl<'a> ViewBuilder<'a> {
         if node_desc.height == Dim::AUTO && desc.size.y.is_finite() && desc.size.y > 0.0 {
             node_desc.height = Dim::px(desc.size.y);
         }
-        let spec = build_custom_viewport_spec(&desc);
+        let spec = build_custom_viewport_spec(&desc, effective_z);
         let (effective_key, node) =
             self.reconcile_node(raw_key, node_desc, core::panic::Location::caller());
         if desc.size.x.is_finite()
@@ -9400,13 +9420,14 @@ impl<'a> ViewBuilder<'a> {
         self.widget(raw_key, node_desc, spec)
     }
 
-    /// 将自定义视口叠加子控件提升至 `vp_abs_z` 之上，同时保持在常规流 Z 区间内。
+    /// 将自定义视口同 `ZBand` 内的叠加子控件提升至 `vp_abs_z` 之上，并严格封顶于当前 `ZBand` 上界。
     fn lift_custom_viewport_overlay_z(&mut self, start_idx: usize, vp_abs_z: u16) {
-        let max_flow_z = (PORTAL_Z_BASE as u16).saturating_sub(1);
-        let surface_floor = vp_abs_z.saturating_add(3).min(max_flow_z);
-        let control_floor = vp_abs_z.saturating_add(10).min(max_flow_z);
+        let vp_band = z_band_for_base(self.z_base);
+        let band_max = vp_band.max();
+        let surface_floor = vp_abs_z.saturating_add(3).min(band_max);
+        let control_floor = vp_abs_z.saturating_add(10).min(band_max);
         for entry in &mut self.pending[start_idx..] {
-            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+            if z_band_for_base(entry.z_base) != vp_band {
                 continue;
             }
             let z_base = entry.z_base;
@@ -9416,7 +9437,7 @@ impl<'a> ViewBuilder<'a> {
                 | WidgetSpec::BoxOutline { z, .. } => {
                     if *z < surface_floor {
                         let rel = (z.saturating_sub(z_base).saturating_sub(80) / 6).min(6);
-                        *z = surface_floor.saturating_add(rel).min(max_flow_z);
+                        *z = surface_floor.saturating_add(rel).min(band_max);
                     }
                 }
                 WidgetSpec::Button(b) => {
@@ -9476,14 +9497,17 @@ impl<'a> ViewBuilder<'a> {
                 }
                 WidgetSpec::RawOutput(out) => {
                     for prim in &mut out.primitives {
-                        let cur_z = prim.depth_u16();
-                        if z_base.saturating_add(cur_z) < control_floor {
-                            let lifted = control_floor.saturating_sub(z_base);
+                        if prim.depth_u16() < control_floor {
                             prim.z_and_opacity =
                                 unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(
-                                    lifted,
+                                    control_floor,
                                     prim.opacity(),
                                 );
+                        }
+                    }
+                    for cmd in &mut out.icons {
+                        if cmd.options.z < control_floor {
+                            cmd.options.z = control_floor;
                         }
                     }
                     if let Some(hit) = out.hit.as_mut() {
@@ -13823,7 +13847,11 @@ pub enum WindowCommand {
     Minimize,
     /// 切换最大化与还原状态。
     ToggleMaximize,
-    /// 请求关闭窗口。
+    /// 请求关闭窗口并经由 [`WindowClosePolicy`] 策略仲裁（标题栏关闭按钮默认走此路径）；
+    /// 与 [`Self::Close`] 的区分在于本命令先走策略状态机与 [`AppEvent::CloseRequested`] 协商，
+    /// 而 [`Self::Close`] 表示已裁决的强制硬关窗。
+    RequestClose,
+    /// 已裁决的强制硬关窗命令（跳过 [`WindowClosePolicy`] 策略仲裁，直接关闭当前窗口）。
     Close,
     /// 在指定逻辑坐标处弹出系统原生窗口菜单（Win32 系统菜单，供标题栏空白区右键使用）。
     ShowSystemMenu {
@@ -14497,9 +14525,20 @@ struct ActiveVramEncodeTask {
     rx: Receiver<Result<std::path::PathBuf, String>>,
 }
 
+/// 原生弹出窗关闭后对同一触发锚点防重开点击的抑制窗口（秒，250ms）。
+const NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC: f64 = 0.25;
+
+/// 原生弹出窗关闭后的锚点短期防重开抑制记录。
+#[derive(Copy, Clone, Debug)]
+struct NativePopupAnchorSuppress {
+    geometry_anchor: Option<u64>,
+    lifecycle_anchor: Option<u64>,
+    dismissed_at: f64,
+}
+
 pub struct AppRuntime<A: Application> {
     app: A,
-    state: A::State,
+    state: Box<A::State>,
     ctx: AppContext,
     router: Router,
     focus: FocusManager,
@@ -14774,8 +14813,12 @@ pub struct AppRuntime<A: Application> {
     has_active_avoidance_animations: bool,
     /// 窗口连续缩放结束后的自动静默解锁时间戳（毫秒；到期后自动调用 `set_resizing(false)`）。
     resize_settle_deadline_ms: Option<u64>,
+    /// 原生弹出窗关闭后针对原锚点的短期防重开抑制记录（窗口 ~250ms）。
+    native_popup_dismiss_suppress: Option<NativePopupAnchorSuppress>,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
+    /// 本帧新打开且启用 `auto_focus_on_open` 的 Flyout 焦点作用域列表（在 `reconcile_focus_tree` 中入焦）。
+    pending_flyout_auto_focus_scopes: Vec<(u64, ScopeId)>,
     /// 本帧因可用空间不足触发局部子树重排的 Flyout 确定性计数器（快路径为 0，单压缩为 1）。
     flyout_subtree_relayout_count: usize,
     /// 本帧最终提交至 GPU 的唯一 split_z 分段数（供非重叠同级合批确定性门禁断言）。
@@ -14846,7 +14889,7 @@ impl<A: Application> AppRuntime<A> {
         ctx.share_tray_host(Rc::clone(&tray_host));
         ctx.share_timer_tokens(timers.tokens());
         ctx.install_async(async_tx.clone(), waker.clone());
-        let state = app.init(&mut ctx);
+        let state = Box::new(app.init(&mut ctx));
         let initial_backdrop = ctx.pending_backdrop.take().unwrap_or(None);
         let mut runtime = Self {
             app,
@@ -15014,7 +15057,9 @@ impl<A: Application> AppRuntime<A> {
             pending_avoidance_dt_sec: 0.0,
             has_active_avoidance_animations: false,
             resize_settle_deadline_ms: None,
+            native_popup_dismiss_suppress: None,
             pending_flyout_placements: Vec::new(),
+            pending_flyout_auto_focus_scopes: Vec::new(),
             flyout_subtree_relayout_count: 0,
             last_frame_split_z_tiers: 0,
             managed_tooltip: ManagedTooltipState::default(),
@@ -18120,6 +18165,29 @@ impl<A: Application> AppRuntime<A> {
             return flags.merge(DirtyFlags::PAINT);
         }
         let mut flags = self.reset_caret_blink_on_interaction();
+        if let Some(suppress) = self.native_popup_dismiss_suppress {
+            let elapsed = self.time - suppress.dismissed_at;
+            if !(0.0..=NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC).contains(&elapsed) {
+                self.native_popup_dismiss_suppress = None;
+            } else if let Some(hit) = self.router.pick(pos) {
+                let hit_anchor = suppress
+                    .geometry_anchor
+                    .is_some_and(|anchor| self.is_node_within_subtree(hit.node, anchor))
+                    || suppress
+                        .lifecycle_anchor
+                        .is_some_and(|anchor| self.is_node_within_subtree(hit.node, anchor));
+                self.native_popup_dismiss_suppress = None;
+                if hit_anchor {
+                    self.ctx.pointer = pos;
+                    self.suppress_pointer_up_button = Some(button);
+                    self.suppress_next_double_click = true;
+                    self.mark(flags);
+                    return flags;
+                }
+            } else {
+                self.native_popup_dismiss_suppress = None;
+            }
+        }
         if self.ctx.scale_osd.is_interactive() {
             let host_pos = self.to_host_pointer(pos);
             let (inside_pill, hit_btn) = self.ctx.hit_test_scale_osd(host_pos);
@@ -19524,6 +19592,48 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         contexts
+    }
+
+    /// 判断命中节点 `node_key` 是否等于 `ancestor_key` 或位于其逻辑子树内。
+    fn is_node_within_subtree(&self, node_key: u64, ancestor_key: u64) -> bool {
+        if node_key == ancestor_key {
+            return true;
+        }
+        let owner_key = self.hit_owners.get(&node_key).copied();
+        if owner_key == Some(ancestor_key) {
+            return true;
+        }
+        let target_node_id = self
+            .node_keys
+            .get(&ancestor_key)
+            .copied()
+            .or_else(|| self.world.find_key(ancestor_key));
+        let mut curr_id = self
+            .node_keys
+            .get(&node_key)
+            .copied()
+            .or_else(|| owner_key.and_then(|k| self.node_keys.get(&k).copied()))
+            .or_else(|| self.world.find_key(node_key))
+            .or_else(|| owner_key.and_then(|k| self.world.find_key(k)));
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(id) = curr_id else {
+                break;
+            };
+            if target_node_id == Some(id) {
+                return true;
+            }
+            let Some(data) = self.world.get(id) else {
+                break;
+            };
+            if data.desc.key == ancestor_key {
+                return true;
+            }
+            if data.parent == id {
+                break;
+            }
+            curr_id = Some(data.parent);
+        }
+        false
     }
 
     /// 判断节点 `node_key` 是否位于指定浮层 `overlay_key` 的子树（或显式焦点作用域）内。
@@ -22201,9 +22311,15 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.set_search_box_value(key, text);
     }
 
+    /// 向应用层派发 [`AppEvent::CloseRequested`] 并返回完整归约结果（含 [`Propagation`]），
+    /// 供运行器与多窗口协调器判定应用是否拦截了默认关窗行为。
+    pub fn request_close_outcome(&mut self) -> EventOutcome {
+        self.dispatch_outcome(AppEvent::CloseRequested)
+    }
+
     /// 向应用层派发 [`AppEvent::CloseRequested`]，由应用决定拦截或显式下发关闭命令。
     pub fn request_close(&mut self) -> DirtyFlags {
-        self.dispatch(AppEvent::CloseRequested)
+        self.request_close_outcome().dirty
     }
 
     /// 同步窗口外框位置并去重派发 [`AppEvent::Moved`]；若坐标与上次相同则直接跳过。
@@ -22538,6 +22654,27 @@ impl<A: Application> AppRuntime<A> {
 
     /// 将平台侧越界原生弹出窗关闭信号回流给应用运行时并同步关闭对应浮层。
     pub fn notify_native_popup_dismissed(&mut self, id: u64) -> DirtyFlags {
+        // 必须在 `overlays.close` 移除栈条目之前提取锚点键，用于 250ms 窗口内防重开抑制。
+        let suppress_anchors = self
+            .overlays
+            .stack()
+            .entries()
+            .iter()
+            .rev()
+            .find(|entry| entry.node == id)
+            .and_then(|entry| {
+                let geometry_anchor = entry.geometry_anchor.filter(|&k| k != 0);
+                let lifecycle_anchor = entry.lifecycle_anchor.filter(|&k| k != 0);
+                (geometry_anchor.is_some() || lifecycle_anchor.is_some())
+                    .then_some((geometry_anchor, lifecycle_anchor))
+            });
+        if let Some((geometry_anchor, lifecycle_anchor)) = suppress_anchors {
+            self.native_popup_dismiss_suppress = Some(NativePopupAnchorSuppress {
+                geometry_anchor,
+                lifecycle_anchor,
+                dismissed_at: self.time,
+            });
+        }
         self.active_native_popups.remove(&id);
         self.detached_native_popup_overlays.remove(&id);
         let _ = self
@@ -24714,7 +24851,7 @@ impl<A: Application> AppRuntime<A> {
                             } else if target == binding.maximize_id {
                                 self.window_commands.push(WindowCommand::ToggleMaximize);
                             } else if target == binding.close_id {
-                                self.window_commands.push(WindowCommand::Close);
+                                self.window_commands.push(WindowCommand::RequestClose);
                             }
                         }
                         _ => {}
@@ -24748,7 +24885,7 @@ impl<A: Application> AppRuntime<A> {
         };
         if let Some(val) = maybe_val {
             self.form_bindings
-                .apply(key, &mut self.state as &mut dyn Any, &val)
+                .apply(key, &mut *self.state as &mut dyn Any, &val)
         } else {
             false
         }
@@ -24829,10 +24966,11 @@ impl<A: Application> AppRuntime<A> {
             };
             if should_commit {
                 let val = WidgetValue::Text(normalized);
-                if self
-                    .form_bindings
-                    .apply_commit(input_key, &mut self.state as &mut dyn Any, &val)
-                {
+                if self.form_bindings.apply_commit(
+                    input_key,
+                    &mut *self.state as &mut dyn Any,
+                    &val,
+                ) {
                     mutated = true;
                 }
             }
@@ -24853,7 +24991,7 @@ impl<A: Application> AppRuntime<A> {
             .insert(input_key, current.clone());
         self.form_bindings.apply_commit(
             input_key,
-            &mut self.state as &mut dyn Any,
+            &mut *self.state as &mut dyn Any,
             &WidgetValue::Text(current),
         )
     }
@@ -25677,7 +25815,7 @@ impl<A: Application> AppRuntime<A> {
                     let _ = self.sync_form_binding(input_key);
                     let _ = self.form_bindings.apply_commit(
                         input_key,
-                        &mut self.state as &mut dyn Any,
+                        &mut *self.state as &mut dyn Any,
                         &WidgetValue::Text(final_path),
                     );
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -26465,8 +26603,28 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 返回 `true` 表示焦点发生变更（需要触发同帧 `DirtyFlags::PAINT` 收敛重绘）。
     fn reconcile_focus_tree(&mut self) -> bool {
+        let auto_focus_scopes = core::mem::take(&mut self.pending_flyout_auto_focus_scopes);
         if let Some((key, cause)) = self.pending_focus_request.take() {
             self.focus.request_focus(FocusId::new(key), cause);
+        } else if !auto_focus_scopes.is_empty() {
+            let tree = self.collector.focus_tree();
+            if let Some(target) =
+                auto_focus_scopes
+                    .into_iter()
+                    .rev()
+                    .find_map(|(overlay_key, scope_id)| {
+                        if !self.overlays.stack().contains(overlay_key) {
+                            return None;
+                        }
+                        if self.focus.is_focus_within(tree, scope_id) {
+                            return None;
+                        }
+                        tree.first_focusable_in_scope(scope_id)
+                            .filter(|&fid| self.focus.is_allowed_by_trap(tree, fid))
+                    })
+            {
+                self.focus.request_focus(target, FocusCause::Programmatic);
+            }
         }
         let changed = self.focus.reconcile(self.collector.focus_tree());
         self.sync_focus_context();

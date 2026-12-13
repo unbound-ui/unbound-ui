@@ -69,6 +69,7 @@ impl<A: Application> AppRuntime<A> {
         font_scale: f32,
     ) -> FxHashSet<NodeId> {
         self.flyout_subtree_relayout_count = 0;
+        self.pending_flyout_auto_focus_scopes.clear();
         let raw_dt_sec = core::mem::take(&mut self.pending_avoidance_dt_sec);
         let placements = core::mem::take(&mut self.pending_flyout_placements);
         if placements.is_empty() {
@@ -179,6 +180,10 @@ impl<A: Application> AppRuntime<A> {
                 zero_and_collect_subtree(&mut self.world, p.overlay_node, &mut suspended_nodes);
                 let _ = self.overlays.set_entry_bounds(p.overlay_key, Rect::ZERO);
                 continue;
+            }
+            if let Some(scope_id) = p.auto_focus_scope {
+                self.pending_flyout_auto_focus_scopes
+                    .push((p.overlay_key, scope_id));
             }
 
             let Some(measured_rect) = self.world.get(p.overlay_node).map(|n| n.world_rect) else {
