@@ -4294,6 +4294,56 @@ fn emit_a11y_tab(
 ) {
     let a11y = selected.and_then(|s| s.a11y.as_ref());
     let Some(info) = a11y else {
+        if let Some(gap) = selected.and_then(|s| s.missing_a11y_reason) {
+            let hint = match gap {
+                crate::A11yGapKind::Interactive => strings.a11y_missing_interactive_hint,
+                crate::A11yGapKind::Focusable => strings.a11y_missing_focusable_hint,
+                crate::A11yGapKind::InteractiveAndFocusable => strings.a11y_missing_both_hint,
+            };
+            let box_rect = Rect::new(x, detail_rect.origin.y + DETAIL_PADDING, w, 52.0);
+            out.primitives.push(outlined(
+                box_rect,
+                4.0,
+                Token::ERROR_SOFT,
+                Token::ERROR,
+                1.0,
+                0.0,
+                z_base,
+            ));
+            emitter.push_selectable(
+                out,
+                strings.a11y_missing_warning_title,
+                Rect::new(x + 8.0, box_rect.origin.y + 6.0, (w - 16.0).max(0.0), 18.0),
+                11.0,
+                600,
+                AlignX::Left,
+                AlignY::Middle,
+                Token::ERROR,
+                z_text,
+                DevToolsSpanSection::A11y,
+                Some("a11y_missing_semantics"),
+                Some(strings.a11y_missing_warning_title),
+                false,
+                Some(clip),
+            );
+            emitter.push_selectable(
+                out,
+                hint,
+                Rect::new(x + 8.0, box_rect.origin.y + 26.0, (w - 16.0).max(0.0), 20.0),
+                10.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+                Token::TEXT_PRIMARY,
+                z_text,
+                DevToolsSpanSection::A11y,
+                Some("a11y_missing_hint"),
+                Some(hint),
+                false,
+                Some(clip),
+            );
+            return;
+        }
         let box_rect = Rect::new(x, detail_rect.origin.y + DETAIL_PADDING, w, 28.0);
         out.primitives.push(outlined(
             box_rect,
@@ -5931,6 +5981,7 @@ mod tests {
                 actions: vec!["click".to_owned()],
                 semantic_path: "Window > Toolbar > Save".to_owned(),
             }),
+            missing_a11y_reason: None,
             primitive_count: 4,
         };
         DevToolsSnapshot {
@@ -6956,5 +7007,37 @@ mod tests {
         assert!(search_icons.contains(&FluentIcon::ChevronUp));
         assert!(search_icons.contains(&FluentIcon::ChevronDown));
         assert!(search_icons.contains(&FluentIcon::Close));
+    }
+
+    #[test]
+    fn a11y_tab_renders_red_error_box_for_unannotated_interactive_node() {
+        let mut snap = make_rich_snapshot(3);
+        if let Some(sel) = snap.selected.as_mut() {
+            sel.a11y = None;
+            sel.missing_a11y_reason = Some(crate::A11yGapKind::InteractiveAndFocusable);
+        }
+        let mut state = DevToolsState::default();
+        state.active_panel = DevToolsPanel::Elements;
+        state.active_tab = DevToolsTab::A11y;
+        state.selected_key = Some(2);
+
+        let out = emit_devtools_panel(&snap, &state);
+        let error_soft_raw = u32::from(Token::ERROR_SOFT.raw());
+        let has_error_box = out
+            .output
+            .primitives
+            .iter()
+            .any(|p| !prim_has_direct_rgba_fill(p) && p.fill_token_or_uv == error_soft_raw);
+        assert!(
+            has_error_box,
+            "missing-a11y interactive node must render Token::ERROR_SOFT warning box"
+        );
+        let strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        assert!(
+            out.selectable_spans
+                .iter()
+                .any(|s| s.text == strings.a11y_missing_warning_title),
+            "A11y tab must emit missing-semantics warning title span"
+        );
     }
 }

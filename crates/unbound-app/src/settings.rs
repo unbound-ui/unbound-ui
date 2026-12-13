@@ -1860,8 +1860,17 @@ impl<'a> ViewBuilder<'a> {
             FluentIcon::ChevronDown
         };
 
-        let mut header_intent =
-            SemanticIntent::new(Role::Button, title.clone()).with_expanded(expanded);
+        let mut expander_actions = crate::A11yActions::single(crate::A11yAction::Click);
+        expander_actions.insert(crate::A11yAction::Focus);
+        expander_actions.insert(if expanded {
+            crate::A11yAction::Collapse
+        } else {
+            crate::A11yAction::Expand
+        });
+        let mut header_intent = SemanticIntent::new(Role::Button, title.clone())
+            .with_expanded(expanded)
+            .with_focusable(true)
+            .with_actions(expander_actions);
         if !subtitle.is_empty() {
             header_intent = header_intent.with_description(subtitle.clone());
         }

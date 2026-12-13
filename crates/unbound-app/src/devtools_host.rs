@@ -12,9 +12,12 @@ use unbound_text::{GlyphCache, TextEngine};
 use unbound_widgets::ControlState;
 
 use crate::performance::TelemetryConsumer;
+use rustc_hash::FxHashSet;
+use unbound_input::FocusId;
+
 use crate::{
-    AppKey, AppRuntime, Application, DevToolsUndockedFrame, DirtyFlags, FocusCause, Inspector,
-    Modifiers,
+    A11yAction, A11yActions, AppKey, AppRuntime, Application, DevToolsUndockedFrame, DirtyFlags,
+    FocusCause, Inspector, Modifiers, ROOT, Role,
 };
 
 /// DevTools 面板焦点作用域与 4 个搜索/过滤输入框的稳定焦点标识。
@@ -3068,6 +3071,7 @@ impl<A: Application> AppRuntime<A> {
             &mut clips,
             &mut undocked_regions,
         );
+        self.sync_undocked_devtools_semantics(&undocked_regions);
         self.devtools_undocked_router.set_regions(undocked_regions);
 
         self.inspector.set_last_frame_state(
@@ -3129,6 +3133,152 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 在独立 DevTools 窗口中以全窗 `devtools_viewport` 发射面板图元并将面板热区注册至独立路由器。
+    /// 将独立 DevTools 窗口当前帧的交互热区与焦点态增量同步至 `devtools_undocked_semantics`。
+    fn sync_undocked_devtools_semantics(&mut self, regions: &[unbound_input::HitRegion]) {
+        self.devtools_undocked_semantics.begin_frame(ROOT);
+        if self.devtools_undocked_semantics.get(ROOT).is_none() {
+            self.devtools_undocked_semantics.upsert(
+                ROOT,
+                unbound_a11y::A11yNode::new(Role::Window, String::new(), Rect::ZERO),
+            );
+        }
+        let mut children = Vec::new();
+        let mut seen = FxHashSet::default();
+        for region in regions {
+            let key = region.node;
+            if key == 0 || key == ROOT || !seen.insert(key) {
+                continue;
+            }
+            let Some(decoded) = unbound_devtools::decode_devtools_key(key) else {
+                continue;
+            };
+            let mut base_actions = A11yActions::single(A11yAction::Focus);
+            base_actions.insert(A11yAction::Click);
+            let (role, label, focusable, actions) = match decoded {
+                unbound_devtools::DevToolsHitTarget::SearchBox
+                | unbound_devtools::DevToolsHitTarget::StyleFilterBox => {
+                    let mut text_actions = base_actions;
+                    text_actions.insert(A11yAction::SetValue);
+                    (Role::TextInput, format!("{decoded:?}"), true, text_actions)
+                }
+                unbound_devtools::DevToolsHitTarget::Tab(_) => {
+                    (Role::Tab, format!("{decoded:?}"), true, base_actions)
+                }
+                unbound_devtools::DevToolsHitTarget::Panel => (
+                    Role::GenericContainer,
+                    "DevTools Panel".to_owned(),
+                    false,
+                    A11yActions::NONE,
+                ),
+                _ => (Role::Button, format!("{decoded:?}"), true, base_actions),
+            };
+            let mut node = unbound_a11y::A11yNode::new(role, label, region.bounds);
+            node.focusable = focusable;
+            node.actions = actions;
+            self.devtools_undocked_semantics.upsert(key, node);
+            children.push(key);
+        }
+        self.devtools_undocked_semantics.set_children(ROOT, &children);
+        let focused = self.devtools_undocked_focus.focused().map(FocusId::raw);
+        let active = self.devtools_undocked_focus.window_active();
+        self.devtools_undocked_semantics.sync_focus(focused, active);
+        self.devtools_undocked_semantics.end_frame();
+    }
+
+    /// 取出独立 DevTools 窗口待推送给平台无障碍栈的增量 `TreeUpdate`（出口按 DPI 缩放并回填根标题）。
+    pub fn take_devtools_accessibility_update(
+        &mut self,
+        scale_factor: f32,
+        window_title: &str,
+        logical_size: (f32, f32),
+    ) -> Option<accesskit::TreeUpdate> {
+        let root = self.devtools_undocked_semantics.root();
+        self.devtools_undocked_semantics.get(root)?;
+        self.devtools_undocked_semantics.take_accessibility_update(
+            scale_factor,
+            window_title,
+            logical_size,
+        )
+    }
+
+    /// 处理平台路由至独立 DevTools 窗口的入站无障碍动作（焦点严守 `devtools_undocked_focus` 单一真相源）。
+    pub fn handle_undocked_devtools_a11y_action(
+        &mut self,
+        target: u64,
+        action: A11yAction,
+        _value: Option<String>,
+    ) -> bool {
+        match action {
+            A11yAction::Focus => {
+                let fid = FocusId::new(target);
+                let changed = if self.devtools_undocked_focus_tree.is_focusable(fid) {
+                    self.devtools_undocked_focus
+                        .request_focus_in_tree(
+                            &self.devtools_undocked_focus_tree,
+                            fid,
+                            FocusCause::Programmatic,
+                        )
+                        .is_some()
+                } else {
+                    self.devtools_undocked_focus
+                        .request_focus(fid, FocusCause::Programmatic);
+                    true
+                };
+                if changed {
+                    self.sync_devtools_focus_mirrors();
+                }
+                changed
+            }
+            A11yAction::Blur => {
+                let changed = self.devtools_undocked_focus.blur().is_some();
+                if changed {
+                    self.sync_devtools_focus_mirrors();
+                }
+                changed
+            }
+            A11yAction::Click => {
+                let Some(bounds) = self
+                    .devtools_undocked_semantics
+                    .get(target)
+                    .map(|n| n.bounds)
+                else {
+                    return false;
+                };
+                let center = Vec2::new(
+                    bounds.origin.x + bounds.size.x * 0.5,
+                    bounds.origin.y + bounds.size.y * 0.5,
+                );
+                let dt_viewport = self
+                    .inspector
+                    .last_snapshot()
+                    .map_or(Vec2::new(640.0, 480.0), |s| s.viewport);
+                let moved = self.handle_undocked_devtools_window_event(
+                    &unbound_platform::PlatformEvent::CursorMoved {
+                        x: f64::from(center.x),
+                        y: f64::from(center.y),
+                    },
+                    dt_viewport,
+                );
+                let pressed = self.handle_undocked_devtools_window_event(
+                    &unbound_platform::PlatformEvent::MouseInput {
+                        button: unbound_platform::MouseButton::Left,
+                        state: unbound_platform::ButtonState::Pressed,
+                    },
+                    dt_viewport,
+                );
+                let released = self.handle_undocked_devtools_window_event(
+                    &unbound_platform::PlatformEvent::MouseInput {
+                        button: unbound_platform::MouseButton::Left,
+                        state: unbound_platform::ButtonState::Released,
+                    },
+                    dt_viewport,
+                );
+                moved || pressed || released
+            }
+            _ => false,
+        }
+    }
+
     pub fn render_undocked_devtools_primitives(
         &mut self,
         devtools_viewport: Vec2,

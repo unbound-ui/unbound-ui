@@ -85,7 +85,8 @@ pub use unbound_app::{
     FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, IdleReclaimCallback,
     InterruptCallback, LaunchMode, LaunchOptions, OperationSilenceGuard, PathPickerDialogOptions,
     ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
-    ResourceTelemetrySnapshot, RovingPolicy, ScopeId, SemanticRegion, SemanticRegionSpace,
+    A11yAction, A11yActions, Live, ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId,
+    SemanticIntent, SemanticRegion, SemanticRegionSpace, Toggled,
     TabNavigationMode, TextInputMode, TextOverflow, app_args, is_headless_requested,
     launch_options, path_picker_labels, strip_framework_args,
 };
@@ -257,5 +258,27 @@ mod reexport_tests {
             store.window_close_action(),
             Some(super::PROMPT_ACTION_WINDOW_CLOSE_EXIT)
         );
+    }
+}
+
+#[cfg(test)]
+mod a11y_facade_tests {
+    use crate::{
+        A11yAction, A11yActions, Live, Role, SemanticIntent, SemanticRegion, SemanticRegionSpace,
+        Toggled,
+    };
+
+    #[test]
+    fn facade_reexports_all_core_a11y_types() {
+        let mut actions = A11yActions::single(A11yAction::Click);
+        actions.insert(A11yAction::Focus);
+        let intent = SemanticIntent::new(Role::Switch, "Dark Mode")
+            .with_toggled(Toggled::True)
+            .with_live(Live::Polite)
+            .with_actions(actions);
+        assert_eq!(intent.role, Some(Role::Switch));
+        let region = SemanticRegion::new(42, Role::Region, "Preview", crate::Rect::ZERO)
+            .with_space(SemanticRegionSpace::Viewport);
+        assert_eq!(region.key, 42);
     }
 }
