@@ -477,10 +477,6 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-
-
-
-
     /// 发射进度条或环形进度指示器控件。
     #[inline(never)]
     pub(super) fn emit_progress(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
@@ -583,5 +579,4 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
     }
-
 }

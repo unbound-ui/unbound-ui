@@ -34,7 +34,8 @@ use crate::workspace_chrome::{
     workspace_tab_card_node, workspace_tab_close_node,
 };
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
+    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 /// 垂直标签栏默认展开宽度（单位：dp）。

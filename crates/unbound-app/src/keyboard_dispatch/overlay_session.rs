@@ -29,9 +29,7 @@ pub const fn map_app_key_to_context_key(key: AppKey, modifiers: Modifiers) -> Op
         AppKey::Enter if !modifiers.shift => Some(ContextKey::Enter),
         AppKey::Space if !modifiers.shift => Some(ContextKey::Space),
         AppKey::Escape if !modifiers.shift => Some(ContextKey::Escape),
-        AppKey::Character(ch)
-            if !matches!(ch, '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}' | ' ') =>
-        {
+        AppKey::Character(ch) if !matches!(ch, '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}' | ' ') => {
             Some(ContextKey::Char(ch))
         }
         _ => None,
@@ -173,15 +171,42 @@ mod tests {
             ..Modifiers::default()
         };
 
-        assert_eq!(map_app_key_to_context_key(AppKey::Up, bare), Some(ContextKey::Up));
-        assert_eq!(map_app_key_to_context_key(AppKey::Down, bare), Some(ContextKey::Down));
-        assert_eq!(map_app_key_to_context_key(AppKey::Left, bare), Some(ContextKey::Left));
-        assert_eq!(map_app_key_to_context_key(AppKey::Right, bare), Some(ContextKey::Right));
-        assert_eq!(map_app_key_to_context_key(AppKey::Home, bare), Some(ContextKey::Home));
-        assert_eq!(map_app_key_to_context_key(AppKey::End, bare), Some(ContextKey::End));
-        assert_eq!(map_app_key_to_context_key(AppKey::Enter, bare), Some(ContextKey::Enter));
-        assert_eq!(map_app_key_to_context_key(AppKey::Space, bare), Some(ContextKey::Space));
-        assert_eq!(map_app_key_to_context_key(AppKey::Escape, bare), Some(ContextKey::Escape));
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Up, bare),
+            Some(ContextKey::Up)
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Down, bare),
+            Some(ContextKey::Down)
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Left, bare),
+            Some(ContextKey::Left)
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Right, bare),
+            Some(ContextKey::Right)
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Home, bare),
+            Some(ContextKey::Home)
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::End, bare),
+            Some(ContextKey::End)
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Enter, bare),
+            Some(ContextKey::Enter)
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Space, bare),
+            Some(ContextKey::Space)
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Escape, bare),
+            Some(ContextKey::Escape)
+        );
         assert_eq!(
             map_app_key_to_context_key(AppKey::Character('f'), bare),
             Some(ContextKey::Char('f'))
@@ -190,8 +215,14 @@ mod tests {
             map_app_key_to_context_key(AppKey::Character('F'), shift),
             Some(ContextKey::Char('F'))
         );
-        assert_eq!(map_app_key_to_context_key(AppKey::Character('c'), ctrl), None);
-        assert_eq!(map_app_key_to_context_key(AppKey::Character(' '), bare), None);
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Character('c'), ctrl),
+            None
+        );
+        assert_eq!(
+            map_app_key_to_context_key(AppKey::Character(' '), bare),
+            None
+        );
     }
 
     #[test]

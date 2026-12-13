@@ -170,7 +170,10 @@ impl Application for BoundaryApp {
                 card.widget(
                     201,
                     RawNodeDesc::container(),
-                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, "Static"))),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(
+                        Rect::ZERO,
+                        "Static",
+                    ))),
                 );
             });
         });

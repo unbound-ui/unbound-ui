@@ -1155,7 +1155,10 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                     row.widget(
                         BTN_SHORT,
                         RawNodeDesc::container(),
-                        WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::ZERO, "OK"))),
+                        WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(
+                            Rect::ZERO,
+                            "OK",
+                        ))),
                     );
                     row.widget(
                         BTN_CJK,
@@ -1354,7 +1357,10 @@ fn controlled_widget_specs_respect_explicit_rect_and_raw_node_size() {
                 ui.widget(
                     EXPLICIT_RECT_BTN,
                     RawNodeDesc::container(),
-                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(Rect::new(0.0, 0.0, 220.0, 40.0), "Go"))),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(
+                        Rect::new(0.0, 0.0, 220.0, 40.0),
+                        "Go",
+                    ))),
                 );
                 ui.widget(
                     EXPLICIT_NODE_SWI,

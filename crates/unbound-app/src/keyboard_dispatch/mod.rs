@@ -17,9 +17,7 @@ mod session_tests;
 
 use std::any::Any;
 
-use unbound_input::{
-    ActivationPolicy, F6Result, FocusId, InputChord, ShortcutInputEvent,
-};
+use unbound_input::{ActivationPolicy, F6Result, FocusId, InputChord, ShortcutInputEvent};
 use unbound_math::Vec2;
 use unbound_widgets::{ContextMenuKeyAction, ContextMenuState, WidgetIntent};
 
@@ -37,8 +35,7 @@ pub use key_capture::{
 };
 pub use overlay_session::{
     DefaultActionDecision, DefaultActionEvalInput, evaluate_modal_default_action,
-    map_app_key_to_context_key, should_combobox_session_intercept,
-    should_select_session_intercept,
+    map_app_key_to_context_key, should_combobox_session_intercept, should_select_session_intercept,
 };
 pub use routing::{
     IntentHostKind, MountedWidgetRoute, RovingFollowDecision, evaluate_roving_follow_focus,
@@ -264,18 +261,18 @@ impl<A: Application> AppRuntime<A> {
                 let item_node = unbound_widgets::menu_item_node(panel_key, item_index);
                 self.focus.clear_active_descendant();
                 let mut dirty = self.synthesize_keyboard_click(item_node);
-                let _ = self
-                    .overlays
-                    .close(owner_key, &mut self.focus, self.collector.focus_tree());
+                let _ =
+                    self.overlays
+                        .close(owner_key, &mut self.focus, self.collector.focus_tree());
                 dirty = self.finalize_escape_dismissed_overlay(owner_key, dirty);
                 self.force_rebuild = true;
                 Some(dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT))
             }
             ContextMenuKeyAction::Dismissed => {
                 self.focus.clear_active_descendant();
-                let _ = self
-                    .overlays
-                    .close(owner_key, &mut self.focus, self.collector.focus_tree());
+                let _ =
+                    self.overlays
+                        .close(owner_key, &mut self.focus, self.collector.focus_tree());
                 let dirty = self.finalize_escape_dismissed_overlay(owner_key, DirtyFlags::NONE);
                 self.force_rebuild = true;
                 Some(dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT))
@@ -462,7 +459,8 @@ impl<A: Application> AppRuntime<A> {
     ) -> DirtyFlags {
         let mut dirty = DirtyFlags::NONE;
         let host_kind = self.intent_host_kind(host_key);
-        let click_target = resolve_intent_click_target(host_key, active_sub_key, host_kind, &intent);
+        let click_target =
+            resolve_intent_click_target(host_key, active_sub_key, host_kind, &intent);
 
         match intent {
             WidgetIntent::Activate { .. } => {
@@ -649,8 +647,7 @@ impl<A: Application> AppRuntime<A> {
             self.mark(flags);
             return (flags, true);
         }
-        if let Some(select_dirty) = self.try_dispatch_step25_select_popup(key, pressed, modifiers)
-        {
+        if let Some(select_dirty) = self.try_dispatch_step25_select_popup(key, pressed, modifiers) {
             flags = flags.merge(select_dirty);
             self.mark(flags);
             return (flags, true);
@@ -663,7 +660,9 @@ impl<A: Application> AppRuntime<A> {
 
         // 浮层与聚焦控件的 Escape 三段降级（含 EscapePolicy::StrongModal 零穿透硬屏障）：
         if pressed && key == AppKey::Escape {
-            let escape_peek = self.overlays.peek_escape_outcome(unbound_widgets::OverlayEscapeFilter::All);
+            let escape_peek = self
+                .overlays
+                .peek_escape_outcome(unbound_widgets::OverlayEscapeFilter::All);
             if escape_peek != crate::overlay_manager::OverlayEscapeResult::PassThrough {
                 let focused_raw = self.ctx.focused_raw();
                 let focused_is_managed_select = focused_raw.is_some_and(|k| {
@@ -705,23 +704,20 @@ impl<A: Application> AppRuntime<A> {
                     crate::overlay_manager::OverlayEscapeResult::SwallowedByStrongModal(
                         modal_key,
                     ) => {
-                        let focused_inside = focused_raw.is_some_and(|fk| {
-                            self.is_node_descendant_of_overlay(fk, modal_key)
-                        });
+                        let focused_inside = focused_raw
+                            .is_some_and(|fk| self.is_node_descendant_of_overlay(fk, modal_key));
                         if !focused_inside {
                             self.mark(flags);
                             return (flags, true);
                         }
                     }
                     crate::overlay_manager::OverlayEscapeResult::Dismissed(_) => {
-                        let overlay_above_focus = self
-                            .overlays
-                            .has_escape_dismissible_above_focus(
-                                focused_raw,
-                                |focused, top_overlay| {
-                                    self.is_node_descendant_of_overlay(focused, top_overlay)
-                                },
-                            );
+                        let overlay_above_focus = self.overlays.has_escape_dismissible_above_focus(
+                            focused_raw,
+                            |focused, top_overlay| {
+                                self.is_node_descendant_of_overlay(focused, top_overlay)
+                            },
+                        );
                         if overlay_above_focus || focused_is_managed_select {
                             match self
                                 .overlays
@@ -965,10 +961,7 @@ impl<A: Application> AppRuntime<A> {
 
             // 4e. RovingPolicy 方向键 / Home / End 组内漫游（区分 FollowFocus 与 ManualActivate）。
             if let Some(rk) = InputArbiter::framework_roving_key(key, modifiers) {
-                if let Some(changed) = self
-                    .focus
-                    .handle_roving(self.collector.focus_tree(), rk)
-                {
+                if let Some(changed) = self.focus.handle_roving(self.collector.focus_tree(), rk) {
                     let follow_decision = evaluate_roving_follow_focus(
                         self.collector.focus_tree(),
                         self.focus.active_modal_scope(),
@@ -1202,13 +1195,13 @@ mod tests {
     };
     use unbound_math::{Rect, Vec2};
     use unbound_widgets::{
-        ControlState, FocusEmit, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent,
-        WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+        ControlState, FocusEmit, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetOutput,
+        WidgetReduceCtx, WidgetReduceOutcome,
     };
 
     use crate::{
-        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
-        ImeUpdate, Modifiers, ViewBuilder,
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, ImeUpdate,
+        Modifiers, ViewBuilder,
     };
 
     /// 通用声明式激活测试控件：可自定义 `ActivationPolicy`、是否消费按键以及语义意图。
@@ -1659,10 +1652,7 @@ mod tests {
             target: Some(SUB_A),
         });
 
-        let recorded = log
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default();
+        let recorded = log.lock().map(|guard| guard.clone()).unwrap_or_default();
         assert_eq!(
             recorded,
             vec![

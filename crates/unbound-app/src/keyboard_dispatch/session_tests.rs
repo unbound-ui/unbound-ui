@@ -527,8 +527,8 @@ fn a11y_modal_projection_prunes_background_and_gates_actions() {
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             ui.column(ROOT_COL, |col| {
                 col.add(BG_BTN, FocusableFixture::button("Background"));
-                let modal = StandardModal::new(MODAL_KEY, ModalSizePreset::Md)
-                    .title("Active Dialog");
+                let modal =
+                    StandardModal::new(MODAL_KEY, ModalSizePreset::Md).title("Active Dialog");
                 col.modal(modal, |body| {
                     body.add(MODAL_BTN, FocusableFixture::button("Modal OK"));
                 });

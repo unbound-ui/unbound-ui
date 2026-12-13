@@ -24,7 +24,10 @@ use crate::inline_editable_text::{
 };
 use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
 use crate::primitive::{glyphs, outlined, surface};
-use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
+use crate::{
+    AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome,
+};
 
 /// 浮层默认宽度（逻辑像素）。
 pub const WORKSPACE_SPACES_FLYOUT_WIDTH: f32 = 340.0;

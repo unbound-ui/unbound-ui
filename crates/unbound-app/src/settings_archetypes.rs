@@ -20,8 +20,7 @@ use unbound_theme::typography::{self, geometry as geo};
 use unbound_widgets::{
     ButtonDesc, ButtonSize, ButtonVariant, ControlState, ProgressDesc, SettingsIconSlot,
     SettingsIconSlotWidget, ShellIconDesc, TextCtx, TextInputDesc, UiWidget, WidgetInputEvent,
-    WidgetReduceCtx, WidgetReduceOutcome,
-    WidgetOutput,
+    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 use crate::settings::{SettingsCardGroup, SettingsExpanderBody, SettingsPage, SettingsSection};

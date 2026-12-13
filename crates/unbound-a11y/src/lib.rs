@@ -2292,7 +2292,11 @@ mod tests {
         );
         s.upsert(
             4,
-            A11yNode::new(Role::Dialog, "ConfirmModal", rect(100.0, 100.0, 300.0, 200.0)),
+            A11yNode::new(
+                Role::Dialog,
+                "ConfirmModal",
+                rect(100.0, 100.0, 300.0, 200.0),
+            ),
         );
         s.upsert(
             5,
@@ -2314,7 +2318,10 @@ mod tests {
         let modal_open = s.take_update().expect("opening modal must emit update");
         assert_eq!(modal_open.focus, NodeId(1));
         assert!(
-            modal_open.nodes.iter().all(|(id, _)| id.0 != 2 && id.0 != 3),
+            modal_open
+                .nodes
+                .iter()
+                .all(|(id, _)| id.0 != 2 && id.0 != 3),
             "background nodes must not be emitted while modal is active"
         );
         let root_node = modal_open
@@ -2370,7 +2377,11 @@ mod tests {
         );
         s.upsert(
             3,
-            A11yNode::new(Role::GenericContainer, "OverlayHost", rect(0.0, 0.0, 800.0, 600.0)),
+            A11yNode::new(
+                Role::GenericContainer,
+                "OverlayHost",
+                rect(0.0, 0.0, 800.0, 600.0),
+            ),
         );
         s.upsert(
             4,
@@ -2382,7 +2393,11 @@ mod tests {
         );
         s.upsert(
             6,
-            A11yNode::new(Role::AlertDialog, "InnerModal", rect(140.0, 140.0, 260.0, 160.0)),
+            A11yNode::new(
+                Role::AlertDialog,
+                "InnerModal",
+                rect(140.0, 140.0, 260.0, 160.0),
+            ),
         );
         s.upsert(
             7,
@@ -2390,7 +2405,11 @@ mod tests {
         );
         s.upsert(
             8,
-            A11yNode::new(Role::Group, "BackgroundPopover", rect(20.0, 20.0, 120.0, 80.0)),
+            A11yNode::new(
+                Role::Group,
+                "BackgroundPopover",
+                rect(20.0, 20.0, 120.0, 80.0),
+            ),
         );
         s.set_children(1, &[2, 3]);
         s.set_children(3, &[4, 8]);

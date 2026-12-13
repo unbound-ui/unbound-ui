@@ -1139,10 +1139,7 @@ fn key_capture_policy_bitflag_operations_and_truncation() {
 
     let toggled = flags ^ KeyCapturePolicy::CAPTURE_SPACE;
     assert!(toggled.contains(KeyCapturePolicy::CAPTURE_SPACE));
-    assert_eq!(
-        toggled.difference(KeyCapturePolicy::CAPTURE_SPACE),
-        flags
-    );
+    assert_eq!(toggled.difference(KeyCapturePolicy::CAPTURE_SPACE), flags);
 
     let mut mutable = KeyCapturePolicy::empty();
     mutable.insert(KeyCapturePolicy::CAPTURE_SPACE);
@@ -1350,6 +1347,10 @@ fn active_descendant_clears_on_trap_pop_and_overlay_close() {
     // 4. restore_return_focus（含 skip_restore == true）亦清零。
     manager.push_return_focus_for(sid(300));
     assert!(manager.set_active_descendant(fid(300), fid(301)));
-    assert!(manager.restore_return_focus(&tree, sid(300), true).is_none());
+    assert!(
+        manager
+            .restore_return_focus(&tree, sid(300), true)
+            .is_none()
+    );
     assert_eq!(manager.active_descendant(), None);
 }

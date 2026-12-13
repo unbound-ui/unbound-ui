@@ -1,8 +1,6 @@
 //! P1 控件键盘语义、受控意图流与浮层状态机的无渲染单元测试。
 
-use unbound_input::{
-    ActivationPolicy, KeyChord, KeyName, RovingActivation, TextInputMode,
-};
+use unbound_input::{ActivationPolicy, KeyChord, KeyName, RovingActivation, TextInputMode};
 use unbound_math::{Rect, Vec2};
 use unbound_world::virtualize::TreeRow;
 
@@ -36,10 +34,8 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
         Rect::new(10.0, 10.0, 220.0, 160.0),
         vec![
             MenuItem::action("Copy"),
-            MenuItem::action("More").with_submenu(vec![
-                MenuItem::action("Alpha"),
-                MenuItem::action("Beta"),
-            ]),
+            MenuItem::action("More")
+                .with_submenu(vec![MenuItem::action("Alpha"), MenuItem::action("Beta")]),
             MenuItem::action("Paste"),
         ],
     );
@@ -79,7 +75,10 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
         state.handle_keyboard_session(&menu, ContextKey::Down),
         ContextMenuKeyAction::Moved(Some(1))
     );
-    assert_eq!(state.key_with_path(&menu, ContextKey::Enter), Some((vec![1], 1)));
+    assert_eq!(
+        state.key_with_path(&menu, ContextKey::Enter),
+        Some((vec![1], 1))
+    );
     assert!(!state.is_open());
 
     // 重新打开并验证 Left 收起子菜单后保留父项高亮，以及旧 key() 向后兼容

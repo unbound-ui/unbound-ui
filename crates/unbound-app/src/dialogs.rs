@@ -876,7 +876,6 @@ impl StandardAlertDialog {
         self
     }
 
-
     /// 控制是否允许点击遮罩层关闭。
     #[must_use]
     pub fn scrim_dismissible(mut self, enabled: bool) -> Self {

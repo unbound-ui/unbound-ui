@@ -40,7 +40,8 @@ use crate::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
 use crate::text_input::TextInputVisual;
 use crate::workspace_chrome::WorkspaceTabColorGroupTag;
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
+    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 /// 浮层默认宽度（逻辑像素）。

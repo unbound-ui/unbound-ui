@@ -247,15 +247,18 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
 
     let mut interactive = CalendarDatePickerState::with_date(today);
     assert!(!interactive.open);
-    let toggled = desc.reduce(
-        &mut interactive,
-        trigger,
-        &WidgetInputEvent::PointerDown {
-            pos: trigger.center(),
-            click_count: 1,
-            shift: false,
-        }, &unbound_widgets::WidgetReduceCtx::default()
-    ).consumed;
+    let toggled = desc
+        .reduce(
+            &mut interactive,
+            trigger,
+            &WidgetInputEvent::PointerDown {
+                pos: trigger.center(),
+                click_count: 1,
+                shift: false,
+            },
+            &unbound_widgets::WidgetReduceCtx::default(),
+        )
+        .consumed;
     assert!(toggled);
     assert!(
         interactive.open,

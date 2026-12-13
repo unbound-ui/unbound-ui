@@ -1,9 +1,11 @@
 //! L2 无头交互与 L3 离屏渲染共用的统一测试驱动模块。
 
+mod keyboard_a11y;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 mod virtual_desktop;
 
+pub use keyboard_a11y::KeyboardA11yHarness;
 #[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenInitError, OffscreenTestHarness, RgbaImage, shared_offscreen_gpu};
 pub use virtual_desktop::{

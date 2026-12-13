@@ -244,12 +244,12 @@ pub use gesture_session::{
 pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale};
 pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
+pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
+pub use key_scope::KeyScope;
 pub use keyboard_dispatch::{
     ActivationDecision, ActivationKey, IntentHostKind, KeyCaptureMatch, KeyCaptureTarget,
     MountedWidgetRoute, PressedKeySession, RovingFollowDecision,
 };
-pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
-pub use key_scope::KeyScope;
 pub use launch::{
     LaunchMode, LaunchOptions, app_args, is_headless_requested, launch_options,
     strip_framework_args,
@@ -322,7 +322,7 @@ pub use telemetry::{
     ResourceTelemetrySampler, ResourceTelemetrySnapshot, VramLedgerSnapshot, collect_ram_ledger,
     sample_process_ram,
 };
-pub use testing::{HeadlessTestHarness, InteractionDriver};
+pub use testing::{HeadlessTestHarness, InteractionDriver, KeyboardA11yHarness};
 #[cfg(feature = "offscreen")]
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
@@ -8259,7 +8259,8 @@ impl<'a> ViewBuilder<'a> {
                     explicit_rect_size(sw.rect)
                 } else if let Some(rd) = any.downcast_ref::<unbound_widgets::RadioDesc>() {
                     explicit_rect_size(rd.rect)
-                } else if let Some(lk) = any.downcast_ref::<unbound_widgets::HyperlinkButtonDesc>() {
+                } else if let Some(lk) = any.downcast_ref::<unbound_widgets::HyperlinkButtonDesc>()
+                {
                     explicit_rect_size(lk.rect)
                 } else {
                     None
@@ -20208,8 +20209,8 @@ impl<A: Application> AppRuntime<A> {
     /// 处理无障碍动作：先经 `InputArbiter` 模态门禁校验，再桥接焦点、点击激活与 `BringIntoView`。
     pub fn a11y(&mut self, target: u64, action: A11yAction, value: Option<String>) -> DirtyFlags {
         let top_modal = self.overlays.top_modal_node();
-        let target_in_modal = top_modal
-            .is_none_or(|modal_key| self.is_node_descendant_of_overlay(target, modal_key));
+        let target_in_modal =
+            top_modal.is_none_or(|modal_key| self.is_node_descendant_of_overlay(target, modal_key));
         if !crate::input_arbiter::InputArbiter::allows_a11y_target(top_modal, target_in_modal) {
             return DirtyFlags::NONE;
         }
@@ -26085,7 +26086,13 @@ impl<A: Application> AppRuntime<A> {
                                 let mut store = self.widget_state.borrow_mut();
                                 let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(prev_key);
                                 let changed = prev_widget
-                                    .reduce_erased(prev_key, prev_rect, &w_evt, &reduce_ctx, &mut store)
+                                    .reduce_erased(
+                                        prev_key,
+                                        prev_rect,
+                                        &w_evt,
+                                        &reduce_ctx,
+                                        &mut store,
+                                    )
                                     .consumed;
                                 drop(store);
                                 if changed {
@@ -26430,16 +26437,11 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerUp { pos: *pos };
                         let sub_key = (*target_key != owner_key).then_some(*target_key);
-                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
-                            .with_sub_key(sub_key);
+                        let reduce_ctx =
+                            unbound_widgets::WidgetReduceCtx::new(owner_key).with_sub_key(sub_key);
                         let mut store = self.widget_state.borrow_mut();
-                        let reduce_outcome = widget.reduce_erased(
-                            owner_key,
-                            rect,
-                            &w_evt,
-                            &reduce_ctx,
-                            &mut store,
-                        );
+                        let reduce_outcome =
+                            widget.reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store);
                         let changed = reduce_outcome.consumed;
                         drop(store);
                         if changed {
@@ -26472,21 +26474,15 @@ impl<A: Application> AppRuntime<A> {
                     let w_evt = unbound_widgets::WidgetInputEvent::Wheel { delta: *delta };
                     let reduce_ctx = route.to_reduce_ctx(false);
                     let mut store = self.widget_state.borrow_mut();
-                    let reduce_outcome = widget.reduce_erased(
-                        route.host_key,
-                        rect,
-                        &w_evt,
-                        &reduce_ctx,
-                        &mut store,
-                    );
+                    let reduce_outcome =
+                        widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
                     drop(store);
                     if let Some(intent) = reduce_outcome.intent {
                         pending_widget_intent =
                             Some((route.host_key, route.active_sub_key, intent));
                     }
                     if reduce_outcome.consumed {
-                        if pending_widget_intent.is_none()
-                            && self.sync_form_binding(route.host_key)
+                        if pending_widget_intent.is_none() && self.sync_form_binding(route.host_key)
                         {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                         } else {
@@ -26504,21 +26500,15 @@ impl<A: Application> AppRuntime<A> {
                     let w_evt = unbound_widgets::WidgetInputEvent::TextInput(text.clone());
                     let reduce_ctx = route.to_reduce_ctx(false);
                     let mut store = self.widget_state.borrow_mut();
-                    let reduce_outcome = widget.reduce_erased(
-                        route.host_key,
-                        rect,
-                        &w_evt,
-                        &reduce_ctx,
-                        &mut store,
-                    );
+                    let reduce_outcome =
+                        widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
                     drop(store);
                     if let Some(intent) = reduce_outcome.intent {
                         pending_widget_intent =
                             Some((route.host_key, route.active_sub_key, intent));
                     }
                     if reduce_outcome.consumed {
-                        if pending_widget_intent.is_none()
-                            && self.sync_form_binding(route.host_key)
+                        if pending_widget_intent.is_none() && self.sync_form_binding(route.host_key)
                         {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                         } else {
@@ -26562,8 +26552,7 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.event_target.or_else(|| self.ctx.focused_raw())
                     && self.ctx.is_focused(focused_target)
                     && let Some(route) = self.resolve_mounted_widget_route(focused_target)
-                    && let Some((rect, widget)) =
-                        self.mounted_widgets.get(&route.host_key).cloned()
+                    && let Some((rect, widget)) = self.mounted_widgets.get(&route.host_key).cloned()
                 {
                     let target_key = route.host_key;
                     if !*pressed {
@@ -26571,21 +26560,15 @@ impl<A: Application> AppRuntime<A> {
                         let w_evt = unbound_widgets::WidgetInputEvent::KeyUp(chord);
                         let reduce_ctx = route.to_reduce_ctx(false);
                         let mut store = self.widget_state.borrow_mut();
-                        let reduce_outcome = widget.reduce_erased(
-                            target_key,
-                            rect,
-                            &w_evt,
-                            &reduce_ctx,
-                            &mut store,
-                        );
+                        let reduce_outcome =
+                            widget.reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store);
                         drop(store);
                         if let Some(intent) = reduce_outcome.intent {
                             pending_widget_intent =
                                 Some((target_key, route.active_sub_key, intent));
                         }
                         if reduce_outcome.consumed {
-                            if pending_widget_intent.is_none()
-                                && self.sync_form_binding(target_key)
+                            if pending_widget_intent.is_none() && self.sync_form_binding(target_key)
                             {
                                 widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                             } else {
@@ -26781,8 +26764,7 @@ impl<A: Application> AppRuntime<A> {
                                 clipboard_handled = true;
                             }
                         } else if keyboard_dispatch::is_path_picker_browse_activation_key(
-                            *key,
-                            *modifiers,
+                            *key, *modifiers,
                         ) && (self.trigger_managed_path_picker_browse(focused_target)
                             || (target_key != focused_target
                                 && self.trigger_managed_path_picker_browse(target_key)))
@@ -27224,25 +27206,24 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         action: keyboard_dispatch::ScrollPageAction,
     ) -> Option<DirtyFlags> {
-        let areas: Vec<unbound_widgets::ScrollableArea> = if let Some(focused_key) =
-            self.ctx.focused_raw()
-        {
-            let ancestors = self.ancestor_scroll_areas_inner_to_outer(focused_key);
-            if ancestors.is_empty() {
-                // 若聚焦节点不在特定滚区子树内，当仅存在单个可滚区域时保守回退；否则不误滚。
-                if self.scroll_areas.len() == 1 {
-                    self.scroll_areas.clone()
+        let areas: Vec<unbound_widgets::ScrollableArea> =
+            if let Some(focused_key) = self.ctx.focused_raw() {
+                let ancestors = self.ancestor_scroll_areas_inner_to_outer(focused_key);
+                if ancestors.is_empty() {
+                    // 若聚焦节点不在特定滚区子树内，当仅存在单个可滚区域时保守回退；否则不误滚。
+                    if self.scroll_areas.len() == 1 {
+                        self.scroll_areas.clone()
+                    } else {
+                        Vec::new()
+                    }
                 } else {
-                    Vec::new()
+                    ancestors
                 }
+            } else if self.scroll_areas.len() == 1 {
+                self.scroll_areas.clone()
             } else {
-                ancestors
-            }
-        } else if self.scroll_areas.len() == 1 {
-            self.scroll_areas.clone()
-        } else {
-            Vec::new()
-        };
+                Vec::new()
+            };
         for area in areas {
             if !area.axis.vertical() {
                 continue;

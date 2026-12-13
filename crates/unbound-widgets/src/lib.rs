@@ -1179,9 +1179,9 @@ pub use containers::{
 };
 pub use context_menu::{
     ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuKeyAction, ContextMenuService,
-    ContextMenuState,
-    MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock, MenuHorizontalDirection,
-    MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken, compose_contributions,
+    ContextMenuState, MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock,
+    MenuHorizontalDirection, MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken,
+    compose_contributions,
 };
 pub use curve_editor::{
     CurveEditorDesc, CurveEditorState, CurveHandle, GradientEditorState, GradientStop,
@@ -1595,7 +1595,9 @@ pub use path_picker::{
     evaluate_path_status, normalize_path_input, resolve_path_picker_compact, validate_path,
 };
 pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
-pub use radio_buttons::{RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper};
+pub use radio_buttons::{
+    RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper, reduce_radio_buttons_key,
+};
 pub use relative_panel::{
     RelativeAnchor, RelativeChild, RelativePanelDesc, emit_relative_panel,
     emit_relative_panel_with_shaper, solve_relative_children,
@@ -1650,11 +1652,11 @@ pub use custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, ViewportId,
     clamp_render_scale, compute_viewport_physical_extent, emit_custom_viewport,
 };
-pub use grid_view::{GridViewDesc, emit_grid_view};
+pub use grid_view::{GridViewDesc, emit_grid_view, reduce_grid_view_key};
 pub use headered_content::{HeaderedContentDesc, emit_headered_content};
 pub use image_cropper::{ImageCropperDesc, emit_image_cropper};
 pub use items_view::{ItemsLayout, ItemsViewDesc, emit_items_view};
-pub use list_box::{ListBoxDesc, emit_list_box};
+pub use list_box::{ListBoxDesc, emit_list_box, reduce_list_box_key};
 pub use orbit_view::{OrbitViewDesc, emit_orbit_view};
 pub use pixel_inspector::{
     PixelInspectorDesc, PixelSample, emit_pixel_inspector, emit_pixel_inspector_with_shaper,

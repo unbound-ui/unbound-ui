@@ -12,7 +12,9 @@ use unbound_platform::{
 use unbound_text::{AtlasTarget, GlyphCache, TextEngine};
 use unbound_theme::ThemeKind;
 use unbound_theme::typography::font_size;
-use unbound_widgets::context_menu::{ContextClose, ContextKey, ContextMenuKeyAction, ContextMenuState};
+use unbound_widgets::context_menu::{
+    ContextClose, ContextKey, ContextMenuKeyAction, ContextMenuState,
+};
 use unbound_widgets::menu::{
     CONTEXT_MENU_ITEM_HEIGHT, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT, MenuDesc, MenuItem,
     emit_menu_with_text_ctx, measure_menu_width,

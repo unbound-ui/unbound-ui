@@ -116,9 +116,9 @@ pub fn resolve_intent_click_target(
             IntentHostKind::Tabs => unbound_widgets::tab_item_node(host_key, *idx),
             IntentHostKind::Generic => active_sub_key.unwrap_or(host_key),
         },
-        WidgetIntent::Toggle(_)
-        | WidgetIntent::ValueChanged(_)
-        | WidgetIntent::Expanded(_) => active_sub_key.unwrap_or(host_key),
+        WidgetIntent::Toggle(_) | WidgetIntent::ValueChanged(_) | WidgetIntent::Expanded(_) => {
+            active_sub_key.unwrap_or(host_key)
+        }
     }
 }
 
@@ -205,18 +205,22 @@ mod tests {
         let follow_scope = ScopeId::from_raw(10);
         let manual_scope = ScopeId::from_raw(20);
 
-        tree.begin_scope(FocusScope::new(follow_scope).with_roving(
-            RovingPolicy::linear(RovingOrientation::Horizontal, true)
-                .with_activation(RovingActivation::FollowFocus),
-        ));
+        tree.begin_scope(
+            FocusScope::new(follow_scope).with_roving(
+                RovingPolicy::linear(RovingOrientation::Horizontal, true)
+                    .with_activation(RovingActivation::FollowFocus),
+            ),
+        );
         tree.push_node(FocusNode::new(FocusId::new(11)));
         tree.push_node(FocusNode::new(FocusId::new(12)));
         tree.end_scope();
 
-        tree.begin_scope(FocusScope::new(manual_scope).with_roving(
-            RovingPolicy::linear(RovingOrientation::Horizontal, true)
-                .with_activation(RovingActivation::ManualActivate),
-        ));
+        tree.begin_scope(
+            FocusScope::new(manual_scope).with_roving(
+                RovingPolicy::linear(RovingOrientation::Horizontal, true)
+                    .with_activation(RovingActivation::ManualActivate),
+            ),
+        );
         tree.push_node(FocusNode::new(FocusId::new(21)));
         tree.push_node(FocusNode::new(FocusId::new(22)));
         tree.end_scope();

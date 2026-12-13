@@ -1753,7 +1753,10 @@ impl UiWidget for TextInputDesc {
             if self.read_only {
                 // 只读输入框仍需吞掉按压：命中它即代表用户想在其中选择/复制文本，
                 // 绝不能让事件继续冒泡到标题栏根容器触发窗口拖拽。
-                return WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }));
+                return WidgetReduceOutcome::from_consumed(matches!(
+                    event,
+                    WidgetInputEvent::PointerDown { .. }
+                ));
             }
             match event {
                 // 按下输入框时：若命中可清除输入框右侧清除按钮则清空内容；
@@ -1776,11 +1779,17 @@ impl UiWidget for TextInputDesc {
                     if *click_count >= 3 {
                         let _ = reduce_text_input(&desc, state, &TextInputEvent::TripleClick);
                     } else if *click_count == 2 {
-                        let _ =
-                            reduce_text_input(&desc, state, &TextInputEvent::DoubleClick { offset });
+                        let _ = reduce_text_input(
+                            &desc,
+                            state,
+                            &TextInputEvent::DoubleClick { offset },
+                        );
                     } else {
-                        let _ =
-                            reduce_text_input(&desc, state, &TextInputEvent::PointerDown { offset });
+                        let _ = reduce_text_input(
+                            &desc,
+                            state,
+                            &TextInputEvent::PointerDown { offset },
+                        );
                     }
                     true
                 }
@@ -1796,11 +1805,13 @@ impl UiWidget for TextInputDesc {
                     reduce_text_input(&desc, state, &TextInputEvent::PointerUp).changed
                 }
                 WidgetInputEvent::TextInput(text) => {
-                    let outcome = reduce_text_input(self, state, &TextInputEvent::Insert(text.clone()));
+                    let outcome =
+                        reduce_text_input(self, state, &TextInputEvent::Insert(text.clone()));
                     outcome.changed
                 }
                 WidgetInputEvent::Paste(text) => {
-                    let outcome = reduce_text_input(self, state, &TextInputEvent::Paste(text.clone()));
+                    let outcome =
+                        reduce_text_input(self, state, &TextInputEvent::Paste(text.clone()));
                     outcome.changed
                 }
                 WidgetInputEvent::ImePreedit { text, cursor } => {
@@ -2075,8 +2086,9 @@ impl UiWidget for SelectDesc {
                             WidgetReduceOutcome::consumed()
                         }
                         KeyName::Named("End") => {
-                            if let Some(idx) =
-                                (0..self.options.len()).rev().find(|&i| !self.option_disabled(i))
+                            if let Some(idx) = (0..self.options.len())
+                                .rev()
+                                .find(|&i| !self.option_disabled(i))
                             {
                                 state.highlighted = Some(idx);
                             }
@@ -2100,15 +2112,19 @@ impl UiWidget for SelectDesc {
                     match chord.key {
                         KeyName::Named("ArrowDown") | KeyName::Named("ArrowRight") => {
                             self.step_selection(state, true);
-                            state.selected.map_or_else(WidgetReduceOutcome::consumed, |idx| {
-                                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
-                            })
+                            state
+                                .selected
+                                .map_or_else(WidgetReduceOutcome::consumed, |idx| {
+                                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                                })
                         }
                         KeyName::Named("ArrowUp") | KeyName::Named("ArrowLeft") => {
                             self.step_selection(state, false);
-                            state.selected.map_or_else(WidgetReduceOutcome::consumed, |idx| {
-                                WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
-                            })
+                            state
+                                .selected
+                                .map_or_else(WidgetReduceOutcome::consumed, |idx| {
+                                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                                })
                         }
                         KeyName::Named("Home") => {
                             if let Some(idx) =
@@ -2122,8 +2138,9 @@ impl UiWidget for SelectDesc {
                             }
                         }
                         KeyName::Named("End") => {
-                            if let Some(idx) =
-                                (0..self.options.len()).rev().find(|&i| !self.option_disabled(i))
+                            if let Some(idx) = (0..self.options.len())
+                                .rev()
+                                .find(|&i| !self.option_disabled(i))
                             {
                                 state.selected = Some(idx);
                                 state.highlighted = Some(idx);
@@ -2603,7 +2620,9 @@ impl UiWidget for AlertDesc {
             let full_text = desc.copy_text();
             let content_r = desc.content_rect();
             let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
-            crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+            crate::selectable_text::reduce_notice_selection(
+                state, &full_text, &lines, content_r, event,
+            )
         };
         WidgetReduceOutcome::from_consumed(consumed)
     }
@@ -3699,7 +3718,8 @@ impl UiWidget for CodeEditorDesc {
                         if wrap_enabled {
                             state.scroll_x = 0.0;
                         } else if delta.x.abs() > 1e-4 {
-                            let eff_font = state.font_size * crate::sanitize_widget_zoom(state.zoom);
+                            let eff_font =
+                                state.font_size * crate::sanitize_widget_zoom(state.zoom);
                             state.scroll_by_x(-delta.x * monospace_col_advance(eff_font) * 4.0);
                         }
                     }
@@ -3871,7 +3891,11 @@ impl UiWidget for CodeEditorDesc {
                         }
                     }
                     KeyName::Char('y' | 'Y')
-                        if !read_only && chord.ctrl && !chord.alt && !chord.meta && state.redo() =>
+                        if !read_only
+                            && chord.ctrl
+                            && !chord.alt
+                            && !chord.meta
+                            && state.redo() =>
                     {
                         ensure_visible(state);
                         true
@@ -5329,14 +5353,16 @@ impl UiWidget for TerminalViewDesc {
                         }
                         KeyName::Named("PageUp") => {
                             state.cursor_line = state.cursor_line.saturating_sub(page_rows);
-                            state.scroll_y = (state.scroll_y - f64::from(line_h) * (page_rows as f64))
+                            state.scroll_y = (state.scroll_y
+                                - f64::from(line_h) * (page_rows as f64))
                                 .clamp(0.0, max_scroll);
                             state.follow_tail_active = false;
                             true
                         }
                         KeyName::Named("PageDown") => {
                             state.cursor_line = (state.cursor_line + page_rows).min(last_row);
-                            state.scroll_y = (state.scroll_y + f64::from(line_h) * (page_rows as f64))
+                            state.scroll_y = (state.scroll_y
+                                + f64::from(line_h) * (page_rows as f64))
                                 .clamp(0.0, max_scroll);
                             state.follow_tail_active = max_scroll <= 0.0
                                 || (max_scroll - state.scroll_y) <= f64::from(line_h) * 0.5;
@@ -5360,7 +5386,8 @@ impl UiWidget for TerminalViewDesc {
                                 .get(last_row)
                                 .copied()
                                 .unwrap_or(last_row);
-                            let last_len = plain_text_for_source_row(&desc, last_src).chars().count();
+                            let last_len =
+                                plain_text_for_source_row(&desc, last_src).chars().count();
                             state.selection = Some(((0, 0), (last_row, last_len)));
                             true
                         }
@@ -5716,7 +5743,10 @@ impl UiWidget for AddressBarDesc {
                 WidgetInputEvent::KeyDown(chord) => {
                     // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
                     // `KeyDown` 仅处理导航、编辑控制键与 Ctrl/Alt 快捷键，避免 `KeyChord` 归一化小写。
-                    if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
+                    if matches!(chord.key, KeyName::Char(_))
+                        && !chord.ctrl
+                        && !chord.alt
+                        && !chord.meta
                     {
                         false
                     } else {
@@ -6337,7 +6367,10 @@ impl UiWidget for SchemaFormDesc {
                                 crate::schema_form::SchemaFieldKind::Switch,
                                 crate::schema_form::SchemaValue::Bool(b),
                             ) => {
-                                state.set(field.key.clone(), crate::schema_form::SchemaValue::Bool(!b));
+                                state.set(
+                                    field.key.clone(),
+                                    crate::schema_form::SchemaValue::Bool(!b),
+                                );
                                 state.record_event(SchemaFormEvent::ControlClicked(idx));
                                 return WidgetReduceOutcome::consumed();
                             }
@@ -6356,7 +6389,9 @@ impl UiWidget for SchemaFormDesc {
                                 }
                             }
                             (
-                                crate::schema_form::SchemaFieldKind::Number { min, max, step, .. },
+                                crate::schema_form::SchemaFieldKind::Number {
+                                    min, max, step, ..
+                                },
                                 crate::schema_form::SchemaValue::Number(cur_v),
                             ) => {
                                 let ctrl_mid = row.control_rect.center().x;
@@ -6516,8 +6551,8 @@ impl UiWidget for GenericDataTableDesc {
                     if visible_len <= self.visible_row_slots {
                         return WidgetReduceOutcome::ignored();
                     }
-                    let max_scroll =
-                        (visible_len.saturating_sub(self.visible_row_slots) as f32) * self.row_height;
+                    let max_scroll = (visible_len.saturating_sub(self.visible_row_slots) as f32)
+                        * self.row_height;
                     let next =
                         (state.scroll_offset_y - delta.y * self.row_height).clamp(0.0, max_scroll);
                     if (next - state.scroll_offset_y).abs() > 0.01 {
@@ -7238,7 +7273,7 @@ impl UiWidget for crate::number_input::NumberInputDesc {
                 if crate::number_input::spin_up_rect(rect).contains_point(*pos) {
                     return if state.step_by(1, &desc) {
                         WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                            state.value() as f32,
+                            state.value() as f32
                         ))
                     } else {
                         WidgetReduceOutcome::consumed()
@@ -7247,7 +7282,7 @@ impl UiWidget for crate::number_input::NumberInputDesc {
                 if crate::number_input::spin_down_rect(rect).contains_point(*pos) {
                     return if state.step_by(-1, &desc) {
                         WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                            state.value() as f32,
+                            state.value() as f32
                         ))
                     } else {
                         WidgetReduceOutcome::consumed()
@@ -7259,7 +7294,7 @@ impl UiWidget for crate::number_input::NumberInputDesc {
             WidgetInputEvent::PointerDrag { pos } => {
                 if state.drag_to(pos.x, false, false, &desc) {
                     WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
-                        state.value() as f32,
+                        state.value() as f32
                     ))
                 } else {
                     WidgetReduceOutcome::ignored()
@@ -7579,8 +7614,8 @@ impl UiWidget for crate::autocomplete::AutoCompleteDesc {
                             visible_count as f32 * row_h + 8.0,
                         );
                         if popup_r.contains_point(*pos) {
-                            let idx =
-                                ((pos.y - (popup_r.origin.y + 4.0)).max(0.0) / row_h).floor() as usize;
+                            let idx = ((pos.y - (popup_r.origin.y + 4.0)).max(0.0) / row_h).floor()
+                                as usize;
                             if let Some(chosen) = filtered.get(idx) {
                                 state.query = chosen.clone();
                                 state.highlighted = idx;
@@ -7617,7 +7652,8 @@ impl UiWidget for crate::autocomplete::AutoCompleteDesc {
                         if !state.open {
                             state.open = true;
                         } else if visible_count > 0 {
-                            state.highlighted = (state.highlighted + visible_count - 1) % visible_count;
+                            state.highlighted =
+                                (state.highlighted + visible_count - 1) % visible_count;
                         }
                         true
                     }
@@ -8062,12 +8098,15 @@ impl UiWidget for crate::media_transport_controls::MediaProgressBarDesc {
                 }
                 WidgetInputEvent::KeyDown(chord) => match chord.key {
                     KeyName::Named("ArrowLeft") => {
-                        state
-                            .step_seconds(-crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS);
+                        state.step_seconds(
+                            -crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS,
+                        );
                         true
                     }
                     KeyName::Named("ArrowRight") => {
-                        state.step_seconds(crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS);
+                        state.step_seconds(
+                            crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS,
+                        );
                         true
                     }
                     KeyName::Named("Home") => {
@@ -8175,7 +8214,8 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
                         state.toggle_mute();
                         return WidgetReduceOutcome::consumed();
                     }
-                    if let Some(vol_rect) = layout.volume_slider.filter(|r| r.contains_point(*pos)) {
+                    if let Some(vol_rect) = layout.volume_slider.filter(|r| r.contains_point(*pos))
+                    {
                         let ratio =
                             crate::media_transport_controls::media_ratio_from_x(pos.x, vol_rect);
                         state.set_volume(ratio);
@@ -8214,8 +8254,9 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
                     }
                     if state.is_volume_scrubbing() {
                         if let Some(vol_rect) = layout.volume_slider {
-                            let ratio =
-                                crate::media_transport_controls::media_ratio_from_x(pos.x, vol_rect);
+                            let ratio = crate::media_transport_controls::media_ratio_from_x(
+                                pos.x, vol_rect,
+                            );
                             state.set_volume(ratio);
                             return WidgetReduceOutcome::consumed();
                         }
@@ -8549,7 +8590,13 @@ impl UiWidget for BannerDesc {
                 13.0,
                 400,
             );
-            crate::selectable_text::reduce_notice_selection(state, &desc.message, &lines, text_r, event)
+            crate::selectable_text::reduce_notice_selection(
+                state,
+                &desc.message,
+                &lines,
+                text_r,
+                event,
+            )
         };
         WidgetReduceOutcome::from_consumed(consumed)
     }
@@ -8651,7 +8698,9 @@ impl UiWidget for crate::growl::GrowlDesc {
             let full_text = desc.copy_text();
             let content_r = desc.content_rect();
             let lines = growl_notice_lines(&desc);
-            crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+            crate::selectable_text::reduce_notice_selection(
+                state, &full_text, &lines, content_r, event,
+            )
         };
         WidgetReduceOutcome::from_consumed(consumed)
     }
@@ -8754,7 +8803,9 @@ impl UiWidget for crate::toast::ToastEntry {
             let full_text = crate::copy_button::format_copyable_notice_text(&title, &self.message);
             let content_r = self.content_rect(shifted);
             let lines = dual_line_notice_lines(&title, &self.message, shifted, content_r);
-            crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
+            crate::selectable_text::reduce_notice_selection(
+                state, &full_text, &lines, content_r, event,
+            )
         };
         WidgetReduceOutcome::from_consumed(consumed)
     }
@@ -8845,14 +8896,18 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                 WidgetInputEvent::PointerDown {
                     pos, click_count, ..
                 } => {
-                    if !state.edit.text().is_empty() && desc.clear_button_rect().contains_point(*pos) {
+                    if !state.edit.text().is_empty()
+                        && desc.clear_button_rect().contains_point(*pos)
+                    {
                         let out = crate::search_box::reduce_search_box(
                             &desc,
                             state,
                             &crate::search_box::SearchBoxEvent::ClickClear,
                         );
                         state.focused = true;
-                        return WidgetReduceOutcome::from_consumed(out.handled || out.query_changed);
+                        return WidgetReduceOutcome::from_consumed(
+                            out.handled || out.query_changed,
+                        );
                     }
                     if !rect.contains_point(*pos) {
                         return WidgetReduceOutcome::ignored();
@@ -8884,7 +8939,9 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                     crate::search_box::reduce_search_box(
                         &desc,
                         state,
-                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(text.clone())),
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(
+                            text.clone(),
+                        )),
                     )
                     .handled
                 }
@@ -8922,13 +8979,18 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                     let nav_key = match chord.key {
                         KeyName::Named("Escape") => Some(crate::search_box::SearchBoxKey::Escape),
                         KeyName::Named("Enter") => Some(crate::search_box::SearchBoxKey::Enter),
-                        KeyName::Named("ArrowDown") => Some(crate::search_box::SearchBoxKey::ArrowDown),
+                        KeyName::Named("ArrowDown") => {
+                            Some(crate::search_box::SearchBoxKey::ArrowDown)
+                        }
                         KeyName::Named("ArrowUp") => Some(crate::search_box::SearchBoxKey::ArrowUp),
-                        KeyName::Named("PageDown") => Some(crate::search_box::SearchBoxKey::PageDown),
+                        KeyName::Named("PageDown") => {
+                            Some(crate::search_box::SearchBoxKey::PageDown)
+                        }
                         KeyName::Named("PageUp") => Some(crate::search_box::SearchBoxKey::PageUp),
                         KeyName::Named("Tab") => Some(crate::search_box::SearchBoxKey::Tab),
                         KeyName::Named("ArrowRight")
-                            if self.completion == crate::search_box::CompletionMode::InlineGhost
+                            if self.completion
+                                == crate::search_box::CompletionMode::InlineGhost
                                 && state.edit.cursor() == state.edit.text().len() =>
                         {
                             Some(crate::search_box::SearchBoxKey::ArrowRight)
@@ -9397,7 +9459,8 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                             }
                         };
                         let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
-                        let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        let _ =
+                            crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
                         true
                     }
                     KeyName::Named("ArrowRight") => {
@@ -9411,7 +9474,8 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                             }
                         };
                         let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
-                        let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        let _ =
+                            crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
                         true
                     }
                     KeyName::Named("Home") => {
@@ -9419,7 +9483,8 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                             extend: chord.shift,
                         };
                         let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
-                        let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        let _ =
+                            crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
                         true
                     }
                     KeyName::Named("End") => {
@@ -9427,7 +9492,8 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                             extend: chord.shift,
                         };
                         let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
-                        let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        let _ =
+                            crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
                         true
                     }
                     _ => false,
@@ -9705,28 +9771,34 @@ mod tests {
         assert_eq!(state.selected, 0);
 
         // 点击禁用槽位 1：必须被拦截且不改变状态。
-        let clicked_disabled = desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::PointerDown {
-                pos: Vec2::new(120.0, 16.0),
-                click_count: 1,
-                shift: false,
-            }, &WidgetReduceCtx::default()
-        ).consumed;
+        let clicked_disabled = desc
+            .reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::PointerDown {
+                    pos: Vec2::new(120.0, 16.0),
+                    click_count: 1,
+                    shift: false,
+                },
+                &WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(!clicked_disabled);
         assert_eq!(state.selected, 0);
 
         // 点击可用槽位 2：准确切换。
-        let clicked_enabled = desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::PointerDown {
-                pos: Vec2::new(200.0, 16.0),
-                click_count: 1,
-                shift: false,
-            }, &WidgetReduceCtx::default()
-        ).consumed;
+        let clicked_enabled = desc
+            .reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::PointerDown {
+                    pos: Vec2::new(200.0, 16.0),
+                    click_count: 1,
+                    shift: false,
+                },
+                &WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(clicked_enabled);
         assert_eq!(state.selected, 2);
 
@@ -9770,15 +9842,18 @@ mod tests {
         assert!(out_three.primitives.len() < out_twenty.primitives.len());
         // 3 页模式下点击槽位 2（页码 2）应使用统一 gap 命中并切换到第 2 页。
         let slot2_center = desc_page3.slot_rect(2).center();
-        let changed = desc_page3.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::PointerDown {
-                pos: slot2_center,
-                click_count: 1,
-                shift: false,
-            }, &WidgetReduceCtx::default()
-        ).consumed;
+        let changed = desc_page3
+            .reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::PointerDown {
+                    pos: slot2_center,
+                    click_count: 1,
+                    shift: false,
+                },
+                &WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(changed);
         assert_eq!(state.page, 2);
     }
@@ -9960,20 +10035,26 @@ mod tests {
         let mut state = TextEditState::with_text("prefix/");
         let rect = Rect::new(0.0, 0.0, 240.0, 32.0);
 
-        let pasted = desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::Paste("sub/file.txt".to_owned()), &WidgetReduceCtx::default()
-        ).consumed;
+        let pasted = desc
+            .reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::Paste("sub/file.txt".to_owned()),
+                &WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(pasted);
         assert_eq!(state.text(), "prefix/sub/file.txt");
         assert!(!state.has_pending_submit());
 
-        let submitted = desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter")), &WidgetReduceCtx::default()
-        ).consumed;
+        let submitted = desc
+            .reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter")),
+                &WidgetReduceCtx::default(),
+            )
+            .consumed;
         assert!(submitted);
         assert!(state.take_pending_submit());
         assert!(!state.has_pending_submit());
@@ -9982,7 +10063,16 @@ mod tests {
         // 带 Ctrl 修饰的 Enter 不触发默认单行提交。
         let mut ctrl_enter = unbound_input::KeyChord::named("Enter");
         ctrl_enter.ctrl = true;
-        assert!(!desc.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(ctrl_enter), &WidgetReduceCtx::default()).consumed);
+        assert!(
+            !desc
+                .reduce(
+                    &mut state,
+                    rect,
+                    &WidgetInputEvent::KeyDown(ctrl_enter),
+                    &WidgetReduceCtx::default()
+                )
+                .consumed
+        );
         assert!(!state.has_pending_submit());
     }
 }

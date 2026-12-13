@@ -20,7 +20,9 @@ use unbound_theme::Token;
 
 use crate::badge::BadgeVariant;
 use crate::button::BUTTON_LAYER;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{glyphs, instance, outlined, outset_outline, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
