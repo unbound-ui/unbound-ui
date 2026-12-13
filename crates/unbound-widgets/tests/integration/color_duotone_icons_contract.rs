@@ -863,26 +863,34 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         atlas.begin_frame((idx + 1) as u64);
 
         let mut def_out = emit_alert(10, &default_alert, &[], control_state(disabled));
-        assert!(
-            def_out.icons.is_empty(),
-            "default AlertDesc must not emit WidgetIcon commands"
+        assert_eq!(
+            def_out.icons.len(),
+            1,
+            "default copyable AlertDesc must emit only the compact copy FluentIcon::Copy command"
+        );
+        assert_eq!(
+            def_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Copy)
         );
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut def_out);
         default_alert_counts.push(def_out.primitives.len());
-        assert_eq!(def_out.primitives.len(), 8);
+        assert_eq!(def_out.primitives.len(), 7);
 
         let mut ov_out = emit_alert(11, &override_alert, &[], control_state(disabled));
-        assert_eq!(ov_out.icons.len(), 1);
+        assert_eq!(ov_out.icons.len(), 2);
         assert_eq!(ov_out.icons[0].options.disabled, disabled);
+        assert_eq!(ov_out.icons[1].source, IconSource::fluent(FluentIcon::Copy));
+        assert_eq!(ov_out.icons[1].options.disabled, disabled);
         let pre_len = ov_out.primitives.len();
-        assert_eq!(pre_len, 5);
+        assert_eq!(pre_len, 3);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut ov_out);
         override_alert_counts.push(ov_out.primitives.len());
-        assert_eq!(ov_out.primitives.len(), 6);
+        assert_eq!(ov_out.primitives.len(), 5);
+        assert_eq!(ov_out.primitives[pre_len + 1].prim_type(), PrimType::Glyph);
 
         let icon_prim = &ov_out.primitives[pre_len];
         if high_contrast {
@@ -923,15 +931,20 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         atlas.begin_frame((idx + 20) as u64);
 
         let mut def_res = emit_toast(20, &default_toast, toast_rect, &[], control_state(disabled));
-        assert!(
-            def_res.output.icons.is_empty(),
-            "default ToastEntry must not emit WidgetIcon commands"
+        assert_eq!(
+            def_res.output.icons.len(),
+            1,
+            "default copyable ToastEntry must emit only the compact copy FluentIcon::Copy command"
+        );
+        assert_eq!(
+            def_res.output.icons[0].source,
+            IconSource::fluent(FluentIcon::Copy)
         );
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut def_res.output);
         default_toast_counts.push(def_res.output.primitives.len());
-        assert_eq!(def_res.output.primitives.len(), 9);
+        assert_eq!(def_res.output.primitives.len(), 8);
 
         let mut ov_res = emit_toast(
             21,
@@ -940,15 +953,24 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
             &[],
             control_state(disabled),
         );
-        assert_eq!(ov_res.output.icons.len(), 1);
+        assert_eq!(ov_res.output.icons.len(), 2);
         assert_eq!(ov_res.output.icons[0].options.disabled, disabled);
+        assert_eq!(
+            ov_res.output.icons[1].source,
+            IconSource::fluent(FluentIcon::Copy)
+        );
+        assert_eq!(ov_res.output.icons[1].options.disabled, disabled);
         let pre_len = ov_res.output.primitives.len();
-        assert_eq!(pre_len, 8);
+        assert_eq!(pre_len, 6);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut ov_res.output);
         override_toast_counts.push(ov_res.output.primitives.len());
-        assert_eq!(ov_res.output.primitives.len(), 9);
+        assert_eq!(ov_res.output.primitives.len(), 8);
+        assert_eq!(
+            ov_res.output.primitives[pre_len + 1].prim_type(),
+            PrimType::Glyph
+        );
 
         let icon_prim = &ov_res.output.primitives[pre_len];
         if high_contrast {
@@ -976,4 +998,108 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         WidgetIcon::from(FluentColorIcon::TaskCenter),
         WidgetIcon::fluent_color(FluentColorIcon::TaskCenter)
     );
+}
+
+#[test]
+fn notice_family_compact_copy_button_uses_monochrome_fluent_icon_channel() {
+    use unbound_widgets::banner::{BannerDesc, emit_banner};
+    use unbound_widgets::callout::{CalloutDesc, CalloutState, emit_callout};
+    use unbound_widgets::growl::{GrowlDesc, GrowlSeverity, emit_growl};
+
+    let rect = Rect::new(0.0, 0.0, 420.0, 64.0);
+    let mut atlas = IconAtlas::new();
+    let scenarios = [(false, false), (true, false), (false, true), (true, true)];
+
+    for (name, emit_fn) in [
+        (
+            "Alert",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut desc = AlertDesc::new(rect, Severity::Info, "Notice");
+                desc.copied = copied;
+                emit_alert(1, &desc, &[], ctrl)
+            }) as Box<dyn Fn(bool, ControlState) -> unbound_widgets::WidgetOutput>,
+        ),
+        (
+            "Banner",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut desc = BannerDesc::new(rect, "Notice", Severity::Info);
+                desc.copied = copied;
+                emit_banner(2, &desc, ctrl, &[])
+            }),
+        ),
+        (
+            "Callout",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut desc = CalloutDesc::new(rect, "Notice", Severity::Info);
+                desc.copied = copied;
+                emit_callout(3, &desc, &CalloutState::new(), ctrl)
+            }),
+        ),
+        (
+            "Growl",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut desc = GrowlDesc::new(rect, GrowlSeverity::Info, "Notice", "Detail");
+                desc.copied = copied;
+                emit_growl(4, &desc, ctrl)
+            }),
+        ),
+        (
+            "Toast",
+            Box::new(move |copied: bool, ctrl: ControlState| {
+                let mut entry = ToastEntry::new(5, "Notice", Severity::Info);
+                entry.copied = copied;
+                entry.y_spring.value = 0.0;
+                entry.opacity_spring.value = 1.0;
+                emit_toast(5, &entry, rect, &[], ctrl).output
+            }),
+        ),
+    ] {
+        let mut raw_counts = Vec::new();
+        let mut resolved_counts = Vec::new();
+        for copied in [false, true] {
+            let expected_icon = if copied {
+                FluentIcon::Check
+            } else {
+                FluentIcon::Copy
+            };
+            for (idx, (disabled, high_contrast)) in scenarios.into_iter().enumerate() {
+                atlas.begin_frame((idx + 100) as u64);
+                let mut out = emit_fn(copied, control_state(disabled));
+                raw_counts.push(out.primitives.len());
+                assert_eq!(
+                    out.icons.len(),
+                    1,
+                    "{name} (copied={copied}) must emit exactly 1 copy icon command"
+                );
+                assert_eq!(
+                    out.icons[0].source,
+                    IconSource::fluent(expected_icon),
+                    "{name} (copied={copied}) must emit {expected_icon:?}"
+                );
+                let pre_len = out.primitives.len();
+                IconEmitContext::new(&mut atlas, 1.0)
+                    .with_high_contrast(high_contrast)
+                    .resolve_widget_output(&mut out);
+                assert_eq!(
+                    out.primitives.len(),
+                    pre_len + 1,
+                    "{name} (copied={copied}) copy icon must resolve to 1 glyph primitive"
+                );
+                assert_eq!(
+                    out.primitives[pre_len].prim_type(),
+                    PrimType::Glyph,
+                    "{name} copy icon must stay monochrome (ADR-0078)"
+                );
+                resolved_counts.push(out.primitives.len());
+            }
+        }
+        assert!(
+            raw_counts.windows(2).all(|w| w[0] == w[1]),
+            "{name} raw primitive counts diverged across copied/disabled states: {raw_counts:?}"
+        );
+        assert!(
+            resolved_counts.windows(2).all(|w| w[0] == w[1]),
+            "{name} resolved primitive counts diverged across copied/disabled/HC states: {resolved_counts:?}"
+        );
+    }
 }

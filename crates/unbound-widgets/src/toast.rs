@@ -622,26 +622,6 @@ pub fn emit_toast(
         );
     }
 
-    let copy = entry.copy_rect(rect);
-    if let Some(copy_r) = copy {
-        emit_compact_copy_button(
-            copy_r,
-            562,
-            entry.copied,
-            control,
-            1.0,
-            &mut primitives_raw,
-            &mut payloads,
-        );
-    }
-
-    let action = entry.action_rect(rect);
-    if let Some(action) = action {
-        // 操作按钮圆角对齐 WinUI `ControlCornerRadius = 4`。
-        primitives_raw.push(surface(action, 4.0, Token::PRIMARY_SOFT, 561));
-    }
-
-    let effective_opacity = opacity * if control.disabled { 0.6 } else { 1.0 };
     let mut icons = Vec::new();
     if entry.icon != WidgetIcon::None {
         push_widget_icon_command_with_opacity(
@@ -659,6 +639,27 @@ pub fn emit_toast(
             &mut icons,
         );
     }
+
+    let copy = entry.copy_rect(rect);
+    if let Some(copy_r) = copy {
+        emit_compact_copy_button(
+            copy_r,
+            562,
+            entry.copied,
+            control,
+            opacity,
+            &mut primitives_raw,
+            &mut icons,
+        );
+    }
+
+    let action = entry.action_rect(rect);
+    if let Some(action) = action {
+        // 操作按钮圆角对齐 WinUI `ControlCornerRadius = 4`。
+        primitives_raw.push(surface(action, 4.0, Token::PRIMARY_SOFT, 561));
+    }
+
+    let effective_opacity = opacity * if control.disabled { 0.6 } else { 1.0 };
 
     primitives_raw.extend(glyph_primitives);
     for primitive in &mut primitives_raw {
@@ -869,6 +870,9 @@ mod tests {
             // UNORM16 舍入会将 0.5 推高至约 0.50001。
             assert!(primitive.opacity() <= 0.501);
         }
+        for icon in &output.output.icons {
+            assert!(icon.options.opacity <= 0.501);
+        }
     }
 
     #[test]
@@ -950,16 +954,34 @@ mod tests {
     #[test]
     fn custom_widget_icon_replaces_default_severity_bar_and_keeps_24_state_stable_shape() {
         use crate::icon_renderer::IconEmitContext;
-        use unbound_icons::{FluentColorIcon, IconAtlas};
+        use unbound_icons::{FluentColorIcon, FluentIcon, IconAtlas, IconSource};
 
         let rect = Rect::new(900.0, 600.0, 320.0, 64.0);
         let mut default_toast = entry(20);
         default_toast.y_spring.value = 0.0;
         default_toast.opacity_spring.value = 1.0;
         let default_out = emit_toast(11, &default_toast, rect, &[], ControlState::default());
-        assert!(default_out.output.icons.is_empty());
-        // 默认：阴影 + 背景 + 边框 + 左侧 4px 严重级别条 + 2 条关闭线 + 3 个复制按钮图元 = 9。
-        assert_eq!(default_out.output.primitives.len(), 9);
+        // 默认可复制：通过图标通道发射紧凑复制按钮的 FluentIcon::Copy。
+        assert_eq!(default_out.output.icons.len(), 1);
+        assert_eq!(
+            default_out.output.icons[0].source,
+            IconSource::fluent(FluentIcon::Copy)
+        );
+        // 默认：阴影 + 背景 + 边框 + 左侧 4px 严重级别条 + 2 条关闭线 + 1 个复制按钮底板 = 7。
+        assert_eq!(default_out.output.primitives.len(), 7);
+
+        let mut copied_toast = default_toast.clone();
+        copied_toast.copied = true;
+        let copied_out = emit_toast(11, &copied_toast, rect, &[], ControlState::default());
+        assert_eq!(
+            copied_out.output.primitives.len(),
+            default_out.output.primitives.len()
+        );
+        assert_eq!(copied_out.output.icons.len(), 1);
+        assert_eq!(
+            copied_out.output.icons[0].source,
+            IconSource::fluent(FluentIcon::Check)
+        );
 
         let custom_toast = default_toast.with_icon(FluentColorIcon::TaskCenter);
         assert!(custom_toast.content_rect(rect).origin.x > custom_toast.icon_rect(rect).max().x);
@@ -982,11 +1004,16 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_toast(11, &custom_toast, rect, &[], control);
-                        // 显式图标替代默认左侧严重级别条：阴影 + 背景 + 边框 + 2 条关闭线 + 3 个复制按钮图元 = 8。
-                        assert_eq!(out.output.primitives.len(), 8);
-                        assert_eq!(out.output.icons.len(), 1);
+                        // 显式图标替代默认左侧严重级别条：阴影 + 背景 + 边框 + 2 条关闭线 + 1 个复制按钮底板 = 6。
+                        assert_eq!(out.output.primitives.len(), 6);
+                        assert_eq!(out.output.icons.len(), 2);
                         assert_eq!(out.output.icons[0].rect, custom_toast.icon_rect(rect));
                         assert_eq!(out.output.icons[0].options.disabled, disabled);
+                        assert_eq!(
+                            out.output.icons[1].source,
+                            IconSource::fluent(FluentIcon::Copy)
+                        );
+                        assert_eq!(out.output.icons[1].options.disabled, disabled);
                         IconEmitContext::new(&mut atlas, 1.0)
                             .resolve_widget_output(&mut out.output);
                         counts.push(out.output.primitives.len());
@@ -998,7 +1025,7 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "Toast custom icon 24-state primitive counts diverged: {counts:?}"
         );
-        assert_eq!(counts[0], 9);
+        assert_eq!(counts[0], 8);
     }
 
     #[test]

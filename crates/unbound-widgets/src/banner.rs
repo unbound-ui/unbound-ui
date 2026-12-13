@@ -283,6 +283,7 @@ pub fn emit_banner(
         &mut payloads,
     );
 
+    let mut icons = Vec::new();
     let copy_rect = desc.copy_rect();
     if let Some(copy_r) = copy_rect {
         emit_compact_copy_button(
@@ -292,7 +293,7 @@ pub fn emit_banner(
             state,
             1.0,
             &mut primitives,
-            &mut payloads,
+            &mut icons,
         );
     }
 
@@ -318,6 +319,7 @@ pub fn emit_banner(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
@@ -369,13 +371,28 @@ mod tests {
         let bot_pad = desc.rect.max().y - content.max().y;
         assert!((top_pad - bot_pad).abs() < 1e-3);
 
+        use unbound_icons::{FluentIcon, IconSource};
+
         let out = emit_banner(7, &desc, ControlState::default(), &[]);
         assert_eq!(out.sub_hits.len(), 1);
         assert_eq!(out.sub_hits[0].node, banner_copy_node(7));
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::Copy));
+
+        let mut copied_desc = desc.clone();
+        copied_desc.copied = true;
+        let copied_out = emit_banner(7, &copied_desc, ControlState::default(), &[]);
+        assert_eq!(copied_out.primitives.len(), out.primitives.len());
+        assert_eq!(copied_out.icons.len(), 1);
+        assert_eq!(
+            copied_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Check)
+        );
 
         let no_copy = desc.copyable(false);
         assert!(no_copy.copy_rect().is_none());
         let out_no_copy = emit_banner(7, &no_copy, ControlState::default(), &[]);
         assert!(out_no_copy.sub_hits.is_empty());
+        assert!(out_no_copy.icons.is_empty());
     }
 }

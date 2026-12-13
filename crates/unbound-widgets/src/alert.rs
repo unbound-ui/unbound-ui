@@ -345,7 +345,7 @@ pub fn emit_alert(
             control,
             1.0,
             &mut primitives,
-            &mut payloads,
+            &mut icons,
         );
     }
 
@@ -648,11 +648,28 @@ mod tests {
         use crate::icon_renderer::IconEmitContext;
         use unbound_icons::{DuotonePreset, IconAtlas};
 
+        use unbound_icons::{FluentIcon, IconSource};
+
         let default_alert = desc();
         let default_out = emit_alert(9, &default_alert, &[], ControlState::default());
-        assert!(default_out.icons.is_empty());
-        // 默认：背景 + 强调条 + 圆形底 + 2 个严重级别标记 + 3 个复制按钮图元 = 8（焦点框由声明式 FocusVisualSpec 承担）。
-        assert_eq!(default_out.primitives.len(), 8);
+        // 默认可复制：仅通过图标通道发射紧凑复制按钮的 FluentIcon::Copy，不发射自定义左侧图标。
+        assert_eq!(default_out.icons.len(), 1);
+        assert_eq!(
+            default_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Copy)
+        );
+        // 默认：背景 + 强调条 + 圆形底 + 2 个严重级别标记 + 1 个复制按钮底板 = 6（焦点框由声明式 FocusVisualSpec 承担）。
+        assert_eq!(default_out.primitives.len(), 6);
+
+        let mut copied_alert = desc();
+        copied_alert.copied = true;
+        let copied_out = emit_alert(9, &copied_alert, &[], ControlState::default());
+        assert_eq!(copied_out.primitives.len(), default_out.primitives.len());
+        assert_eq!(copied_out.icons.len(), 1);
+        assert_eq!(
+            copied_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Check)
+        );
 
         let custom_alert = desc().with_icon(DuotonePreset::Info);
         let mut atlas = IconAtlas::new();
@@ -673,11 +690,13 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_alert(9, &custom_alert, &[], control);
-                        // 显式覆写图标时跳过默认圆形底与 2 个严重级别几何标记：背景 + 强调条 + 3 个复制按钮图元 = 5。
-                        assert_eq!(out.primitives.len(), 5);
-                        assert_eq!(out.icons.len(), 1);
+                        // 显式覆写图标时跳过默认圆形底与 2 个严重级别几何标记：背景 + 强调条 + 1 个复制按钮底板 = 3。
+                        assert_eq!(out.primitives.len(), 3);
+                        assert_eq!(out.icons.len(), 2);
                         assert_eq!(out.icons[0].rect, custom_alert.icon_rect());
                         assert_eq!(out.icons[0].options.disabled, disabled);
+                        assert_eq!(out.icons[1].source, IconSource::fluent(FluentIcon::Copy));
+                        assert_eq!(out.icons[1].options.disabled, disabled);
                         IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
                         counts.push(out.primitives.len());
                     }
@@ -688,7 +707,7 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "Alert custom icon 24-state primitive counts diverged: {counts:?}"
         );
-        assert!(counts[0] > 5);
+        assert!(counts[0] > 3);
     }
 
     #[test]
