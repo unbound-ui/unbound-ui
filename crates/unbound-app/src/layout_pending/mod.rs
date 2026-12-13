@@ -97,7 +97,7 @@ fn build_measurable_text_map<'a>(
                     desc.rect.height() <= 0.0
                         && world
                             .get(entry.node)
-                            .is_some_and(|n| n.desc.has(unbound_layout::NodeFlags::WRAP))
+                            .is_some_and(|n| n.desc.has(unbound_abi::NodeFlags::WRAP))
                         && world.text(entry.node).is_some()
                 })
                 .map(|desc| (entry.node, MeasurableText::Alert(desc))),
