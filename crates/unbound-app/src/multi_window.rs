@@ -6319,22 +6319,84 @@ fn sync_platform_pacer(source: &FramePacer, target: &mut FramePacer) {
     target.set_animating(source.animating());
 }
 
+/// 计算多窗原生窗口的 DPI 缩放因子与逻辑像素尺寸（供无障碍出口物理坐标换算与根节点回填）。
+fn multi_window_a11y_metrics(window: &NativeWindow) -> (f32, (f32, f32)) {
+    let raw_scale = window.scale_factor() as f32;
+    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+        raw_scale
+    } else {
+        1.0
+    };
+    let phys = window.inner_size();
+    (scale, (phys.width as f32 / scale, phys.height as f32 / scale))
+}
+
 impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     fn accessibility_update_for_window(
         &mut self,
         window: &NativeWindow,
     ) -> Option<accesskit::TreeUpdate> {
+        // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一表达，避免重复建树。
         if window.is_popup() || self.resolve_popup_window(window).is_some() {
             return None;
         }
         let id = platform_window_id(window);
-        if self.devtools_window_to_target.contains_key(&id)
-            || self.tray_menu_host.is_prewarmed_window(id)
-        {
+        if self.tray_menu_host.is_prewarmed_window(id) {
             return None;
         }
+        let (scale, logical_size) = multi_window_a11y_metrics(window);
+        if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
+            let host_ctx = self.registry.get_mut(host_id)?;
+            let dt_title =
+                crate::devtools_window::devtools_window_config(&host_ctx.config.title).title;
+            return host_ctx
+                .runtime
+                .take_devtools_accessibility_update(scale, &dt_title, logical_size);
+        }
         let ctx = self.registry.get_mut(id)?;
-        ctx.runtime.take_accessibility_update()
+        ctx.runtime
+            .take_accessibility_update_for_window(scale, &ctx.config.title, logical_size)
+    }
+
+    fn accessibility_action(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        request: unbound_platform::A11yRequest,
+    ) -> Flow {
+        if window.is_popup() || self.resolve_popup_window(window).is_some() {
+            return Flow::Continue;
+        }
+        let id = platform_window_id(window);
+        if self.tray_menu_host.is_prewarmed_window(id) {
+            return Flow::Continue;
+        }
+        if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
+            if let Some(host_ctx) = self.registry.get_mut(host_id)
+                && host_ctx.runtime.handle_undocked_devtools_a11y_action(
+                    request.node,
+                    request.action,
+                    request.value,
+                )
+            {
+                state.pacer.note_activity(Instant::now());
+                window.request_redraw();
+            }
+            return Flow::Continue;
+        }
+        let Some(ctx) = self.registry.get_mut(id) else {
+            return Flow::Continue;
+        };
+        let dirty = ctx
+            .runtime
+            .a11y(request.node, request.action, request.value);
+        if dirty != DirtyFlags::NONE {
+            let now = Instant::now();
+            ctx.pacer.note_activity(now);
+            sync_platform_pacer(&ctx.pacer, &mut state.pacer);
+            window.request_redraw();
+        }
+        Flow::Continue
     }
 
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {

@@ -2700,6 +2700,17 @@ pub struct A11yNodeInfo {
     pub semantic_path: String,
 }
 
+/// 可交互或可聚焦节点缺失无障碍语义节点的诊断原因。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum A11yGapKind {
+    /// 节点声明了 `NodeFlags::INTERACTIVE` 但未在 `Semantics` 中注册语义节点。
+    Interactive,
+    /// 节点声明了 `NodeFlags::FOCUSABLE` 但未在 `Semantics` 中注册语义节点。
+    Focusable,
+    /// 节点同时声明了 `NodeFlags::INTERACTIVE` 与 `NodeFlags::FOCUSABLE` 但缺失语义节点。
+    InteractiveAndFocusable,
+}
+
 /// 当前选中节点的完整只读检视详情。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevToolsSelectedDetail {
@@ -2725,6 +2736,8 @@ pub struct DevToolsSelectedDetail {
     pub style_groups: Vec<StylePropertyGroup>,
     /// 无障碍语义投影（若节点存在语义信息）。
     pub a11y: Option<A11yNodeInfo>,
+    /// 若节点可交互/可聚焦却缺失语义节点，记录缺口原因供 A11y 页签标红告警。
+    pub missing_a11y_reason: Option<A11yGapKind>,
     /// 该节点发射的 GPU 图元数量。
     pub primitive_count: u32,
 }

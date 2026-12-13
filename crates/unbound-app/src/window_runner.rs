@@ -43,8 +43,8 @@ use crate::window_host_core::{
     window_instance_extensions,
 };
 use crate::{
-    AppRuntime, Application, Bc7GpuOp, ExternalTextureOp, ImeUpdate, ManagedExternalTextureOp,
-    ThemeKind, TileAtlasOp, VideoSurfaceOp,
+    AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureOp, ImeUpdate,
+    ManagedExternalTextureOp, ThemeKind, TileAtlasOp, VideoSurfaceOp,
 };
 
 /// 每帧开始时执行的宿主钩子；在 UI 线程上拿到运行时的可变引用。
@@ -2164,6 +2164,18 @@ const fn is_internal_drag_kind(kind: unbound_workspace::ActiveDragKind) -> bool 
     )
 }
 
+/// 计算原生窗口的 DPI 缩放因子与逻辑像素尺寸（供无障碍出口物理坐标换算与根节点回填）。
+fn window_a11y_metrics(window: &NativeWindow) -> (f32, (f32, f32)) {
+    let raw_scale = window.scale_factor() as f32;
+    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+        raw_scale
+    } else {
+        1.0
+    };
+    let phys = window.inner_size();
+    (scale, (phys.width as f32 / scale, phys.height as f32 / scale))
+}
+
 impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn accessibility_update(&mut self) -> Option<accesskit::TreeUpdate> {
         self.runtime.take_accessibility_update()
@@ -2173,19 +2185,64 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         &mut self,
         window: &NativeWindow,
     ) -> Option<accesskit::TreeUpdate> {
+        // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一表达，避免重复建树。
         if self.resolve_popup_id(window).is_some() {
             return None;
         }
+        let win_id = WindowId(window.id().0 as u64);
+        if self.tray_menu_host.is_prewarmed_window(win_id) {
+            return None;
+        }
+        let (scale, logical_size) = window_a11y_metrics(window);
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            let dt_title = crate::devtools_window::devtools_window_config(&self.control_title).title;
+            return self
+                .runtime
+                .take_devtools_accessibility_update(scale, &dt_title, logical_size);
+        }
+        self.runtime
+            .take_accessibility_update_for_window(scale, &self.control_title, logical_size)
+    }
+
+    fn accessibility_action(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        request: unbound_platform::A11yRequest,
+    ) -> Flow {
         let win_id = WindowId(window.id().0 as u64);
         if self
             .devtools_window
             .as_ref()
             .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            if self.runtime.handle_undocked_devtools_a11y_action(
+                request.node,
+                request.action,
+                request.value,
+            ) {
+                state.pacer.note_activity(Instant::now());
+                window.request_redraw();
+            }
+            return Flow::Continue;
+        }
+        if self.resolve_popup_id(window).is_some()
             || self.tray_menu_host.is_prewarmed_window(win_id)
         {
-            return None;
+            return Flow::Continue;
         }
-        self.runtime.take_accessibility_update()
+        let dirty = self
+            .runtime
+            .a11y(request.node, request.action, request.value);
+        if dirty != DirtyFlags::NONE {
+            state.pacer.note_activity(Instant::now());
+            window.request_redraw();
+        }
+        Flow::Continue
     }
 
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
