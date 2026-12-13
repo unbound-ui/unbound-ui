@@ -4,6 +4,7 @@
 //! 可通过 `cargo test -p unbound-widgets --test integration <模块名>` 按模块过滤。
 
 mod adr0061_widget_contract;
+mod breadcrumb_dropdown_search;
 mod button_variants;
 mod button_vector_icon;
 mod capability_scrollbar_contract;
@@ -50,6 +51,7 @@ mod text_input;
 mod tooltip_timer;
 mod unified_icon_system_regression;
 mod update_widgets;
+mod uui_1477_indep_audit;
 mod viewport_2d_contract;
 mod widget_zoom_regression;
 mod win11_controls_and_transitions;

@@ -402,8 +402,9 @@ fn export_png_toast_is_native_and_strictly_anchored_inside_right_preview_canvas(
     // 原生 Toast 背景为完全不透明的 Token::OVERLAY_BG 表面图元
     let toast_bg = emitted
         .output
-        .primitives
+        .overlays
         .iter()
+        .flat_map(|ov| ov.primitives.iter())
         .find(|p| {
             p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
                 && !prim_has_direct_rgba(p)

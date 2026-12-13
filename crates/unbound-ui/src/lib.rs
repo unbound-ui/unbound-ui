@@ -107,7 +107,13 @@ pub use unbound_platform::{
     WindowCornerPreference, WindowIcon, WindowIconFrame, enumerate_monitors,
     is_rect_contained_in_work_areas, maximal_work_area_rects, solve_window_topology,
 };
-pub use unbound_text::{SpanColor, ansi, syntax};
+pub use unbound_text::{
+    FieldMatch, PinyinConfig, PinyinMatch, PinyinMatcher, QueryCache, SearchCache, SearchConfig,
+    SearchField, SearchMatcher, SearchOutcome, ShuangpinScheme, SpanColor, TextSpan, TextStyle,
+    ansi, build_highlight_spans, char_ranges_to_byte_ranges, global_pinyin_config,
+    global_pinyin_epoch, global_shuangpin_scheme, set_global_pinyin_config,
+    set_global_shuangpin_scheme, syntax,
+};
 pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
     Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet, Token, WindowCornerTier,

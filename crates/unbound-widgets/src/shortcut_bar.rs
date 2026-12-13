@@ -17,6 +17,7 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, WidgetInputEvent};
@@ -344,21 +345,58 @@ impl KeybindingManagerState {
         self.filter(&self.search_query)
     }
 
-    /// 按关键词或按键组合（大小写不敏感）过滤绑定条目，匹配 `action_id`、`label`、`chord` 或 `context`。
+    /// 按关键词、拼音/双拼或按键组合过滤绑定条目（实时跟随全局拼音配置），
+    /// 匹配 `label`、`short_label`、`context`、`chord` 与 `action_id` 并按相关性得分降序排列。
     #[must_use]
     pub fn filter(&self, query: &str) -> Vec<&ShortcutEntry> {
-        let needle = query.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return self.bindings.iter().collect();
+        self.filter_with_config(query, SearchConfig::new())
+    }
+
+    /// 使用指定的 [`SearchConfig`] 过滤绑定条目并按相关性得分降序排列。
+    #[must_use]
+    pub fn filter_with_config(&self, query: &str, config: SearchConfig) -> Vec<&ShortcutEntry> {
+        self.filter_with_outcomes(query, config)
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect()
+    }
+
+    /// 使用指定的 [`SearchConfig`] 过滤绑定条目，并返回对应的 [`SearchOutcome`] 高亮与得分明细。
+    ///
+    /// 当 `query` 去除首尾空白后为空时，按原始顺序返回全部条目且明细为 `None`。
+    #[must_use]
+    pub fn filter_with_outcomes(
+        &self,
+        query: &str,
+        config: SearchConfig,
+    ) -> Vec<(&ShortcutEntry, Option<SearchOutcome>)> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return self.bindings.iter().map(|e| (e, None)).collect();
         }
-        self.bindings
+        let matcher = SearchMatcher::with_config(config);
+        let mut matched: Vec<(u32, usize, &ShortcutEntry, Option<SearchOutcome>)> = self
+            .bindings
             .iter()
-            .filter(|e| {
-                e.action_id.to_ascii_lowercase().contains(&needle)
-                    || e.label.to_ascii_lowercase().contains(&needle)
-                    || e.chord.to_ascii_lowercase().contains(&needle)
-                    || e.context.to_ascii_lowercase().contains(&needle)
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                let short_label = entry.short_label.as_deref().unwrap_or("");
+                let fields = [
+                    SearchField::new(&entry.label, 100),
+                    SearchField::new(short_label, 80),
+                    SearchField::new(&entry.context, 60),
+                    SearchField::new(&entry.chord, 50),
+                    SearchField::new(&entry.action_id, 40),
+                ];
+                let outcome = matcher.match_fields(&fields, trimmed)?;
+                let score = outcome.score;
+                Some((score, idx, entry, Some(outcome)))
             })
+            .collect();
+        matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        matched
+            .into_iter()
+            .map(|(_, _, entry, outcome)| (entry, outcome))
             .collect()
     }
 
