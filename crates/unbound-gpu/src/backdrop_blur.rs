@@ -27,6 +27,9 @@ const MAX_BLUR_OUTPUT_EXTENT: u32 = 512;
 /// 背景模糊金字塔的 256px 桶对齐步长（与 `ensure_depth_size` 对齐策略一致）。
 const BLUR_BUCKET_PX: u32 = 256;
 
+/// 模糊池与离屏中转颜色附件在连续空闲达到该帧数后自动触发延迟回收（约 2 秒 @ 60fps）。
+pub(crate) const DEFAULT_BLUR_IDLE_RECLAIM_FRAMES: u32 = 120;
+
 /// 按目标物理高斯标准差 `radius` 与渲染目标尺寸，解析推导无混叠单轮 Dual-Kawase
 /// 金字塔级数与每级纹素偏移倍率（`0.5..=1.75`）。
 ///
@@ -480,8 +483,10 @@ impl BackdropScratch {
 /// 槽位跨帧保留图像，因此稳态下零资源创建、零描述符写入。
 struct BlurTargets {
     pool: unbound_graph::OffscreenPool,
+    /// 空闲回收重置池之前累计创建的离屏图像总数，保持 `pool_creation_count` 单调递增。
+    prior_pool_creations: u64,
     textures: Vec<Option<BlurTexture>>,
-    /// 因规格变化被替换下来的旧模糊图像，延迟至对应帧围栏退役后再销毁。
+    /// 因规格变化或连续空闲回收退役的旧模糊图像，延迟至对应帧围栏退役后再销毁。
     deferred_destroys: DeferredDestroyQueue<BlurTexture>,
     /// 本帧内已获取但暂缓归还的模糊池槽位，防止同帧后续模糊 Pass 复用并覆盖仍在录制中的图像。
     pending_releases: Vec<unbound_graph::PooledTexture>,
@@ -497,6 +502,7 @@ impl BlurTargets {
     fn new() -> Self {
         Self {
             pool: unbound_graph::OffscreenPool::new(),
+            prior_pool_creations: 0,
             textures: Vec::new(),
             deferred_destroys: DeferredDestroyQueue::new(),
             pending_releases: Vec::new(),
@@ -504,6 +510,36 @@ impl BlurTargets {
             set_cursor: 0,
             graph: Self::compile_graph(),
         }
+    }
+
+    /// 返回当前是否持有至少一张活跃的离屏模糊池图像。
+    #[must_use]
+    fn has_active_textures(&self) -> bool {
+        self.textures.iter().any(Option::is_some)
+    }
+
+    /// 返回背景虚化池累计创建的图像总数（跨空闲回收单调递增）。
+    #[must_use]
+    fn creation_count(&self) -> u64 {
+        self.prior_pool_creations
+            .saturating_add(self.pool.creation_count())
+    }
+
+    /// 将所有当前活跃的离屏模糊池图像转入延迟销毁队列，并重置池槽位与描述符绑定缓存。
+    fn defer_reclaim_all(&mut self, current_frame: u64, frames_in_flight: u32) -> usize {
+        let mut deferred = 0usize;
+        for texture in self.textures.drain(..).flatten() {
+            self.deferred_destroys
+                .defer(current_frame, frames_in_flight, texture);
+            deferred += 1;
+        }
+        self.pending_releases.clear();
+        self.prior_pool_creations = self
+            .prior_pool_creations
+            .saturating_add(self.pool.creation_count());
+        self.pool = unbound_graph::OffscreenPool::new();
+        self.bindings.clear();
+        deferred
     }
 
     fn reap_retired(&mut self, gpu: &Gpu, completed_frame: u64) {
@@ -632,10 +668,16 @@ pub(crate) struct BackdropBlurPipeline {
     pending_texture_blurs: Vec<PendingTextureBlur>,
     /// 外接无 `SAMPLED` 用途的交换链图像需要渲染 `BackdropRequest` 时使用的离屏中转附件。
     backdrop_scratch: Option<BackdropScratch>,
-    /// 尺寸或格式变更退役的旧中转附件延迟销毁队列。
+    /// 尺寸、格式变更或连续空闲回收退役的旧中转附件延迟销毁队列。
     deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
     /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
     using_backdrop_scratch: bool,
+    /// 触发模糊池与中转附件自动延迟回收所需的连续空闲帧数阈值（`0` 表示禁用自动回收）。
+    idle_reclaim_frames: u32,
+    /// `BlurTargets` 连续未使用的帧数计数。
+    blur_idle_frames: u32,
+    /// `BackdropScratch` 连续未使用的帧数计数。
+    scratch_idle_frames: u32,
     /// 最近一帧录制的确定性亚克力背景模糊统计（金字塔次数、合成次数与分段数）。
     last_frame_stats: BackdropBlurStats,
 }
@@ -643,9 +685,12 @@ pub(crate) struct BackdropBlurPipeline {
 impl core::fmt::Debug for BackdropBlurPipeline {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("BackdropBlurPipeline")
-            .field("pool_creations", &self.blur.pool.creation_count())
+            .field("pool_creations", &self.blur.creation_count())
             .field("pending_texture_blurs", &self.pending_texture_blurs.len())
             .field("using_backdrop_scratch", &self.using_backdrop_scratch)
+            .field("idle_reclaim_frames", &self.idle_reclaim_frames)
+            .field("blur_idle_frames", &self.blur_idle_frames)
+            .field("scratch_idle_frames", &self.scratch_idle_frames)
             .field("last_frame_stats", &self.last_frame_stats)
             .field(
                 "deferred_scratch_destroys",
@@ -671,14 +716,44 @@ impl BackdropBlurPipeline {
             backdrop_scratch: None,
             deferred_scratch_destroys: DeferredDestroyQueue::new(),
             using_backdrop_scratch: false,
+            idle_reclaim_frames: DEFAULT_BLUR_IDLE_RECLAIM_FRAMES,
+            blur_idle_frames: 0,
+            scratch_idle_frames: 0,
             last_frame_stats: BackdropBlurStats::default(),
         }
+    }
+
+    /// 配置连续空闲自动回收阈值（帧数；设为 `0` 时禁用自动回收）。
+    #[cfg(test)]
+    pub(crate) fn set_idle_reclaim_frames(&mut self, frames: u32) {
+        self.idle_reclaim_frames = frames;
+    }
+
+    /// 返回当前配置的连续空闲自动回收帧数阈值。
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn idle_reclaim_frames(&self) -> u32 {
+        self.idle_reclaim_frames
+    }
+
+    /// 返回当前 `BlurTargets` 累计连续空闲帧数。
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn blur_idle_frames(&self) -> u32 {
+        self.blur_idle_frames
+    }
+
+    /// 返回当前 `BackdropScratch` 累计连续空闲帧数。
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn scratch_idle_frames(&self) -> u32 {
+        self.scratch_idle_frames
     }
 
     /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
     #[must_use]
     pub(crate) fn pool_creation_count(&self) -> u64 {
-        self.blur.pool.creation_count()
+        self.blur.creation_count()
     }
 
     /// 最近一帧录制的确定性亚克力背景模糊统计（分段数、金字塔次数与合成次数）。
@@ -766,7 +841,7 @@ impl BackdropBlurPipeline {
         )
     }
 
-    /// 在每帧录制开始时重置描述符集游标并按需启用离屏中转颜色缓冲。
+    /// 在每帧录制开始时重置描述符集游标、按需启用离屏中转颜色缓冲，并追踪连续空闲帧以延迟回收闲置显存。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_frame(
         &mut self,
@@ -794,6 +869,32 @@ impl BackdropBlurPipeline {
                 frames_in_flight,
             )?;
             self.using_backdrop_scratch = true;
+            self.scratch_idle_frames = 0;
+        } else if self.backdrop_scratch.is_some() {
+            self.scratch_idle_frames = self.scratch_idle_frames.saturating_add(1);
+            if self.idle_reclaim_frames > 0 && self.scratch_idle_frames >= self.idle_reclaim_frames
+            {
+                if let Some(old) = self.backdrop_scratch.take() {
+                    self.deferred_scratch_destroys
+                        .defer(frame_index, frames_in_flight, old);
+                }
+                self.scratch_idle_frames = 0;
+            }
+        } else {
+            self.scratch_idle_frames = 0;
+        }
+
+        let blur_active = has_backdrops || !self.pending_texture_blurs.is_empty();
+        if blur_active {
+            self.blur_idle_frames = 0;
+        } else if self.blur.has_active_textures() {
+            self.blur_idle_frames = self.blur_idle_frames.saturating_add(1);
+            if self.idle_reclaim_frames > 0 && self.blur_idle_frames >= self.idle_reclaim_frames {
+                self.blur.defer_reclaim_all(frame_index, frames_in_flight);
+                self.blur_idle_frames = 0;
+            }
+        } else {
+            self.blur_idle_frames = 0;
         }
         Ok(())
     }
@@ -985,6 +1086,7 @@ impl BackdropBlurPipeline {
         if pending.is_empty() {
             return Ok(());
         }
+        self.blur_idle_frames = 0;
         for item in pending {
             let Some(source_view) = external_textures
                 .slot_view(item.source_slot)
@@ -1292,6 +1394,7 @@ impl BackdropBlurPipeline {
             // SAFETY: 调用方保证设备已空闲。
             unsafe { scratch.destroy(gpu) };
         });
+        self.scratch_idle_frames = 0;
     }
 
     /// 销毁模糊离屏池中的全部图像与延迟销毁队列。
@@ -1301,6 +1404,8 @@ impl BackdropBlurPipeline {
     pub(crate) unsafe fn destroy_blur_targets(&mut self, gpu: &Gpu) {
         // SAFETY: 调用方保证设备已空闲。
         unsafe { self.blur.destroy(gpu) };
+        self.blur.bindings.clear();
+        self.blur_idle_frames = 0;
     }
 
     fn ensure_backdrop_scratch(
@@ -1368,6 +1473,7 @@ impl BackdropBlurPipeline {
         if plan.is_empty() {
             return Ok(());
         }
+        self.blur_idle_frames = 0;
         debug_assert!(
             !self.blur.graph.passes.is_empty(),
             "the backdrop render graph must compile"
@@ -2274,5 +2380,133 @@ mod tests {
         assert_eq!(default_req.with_opacity(1.8).fade_opacity, 1.0);
         assert_eq!(default_req.with_opacity(f32::NAN).fade_opacity, 1.0);
         assert_eq!(default_req.with_opacity(f32::INFINITY).fade_opacity, 1.0);
+    }
+
+    #[test]
+    fn backdrop_blur_idle_reclaim_releases_targets_and_scratch_after_n_frames() {
+        use ash::vk;
+
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+
+        let mut pipeline = BackdropBlurPipeline::new();
+        assert_eq!(
+            pipeline.idle_reclaim_frames(),
+            super::DEFAULT_BLUR_IDLE_RECLAIM_FRAMES
+        );
+        assert_eq!(pipeline.vram_bytes(), 0);
+
+        // 配置确定性空闲回收阈值 N = 3，并发在飞帧数 = 2。
+        const IDLE_LIMIT: u32 = 3;
+        const FRAMES_IN_FLIGHT: u32 = 2;
+        pipeline.set_idle_reclaim_frames(IDLE_LIMIT);
+
+        let ext_color = Some((vk::Image::null(), vk::ImageView::null(), 320, 180));
+        let ext_format = vk::Format::R8G8B8A8_UNORM;
+
+        // 第 1 帧：打开毛玻璃浮层，分配 BackdropScratch 与 2 张 BlurTargets 池纹理。
+        pipeline
+            .begin_frame(&gpu, ext_color, ext_format, true, 1, FRAMES_IN_FLIGHT)
+            .expect("active frame begin");
+        assert!(pipeline.is_using_scratch());
+        let half_desc =
+            unbound_graph::TextureDesc::new(256, 256, unbound_graph::TextureFormat::Rgba16f);
+        let full_desc =
+            unbound_graph::TextureDesc::new(512, 256, unbound_graph::TextureFormat::Rgba16f);
+        let half = pipeline.blur.pool.acquire(half_desc);
+        pipeline
+            .blur
+            .ensure(&gpu, half.slot, half_desc, 1, FRAMES_IN_FLIGHT)
+            .expect("ensure half blur target");
+        let full = pipeline.blur.pool.acquire(full_desc);
+        pipeline
+            .blur
+            .ensure(&gpu, full.slot, full_desc, 1, FRAMES_IN_FLIGHT)
+            .expect("ensure full blur target");
+        pipeline.blur.pending_releases.push(half);
+        pipeline.blur.pending_releases.push(full);
+        pipeline.release_frame_pool_handles();
+
+        let active_vram = pipeline.vram_bytes();
+        assert!(active_vram > 0);
+        let (targets, scratch, deferred) = pipeline.inventory();
+        assert_eq!(targets.len(), 2);
+        assert!(scratch.is_some());
+        assert_eq!(deferred, 0);
+        let creations_before_reclaim = pipeline.pool_creation_count();
+        assert_eq!(creations_before_reclaim, 2);
+
+        // 第 2~3 帧：连续空闲 2 帧（< N），资源保持常驻以支持快速重开不抖动。
+        for frame in 2..=3u64 {
+            pipeline
+                .begin_frame(&gpu, ext_color, ext_format, false, frame, FRAMES_IN_FLIGHT)
+                .expect("idle frame before threshold");
+            assert!(!pipeline.is_using_scratch());
+            assert_eq!(pipeline.vram_bytes(), active_vram);
+        }
+        assert_eq!(pipeline.blur_idle_frames(), 2);
+        assert_eq!(pipeline.scratch_idle_frames(), 2);
+
+        // 第 4 帧：中途再次出现毛玻璃请求，空闲计数清零且不触发回收。
+        pipeline
+            .begin_frame(&gpu, ext_color, ext_format, true, 4, FRAMES_IN_FLIGHT)
+            .expect("reactivated frame");
+        assert_eq!(pipeline.blur_idle_frames(), 0);
+        assert_eq!(pipeline.scratch_idle_frames(), 0);
+        assert_eq!(pipeline.vram_bytes(), active_vram);
+
+        // 第 5~7 帧：关闭毛玻璃浮层并经历连续 N = 3 帧空闲，第 7 帧将全部模糊目标与中转附件转入延迟回收队列。
+        pipeline
+            .begin_frame(&gpu, ext_color, ext_format, false, 5, FRAMES_IN_FLIGHT)
+            .expect("idle frame 1");
+        pipeline
+            .begin_frame(&gpu, ext_color, ext_format, false, 6, FRAMES_IN_FLIGHT)
+            .expect("idle frame 2");
+        assert_eq!(pipeline.blur_idle_frames(), 2);
+        assert_eq!(pipeline.scratch_idle_frames(), 2);
+        assert_eq!(pipeline.inventory().2, 0);
+
+        pipeline
+            .begin_frame(&gpu, ext_color, ext_format, false, 7, FRAMES_IN_FLIGHT)
+            .expect("idle frame 3 triggers deferred reclaim");
+        let (targets_after, scratch_after, deferred_after) = pipeline.inventory();
+        assert!(targets_after.is_empty());
+        assert!(scratch_after.is_none());
+        assert_eq!(deferred_after, active_vram);
+        assert_eq!(pipeline.blur_idle_frames(), 0);
+        assert_eq!(pipeline.scratch_idle_frames(), 0);
+
+        // 围栏尚未推进到 `7 + FRAMES_IN_FLIGHT = 9` 前不提前销毁，保证在飞帧安全。
+        pipeline.reap_retired(&gpu, 8);
+        assert_eq!(pipeline.vram_bytes(), active_vram);
+
+        // 围栏推进到第 9 帧后彻底释放全部 Vulkan 资源，`vram_bytes` 严格归零。
+        pipeline.reap_retired(&gpu, 9);
+        assert_eq!(pipeline.vram_bytes(), 0);
+        assert_eq!(pipeline.inventory().2, 0);
+
+        // 回收后再次打开毛玻璃浮层可按需重建，且 `pool_creation_count` 保持单调递增。
+        pipeline
+            .begin_frame(&gpu, ext_color, ext_format, true, 10, FRAMES_IN_FLIGHT)
+            .expect("reopen after reclaim");
+        let reopened = pipeline.blur.pool.acquire(half_desc);
+        pipeline
+            .blur
+            .ensure(&gpu, reopened.slot, half_desc, 10, FRAMES_IN_FLIGHT)
+            .expect("reallocate blur target after reclaim");
+        pipeline.blur.pending_releases.push(reopened);
+        pipeline.release_frame_pool_handles();
+        assert!(pipeline.vram_bytes() > 0);
+        assert_eq!(pipeline.pool_creation_count(), creations_before_reclaim + 1);
+
+        // SAFETY: 本测试未提交任何 GPU 命令缓冲区，设备空闲。
+        unsafe {
+            pipeline.destroy_scratch(&gpu);
+            pipeline.destroy_blur_targets(&gpu);
+        }
+        assert_eq!(pipeline.vram_bytes(), 0);
+        gpu.destroy();
     }
 }
