@@ -2486,6 +2486,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.headless_work_areas = areas;
     }
 
+    /// 返回当前已注入的多显示器物理边界与 DPI 工作区列表。
+    #[must_use]
+    pub fn headless_work_areas(&self) -> &[MonitorWorkArea] {
+        &self.headless_work_areas
+    }
+
     /// 配置指定窗口的屏幕物理坐标原点（供无头多窗测试与原生窗口移动事件同步）。
     pub fn set_window_screen_origin(&mut self, id: WindowId, origin: (i32, i32)) -> bool {
         let Some(ctx) = self.registry.get_mut(id) else {
@@ -2507,6 +2513,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.geometries_dirty = true;
         self.sync_all_window_geometries_to_runtimes();
         true
+    }
+
+    /// 查询指定窗口当前的操作系统 DPI 缩放比例。
+    #[must_use]
+    pub fn window_os_scale(&self, id: WindowId) -> Option<f32> {
+        self.registry.get(id).map(|ctx| ctx.os_scale)
     }
 
     /// 将统一的 [`unbound_anim::MotionPolicy`] 透传至全部已注册窗口运行时。
@@ -3325,11 +3337,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
             let hud_w = hud_layout
                 .preferred_size
                 .x
-                .min((rect.size.x - 16.0).max(40.0));
+                .min((rect.size.x - 16.0).max(1.0))
+                .min(rect.size.x);
             let hud_h = hud_layout
                 .preferred_size
                 .y
-                .min((rect.size.y - 16.0).max(24.0));
+                .min((rect.size.y - 16.0).max(1.0))
+                .min(rect.size.y);
             let hud_rect = unbound_math::Rect::new(
                 rect.origin.x + 8.0,
                 (rect.max().y - hud_h - 8.0).max(rect.origin.y + 8.0),
@@ -3419,11 +3433,35 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 )
             })
             .collect();
+        let cursor_probe = ScreenRect::new(
+            cursor_screen_physical.x.round() as i32,
+            cursor_screen_physical.y.round() as i32,
+            1,
+            1,
+        );
+        let monitor_scale = if !self.headless_work_areas.is_empty() {
+            let area = self.select_work_area_for_rect(cursor_probe);
+            if area.scale_factor.is_finite() && area.scale_factor > 0.0 {
+                area.scale_factor as f32
+            } else {
+                1.0
+            }
+        } else {
+            self.window_os_scale(source_window).unwrap_or(1.0)
+        };
+        let physical_preferred_size = Vec2::new(
+            layout.preferred_size.x * monitor_scale,
+            layout.preferred_size.y * monitor_scale,
+        );
+        let physical_cursor_offset = Vec2::new(
+            unbound_widgets::DRAG_HUD_CURSOR_OFFSET.x * monitor_scale,
+            unbound_widgets::DRAG_HUD_CURSOR_OFFSET.y * monitor_scale,
+        );
         let placed = unbound_widgets::position_drag_hud_rect(
             cursor_screen_physical,
-            layout.preferred_size,
+            physical_preferred_size,
             &monitor_rects,
-            unbound_widgets::DRAG_HUD_CURSOR_OFFSET,
+            physical_cursor_offset,
         );
         let screen_rect = ScreenRect::new(
             placed.origin.x.round() as i32,
@@ -3941,20 +3979,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
             let _ = self.wake_window_for_cross_drag(old_id, Instant::now());
         }
 
-        let proxy_rect = crate::compute_drag_proxy_rect(
-            route.screen_physical,
-            active.proxy_size,
-            crate::DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
-        );
-        if route.tear_out {
-            self.sync_drag_proxy_ghost_state_with_purpose(
-                source_id,
-                &active.title,
-                proxy_rect,
-                true,
-                GhostPurpose::TearOutPreview,
+        // 工作区标签与整窗跨窗拖拽严禁触发 `GhostPurpose::TearOutPreview` 空壳幽灵窗（ADR-0054 / ADR-0067），
+        // 幽灵代理窗仅保留给 ADR-0105 数据/元素拖拽路径；若存在残留代理则主动隐藏收口。
+        if self.floating_host.drag_proxy().is_some() {
+            let proxy_rect = crate::compute_drag_proxy_rect(
+                route.screen_physical,
+                active.proxy_size,
+                crate::DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
             );
-        } else if self.floating_host.drag_proxy().is_some() {
             self.sync_drag_proxy_ghost_state_with_purpose(
                 source_id,
                 &active.title,
@@ -10582,15 +10614,43 @@ mod tests {
         assert!(coord.drag_proxy_ghost().is_none());
         assert!(coord.take_window_request().is_none());
 
-        // Drag into free space on the left negative-coordinate monitor -> spawns ghost proxy.
+        // 工作区标签拖出到负坐标辅屏自由空间：路由仍标记 tear_out，但严禁拉起 GhostPurpose::TearOutPreview 幽灵窗。
         let tear = coord
             .process_cross_window_drag_move(win_a, Vec2::new(-500.0, 200.0), 1.0 / 60.0)
             .expect("tear out route");
         assert!(tear.tear_out);
+        assert!(
+            coord.take_window_request().is_none(),
+            "workspace tab tear-out must NOT queue GhostPurpose::TearOutPreview"
+        );
+        assert!(coord.drag_proxy_ghost().is_none());
+        assert!(
+            coord
+                .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+                .is_empty()
+        );
+
+        // 结束工作区跨窗拖拽后，验证 ADR-0105 数据拖拽代理（GhostPurpose::DragProxy）仍可跨负坐标屏正常跟随并池化回收。
+        coord
+            .registry_mut()
+            .get_mut(win_a)
+            .unwrap()
+            .runtime
+            .end_cross_window_drag(true);
+        let _ = coord.route_window_commands(win_a);
+
+        coord.sync_drag_proxy_ghost_state_with_purpose(
+            win_a,
+            "Asset.png",
+            ScreenRect::new(-488, 212, 200, 44),
+            true,
+            GhostPurpose::DragProxy,
+        );
         let ghost_req = coord
             .take_window_request()
-            .expect("tear out must queue a ghost drag proxy window");
+            .expect("ADR-0105 data drag must queue GhostPurpose::DragProxy");
         assert_eq!(ghost_req.role, WindowRole::Ghost);
+        assert_eq!(ghost_req.ghost_purpose, Some(GhostPurpose::DragProxy));
         assert!(ghost_req.floating_policy.no_activate);
         assert!(ghost_req.floating_policy.click_through);
         assert!(ghost_req.floating_policy.always_on_top);
@@ -10599,7 +10659,6 @@ mod tests {
             WindowPosition::Physical { x: -488, y: 212 }
         );
 
-        // Register the spawned ghost window and verify it binds and preserves main focus.
         coord.register_headless_floating_window(ghost_id, ghost_req);
         assert_eq!(coord.focused_window_id(), Some(win_a));
         assert_eq!(coord.window_generation(ghost_id), Some(1));
@@ -10609,8 +10668,13 @@ mod tests {
         );
         assert_eq!(coord.window_visible(ghost_id), Some(true));
 
-        // Follow cursor smoothly across negative-coordinate screen without recreating the window.
-        let _ = coord.process_cross_window_drag_move(win_a, Vec2::new(-800.0, 320.0), 1.0 / 60.0);
+        coord.sync_drag_proxy_ghost_state_with_purpose(
+            win_a,
+            "Asset.png",
+            ScreenRect::new(-788, 332, 200, 44),
+            true,
+            GhostPurpose::DragProxy,
+        );
         assert_eq!(coord.window_generation(ghost_id), Some(1));
         assert_eq!(
             coord.outer_bounds(ghost_id),
@@ -10618,23 +10682,7 @@ mod tests {
         );
         assert_eq!(coord.window_visible(ghost_id), Some(true));
 
-        // Returning over window A hides the ghost proxy without destroying it.
-        let back_in = coord
-            .process_cross_window_drag_move(win_a, Vec2::new(150.0, 120.0), 1.0 / 60.0)
-            .expect("back inside window A");
-        assert!(!back_in.tear_out);
-        assert_eq!(back_in.target_window, Some(win_a));
-        assert_eq!(coord.window_visible(ghost_id), Some(false));
-        assert_eq!(coord.window_generation(ghost_id), Some(1));
-
-        // Ending/cancelling the drag automatically closes the ghost proxy window.
-        coord
-            .registry_mut()
-            .get_mut(win_a)
-            .unwrap()
-            .runtime
-            .end_cross_window_drag(true);
-        let _ = coord.route_window_commands(win_a);
+        coord.close_drag_proxy_ghost_window();
         assert!(coord.drag_proxy_ghost().is_none());
         assert_eq!(coord.pooled_drag_proxy_window_id(), Some(ghost_id));
         assert_eq!(coord.window_visible(ghost_id), Some(false));

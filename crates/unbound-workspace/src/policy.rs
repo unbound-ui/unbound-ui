@@ -54,10 +54,6 @@ pub struct DragPolicy {
     pub edge_zone_min_dp: f64,
     /// 边缘停靠热区最大宽度/高度（单位：dp，默认 `120.0`）。
     pub edge_zone_max_dp: f64,
-    /// 副窗停靠悬停驻留确认时长（单位：毫秒，默认 `500`）。
-    pub secondary_dock_dwell_ms: u64,
-    /// 副窗停靠驻留期间允许的指针抖动半径（单位：dp，默认 `12.0`）。
-    pub secondary_dock_jitter_dp: f64,
     /// 外部文件拖拽悬停在标签上自动激活该标签的等待时长（单位：毫秒，默认 `500`）。
     pub file_hover_activate_tab_ms: u64,
     /// 是否启用冻结基准树驱动的实时停靠布局预览（默认 `true`）。
@@ -76,8 +72,6 @@ impl Default for DragPolicy {
             edge_zone_ratio: 0.25,
             edge_zone_min_dp: 48.0,
             edge_zone_max_dp: 120.0,
-            secondary_dock_dwell_ms: 500,
-            secondary_dock_jitter_dp: 12.0,
             file_hover_activate_tab_ms: 500,
             enable_live_layout_preview: true,
             level_reset_distance_dp: 72.0,

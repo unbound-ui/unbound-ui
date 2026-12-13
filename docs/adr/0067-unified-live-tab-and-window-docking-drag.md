@@ -38,6 +38,18 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 4. **嵌套/分屏子树拆窗解包与跨窗递归 ID 重映射**：
    - 拆出槽位建新窗强制校验非空（`Workspace::from_detached_slot` 返回 `Result`），禁止静默生成空窗；整窗与跨窗合并必须递归重映射子树内全部 `NodeId`/`SlotId` 并递归收集叶子 `ContentId` 迁移内容，配合窗口内容容器定高与分屏首帧矩形锁定，彻底根治嵌套/分屏子树拆出白屏。
 
+## 实现约束备忘（2026 收口修订）
+
+1. **`LiveTabDragStep.destroyed_windows` 唯一权威回收契约**：
+   - `LiveTabDragSession::commit()` 在清空内部 `hidden_windows` 之前，统一将所有仍处于隐藏态且非最终 `active_window_id` 的空壳基线源窗与临时拆出窗收集写入 `LiveTabDragStep.destroyed_windows`。
+   - `WorkspaceDragCoordinator::sync_live_tab_drag_step_to_multi_window` 以该字段为唯一真源移除映射并排入 `schedule_deferred_window_close`，禁止在 `unbound-app` 维护平行的隐藏窗口影子集合；同时 `active_source_and_target_windows` 纳入 `live_tab_drag` 的源窗、拆出活窗与试停目标窗，确保看门狗在任一关联窗口意外关闭时可靠回滚。
+2. **混合多屏 DPI 强边界换算（`ScreenPx ↔ LogicalDp`）**：
+   - `unbound-workspace` 内所有几何矩形、坐标点与交互阈值（`36dp` 脱离、`±8dp` 磁吸、`12dp` 滞回、`20dp` `RootEdge`）严格保持纯逻辑 `dp`。
+   - `unbound-app` 桥接层通过 `DragDpiConverter` 按逐显示器/逐窗口真实 `scale_factor` 执行虚拟桌面物理像素与逻辑 `dp` 双向换算，禁止硬编码 `dpi_scale = 1.0` 或直接将逻辑坐标 `.round() as i32` 写入原生窗口位置。
+3. **`WorkspaceWindowShell` 双模式实时拖拽收口**：
+   - `WorkspaceWindowShell` 全面停用旧 3 阶段 `begin_tab_drag`/`update_tab_drag`/`commit_tab_drag`、`GhostPurpose::TearOutPreview` 与壳内 `DragFeedbackHud` 渲染，并统一经 `resolve_title_bar_drag_mode(live_window_count)` 分流标题栏拖拽（废除 `SecondaryTranslucentFollow` 与 `500ms` 驻留）。
+   - 单窗独立模式（`StandaloneSingleWindow`）直通单窗 `LiveTabDragSession`；多窗宿主模式（`MultiWindowHostBridge`）通过 `WorkspaceShellDragCommand` 上抛 `Begin`/`Update`/`Commit`/`Cancel`，由多窗运行期汇聚全量 `LiveWindowEntry` 与 OS Z 序统一驱动并回写 `Workspace`。
+
 ## Considered Options
 
 - **维持 ADR-0054 第 2 条所有标题栏均走 OS 原生移动**：Win32 系统模态 `SC_MOVE` 循环会接管消息泵，导致用户无法将整个窗口拖往另一窗口触发 Dock 合并，故修订为按窗口总数智能分流。

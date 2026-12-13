@@ -85,7 +85,8 @@ pub use crate::workspace_drag::{
 };
 pub use crate::workspace_shell::{
     ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
-    WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    WorkspaceShellConfig, WorkspaceShellDragBridgeMode, WorkspaceShellDragCommand,
+    WorkspaceShellEventOutcome, WorkspaceWindowShell,
 };
 pub use crate::{
     ActiveWindowContentOverlay, AppContext, AppEvent, AppEventSender, AppKey, AppRuntime,

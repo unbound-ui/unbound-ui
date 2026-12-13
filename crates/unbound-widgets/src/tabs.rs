@@ -187,7 +187,16 @@ pub enum TabViewEvent {
         /// 拖拽后索引。
         to_index: usize,
     },
-    /// 标签页拖出主窗边界或撕裂阈值并释放，请求创建独立原生副窗。
+    /// 标签页拖拽指针首次越过 `36dp` 脱离阈值（或窗口边界）瞬间即时触发，供调用方启动实时撕出。
+    TearOffThresholdCrossed {
+        /// 标签页稳定标识。
+        id: u64,
+        /// 标签页当前索引。
+        index: usize,
+        /// 越过脱离阈值瞬间的窗口局部逻辑坐标。
+        pos_logical: Vec2,
+    },
+    /// 标签页拖出主窗边界或撕裂阈值并释放，请求创建独立原生副窗（向后兼容旧交互）。
     TearOffRequested {
         /// 标签页稳定标识。
         id: u64,
@@ -806,7 +815,8 @@ impl TabsDesc {
         None
     }
 
-    /// 处理拖拽移动：更新离窗判定标志，并在标签栏内按水平中心线触发重排事件。
+    /// 处理拖拽移动：越过 `36dp` 脱离阈值瞬间即时发射 [`TabViewEvent::TearOffThresholdCrossed`]，
+    /// 未脱离时在标签栏内按水平中心线触发重排事件。
     pub fn handle_pointer_move(
         &self,
         state: &mut TabsState,
@@ -814,10 +824,20 @@ impl TabsDesc {
         window_bounds_logical: Option<Rect>,
     ) -> Option<TabViewEvent> {
         let mut session = state.dragging?;
+        let was_detached = session.detached;
         session.current_pos = pos;
-        session.detached =
+        let now_detached =
             self.should_tear_off(pos, window_bounds_logical, state.tear_off_threshold);
-        if !session.detached && (pos.x - session.press_pos.x).abs() > 4.0 && self.count() > 1 {
+        session.detached = now_detached;
+        if now_detached && !was_detached {
+            state.dragging = Some(session);
+            return Some(TabViewEvent::TearOffThresholdCrossed {
+                id: session.id,
+                index: session.current_index,
+                pos_logical: pos,
+            });
+        }
+        if !now_detached && (pos.x - session.press_pos.x).abs() > 4.0 && self.count() > 1 {
             let tab_w = self.effective_tab_width().max(1.0);
             let rel_x =
                 (pos.x - (self.rect.origin.x + self.shell_left_inset()) + state.scroll_x).max(0.0);
@@ -2687,7 +2707,7 @@ mod tests {
             desc.handle_pointer_release(&mut state, tab1_center, (100, 50), Some((1200, 900)), 1.5);
         assert!(drop_inside.is_none());
 
-        // 2) 拖出窗口边界并在 1.5x DPI 下释放，稳定触发 TearOffRequested 并换算屏幕物理坐标。
+        // 2) 拖出 36dp 脱离阈值瞬间即时触发 TearOffThresholdCrossed；释放时仍保留 TearOffRequested 兼容。
         let press_ev2 = desc.handle_pointer_press(&mut state, tab0_center);
         assert!(press_ev2.is_some());
         let outside_pos = Vec2::new(220.0, 120.0);
@@ -2696,7 +2716,14 @@ mod tests {
             outside_pos,
             Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
         );
-        assert!(move_out.is_none());
+        assert_eq!(
+            move_out,
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[0].id,
+                index: 0,
+                pos_logical: outside_pos,
+            })
+        );
         assert!(state.dragging.is_some_and(|d| d.detached));
 
         let tear_ev =
@@ -3086,6 +3113,71 @@ mod tests {
         assert_eq!(
             unbound_input::pick(&regions, right_empty).map(|h| h.node),
             Some(tabs_key)
+        );
+    }
+
+    #[test]
+    fn tab_drag_emits_tear_off_threshold_crossed_immediately_at_36dp_and_keeps_release_compat() {
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 480.0, 40.0),
+            &["Tab A", "Tab B", "Tab C"],
+        );
+        let mut state = TabsState::new(0);
+        let win_bounds = Some(Rect::new(0.0, 0.0, 800.0, 600.0));
+
+        let tab1_center = desc.tab_rect(1, 0.0).center();
+        assert!(matches!(
+            desc.handle_pointer_press(&mut state, tab1_center),
+            Some(TabViewEvent::Selected { index: 1, .. })
+        ));
+
+        // 恰好停留在 36dp 阈值边界上（40 + 36 = 76）：不触发脱离事件。
+        let at_edge = Vec2::new(tab1_center.x, desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD);
+        assert_eq!(desc.handle_pointer_move(&mut state, at_edge, win_bounds), None);
+        assert!(state.dragging.is_some_and(|d| !d.detached));
+
+        // 越过 36dp 脱离阈值（40 + 36.5 = 76.5）：瞬间即时发射 TearOffThresholdCrossed。
+        let crossed = Vec2::new(
+            tab1_center.x,
+            desc.rect.max().y + TAB_TEAR_OFF_THRESHOLD + 0.5,
+        );
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, crossed, win_bounds),
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[1].id,
+                index: 1,
+                pos_logical: crossed,
+            })
+        );
+        assert!(state.dragging.is_some_and(|d| d.detached));
+
+        // 持续在阈值外移动不得重复刷屏发射 TearOffThresholdCrossed。
+        let further = Vec2::new(tab1_center.x + 12.0, crossed.y + 24.0);
+        assert_eq!(desc.handle_pointer_move(&mut state, further, win_bounds), None);
+
+        // 拖回阈值内后再次越过阈值，应再次触发 TearOffThresholdCrossed。
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, tab1_center, win_bounds),
+            None
+        );
+        assert!(state.dragging.is_some_and(|d| !d.detached));
+        assert_eq!(
+            desc.handle_pointer_move(&mut state, crossed, win_bounds),
+            Some(TabViewEvent::TearOffThresholdCrossed {
+                id: desc.items[1].id,
+                index: 1,
+                pos_logical: crossed,
+            })
+        );
+
+        // 松手时仍保持 TearOffRequested 兼容事件。
+        assert_eq!(
+            desc.handle_pointer_release(&mut state, crossed, (0, 0), Some((800, 600)), 1.0),
+            Some(TabViewEvent::TearOffRequested {
+                id: desc.items[1].id,
+                index: 1,
+                screen_pos: [crossed.x.round() as i32, crossed.y.round() as i32],
+            })
         );
     }
 }

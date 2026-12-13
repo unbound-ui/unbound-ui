@@ -14,7 +14,7 @@
 //!    - 滚轮及 `↑`/`←`/`↓`/`→` 实时切换嵌套层级并更新胶囊面包屑（超 `72dp` 自动复位）。
 //! 3. **主/副窗标题栏移动分流**：
 //!    - 主窗空白标题区走 OS 原生移动；
-//!    - 副窗走 `~0.55` 半透明跟随 + `12dp` 容差内原地悬停 `500ms` 武装整窗回靠（武装后微调不重置；
+//!    - 副窗保持 `1.0` 不透明整窗跟随，进入目标窗即刻武装整窗回靠；
 //!      单 Tab 副窗自动拆包为单页，多 Tab/分屏副窗自动包成 `Nested` 工作台）。
 //! 4. **`16ms` 异常中断看门狗（[`DragWatchdog`]）**：
 //!    - 覆盖 `Esc`、左键拖动中点击右键取消、`WM_CAPTURECHANGED`、左键物理松手补漏、
@@ -27,8 +27,8 @@ use rustc_hash::FxHashMap;
 use unbound_anim::{MotionPolicy, MotionToken, Tween};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
-    GhostPurpose, NativePlatformDragProbe, PlatformDragProbe, ScreenRect, WindowConfig,
-    WindowId as PlatformWindowId, WindowLaunchToken, WindowRole, ZOrderHitTarget,
+    GhostPurpose, MonitorWorkArea, NativePlatformDragProbe, PlatformDragProbe, ScreenRect,
+    WindowConfig, WindowId as PlatformWindowId, WindowLaunchToken, WindowRole, ZOrderHitTarget,
     ZOrderProbeFilter,
 };
 use unbound_theme::Token;
@@ -60,6 +60,436 @@ pub const DEFAULT_PREVIEW_BORDER_WIDTH_DP: f32 = 1.5;
 
 /// 异常中断看门狗默认轮询周期（`16ms`）。
 pub const DEFAULT_WATCHDOG_INTERVAL_MS: u64 = 16;
+
+/// 将任意 DPI 缩放系数规范化至安全区间 `[0.5, 4.0]`（非有限或非正值回落为 `1.0`）。
+#[inline]
+fn sanitize_dpi_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale.clamp(0.5, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// 单个显示器的物理屏幕坐标与统一逻辑桌面坐标（dp）之间的双向映射记录。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MonitorDpiMapping {
+    /// 显示器完整物理像素边界（`ScreenPx`）。
+    pub physical_bounds: ScreenRect,
+    /// 显示器在统一逻辑桌面坐标系中的连续无重叠边界（`LogicalDp`）。
+    pub logical_bounds: LayoutRect,
+    /// 显示器有效 DPI 缩放系数（支持 `1.0` / `1.25` / `1.5` / `2.0` 等任意混合缩放）。
+    pub scale_factor: f64,
+    /// 是否为主显示器。
+    pub is_primary: bool,
+}
+
+/// 应用层多窗拖拽桥接使用的逐显示器与逐窗口 `ScreenPx ↔ LogicalDp` 显式换算器。
+///
+/// 保持 `unbound-workspace` 内部严格为纯逻辑 `dp` 坐标，在所有进出平台外框定位、
+/// 建窗初始位置与跨屏光标桥接的边界处执行显式换算，消除混合 DPI（如 `100% + 200%`）
+/// 跨屏拼接时的坐标断层与取整漂移。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragDpiConverter {
+    monitors: Vec<MonitorDpiMapping>,
+    window_scales: FxHashMap<WorkspaceWindowId, f64>,
+    fallback_scale: f64,
+}
+
+impl Default for DragDpiConverter {
+    fn default() -> Self {
+        Self::from_uniform_scale(1.0)
+    }
+}
+
+impl DragDpiConverter {
+    /// 使用全局统一缩放系数构造换算器（适用于单屏或无显示器拓扑信息的无头场景）。
+    #[must_use]
+    pub fn from_uniform_scale(scale: f64) -> Self {
+        Self {
+            monitors: Vec::new(),
+            window_scales: FxHashMap::default(),
+            fallback_scale: sanitize_dpi_scale(scale),
+        }
+    }
+
+    /// 根据平台多显示器物理边界与逐屏 DPI 缩放构造无缝拼接的双向坐标换算器。
+    #[must_use]
+    pub fn from_monitors(monitors: &[MonitorWorkArea]) -> Self {
+        if monitors.is_empty() {
+            return Self::default();
+        }
+        let n = monitors.len();
+        let primary_idx = monitors.iter().position(|m| m.is_primary).unwrap_or(0);
+        let mut placed: Vec<Option<MonitorDpiMapping>> = vec![None; n];
+
+        let primary = monitors[primary_idx];
+        let p_scale = sanitize_dpi_scale(primary.scale_factor);
+        let p_pb = primary.monitor_bounds;
+        let p_lb = LayoutRect::new(
+            f64::from(p_pb.x) / p_scale,
+            f64::from(p_pb.y) / p_scale,
+            f64::from(p_pb.width.max(1)) / p_scale,
+            f64::from(p_pb.height.max(1)) / p_scale,
+        );
+        placed[primary_idx] = Some(MonitorDpiMapping {
+            physical_bounds: p_pb,
+            logical_bounds: p_lb,
+            scale_factor: p_scale,
+            is_primary: primary.is_primary,
+        });
+
+        // 从主屏出发按物理接缝 BFS 排列相邻显示器，保证跨屏边界连续无重叠。
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(primary_idx);
+        const SEAM_TOLERANCE_PX: i64 = 2;
+
+        while let Some(anchor_idx) = queue.pop_front() {
+            let Some(anchor) = placed[anchor_idx] else {
+                continue;
+            };
+            let a_pb = anchor.physical_bounds;
+            let a_lb = anchor.logical_bounds;
+            let a_left = i64::from(a_pb.x);
+            let a_right = a_left + i64::from(a_pb.width.max(1));
+            let a_top = i64::from(a_pb.y);
+            let a_bottom = a_top + i64::from(a_pb.height.max(1));
+
+            for (idx, mon) in monitors.iter().enumerate() {
+                if placed[idx].is_some() {
+                    continue;
+                }
+                let m_pb = mon.monitor_bounds;
+                let m_scale = sanitize_dpi_scale(mon.scale_factor);
+                let m_lw = f64::from(m_pb.width.max(1)) / m_scale;
+                let m_lh = f64::from(m_pb.height.max(1)) / m_scale;
+                let m_left = i64::from(m_pb.x);
+                let m_right = m_left + i64::from(m_pb.width.max(1));
+                let m_top = i64::from(m_pb.y);
+                let m_bottom = m_top + i64::from(m_pb.height.max(1));
+
+                let y_overlap = m_top < a_bottom && m_bottom > a_top;
+                let x_overlap = m_left < a_right && m_right > a_left;
+
+                let logical_origin = if y_overlap && (m_left - a_right).abs() <= SEAM_TOLERANCE_PX {
+                    Some((
+                        a_lb.x + a_lb.width,
+                        a_lb.y + (m_top - a_top) as f64 / anchor.scale_factor,
+                    ))
+                } else if y_overlap && (m_right - a_left).abs() <= SEAM_TOLERANCE_PX {
+                    Some((
+                        a_lb.x - m_lw,
+                        a_lb.y + (m_top - a_top) as f64 / anchor.scale_factor,
+                    ))
+                } else if x_overlap && (m_top - a_bottom).abs() <= SEAM_TOLERANCE_PX {
+                    Some((
+                        a_lb.x + (m_left - a_left) as f64 / anchor.scale_factor,
+                        a_lb.y + a_lb.height,
+                    ))
+                } else if x_overlap && (m_bottom - a_top).abs() <= SEAM_TOLERANCE_PX {
+                    Some((
+                        a_lb.x + (m_left - a_left) as f64 / anchor.scale_factor,
+                        a_lb.y - m_lh,
+                    ))
+                } else {
+                    None
+                };
+
+                if let Some((lx, ly)) = logical_origin {
+                    placed[idx] = Some(MonitorDpiMapping {
+                        physical_bounds: m_pb,
+                        logical_bounds: LayoutRect::new(lx, ly, m_lw, m_lh),
+                        scale_factor: m_scale,
+                        is_primary: mon.is_primary,
+                    });
+                    queue.push_back(idx);
+                }
+            }
+        }
+
+        // 未与主屏连通的孤立显示器按主屏缩放相对偏移兜底放置。
+        let mut mappings = Vec::with_capacity(n);
+        for (idx, mon) in monitors.iter().enumerate() {
+            if let Some(mapping) = placed[idx] {
+                mappings.push(mapping);
+            } else {
+                let m_pb = mon.monitor_bounds;
+                let m_scale = sanitize_dpi_scale(mon.scale_factor);
+                let lx = p_lb.x + (f64::from(m_pb.x) - f64::from(p_pb.x)) / p_scale;
+                let ly = p_lb.y + (f64::from(m_pb.y) - f64::from(p_pb.y)) / p_scale;
+                mappings.push(MonitorDpiMapping {
+                    physical_bounds: m_pb,
+                    logical_bounds: LayoutRect::new(
+                        lx,
+                        ly,
+                        f64::from(m_pb.width.max(1)) / m_scale,
+                        f64::from(m_pb.height.max(1)) / m_scale,
+                    ),
+                    scale_factor: m_scale,
+                    is_primary: mon.is_primary,
+                });
+            }
+        }
+
+        Self {
+            monitors: mappings,
+            window_scales: FxHashMap::default(),
+            fallback_scale: p_scale,
+        }
+    }
+
+    /// 绑定指定工作区窗口的 DPI 缩放系数（供无多屏拓扑信息时的逐窗口换算回落）。
+    #[must_use]
+    pub fn with_window_scale(mut self, window_id: WorkspaceWindowId, scale: f64) -> Self {
+        self.set_window_scale(window_id, scale);
+        self
+    }
+
+    /// 更新指定工作区窗口的 DPI 缩放系数。
+    pub fn set_window_scale(&mut self, window_id: WorkspaceWindowId, scale: f64) {
+        self.window_scales
+            .insert(window_id, sanitize_dpi_scale(scale));
+    }
+
+    /// 返回当前全部显示器映射表。
+    #[must_use]
+    pub fn monitors(&self) -> &[MonitorDpiMapping] {
+        &self.monitors
+    }
+
+    fn select_monitor_for_screen_px(&self, pt: Point2D) -> Option<&MonitorDpiMapping> {
+        if self.monitors.is_empty() {
+            return None;
+        }
+        if let Some(hit) = self.monitors.iter().find(|m| {
+            let b = m.physical_bounds;
+            pt.x >= f64::from(b.x)
+                && pt.x < f64::from(b.x) + f64::from(b.width.max(1))
+                && pt.y >= f64::from(b.y)
+                && pt.y < f64::from(b.y) + f64::from(b.height.max(1))
+        }) {
+            return Some(hit);
+        }
+        self.monitors.iter().min_by(|a, b| {
+            let dist_sq = |m: &MonitorDpiMapping| {
+                let r = m.physical_bounds;
+                let min_x = f64::from(r.x);
+                let max_x = min_x + f64::from(r.width.max(1));
+                let min_y = f64::from(r.y);
+                let max_y = min_y + f64::from(r.height.max(1));
+                let dx = if pt.x < min_x {
+                    min_x - pt.x
+                } else if pt.x > max_x {
+                    pt.x - max_x
+                } else {
+                    0.0
+                };
+                let dy = if pt.y < min_y {
+                    min_y - pt.y
+                } else if pt.y > max_y {
+                    pt.y - max_y
+                } else {
+                    0.0
+                };
+                dx * dx + dy * dy
+            };
+            dist_sq(a).total_cmp(&dist_sq(b))
+        })
+    }
+
+    fn select_monitor_for_logical_dp(&self, pt: Point2D) -> Option<&MonitorDpiMapping> {
+        if self.monitors.is_empty() {
+            return None;
+        }
+        if let Some(hit) = self.monitors.iter().find(|m| {
+            let r = m.logical_bounds;
+            pt.x >= r.x && pt.x < r.x + r.width && pt.y >= r.y && pt.y < r.y + r.height
+        }) {
+            return Some(hit);
+        }
+        self.monitors.iter().min_by(|a, b| {
+            let dist_sq = |m: &MonitorDpiMapping| {
+                let r = m.logical_bounds;
+                let dx = if pt.x < r.x {
+                    r.x - pt.x
+                } else if pt.x > r.x + r.width {
+                    pt.x - (r.x + r.width)
+                } else {
+                    0.0
+                };
+                let dy = if pt.y < r.y {
+                    r.y - pt.y
+                } else if pt.y > r.y + r.height {
+                    pt.y - (r.y + r.height)
+                } else {
+                    0.0
+                };
+                dx * dx + dy * dy
+            };
+            dist_sq(a).total_cmp(&dist_sq(b))
+        })
+    }
+
+    /// 查询物理屏幕坐标点所在显示器的有效 DPI 缩放系数。
+    #[must_use]
+    pub fn scale_for_screen_px(&self, screen_px: Point2D) -> f64 {
+        self.select_monitor_for_screen_px(screen_px)
+            .map_or(self.fallback_scale, |m| m.scale_factor)
+    }
+
+    /// 查询逻辑坐标点所在显示器的有效 DPI 缩放系数。
+    #[must_use]
+    pub fn scale_for_logical_dp(&self, logical_dp: Point2D) -> f64 {
+        self.select_monitor_for_logical_dp(logical_dp)
+            .map_or(self.fallback_scale, |m| m.scale_factor)
+    }
+
+    /// 将屏幕物理像素点（`ScreenPx`）显式换算为统一逻辑桌面坐标（`LogicalDp`）。
+    #[must_use]
+    pub fn screen_px_to_logical_dp(&self, screen_px: Point2D) -> Point2D {
+        if let Some(mon) = self.select_monitor_for_screen_px(screen_px) {
+            Point2D::new(
+                mon.logical_bounds.x
+                    + (screen_px.x - f64::from(mon.physical_bounds.x)) / mon.scale_factor,
+                mon.logical_bounds.y
+                    + (screen_px.y - f64::from(mon.physical_bounds.y)) / mon.scale_factor,
+            )
+        } else {
+            Point2D::new(
+                screen_px.x / self.fallback_scale,
+                screen_px.y / self.fallback_scale,
+            )
+        }
+    }
+
+    /// 将统一逻辑桌面坐标（`LogicalDp`）显式换算为屏幕物理像素点（`ScreenPx`）。
+    #[must_use]
+    pub fn logical_dp_to_screen_px(&self, logical_dp: Point2D) -> Point2D {
+        if let Some(mon) = self.select_monitor_for_logical_dp(logical_dp) {
+            Point2D::new(
+                f64::from(mon.physical_bounds.x)
+                    + (logical_dp.x - mon.logical_bounds.x) * mon.scale_factor,
+                f64::from(mon.physical_bounds.y)
+                    + (logical_dp.y - mon.logical_bounds.y) * mon.scale_factor,
+            )
+        } else {
+            Point2D::new(
+                logical_dp.x * self.fallback_scale,
+                logical_dp.y * self.fallback_scale,
+            )
+        }
+    }
+
+    /// 将屏幕物理像素外框矩形（`ScreenRect`）显式换算为统一逻辑桌面矩形（`LayoutRect`）。
+    #[must_use]
+    pub fn screen_rect_to_logical_rect(&self, rect: ScreenRect) -> LayoutRect {
+        let center = Point2D::new(
+            f64::from(rect.x) + f64::from(rect.width) * 0.5,
+            f64::from(rect.y) + f64::from(rect.height) * 0.5,
+        );
+        if let Some(mon) = self.select_monitor_for_screen_px(center) {
+            LayoutRect::new(
+                mon.logical_bounds.x
+                    + (f64::from(rect.x) - f64::from(mon.physical_bounds.x)) / mon.scale_factor,
+                mon.logical_bounds.y
+                    + (f64::from(rect.y) - f64::from(mon.physical_bounds.y)) / mon.scale_factor,
+                f64::from(rect.width) / mon.scale_factor,
+                f64::from(rect.height) / mon.scale_factor,
+            )
+        } else {
+            LayoutRect::new(
+                f64::from(rect.x) / self.fallback_scale,
+                f64::from(rect.y) / self.fallback_scale,
+                f64::from(rect.width) / self.fallback_scale,
+                f64::from(rect.height) / self.fallback_scale,
+            )
+        }
+    }
+
+    /// 将统一逻辑桌面矩形（`LayoutRect`）显式换算为平台物理像素外框（`ScreenRect`）。
+    ///
+    /// 按矩形中心点定位目标显示器并以该显示器单一缩放比换算整窗原点与尺寸，
+    /// 保证跨屏接缝处窗口外框与光标抓握偏移误差恒定 `<= 1px`。
+    #[must_use]
+    pub fn logical_rect_to_screen_rect(&self, rect: LayoutRect) -> ScreenRect {
+        self.logical_rect_to_screen_rect_for_window(None, rect)
+    }
+
+    /// 结合可选窗口标识将统一逻辑桌面矩形换算为平台物理像素外框（多屏拓扑优先，单屏/无头按逐窗缩放回落）。
+    #[must_use]
+    pub fn logical_rect_to_screen_rect_for_window(
+        &self,
+        window_id: Option<WorkspaceWindowId>,
+        rect: LayoutRect,
+    ) -> ScreenRect {
+        let center = Point2D::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+        if let Some(mon) = self.select_monitor_for_logical_dp(center) {
+            let x = f64::from(mon.physical_bounds.x)
+                + (rect.x - mon.logical_bounds.x) * mon.scale_factor;
+            let y = f64::from(mon.physical_bounds.y)
+                + (rect.y - mon.logical_bounds.y) * mon.scale_factor;
+            let w = (rect.width * mon.scale_factor).round().max(1.0) as u32;
+            let h = (rect.height * mon.scale_factor).round().max(1.0) as u32;
+            ScreenRect::new(x.round() as i32, y.round() as i32, w, h)
+        } else {
+            let scale = window_id
+                .and_then(|id| self.window_scales.get(&id).copied())
+                .unwrap_or(self.fallback_scale);
+            ScreenRect::new(
+                (rect.x * scale).round() as i32,
+                (rect.y * scale).round() as i32,
+                (rect.width * scale).round().max(1.0) as u32,
+                (rect.height * scale).round().max(1.0) as u32,
+            )
+        }
+    }
+}
+
+/// 从 [`MultiWindowCoordinator`] 构造当前帧有效的混合 DPI 坐标换算器。
+///
+/// 当真实桌面未注入 `headless_work_areas` 时，优先采用 `preferred_window` 的真实缩放系数，
+/// 其次按最小 `WorkspaceWindowId` 确定性回退（杜绝 `FxHashMap` 遍历随机性），并为尚未注册的
+/// `new_window_id` 显式绑定该缩放系数。
+fn build_dpi_converter_from_coordinator<A: Application>(
+    coordinator: &MultiWindowCoordinator<A>,
+    window_map: &FxHashMap<WorkspaceWindowId, PlatformWindowId>,
+    preferred_window: Option<WorkspaceWindowId>,
+    new_window_id: Option<WorkspaceWindowId>,
+) -> DragDpiConverter {
+    let monitors = coordinator.headless_work_areas();
+    let fallback_scale = preferred_window
+        .and_then(|wid| window_map.get(&wid).copied())
+        .and_then(|plat_id| coordinator.window_os_scale(plat_id))
+        .or_else(|| {
+            window_map
+                .iter()
+                .filter_map(|(&ws_id, &plat_id)| {
+                    coordinator
+                        .window_os_scale(plat_id)
+                        .map(|scale| (ws_id.raw(), scale))
+                })
+                .min_by_key(|(raw_id, _)| *raw_id)
+                .map(|(_, scale)| scale)
+        })
+        .map_or(1.0, f64::from);
+    let mut converter = if !monitors.is_empty() {
+        DragDpiConverter::from_monitors(monitors)
+    } else {
+        DragDpiConverter::from_uniform_scale(fallback_scale)
+    };
+    for (&ws_id, &plat_id) in window_map {
+        if let Some(scale) = coordinator.window_os_scale(plat_id) {
+            converter.set_window_scale(ws_id, f64::from(scale));
+        }
+    }
+    if let Some(new_ws_id) = new_window_id
+        && !window_map.contains_key(&new_ws_id)
+        && monitors.is_empty()
+    {
+        converter.set_window_scale(new_ws_id, fallback_scale);
+    }
+    converter
+}
 
 /// 自由空间 `TearOutPreview` 默认等大轮廓尺寸（宽 × 高，逻辑像素）。
 pub const DEFAULT_TEAR_OUT_PREVIEW_SIZE: (f64, f64) = (960.0, 640.0);
@@ -111,9 +541,9 @@ pub enum DragUpgradeMode {
         window_id: WorkspaceWindowId,
         /// 窗口目标左上角逻辑坐标（dp）。
         target_origin: Point2D,
-        /// 是否为副窗（副窗启用 `0.55` 半透明跟随与 `500ms / 12dp` 悬停回靠）。
+        /// 是否为副窗（副窗保持 `1.0` 不透明整窗跟随并支持进入目标窗即刻回靠）。
         is_secondary: bool,
-        /// 当前窗口拖动不透明度（主窗 `1.0`，副窗 `0.55`）。
+        /// 当前窗口拖动不透明度（主窗与副窗均默认 `1.0`）。
         opacity: f32,
         /// 副窗整窗回靠是否已通过 `500ms / 12dp` 驻留武装。
         dock_armed: bool,
@@ -279,7 +709,7 @@ pub enum TabDragPhase {
         window_id: WorkspaceWindowId,
         /// 窗口目标左上角逻辑坐标（dp）。
         target_origin: Point2D,
-        /// 当前窗口拖动不透明度（主窗 `1.0`，副窗 `0.55`）。
+        /// 当前窗口拖动不透明度（主窗与副窗均默认 `1.0`）。
         opacity: f32,
         /// 副窗整窗回靠是否已通过 `500ms / 12dp` 驻留武装。
         dock_armed: bool,
@@ -355,16 +785,13 @@ pub struct GhostWindowDirective {
     pub snapshot: Option<TearOutFrameSnapshot>,
 }
 
-/// 主窗与副窗标题栏空白区拖动的分流结论。
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// 标题栏空白区拖动的分流结论（与 [`crate::resolve_title_bar_drag_mode`] 唯一真源对齐）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TitleBarDragAction {
-    /// 主窗口空白标题区：交由 OS 原生移动，保留系统贴边分屏与 Snap Layout。
+    /// 仅存单个存活工作区窗口（`live_window_count <= 1`）：交由 OS 原生移动，保留系统贴边分屏与 Snap Layout。
     OsNativeMove,
-    /// 副窗口空白标题区：走半透明自绘跟随与 `500ms / 12dp` 防抖整窗回靠。
-    SecondaryTranslucentFollow {
-        /// 副窗拖动期间的不透明度（默认 `0.55`）。
-        opacity: f32,
-    },
+    /// 存在多个存活工作区窗口（`live_window_count >= 2`）：走 100% 不透明整窗停靠拖拽（ADR-0067）。
+    WholeWindowDockDrag,
 }
 
 /// 跨窗迁移或自由空间撕出成窗时发出的 `SlotTransfer` 请求。
@@ -734,7 +1161,7 @@ pub struct DragCoordinatorUpdate {
     pub layout_recomputed: bool,
     /// 自本次拖拽开始以来的累计 `simulate_drop` 重算次数。
     pub recompute_count: u64,
-    /// 副窗拖动期间的不透明度（未拖动副窗时为 `1.0`，副窗拖动中为 `0.55`）。
+    /// 副窗拖动期间的不透明度（ADR-0067：默认全程 `1.0` 不透明跟随）。
     pub secondary_window_opacity: f32,
     /// 副窗整窗回靠防抖是否已武装。
     pub secondary_dock_armed: bool,
@@ -937,9 +1364,6 @@ struct ActiveTabDragSession {
     predicted_layout: Option<(WorkspaceWindowId, LayoutNode)>,
     recompute_count: u64,
     left_strip_band: bool,
-    upgrade_dwell_target: Option<WorkspaceWindowId>,
-    upgrade_dwell_anchor: Point2D,
-    upgrade_dwell_elapsed_ms: u64,
     upgrade_dock_armed: bool,
 }
 
@@ -957,10 +1381,6 @@ struct ActiveSecondaryWindowDragSession {
     other_windows: FxHashMap<WorkspaceWindowId, WorkspaceWindowDescriptor>,
     dock_session: DockSession,
     dwell_target_window: Option<WorkspaceWindowId>,
-    dwell_anchor: Point2D,
-    dwell_elapsed_ms: u64,
-    dwell_threshold_ms: u64,
-    dwell_jitter_dp: f64,
     armed: bool,
     last_hit: Option<EvaluatedDockCandidate>,
     predicted_layout: Option<(WorkspaceWindowId, LayoutNode)>,
@@ -994,6 +1414,7 @@ pub struct WorkspaceDragCoordinator {
     tab_drag: Option<ActiveTabDragSession>,
     live_tab_drag: Option<LiveTabDragSession>,
     last_live_rollback: Option<LiveTabDragStep>,
+    last_live_windows: Vec<LiveWindowEntry>,
     window_drag: Option<ActiveSecondaryWindowDragSession>,
     split_resize: Option<ActiveSplitResizeSession>,
     animator: LayoutPreviewAnimator,
@@ -1050,6 +1471,7 @@ impl WorkspaceDragCoordinator {
             tab_drag: None,
             live_tab_drag: None,
             last_live_rollback: None,
+            last_live_windows: Vec::new(),
             window_drag: None,
             split_resize: None,
             animator: LayoutPreviewAnimator::default(),
@@ -1431,9 +1853,6 @@ impl WorkspaceDragCoordinator {
             predicted_layout: None,
             recompute_count: 0,
             left_strip_band: false,
-            upgrade_dwell_target: None,
-            upgrade_dwell_anchor: params.current_cursor,
-            upgrade_dwell_elapsed_ms: 0,
             upgrade_dock_armed: false,
         });
 
@@ -1704,9 +2123,9 @@ impl WorkspaceDragCoordinator {
         }
     }
 
-    /// 发起标题栏空白区拖拽并按主/副窗自动分流：
-    /// - 主窗口直接返回 [`TitleBarDragAction::OsNativeMove`]；
-    /// - 副窗口进入 `0.55` 半透明跟随 + `500ms / 12dp` 防抖整窗回靠会话。
+    /// 发起标题栏空白区拖拽并按 [`crate::resolve_title_bar_drag_mode`] 唯一真源自动分流：
+    /// - 仅存单窗（`windows.len() <= 1`）直接返回 [`TitleBarDragAction::OsNativeMove`]；
+    /// - 多窗场景（`windows.len() >= 2`）进入 100% 不透明整窗停靠拖拽会话（ADR-0067）。
     pub fn begin_window_drag(
         &mut self,
         params: WindowDragStartParams,
@@ -1719,8 +2138,8 @@ impl WorkspaceDragCoordinator {
                 params.source_window,
             ))?;
 
-        // 主窗口空白标题区交由 OS 原生移动，保留 Aero Snap / Snap Layout。
-        if source_desc.is_main_window {
+        // 单窗空白标题区交由 OS 原生移动，保留 Aero Snap / Snap Layout；多窗统一走软件整窗停靠拖拽。
+        if !crate::resolve_title_bar_drag_mode(windows.len()).uses_software_drag() {
             return Ok(TitleBarDragAction::OsNativeMove);
         }
 
@@ -1739,8 +2158,6 @@ impl WorkspaceDragCoordinator {
             params.cursor.x - source_bounds.x,
             params.cursor.y - source_bounds.y,
         );
-        let dwell_threshold_ms = source_workspace.policy().drag.secondary_dock_dwell_ms;
-        let dwell_jitter_dp = source_workspace.policy().drag.secondary_dock_jitter_dp;
 
         // 仅将除被拖动副窗外的其他存活窗口冻结进命中快照。
         let mut other_snaps = Vec::new();
@@ -1780,22 +2197,16 @@ impl WorkspaceDragCoordinator {
             other_windows: other_map,
             dock_session,
             dwell_target_window: None,
-            dwell_anchor: params.cursor,
-            dwell_elapsed_ms: 0,
-            dwell_threshold_ms,
-            dwell_jitter_dp,
             armed: false,
             last_hit: None,
             predicted_layout: None,
             recompute_count: 0,
         });
 
-        Ok(TitleBarDragAction::SecondaryTranslucentFollow {
-            opacity: DEFAULT_SECONDARY_DRAG_OPACITY,
-        })
+        Ok(TitleBarDragAction::WholeWindowDockDrag)
     }
 
-    /// 推进副窗半透明跟随与 `500ms / 12dp` 防抖回靠状态机（武装后微调绝不重置）。
+    /// 推进整窗拖拽与实时回靠状态机（已移除旧 `500ms / 12dp` 驻留门控，进入目标窗即刻响应）。
     pub fn update_window_drag(
         &mut self,
         cursor: Point2D,
@@ -1845,8 +2256,6 @@ impl WorkspaceDragCoordinator {
             None => {
                 // 移出所有目标窗口：解除回靠武装并清空预览。
                 session.dwell_target_window = None;
-                session.dwell_anchor = cursor;
-                session.dwell_elapsed_ms = 0;
                 session.armed = false;
                 session.last_hit = None;
                 session.predicted_layout = None;
@@ -1869,45 +2278,10 @@ impl WorkspaceDragCoordinator {
                 });
             }
             Some(target_win) => {
-                if !session.armed {
-                    if session.dwell_target_window != Some(target_win) {
-                        session.dwell_target_window = Some(target_win);
-                        session.dwell_anchor = cursor;
-                        session.dwell_elapsed_ms = 0;
-                    } else if cursor.distance_to(session.dwell_anchor) > session.dwell_jitter_dp {
-                        // 未武装前超出 12dp 容差：重置防抖计时器。
-                        session.dwell_anchor = cursor;
-                        session.dwell_elapsed_ms = 0;
-                    } else {
-                        session.dwell_elapsed_ms = session.dwell_elapsed_ms.saturating_add(dt_ms);
-                        if session.dwell_elapsed_ms >= session.dwell_threshold_ms {
-                            session.armed = true;
-                        }
-                    }
-                } else if session.dwell_target_window != Some(target_win) {
-                    // 跨入另一目标窗口时切换目标窗口并保持武装状态，便于平滑微调。
-                    session.dwell_target_window = Some(target_win);
-                }
+                // 已移除旧 500ms / 12dp 驻留门控：指针落入目标窗口立即武装回靠。
+                session.dwell_target_window = Some(target_win);
+                session.armed = true;
             }
-        }
-
-        if !session.armed {
-            // 尚未满 500ms 驻留：静默隐藏预览，零闪烁、零重算。
-            self.last_live_preview = None;
-            self.last_ghost_directive = None;
-            return Some(DragCoordinatorUpdate {
-                active_drag: self.arbitrator.active(),
-                tab_phase: None,
-                live_preview: None,
-                ghost_directive: None,
-                breadcrumb: None,
-                layout_recomputed: false,
-                recompute_count: session.recompute_count,
-                secondary_window_opacity: session.opacity,
-                secondary_dock_armed: false,
-                hover_preview_suppressed: true,
-                upgrade_mode: DragUpgradeMode::None,
-            });
         }
 
         // 已武装整窗回靠：基于冻结快照与 OS Z 序提示计算停靠候选并按需运行预测。
@@ -2086,7 +2460,18 @@ impl WorkspaceDragCoordinator {
         if !active.is_active() {
             return WatchdogVerdict::KeepAlive;
         }
-        let (source_window, target_window) = self.active_source_and_target_windows();
+        let (source_window, mut target_window) = self.active_source_and_target_windows();
+        // 实时拖拽会话可能同时关联源窗、拆出活窗与试停目标窗三个窗口，任一意外关闭均触发原子回滚。
+        if let Some(closed_id) = input.closed_window
+            && self
+                .live_tab_drag_watched_windows()
+                .into_iter()
+                .flatten()
+                .any(|w| w == closed_id)
+            && source_window != Some(closed_id)
+        {
+            target_window = Some(closed_id);
+        }
         let verdict = self
             .watchdog
             .poll(active, source_window, target_window, input);
@@ -2116,12 +2501,15 @@ impl WorkspaceDragCoordinator {
             coordinator.clear_drag_feedback_hud();
             return;
         }
-        let screen_rect = ScreenRect::new(
-            directive.rect.x.round() as i32,
-            directive.rect.y.round() as i32,
-            directive.rect.width.round().max(1.0) as u32,
-            directive.rect.height.round().max(1.0) as u32,
-        );
+        let converter = if !coordinator.headless_work_areas().is_empty() {
+            DragDpiConverter::from_monitors(coordinator.headless_work_areas())
+        } else {
+            let scale = coordinator
+                .window_os_scale(source_window)
+                .map_or(1.0, f64::from);
+            DragDpiConverter::from_uniform_scale(scale)
+        };
+        let screen_rect = converter.logical_rect_to_screen_rect(directive.rect);
         coordinator.set_active_drag_hud(directive.hud_spec.clone());
         coordinator.set_active_tear_out_snapshot(directive.snapshot.clone());
         coordinator.sync_drag_proxy_ghost_state_with_purpose(
@@ -2186,6 +2574,7 @@ impl WorkspaceDragCoordinator {
         self.last_live_preview = None;
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
+        self.last_live_windows.clear();
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
         Ok(initial_phase)
@@ -2252,6 +2641,7 @@ impl WorkspaceDragCoordinator {
         self.last_live_preview = None;
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
+        self.last_live_windows.clear();
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
         Ok(initial_phase)
@@ -2348,7 +2738,23 @@ impl WorkspaceDragCoordinator {
         let _ = self.arbitrator.force_cancel();
         self.watchdog.disarm();
         self.last_ghost_directive = None;
-        session.commit().ok()
+        let step = session.commit().ok()?;
+        self.last_live_windows = session.windows().to_vec();
+        Some(step)
+    }
+
+    /// 正常松手提交浏览器式实时 Tab 拖拽并返回提交后的全部存活窗口快照（供多窗宿主回写 `Workspace`）。
+    pub fn commit_live_tab_drag_with_windows(
+        &mut self,
+    ) -> Option<(LiveTabDragStep, Vec<LiveWindowEntry>)> {
+        let step = self.commit_live_tab_drag()?;
+        let windows = std::mem::take(&mut self.last_live_windows);
+        Some((step, windows))
+    }
+
+    /// 取出最近一次实时 Tab 拖拽提交或回滚后的窗口快照列表（供单窗壳层与多窗宿主回写 `Workspace`）。
+    pub fn take_last_live_windows(&mut self) -> Vec<LiveWindowEntry> {
+        std::mem::take(&mut self.last_live_windows)
     }
 
     /// 主动取消浏览器式实时 Tab 拖拽并原子回滚到起拖前完整多窗拓扑快照。
@@ -2401,13 +2807,15 @@ impl WorkspaceDragCoordinator {
         self.live_tab_drag.is_some()
     }
 
-    /// 浏览器模式标题栏空白区拖动分流：主窗与副窗统一交由 OS 原生移动，保留系统贴边分屏（ADR-0054）。
+    /// 标题栏空白区拖动分流：统一委托 [`crate::resolve_title_bar_drag_mode`] 唯一真源
+    ///（单窗交由 OS 原生移动，多窗走不透明整窗停靠拖拽）。
     #[must_use]
     pub const fn begin_titlebar_blank_drag(
         &self,
         _source_window: WorkspaceWindowId,
-    ) -> TitleBarDragAction {
-        TitleBarDragAction::OsNativeMove
+        live_window_count: usize,
+    ) -> crate::MultiWindowTitleBarDragMode {
+        crate::resolve_title_bar_drag_mode(live_window_count)
     }
 
     /// 查询当前实时 Tab 拖拽会话中暂隐藏挂起待复用的临时原生窗口 ID。
@@ -2458,6 +2866,18 @@ impl WorkspaceDragCoordinator {
             window_map,
             make_window_config,
         );
+        // 权威消费状态机提交后导出的待销毁隐藏窗口集合，彻底回收隐形窗口与 Swapchain。
+        for ws_win_id in &step.destroyed_windows {
+            if let Some(plat_id) = window_map.remove(ws_win_id) {
+                if let Some(hwnd) = coordinator.window_hwnd(plat_id) {
+                    self.excluded_native_handles.retain(|&h| h != hwnd);
+                }
+                if self.hidden_temp_window_id == Some(plat_id) {
+                    self.hidden_temp_window_id = None;
+                }
+                let _ = coordinator.schedule_deferred_window_close(plat_id);
+            }
+        }
         if matches!(
             step.action,
             LiveTabDragAction::CommittedInPlace { .. }
@@ -2479,12 +2899,23 @@ impl WorkspaceDragCoordinator {
         coordinator.clear_drag_feedback_hud();
         match action {
             LiveTabDragAction::DetachedToNewLiveWindow {
+                source_window,
                 new_window_id,
                 new_window_bounds,
                 ..
             } => {
-                let x = new_window_bounds.x.round() as i32;
-                let y = new_window_bounds.y.round() as i32;
+                let converter = build_dpi_converter_from_coordinator(
+                    coordinator,
+                    window_map,
+                    Some(*source_window),
+                    Some(*new_window_id),
+                );
+                let screen_rect = converter.logical_rect_to_screen_rect_for_window(
+                    Some(*new_window_id),
+                    *new_window_bounds,
+                );
+                let x = screen_rect.x;
+                let y = screen_rect.y;
                 self.detached_temp_workspace_window = Some(*new_window_id);
                 if let Some(reused_plat_id) = self.hidden_temp_window_id.take() {
                     window_map.insert(*new_window_id, reused_plat_id);
@@ -2514,9 +2945,19 @@ impl WorkspaceDragCoordinator {
                 ..
             } => {
                 if let Some(&plat_id) = window_map.get(window_id) {
-                    let x = window_bounds.x.round() as i32;
-                    let y = window_bounds.y.round() as i32;
-                    let _ = coordinator.set_target_window_outer_position(plat_id, x, y);
+                    let converter = build_dpi_converter_from_coordinator(
+                        coordinator,
+                        window_map,
+                        Some(*window_id),
+                        None,
+                    );
+                    let screen_rect = converter
+                        .logical_rect_to_screen_rect_for_window(Some(*window_id), *window_bounds);
+                    let _ = coordinator.set_target_window_outer_position(
+                        plat_id,
+                        screen_rect.x,
+                        screen_rect.y,
+                    );
                     coordinator.set_cross_window_drag_excluded_window(Some(plat_id));
                 }
                 None
@@ -2602,6 +3043,7 @@ impl WorkspaceDragCoordinator {
         self.tab_drag = None;
         if let Some(mut live) = self.live_tab_drag.take() {
             self.last_live_rollback = Some(live.cancel());
+            self.last_live_windows = live.windows().to_vec();
         }
         self.window_drag = None;
         self.split_resize = None;
@@ -2615,9 +3057,44 @@ impl WorkspaceDragCoordinator {
         prev
     }
 
+    /// 收集当前实时 Tab 拖拽会话关联的全部存活窗口（源窗、拆出/贴附活窗、试停目标窗）。
+    fn live_tab_drag_watched_windows(&self) -> [Option<WorkspaceWindowId>; 3] {
+        let Some(live) = &self.live_tab_drag else {
+            return [None, None, None];
+        };
+        let source = match self.arbitrator.active() {
+            ActiveDragKind::TabDrag { source_window, .. } => Some(source_window),
+            _ => None,
+        };
+        let (active_live_win, trial_target) = match live.phase() {
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                live_window_id,
+                hover_indicator,
+                ..
+            }) => {
+                let target = hover_indicator
+                    .as_ref()
+                    .map(|h| h.target_window_id)
+                    .or_else(|| live.active_live_dock_target().map(|h| h.target_window_id))
+                    .or_else(|| live.pending_dwell_target().map(|h| h.target_window_id));
+                (Some(*live_window_id), target)
+            }
+            Some(LiveTabDragPhase::AttachedInTabStrip { window_id, .. }) => {
+                (Some(*window_id), None)
+            }
+            None => (None, None),
+        };
+        [source, active_live_win, trial_target]
+    }
+
     fn active_source_and_target_windows(
         &self,
     ) -> (Option<WorkspaceWindowId>, Option<WorkspaceWindowId>) {
+        if self.live_tab_drag.is_some() {
+            let [source, active_live_win, trial_target] = self.live_tab_drag_watched_windows();
+            let target = trial_target.or(active_live_win);
+            return (source, target);
+        }
         if let Some(tab) = &self.tab_drag {
             let target = tab
                 .last_hit
@@ -2669,19 +3146,16 @@ impl WorkspaceDragCoordinator {
 
         // 单页/全壳拖出窗外：自动升级为整窗移动语义（绝不发射 TearOutPreview 建新窗指令）。
         if let DockCandidate::UpgradeToWindowMove { window_id } = hit.candidate {
-            let (is_secondary, target_origin, dwell_threshold_ms, dwell_jitter_dp) =
+            let (is_secondary, target_origin) =
                 if let Some(src_desc) = session.windows.get(&window_id) {
                     let grab_offset_x = session.press_cursor.x - src_desc.bounds.x;
                     let grab_offset_y = session.press_cursor.y - src_desc.bounds.y;
-                    let policy_drag = &src_desc.workspace.policy().drag;
                     (
                         !src_desc.is_main_window,
                         Point2D::new(cursor.x - grab_offset_x, cursor.y - grab_offset_y),
-                        policy_drag.secondary_dock_dwell_ms,
-                        policy_drag.secondary_dock_jitter_dp,
                     )
                 } else {
-                    (false, cursor, 500, 12.0)
+                    (false, cursor)
                 };
             let opacity = if is_secondary {
                 DEFAULT_SECONDARY_DRAG_OPACITY
@@ -2690,42 +3164,13 @@ impl WorkspaceDragCoordinator {
             };
 
             if is_secondary {
-                let dt_ms = (dt_secs.max(0.0) * 1000.0).round() as u64;
                 let hovered_other = session
                     .windows
                     .values()
                     .find(|w| w.window_id != window_id && w.bounds.contains(cursor))
                     .map(|w| w.window_id);
-                match hovered_other {
-                    None => {
-                        session.upgrade_dwell_target = None;
-                        session.upgrade_dwell_anchor = cursor;
-                        session.upgrade_dwell_elapsed_ms = 0;
-                        session.upgrade_dock_armed = false;
-                    }
-                    Some(other_id) => {
-                        if !session.upgrade_dock_armed {
-                            if session.upgrade_dwell_target != Some(other_id) {
-                                session.upgrade_dwell_target = Some(other_id);
-                                session.upgrade_dwell_anchor = cursor;
-                                session.upgrade_dwell_elapsed_ms = 0;
-                            } else if cursor.distance_to(session.upgrade_dwell_anchor)
-                                > dwell_jitter_dp
-                            {
-                                session.upgrade_dwell_anchor = cursor;
-                                session.upgrade_dwell_elapsed_ms = 0;
-                            } else {
-                                session.upgrade_dwell_elapsed_ms =
-                                    session.upgrade_dwell_elapsed_ms.saturating_add(dt_ms);
-                                if session.upgrade_dwell_elapsed_ms >= dwell_threshold_ms {
-                                    session.upgrade_dock_armed = true;
-                                }
-                            }
-                        } else {
-                            session.upgrade_dwell_target = Some(other_id);
-                        }
-                    }
-                }
+                // 已移除旧 500ms / 12dp 驻留门控：拖入其他窗口即刻武装回靠。
+                session.upgrade_dock_armed = hovered_other.is_some();
             } else {
                 session.upgrade_dock_armed = false;
             }
@@ -3680,8 +4125,8 @@ mod tests {
             make_single_window(2, false, LayoutRect::new(1100.0, 0.0, 600.0, 500.0), &[99]);
 
         let mut coord = WorkspaceDragCoordinator::new();
-        // 主窗口标题栏返回 OS 原生移动。
-        let main_action = coord
+        // 单窗场景标题栏返回 OS 原生移动（遵循 resolve_title_bar_drag_mode 唯一真源）。
+        let single_action = coord
             .begin_window_drag(
                 WindowDragStartParams {
                     source_window: WorkspaceWindowId::new(1),
@@ -3690,12 +4135,12 @@ mod tests {
                     now_ms: 0,
                     dpi_scale: 1.0,
                 },
-                vec![main_win.clone(), sec_single.clone()],
+                vec![main_win.clone()],
             )
-            .expect("main drag");
-        assert_eq!(main_action, TitleBarDragAction::OsNativeMove);
+            .expect("single window drag");
+        assert_eq!(single_action, TitleBarDragAction::OsNativeMove);
 
-        // 副窗口标题栏返回 0.55 半透明跟随。
+        // 多窗场景下主/副窗口标题栏统一返回 100% 不透明整窗停靠拖拽。
         let sec_action = coord
             .begin_window_drag(
                 WindowDragStartParams {
@@ -3708,29 +4153,14 @@ mod tests {
                 vec![main_win.clone(), sec_single],
             )
             .expect("secondary drag");
-        assert_eq!(
-            sec_action,
-            TitleBarDragAction::SecondaryTranslucentFollow {
-                opacity: DEFAULT_SECONDARY_DRAG_OPACITY
-            }
-        );
+        assert_eq!(sec_action, TitleBarDragAction::WholeWindowDockDrag);
 
-        // 进入主窗并驻留 300ms（未满 500ms）：不武装。
+        // 已移除旧 500ms / 12dp 驻留门控：进入目标窗口即刻武装回靠。
         let u1 = coord
-            .update_window_drag(Point2D::new(500.0, 300.0), 300)
-            .expect("dwell 300ms");
-        assert!(!u1.secondary_dock_armed);
-        // 超出 12dp 容差移动：重置计时器，再加 300ms 仍不武装。
-        let u2 = coord
-            .update_window_drag(Point2D::new(520.0, 300.0), 300)
-            .expect("jitter reset");
-        assert!(!u2.secondary_dock_armed);
-        // 在 12dp 容差内原地驻留满 500ms：武装回靠。
-        let u3 = coord
-            .update_window_drag(Point2D::new(524.0, 302.0), 500)
-            .expect("armed at 500ms");
-        assert!(u3.secondary_dock_armed);
-        // 武装后大幅微调选区不重置武装态。
+            .update_window_drag(Point2D::new(500.0, 300.0), 0)
+            .expect("immediate arm on hover");
+        assert!(u1.secondary_dock_armed);
+        // 武装后大幅微调选区保持武装态。
         let u4 = coord
             .update_window_drag(Point2D::new(920.0, 300.0), 16)
             .expect("fine tune after armed");

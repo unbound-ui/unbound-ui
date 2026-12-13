@@ -30,20 +30,19 @@ use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
     ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
     ChromeCollapseState, ColorGroupEditorPopoverWidget, ContextMenuDismissReason, ControlState,
-    CrossSpaceJumpRequest, DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger,
-    ExternalSpaceTabEntry, FluentIcon, FusedTitleBarLayout, IconDrawCommand, IconRenderOptions,
-    IconSource, InlineEditableTextState, MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics,
-    OpenTabFlyoutEntry, ScrollAxis, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID,
-    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget,
-    TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
+    CrossSpaceJumpRequest, DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry, FluentIcon,
+    FusedTitleBarLayout, IconDrawCommand, IconRenderOptions, IconSource, InlineEditableTextState,
+    MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, ScrollAxis,
+    SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
+    TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
     VerticalTabStripWidget, WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH,
     WORKSPACE_TAB_MIN_WIDTH, WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
     WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
     WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
     WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    build_drag_hud_layout, collect_recently_closed_entries, compute_fused_title_bar_layout,
-    emit_drag_feedback_hud_with_text, format_unnamed_nested_title, position_drag_hud_rect,
+    collect_recently_closed_entries, compute_fused_title_bar_layout, format_unnamed_nested_title,
     tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
     tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
     vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, vertical_tab_workspace_menu_node,
@@ -61,18 +60,18 @@ use unbound_widgets::{
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
 };
 use unbound_workspace::{
-    BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome, ClosedEntry,
+    BatchCloseScope, BatchRestoreItemPlan, CloneProvider, CloseTabOutcome, ClosedEntry,
     ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
-    DockCandidate, DockEdge, DragSource, EscCancelContext, EscCancelStep, IdGenerator,
-    LastTabPolicy, LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId,
-    OpenSpaceInNewWindowOutcome, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
-    SlowDragDropOutcome, SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget,
-    SnapshotLayoutMetrics, SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome,
-    TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, TabStripMainAxis,
-    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceCommand,
-    WorkspaceHibernationState, WorkspaceLifecycleEvent, WorkspaceLifecycleTransition,
-    WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId, WorkspaceSpaceManager,
-    remap_slot_ids, resolve_restore_plan, validate_tree,
+    DockCandidate, DragPolicy, EscCancelContext, EscCancelStep, IdGenerator, LastTabPolicy,
+    LayoutNode, LayoutRect, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams,
+    LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
+    Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SlowDragDropOutcome,
+    SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget, SnapshotLayoutMetrics,
+    SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor,
+    TabGroupNode, TabSlot, TabSlotKind, TabStripMainAxis, WindowId as WorkspaceWindowId,
+    WorkAreaRect, Workspace, WorkspaceCommand, WorkspaceHibernationState, WorkspaceLifecycleEvent,
+    WorkspaceLifecycleTransition, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
+    WorkspaceSpaceManager, remap_slot_ids, resolve_restore_plan, validate_tree,
 };
 
 use crate::shell_context_menu::{
@@ -80,13 +79,12 @@ use crate::shell_context_menu::{
     build_tab_menu_context, compose_shell_context_menu,
 };
 use crate::workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext, TabContentInset,
-    WorkspaceContentRenderContext, WorkspaceDelegate,
+    DelegateCloneProvider, DelegateCloseHook, TabContentInset, WorkspaceContentRenderContext,
+    WorkspaceDelegate,
 };
 use crate::workspace_drag::{
-    DEFAULT_SECONDARY_DRAG_OPACITY, DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode,
-    SecondaryDockPackaging, SlotTransferRequest, TabDragPhase, TabDragStartParams,
-    TitleBarDragAction, WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
+    DragCancelReason, LivePreviewRenderMode, SecondaryDockPackaging, SlotTransferRequest,
+    TitleBarDragAction, WorkspaceDragCoordinator, WorkspaceDragModifiers,
     WorkspaceWindowDescriptor,
 };
 use crate::{AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder, mix_key};
@@ -186,6 +184,72 @@ pub struct WholeWindowDockRequest {
     pub candidate: DockCandidate,
     /// 已打包的整窗内容载荷。
     pub packaging: SecondaryDockPackaging,
+}
+
+/// 壳层实时标签拖拽调度模式：决定单窗直通还是上抛至多窗宿主统一调度。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum WorkspaceShellDragBridgeMode {
+    /// 单窗独立运行模式（默认）：壳层内部直通单窗 [`unbound_workspace::LiveTabDragSession`]，
+    /// 支持水平/垂直标签实时重排、慢拖成组与单窗内实时分屏。
+    #[default]
+    StandaloneSingleWindow,
+    /// 多窗宿主托管模式：壳层通过 [`WorkspaceShellDragCommand`] 将起拖、推进、提交与取消事件
+    /// 上抛至多窗运行期，由宿主汇聚全量 [`LiveWindowEntry`]、注入屏幕坐标与 OS Z 序、
+    /// 调用 `sync_live_tab_drag_step_to_multi_window` 并回写各窗 `Workspace`。
+    MultiWindowHostBridge,
+}
+
+/// 壳层向多窗运行期上抛的实时标签拖拽桥接指令。
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkspaceShellDragCommand {
+    /// 发起实时标签或色彩组拖拽。
+    Begin {
+        /// 发起拖拽的源窗口标识。
+        source_window: WorkspaceWindowId,
+        /// 发起拖拽的源标签组标识。
+        source_group: WorkspaceNodeId,
+        /// 被拖拽的标签槽位标识（整组色彩组拖拽时为组内首个槽位）。
+        slot_id: SlotId,
+        /// 若为整组色彩组拖拽，携带色彩组标识；普通单标签拖拽为 `None`。
+        color_group_id: Option<ColorGroupId>,
+        /// 是否为不可复制的全局单例标签。
+        is_singleton: bool,
+        /// 指针按下时的窗口局部逻辑坐标（dp）。
+        press_cursor_local: Point2D,
+        /// 越过起拖阈值时的窗口局部逻辑坐标（dp）。
+        current_cursor_local: Point2D,
+        /// 当前修饰键状态（`Ctrl` 复制 / `Alt` 嵌套）。
+        modifiers: WorkspaceDragModifiers,
+        /// 单调时间戳（毫秒）。
+        now_ms: u64,
+        /// 源窗口真实有效缩放因子（`scale_factor`）。
+        scale_factor: f32,
+    },
+    /// 推进活跃实时标签拖拽（指针移动、修饰键切换或帧时钟驻留推进）。
+    Update {
+        /// 源窗口标识。
+        source_window: WorkspaceWindowId,
+        /// 当前指针窗口局部逻辑坐标（dp）。
+        cursor_local: Point2D,
+        /// 当前修饰键状态。
+        modifiers: WorkspaceDragModifiers,
+        /// 单调时间戳（毫秒）。
+        now_ms: u64,
+        /// 源窗口真实有效缩放因子（`scale_factor`）。
+        scale_factor: f32,
+    },
+    /// 正常松手提交实时标签拖拽。
+    Commit {
+        /// 源窗口标识。
+        source_window: WorkspaceWindowId,
+    },
+    /// 主动取消或系统中断回滚实时标签拖拽。
+    Cancel {
+        /// 源窗口标识。
+        source_window: WorkspaceWindowId,
+        /// 取消或中断原因。
+        reason: DragCancelReason,
+    },
 }
 
 /// 工作区窗口外壳配置。
@@ -318,40 +382,6 @@ struct ColorGroupEditorState {
     anchor_pos: Vec2,
     title_edit: InlineEditableTextState,
     selected_color: TabGroupColor,
-}
-
-/// 顶层 `DragFeedbackHud` 胶囊渲染包装控件（真实穿透调用 `emit_drag_feedback_hud_with_text`）。
-#[derive(Clone, Debug)]
-struct DragFeedbackHudOverlayWidget {
-    spec: DragFeedbackHudSpec,
-    z: u16,
-}
-
-impl UiWidget for DragFeedbackHudOverlayWidget {
-    type State = ();
-
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        build_drag_hud_layout(&self.spec).preferred_size
-    }
-
-    fn emit_laid_out(
-        &self,
-        _node: u64,
-        rect: Rect,
-        _control: ControlState,
-        _state: &Self::State,
-        text_ctx: &mut TextCtx<'_>,
-    ) -> WidgetOutput {
-        emit_drag_feedback_hud_with_text(
-            &self.spec,
-            rect,
-            DragHudTokens::standard(),
-            &[],
-            &[],
-            Some(text_ctx),
-            self.z,
-        )
-    }
 }
 
 /// N 路分屏（`N >= 3`）相邻子窗格之间的可拖拽分隔条热区控件。
@@ -524,8 +554,6 @@ pub struct WorkspaceWindowShell {
     closed_history: ClosedTabHistory,
     /// 当前活跃拖拽反馈胶囊规格（在顶层叠加层渲染）。
     active_hud_spec: Option<DragFeedbackHudSpec>,
-    /// 当前活跃拖拽反馈胶囊逻辑矩形。
-    active_hud_rect: Option<Rect>,
     /// 拖拽松手产生的待交接跨窗/撕出请求队列。
     pending_transfers: Vec<SlotTransferRequest>,
     /// `UpgradeToWindowMove` 松手产生的待执行整窗移动指令队列。
@@ -588,6 +616,18 @@ pub struct WorkspaceWindowShell {
     live_window_count: usize,
     /// 已触发视图错误边界隔离的业务页故障表：`ContentId -> 简洁错误摘要`。
     faulted_contents: FxHashMap<ContentId, String>,
+    /// 壳层实时标签拖拽调度模式（单窗直通 vs 多窗宿主事件桥）。
+    drag_bridge_mode: WorkspaceShellDragBridgeMode,
+    /// 多窗宿主模式下待运行期消费的壳层实时拖拽指令队列。
+    pending_drag_commands: Vec<WorkspaceShellDragCommand>,
+    /// 单窗独立运行模式下由 `LiveTabDragSession` 实时拆出并在松手时落定的新窗口快照队列。
+    detached_live_windows: Vec<LiveWindowEntry>,
+    /// 当前窗口真实有效缩放因子（由 `AppContext::effective_scale()` 注入，杜绝 `1.0` 硬编码）。
+    window_scale_factor: f32,
+    /// 单窗独立运行模式下为临时拆出真窗分配的单调窗口 ID 种子。
+    next_live_window_id: u64,
+    /// 当前实时拖拽标签栏内 `2px` 插入线逻辑矩形（仅作视觉位置提示，零区域预览框与零 HUD）。
+    live_insert_indicator: Option<LayoutRect>,
 }
 
 impl WorkspaceWindowShell {
@@ -619,7 +659,6 @@ impl WorkspaceWindowShell {
             drag_coordinator: Arc::new(Mutex::new(WorkspaceDragCoordinator::new())),
             closed_history: ClosedTabHistory::default(),
             active_hud_spec: None,
-            active_hud_rect: None,
             pending_transfers: Vec::new(),
             pending_window_moves: Vec::new(),
             pending_window_docks: Vec::new(),
@@ -651,6 +690,12 @@ impl WorkspaceWindowShell {
             content_snapshots: BTreeMap::new(),
             live_window_count: 1,
             faulted_contents: FxHashMap::default(),
+            drag_bridge_mode: WorkspaceShellDragBridgeMode::StandaloneSingleWindow,
+            pending_drag_commands: Vec::new(),
+            detached_live_windows: Vec::new(),
+            window_scale_factor: 1.0,
+            next_live_window_id: 1001,
+            live_insert_indicator: None,
         }
     }
 
@@ -787,16 +832,101 @@ impl WorkspaceWindowShell {
         &mut self.closed_history
     }
 
-    /// 查询当前顶层渲染中的拖拽反馈胶囊规格（若有）。
+    /// 查询当前顶层渲染中的拖拽反馈胶囊规格（工作区实时拖拽已按 ADR-0067 废除 HUD，恒为 `None`）。
     #[must_use]
     pub fn active_drag_hud(&self) -> Option<&DragFeedbackHudSpec> {
         self.active_hud_spec.as_ref()
     }
 
-    /// 显式同步外部拖拽反馈胶囊规格与目标矩形（传 `None` 清除）。
-    pub fn set_active_drag_hud(&mut self, spec: Option<DragFeedbackHudSpec>, rect: Option<Rect>) {
-        self.active_hud_spec = spec;
-        self.active_hud_rect = rect;
+    /// 兼容保留的外部拖拽反馈胶囊同步接口（工作区壳层不再渲染 `DragFeedbackHud`）。
+    pub fn set_active_drag_hud(&mut self, _spec: Option<DragFeedbackHudSpec>, _rect: Option<Rect>) {
+        self.active_hud_spec = None;
+    }
+
+    /// 设置壳层实时标签拖拽模式（单窗直通或上抛至多窗宿主事件桥）。
+    pub fn set_drag_bridge_mode(&mut self, mode: WorkspaceShellDragBridgeMode) {
+        self.drag_bridge_mode = mode;
+    }
+
+    /// 查询当前壳层实时标签拖拽调度模式。
+    #[must_use]
+    pub const fn drag_bridge_mode(&self) -> WorkspaceShellDragBridgeMode {
+        self.drag_bridge_mode
+    }
+
+    /// 取出并清空多窗宿主模式下壳层上抛的实时标签拖拽指令队列。
+    pub fn drain_drag_commands(&mut self) -> Vec<WorkspaceShellDragCommand> {
+        core::mem::take(&mut self.pending_drag_commands)
+    }
+
+    /// 只读查看当前待多窗宿主消费的实时标签拖拽指令队列。
+    #[must_use]
+    pub fn pending_drag_commands(&self) -> &[WorkspaceShellDragCommand] {
+        &self.pending_drag_commands
+    }
+
+    /// 取出并清空单窗模式下由 `LiveTabDragSession` 拆出并在松手时落定的新窗口快照队列。
+    pub fn drain_detached_live_windows(&mut self) -> Vec<LiveWindowEntry> {
+        core::mem::take(&mut self.detached_live_windows)
+    }
+
+    /// 显式设置当前窗口真实有效缩放因子（非有限或非正数时回落为 `1.0`）。
+    pub fn set_window_scale_factor(&mut self, scale_factor: f32) {
+        self.window_scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor.clamp(0.5, 6.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// 查询当前窗口记录的真实有效缩放因子。
+    #[must_use]
+    pub const fn window_scale_factor(&self) -> f32 {
+        self.window_scale_factor
+    }
+
+    /// 查询当前实时拖拽标签栏内 `2px` 插入线逻辑矩形（若有）。
+    #[must_use]
+    pub const fn live_insert_indicator(&self) -> Option<LayoutRect> {
+        self.live_insert_indicator
+    }
+
+    /// 构造供 [`unbound_workspace::LiveTabDragSession`] 使用的完整 [`LiveWindowEntry`]。
+    #[must_use]
+    pub fn build_live_window_entry(
+        &self,
+        bounds: LayoutRect,
+        normal_bounds: LayoutRect,
+        native_handle: Option<isize>,
+    ) -> LiveWindowEntry {
+        LiveWindowEntry::new(
+            self.workspace.window_id(),
+            self.workspace.is_main_window(),
+            bounds,
+            self.workspace.clone(),
+            self.snapshot_layout_metrics(),
+        )
+        .with_normal_bounds(normal_bounds)
+        .with_native_handle(native_handle)
+    }
+
+    /// 由多窗宿主在每步实时拖拽、提交或回滚后将最新 `Workspace` 与 `2px` 插入线回写至本窗口壳。
+    pub fn sync_workspace_from_live_drag(
+        &mut self,
+        workspace: Workspace,
+        insert_indicator: Option<LayoutRect>,
+        forbid_cursor: bool,
+    ) {
+        self.workspace = workspace;
+        self.live_insert_indicator = insert_indicator;
+        self.vertical_insert_indicator_y = if self.workspace.policy().vertical_tabs {
+            insert_indicator.map(|rect| rect.y as f32)
+        } else {
+            None
+        };
+        self.dock_forbid_cursor_active = forbid_cursor;
+        self.active_hud_spec = None;
+        self.set_live_preview_mode(None);
     }
 
     /// 取出本窗口拖拽松手后产生的待交接 `SlotTransferRequest` 队列（含跨窗迁移与自由空间撕出新副窗）。
@@ -1408,14 +1538,13 @@ impl WorkspaceWindowShell {
         self.hover_preview_suppressed_override = suppressed;
     }
 
-    /// 根据主/副窗身份返回空白标题区按压拖动的兼容分流策略。
+    /// 按 [`resolve_title_bar_drag_mode`] 唯一真源返回当前窗口总数下的标题栏空白区拖拽分流动作。
     #[must_use]
     pub const fn title_bar_drag_action(&self) -> TitleBarDragAction {
-        if self.workspace.is_main_window() {
-            TitleBarDragAction::OsNativeMove
-        } else {
-            TitleBarDragAction::SecondaryTranslucentFollow {
-                opacity: DEFAULT_SECONDARY_DRAG_OPACITY,
+        match resolve_title_bar_drag_mode(self.live_window_count) {
+            MultiWindowTitleBarDragMode::OsNativeMove => TitleBarDragAction::OsNativeMove,
+            MultiWindowTitleBarDragMode::WholeWindowDockDrag => {
+                TitleBarDragAction::WholeWindowDockDrag
             }
         }
     }
@@ -1652,9 +1781,7 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 导出当前窗口的冻结快照描述，供 [`crate::WorkspaceDragCoordinator`] 统一仲裁多窗停靠。
-    #[must_use]
-    pub fn window_snapshot_descriptor(&self, bounds: LayoutRect) -> WorkspaceWindowDescriptor {
+    fn snapshot_layout_metrics(&self) -> SnapshotLayoutMetrics {
         let fused = self.is_shell_fused();
         let tab_bar_height_dp = if fused {
             f64::from(self.config.fused_title_bar_height)
@@ -1671,24 +1798,27 @@ impl WorkspaceWindowShell {
         } else {
             0.0
         };
+        SnapshotLayoutMetrics {
+            tab_bar_height_dp,
+            nested_inset_dp: 0.0,
+            top_chrome_offset_dp,
+            nested_tab_bar_height_dp: self.config.embedded_tab_bar_height,
+            right_controls_reserve_dp,
+            tab_min_width_dp: self.config.min_tab_width,
+            tab_max_width_dp: self.config.max_tab_width,
+            vertical_strip_width_dp: self.workspace.policy().effective_vertical_strip_width_dp(),
+        }
+    }
+
+    /// 导出当前窗口的冻结快照描述，供 [`crate::WorkspaceDragCoordinator`] 统一仲裁多窗停靠。
+    #[must_use]
+    pub fn window_snapshot_descriptor(&self, bounds: LayoutRect) -> WorkspaceWindowDescriptor {
         WorkspaceWindowDescriptor::new(
             self.workspace.window_id(),
             self.workspace.is_main_window(),
             bounds,
             self.workspace.clone(),
-            SnapshotLayoutMetrics {
-                tab_bar_height_dp,
-                nested_inset_dp: 0.0,
-                top_chrome_offset_dp,
-                nested_tab_bar_height_dp: self.config.embedded_tab_bar_height,
-                right_controls_reserve_dp,
-                tab_min_width_dp: self.config.min_tab_width,
-                tab_max_width_dp: self.config.max_tab_width,
-                vertical_strip_width_dp: self
-                    .workspace
-                    .policy()
-                    .effective_vertical_strip_width_dp(),
-            },
+            self.snapshot_layout_metrics(),
         )
     }
 
@@ -1909,6 +2039,7 @@ impl WorkspaceWindowShell {
         }
 
         self.clock_ms = (ctx.time.max(0.0) * 1000.0).round() as u64;
+        self.window_scale_factor = ctx.effective_scale();
 
         match event {
             AppEvent::Tick { dt } => {
@@ -1922,28 +2053,9 @@ impl WorkspaceWindowShell {
                 }
                 if let Some(session) = self.tab_drag
                     && session.dragging
+                    && self.step_live_tab_drag_tick(session, delegate)
                 {
-                    if self.step_slow_drag_group_preview(
-                        session.group_id,
-                        session.current_pos,
-                        session.is_vertical,
-                    ) {
-                        outcome.dirty |= DirtyFlags::PAINT;
-                    }
-                    let moving = {
-                        let mut coord = self
-                            .drag_coordinator
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        let moving = coord.step_preview_animation(*dt);
-                        if moving {
-                            self.live_preview_mode = coord.live_preview().cloned();
-                        }
-                        moving
-                    };
-                    if moving {
-                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                    }
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
             }
             AppEvent::WindowFocused(false) | AppEvent::PointerCancel { .. } => {
@@ -2705,25 +2817,9 @@ impl WorkspaceWindowShell {
                 if self.is_underlying_interaction_blocked() {
                     return outcome;
                 }
-                // 活跃 Tab 拖拽中滚动鼠标滚轮：实时切换嵌套层级。
+                // 活跃实时 Tab 拖拽中吞并滚轮事件，避免滚动底层内容区干扰停靠落点。
                 if self.tab_drag.is_some_and(|s| s.dragging) {
-                    let step = if delta.y > 0.0 {
-                        LevelStep::WheelUp
-                    } else {
-                        LevelStep::WheelDown
-                    };
-                    let update = {
-                        let mut coord = self
-                            .drag_coordinator
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        coord.step_level(step, 0.0)
-                    };
-                    if let Some(upd) = update {
-                        self.apply_coordinator_update(&upd, delegate);
-                        outcome.handled = true;
-                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                    }
+                    outcome.handled = true;
                     return outcome;
                 }
                 if let Some((group_id, rect)) = self.find_strip_containing(*pos) {
@@ -3049,48 +3145,12 @@ impl WorkspaceWindowShell {
                     return outcome;
                 }
 
-                // 活跃 Tab 拖拽中的方向键层级导航与修饰键实时刷新。
-                if self.tab_drag.is_some_and(|s| s.dragging) {
-                    if *pressed {
-                        let step = match key {
-                            AppKey::Up | AppKey::Left => Some(LevelStep::ArrowUp),
-                            AppKey::Down | AppKey::Right => Some(LevelStep::ArrowDown),
-                            _ => None,
-                        };
-                        if let Some(step) = step {
-                            let update = {
-                                let mut coord = self
-                                    .drag_coordinator
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
-                                coord.step_level(step, 0.0)
-                            };
-                            if let Some(upd) = update {
-                                self.apply_coordinator_update(&upd, delegate);
-                                outcome.handled = true;
-                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                                return outcome;
-                            }
-                        }
-                    }
-                    if mods_changed {
-                        if let Some(session) = self.tab_drag {
-                            let cursor = Point2D::new(
-                                f64::from(session.current_pos.x),
-                                f64::from(session.current_pos.y),
-                            );
-                            let update = {
-                                let mut coord = self
-                                    .drag_coordinator
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
-                                coord.update_tab_drag(cursor, self.current_modifiers, 0.0)
-                            };
-                            if let Some(upd) = update {
-                                self.apply_coordinator_update(&upd, delegate);
-                                outcome.handled = true;
-                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                            }
+                // 活跃实时 Tab 拖拽中的修饰键（Ctrl 复制 / Alt 嵌套）即时刷新。
+                if self.tab_drag.is_some_and(|s| s.dragging) && mods_changed {
+                    if let Some(session) = self.tab_drag {
+                        if self.step_live_tab_drag_tick(session, delegate) {
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                         }
                     }
                 }
@@ -3817,6 +3877,24 @@ impl WorkspaceWindowShell {
             // L2：无预览实时停靠模式已彻底移除半透明 Dock 区域色块与预览边框，
             //     仅在标签栏内保留 2px 主题色插入线，禁止态由 `CursorKind::NotAllowed` 表达。
             // ----------------------------------------------------------------
+            if !vertical_tabs
+                && let Some(ind) = self.live_insert_indicator
+                && ind.width > 0.0
+                && ind.height > 0.0
+            {
+                let ind_desc = RawNodeDesc::container()
+                    .absolute()
+                    .bounds(
+                        ind.x as f32,
+                        ind.y as f32,
+                        ind.width as f32,
+                        ind.height as f32,
+                    )
+                    .fill(u32::from(Token::PRIMARY.raw()))
+                    .radius(1.0)
+                    .z_index(i32::from(WorkspaceZLayer::DockingOverlay.z_base()));
+                root_ui.container(mix_key(shell_root_key, 0x4C49_4E44), ind_desc, |_| {});
+            }
 
             // ----------------------------------------------------------------
             // L3：WindowContentOverlay（位于 L0/L1/L2 之上、L4 窗口控制钮之下）
@@ -4022,41 +4100,7 @@ impl WorkspaceWindowShell {
                 );
             }
 
-            // ----------------------------------------------------------------
-            // L5：顶层拖拽反馈胶囊（DragFeedbackHud，严格非交互穿透）
-            // ----------------------------------------------------------------
-            if let Some(hud_spec) = self.active_hud_spec.clone() {
-                let hud_layout = build_drag_hud_layout(&hud_spec);
-                let hud_rect = self.active_hud_rect.unwrap_or_else(|| {
-                    let cursor = self
-                        .last_pointer_pos
-                        .unwrap_or(Vec2::new(viewport.width() * 0.5, viewport.height() * 0.5));
-                    position_drag_hud_rect(
-                        cursor,
-                        hud_layout.preferred_size,
-                        &[viewport],
-                        DRAG_HUD_CURSOR_OFFSET,
-                    )
-                });
-                let hud_z = WorkspaceZLayer::ModalPopup.z_base();
-                let hud_desc = RawNodeDesc::container()
-                    .absolute()
-                    .bounds(
-                        hud_rect.origin.x,
-                        hud_rect.origin.y,
-                        hud_rect.width().max(1.0),
-                        hud_rect.height().max(1.0),
-                    )
-                    .z_index(i32::from(hud_z));
-                root_ui.add_with_layout(
-                    mix_key(shell_root_key, 0x4448_5544),
-                    hud_desc,
-                    DragFeedbackHudOverlayWidget {
-                        spec: hud_spec,
-                        z: hud_z,
-                    },
-                );
-            }
+            // 工作区实时拖拽已按 ADR-0067 全面废除壳内 DragFeedbackHud 与 TearOutPreview 渲染。
         });
     }
 
@@ -5049,7 +5093,7 @@ impl WorkspaceWindowShell {
     fn advance_shell_tab_drag<D: WorkspaceDelegate>(
         &mut self,
         pos: Vec2,
-        dt_secs: f32,
+        _dt_secs: f32,
         delegate: &mut D,
     ) -> bool {
         let Some(mut session) = self.tab_drag else {
@@ -5067,69 +5111,22 @@ impl WorkspaceWindowShell {
         self.tab_drag = Some(session);
 
         if just_started {
-            let bounds = LayoutRect::new(
-                0.0,
-                0.0,
-                f64::from(self.last_viewport.width().max(640.0)),
-                f64::from(self.last_viewport.height().max(480.0)),
-            );
-            let win_desc = self.window_snapshot_descriptor(bounds);
-            let (tab_title, is_singleton, all_singletons, pinned) = self
+            self.active_hud_spec = None;
+            self.set_live_preview_mode(None);
+            self.dock_forbid_cursor_active = false;
+            self.live_insert_indicator = None;
+
+            let is_singleton = self
                 .workspace
                 .root()
                 .find_group(session.group_id)
                 .and_then(|g| g.find_slot(session.slot_id))
-                .map(|slot| {
-                    let all_s = slot.is_all_singletons(|cid| {
+                .is_some_and(|slot| {
+                    slot.is_all_singletons(|cid| {
                         delegate.is_singleton(cid) || !delegate.can_clone(cid)
-                    });
-                    let title = match &slot.kind {
-                        TabSlotKind::Page(cid) => slot
-                            .custom_title
-                            .clone()
-                            .unwrap_or_else(|| delegate.tab_meta(*cid).title),
-                        TabSlotKind::Nested(sub) => {
-                            slot.custom_title.clone().unwrap_or_else(|| {
-                                let first_title = sub
-                                    .collect_content_ids()
-                                    .into_iter()
-                                    .next()
-                                    .map(|cid| delegate.tab_meta(cid).title);
-                                format_unnamed_nested_title(
-                                    first_title.as_deref(),
-                                    sub.total_leaf_tab_count(),
-                                )
-                            })
-                        }
-                    };
-                    (title, all_s, all_s, slot.pinned)
-                })
-                .unwrap_or_else(|| ("Tab".to_owned(), false, false, false));
+                    })
+                });
 
-            let params = TabDragStartParams {
-                source_window: self.workspace.window_id(),
-                slot_id: session.slot_id,
-                tab_title,
-                is_singleton,
-                all_singletons,
-                pinned,
-                press_cursor: Point2D::new(
-                    f64::from(session.press_pos.x),
-                    f64::from(session.press_pos.y),
-                ),
-                current_cursor: Point2D::new(f64::from(pos.x), f64::from(pos.y)),
-                modifiers: self.current_modifiers,
-                tear_out_size: None,
-                now_ms: self.clock_ms,
-                dpi_scale: 1.0,
-            };
-            let started = {
-                let mut coord = self
-                    .drag_coordinator
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                coord.begin_tab_drag(params, vec![win_desc]).ok()
-            };
             if session.color_group_id.is_none() {
                 let (slot_pinned, slot_cg) = self
                     .workspace
@@ -5151,85 +5148,227 @@ impl WorkspaceWindowShell {
             } else {
                 self.slow_drag_group_sm = None;
             }
-            let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
-            if let Some(upd) = started {
-                self.apply_coordinator_update(&upd, delegate);
+
+            let press_cursor = Point2D::new(
+                f64::from(session.press_pos.x),
+                f64::from(session.press_pos.y),
+            );
+            let current_cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
+
+            match self.drag_bridge_mode {
+                WorkspaceShellDragBridgeMode::MultiWindowHostBridge => {
+                    self.pending_drag_commands
+                        .push(WorkspaceShellDragCommand::Begin {
+                            source_window: self.workspace.window_id(),
+                            source_group: session.group_id,
+                            slot_id: session.slot_id,
+                            color_group_id: session.color_group_id,
+                            is_singleton,
+                            press_cursor_local: press_cursor,
+                            current_cursor_local: current_cursor,
+                            modifiers: self.current_modifiers,
+                            now_ms: self.clock_ms,
+                            scale_factor: self.window_scale_factor,
+                        });
+                    let _ = self.step_slow_drag_group_preview(
+                        session.group_id,
+                        pos,
+                        session.is_vertical,
+                    );
+                }
+                WorkspaceShellDragBridgeMode::StandaloneSingleWindow => {
+                    let bounds = LayoutRect::new(
+                        0.0,
+                        0.0,
+                        f64::from(self.last_viewport.width().max(640.0)),
+                        f64::from(self.last_viewport.height().max(480.0)),
+                    );
+                    let entry = self.build_live_window_entry(bounds, bounds, None);
+                    let next_win_id = self.next_live_window_id;
+                    self.next_live_window_id = self.next_live_window_id.saturating_add(1);
+                    let win_id = self.workspace.window_id();
+
+                    let (step_opt, synced_ws, insert_ind, attached_in_strip) = {
+                        let mut coord = self
+                            .drag_coordinator
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let started = if let Some(cg_id) = session.color_group_id {
+                            coord.begin_live_color_group_drag(
+                                vec![entry],
+                                win_id,
+                                cg_id,
+                                press_cursor,
+                                next_win_id,
+                                DragPolicy::default(),
+                                self.clock_ms,
+                                self.window_scale_factor,
+                            )
+                        } else {
+                            coord.begin_live_tab_drag(
+                                vec![entry],
+                                LiveTabDragStartParams {
+                                    source_window: win_id,
+                                    slot_id: session.slot_id,
+                                    press_cursor,
+                                    duplicate_requested: self.current_modifiers.ctrl,
+                                    is_singleton,
+                                    next_window_id: next_win_id,
+                                },
+                                DragPolicy::default(),
+                                self.clock_ms,
+                                self.window_scale_factor,
+                            )
+                        };
+                        if started.is_ok() {
+                            let step = coord.update_live_tab_drag_at(
+                                current_cursor,
+                                self.current_modifiers,
+                                self.clock_ms,
+                            );
+                            let ws_after = coord
+                                .live_tab_drag_session()
+                                .and_then(|s| s.window(win_id))
+                                .map(|w| w.workspace.clone());
+                            let ind = coord.live_insert_indicator();
+                            let attached = matches!(
+                                coord.live_tab_drag_phase(),
+                                Some(LiveTabDragPhase::AttachedInTabStrip { .. })
+                            );
+                            (step, ws_after, ind, attached)
+                        } else {
+                            (None, None, None, false)
+                        }
+                    };
+                    self.apply_standalone_live_step(
+                        session,
+                        pos,
+                        step_opt,
+                        synced_ws,
+                        insert_ind,
+                        attached_in_strip,
+                        delegate,
+                    );
+                }
             }
             return true;
         }
 
         if session.dragging {
-            let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
-            let cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
-            let updated = {
-                let mut coord = self
-                    .drag_coordinator
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                coord.update_tab_drag(cursor, self.current_modifiers, dt_secs)
-            };
-            if let Some(upd) = updated {
-                self.apply_coordinator_update(&upd, delegate);
-            }
+            let _ = self.step_live_tab_drag_tick(session, delegate);
             return true;
         }
 
         false
     }
 
-    fn apply_coordinator_update<D: WorkspaceDelegate>(
+    fn step_live_tab_drag_tick<D: WorkspaceDelegate>(
         &mut self,
-        update: &DragCoordinatorUpdate,
-        delegate: &D,
-    ) {
-        self.set_live_preview_mode(update.live_preview.clone());
-        self.dock_forbid_cursor_active = matches!(
-            &update.tab_phase,
-            Some(TabDragPhase::LiveDockPreview { hit, .. }) if !hit.validity.is_allowed()
-        );
-        if let Some(directive) = &update.ghost_directive {
-            if let Some(raw_spec) = &directive.hud_spec {
-                let (slot_id, content_id) = self
-                    .tab_drag
-                    .map(|s| {
-                        let cid = self
-                            .workspace
-                            .root()
-                            .find_group(s.group_id)
-                            .and_then(|g| g.find_slot(s.slot_id))
-                            .and_then(|slot| slot.leaf_content_ids().first().copied());
-                        (Some(s.slot_id), cid)
-                    })
-                    .unwrap_or((None, None));
-                let custom = delegate.customize_drag_hud(
-                    &DragHudCustomizeContext {
-                        active_drag: update.active_drag,
-                        slot_id,
-                        content_id,
-                    },
-                    raw_spec.clone(),
-                );
-                let hud_rect = Rect::new(
-                    directive.rect.x as f32,
-                    directive.rect.y as f32,
-                    directive.rect.width as f32,
-                    directive.rect.height as f32,
-                );
-                self.active_hud_spec = Some(custom);
-                self.active_hud_rect =
-                    if directive.purpose == unbound_platform::GhostPurpose::DragProxy {
-                        Some(hud_rect)
-                    } else {
-                        None
-                    };
-            } else {
-                self.active_hud_spec = None;
-                self.active_hud_rect = None;
+        session: ShellTabDragSession,
+        delegate: &mut D,
+    ) -> bool {
+        let pos = session.current_pos;
+        let cursor = Point2D::new(f64::from(pos.x), f64::from(pos.y));
+        match self.drag_bridge_mode {
+            WorkspaceShellDragBridgeMode::MultiWindowHostBridge => {
+                self.pending_drag_commands
+                    .push(WorkspaceShellDragCommand::Update {
+                        source_window: self.workspace.window_id(),
+                        cursor_local: cursor,
+                        modifiers: self.current_modifiers,
+                        now_ms: self.clock_ms,
+                        scale_factor: self.window_scale_factor,
+                    });
+                let in_strip = self
+                    .strip_rects
+                    .get(&session.group_id)
+                    .is_some_and(|rect| rect.contains_point(pos));
+                if in_strip {
+                    self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical)
+                } else {
+                    self.slow_drag_group_sm.take().is_some()
+                        || self.group_merge_preview.take().is_some()
+                }
+            }
+            WorkspaceShellDragBridgeMode::StandaloneSingleWindow => {
+                let win_id = self.workspace.window_id();
+                let (step_opt, synced_ws, insert_ind, attached_in_strip) = {
+                    let mut coord = self
+                        .drag_coordinator
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let step = coord.update_live_tab_drag_at(
+                        cursor,
+                        self.current_modifiers,
+                        self.clock_ms,
+                    );
+                    let ws_after = coord
+                        .live_tab_drag_session()
+                        .and_then(|s| s.window(win_id))
+                        .map(|w| w.workspace.clone());
+                    let ind = coord.live_insert_indicator();
+                    let attached = matches!(
+                        coord.live_tab_drag_phase(),
+                        Some(LiveTabDragPhase::AttachedInTabStrip { .. })
+                    );
+                    (step, ws_after, ind, attached)
+                };
+                self.apply_standalone_live_step(
+                    session,
+                    pos,
+                    step_opt,
+                    synced_ws,
+                    insert_ind,
+                    attached_in_strip,
+                    delegate,
+                )
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper bundling standalone live drag step outputs"
+    )]
+    fn apply_standalone_live_step<D: WorkspaceDelegate>(
+        &mut self,
+        session: ShellTabDragSession,
+        pos: Vec2,
+        step_opt: Option<LiveTabDragStep>,
+        synced_ws: Option<Workspace>,
+        insert_ind: Option<LayoutRect>,
+        attached_in_strip: bool,
+        delegate: &mut D,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(ws) = synced_ws {
+            self.workspace = ws;
+            changed = true;
+        }
+        if let Some(step) = step_opt {
+            for ev in &step.lifecycle_events {
+                delegate.on_lifecycle_event(ev);
+            }
+            changed = true;
+        }
+        self.live_insert_indicator = insert_ind;
+        self.active_hud_spec = None;
+        self.set_live_preview_mode(None);
+        if attached_in_strip {
+            if self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical) {
+                changed = true;
             }
         } else {
-            self.active_hud_spec = None;
-            self.active_hud_rect = None;
+            // 慢拖成组仅在 `AttachedInTabStrip` 态生效，脱离标签条即刻取消。
+            if self.slow_drag_group_sm.take().is_some() || self.group_merge_preview.take().is_some()
+            {
+                changed = true;
+            }
+            if session.is_vertical {
+                self.vertical_insert_indicator_y = None;
+            }
         }
+        changed
     }
 
     fn commit_shell_tab_drag<D: WorkspaceDelegate>(&mut self, delegate: &mut D) -> bool {
@@ -5242,10 +5381,10 @@ impl WorkspaceWindowShell {
             .and_then(|sm| sm.resolve_drop());
         self.group_merge_preview = None;
         self.vertical_insert_indicator_y = None;
+        self.live_insert_indicator = None;
         self.set_live_preview_mode(None);
         self.dock_forbid_cursor_active = false;
         self.active_hud_spec = None;
-        self.active_hud_rect = None;
 
         if !session.dragging {
             if session.color_group_id.is_none() {
@@ -5256,340 +5395,185 @@ impl WorkspaceWindowShell {
             return true;
         }
 
-        let commit = {
-            let mut coord = self
-                .drag_coordinator
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            coord.commit_tab_drag()
-        };
+        let slow_group_mutation = matches!(
+            slow_drag_outcome,
+            Some(
+                SlowDragDropOutcome::FormNewColorGroup { .. }
+                    | SlowDragDropOutcome::JoinColorGroup { .. }
+                    | SlowDragDropOutcome::LeaveColorGroup { .. }
+            )
+        );
 
-        // 整组色彩组标题头拖拽提交：支持同组重排、整组四边分屏停靠与跨窗/撕出整组迁移。
-        if let Some(cg_id) = session.color_group_id {
-            match commit {
-                WorkspaceDragCommit::SameGroupReorder {
-                    group_id,
-                    insert_index,
-                    ..
-                } => {
-                    let _ = self
-                        .workspace
-                        .reorder_color_group(group_id, cg_id, insert_index);
-                }
-                WorkspaceDragCommit::SameWindowDock { candidate, .. } => {
-                    let edge_to_dir = |edge: DockEdge| match edge {
-                        DockEdge::Left => SplitDirection::Left,
-                        DockEdge::Right => SplitDirection::Right,
-                        DockEdge::Top => SplitDirection::Up,
-                        DockEdge::Bottom => SplitDirection::Down,
-                    };
-                    match candidate {
-                        DockCandidate::EdgeSplit {
-                            target_group_id,
-                            edge,
-                            ..
-                        } => {
-                            let owns_all_target_slots = session.group_id == target_group_id
-                                && self
-                                    .workspace
-                                    .root()
-                                    .find_group(target_group_id)
-                                    .is_some_and(|g| {
-                                        g.color_group_slot_ids(cg_id).len() >= g.slots.len()
-                                    });
-                            if !owns_all_target_slots
-                                && let Ok((cg, slots, det_evs, _)) = self
-                                    .workspace
-                                    .detach_color_group_for_transfer(session.group_id, cg_id)
-                            {
-                                for ev in &det_evs {
-                                    delegate.on_lifecycle_event(ev);
-                                }
-                                if let Ok((_, _, att_evs)) =
-                                    self.workspace.attach_color_group_as_split(
-                                        cg,
-                                        slots,
-                                        target_group_id,
-                                        edge_to_dir(edge),
-                                    )
-                                {
-                                    for ev in &att_evs {
-                                        delegate.on_lifecycle_event(ev);
-                                    }
-                                }
-                            }
-                        }
-                        DockCandidate::RootEdge { edge, .. } => {
-                            let owns_all_window_slots =
-                                self.workspace.root().collect_group_ids().len() <= 1
-                                    && self
-                                        .workspace
-                                        .root()
-                                        .find_group(session.group_id)
-                                        .is_some_and(|g| {
-                                            g.color_group_slot_ids(cg_id).len() >= g.slots.len()
-                                        });
-                            if !owns_all_window_slots
-                                && let Ok((cg, slots, det_evs, _)) = self
-                                    .workspace
-                                    .detach_color_group_for_transfer(session.group_id, cg_id)
-                            {
-                                for ev in &det_evs {
-                                    delegate.on_lifecycle_event(ev);
-                                }
-                                if let Some(target_group_id) =
-                                    self.workspace.root().first_group_id()
-                                    && let Ok((_, _, att_evs)) =
-                                        self.workspace.attach_color_group_as_split(
-                                            cg,
-                                            slots,
-                                            target_group_id,
-                                            edge_to_dir(edge),
-                                        )
-                                {
-                                    for ev in &att_evs {
-                                        delegate.on_lifecycle_event(ev);
-                                    }
-                                }
-                            }
-                        }
-                        DockCandidate::TabBarInsert {
-                            target_group_id,
-                            insert_index,
-                            ..
-                        } => {
-                            if target_group_id == session.group_id {
-                                let _ = self.workspace.reorder_color_group(
-                                    target_group_id,
-                                    cg_id,
-                                    insert_index,
-                                );
-                            } else if let Ok((cg, slots, det_evs, _)) = self
-                                .workspace
-                                .detach_color_group_for_transfer(session.group_id, cg_id)
-                            {
-                                for ev in &det_evs {
-                                    delegate.on_lifecycle_event(ev);
-                                }
-                                if let Ok(att_evs) =
-                                    self.workspace.attach_color_group_from_transfer(
-                                        cg,
-                                        slots,
-                                        target_group_id,
-                                        Some(insert_index),
-                                    )
-                                {
-                                    for ev in &att_evs {
-                                        delegate.on_lifecycle_event(ev);
-                                    }
-                                }
-                            }
-                        }
-                        DockCandidate::CenterMerge {
-                            target_group_id, ..
-                        } => {
-                            if target_group_id != session.group_id
-                                && let Ok((cg, slots, det_evs, _)) = self
-                                    .workspace
-                                    .detach_color_group_for_transfer(session.group_id, cg_id)
-                            {
-                                for ev in &det_evs {
-                                    delegate.on_lifecycle_event(ev);
-                                }
-                                if let Ok(att_evs) =
-                                    self.workspace.attach_color_group_from_transfer(
-                                        cg,
-                                        slots,
-                                        target_group_id,
-                                        None,
-                                    )
-                                {
-                                    for ev in &att_evs {
-                                        delegate.on_lifecycle_event(ev);
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
+        match self.drag_bridge_mode {
+            WorkspaceShellDragBridgeMode::MultiWindowHostBridge => {
+                if slow_group_mutation {
+                    self.pending_drag_commands
+                        .push(WorkspaceShellDragCommand::Cancel {
+                            source_window: self.workspace.window_id(),
+                            reason: DragCancelReason::CaptureLost,
+                        });
+                    if let Some(drop_outcome) = slow_drag_outcome {
+                        self.apply_slow_drag_group_commit(session, drop_outcome);
                     }
+                } else {
+                    self.pending_drag_commands
+                        .push(WorkspaceShellDragCommand::Commit {
+                            source_window: self.workspace.window_id(),
+                        });
                 }
-                WorkspaceDragCommit::TearOutNewWindow(req)
-                | WorkspaceDragCommit::CrossWindowTransfer(req) => {
-                    if let Some(group) = self.workspace.root().find_group(session.group_id) {
-                        for member_slot in group.color_group_slot_ids(cg_id) {
-                            let content_ids = self
-                                .workspace
-                                .collect_slot_content_ids(member_slot)
-                                .unwrap_or_default();
-                            self.pending_transfers.push(SlotTransferRequest {
-                                source_window: req.source_window,
-                                source_group: session.group_id,
-                                slot_id: member_slot,
-                                duplicate: req.duplicate,
-                                target_window: req.target_window,
-                                candidate: req.candidate.clone(),
-                                desired_window_bounds: req.desired_window_bounds,
-                                launch_token: req.launch_token,
-                                content_ids,
-                            });
-                        }
-                    }
-                }
-                _ => {}
+                return true;
+            }
+            WorkspaceShellDragBridgeMode::StandaloneSingleWindow => {}
+        }
+
+        let win_id = self.workspace.window_id();
+
+        // 单标签慢拖 `400ms` 自动成组 / 入组 / 出组仅在 `AttachedInTabStrip` 态保留意图；
+        // 提交前先取消实时拖拽会话以恢复基线顺序，再原子应用慢拖色彩组意图。
+        if slow_group_mutation {
+            let restored_ws = {
+                let mut coord = self
+                    .drag_coordinator
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let _ = coord.cancel_live_tab_drag(DragCancelReason::CaptureLost);
+                coord
+                    .take_last_live_windows()
+                    .into_iter()
+                    .find(|w| w.window_id == win_id)
+                    .map(|w| w.workspace)
+            };
+            if let Some(ws) = restored_ws {
+                self.workspace = ws;
+            }
+            if let Some(drop_outcome) = slow_drag_outcome {
+                self.apply_slow_drag_group_commit(session, drop_outcome);
             }
             return true;
         }
 
-        // 单标签慢拖 `400ms` 自动成组 / 入组 / 出组提交：
-        // 状态机仅在指针仍落于源标签栏内时保留意图（离栏即 `reset()`）；垂直标签栏垂向拖距超
-        // 36dp 或落于内容区左侧时，协调器可能将其判为 `SameWindowDock` 或 `TearOutNewWindow`，
-        // 因此慢拖成组/入组/出组意图直接优先于协调器默认落点提交，而 `Reorder` 仍交由 `commit`。
-        if let Some(drop_outcome) = slow_drag_outcome {
-            match drop_outcome {
-                SlowDragDropOutcome::FormNewColorGroup { .. } => {
-                    let (next_idx, title) = self
-                        .workspace
-                        .root()
-                        .find_group(session.group_id)
-                        .map_or((0, "Group 1".to_owned()), |g| {
-                            let count = g.color_groups.len();
-                            (count, format!("Group {}", count + 1))
-                        });
-                    let presets = TabGroupColor::presets();
-                    let color = presets[next_idx % presets.len()];
-                    if let Ok(Some(new_cg_id)) = self.workspace.apply_slow_drag_drop_outcome(
-                        session.group_id,
-                        drop_outcome,
-                        title,
-                        color,
-                    ) {
-                        let _ = self.open_color_group_editor_for(
-                            session.group_id,
-                            new_cg_id,
-                            session.current_pos,
-                        );
-                    }
-                    return true;
-                }
-                SlowDragDropOutcome::JoinColorGroup { .. }
-                | SlowDragDropOutcome::LeaveColorGroup { .. } => {
-                    let _ = self.workspace.apply_slow_drag_drop_outcome(
-                        session.group_id,
-                        drop_outcome,
-                        "",
-                        TabGroupColor::Blue,
-                    );
-                    return true;
-                }
-                SlowDragDropOutcome::Reorder { .. } => {}
-            }
-        }
+        let committed = {
+            let mut coord = self
+                .drag_coordinator
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            coord.commit_live_tab_drag_with_windows()
+        };
 
-        match commit {
-            WorkspaceDragCommit::SameGroupReorder {
-                group_id,
-                slot_id,
-                insert_index,
-                ..
-            } => {
-                let _ = self.workspace.reorder_tab_with_color_group_follow(
-                    group_id,
+        if let Some((step, mut windows)) = committed {
+            if !step.cloned_content_origins.is_empty() {
+                let mut provider = DelegateCloneProvider::new(delegate, self.fallback_content_seed);
+                for &(synthetic_cid, orig_cid) in &step.cloned_content_origins {
+                    let real_cid = provider.clone_content(orig_cid);
+                    for entry in &mut windows {
+                        let _ = entry.workspace.replace_content_id(synthetic_cid, real_cid);
+                    }
+                }
+            }
+            for ev in &step.lifecycle_events {
+                delegate.on_lifecycle_event(ev);
+            }
+            if let Some(self_entry) = windows.iter().find(|w| w.window_id == win_id) {
+                self.workspace = self_entry.workspace.clone();
+            }
+            match step.action {
+                LiveTabDragAction::CommittedInPlace {
+                    active_window_id,
                     slot_id,
-                    insert_index,
-                );
-            }
-            WorkspaceDragCommit::SameWindowDock {
-                source_group,
-                slot_id,
-                candidate,
-                duplicate,
-                ..
-            } => {
-                let effective_slot_id = if duplicate {
-                    let fallback_seed = self.fallback_content_seed;
-                    let clone_res = {
-                        let mut provider = DelegateCloneProvider::new(delegate, fallback_seed);
-                        self.workspace
-                            .clone_tab(source_group, slot_id, None, &mut provider)
-                    };
-                    self.fallback_content_seed = self.fallback_content_seed.saturating_add(16);
-                    match clone_res {
-                        Ok((CloneOutcome::Cloned { new_slot_id, .. }, events)) => {
-                            for ev in &events {
-                                delegate.on_lifecycle_event(ev);
-                            }
-                            Some(new_slot_id)
-                        }
-                        Ok((CloneOutcome::FallbackToMoveSingleton { .. }, events)) => {
-                            for ev in &events {
-                                delegate.on_lifecycle_event(ev);
-                            }
-                            Some(slot_id)
-                        }
-                        Ok((CloneOutcome::RejectedAllSingletons { .. }, _)) | Err(_) => None,
-                    }
-                } else {
-                    Some(slot_id)
-                };
-
-                if let Some(target_slot) = effective_slot_id {
-                    if let Ok(source) = DragSource::from_workspace(&self.workspace, target_slot) {
-                        if let Ok(events) = self.workspace.apply_dock_candidate(&source, &candidate)
+                } => {
+                    if active_window_id != win_id {
+                        if let Some(detached_entry) = windows
+                            .into_iter()
+                            .find(|w| w.window_id == active_window_id)
                         {
-                            for ev in &events {
-                                delegate.on_lifecycle_event(ev);
-                            }
+                            let content_ids = detached_entry.workspace.root().collect_content_ids();
+                            let desired_bounds = detached_entry.bounds;
+                            self.detached_live_windows.push(detached_entry);
+                            self.pending_transfers.push(SlotTransferRequest {
+                                source_window: win_id,
+                                source_group: session.group_id,
+                                slot_id,
+                                duplicate: self.current_modifiers.ctrl,
+                                target_window: None,
+                                candidate: DockCandidate::TearOut,
+                                desired_window_bounds: Some(desired_bounds),
+                                launch_token: None,
+                                content_ids,
+                            });
                         }
+                    } else if let Some(self_entry) = windows.iter().find(|w| w.window_id == win_id)
+                        && (self_entry.bounds.x.abs() > 1e-3 || self_entry.bounds.y.abs() > 1e-3)
+                    {
+                        self.pending_window_moves.push((
+                            win_id,
+                            Point2D::new(self_entry.bounds.x, self_entry.bounds.y),
+                        ));
                     }
                 }
+                LiveTabDragAction::CommittedEdgeOrNestDock { .. }
+                | LiveTabDragAction::ReorderedInTabStrip { .. }
+                | LiveTabDragAction::DetachedToNewLiveWindow { .. }
+                | LiveTabDragAction::StartedSingleTabWindowMove { .. }
+                | LiveTabDragAction::MovedLiveWindow { .. }
+                | LiveTabDragAction::ReattachedToTabStrip { .. }
+                | LiveTabDragAction::RolledBack { .. }
+                | LiveTabDragAction::None => {}
             }
-            WorkspaceDragCommit::TearOutNewWindow(req)
-            | WorkspaceDragCommit::CrossWindowTransfer(req) => {
-                self.pending_transfers.push(req);
-            }
-            WorkspaceDragCommit::WindowMove {
-                window_id,
-                target_origin,
-            } => {
-                self.pending_window_moves.push((window_id, target_origin));
-            }
-            WorkspaceDragCommit::SecondaryWindowDock {
-                source_window,
-                target_window,
-                candidate,
-                packaging,
-            } => {
-                if target_window == self.workspace.window_id() {
-                    self.apply_whole_window_dock(&candidate, packaging, delegate);
-                } else {
-                    self.pending_window_docks.push(WholeWindowDockRequest {
-                        source_window,
-                        target_window,
-                        candidate,
-                        packaging,
-                    });
-                }
-            }
-            WorkspaceDragCommit::SecondaryWindowReposition {
-                source_window,
-                new_origin,
-            } => {
-                self.pending_window_moves.push((source_window, new_origin));
-            }
-            WorkspaceDragCommit::NoOp => {}
         }
         true
     }
 
+    fn apply_slow_drag_group_commit(
+        &mut self,
+        session: ShellTabDragSession,
+        drop_outcome: SlowDragDropOutcome,
+    ) {
+        match drop_outcome {
+            SlowDragDropOutcome::FormNewColorGroup { .. } => {
+                let (next_idx, title) = self.workspace.root().find_group(session.group_id).map_or(
+                    (0, "Group 1".to_owned()),
+                    |g| {
+                        let count = g.color_groups.len();
+                        (count, format!("Group {}", count + 1))
+                    },
+                );
+                let presets = TabGroupColor::presets();
+                let color = presets[next_idx % presets.len()];
+                if let Ok(Some(new_cg_id)) = self.workspace.apply_slow_drag_drop_outcome(
+                    session.group_id,
+                    drop_outcome,
+                    title,
+                    color,
+                ) {
+                    let _ = self.open_color_group_editor_for(
+                        session.group_id,
+                        new_cg_id,
+                        session.current_pos,
+                    );
+                }
+            }
+            SlowDragDropOutcome::JoinColorGroup { .. }
+            | SlowDragDropOutcome::LeaveColorGroup { .. } => {
+                let _ = self.workspace.apply_slow_drag_drop_outcome(
+                    session.group_id,
+                    drop_outcome,
+                    "",
+                    TabGroupColor::Blue,
+                );
+            }
+            SlowDragDropOutcome::Reorder { .. } => {}
+        }
+    }
+
     fn cancel_shell_drag(&mut self, reason: DragCancelReason) {
-        self.tab_drag = None;
+        let had_tab_drag = self.tab_drag.take().is_some_and(|s| s.dragging);
         self.slow_drag_group_sm = None;
         self.group_merge_preview = None;
         self.vertical_insert_indicator_y = None;
+        self.live_insert_indicator = None;
         self.set_live_preview_mode(None);
         self.dock_forbid_cursor_active = false;
         self.active_hud_spec = None;
-        self.active_hud_rect = None;
         if let Some(gutter) = self.multi_split_gutter_drag.take() {
             // 失焦/取消时立即回滚 N 路分屏权重。
             if let Some(split) = self.workspace.root().find_split(gutter.split_id) {
@@ -5608,10 +5592,36 @@ impl WorkspaceWindowShell {
                 }
             }
         }
-        if let Ok(mut coord) = self.drag_coordinator.lock() {
-            if coord.active_drag_kind().is_active() {
-                let _ = coord.cancel_active_drag(reason);
+        if had_tab_drag
+            && self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge
+        {
+            self.pending_drag_commands
+                .push(WorkspaceShellDragCommand::Cancel {
+                    source_window: self.workspace.window_id(),
+                    reason,
+                });
+            return;
+        }
+        let win_id = self.workspace.window_id();
+        let restored_ws = if let Ok(mut coord) = self.drag_coordinator.lock() {
+            if coord.is_browser_live_tab_drag_active() {
+                let _ = coord.cancel_live_tab_drag(reason);
+                coord
+                    .take_last_live_windows()
+                    .into_iter()
+                    .find(|w| w.window_id == win_id)
+                    .map(|w| w.workspace)
+            } else {
+                if coord.active_drag_kind().is_active() {
+                    let _ = coord.cancel_active_drag(reason);
+                }
+                None
             }
+        } else {
+            None
+        };
+        if let Some(ws) = restored_ws {
+            self.workspace = ws;
         }
     }
 
