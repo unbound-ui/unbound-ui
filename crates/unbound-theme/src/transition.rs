@@ -307,6 +307,24 @@ impl ThemeTransition {
         true
     }
 
+    /// 在进行中的同目标主题过渡内原地替换目标色板，不重置起始时间、起始色板与已走进度。
+    ///
+    /// 典型用于同目标主题下因后景透明态翻转触发 `mica_veil` 校准微调的次帧接续：
+    /// - 仅当当前存在进行中的过渡、`target.kind() == self.target_kind` 且新目标色板与当前目标存在差异时，
+    ///   原地更新 `target_colors` 并返回 `true`；
+    /// - 若当前处于静止态、目标主题种类不同或目标色板近似相等，则无副作用返回 `false`。
+    pub fn retarget_without_reset(&mut self, target: &Palette) -> bool {
+        if self.active.is_none() || target.kind() != self.target_kind {
+            return false;
+        }
+        let next_colors = palette_to_boxed_array(target);
+        if colors_approx_eq(&self.target_colors, &next_colors) {
+            return false;
+        }
+        self.target_colors = next_colors;
+        true
+    }
+
     /// 将过渡状态推进至 `now_secs` 并更新当前 4 KiB LUT。
     ///
     /// 返回 `true` 表示过渡仍在进行中（需要继续请求下一帧）；
@@ -596,5 +614,194 @@ mod tests {
         assert!((snapped_dark.r - dark_surface.r).abs() < 1e-2);
         assert!((snapped_dark.g - dark_surface.g).abs() < 1e-2);
         assert!((snapped_dark.b - dark_surface.b).abs() < 1e-2);
+    }
+
+    #[test]
+    fn retarget_without_reset_updates_target_in_place_without_resetting_clock() {
+        let base_set = ThemeSet::default_set();
+        let calibrated_set = base_set.with_transparent_mica_calibration(true);
+        let high_contrast = base_set.palette(ThemeKind::HighContrast);
+        let dark_opaque = base_set.palette(ThemeKind::Dark);
+        let dark_calibrated = calibrated_set.palette(ThemeKind::Dark);
+        let light = base_set.palette(ThemeKind::Light);
+
+        // 静止态下调用 retarget_without_reset 必须无操作返回 false。
+        let mut tr = ThemeTransition::new(high_contrast);
+        assert!(!tr.retarget_without_reset(dark_calibrated));
+        assert!(!tr.is_active());
+
+        // 启动 HighContrast -> Dark（未校准）240ms 过渡，推进 0.08s。
+        assert!(tr.begin(dark_opaque, 5.0, 0.24));
+        assert!(tr.advance(5.08));
+        let progress_before = tr.progress();
+        let rem_before = tr.remaining_secs(5.08);
+        assert!(
+            (progress_before - (0.08 / 0.24)).abs() < 1e-4,
+            "expected progress around 1/3, got {progress_before}"
+        );
+
+        // 目标主题种类不同（Dark 过渡中传入 Light）不得原地替换，返回 false。
+        assert!(!tr.retarget_without_reset(light));
+        assert_eq!(tr.target_kind(), ThemeKind::Dark);
+
+        // 传入与当前目标完全一致的色板应短路返回 false。
+        assert!(!tr.retarget_without_reset(dark_opaque));
+
+        // 同目标 Dark 下传入透明云母校准后的色板应原地更新并返回 true，不重置时钟与进度。
+        assert!(tr.retarget_without_reset(dark_calibrated));
+        assert!(tr.is_active());
+        assert!((tr.progress() - progress_before).abs() < 1e-6);
+        assert!((tr.remaining_secs(5.08) - rem_before).abs() < 1e-6);
+
+        // 在原定结束时刻（5.24s）准时收敛，且终态为校准后的 CARD_BG 而非未校准色值。
+        assert!(!tr.advance(5.24));
+        assert!(!tr.is_active());
+        let end_card = tr.lut().color(Token::CARD_BG);
+        let expected_card = dark_calibrated.color(Token::CARD_BG);
+        let opaque_card = dark_opaque.color(Token::CARD_BG);
+        assert!(
+            (end_card.a - expected_card.a).abs() < 1e-3,
+            "expected calibrated card alpha {}, got {}",
+            expected_card.a,
+            end_card.a
+        );
+        assert!(
+            (end_card.a - opaque_card.a).abs() > 1e-3,
+            "retargeted transition must not stay at uncalibrated alpha {}",
+            opaque_card.a
+        );
+    }
+
+    #[test]
+    fn retarget_without_reset_is_noop_when_calibration_leaves_palette_unchanged() {
+        let base_set = ThemeSet::default_set();
+        let calibrated_set = base_set.with_transparent_mica_calibration(true);
+        let high_contrast = base_set.palette(ThemeKind::HighContrast);
+        let light_opaque = base_set.palette(ThemeKind::Light);
+        let light_calibrated = calibrated_set.palette(ThemeKind::Light);
+
+        let mut tr = ThemeTransition::new(high_contrast);
+        assert!(tr.begin(light_opaque, 2.0, 0.24));
+        assert!(tr.advance(2.06));
+        let progress_before = tr.progress();
+
+        // Light 不受深色 mica_veil 校准影响，色板近似相等时应短路返回 false。
+        assert!(!tr.retarget_without_reset(light_calibrated));
+        assert!(tr.is_active());
+        assert!((tr.progress() - progress_before).abs() < 1e-6);
+    }
+
+    #[test]
+    fn high_contrast_bidirectional_transitions_converge_smoothly() {
+        let set = ThemeSet::default_set();
+        let light = set.palette(ThemeKind::Light);
+        let dark = set.palette(ThemeKind::Dark);
+        let hc = set.palette(ThemeKind::HighContrast);
+
+        // 覆盖 Light <-> HighContrast 与 Dark <-> HighContrast 四条 240ms Oklab 过渡路径。
+        let pairs = [
+            (light, hc, ThemeKind::HighContrast),
+            (hc, light, ThemeKind::Light),
+            (dark, hc, ThemeKind::HighContrast),
+            (hc, dark, ThemeKind::Dark),
+        ];
+
+        for (from, to, expected_kind) in pairs {
+            let mut tr = ThemeTransition::new(from);
+            assert!(tr.begin(to, 1.0, DEFAULT_THEME_TRANSITION_DURATION_SECS));
+            assert!(tr.is_active());
+            assert_eq!(tr.target_kind(), expected_kind);
+            assert_eq!(tr.effective_backdrop_theme(), expected_kind);
+
+            // 中间帧（60ms 与 120ms）必须保持活跃、Token::NONE 恒为透明，且 SURFACE 严格介于起止值之间。
+            assert!(tr.advance(1.06));
+            assert_eq!(tr.lut().color(Token::NONE), Color::TRANSPARENT);
+            let early_surface = tr.lut().color(Token::SURFACE);
+            assert!(tr.advance(1.12));
+            let mid_surface = tr.lut().color(Token::SURFACE);
+
+            let from_surface = from.color(Token::SURFACE);
+            let to_surface = to.color(Token::SURFACE);
+            if from_surface.r > to_surface.r {
+                assert!(from_surface.r > early_surface.r);
+                assert!(early_surface.r > mid_surface.r);
+                assert!(mid_surface.r > to_surface.r);
+            } else {
+                assert!(from_surface.r < early_surface.r);
+                assert!(early_surface.r < mid_surface.r);
+                assert!(mid_surface.r < to_surface.r);
+            }
+
+            // 240ms 终态收敛静止，SURFACE 与 TEXT_PRIMARY 精确到达目标调色板。
+            assert!(!tr.advance(1.24));
+            assert!(!tr.is_active());
+            assert_eq!(tr.progress(), 1.0);
+            let end_surface = tr.lut().color(Token::SURFACE);
+            let end_text = tr.lut().color(Token::TEXT_PRIMARY);
+            let expected_text = to.color(Token::TEXT_PRIMARY);
+            assert!((end_surface.r - to_surface.r).abs() < 1e-2);
+            assert!((end_text.r - expected_text.r).abs() < 1e-2);
+        }
+    }
+
+    #[test]
+    fn high_contrast_mid_transition_reversal_preserves_continuity_and_scales_duration() {
+        let set = ThemeSet::default_set();
+        let light = set.palette(ThemeKind::Light);
+        let dark = set.palette(ThemeKind::Dark);
+        let hc = set.palette(ThemeKind::HighContrast);
+
+        for start in [light, dark] {
+            let mut tr = ThemeTransition::new(start);
+            assert!(tr.begin(hc, 20.0, DEFAULT_THEME_TRANSITION_DURATION_SECS));
+            // 推进 40%（0.096s）后反向切回原主题。
+            assert!(tr.advance(20.096));
+            let visual_at_reversal = tr.lut().color(Token::SURFACE);
+
+            assert!(tr.begin(start, 20.096, DEFAULT_THEME_TRANSITION_DURATION_SECS));
+            let rem = tr.remaining_secs(20.096);
+            assert!(
+                rem < 0.12 && rem > 0.08,
+                "reversed high-contrast duration should scale with elapsed progress, got {rem}"
+            );
+
+            // 折返瞬间颜色连续不跳变。
+            assert!(tr.advance(20.096));
+            let visual_after_reversal = tr.lut().color(Token::SURFACE);
+            assert!((visual_after_reversal.r - visual_at_reversal.r).abs() < 1e-2);
+
+            // 经过缩短后的时长应平滑收敛回起点主题。
+            assert!(!tr.advance(20.096 + rem as f64 + 0.005));
+            assert!(!tr.is_active());
+            assert_eq!(tr.target_kind(), start.kind());
+            let end_surface = tr.lut().color(Token::SURFACE);
+            assert!((end_surface.r - start.color(Token::SURFACE).r).abs() < 1e-2);
+        }
+    }
+
+    #[test]
+    fn high_contrast_snaps_immediately_for_zero_duration_and_reduced_motion() {
+        let set = ThemeSet::default_set();
+        let light = set.palette(ThemeKind::Light);
+        let dark = set.palette(ThemeKind::Dark);
+        let hc = set.palette(ThemeKind::HighContrast);
+
+        let reduced_duration = ThemeTransitionConfig::default().effective_duration_secs(true);
+        assert_eq!(reduced_duration, 0.0);
+
+        for (from, to, duration) in [
+            (light, hc, 0.0),
+            (hc, light, reduced_duration),
+            (dark, hc, reduced_duration),
+            (hc, dark, 0.0),
+        ] {
+            let mut tr = ThemeTransition::new(from);
+            assert!(tr.begin(to, 3.0, duration));
+            assert!(!tr.is_active());
+            assert_eq!(tr.target_kind(), to.kind());
+            assert_eq!(tr.effective_backdrop_theme(), to.kind());
+            let end_surface = tr.lut().color(Token::SURFACE);
+            assert!((end_surface.r - to.color(Token::SURFACE).r).abs() < 1e-2);
+        }
     }
 }
