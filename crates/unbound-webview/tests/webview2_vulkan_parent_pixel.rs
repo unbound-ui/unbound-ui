@@ -799,4 +799,19 @@ fn windows_vulkan_parent_webview2_embedded_texture_pixel_and_hotswap_regression(
         MIN_COLORFUL_PIXEL_RATIO,
         summary.post_hotswap_stats
     );
+
+    eprintln!(
+        "[vulkan-parent-pixel] presents={}, initial={}x{} colorful={:.1}% alpha_nz={}/{}, post_hotswap={}x{} colorful={:.1}% alpha_nz={}/{}",
+        summary.total_vulkan_presents,
+        summary.initial_stats.width,
+        summary.initial_stats.height,
+        summary.initial_stats.colorful_ratio * 100.0,
+        summary.initial_stats.non_zero_alpha_pixels,
+        summary.initial_stats.total_pixels,
+        summary.post_hotswap_stats.width,
+        summary.post_hotswap_stats.height,
+        summary.post_hotswap_stats.colorful_ratio * 100.0,
+        summary.post_hotswap_stats.non_zero_alpha_pixels,
+        summary.post_hotswap_stats.total_pixels,
+    );
 }
