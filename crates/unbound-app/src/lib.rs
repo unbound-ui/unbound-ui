@@ -34598,7 +34598,11 @@ mod tests {
             },
             Vec2::new(800.0, 600.0),
         );
-        rt_rtl.context_mut().i18n.borrow_mut().set_rtl_override(Some(true));
+        rt_rtl
+            .context_mut()
+            .i18n
+            .borrow_mut()
+            .set_rtl_override(Some(true));
         let _ = rt_rtl.frame(0.016);
         assert_eq!(rt_rtl.context().caption_buttons_width(), expected_2btn_w);
         assert_eq!(
@@ -34650,21 +34654,15 @@ mod tests {
 
             fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
                 ui.column(ui_key!("wrap_root"), |col| {
-                    let narrow_box = RawNodeDesc::container()
-                        .column()
-                        .width(Dim::px(180.0));
+                    let narrow_box = RawNodeDesc::container().column().width(Dim::px(180.0));
                     col.container(ui_key!("narrow_url_box"), narrow_box, |box_ui| {
                         box_ui.text(URL_TEXT_KEY, LONG_URL, TextStyle::sized(14.0));
                     });
                     col.alert_dialog(
-                        StandardAlertDialog::new(
-                            DIALOG_KEY,
-                            "Authorization Required",
-                            LONG_URL,
-                        )
-                        .secondary_action(SEC_BTN_KEY, "Inspect Source Details")
-                        .cancel_action(CANCEL_BTN_KEY, "Deny Remote Request")
-                        .confirm_action(CONFIRM_BTN_KEY, "Allow Once For Session"),
+                        StandardAlertDialog::new(DIALOG_KEY, "Authorization Required", LONG_URL)
+                            .secondary_action(SEC_BTN_KEY, "Inspect Source Details")
+                            .cancel_action(CANCEL_BTN_KEY, "Deny Remote Request")
+                            .confirm_action(CONFIRM_BTN_KEY, "Allow Once For Session"),
                     );
                 });
             }
@@ -34700,7 +34698,9 @@ mod tests {
             "StandardAlertDialog footer must enable NodeFlags::WRAP"
         );
         let sec_rect = rt.widget_rect(SEC_BTN_KEY).expect("secondary button rect");
-        let confirm_rect = rt.widget_rect(CONFIRM_BTN_KEY).expect("confirm button rect");
+        let confirm_rect = rt
+            .widget_rect(CONFIRM_BTN_KEY)
+            .expect("confirm button rect");
         assert!(
             confirm_rect.origin.y > sec_rect.origin.y + 4.0,
             "long buttons in narrow alert dialog must wrap onto a new row (sec_y={}, confirm_y={})",

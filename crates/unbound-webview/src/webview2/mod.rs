@@ -1436,7 +1436,8 @@ impl WebViewHost for WebView2Host {
             });
         }
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push(PendingCommand::Navigate(trimmed.to_owned()));
+            self.pending_commands
+                .push(PendingCommand::Navigate(trimmed.to_owned()));
             return Ok(());
         }
 
@@ -1464,7 +1465,8 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push(PendingCommand::NavigateToHtml(html.to_owned()));
+            self.pending_commands
+                .push(PendingCommand::NavigateToHtml(html.to_owned()));
             return Ok(());
         }
         if self.lifecycle_state() == WebViewLifecycleState::Suspended {
@@ -1622,7 +1624,8 @@ impl WebViewHost for WebView2Host {
         validate_virtual_host_name(host_name)?;
         let normalized_host = host_name.trim().to_ascii_lowercase();
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push(PendingCommand::ClearVirtualHostMapping(normalized_host));
+            self.pending_commands
+                .push(PendingCommand::ClearVirtualHostMapping(normalized_host));
             return Ok(());
         }
 
@@ -1662,7 +1665,8 @@ impl WebViewHost for WebView2Host {
                     capability: "live_hotswap",
                 });
             }
-            self.pending_commands.push(PendingCommand::SetRenderMode(mode));
+            self.pending_commands
+                .push(PendingCommand::SetRenderMode(mode));
             return Ok(());
         }
         if self.render_mode == mode {
@@ -1835,7 +1839,8 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push(PendingCommand::SetVisible(visible));
+            self.pending_commands
+                .push(PendingCommand::SetVisible(visible));
             return Ok(());
         }
         self.visible = visible;
@@ -1975,9 +1980,11 @@ impl WebViewHost for WebView2Host {
             ),
             WebViewRenderMode::ChildWindow => (self.child_hwnd.raw(), self.parent_hwnd.raw()),
         };
-        let target_hwnd = find_webview_input_hwnd(host_root_hwnd, forbidden_parent)
-            .ok_or_else(|| WebViewError::InputRejected {
-                reason: String::from("no WebView2 Chromium child input HWND found"),
+        let target_hwnd =
+            find_webview_input_hwnd(host_root_hwnd, forbidden_parent).ok_or_else(|| {
+                WebViewError::InputRejected {
+                    reason: String::from("no WebView2 Chromium child input HWND found"),
+                }
             })?;
 
         let (msg, wparam, lparam) = match event {
@@ -2178,7 +2185,8 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push(PendingCommand::CapturePreviewPng);
+            self.pending_commands
+                .push(PendingCommand::CapturePreviewPng);
             return Ok(());
         }
         let active = self.active.as_ref().ok_or(WebViewError::HostClosed)?;
@@ -2928,7 +2936,9 @@ mod tests {
         queue.push(PendingCommand::SetRenderMode(
             WebViewRenderMode::ChildWindow,
         ));
-        queue.push(PendingCommand::Resize(WebViewViewport::new(1920, 1080, 1.5)));
+        queue.push(PendingCommand::Resize(WebViewViewport::new(
+            1920, 1080, 1.5,
+        )));
         queue.push(PendingCommand::SetVisible(true));
         queue.push(PendingCommand::SetMuted(false));
         queue.push(PendingCommand::SetRenderMode(
@@ -2950,13 +2960,17 @@ mod tests {
     #[test]
     fn navigation_commands_coalesce_strictly_after_virtual_host_mappings() {
         let mut queue = PendingCommandQueue::new();
-        queue.push(PendingCommand::Navigate(String::from("https://stale.example")));
+        queue.push(PendingCommand::Navigate(String::from(
+            "https://stale.example",
+        )));
         queue.push(PendingCommand::SetVirtualHostMapping {
             host_name: String::from("assets.local"),
             folder_path: PathBuf::from("C:/assets"),
             access_kind: WebViewHostResourceAccessKind::Allow,
         });
-        queue.push(PendingCommand::NavigateToHtml(String::from("<h1>draft</h1>")));
+        queue.push(PendingCommand::NavigateToHtml(String::from(
+            "<h1>draft</h1>",
+        )));
         queue.push(PendingCommand::Navigate(String::from(
             "https://assets.local/index.html",
         )));

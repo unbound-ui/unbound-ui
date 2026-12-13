@@ -577,7 +577,9 @@ fn convert_bgra8_rows_to_rgba8_if_composited(
     if row_pitch < row_bytes {
         return None;
     }
-    let required_src_bytes = (height - 1).checked_mul(row_pitch)?.checked_add(row_bytes)?;
+    let required_src_bytes = (height - 1)
+        .checked_mul(row_pitch)?
+        .checked_add(row_bytes)?;
     if src_bytes.len() < required_src_bytes {
         return None;
     }

@@ -274,6 +274,9 @@ mod reexport_tests {
         );
         assert_eq!(wrapped.text, "Long text");
         assert_eq!(super::Edges::ZERO.top, 0.0);
-        assert_eq!(super::LayoutDirection::default(), super::LayoutDirection::Ltr);
+        assert_eq!(
+            super::LayoutDirection::default(),
+            super::LayoutDirection::Ltr
+        );
     }
 }

@@ -188,61 +188,63 @@ impl VulkanParentPresenter {
             }
         };
 
-        let present_config = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
-            .with_composite_alpha(CompositeAlphaMode::PreMultiplied);
+        let present_config =
+            PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
+                .with_composite_alpha(CompositeAlphaMode::PreMultiplied);
         let init_width = width.max(1);
         let init_height = height.max(1);
 
-        let swapchain = match Swapchain::new(&gpu, &surface, init_width, init_height, &present_config)
-        {
-            Ok(swapchain) => swapchain,
-            Err(err) => {
-                surface.destroy(&gpu);
-                gpu.destroy();
-                return Err(err);
-            }
-        };
+        let swapchain =
+            match Swapchain::new(&gpu, &surface, init_width, init_height, &present_config) {
+                Ok(swapchain) => swapchain,
+                Err(err) => {
+                    surface.destroy(&gpu);
+                    gpu.destroy();
+                    return Err(err);
+                }
+            };
 
-        let init_sync = (|| -> Result<(vk::CommandPool, vk::CommandBuffer, vk::Fence), GpuError> {
-            let device = &gpu.device;
-            // SAFETY: `gpu.device` 与图形队列族索引在 `Gpu::new` 成功后恒有效。
-            let cmd_pool = unsafe {
-                device
-                    .create_command_pool(
-                        &vk::CommandPoolCreateInfo::default()
-                            .queue_family_index(gpu.families.graphics)
-                            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
-                        None,
-                    )
-                    .map_err(GpuError::from)?
-            };
-            // SAFETY: `cmd_pool` 刚刚创建成功，分配单条主命令缓冲。
-            let cmd = unsafe {
-                match device.allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(cmd_pool)
-                        .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(1),
-                ) {
-                    Ok(buffers) => buffers[0],
-                    Err(err) => {
-                        device.destroy_command_pool(cmd_pool, None);
-                        return Err(GpuError::from(err));
+        let init_sync =
+            (|| -> Result<(vk::CommandPool, vk::CommandBuffer, vk::Fence), GpuError> {
+                let device = &gpu.device;
+                // SAFETY: `gpu.device` 与图形队列族索引在 `Gpu::new` 成功后恒有效。
+                let cmd_pool = unsafe {
+                    device
+                        .create_command_pool(
+                            &vk::CommandPoolCreateInfo::default()
+                                .queue_family_index(gpu.families.graphics)
+                                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                            None,
+                        )
+                        .map_err(GpuError::from)?
+                };
+                // SAFETY: `cmd_pool` 刚刚创建成功，分配单条主命令缓冲。
+                let cmd = unsafe {
+                    match device.allocate_command_buffers(
+                        &vk::CommandBufferAllocateInfo::default()
+                            .command_pool(cmd_pool)
+                            .level(vk::CommandBufferLevel::PRIMARY)
+                            .command_buffer_count(1),
+                    ) {
+                        Ok(buffers) => buffers[0],
+                        Err(err) => {
+                            device.destroy_command_pool(cmd_pool, None);
+                            return Err(GpuError::from(err));
+                        }
                     }
-                }
-            };
-            // SAFETY: 创建未触发态栅栏，每帧提交并等待后立即重置。
-            let fence = unsafe {
-                match device.create_fence(&vk::FenceCreateInfo::default(), None) {
-                    Ok(fence) => fence,
-                    Err(err) => {
-                        device.destroy_command_pool(cmd_pool, None);
-                        return Err(GpuError::from(err));
+                };
+                // SAFETY: 创建未触发态栅栏，每帧提交并等待后立即重置。
+                let fence = unsafe {
+                    match device.create_fence(&vk::FenceCreateInfo::default(), None) {
+                        Ok(fence) => fence,
+                        Err(err) => {
+                            device.destroy_command_pool(cmd_pool, None);
+                            return Err(GpuError::from(err));
+                        }
                     }
-                }
-            };
-            Ok((cmd_pool, cmd, fence))
-        })();
+                };
+                Ok((cmd_pool, cmd, fence))
+            })();
 
         let (cmd_pool, cmd, fence) = match init_sync {
             Ok(handles) => handles,
@@ -381,9 +383,7 @@ impl VulkanParentPresenter {
             device
                 .wait_for_fences(&[self.fence], true, u64::MAX)
                 .map_err(GpuError::from)?;
-            device
-                .reset_fences(&[self.fence])
-                .map_err(GpuError::from)?;
+            device.reset_fences(&[self.fence]).map_err(GpuError::from)?;
         }
 
         if suboptimal || matches!(present_outcome, PresentOutcome::Recreate) {
@@ -576,7 +576,7 @@ impl PlatformApp for VulkanParentPixelApp {
             (host.lifecycle_state(), host.render_mode())
         } else {
             return self.finish_with(Err(
-                "WebView2Host was not initialized before frame loop".to_owned(),
+                "WebView2Host was not initialized before frame loop".to_owned()
             ));
         };
 
@@ -596,13 +596,12 @@ impl PlatformApp for VulkanParentPixelApp {
 
         match self.phase {
             RegressionPhase::WaitingInitialEmbedded => {
-                let maybe_frame = if lifecycle_state == WebViewLifecycleState::Active
-                    && present_count >= 2
-                {
-                    self.host.as_mut().and_then(WebViewHost::take_latest_frame)
-                } else {
-                    None
-                };
+                let maybe_frame =
+                    if lifecycle_state == WebViewLifecycleState::Active && present_count >= 2 {
+                        self.host.as_mut().and_then(WebViewHost::take_latest_frame)
+                    } else {
+                        None
+                    };
                 if let Some(frame) = maybe_frame {
                     let stats = FramePixelStats::analyze(&frame);
                     if stats.colorful_ratio > self.best_initial_ratio {
