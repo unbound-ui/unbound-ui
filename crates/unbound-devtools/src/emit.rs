@@ -7016,10 +7016,12 @@ mod tests {
             sel.a11y = None;
             sel.missing_a11y_reason = Some(crate::A11yGapKind::InteractiveAndFocusable);
         }
-        let mut state = DevToolsState::default();
-        state.active_panel = DevToolsPanel::Elements;
-        state.active_tab = DevToolsTab::A11y;
-        state.selected_key = Some(2);
+        let state = DevToolsState {
+            active_panel: DevToolsPanel::Elements,
+            active_tab: DevToolsTab::A11y,
+            selected_key: Some(2),
+            ..Default::default()
+        };
 
         let out = emit_devtools_panel(&snap, &state);
         let error_soft_raw = u32::from(Token::ERROR_SOFT.raw());

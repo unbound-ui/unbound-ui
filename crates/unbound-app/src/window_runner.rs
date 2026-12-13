@@ -2311,7 +2311,10 @@ fn window_a11y_metrics(window: &NativeWindow) -> (f32, (f32, f32)) {
         1.0
     };
     let phys = window.inner_size();
-    (scale, (phys.width as f32 / scale, phys.height as f32 / scale))
+    (
+        scale,
+        (phys.width as f32 / scale, phys.height as f32 / scale),
+    )
 }
 
 impl<A: Application> PlatformApp for WindowedRunner<A> {
@@ -2337,7 +2340,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             .as_ref()
             .is_some_and(|surf| surf.window_id() == win_id)
         {
-            let dt_title = crate::devtools_window::devtools_window_config(&self.control_title).title;
+            let dt_title =
+                crate::devtools_window::devtools_window_config(&self.control_title).title;
             return self
                 .runtime
                 .take_devtools_accessibility_update(scale, &dt_title, logical_size);

@@ -20316,8 +20316,7 @@ impl<A: Application> AppRuntime<A> {
         if any.is::<unbound_widgets::TextInputDesc>() || any.is::<unbound_widgets::TextAreaDesc>() {
             {
                 let mut store = self.widget_state.borrow_mut();
-                let st =
-                    store.use_state_or_init(owner_key, unbound_widgets::TextEditState::new);
+                let st = store.use_state_or_init(owner_key, unbound_widgets::TextEditState::new);
                 st.set_text(value);
             }
             let _ = self.sync_form_binding(owner_key);
@@ -20329,8 +20328,7 @@ impl<A: Application> AppRuntime<A> {
         if any.is::<unbound_widgets::PasswordBoxDesc>() {
             {
                 let mut store = self.widget_state.borrow_mut();
-                let st =
-                    store.use_state_or_init(owner_key, unbound_widgets::PasswordBoxState::new);
+                let st = store.use_state_or_init(owner_key, unbound_widgets::PasswordBoxState::new);
                 st.text = value.to_owned();
             }
             self.force_rebuild = true;
@@ -20471,7 +20469,9 @@ impl<A: Application> AppRuntime<A> {
     fn handle_a11y_expand_collapse(&mut self, target: u64, expand: bool) -> Option<DirtyFlags> {
         let owner_key = self.resolve_mounted_widget_key(target).unwrap_or(target);
         if let Some((_, widget)) = self.mounted_widgets.get(&owner_key).cloned()
-            && let Some(desc) = widget.as_any().downcast_ref::<unbound_widgets::SelectDesc>()
+            && let Some(desc) = widget
+                .as_any()
+                .downcast_ref::<unbound_widgets::SelectDesc>()
         {
             {
                 let mut store = self.widget_state.borrow_mut();
@@ -25157,7 +25157,9 @@ impl<A: Application> AppRuntime<A> {
             } else if let Some(&b) = store.get::<bool>(key) {
                 Some(WidgetValue::Bool(b))
             } else if let Some(&cs) = store.get::<unbound_widgets::CheckState>(key) {
-                Some(WidgetValue::Bool(cs == unbound_widgets::CheckState::Checked))
+                Some(WidgetValue::Bool(
+                    cs == unbound_widgets::CheckState::Checked,
+                ))
             } else if let Some(tb) = store.get::<unbound_widgets::ToggleButtonState>(key) {
                 Some(WidgetValue::Bool(tb.checked))
             } else if let Some(st) = store.get::<unbound_widgets::SelectState>(key) {

@@ -228,7 +228,10 @@ fn frame_diff_and_dpi_export_scale_bounds_and_fill_root_metadata() {
     let delta = tree
         .take_accessibility_update(2.0, "Editor Window", (800.0, 600.0))
         .expect("structural removal must emit incremental update");
-    assert!(delta.tree.is_none(), "subsequent update must be incremental");
+    assert!(
+        delta.tree.is_none(),
+        "subsequent update must be incremental"
+    );
     assert!(tree.get(11).is_none(), "unvisited node 11 must be pruned");
 
     // DPI 缩放因子变化时必须按新倍率重新导出物理边界。

@@ -6502,7 +6502,10 @@ fn multi_window_a11y_metrics(window: &NativeWindow) -> (f32, (f32, f32)) {
         1.0
     };
     let phys = window.inner_size();
-    (scale, (phys.width as f32 / scale, phys.height as f32 / scale))
+    (
+        scale,
+        (phys.width as f32 / scale, phys.height as f32 / scale),
+    )
 }
 
 impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
@@ -6523,9 +6526,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             let host_ctx = self.registry.get_mut(host_id)?;
             let dt_title =
                 crate::devtools_window::devtools_window_config(&host_ctx.config.title).title;
-            return host_ctx
-                .runtime
-                .take_devtools_accessibility_update(scale, &dt_title, logical_size);
+            return host_ctx.runtime.take_devtools_accessibility_update(
+                scale,
+                &dt_title,
+                logical_size,
+            );
         }
         let ctx = self.registry.get_mut(id)?;
         ctx.runtime

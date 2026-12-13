@@ -17,8 +17,7 @@ use unbound_abi::{
     Dim, DimUnit, Display, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, unpack_rgba8,
 };
 use unbound_devtools::{
-    A11yGapKind,
-    A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanel,
+    A11yGapKind, A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanel,
     DevToolsPanelLayout, DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot,
     DevToolsState, EventTraceEntry, PerfSummary, StyleProperty, StylePropertyGroup, ViolationEntry,
     is_devtools_key,
@@ -757,101 +756,101 @@ impl Inspector {
     ) -> DevToolsSnapshot {
         let (nodes, selected, total_nodes, hit_region_rects, a11y_gap_violations) =
             if include_element_tree {
-            let root = world.root();
-            let ids: Vec<NodeId> = world.walk(root).collect();
+                let root = world.root();
+                let ids: Vec<NodeId> = world.walk(root).collect();
 
-            // 第一遍：与 `capture_frame` 对齐键映射规则，为无显式键的节点分配确定性高位合成键，
-            // 保证违规记录中的 `Violation::node` 与树节点键一一对应。
-            let mut keys: FxHashMap<NodeId, u64> = FxHashMap::default();
-            keys.reserve(ids.len());
-            let mut key_to_id: FxHashMap<u64, NodeId> = FxHashMap::default();
-            key_to_id.reserve(ids.len());
-            let mut synthetic = 1u64 << 63;
-            for &id in &ids {
-                let raw_key = world.node(id).desc.key;
-                let resolved = if raw_key == 0 {
-                    synthetic += 1;
-                    synthetic
-                } else {
-                    raw_key
-                };
-                keys.insert(id, resolved);
-                key_to_id.entry(resolved).or_insert(id);
-            }
+                // 第一遍：与 `capture_frame` 对齐键映射规则，为无显式键的节点分配确定性高位合成键，
+                // 保证违规记录中的 `Violation::node` 与树节点键一一对应。
+                let mut keys: FxHashMap<NodeId, u64> = FxHashMap::default();
+                keys.reserve(ids.len());
+                let mut key_to_id: FxHashMap<u64, NodeId> = FxHashMap::default();
+                key_to_id.reserve(ids.len());
+                let mut synthetic = 1u64 << 63;
+                for &id in &ids {
+                    let raw_key = world.node(id).desc.key;
+                    let resolved = if raw_key == 0 {
+                        synthetic += 1;
+                        synthetic
+                    } else {
+                        raw_key
+                    };
+                    keys.insert(id, resolved);
+                    key_to_id.entry(resolved).or_insert(id);
+                }
 
-            let mut violation_keys: FxHashSet<u64> =
-                self.violations.iter().map(|v| v.node).collect();
-            let mut a11y_gap_violations: Vec<ViolationEntry> = Vec::new();
-            let mut portal_ancestors: FxHashMap<NodeId, bool> = FxHashMap::default();
-            portal_ancestors.reserve(ids.len());
-            let mut path_map: FxHashMap<NodeId, String> = FxHashMap::default();
-            path_map.reserve(ids.len());
+                let mut violation_keys: FxHashSet<u64> =
+                    self.violations.iter().map(|v| v.node).collect();
+                let mut a11y_gap_violations: Vec<ViolationEntry> = Vec::new();
+                let mut portal_ancestors: FxHashMap<NodeId, bool> = FxHashMap::default();
+                portal_ancestors.reserve(ids.len());
+                let mut path_map: FxHashMap<NodeId, String> = FxHashMap::default();
+                path_map.reserve(ids.len());
 
-            // 第二遍：前序遍历构造扁平节点摘要列表。
-            let mut nodes = Vec::with_capacity(ids.len());
-            for &id in &ids {
-                let data = world.node(id);
-                let key = keys.get(&id).copied().unwrap_or(0);
-                let parent_key = if id == root {
-                    None
-                } else {
-                    keys.get(&data.parent).copied()
-                };
-                let has_children = world.children(id).next().is_some();
+                // 第二遍：前序遍历构造扁平节点摘要列表。
+                let mut nodes = Vec::with_capacity(ids.len());
+                for &id in &ids {
+                    let data = world.node(id);
+                    let key = keys.get(&id).copied().unwrap_or(0);
+                    let parent_key = if id == root {
+                        None
+                    } else {
+                        keys.get(&data.parent).copied()
+                    };
+                    let has_children = world.children(id).next().is_some();
 
-                let parent_is_portal = if id == root {
-                    false
-                } else {
-                    portal_ancestors.get(&data.parent).copied().unwrap_or(false)
-                };
-                let is_portal = parent_is_portal
-                    || matches!(data.tag(), NodeTag::Portal)
-                    || data.desc.has(NodeFlags::PORTAL_ROOT)
-                    || data.desc.z_index >= PORTAL_Z_BASE;
-                portal_ancestors.insert(id, is_portal);
+                    let parent_is_portal = if id == root {
+                        false
+                    } else {
+                        portal_ancestors.get(&data.parent).copied().unwrap_or(false)
+                    };
+                    let is_portal = parent_is_portal
+                        || matches!(data.tag(), NodeTag::Portal)
+                        || data.desc.has(NodeFlags::PORTAL_ROOT)
+                        || data.desc.z_index >= PORTAL_Z_BASE;
+                    portal_ancestors.insert(id, is_portal);
 
-                let is_hidden = data.desc.has(NodeFlags::HIDDEN)
-                    || data.desc.display_kind() == Display::None
-                    || self.devtools.is_node_hidden(key)
-                    || (data.world_rect.size.x <= 0.0 && data.world_rect.size.y <= 0.0);
+                    let is_hidden = data.desc.has(NodeFlags::HIDDEN)
+                        || data.desc.display_kind() == Display::None
+                        || self.devtools.is_node_hidden(key)
+                        || (data.world_rect.size.x <= 0.0 && data.world_rect.size.y <= 0.0);
 
-                let a11y_node = semantics.get(key);
-                let debug_meta = world.debug_meta(id);
-                let tag = resolve_node_tag(data.tag(), a11y_node, debug_meta);
-                let display_name =
-                    resolve_display_name(debug_meta, a11y_node, world.text(id), i18n);
-                let semantic_id = debug_meta
-                    .and_then(|m| m.semantic_id.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let label = display_name
-                    .clone()
-                    .unwrap_or_else(|| resolve_node_label(key, a11y_node, world.text(id)));
-                let segment =
-                    resolve_path_segment(semantic_id.as_deref(), display_name.as_deref(), &tag);
-                let tree_path = if id == root {
-                    segment
-                } else if let Some(parent_path) = path_map.get(&data.parent) {
-                    format!("{parent_path} > {segment}")
-                } else {
-                    segment
-                };
-                path_map.insert(id, tree_path.clone());
+                    let a11y_node = semantics.get(key);
+                    let debug_meta = world.debug_meta(id);
+                    let tag = resolve_node_tag(data.tag(), a11y_node, debug_meta);
+                    let display_name =
+                        resolve_display_name(debug_meta, a11y_node, world.text(id), i18n);
+                    let semantic_id = debug_meta
+                        .and_then(|m| m.semantic_id.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let label = display_name
+                        .clone()
+                        .unwrap_or_else(|| resolve_node_label(key, a11y_node, world.text(id)));
+                    let segment =
+                        resolve_path_segment(semantic_id.as_deref(), display_name.as_deref(), &tag);
+                    let tree_path = if id == root {
+                        segment
+                    } else if let Some(parent_path) = path_map.get(&data.parent) {
+                        format!("{parent_path} > {segment}")
+                    } else {
+                        segment
+                    };
+                    path_map.insert(id, tree_path.clone());
 
-                let primitive_count = collector
-                    .node_spans
-                    .get(&key)
-                    .map_or(0, |(start, end)| end.saturating_sub(*start));
+                    let primitive_count = collector
+                        .node_spans
+                        .get(&key)
+                        .map_or(0, |(start, end)| end.saturating_sub(*start));
 
-                let missing_a11y_gap = if !is_hidden && a11y_node.is_none() {
-                    detect_missing_a11y_gap(&data.desc)
-                } else {
-                    None
-                };
-                if let Some(gap) = missing_a11y_gap {
-                    violation_keys.insert(key);
-                    a11y_gap_violations.push(ViolationEntry {
+                    let missing_a11y_gap = if !is_hidden && a11y_node.is_none() {
+                        detect_missing_a11y_gap(&data.desc)
+                    } else {
+                        None
+                    };
+                    if let Some(gap) = missing_a11y_gap {
+                        violation_keys.insert(key);
+                        a11y_gap_violations.push(ViolationEntry {
                         node_key: key,
                         rule: "a11y_missing_semantics".to_owned(),
                         message: match gap {
@@ -870,82 +869,86 @@ impl Inspector {
                         },
                         rect: data.world_rect,
                     });
+                    }
+
+                    nodes.push(DevToolsNodeItem {
+                        key,
+                        parent_key,
+                        depth: data.depth,
+                        has_children,
+                        tag,
+                        label,
+                        semantic_id,
+                        display_name,
+                        tree_path,
+                        world_rect: data.world_rect,
+                        primitive_count,
+                        has_violation: violation_keys.contains(&key),
+                        is_hidden,
+                        is_portal,
+                    });
                 }
 
-                nodes.push(DevToolsNodeItem {
-                    key,
-                    parent_key,
-                    depth: data.depth,
-                    has_children,
-                    tag,
-                    label,
-                    semantic_id,
-                    display_name,
-                    tree_path,
-                    world_rect: data.world_rect,
-                    primitive_count,
-                    has_violation: violation_keys.contains(&key),
-                    is_hidden,
-                    is_portal,
-                });
-            }
-
-            // 当应用采用自绘/直拼场景而未写入 `UiWorld` 子树时，自动从 `Semantics` 与 `HitRegion`
-            // 投影结构化节点树，保证 Elements 树与元素拾取在所有视图架构下开箱即用。
-            let used_fallback_tree = if nodes.len() <= 1 {
-                let projected =
-                    build_projected_fallback_nodes(semantics, collector, &violation_keys, viewport);
-                if !projected.is_empty() {
-                    nodes = projected;
-                    true
+                // 当应用采用自绘/直拼场景而未写入 `UiWorld` 子树时，自动从 `Semantics` 与 `HitRegion`
+                // 投影结构化节点树，保证 Elements 树与元素拾取在所有视图架构下开箱即用。
+                let used_fallback_tree = if nodes.len() <= 1 {
+                    let projected = build_projected_fallback_nodes(
+                        semantics,
+                        collector,
+                        &violation_keys,
+                        viewport,
+                    );
+                    if !projected.is_empty() {
+                        nodes = projected;
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     false
-                }
-            } else {
-                false
-            };
+                };
 
-            let selected_key = self
-                .devtools
-                .selected_key
-                .or_else(|| self.pick.as_ref().map(|p| p.key));
-            let selected = selected_key.and_then(|key| {
-                if let Some(id) = key_to_id.get(&key).copied().or_else(|| world.find_key(key)) {
-                    if !used_fallback_tree || key_to_id.contains_key(&key) {
-                        let tree_path = path_map.get(&id).cloned().unwrap_or_default();
-                        return Some(build_selected_detail(
-                            world, id, key, semantics, collector, theme_lut, i18n, tree_path,
-                        ));
+                let selected_key = self
+                    .devtools
+                    .selected_key
+                    .or_else(|| self.pick.as_ref().map(|p| p.key));
+                let selected = selected_key.and_then(|key| {
+                    if let Some(id) = key_to_id.get(&key).copied().or_else(|| world.find_key(key)) {
+                        if !used_fallback_tree || key_to_id.contains_key(&key) {
+                            let tree_path = path_map.get(&id).cloned().unwrap_or_default();
+                            return Some(build_selected_detail(
+                                world, id, key, semantics, collector, theme_lut, i18n, tree_path,
+                            ));
+                        }
                     }
-                }
-                nodes
-                    .iter()
-                    .find(|n| n.key == key)
-                    .map(|node| build_projected_selected_detail(node, semantics))
-            });
+                    nodes
+                        .iter()
+                        .find(|n| n.key == key)
+                        .map(|node| build_projected_selected_detail(node, semantics))
+                });
 
-            let total_nodes = nodes.len();
-            let hit_region_rects: Vec<Rect> = collector
-                .regions
-                .iter()
-                .filter(|r| {
-                    r.layer != DEBUG_LAYER
-                        && !is_devtools_key(r.node)
-                        && r.bounds.size.x > 0.0
-                        && r.bounds.size.y > 0.0
-                })
-                .map(|r| r.bounds)
-                .collect();
-            (
-                nodes,
-                selected,
-                total_nodes,
-                hit_region_rects,
-                a11y_gap_violations,
-            )
-        } else {
-            (Vec::new(), None, world.len(), Vec::new(), Vec::new())
-        };
+                let total_nodes = nodes.len();
+                let hit_region_rects: Vec<Rect> = collector
+                    .regions
+                    .iter()
+                    .filter(|r| {
+                        r.layer != DEBUG_LAYER
+                            && !is_devtools_key(r.node)
+                            && r.bounds.size.x > 0.0
+                            && r.bounds.size.y > 0.0
+                    })
+                    .map(|r| r.bounds)
+                    .collect();
+                (
+                    nodes,
+                    selected,
+                    total_nodes,
+                    hit_region_rects,
+                    a11y_gap_violations,
+                )
+            } else {
+                (Vec::new(), None, world.len(), Vec::new(), Vec::new())
+            };
 
         let hovered_node_key = self.devtools.hovered_tree_key.or_else(|| {
             self.devtools

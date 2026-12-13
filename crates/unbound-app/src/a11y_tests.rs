@@ -85,117 +85,135 @@ impl Application for A11yDemoApp {
             .width(Dim::px(600.0))
             .height(Dim::px(500.0))
             .gap(4.0);
-        ui.landmark(KEY_LANDMARK_MAIN, Role::Main, "Main Workspace", main_desc, |ui| {
-            ui.container_semantic(
-                KEY_SEMANTIC_CARD,
-                RawNodeDesc::container()
-                    .width(Dim::px(200.0))
-                    .height(Dim::px(40.0))
-                    .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE),
-                SemanticIntent::new(Role::Button, "Annotated Card")
-                    .with_focusable(true)
-                    .with_actions(A11yActions::single(A11yAction::Click)),
-                |_card| {},
-            );
+        ui.landmark(
+            KEY_LANDMARK_MAIN,
+            Role::Main,
+            "Main Workspace",
+            main_desc,
+            |ui| {
+                ui.container_semantic(
+                    KEY_SEMANTIC_CARD,
+                    RawNodeDesc::container()
+                        .width(Dim::px(200.0))
+                        .height(Dim::px(40.0))
+                        .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE),
+                    SemanticIntent::new(Role::Button, "Annotated Card")
+                        .with_focusable(true)
+                        .with_actions(A11yActions::single(A11yAction::Click)),
+                    |_card| {},
+                );
 
-            ui.container(
-                KEY_UNANNOTATED_CARD,
-                RawNodeDesc::container()
-                    .width(Dim::px(200.0))
-                    .height(Dim::px(40.0))
-                    .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE),
-                |_card| {},
-            );
+                ui.container(
+                    KEY_UNANNOTATED_CARD,
+                    RawNodeDesc::container()
+                        .width(Dim::px(200.0))
+                        .height(Dim::px(40.0))
+                        .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE),
+                    |_card| {},
+                );
 
-            ui.button_action(
-                KEY_BUTTON_ACTION,
-                ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Run"),
-                DemoAction::RunPrimary,
-            );
-            ui.checkbox(
-                KEY_CHECKBOX,
-                CheckboxDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Enable"),
-            );
-            ui.switch_bound(
-                KEY_SWITCH,
-                SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Auto Sync").with_on(state.switch_on),
-                |s: &mut DemoState, on| s.switch_on = on,
-            );
-            ui.slider_bound(
-                KEY_SLIDER,
-                SliderDesc::new(Rect::new(0.0, 0.0, 180.0, 28.0), "Volume", state.slider_val, 0.0, 100.0)
+                ui.button_action(
+                    KEY_BUTTON_ACTION,
+                    ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Run"),
+                    DemoAction::RunPrimary,
+                );
+                ui.checkbox(
+                    KEY_CHECKBOX,
+                    CheckboxDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Enable"),
+                );
+                ui.switch_bound(
+                    KEY_SWITCH,
+                    SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Auto Sync")
+                        .with_on(state.switch_on),
+                    |s: &mut DemoState, on| s.switch_on = on,
+                );
+                ui.slider_bound(
+                    KEY_SLIDER,
+                    SliderDesc::new(
+                        Rect::new(0.0, 0.0, 180.0, 28.0),
+                        "Volume",
+                        state.slider_val,
+                        0.0,
+                        100.0,
+                    )
                     .with_step(5.0),
-                |s: &mut DemoState, v| s.slider_val = v,
-            );
-            ui.text_input_bound(
-                KEY_TEXT_INPUT,
-                TextInputDesc::new(Rect::new(0.0, 0.0, 180.0, 28.0)),
-                |s: &mut DemoState, text| s.text_val = text.to_owned(),
-            );
-            ui.number_input(
-                KEY_NUMBER_INPUT,
-                NumberInputDesc::new(Rect::new(0.0, 0.0, 140.0, 28.0), 0.0, 100.0).with_step(2.0),
-            );
-            ui.select_bound(
-                KEY_SELECT,
-                {
-                    let mut desc = SelectDesc::new(
-                        Rect::new(0.0, 0.0, 160.0, 28.0),
-                        vec!["Alpha".into(), "Beta".into(), "Gamma".into()],
-                    );
-                    desc.initial_selection = Some(state.select_idx);
-                    desc
-                },
-                |s: &mut DemoState, idx| s.select_idx = idx,
-            );
-            ui.settings_expander(
-                KEY_EXPANDER,
-                None,
-                "Advanced",
-                "Extra options",
-                state.expander_open,
-                |body| {
-                    body.item(9901, "Inside expander", "");
-                },
-            );
-            ui.container_semantic(
-                KEY_CUSTOM_NODE,
-                RawNodeDesc::container()
-                    .width(Dim::px(120.0))
-                    .height(Dim::px(30.0))
-                    .flags(NodeFlags::INTERACTIVE),
-                SemanticIntent::new(Role::Button, "Custom Node"),
-                |_| {},
-            );
-            ui.container(
-                101999,
-                RawNodeDesc::container()
-                    .width(Dim::px(300.0))
-                    .height(Dim::px(100.0)),
-                |wrap| {
-                    wrap.scroll_view(KEY_SCROLL_VIEW, true, |sv| {
-                    sv.container(
-                        102001,
-                        RawNodeDesc::container().width(Dim::px(280.0)).height(Dim::px(320.0)),
-                        |_| {},
-                    );
-                        sv.container_semantic(
-                            KEY_SCROLL_ITEM_FAR,
-                            RawNodeDesc::container().width(Dim::px(280.0)).height(Dim::px(40.0)),
-                            SemanticIntent::new(Role::ListItem, "Far Row"),
-                            |_| {},
+                    |s: &mut DemoState, v| s.slider_val = v,
+                );
+                ui.text_input_bound(
+                    KEY_TEXT_INPUT,
+                    TextInputDesc::new(Rect::new(0.0, 0.0, 180.0, 28.0)),
+                    |s: &mut DemoState, text| s.text_val = text.to_owned(),
+                );
+                ui.number_input(
+                    KEY_NUMBER_INPUT,
+                    NumberInputDesc::new(Rect::new(0.0, 0.0, 140.0, 28.0), 0.0, 100.0)
+                        .with_step(2.0),
+                );
+                ui.select_bound(
+                    KEY_SELECT,
+                    {
+                        let mut desc = SelectDesc::new(
+                            Rect::new(0.0, 0.0, 160.0, 28.0),
+                            vec!["Alpha".into(), "Beta".into(), "Gamma".into()],
                         );
-                    });
-                },
-            );
-        });
+                        desc.initial_selection = Some(state.select_idx);
+                        desc
+                    },
+                    |s: &mut DemoState, idx| s.select_idx = idx,
+                );
+                ui.settings_expander(
+                    KEY_EXPANDER,
+                    None,
+                    "Advanced",
+                    "Extra options",
+                    state.expander_open,
+                    |body| {
+                        body.row(9901, "Inside expander", "", |_, _| {});
+                    },
+                );
+                ui.container_semantic(
+                    KEY_CUSTOM_NODE,
+                    RawNodeDesc::container()
+                        .width(Dim::px(120.0))
+                        .height(Dim::px(30.0))
+                        .flags(NodeFlags::INTERACTIVE),
+                    SemanticIntent::new(Role::Button, "Custom Node"),
+                    |_| {},
+                );
+                ui.container(
+                    101999,
+                    RawNodeDesc::container()
+                        .width(Dim::px(300.0))
+                        .height(Dim::px(100.0)),
+                    |wrap| {
+                        wrap.scroll_view(KEY_SCROLL_VIEW, true, |sv| {
+                            sv.container(
+                                102001,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(280.0))
+                                    .height(Dim::px(320.0)),
+                                |_| {},
+                            );
+                            sv.container_semantic(
+                                KEY_SCROLL_ITEM_FAR,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(280.0))
+                                    .height(Dim::px(40.0)),
+                                SemanticIntent::new(Role::ListItem, "Far Row"),
+                                |_| {},
+                            );
+                        });
+                    },
+                );
+            },
+        );
     }
 }
 
 #[test]
 fn container_semantic_and_landmark_populate_semantics_and_dpi_export_works() {
-    let mut rt = AppRuntime::new(A11yDemoApp);
-    rt.frame(Vec2::new(800.0, 600.0));
+    let mut rt = AppRuntime::new(A11yDemoApp, Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
 
     let main_node = rt
         .semantics()
@@ -233,7 +251,7 @@ fn container_semantic_and_landmark_populate_semantics_and_dpi_export_works() {
     assert_eq!(root_ak.label(), Some("Demo Window"));
 
     // 下一帧无变化时增量导出应为 None。
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
     assert!(
         rt.take_accessibility_update_for_window(2.0, "Demo Window", (800.0, 600.0))
             .is_none(),
@@ -243,14 +261,14 @@ fn container_semantic_and_landmark_populate_semantics_and_dpi_export_works() {
 
 #[test]
 fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
-    let mut rt = AppRuntime::new(A11yDemoApp);
-    rt.frame(Vec2::new(800.0, 600.0));
+    let mut rt = AppRuntime::new(A11yDemoApp, Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
 
     // 1. Focus / Blur 仅经由 FocusManager 仲裁生效。
     let _ = rt.a11y(KEY_SEMANTIC_CARD, A11yAction::Focus, None);
-    assert_eq!(rt.ctx().focused_raw(), Some(KEY_SEMANTIC_CARD));
+    assert_eq!(rt.context().focused_raw(), Some(KEY_SEMANTIC_CARD));
     let _ = rt.a11y(KEY_SEMANTIC_CARD, A11yAction::Blur, None);
-    assert_eq!(rt.ctx().focused_raw(), None);
+    assert_eq!(rt.context().focused_raw(), None);
 
     // 2. button_action / bind_action 自动派发点击动作，不重复触发 AppEvent::A11y。
     let prev_passthrough = rt.state().passthrough_events.len();
@@ -261,7 +279,10 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
     // 3. Checkbox / Switch 托管切换。
     let _ = rt.a11y(KEY_CHECKBOX, A11yAction::Click, None);
     assert_eq!(
-        rt.widget_state.borrow().get::<CheckState>(KEY_CHECKBOX).copied(),
+        rt.widget_state
+            .borrow()
+            .get::<CheckState>(KEY_CHECKBOX)
+            .copied(),
         Some(CheckState::Checked)
     );
     let _ = rt.a11y(KEY_SWITCH, A11yAction::Click, None);
@@ -284,25 +305,38 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
     assert_eq!(rt.state().text_val, "hello a11y");
 
     // 6. NumberInput SetValue / Increment / Decrement。
-    let _ = rt.a11y(KEY_NUMBER_INPUT, A11yAction::SetValue, Some("10".to_owned()));
-    assert_eq!(rt.ctx().number_input_value(KEY_NUMBER_INPUT), Some(10.0));
+    let _ = rt.a11y(
+        KEY_NUMBER_INPUT,
+        A11yAction::SetValue,
+        Some("10".to_owned()),
+    );
+    assert_eq!(
+        rt.context().number_input_value(KEY_NUMBER_INPUT),
+        Some(10.0)
+    );
     let _ = rt.a11y(KEY_NUMBER_INPUT, A11yAction::Increment, None);
-    assert_eq!(rt.ctx().number_input_value(KEY_NUMBER_INPUT), Some(12.0));
+    assert_eq!(
+        rt.context().number_input_value(KEY_NUMBER_INPUT),
+        Some(12.0)
+    );
     let _ = rt.a11y(KEY_NUMBER_INPUT, A11yAction::Decrement, None);
-    assert_eq!(rt.ctx().number_input_value(KEY_NUMBER_INPUT), Some(10.0));
+    assert_eq!(
+        rt.context().number_input_value(KEY_NUMBER_INPUT),
+        Some(10.0)
+    );
 
     // 7. Select Expand / Collapse / SetValue。
     let _ = rt.a11y(KEY_SELECT, A11yAction::Expand, None);
-    assert!(rt.ctx().select_is_open(KEY_SELECT));
+    assert!(rt.context().select_is_open(KEY_SELECT));
     let _ = rt.a11y(KEY_SELECT, A11yAction::Collapse, None);
-    assert!(!rt.ctx().select_is_open(KEY_SELECT));
+    assert!(!rt.context().select_is_open(KEY_SELECT));
     let _ = rt.a11y(KEY_SELECT, A11yAction::SetValue, Some("Gamma".to_owned()));
     assert_eq!(rt.state().select_idx, 2);
 
     // 8. SettingsExpander Expand / Collapse。
     let _ = rt.a11y(KEY_EXPANDER, A11yAction::Expand, None);
     assert!(rt.state().expander_open);
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
     let _ = rt.a11y(KEY_EXPANDER, A11yAction::Collapse, None);
     assert!(!rt.state().expander_open);
 
@@ -321,28 +355,30 @@ fn a11y_inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
 
     // 10. 未命中托管控件与 ShowContextMenu 透传为 AppEvent::A11y。
     let _ = rt.a11y(KEY_CUSTOM_NODE, A11yAction::ShowContextMenu, None);
-    assert!(rt
-        .state()
-        .passthrough_events
-        .iter()
-        .any(|(k, a, _)| *k == KEY_CUSTOM_NODE && *a == A11yAction::ShowContextMenu));
+    assert!(
+        rt.state()
+            .passthrough_events
+            .iter()
+            .any(|(k, a, _)| *k == KEY_CUSTOM_NODE && *a == A11yAction::ShowContextMenu)
+    );
     let _ = rt.a11y(KEY_CUSTOM_NODE, A11yAction::Click, None);
-    assert!(rt
-        .state()
-        .passthrough_events
-        .iter()
-        .any(|(k, a, _)| *k == KEY_CUSTOM_NODE && *a == A11yAction::Click));
+    assert!(
+        rt.state()
+            .passthrough_events
+            .iter()
+            .any(|(k, a, _)| *k == KEY_CUSTOM_NODE && *a == A11yAction::Click)
+    );
 }
 
 #[test]
 fn devtools_inspector_flags_unannotated_interactive_container_and_standalone_devtools_emits_a11y() {
-    let mut rt = AppRuntime::new(A11yDemoApp);
-    rt.set_devtools_enabled(true);
-    rt.frame(Vec2::new(800.0, 600.0));
+    let mut rt = AppRuntime::new(A11yDemoApp, Vec2::new(800.0, 600.0));
+    rt.inspector_mut().set_enabled(true);
+    rt.frame(1.0 / 60.0);
 
     // 选中未标注的可交互/可聚焦容器：DevTools 必须报 missing_a11y_reason，且不伪造 A11yNode。
     rt.inspector.devtools_mut().selected_key = Some(KEY_UNANNOTATED_CARD);
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
     let snap = rt
         .inspector
         .last_snapshot()
@@ -372,7 +408,7 @@ fn devtools_inspector_flags_unannotated_interactive_container_and_standalone_dev
 
     // 独立 DevTools 窗口渲染后应产出独立的增量语义更新。
     let mut text_engine = unbound_text::TextEngine::new();
-    let mut glyph_cache = unbound_text::GlyphCache::new(512, 512);
+    let mut glyph_cache = unbound_text::GlyphCache::new();
     let _ = rt.render_undocked_devtools_frame(
         Vec2::new(640.0, 480.0),
         1.5,

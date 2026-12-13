@@ -3180,7 +3180,8 @@ impl<A: Application> AppRuntime<A> {
             self.devtools_undocked_semantics.upsert(key, node);
             children.push(key);
         }
-        self.devtools_undocked_semantics.set_children(ROOT, &children);
+        self.devtools_undocked_semantics
+            .set_children(ROOT, &children);
         let focused = self.devtools_undocked_focus.focused().map(FocusId::raw);
         let active = self.devtools_undocked_focus.window_active();
         self.devtools_undocked_semantics.sync_focus(focused, active);

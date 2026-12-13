@@ -172,7 +172,7 @@ impl Application for A11yPipelineApp {
                     "Extra options",
                     state.expander_open,
                     |body| {
-                        body.item(KEY_EXPANDER_CHILD, "Inside expander", "");
+                        body.row(KEY_EXPANDER_CHILD, "Inside expander", "", |_, _| {});
                     },
                 );
                 ui.container_semantic(
@@ -216,8 +216,8 @@ impl Application for A11yPipelineApp {
 
 #[test]
 fn frame_incremental_diff_and_dpi_export_preserve_root_metadata() {
-    let mut rt = AppRuntime::new(A11yPipelineApp);
-    rt.frame(Vec2::new(800.0, 600.0));
+    let mut rt = AppRuntime::new(A11yPipelineApp, Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
 
     // 声明式 landmark 与 container_semantic 正确进入唯一 Semantics 树。
     let main_node = rt
@@ -258,7 +258,7 @@ fn frame_incremental_diff_and_dpi_export_preserve_root_metadata() {
     assert!((root_bounds.y1 - 1200.0).abs() < 1e-3);
 
     // 无状态变化的下一帧必须保持帧级增量 Diff 零冗余更新。
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
     assert!(
         rt.take_accessibility_update_for_window(2.0, "A11y Integration Window", (800.0, 600.0))
             .is_none(),
@@ -267,7 +267,7 @@ fn frame_incremental_diff_and_dpi_export_preserve_root_metadata() {
 
     // 状态变化后应仅下发增量更新（tree 为 None）。
     let _ = rt.a11y(KEY_SWITCH, A11yAction::Click, None);
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
     let delta = rt
         .take_accessibility_update_for_window(2.0, "A11y Integration Window", (800.0, 600.0))
         .expect("mutated switch state must emit incremental update");
@@ -279,14 +279,14 @@ fn frame_incremental_diff_and_dpi_export_preserve_root_metadata() {
 
 #[test]
 fn inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
-    let mut rt = AppRuntime::new(A11yPipelineApp);
-    rt.frame(Vec2::new(800.0, 600.0));
+    let mut rt = AppRuntime::new(A11yPipelineApp, Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
 
     // 1. Focus / Blur 严守 ADR-0087，经由 FocusManager 单一真相源仲裁。
     let _ = rt.a11y(KEY_SEMANTIC_CARD, A11yAction::Focus, None);
-    assert_eq!(rt.ctx().focused_raw(), Some(KEY_SEMANTIC_CARD));
+    assert_eq!(rt.context().focused_raw(), Some(KEY_SEMANTIC_CARD));
     let _ = rt.a11y(KEY_SEMANTIC_CARD, A11yAction::Blur, None);
-    assert_eq!(rt.ctx().focused_raw(), None);
+    assert_eq!(rt.context().focused_raw(), None);
 
     // 2. button_action 自动派发动作且不重复透传 AppEvent::A11y。
     let prev_passthrough = rt.state().passthrough_events.len();
@@ -296,7 +296,7 @@ fn inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
 
     // 3. Checkbox 托管点击并同步 toggled 语义状态；Switch 托管切换。
     let _ = rt.a11y(KEY_CHECKBOX, A11yAction::Click, None);
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.semantics().get(KEY_CHECKBOX).and_then(|n| n.toggled),
         Some(Toggled::True),
@@ -322,31 +322,44 @@ fn inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
     assert_eq!(rt.state().text_val, "hello a11y");
 
     // 6. NumberInput SetValue / Increment / Decrement。
-    let _ = rt.a11y(KEY_NUMBER_INPUT, A11yAction::SetValue, Some("10".to_owned()));
-    assert_eq!(rt.ctx().number_input_value(KEY_NUMBER_INPUT), Some(10.0));
+    let _ = rt.a11y(
+        KEY_NUMBER_INPUT,
+        A11yAction::SetValue,
+        Some("10".to_owned()),
+    );
+    assert_eq!(
+        rt.context().number_input_value(KEY_NUMBER_INPUT),
+        Some(10.0)
+    );
     let _ = rt.a11y(KEY_NUMBER_INPUT, A11yAction::Increment, None);
-    assert_eq!(rt.ctx().number_input_value(KEY_NUMBER_INPUT), Some(12.0));
+    assert_eq!(
+        rt.context().number_input_value(KEY_NUMBER_INPUT),
+        Some(12.0)
+    );
     let _ = rt.a11y(KEY_NUMBER_INPUT, A11yAction::Decrement, None);
-    assert_eq!(rt.ctx().number_input_value(KEY_NUMBER_INPUT), Some(10.0));
+    assert_eq!(
+        rt.context().number_input_value(KEY_NUMBER_INPUT),
+        Some(10.0)
+    );
 
     // 7. Select Expand / Collapse / SetValue。
     let _ = rt.a11y(KEY_SELECT, A11yAction::Expand, None);
-    assert!(rt.ctx().select_is_open(KEY_SELECT));
+    assert!(rt.context().select_is_open(KEY_SELECT));
     let _ = rt.a11y(KEY_SELECT, A11yAction::Collapse, None);
-    assert!(!rt.ctx().select_is_open(KEY_SELECT));
+    assert!(!rt.context().select_is_open(KEY_SELECT));
     let _ = rt.a11y(KEY_SELECT, A11yAction::SetValue, Some("Gamma".to_owned()));
     assert_eq!(rt.state().select_idx, 2);
 
     // 8. SettingsExpander Expand / Collapse。
     let _ = rt.a11y(KEY_EXPANDER, A11yAction::Expand, None);
     assert!(rt.state().expander_open);
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
     let _ = rt.a11y(KEY_EXPANDER, A11yAction::Collapse, None);
     assert!(!rt.state().expander_open);
 
     // 9. ScrollIntoView 驱动最近祖先 ScrollView。
     let _ = rt.a11y(KEY_SCROLL_ITEM_FAR, A11yAction::ScrollIntoView, None);
-    let scroll_y = rt.ctx().scroll_offset(KEY_SCROLL_VIEW).y;
+    let scroll_y = rt.context().scroll_offset(KEY_SCROLL_VIEW).y;
     assert!(
         scroll_y > 0.0,
         "ScrollIntoView must scroll nearest ancestor ScrollView (got y={scroll_y})"
@@ -371,13 +384,13 @@ fn inbound_two_tier_routing_drives_managed_controls_and_passthrough() {
 
 #[test]
 fn devtools_diagnostics_flag_missing_semantics_and_standalone_devtools_emits_a11y() {
-    let mut rt = AppRuntime::new(A11yPipelineApp);
+    let mut rt = AppRuntime::new(A11yPipelineApp, Vec2::new(800.0, 600.0));
     rt.inspector_mut().set_enabled(true);
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
 
     // 选中未标注的可交互/可聚焦容器：必须报告 missing_a11y_reason 且不伪造节点。
     rt.devtools_state_mut().selected_key = Some(KEY_UNANNOTATED_CARD);
-    rt.frame(Vec2::new(800.0, 600.0));
+    rt.frame(1.0 / 60.0);
 
     let snap = rt
         .inspector()
@@ -406,7 +419,7 @@ fn devtools_diagnostics_flag_missing_semantics_and_standalone_devtools_emits_a11
 
     // 独立 DevTools 窗口渲染后必须产出独立的无障碍语义树更新。
     let mut text_engine = unbound_text::TextEngine::new();
-    let mut glyph_cache = unbound_text::GlyphCache::new(512, 512);
+    let mut glyph_cache = unbound_text::GlyphCache::new();
     let _ = rt.render_undocked_devtools_frame(
         Vec2::new(640.0, 480.0),
         1.5,
