@@ -21,3 +21,4 @@ mod phase_mode;
 mod raster_switching;
 mod render_settings;
 mod search_matcher;
+mod startup_font_sharing;

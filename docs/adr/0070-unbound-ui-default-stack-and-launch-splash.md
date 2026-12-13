@@ -21,3 +21,12 @@
 
 - **浅/深双态应用图标（Theme-Adaptive App Icon）**：`WindowConfig` 新增可选 `dark_window_icon` 与 `resolved_window_icon(dark)`；`AppIcon::framework_default()` 内置浅色与深色两套多分辨率（256×256 + 32×32）默认图标资产。无论是 `unbound-ui` 还是 `unbound-app`（`MultiWindowRunner` / `WindowedRunner`），均在建窗与运行期深浅主题切换时自动热更新任务栏/Alt+Tab 窗口图标（`WM_SETICON`）及启动画面居中大图标。
 - **启动画面生命周期下沉至 `unbound-app`**：`SplashConfig`、`SplashController`、`StartupHandle` 与 `compose_splash_overlay` 已在 `unbound-app::splash` 提供，使多窗与单窗桌面运行器通过 `MultiWindowConfig::with_splash(...)` 原生获得零白屏冷启动（`visible: false` → 首帧提交后 `set_visible(true)` → 平滑淡出）与框架默认双态图标，同时保持高层 `unbound-ui` 零破坏兼容。
+
+## 2026-12-13 演进修订：零白屏延迟显窗直出主壳、启动画面转 opt-in 与不透明阶段跳过底层渲染
+
+随着框架推进极速瞬开架构（详见 ADR-0096），原默认栈中强制施加的 `180ms` 最短驻留与 `180ms` 淡出（合计 `360ms`）本身已成为冷/热启动的主要延迟来源，因此对默认启动契约作出如下演进修订：
+
+- **默认「零白屏延迟显窗 + 首帧直出真实主壳」**：`AppConfig::default()`、`MultiWindowConfig` 与 `WindowRunner` 统一保持延迟显窗（`visible: false` 建窗，直至首帧 Present 完成后调用 `window.set_visible(true)`），消除冷启动白屏与空壳闪烁；同时 `SplashConfig::default()` 改为 `SplashConfig::disabled()`，默认不再插入强制启动画面，首帧直接呈现可交互的真实主壳。
+- **启动画面转为显式 opt-in**：需要承载长耗时异步初始化的应用仍可通过 `SplashConfig::enabled()` 显式开启单窗口同宿启动画面，保留原有 `StartupHandle::mark_ready`、最短防闪烁驻留、最大超时兜底与减弱动态效果尊重语义。
+- **不透明 `SplashPhase::Showing` 阶段跳过底层渲染**：当应用显式启用启动画面且处于完全不透明覆盖阶段（`SplashPhase::Showing`）时，`SplashController::should_skip_underlying_frame()` 返回 `true`，宿主跳过底层 `runtime.frame(0.0)`（以 `FrameReport::empty()` 占位）与主应用 `view()` / 布局 / 文本排版计算，直至切入 `SplashPhase::FadingOut` 或 `SplashPhase::Done` 再恢复底层帧构建，消除不可见阶段的 CPU 浪费。
+- **双态图标按主题按需懒解码**：`AppIcon::framework_default()` 升级为按主题懒解码（`OnceLock`），启动关键路径仅解码当前生效主题（浅色或深色）的 PNG 资产，另一套主题资产推迟至实际主题切换时再解码。
