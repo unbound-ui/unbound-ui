@@ -4025,7 +4025,7 @@ mod tests {
                 })
                 .count()
         };
-        let collect_knobs = |out: &WidgetOutput| -> Vec<&GpuPrimitiveInstance> {
+        fn collect_knobs(out: &WidgetOutput) -> Vec<&GpuPrimitiveInstance> {
             out.primitives
                 .iter()
                 .filter(|p| {
@@ -4034,7 +4034,7 @@ mod tests {
                         && (p.size[1] - MENU_SWITCH_KNOB_SIZE).abs() < 0.01
                 })
                 .collect()
-        };
+        }
         assert_eq!(count_tracks(&off_out), 2);
         assert_eq!(count_tracks(&on_out), 2);
         let off_knobs = collect_knobs(&off_out);
