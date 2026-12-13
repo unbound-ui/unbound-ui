@@ -54,6 +54,9 @@ pub struct DragPolicy {
     pub edge_zone_min_dp: f64,
     /// 边缘停靠热区最大宽度/高度（单位：dp，默认 `120.0`）。
     pub edge_zone_max_dp: f64,
+    /// 实时试停期间内容区四边分屏、中心合入与 `Alt` 嵌套的防掠过迟滞时长（单位：毫秒，默认 `80`；设为 `0` 启用全区域零延迟）。
+    #[serde(default = "default_live_dock_dwell_ms")]
+    pub live_dock_dwell_ms: u64,
     /// 副窗停靠悬停驻留确认时长（单位：毫秒，默认 `500`）。
     pub secondary_dock_dwell_ms: u64,
     /// 副窗停靠驻留期间允许的指针抖动半径（单位：dp，默认 `12.0`）。
@@ -76,6 +79,7 @@ impl Default for DragPolicy {
             edge_zone_ratio: 0.25,
             edge_zone_min_dp: 48.0,
             edge_zone_max_dp: 120.0,
+            live_dock_dwell_ms: default_live_dock_dwell_ms(),
             secondary_dock_dwell_ms: 500,
             secondary_dock_jitter_dp: 12.0,
             file_hover_activate_tab_ms: 500,
@@ -197,6 +201,10 @@ impl WorkspacePolicy {
 
 const fn default_tab_reattach_margin() -> f64 {
     8.0
+}
+
+const fn default_live_dock_dwell_ms() -> u64 {
+    crate::live_tab_drag::DEFAULT_LIVE_DOCK_DWELL_MS
 }
 
 const fn default_true() -> bool {
