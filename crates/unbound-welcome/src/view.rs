@@ -383,7 +383,7 @@ fn render_hero(
 /// 渲染全部功能引导分组与响应式卡片网格。
 #[expect(
     clippy::too_many_arguments,
-    reason = "声明式渲染函数显式传递配置与上下文参数，避免引入额外临时结构体"
+    reason = "declarative renderer passes layout context explicitly without extra wrapper struct"
 )]
 fn render_sections(
     col: &mut ViewBuilder<'_>,
@@ -433,7 +433,7 @@ fn render_sections(
 /// 渲染单个引导分组及其卡片行。
 #[expect(
     clippy::too_many_arguments,
-    reason = "声明式渲染函数显式传递索引、状态与扩展钩子"
+    reason = "declarative section renderer passes index, state, and render hooks explicitly"
 )]
 fn render_section(
     list: &mut ViewBuilder<'_>,
