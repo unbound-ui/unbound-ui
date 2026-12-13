@@ -3667,11 +3667,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             surf.mark_dirty();
         }
         let keep_animating = !hid_deferred_window
-            && (self.runtime.context().is_scale_osd_animating() || report.dirty.needs_rebuild());
+            && (self.runtime.has_active_animations() || report.dirty.needs_rebuild());
         state.pacer.set_animating(keep_animating);
-        if keep_animating {
-            window.request_redraw();
-        }
 
         // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         let ime_needed = self.runtime.context().is_ime_allowed();

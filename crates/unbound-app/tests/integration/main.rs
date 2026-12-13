@@ -4,6 +4,7 @@
 //! 可通过 `cargo test -p unbound-app --test integration <模块名>` 按模块过滤。
 
 mod adr0061_framework_contract;
+mod animation_keepalive_regression;
 mod appearance_ledger;
 mod asset_pipeline;
 mod atomic_window_bounds;

@@ -60,6 +60,9 @@ pub struct UiCanvas<'a> {
     scale: f32,
     high_contrast: bool,
     corner_context: CornerContext,
+    animation_requested: bool,
+    elapsed_secs: f64,
+    reduced_motion: bool,
     text: &'a mut TextSystem,
     icon_atlas: &'a mut IconAtlas,
 }
@@ -92,6 +95,9 @@ impl<'a> UiCanvas<'a> {
             scale: if scale > 0.0 { scale } else { 1.0 },
             high_contrast: false,
             corner_context: CornerContext::default(),
+            animation_requested: false,
+            elapsed_secs: 0.0,
+            reduced_motion: false,
             text,
             icon_atlas,
         }
@@ -125,6 +131,25 @@ impl<'a> UiCanvas<'a> {
     #[must_use]
     pub const fn corner_context(&self) -> CornerContext {
         self.corner_context
+    }
+
+    /// 注入帧动画时钟与系统减弱动画策略（供自驱动画控件推进相位并自动保活，ADR-0107）。
+    #[must_use]
+    pub const fn with_animation_context(mut self, elapsed_secs: f64, reduced_motion: bool) -> Self {
+        self.elapsed_secs = elapsed_secs;
+        self.reduced_motion = reduced_motion;
+        self
+    }
+
+    /// 显式声明本帧绘制包含活跃连续动画，驱动 `FramePacer` 节拍续帧。
+    pub fn request_animation_frame(&mut self) {
+        self.animation_requested = true;
+    }
+
+    /// 返回本帧绘制期间是否产生了连续动画保活需求。
+    #[must_use]
+    pub const fn animation_requested(&self) -> bool {
+        self.animation_requested
     }
 
     fn apply_corner_to_prim(&self, prim: &mut GpuPrimitiveInstance) {
@@ -498,6 +523,18 @@ impl<'a> UiCanvas<'a> {
         };
         let mut shaper =
             |glyph: &str, target: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, target, size);
+        if self.reduced_motion {
+            options.reduced_motion = true;
+        }
+        if let IconSource::Animated(anim) = source {
+            if anim.preset.is_continuous()
+                && !anim.reduced_motion
+                && !options.reduced_motion
+                && !self.reduced_motion
+            {
+                self.animation_requested = true;
+            }
+        }
         let mut icon_ctx = IconEmitContext::new(self.icon_atlas, scale)
             .with_high_contrast(self.high_contrast)
             .with_system_extractor(&extractor)
@@ -807,11 +844,81 @@ impl<'a> UiCanvas<'a> {
         control: ControlState,
         state: &W::State,
     ) {
+        if !self.reduced_motion {
+            let any_widget = widget as &dyn core::any::Any;
+            let wants_anim = any_widget
+                .downcast_ref::<unbound_widgets::ProgressDesc>()
+                .is_some_and(|p| p.value.is_none())
+                || any_widget
+                    .downcast_ref::<unbound_widgets::SpinnerDesc>()
+                    .is_some_and(unbound_widgets::SpinnerDesc::is_spinning)
+                || any_widget
+                    .downcast_ref::<unbound_widgets::AnimatedIconDesc>()
+                    .is_some_and(unbound_widgets::AnimatedIconDesc::is_continuous_animation)
+                || any_widget
+                    .downcast_ref::<unbound_widgets::SettingsIconSlotWidget>()
+                    .is_some_and(|slot| {
+                        matches!(
+                            slot.slot,
+                            unbound_widgets::SettingsIconSlot::Animated(src)
+                                if src.preset.is_continuous() && !src.reduced_motion
+                        )
+                    });
+            if wants_anim {
+                self.animation_requested = true;
+            }
+        }
         let output = {
             let mut text_ctx = self.text.text_ctx(self.scale);
             widget.emit_laid_out(node_id, rect, control, state, &mut text_ctx)
         };
         self.widget(output);
+    }
+
+    /// 便捷发射加载环（`SpinnerDesc::spinning()` 自动推进相位并保活，`reduced_motion` 下切静态帧，ADR-0107）。
+    pub fn spinner(&mut self, desc: &unbound_widgets::SpinnerDesc, control: ControlState) {
+        if desc.is_spinning() {
+            let mut resolved = desc.clone();
+            if self.reduced_motion {
+                resolved.phase = 0.0;
+            } else {
+                self.animation_requested = true;
+                resolved.phase = ((self.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32;
+            }
+            self.widget(unbound_widgets::emit_spinner(&resolved, control));
+        } else {
+            self.widget(unbound_widgets::emit_spinner(desc, control));
+        }
+    }
+
+    /// 便捷发射进度指示器（不确定态自动推进扫描相位并保活，`reduced_motion` 下切静态帧，ADR-0107）。
+    pub fn progress(&mut self, desc: &unbound_widgets::ProgressDesc) {
+        let mut state = unbound_widgets::ProgressState::new();
+        if let Some(value) = desc.value {
+            state.jump_to(value);
+        } else if !self.reduced_motion {
+            self.animation_requested = true;
+            let _ = state.tick(self.elapsed_secs as f32, None, true);
+        }
+        self.widget(unbound_widgets::emit_progress(desc, &state));
+    }
+
+    /// 便捷发射动态矢量图标（持续循环预设自动推进相位并保活，`reduced_motion` 下切静态帧，ADR-0107）。
+    pub fn animated_icon(
+        &mut self,
+        node_id: u64,
+        desc: &unbound_widgets::AnimatedIconDesc,
+        control: ControlState,
+    ) {
+        let mut resolved = desc.clone();
+        if self.reduced_motion {
+            resolved.reduced_motion = true;
+        } else if resolved.is_continuous_animation() {
+            self.animation_requested = true;
+            let auto_phase = ((self.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32;
+            resolved.progress = (resolved.progress + auto_phase).rem_euclid(1.0);
+        }
+        self.widget(unbound_widgets::emit_animated_icon(node_id, &resolved, control));
     }
 
     /// 便捷发射高性能终端日志视图（自动裁剪至 `desc.rect` 并完成文本塑形与图元提交）。
@@ -1130,5 +1237,90 @@ mod semantic_region_tests {
                 .all(|p| p.prim_type() == PrimType::Glyph),
             "high-contrast UiCanvas::widget must downgrade FluentColorIcon to PrimType::Glyph"
         );
+    }
+}
+
+#[cfg(test)]
+mod animation_keepalive_tests {
+    use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconAtlas, IconSource};
+    use unbound_math::Rect;
+    use unbound_theme::Token;
+    use unbound_widgets::{AnimatedIconDesc, ControlState, ProgressDesc, SpinnerDesc};
+
+    use crate::app::{AppContext, UnboundApp};
+    use crate::canvas::UiCanvas;
+    use crate::text::TextSystem;
+
+    #[test]
+    fn canvas_auto_requests_animation_for_spinning_widgets_and_stops_on_reduced_motion() {
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+
+        // Normal motion: spinning spinner, indeterminate progress, and continuous animated icon all request keepalive.
+        let mut c1 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.3, false);
+        c1.spinner(&SpinnerDesc::spinning(rect), ControlState::default());
+        assert!(c1.animation_requested());
+
+        let mut c2 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.3, false);
+        c2.progress(&ProgressDesc::new(Rect::new(0.0, 0.0, 120.0, 6.0)).indeterminate());
+        assert!(c2.animation_requested());
+
+        let mut c3 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.3, false);
+        c3.animated_icon(
+            1,
+            &AnimatedIconDesc::new(rect).with_preset(AnimatedIconPreset::SyncSpin),
+            ControlState::default(),
+        );
+        assert!(c3.animation_requested());
+
+        let mut c4 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.3, false);
+        c4.icon(
+            rect,
+            &IconSource::Animated(AnimatedIconSource::new(AnimatedIconPreset::RefreshSpin, 0.0)),
+            Token::PRIMARY,
+        );
+        assert!(c4.animation_requested());
+
+        // Reduced motion: none of them request continuous animation keepalive.
+        let mut r1 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.3, true);
+        r1.spinner(&SpinnerDesc::spinning(rect), ControlState::default());
+        r1.progress(&ProgressDesc::new(Rect::new(0.0, 0.0, 120.0, 6.0)).indeterminate());
+        r1.animated_icon(
+            2,
+            &AnimatedIconDesc::new(rect).with_preset(AnimatedIconPreset::SyncSpin),
+            ControlState::default(),
+        );
+        r1.icon(
+            rect,
+            &IconSource::Animated(AnimatedIconSource::new(AnimatedIconPreset::SyncSpin, 0.0)),
+            Token::PRIMARY,
+        );
+        assert!(!r1.animation_requested());
+    }
+
+    struct DrawKeepaliveApp;
+
+    impl UnboundApp for DrawKeepaliveApp {
+        fn title(&self) -> &str {
+            "Keepalive"
+        }
+
+        fn draw(&mut self, ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {
+            // Unchanged `&AppContext` signature supports draw-time animation keepalive via interior mutability.
+            ctx.request_animation_frame();
+        }
+    }
+
+    #[test]
+    fn facade_draw_can_request_animation_frame_with_shared_app_context() {
+        let mut app = DrawKeepaliveApp;
+        let ctx = AppContext::new_for_test();
+        assert!(!ctx.is_animation_requested());
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        app.draw(&ctx, &mut canvas);
+        assert!(ctx.is_animation_requested());
     }
 }

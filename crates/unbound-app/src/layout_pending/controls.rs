@@ -158,7 +158,16 @@ impl<A: Application> AppRuntime<A> {
         let scrolled_rect = rect.translate(self.collector.active_offset());
         self.mounted_widgets
             .insert(entry.key, (scrolled_rect, Arc::clone(widget)));
-        widget.ensure_state_erased(entry.key, &mut self.widget_state.borrow_mut());
+        {
+            let mut store_mut = self.widget_state.borrow_mut();
+            widget.ensure_state_erased(entry.key, &mut store_mut);
+            if widget
+                .tick_erased(entry.key, 0.0, self.ctx.motion_policy, &mut store_mut)
+                .keep_animating
+            {
+                self.active_tick_widgets.push(entry.key);
+            }
+        }
         if let Some(tv_desc) = widget
             .as_any()
             .downcast_ref::<unbound_widgets::TerminalViewDesc>()

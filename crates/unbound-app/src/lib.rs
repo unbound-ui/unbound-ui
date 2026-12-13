@@ -925,6 +925,14 @@ pub trait ErasedUiWidget: Send + Sync + core::fmt::Debug {
     ) -> bool;
     /// 确保控件状态已在状态池中挂载/初始化。
     fn ensure_state_erased(&self, key: u64, store: &mut WidgetStateStore);
+    /// 按时间增量与全局动效策略步进控件持久化状态（ADR-0107）。
+    fn tick_erased(
+        &self,
+        key: u64,
+        dt: f32,
+        policy: unbound_anim::MotionPolicy,
+        store: &mut WidgetStateStore,
+    ) -> unbound_widgets::WidgetTickOutcome;
     /// 使用已解析的布局矩形与类型化状态发出图元。
     fn emit_laid_out_erased(
         &self,
@@ -961,6 +969,17 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
     ) -> bool {
         let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
         self.reduce(state, rect, event)
+    }
+
+    fn tick_erased(
+        &self,
+        key: u64,
+        dt: f32,
+        policy: unbound_anim::MotionPolicy,
+        store: &mut WidgetStateStore,
+    ) -> unbound_widgets::WidgetTickOutcome {
+        let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
+        self.tick(state, dt, policy)
     }
 
     fn emit_laid_out_erased(
@@ -1063,6 +1082,67 @@ impl core::ops::BitOr for DirtyFlags {
 impl core::ops::BitOrAssign for DirtyFlags {
     fn bitor_assign(&mut self, rhs: Self) {
         *self = self.merge(rhs);
+    }
+}
+
+/// 帧级声明式动画驱动需求（ADR-0107）。
+///
+/// 由应用视图构建期、自驱动画控件或运行时过渡统一上报，聚合为连续节拍保活或单次离散唤醒。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AnimationDemand {
+    /// 随显示器刷新率持续保活推进。
+    Continuous,
+    /// 以目标帧率上限持续保活推进（例如 `30` / `60` FPS）。
+    AtFps(u32),
+    /// 在指定延迟后单次唤醒（离散定时，不置位连续动画节拍）。
+    After(Duration),
+}
+
+/// 帧级动画需求聚合器（内部使用）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AnimationDemandTracker {
+    continuous: bool,
+    target_fps: Option<u32>,
+    discrete_after: Option<Duration>,
+}
+
+impl AnimationDemandTracker {
+    fn clear(&mut self) {
+        self.continuous = false;
+        self.target_fps = None;
+        self.discrete_after = None;
+    }
+
+    fn request(&mut self, demand: AnimationDemand) {
+        match demand {
+            AnimationDemand::Continuous => {
+                self.continuous = true;
+            }
+            AnimationDemand::AtFps(fps) => {
+                let clamped = fps.max(1);
+                self.target_fps = Some(self.target_fps.map_or(clamped, |prev| prev.max(clamped)));
+            }
+            AnimationDemand::After(delay) => {
+                self.discrete_after =
+                    Some(self.discrete_after.map_or(delay, |prev| prev.min(delay)));
+            }
+        }
+    }
+
+    const fn has_continuous(&self) -> bool {
+        self.continuous || self.target_fps.is_some()
+    }
+
+    const fn target_fps(&self) -> Option<u32> {
+        if self.continuous {
+            None
+        } else {
+            self.target_fps
+        }
+    }
+
+    const fn discrete_wake_in(&self) -> Option<Duration> {
+        self.discrete_after
     }
 }
 
@@ -6203,7 +6283,7 @@ pub struct ViewBuilder<'a> {
     widget_state: Rc<RefCell<WidgetStateStore>>,
     scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
-    has_active_icon_animations: Rc<std::cell::Cell<bool>>,
+    animation_demand: Rc<RefCell<AnimationDemandTracker>>,
     pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
@@ -7942,6 +8022,30 @@ impl<'a> ViewBuilder<'a> {
             self.registered_selects
                 .push((effective_key, select_desc.clone()));
         }
+        if !self.ctx.motion_policy.reduced_motion {
+            let any_widget = &widget as &dyn Any;
+            let wants_continuous = any_widget
+                .downcast_ref::<ProgressDesc>()
+                .is_some_and(|p| p.value.is_none())
+                || any_widget
+                    .downcast_ref::<unbound_widgets::SpinnerDesc>()
+                    .is_some_and(unbound_widgets::SpinnerDesc::is_spinning)
+                || any_widget
+                    .downcast_ref::<unbound_widgets::AnimatedIconDesc>()
+                    .is_some_and(unbound_widgets::AnimatedIconDesc::is_continuous_animation)
+                || any_widget
+                    .downcast_ref::<unbound_widgets::SettingsIconSlotWidget>()
+                    .is_some_and(|slot| {
+                        matches!(
+                            slot.slot,
+                            unbound_widgets::SettingsIconSlot::Animated(src)
+                                if src.preset.is_continuous() && !src.reduced_motion
+                        )
+                    });
+            if wants_continuous {
+                self.request_animation_demand(AnimationDemand::Continuous);
+            }
+        }
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
@@ -8589,9 +8693,30 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, entry)
     }
 
+    /// 上报本帧声明式动画驱动需求（如自驱旋转、帧率档位或离散单次唤醒，ADR-0107）。
+    pub fn request_animation_demand(&mut self, demand: AnimationDemand) {
+        self.animation_demand.borrow_mut().request(demand);
+    }
+
     /// 声明式进度指示器快捷方式。
     #[track_caller]
     pub fn progress(&mut self, key: u64, desc: ProgressDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式旋转加载环快捷方式（`SpinnerDesc::spinning()` 自动向框架注册动画保活，ADR-0107）。
+    #[track_caller]
+    pub fn spinner(&mut self, key: u64, desc: unbound_widgets::SpinnerDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式动态矢量图标快捷方式（持续循环预设自动向框架注册动画保活，ADR-0107）。
+    #[track_caller]
+    pub fn animated_icon(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::AnimatedIconDesc,
+    ) -> NodeId {
         self.add(key, desc)
     }
 
@@ -14393,6 +14518,12 @@ pub struct AppRuntime<A: Application> {
     asset_hub: AssetHub,
     pending: Vec<PendingWidget>,
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
+    /// 本帧活跃可步进控件键索引表（仅收录 `tick(0.0)` 声明保活的控件，ADR-0107）。
+    active_tick_widgets: Vec<u64>,
+    /// 上一次 `advance_with_clock` 是否存在未收敛的内置动画/滚动条淡出/展开过渡。
+    last_tick_keep_animating: bool,
+    /// 上一次 `tick_with_clock` 派发 `AppEvent::Tick` 是否由应用返回非空脏标记。
+    last_tick_app_animating: bool,
     /// 本帧通过 `container_dyn` + `NodeFlags::FOCUSABLE` 注册的可聚焦容器键集合（供 `Enter`/`Space` 键盘激活）。
     pub(crate) focusable_containers: FxHashSet<u64>,
     /// 多部件子热区逻辑矩形表（例如各标签页子项 `tab_item_node`），供 `widget_rect` 精确查询且不污染顶层 `node_keys`。
@@ -14490,7 +14621,7 @@ pub struct AppRuntime<A: Application> {
     logical_viewports: Vec<LogicalViewportArea>,
     managed_scroll_area_persistence: FxHashMap<u64, unbound_widgets::ScrollPersistence>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
-    has_active_icon_animations: Rc<std::cell::Cell<bool>>,
+    animation_demand: Rc<RefCell<AnimationDemandTracker>>,
     scroll_persistence: ScrollPersistenceManager,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
@@ -14712,6 +14843,9 @@ impl<A: Application> AppRuntime<A> {
             asset_hub: AssetHub::new(),
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
+            active_tick_widgets: Vec::new(),
+            last_tick_keep_animating: false,
+            last_tick_app_animating: false,
             focusable_containers: FxHashSet::default(),
             sub_widget_rects: FxHashMap::default(),
             last_hovered_widget: None,
@@ -14771,7 +14905,7 @@ impl<A: Application> AppRuntime<A> {
             logical_viewports: Vec::new(),
             managed_scroll_area_persistence: FxHashMap::default(),
             active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
-            has_active_icon_animations: Rc::new(std::cell::Cell::new(false)),
+            animation_demand: Rc::new(RefCell::new(AnimationDemandTracker::default())),
             scroll_persistence: ScrollPersistenceManager::new(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
@@ -16319,6 +16453,7 @@ impl<A: Application> AppRuntime<A> {
         let resize_settle_wake = self
             .resize_settle_deadline_ms
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
+        let discrete_anim_wake = self.animation_demand.borrow().discrete_wake_in();
         [
             timer_wake,
             auto_scroll_wake,
@@ -16326,10 +16461,38 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_wake,
             avoidance_anim_wake,
             resize_settle_wake,
+            discrete_anim_wake,
         ]
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// 主动向运行时上报当前帧的声明式动画需求（ADR-0107）。
+    pub fn request_animation_demand(&self, demand: AnimationDemand) {
+        self.animation_demand.borrow_mut().request(demand);
+    }
+
+    /// 返回当前是否存在活跃的连续动画或未收敛视觉过渡，需要 `FramePacer` 维持节拍唤醒（ADR-0107）。
+    ///
+    /// 离散单次定时任务（如 `CaretBlink` 或 `AnimationDemand::After`）不置位此标志，
+    /// 仅通过 [`Self::next_wake_in`] 精确唤醒。
+    #[must_use]
+    pub fn has_active_animations(&self) -> bool {
+        self.animation_demand.borrow().has_continuous()
+            || !self.active_tick_widgets.is_empty()
+            || self.last_tick_keep_animating
+            || self.last_tick_app_animating
+            || self.ctx.is_scale_osd_animating()
+            || self.has_active_avoidance_animations
+            || self.is_auto_scrolling_moving()
+            || self.is_edge_autoscroll_moving()
+    }
+
+    /// 若当前连续动画仅请求了有限目标帧率（`AnimationDemand::AtFps`），返回该目标 FPS。
+    #[must_use]
+    pub fn animation_demand_fps(&self) -> Option<u32> {
+        self.animation_demand.borrow().target_fps()
     }
 
     /// 配置运行时输入框光标闪烁半周期（毫秒；传入 `0` 表示常亮不闪烁，默认 `530ms`）。
@@ -17101,6 +17264,9 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         let tick_dirty = self.dispatch(AppEvent::Tick { dt: anim_dt });
+        if anim_dt > 0.0 {
+            self.last_tick_app_animating = tick_dirty != DirtyFlags::NONE;
+        }
         self.last_frame_cpu_timing.tick_ms = tick_started.elapsed().as_secs_f32() * 1000.0;
         timer_dirty
             .merge(tick_dirty)
@@ -19740,6 +19906,7 @@ impl<A: Application> AppRuntime<A> {
         self.time += f64::from(clock_step);
         self.ctx.time = self.time;
         if step > 0.0 {
+            self.last_tick_keep_animating = false;
             self.pending_avoidance_dt_sec = (self.pending_avoidance_dt_sec + step).min(0.25);
         }
         if let Some(deadline_ms) = self.resize_settle_deadline_ms
@@ -19901,8 +20068,10 @@ impl<A: Application> AppRuntime<A> {
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             } else if scrollbar_changed {
-                self.force_rebuild = true;
                 self.mark(DirtyFlags::PAINT);
+            }
+            if anim_moved || scrollbar_changed {
+                self.last_tick_keep_animating = true;
             }
         }
         if step > 0.0 && !self.active_settings_expanders.borrow().is_empty() {
@@ -19922,15 +20091,41 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             if expander_changed {
+                self.last_tick_keep_animating = true;
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
         }
-        if step > 0.0
-            && self.has_active_icon_animations.get()
-            && !self.ctx.motion_policy.reduced_motion
-        {
-            self.force_rebuild = true;
+        if step > 0.0 && !self.active_tick_widgets.is_empty() {
+            let policy = self.ctx.motion_policy;
+            let mut any_repaint = false;
+            let mut any_relayout = false;
+            let mut next_active = Vec::with_capacity(self.active_tick_widgets.len());
+            {
+                let mut store = self.widget_state.borrow_mut();
+                for &key in &self.active_tick_widgets {
+                    if let Some((_, widget)) = self.mounted_widgets.get(&key) {
+                        let outcome = widget.tick_erased(key, step, policy, &mut store);
+                        any_repaint |= outcome.repaint;
+                        any_relayout |= outcome.relayout;
+                        if outcome.keep_animating {
+                            next_active.push(key);
+                        }
+                    }
+                }
+            }
+            self.active_tick_widgets = next_active;
+            if !self.active_tick_widgets.is_empty() {
+                self.last_tick_keep_animating = true;
+            }
+            if any_relayout {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            } else if any_repaint {
+                self.mark(DirtyFlags::PAINT);
+            }
+        }
+        if step > 0.0 && self.animation_demand.borrow().has_continuous() {
             self.mark(DirtyFlags::PAINT);
         }
     }
@@ -20318,7 +20513,7 @@ impl<A: Application> AppRuntime<A> {
             self.glyph_cache.begin_frame(self.frame_count);
             let _ = self.flush_scroll_commands();
             self.active_settings_expanders.borrow_mut().clear();
-            self.has_active_icon_animations.set(false);
+            self.animation_demand.borrow_mut().clear();
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
                 ctx: view_ctx,
@@ -20329,7 +20524,7 @@ impl<A: Application> AppRuntime<A> {
                 widget_state: Rc::clone(&self.widget_state),
                 scroll_areas: Rc::clone(&self.ctx.scroll_areas),
                 active_settings_expanders: Rc::clone(&self.active_settings_expanders),
-                has_active_icon_animations: Rc::clone(&self.has_active_icon_animations),
+                animation_demand: Rc::clone(&self.animation_demand),
                 pointer: self.ctx.pointer,
                 i18n: Rc::clone(&self.ctx.i18n),
                 node_keys: &mut self.node_keys,

@@ -8119,11 +8119,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 let presented_at = Instant::now();
                                 ctx.pacer.on_present(presented_at);
                                 state.pacer.on_present(presented_at);
-                                if splash_keep_animating {
-                                    ctx.pacer.request_immediate(presented_at);
-                                    state.pacer.request_immediate(presented_at);
-                                    window.request_redraw();
-                                }
                                 self.gpu_recovery_breaker.record_healthy_frame();
                             }
                         }
@@ -8222,15 +8217,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
         let pointer_local = ctx.pointer;
         let keep_animating = !hid_deferred_window
-            && (ctx.runtime.context().is_scale_osd_animating()
+            && (ctx.runtime.has_active_animations()
                 || report.dirty.needs_rebuild()
                 || before_render_dirty != DirtyFlags::NONE
                 || splash_keep_animating);
         ctx.pacer.set_animating(keep_animating);
         sync_platform_pacer(&ctx.pacer, &mut state.pacer);
-        if keep_animating {
-            window.request_redraw();
-        }
 
         if revealed_deferred_window {
             self.registry.set_visible(id, true);

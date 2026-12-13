@@ -393,6 +393,24 @@ impl UiWidget for SettingsIconSlotWidget {
         })
     }
 
+    fn tick(
+        &self,
+        _state: &mut Self::State,
+        dt: f32,
+        policy: unbound_anim::MotionPolicy,
+    ) -> crate::ergonomics::WidgetTickOutcome {
+        if let SettingsIconSlot::Animated(src) = self.slot {
+            if src.preset.is_continuous() && !src.reduced_motion && !policy.reduced_motion {
+                return crate::ergonomics::WidgetTickOutcome {
+                    repaint: dt > 0.0,
+                    relayout: false,
+                    keep_animating: true,
+                };
+            }
+        }
+        crate::ergonomics::WidgetTickOutcome::IDLE
+    }
+
     fn emit_laid_out(
         &self,
         _node: u64,

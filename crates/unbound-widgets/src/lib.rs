@@ -1218,7 +1218,7 @@ pub use drawer::{
     DRAWER_BLUR, DRAWER_RADIUS, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, drawer_rect,
     emit_drawer,
 };
-pub use ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+pub use ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetTickOutcome};
 pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
 pub use form::{
     FORM_FIELD_GAP, FORM_INPUT_HEIGHT, FORM_LABEL_GAP, FORM_LINE, FORM_MESSAGE_GAP, FormDesc,
@@ -1415,7 +1415,7 @@ pub use soft_wrap::{
     VisualCursorPos, VisualSubLine, compute_soft_wrap_max_cols, grapheme_display_cols,
     subline_visual_cols_up_to, wrap_line_bytes, wrap_line_str,
 };
-pub use spinner::{LoadingOverlayDesc, SpinnerDesc, emit_loading_overlay, emit_spinner};
+pub use spinner::{LoadingOverlayDesc, SpinnerDesc, SpinnerState, emit_loading_overlay, emit_spinner};
 pub use split_button::{
     DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button,
     emit_split_button_with_glyphs,
@@ -1531,7 +1531,7 @@ pub use toggle_split_button::{
     toggle_split_dropdown_node, toggle_split_main_node,
 };
 
-pub use animated_icon::{AnimatedIconDesc, emit_animated_icon};
+pub use animated_icon::{AnimatedIconDesc, AnimatedIconState, emit_animated_icon};
 pub use animated_visual_player::{
     AnimatedVisualPlayerDesc, emit_animated_visual_player, emit_animated_visual_player_with_shaper,
 };

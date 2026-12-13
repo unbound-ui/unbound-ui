@@ -282,6 +282,7 @@ impl<A: Application> AppRuntime<A> {
             self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
 
         self.mounted_widgets.clear();
+        self.active_tick_widgets.clear();
         self.focusable_containers.clear();
         self.sub_widget_rects.clear();
         self.scroll_areas.clear();

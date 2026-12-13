@@ -460,7 +460,7 @@ impl<'a> ViewBuilder<'a> {
             let progress = if self.ctx.motion_policy.reduced_motion {
                 0.0
             } else {
-                self.has_active_icon_animations.set(true);
+                self.request_animation_demand(crate::AnimationDemand::Continuous);
                 ((self.ctx.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32
             };
             SettingsIconSlot::animated(unbound_icons::AnimatedIconSource::new(
