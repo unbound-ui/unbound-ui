@@ -87,7 +87,10 @@ use crate::workspace_drag::{
     TitleBarDragAction, WorkspaceDragCoordinator, WorkspaceDragModifiers,
     WorkspaceWindowDescriptor,
 };
-use crate::{AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder, mix_key};
+use crate::{
+    AppContext, AppEvent, AppKey, ContentPageSpec, ContentTransitionHostDesc, DirtyFlags,
+    EventOutcome, MountPolicy, NavigationAxis, TransitionMode, ViewBuilder, mix_key,
+};
 
 /// 工作区窗口外壳默认基础节点键（避开 `ROOT` 与标题栏保留键段）。
 pub const WORKSPACE_SHELL_BASE_KEY: u64 = 0x5753_5348_0000_0000;
@@ -281,6 +284,10 @@ pub struct WorkspaceShellConfig {
     pub tab_drag_threshold_dp: f32,
     /// 标签页内容区默认边距档位（默认 [`TabContentInset::Standard`]；代理可按页覆写为 `Flush`）。
     pub default_content_inset: TabContentInset,
+    /// 标签页内容切换默认转场模式（默认 [`TransitionMode::DualSlide`]）。
+    pub content_transition_mode: TransitionMode,
+    /// 标签页内容默认挂载与作用域冻结保活策略（默认 `LazyKeepAlive { max_cached: None }`）。
+    pub content_mount_policy: MountPolicy,
 }
 
 impl Default for WorkspaceShellConfig {
@@ -299,6 +306,8 @@ impl Default for WorkspaceShellConfig {
             base_key: WORKSPACE_SHELL_BASE_KEY,
             tab_drag_threshold_dp: 5.0,
             default_content_inset: TabContentInset::Standard,
+            content_transition_mode: TransitionMode::DualSlide,
+            content_mount_policy: MountPolicy::default(),
         }
     }
 }
@@ -4511,68 +4520,135 @@ impl WorkspaceWindowShell {
                 if let Some(slot) = active_slot {
                     match &slot.kind {
                         TabSlotKind::Page(content_id) => {
-                            let mount_key = Self::stable_content_mount_key(*content_id);
-                            let render_ctx = WorkspaceContentRenderContext {
-                                window_id: self.workspace.window_id(),
-                                group_id: group.id,
-                                slot_id: slot.id,
-                                content_id: *content_id,
-                                is_focused_pane: is_focused,
-                                nesting_depth: depth,
-                                top_inset: metrics.child_top_inset,
-                                mount_key,
+                            let active_mount_key = Self::stable_content_mount_key(*content_id);
+                            let mut page_specs = Vec::new();
+                            let mut page_lookup: FxHashMap<u64, (SlotId, ContentId)> =
+                                FxHashMap::default();
+                            for candidate in &group.slots {
+                                if let TabSlotKind::Page(cid) = candidate.kind {
+                                    let mk = Self::stable_content_mount_key(cid);
+                                    page_specs.push(
+                                        ContentPageSpec::new(mk)
+                                            .with_renderable(!self.faulted_contents.contains_key(&cid)),
+                                    );
+                                    page_lookup.insert(mk, (candidate.id, cid));
+                                }
+                            }
+                            let axis = if self.is_vertical_tabs() && depth == 0 {
+                                NavigationAxis::Vertical
+                            } else {
+                                NavigationAxis::Horizontal
                             };
-                            let effective_inset = delegate
-                                .content_inset(*content_id)
-                                .unwrap_or(self.config.default_content_inset)
-                                .resolve();
-                            let page_content_desc = content_desc.padding(effective_inset);
-                            let existing_fault = self.faulted_contents.get(content_id).cloned();
-                            let retry_key = self.content_fault_retry_key(*content_id);
-                            let mut newly_faulted: Option<String> = None;
-                            // 关键不变量：脱离父级容器作用域，直接以 `ContentId` 派生稳定根作用域挂载，
-                            // 保证同窗内跨组/分屏迁移时 `WidgetStateStore` 局部状态 100% 零重建。
+                            let host_desc = ContentTransitionHostDesc::new(
+                                page_specs,
+                                active_mount_key,
+                            )
+                            .with_axis(axis)
+                            .with_transition_mode(self.config.content_transition_mode)
+                            .with_default_mount_policy(self.config.content_mount_policy);
+                            let window_id = self.workspace.window_id();
+                            let group_id = group.id;
+                            let default_inset = self.config.default_content_inset;
+                            let mut newly_faulted: Vec<(ContentId, String)> = Vec::new();
+                            // 关键不变量：外层接入方向自适应 `content_transition_host` 驱动双轨转场与
+                            // `ScopedFreeze` 作用域保活；内部仍脱离父级键作用域直接以 `ContentId`
+                            // 派生稳定根作用域挂载，保证同窗跨组/分屏迁移时 100% 零重建。
                             pane_ui.container(
                                 mix_key(group_key, 0x434F_4E54),
-                                page_content_desc,
+                                content_desc,
                                 |content_ui| {
-                                    if let Some(summary) = existing_fault.as_deref() {
-                                        Self::render_content_fault_placeholder(
-                                            content_ui,
-                                            *content_id,
-                                            summary,
-                                            retry_key,
-                                        );
-                                    } else {
-                                        content_ui.unscoped(|unscoped_ui| {
-                                            unscoped_ui.scope(mount_key, |scoped_ui| {
-                                                let boundary_key = mix_key(mount_key, 0x4552_5242);
-                                                scoped_ui.with_error_boundary(
-                                                    boundary_key,
-                                                    |inner_ui| {
-                                                        delegate.render_content(
-                                                            *content_id,
-                                                            &render_ctx,
-                                                            inner_ui,
-                                                        );
-                                                    },
-                                                    |summary, fallback_ui| {
-                                                        newly_faulted = Some(summary.to_owned());
+                                    content_ui.content_transition_host(
+                                        mix_key(group_key, 0x434F_72A5),
+                                        host_desc,
+                                        |host_page_ui, page_mount_key| {
+                                            let Some(&(slot_id, page_content_id)) =
+                                                page_lookup.get(&page_mount_key)
+                                            else {
+                                                return;
+                                            };
+                                            let render_ctx = WorkspaceContentRenderContext {
+                                                window_id,
+                                                group_id,
+                                                slot_id,
+                                                content_id: page_content_id,
+                                                is_focused_pane: is_focused,
+                                                nesting_depth: depth,
+                                                top_inset: metrics.child_top_inset,
+                                                mount_key: page_mount_key,
+                                            };
+                                            let effective_inset = delegate
+                                                .content_inset(page_content_id)
+                                                .unwrap_or(default_inset)
+                                                .resolve();
+                                            let mut inset_desc = RawNodeDesc::container()
+                                                .column()
+                                                .width(Dim::percent(100.0))
+                                                .height(Dim::percent(100.0))
+                                                .padding(effective_inset)
+                                                .flex_grow(1.0);
+                                            inset_desc.min_width = Dim::px(0.0);
+                                            inset_desc.min_height = Dim::px(0.0);
+                                            let existing_fault = self
+                                                .faulted_contents
+                                                .get(&page_content_id)
+                                                .cloned();
+                                            let retry_key =
+                                                self.content_fault_retry_key(page_content_id);
+                                            host_page_ui.container(
+                                                mix_key(page_mount_key, 0x494E_5354),
+                                                inset_desc,
+                                                |padded_ui| {
+                                                    if let Some(summary) = existing_fault.as_deref()
+                                                    {
                                                         Self::render_content_fault_placeholder(
-                                                            fallback_ui,
-                                                            *content_id,
+                                                            padded_ui,
+                                                            page_content_id,
                                                             summary,
                                                             retry_key,
                                                         );
-                                                    },
-                                                );
-                                            });
-                                        });
-                                    }
+                                                    } else {
+                                                        padded_ui.unscoped(|unscoped_ui| {
+                                                            unscoped_ui.scope(
+                                                                page_mount_key,
+                                                                |scoped_ui| {
+                                                                    let boundary_key = mix_key(
+                                                                        page_mount_key,
+                                                                        0x4552_5242,
+                                                                    );
+                                                                    scoped_ui.with_error_boundary(
+                                                                        boundary_key,
+                                                                        |inner_ui| {
+                                                                            delegate.render_content(
+                                                                                page_content_id,
+                                                                                &render_ctx,
+                                                                                inner_ui,
+                                                                            );
+                                                                        },
+                                                                        |summary, fallback_ui| {
+                                                                            newly_faulted.push((
+                                                                                page_content_id,
+                                                                                summary.to_owned(),
+                                                                            ));
+                                                                            Self::render_content_fault_placeholder(
+                                                                                fallback_ui,
+                                                                                page_content_id,
+                                                                                summary,
+                                                                                retry_key,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                },
+                                                            );
+                                                        });
+                                                    }
+                                                },
+                                            );
+                                        },
+                                    );
                                 },
                             );
-                            if let Some(summary) = newly_faulted {
-                                self.faulted_contents.insert(*content_id, summary);
+                            for (cid, summary) in newly_faulted {
+                                self.faulted_contents.insert(cid, summary);
                             }
                         }
                         TabSlotKind::Nested(sub_tree) => {

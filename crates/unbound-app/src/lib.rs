@@ -71,6 +71,7 @@ mod caret_blink;
 use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
 pub mod clock;
 pub mod console_capture;
+pub mod content_transition;
 pub use console_capture as console;
 #[cfg(feature = "control-plane")]
 pub mod control_plane;
@@ -164,8 +165,26 @@ pub mod workspace_delegate;
 pub mod workspace_drag;
 pub mod workspace_shell;
 
+pub use content_transition::{
+    ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
+    ContentTransitionSyncResult, LoadingOverlayWidget, SkeletonBoxWidget, SkeletonPresetWidget,
+    SpinnerWidget,
+};
+pub use state_store::{
+    MountPhase, MountPolicy, MountPolicyController, MountSyncOutcome, ScopedFreeze,
+    WINDOW_OCCLUSION_FREEZE_SCOPE_ID,
+};
+pub use unbound_anim::MotionPolicy;
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
-pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTransitionTransform};
+pub use unbound_widgets::{
+    DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
+    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder,
+    LoadingRevealMode, NavigationAxis, NavigationTransitionInfo, PageTransitionFrame,
+    PageTransitionState, PageTransitionTransform, SKELETON_PERIOD, SKELETON_SHIMMER,
+    SPINNER_PERIOD, SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState, SpinnerDesc,
+    SpinnerState, TransitionMode, infer_horizontal_transition, infer_navigation_transition,
+    infer_vertical_transition,
+};
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
 ///
@@ -6451,6 +6470,28 @@ struct MemoImpureSnapshot {
     ephemeral_nodes_len: usize,
 }
 
+/// 运行时单帧收集的内容切换、导航栏、标签页与加载态活跃动画追踪集合。
+#[derive(Debug, Default)]
+pub(crate) struct ActiveContentAnimations {
+    pub(crate) content_hosts: Vec<u64>,
+    pub(crate) tabs: Vec<u64>,
+    pub(crate) nav_views: Vec<(u64, unbound_widgets::NavigationViewDesc)>,
+    pub(crate) skeletons: Vec<u64>,
+    pub(crate) spinners: Vec<u64>,
+    pub(crate) ready_scroll_keys: Vec<unbound_widgets::PersistKey>,
+}
+
+impl ActiveContentAnimations {
+    pub(crate) fn clear(&mut self) {
+        self.content_hosts.clear();
+        self.tabs.clear();
+        self.nav_views.clear();
+        self.skeletons.clear();
+        self.spinners.clear();
+        self.ready_scroll_keys.clear();
+    }
+}
+
 pub struct ViewBuilder<'a> {
     collector: &'a mut SceneCollector,
     /// 不可变帧上下文。
@@ -6464,6 +6505,7 @@ pub struct ViewBuilder<'a> {
     scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
     animation_demand: Rc<RefCell<AnimationDemandTracker>>,
+    active_content_animations: Rc<RefCell<ActiveContentAnimations>>,
     pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
@@ -11989,6 +12031,486 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
+    /// 在同时进入 `WidgetStateStore` 冻结作用域与声明式键作用域的上下文中构建子视图。
+    ///
+    /// 该作用域内所有通过 `use_state` 访问的控件状态键均会自动归属于 `scope_id`，
+    /// 使内容切换宿主在切离休眠时可按 `scope_id` 无损冻结与恢复。
+    pub fn with_state_scope<R>(&mut self, scope_id: u64, build: impl FnOnce(&mut Self) -> R) -> R {
+        self.widget_state.borrow_mut().enter_scope(scope_id);
+        let result = self.scope(scope_id, build);
+        self.widget_state.borrow_mut().exit_scope(scope_id);
+        result
+    }
+
+    /// 在带转场变换与不透明度作用域的图层容器内构建页面子树（`content_transition_host` 内部复用）。
+    fn emit_transition_layer(
+        &mut self,
+        layer_key: u64,
+        outer_rect: Option<Rect>,
+        transform: PageTransitionTransform,
+        absolute: bool,
+        content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let mut layer_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        layer_desc.min_width = Dim::px(0.0);
+        layer_desc.min_height = Dim::px(0.0);
+        if absolute {
+            layer_desc = layer_desc.absolute().inset(unbound_abi::Edges::all(0.0));
+        } else {
+            layer_desc.flex_grow = 1.0;
+            layer_desc.flex_basis = Dim::px(0.0);
+        }
+
+        let scale = if transform.scale.is_finite() && transform.scale > 0.0 {
+            transform.scale
+        } else {
+            1.0
+        };
+        let ox = if transform.offset_x.is_finite() {
+            transform.offset_x
+        } else {
+            0.0
+        };
+        let oy = if transform.offset_y.is_finite() {
+            transform.offset_y
+        } else {
+            0.0
+        };
+        let has_motion =
+            transform.active || ox.abs() > 1e-4 || oy.abs() > 1e-4 || (scale - 1.0).abs() > 1e-4;
+        if has_motion {
+            let (pivot_dx, pivot_dy) = if (scale - 1.0).abs() > 1e-4 {
+                if let Some(rect) = outer_rect {
+                    let cx = rect.origin.x + rect.width() * 0.5;
+                    let cy = rect.origin.y + rect.height() * 0.5;
+                    (cx * (1.0 - scale), cy * (1.0 - scale))
+                } else {
+                    (0.0, 0.0)
+                }
+            } else {
+                (0.0, 0.0)
+            };
+            layer_desc =
+                layer_desc.transform([scale, 0.0, 0.0, scale, ox + pivot_dx, oy + pivot_dy]);
+        }
+
+        let opacity = if transform.opacity.is_finite() {
+            transform.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if transform.active && opacity < 1.0 {
+            self.container_with_opacity(layer_key, layer_desc, opacity, content)
+        } else {
+            self.container(layer_key, layer_desc, content)
+        }
+    }
+
+    /// 渲染单个内容页面（自动协同 `LoadingGateState` 防闪烁门控、`SkeletonPreset` 与 `Spinner` 回退）。
+    fn emit_content_page_with_loading(
+        &mut self,
+        page_id: u64,
+        desc: &ContentTransitionHostDesc,
+        gate_snapshot: Option<unbound_widgets::LoadingGateState>,
+        policy: unbound_anim::MotionPolicy,
+        render_page: &mut dyn FnMut(&mut Self, u64),
+    ) {
+        let content_ready = gate_snapshot.is_none_or(|gate| gate.content_ready());
+        let show_placeholder = gate_snapshot.is_some_and(|gate| gate.show_placeholder());
+
+        if !show_placeholder {
+            if content_ready {
+                render_page(self, page_id);
+            }
+            return;
+        }
+
+        let Some(gate) = gate_snapshot else {
+            return;
+        };
+
+        let placeholder_desc = unbound_widgets::LoadingPlaceholder::new(Rect::ZERO)
+            .with_optional_preset(desc.effective_loading_placeholder(page_id))
+            .with_animated(true)
+            .with_opacity(gate.placeholder_opacity())
+            .with_label(desc.effective_loading_label(page_id));
+        let placeholder_widget = crate::content_transition::HostLoadingPlaceholderWidget {
+            placeholder: placeholder_desc,
+            skeleton_state: *gate.skeleton_state(),
+            spinner_state: *gate.spinner_state(),
+            busy: gate.is_busy(),
+            policy,
+        };
+
+        if !content_ready {
+            let mut ph_layout = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            ph_layout.min_width = Dim::px(0.0);
+            ph_layout.min_height = Dim::px(0.0);
+            ph_layout.flex_grow = 1.0;
+            ph_layout.flex_basis = Dim::px(0.0);
+            self.add_with_layout(mix_key(page_id, 0x10AD_0001), ph_layout, placeholder_widget);
+            return;
+        }
+
+        // `Revealing` 衔接阶段：真实内容微升/淡入，同时占位符以绝对定位平滑淡出。
+        let reveal_offset_y = gate.content_offset_y(policy);
+        let reveal_opacity = gate.content_opacity();
+        let mut content_layer = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        content_layer.min_width = Dim::px(0.0);
+        content_layer.min_height = Dim::px(0.0);
+        content_layer.flex_grow = 1.0;
+        content_layer.flex_basis = Dim::px(0.0);
+        if reveal_offset_y.abs() > 1e-4 {
+            content_layer = content_layer.transform([1.0, 0.0, 0.0, 1.0, 0.0, reveal_offset_y]);
+        }
+        let content_key = mix_key(page_id, 0x10AD_0002);
+        if reveal_opacity < 1.0 {
+            self.container_with_opacity(content_key, content_layer, reveal_opacity, |ui| {
+                render_page(ui, page_id);
+            });
+        } else {
+            self.container(content_key, content_layer, |ui| {
+                render_page(ui, page_id);
+            });
+        }
+
+        let ph_layout = RawNodeDesc::container()
+            .absolute()
+            .inset(unbound_abi::Edges::all(0.0))
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        self.add_with_layout(mix_key(page_id, 0x10AD_0003), ph_layout, placeholder_widget);
+    }
+
+    /// 声明统一内容切换宿主：集成双轨转场、方向推导、`ScopedFreeze` 作用域保活与防闪烁加载门控。
+    ///
+    /// - 外层容器强制开启 `NodeFlags::CLIP`，防止双轨滑入/滑出越界溢出；
+    /// - `DualSlide` / `CrossFade` 模式下退场页与入场页以绝对定位叠放，退场页在动画结束前
+    ///   免于 `WidgetStateStore` 回收，收敛后自动按 `MountPolicy` 冻结或卸载；
+    /// - 退场页不可渲染、未水合或显式指定时自动降级为 `SingleEnter` 单页入场；
+    /// - 异步加载期严格联动 `LoadingGateState::content_ready()` 与 `ScrollRestoreTicket`。
+    #[track_caller]
+    pub fn content_transition_host(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: ContentTransitionHostDesc,
+        mut render_page: impl FnMut(&mut Self, u64),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let host_key = self.scoped_key(raw_key);
+        let policy = self.ctx.motion_policy;
+
+        let (sync_result, gate_snapshots) = {
+            let mut store = self.widget_state.borrow_mut();
+            let mut host_state = store
+                .remove_state::<ContentTransitionHostState>(host_key)
+                .unwrap_or_else(|| {
+                    ContentTransitionHostState::new(desc.active_page_id, desc.default_mount_policy)
+                });
+            let result = host_state.sync(&desc, policy, &mut store);
+            let mut gates = FxHashMap::default();
+            for &scope_id in &result.mount_outcome.render_scopes {
+                if let Some(gate) = host_state.loading_gate(scope_id) {
+                    gates.insert(scope_id, *gate);
+                }
+            }
+            store.insert_state(host_key, host_state);
+            (result, gates)
+        };
+
+        {
+            let mut anims = self.active_content_animations.borrow_mut();
+            if sync_result.needs_animation {
+                anims.content_hosts.push(host_key);
+            }
+            if !sync_result.ready_scroll_keys.is_empty() {
+                anims
+                    .ready_scroll_keys
+                    .extend(sync_result.ready_scroll_keys);
+            }
+        }
+
+        let mut outer_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .flags(NodeFlags::CLIP);
+        outer_desc.min_width = Dim::px(0.0);
+        outer_desc.min_height = Dim::px(0.0);
+        outer_desc.flex_grow = 1.0;
+        outer_desc.flex_basis = Dim::px(0.0);
+
+        let outer_rect = self.widget_rect(raw_key);
+        let frame = sync_result.frame;
+        let has_dual_layer = frame.outgoing_route_id.is_some() && frame.outgoing.is_some();
+
+        self.container(raw_key, outer_desc, |host_ui| {
+            // 1. 若存在可渲染退场页（DualSlide / CrossFade），先以绝对定位在底层绘制退场页。
+            if let (Some(outgoing_id), Some(outgoing_transform)) =
+                (frame.outgoing_route_id, frame.outgoing)
+            {
+                let out_layer_key = mix_key(raw_key, 0x0007_0001u64 ^ outgoing_id);
+                let out_gate = gate_snapshots.get(&outgoing_id).copied();
+                host_ui.emit_transition_layer(
+                    out_layer_key,
+                    outer_rect,
+                    outgoing_transform,
+                    true,
+                    |layer_ui| {
+                        layer_ui.with_state_scope(outgoing_id, |scoped_ui| {
+                            scoped_ui.emit_content_page_with_loading(
+                                outgoing_id,
+                                &desc,
+                                out_gate,
+                                policy,
+                                &mut render_page,
+                            );
+                        });
+                    },
+                );
+            }
+
+            // 2. 绘制当前激活入场页：双轨期绝对定位叠放于顶层，单页/静止期走常规流式布局。
+            let incoming_id = frame.incoming_route_id;
+            if sync_result
+                .mount_outcome
+                .render_scopes
+                .contains(&incoming_id)
+            {
+                let in_layer_key = mix_key(raw_key, 0x0007_0002u64 ^ incoming_id);
+                let in_gate = gate_snapshots.get(&incoming_id).copied();
+                host_ui.emit_transition_layer(
+                    in_layer_key,
+                    outer_rect,
+                    frame.incoming,
+                    has_dual_layer,
+                    |layer_ui| {
+                        layer_ui.with_state_scope(incoming_id, |scoped_ui| {
+                            scoped_ui.emit_content_page_with_loading(
+                                incoming_id,
+                                &desc,
+                                in_gate,
+                                policy,
+                                &mut render_page,
+                            );
+                        });
+                    },
+                );
+            }
+
+            // 3. 其余 `MountPolicy::Eager` 常驻非激活页保持零尺寸隐藏挂载，避免销毁局部状态。
+            for &eager_id in &sync_result.mount_outcome.render_scopes {
+                if eager_id == incoming_id || frame.outgoing_route_id == Some(eager_id) {
+                    continue;
+                }
+                let eager_layer_key = mix_key(raw_key, 0x0007_0003u64 ^ eager_id);
+                let hidden_desc = RawNodeDesc::container()
+                    .column()
+                    .absolute()
+                    .width(Dim::px(0.0))
+                    .height(Dim::px(0.0))
+                    .flags(NodeFlags::CLIP);
+                let eager_gate = gate_snapshots.get(&eager_id).copied();
+                host_ui.container_with_opacity(eager_layer_key, hidden_desc, 0.0, |layer_ui| {
+                    layer_ui.with_state_scope(eager_id, |scoped_ui| {
+                        scoped_ui.emit_content_page_with_loading(
+                            eager_id,
+                            &desc,
+                            eager_gate,
+                            policy,
+                            &mut render_page,
+                        );
+                    });
+                });
+            }
+        })
+    }
+
+    /// 声明水平标签页内容切换宿主快捷方式（自动按索引差推导左右滑动方向）。
+    #[track_caller]
+    pub fn tab_content_host(
+        &mut self,
+        key: impl KeyDiscriminator,
+        pages: Vec<ContentPageSpec>,
+        active_page_id: u64,
+        render_page: impl FnMut(&mut Self, u64),
+    ) -> NodeId {
+        self.content_transition_host(
+            key,
+            ContentTransitionHostDesc::tabs(pages, active_page_id),
+            render_page,
+        )
+    }
+
+    /// 声明导航视图内容切换宿主快捷方式（按 `NavigationViewPaneDisplayMode` 自动推导横/纵向转场方向）。
+    #[track_caller]
+    pub fn navigation_content_host(
+        &mut self,
+        key: impl KeyDiscriminator,
+        pane_mode: unbound_widgets::NavigationViewPaneDisplayMode,
+        pages: Vec<ContentPageSpec>,
+        active_page_id: u64,
+        render_page: impl FnMut(&mut Self, u64),
+    ) -> NodeId {
+        self.content_transition_host(
+            key,
+            ContentTransitionHostDesc::navigation(pages, active_page_id, pane_mode),
+            render_page,
+        )
+    }
+
+    /// 响应式导航脚手架 + 内置方向自适应内容切换宿主的一体化快捷入口。
+    #[track_caller]
+    #[expect(clippy::too_many_arguments)]
+    pub fn navigation_scaffold_with_transition(
+        &mut self,
+        key: u64,
+        breakpoint: f32,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        content_desc: ContentTransitionHostDesc,
+        build_sidebar: impl FnOnce(&mut Self),
+        render_page: impl FnMut(&mut Self, u64),
+    ) -> NodeId {
+        let host_key = mix_key(key, 0xc017_72a5);
+        self.navigation_scaffold(
+            key,
+            breakpoint,
+            sidebar_width,
+            drawer_open,
+            toggle_key,
+            scrim_key,
+            build_sidebar,
+            |content_ui| {
+                content_ui.content_transition_host(host_key, content_desc, render_page);
+            },
+        )
+    }
+
+    /// 声明通用结构化骨架屏预设快捷方式（消费全局 `MotionPolicy`，减弱动效自动降级为静态占位）。
+    #[track_caller]
+    pub fn skeleton_preset(
+        &mut self,
+        key: impl KeyDiscriminator,
+        preset: unbound_widgets::SkeletonPreset,
+        animated: bool,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let effective_key = self.scoped_key(raw_key);
+        let policy = self.ctx.motion_policy;
+        if animated && !policy.reduced_motion {
+            self.active_content_animations
+                .borrow_mut()
+                .skeletons
+                .push(effective_key);
+        }
+        let mut layout = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        layout.min_width = Dim::px(0.0);
+        layout.min_height = Dim::px(0.0);
+        layout.flex_grow = 1.0;
+        self.add_with_layout(
+            raw_key,
+            layout,
+            SkeletonPresetWidget::new(preset, animated, policy),
+        )
+    }
+
+    /// 声明单个骨架块快捷方式（消费全局 `MotionPolicy`，自动注册运行期扫光推进）。
+    #[track_caller]
+    pub fn skeleton_box(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::SkeletonDesc,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let effective_key = self.scoped_key(raw_key);
+        let policy = self.ctx.motion_policy;
+        if desc.animated && !policy.reduced_motion {
+            self.active_content_animations
+                .borrow_mut()
+                .skeletons
+                .push(effective_key);
+        }
+        let mut layout = RawNodeDesc::container();
+        if desc.rect.width() > 0.0 && desc.rect.width().is_finite() {
+            layout.width = Dim::px(desc.rect.width());
+        }
+        if desc.rect.height() > 0.0 && desc.rect.height().is_finite() {
+            layout.height = Dim::px(desc.rect.height());
+        }
+        self.add_with_layout(raw_key, layout, SkeletonBoxWidget::new(desc, policy))
+    }
+
+    /// 声明解析矢量加载环快捷方式（基于 `primitive::arc_stroke`，消费全局 `MotionPolicy`）。
+    #[track_caller]
+    pub fn spinner(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::SpinnerDesc,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let effective_key = self.scoped_key(raw_key);
+        let policy = self.ctx.motion_policy;
+        if !policy.reduced_motion {
+            self.active_content_animations
+                .borrow_mut()
+                .spinners
+                .push(effective_key);
+        }
+        let mut layout = RawNodeDesc::container();
+        let w = if desc.rect.width() > 0.0 && desc.rect.width().is_finite() {
+            desc.rect.width()
+        } else {
+            24.0
+        };
+        let h = if desc.rect.height() > 0.0 && desc.rect.height().is_finite() {
+            desc.rect.height()
+        } else {
+            24.0
+        };
+        layout.width = Dim::px(w);
+        layout.height = Dim::px(h);
+        self.add_with_layout(raw_key, layout, SpinnerWidget::new(desc, true, policy))
+    }
+
+    /// 声明局部加载锁定遮罩快捷方式（`active == false` 时静止零开销，消费全局 `MotionPolicy`）。
+    #[track_caller]
+    pub fn loading_overlay(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::LoadingOverlayDesc,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let effective_key = self.scoped_key(raw_key);
+        let policy = self.ctx.motion_policy;
+        if desc.active && !policy.reduced_motion {
+            self.active_content_animations
+                .borrow_mut()
+                .spinners
+                .push(effective_key);
+        }
+        let layout = RawNodeDesc::container()
+            .absolute()
+            .inset(unbound_abi::Edges::all(0.0))
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        self.add_with_layout(raw_key, layout, LoadingOverlayWidget::new(desc, policy))
+    }
+
     /// 声明 Win11 设置页标准 28px SemiBold 面包屑页头（如 `Apps > Installed apps`）。
     ///
     /// - 除末尾活跃段外，所有父级段均为可点击交互区，节点键由
@@ -15212,6 +15734,7 @@ pub struct AppRuntime<A: Application> {
     managed_scroll_area_persistence: FxHashMap<u64, unbound_widgets::ScrollPersistence>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
     animation_demand: Rc<RefCell<AnimationDemandTracker>>,
+    active_content_animations: Rc<RefCell<ActiveContentAnimations>>,
     scroll_persistence: ScrollPersistenceManager,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
@@ -15518,6 +16041,7 @@ impl<A: Application> AppRuntime<A> {
             managed_scroll_area_persistence: FxHashMap::default(),
             active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
             animation_demand: Rc::new(RefCell::new(AnimationDemandTracker::default())),
+            active_content_animations: Rc::new(RefCell::new(ActiveContentAnimations::default())),
             scroll_persistence: ScrollPersistenceManager::new(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
@@ -17834,7 +18358,7 @@ impl<A: Application> AppRuntime<A> {
     /// `clock_dt` 推进，确保一次性定时器在单次唤醒即精确触发。
     pub fn tick_with_clock(&mut self, anim_dt: f32, clock_dt: f32) -> DirtyFlags {
         let tick_started = Instant::now();
-        self.advance_with_clock(anim_dt, clock_dt);
+        let anim_dirty = self.advance_with_clock(anim_dt, clock_dt);
         let timer_dirty = self.poll_timers();
         let mut shortcut_dirty = DirtyFlags::NONE;
         if !self.shortcut_engine.bindings().is_empty() {
@@ -17893,7 +18417,8 @@ impl<A: Application> AppRuntime<A> {
             self.last_tick_app_animating = tick_dirty != DirtyFlags::NONE;
         }
         self.last_frame_cpu_timing.tick_ms = tick_started.elapsed().as_secs_f32() * 1000.0;
-        timer_dirty
+        anim_dirty
+            .merge(timer_dirty)
             .merge(tick_dirty)
             .merge(shortcut_dirty)
             .merge(readonly_tick_dirty)
@@ -20271,10 +20796,11 @@ impl<A: Application> AppRuntime<A> {
 
     /// 推进时钟但不产生 `Tick` 事件。
     pub fn advance(&mut self, dt: f32) {
-        self.advance_with_clock(dt, dt);
+        let _ = self.advance_with_clock(dt, dt);
     }
 
-    fn advance_with_clock(&mut self, anim_dt: f32, clock_dt: f32) {
+    fn advance_with_clock(&mut self, anim_dt: f32, clock_dt: f32) -> DirtyFlags {
+        let mut content_anim_dirty = DirtyFlags::NONE;
         let step = anim_dt.max(0.0);
         let clock_step = clock_dt.max(step);
         self.time += f64::from(clock_step);
@@ -20520,6 +21046,82 @@ impl<A: Application> AppRuntime<A> {
         if step > 0.0 && self.animation_demand.borrow().has_continuous() {
             self.mark(DirtyFlags::PAINT);
         }
+        if step > 0.0 {
+            let policy = self.ctx.motion_policy;
+            let (content_hosts, tabs_keys, nav_views, skeleton_keys, spinner_keys) = {
+                let anims = self.active_content_animations.borrow();
+                (
+                    anims.content_hosts.clone(),
+                    anims.tabs.clone(),
+                    anims.nav_views.clone(),
+                    anims.skeletons.clone(),
+                    anims.spinners.clone(),
+                )
+            };
+            let mut paint_changed = false;
+            let mut layout_changed = false;
+            if !content_hosts.is_empty()
+                || !tabs_keys.is_empty()
+                || !nav_views.is_empty()
+                || !skeleton_keys.is_empty()
+                || !spinner_keys.is_empty()
+            {
+                let mut store = self.widget_state.borrow_mut();
+                for key in content_hosts {
+                    if let Some(st) = store.get_mut::<ContentTransitionHostState>(key) {
+                        let was_anim = st.is_animating(policy);
+                        let still_anim = st.tick(step, policy);
+                        if was_anim || still_anim {
+                            paint_changed = true;
+                        }
+                    }
+                }
+                for key in tabs_keys {
+                    if let Some(st) = store.get_mut::<unbound_widgets::TabsState>(key) {
+                        let was_anim = st.is_animating();
+                        let still_anim = st.advance_with_policy(step, policy);
+                        if was_anim || still_anim {
+                            paint_changed = true;
+                        }
+                    }
+                }
+                for (key, desc) in nav_views {
+                    if let Some(st) = store.get_mut::<unbound_widgets::NavigationViewState>(key) {
+                        let was_anim = st.is_animating();
+                        let still_anim = st.tick_with_policy(step, &desc, policy);
+                        if was_anim || still_anim {
+                            layout_changed = true;
+                            paint_changed = true;
+                        }
+                    }
+                }
+                for key in skeleton_keys {
+                    if let Some(st) = store.get_mut::<unbound_widgets::SkeletonState>(key)
+                        && st.tick_with_policy(step, true, policy)
+                    {
+                        paint_changed = true;
+                    }
+                }
+                for key in spinner_keys {
+                    if let Some(st) = store.get_mut::<unbound_widgets::SpinnerState>(key)
+                        && st.tick_with_policy(step, true, policy)
+                    {
+                        paint_changed = true;
+                    }
+                }
+            }
+            if layout_changed {
+                let flags = DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                self.force_rebuild = true;
+                self.mark(flags);
+                content_anim_dirty = content_anim_dirty.merge(flags);
+            } else if paint_changed {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::PAINT);
+                content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
+            }
+        }
+        content_anim_dirty
     }
 
     /// 返回当前窗口专属物理像素图标图集的可变引用（ADR-0078）。
@@ -20939,6 +21541,7 @@ impl<A: Application> AppRuntime<A> {
             let _ = self.flush_scroll_commands();
             self.active_settings_expanders.borrow_mut().clear();
             self.animation_demand.borrow_mut().clear();
+            self.active_content_animations.borrow_mut().clear();
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
                 ctx: view_ctx,
@@ -20950,6 +21553,7 @@ impl<A: Application> AppRuntime<A> {
                 scroll_areas: Rc::clone(&self.ctx.scroll_areas),
                 active_settings_expanders: Rc::clone(&self.active_settings_expanders),
                 animation_demand: Rc::clone(&self.animation_demand),
+                active_content_animations: Rc::clone(&self.active_content_animations),
                 pointer: self.ctx.pointer,
                 i18n: Rc::clone(&self.ctx.i18n),
                 node_keys: &mut self.node_keys,
@@ -21018,6 +21622,12 @@ impl<A: Application> AppRuntime<A> {
             let canvas_camera_override = view.canvas_camera_override;
             let devtools_top_inset_hint = view.devtools_top_inset_hint;
             drop(view);
+            {
+                let mut anims = self.active_content_animations.borrow_mut();
+                for key in anims.ready_scroll_keys.drain(..) {
+                    self.scroll_persistence.mark_content_ready(&key);
+                }
+            }
             for prev_key in prev_select_popup_keys {
                 let still_open = self
                     .active_select_popups

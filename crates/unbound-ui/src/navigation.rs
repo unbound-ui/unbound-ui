@@ -10,6 +10,18 @@ use std::time::Instant;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ControlState;
 
+pub use unbound_app::{
+    ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
+    ContentTransitionSyncResult, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
+    LOADING_ENTRANCE_OFFSET_Y, LoadingGateConfig, LoadingGatePhase, LoadingGateState,
+    LoadingOverlayDesc, LoadingOverlayWidget, LoadingPlaceholder, LoadingRevealMode, MotionPolicy,
+    MountPhase, MountPolicy, MountPolicyController, MountSyncOutcome, NavigationAxis,
+    NavigationTransitionInfo, PageTransitionFrame, PageTransitionState, PageTransitionTransform,
+    SKELETON_PERIOD, SKELETON_SHIMMER, SPINNER_PERIOD, ScopedFreeze, SkeletonBlockSpec,
+    SkeletonBoxWidget, SkeletonDesc, SkeletonPreset, SkeletonPresetWidget, SkeletonState,
+    SpinnerDesc, SpinnerState, SpinnerWidget, TransitionMode, infer_horizontal_transition,
+    infer_navigation_transition, infer_vertical_transition,
+};
 pub use unbound_widgets::navigation_view::{
     NAVIGATION_VIEW_SETTINGS_ID, NavigationViewBackButtonVisible, NavigationViewDesc,
     NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon, NavigationViewItem,
@@ -31,6 +43,8 @@ pub struct NavigationShell {
     node_id: u64,
     last_layout: NavigationViewLayout,
     last_tick: Option<Instant>,
+    motion_policy: MotionPolicy,
+    page_transition: PageTransitionState,
 }
 
 impl NavigationShell {
@@ -44,12 +58,15 @@ impl NavigationShell {
         desc.is_back_button_visible = NavigationViewBackButtonVisible::Collapsed;
         let state = NavigationViewState::from_desc(&desc);
         let last_layout = desc.compute_layout(&state);
+        let initial_selected = state.effective_selected_id(&desc).unwrap_or(0);
         Self {
             desc,
             state,
             node_id: DEFAULT_NAV_SHELL_NODE_ID,
             last_layout,
             last_tick: None,
+            motion_policy: MotionPolicy::normal(),
+            page_transition: PageTransitionState::new(initial_selected),
         }
     }
 
@@ -94,6 +111,23 @@ impl NavigationShell {
         self.desc.selected_item_id = Some(item_id);
         self.state
             .select_item(Some(item_id), item_id == NAVIGATION_VIEW_SETTINGS_ID);
+        self.page_transition = PageTransitionState::new(item_id)
+            .with_mode(self.page_transition.mode())
+            .with_policy(self.motion_policy);
+        self
+    }
+
+    /// 以链式方式设置导航壳层统一消费的 [`MotionPolicy`]。
+    #[must_use]
+    pub fn with_motion_policy(mut self, policy: MotionPolicy) -> Self {
+        self.set_motion_policy(policy);
+        self
+    }
+
+    /// 以链式方式设置内置内容转场模式（默认 [`TransitionMode::DualSlide`]）。
+    #[must_use]
+    pub fn with_transition_mode(mut self, mode: TransitionMode) -> Self {
+        self.page_transition.set_mode(mode);
         self
     }
 
@@ -111,11 +145,63 @@ impl NavigationShell {
         self.state.effective_selected_id(&self.desc)
     }
 
-    /// 以编程方式切换当前选中导航项。
+    /// 以编程方式切换当前选中导航项，并自动按导航布局模式推导内容转场方向。
     pub fn select(&mut self, item_id: u64) {
+        let prev_id = self.selected_id();
         self.desc.selected_item_id = Some(item_id);
         self.state
             .select_item(Some(item_id), item_id == NAVIGATION_VIEW_SETTINGS_ID);
+        if prev_id != Some(item_id) {
+            let info = self.desc.infer_transition(prev_id, item_id);
+            self.page_transition.navigate_with_mode(
+                item_id,
+                info,
+                self.page_transition.mode(),
+                prev_id.is_some(),
+            );
+        }
+    }
+
+    /// 同步更新导航壳层消费的全局 [`MotionPolicy`]（减弱动效时立即瞬切收口）。
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        self.motion_policy = MotionPolicy::new(policy.reduced_motion, policy.speed_scale);
+        self.state.set_motion_policy(self.motion_policy, &self.desc);
+        self.page_transition.set_policy(self.motion_policy);
+        self.last_layout = self.desc.compute_layout(&self.state);
+    }
+
+    /// 返回导航壳层当前生效的 [`MotionPolicy`]。
+    #[must_use]
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.motion_policy
+    }
+
+    /// 更新内置内容转场模式。
+    pub fn set_transition_mode(&mut self, mode: TransitionMode) {
+        self.page_transition.set_mode(mode);
+    }
+
+    /// 只读访问内置内容切换转场状态机。
+    #[must_use]
+    pub const fn page_transition(&self) -> &PageTransitionState {
+        &self.page_transition
+    }
+
+    /// 可变访问内置内容切换转场状态机。
+    pub fn page_transition_mut(&mut self) -> &mut PageTransitionState {
+        &mut self.page_transition
+    }
+
+    /// 采样当前帧双轨页面转场变换快照。
+    #[must_use]
+    pub fn current_transition_frame(&self) -> PageTransitionFrame {
+        self.page_transition.current_frame()
+    }
+
+    /// 当前导航壳层（窗格/指示条弹簧或内容转场）是否仍有未收敛的活跃动画。
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        self.state.is_animating() || self.page_transition.is_animating()
     }
 
     /// 最近一次布局求解得到的右侧/下方主内容区外壳矩形。
@@ -160,12 +246,17 @@ impl NavigationShell {
         self.last_layout = self.desc.compute_layout(&self.state);
     }
 
-    /// 按显式时间步长（秒）推进导航壳层弹簧动画；仍在运动时返回 `true`。
+    /// 按显式时间步长（秒）推进导航壳层弹簧与内容转场动画；全部收敛或减弱动效静止时返回 `false`。
     pub fn tick(&mut self, dt_secs: f32) -> bool {
         let clamped = dt_secs.clamp(0.0, 0.1);
-        let active = self.state.tick(clamped, &self.desc);
+        let nav_active = self
+            .state
+            .tick_with_policy(clamped, &self.desc, self.motion_policy);
+        let transition_active = self
+            .page_transition
+            .tick_with_policy(clamped, self.motion_policy);
         self.last_layout = self.desc.compute_layout(&self.state);
-        active
+        nav_active || transition_active
     }
 
     /// 基于单调时钟自动计算帧间隔并推进导航壳层弹簧动画；仍在运动时返回 `true`。
@@ -232,22 +323,39 @@ impl NavigationShell {
 
     /// 路由鼠标左键点击事件并返回本轮产生的 [`NavigationViewEvent`] 列表。
     pub fn on_click(&mut self, bounds: Rect, pos: Vec2) -> Vec<NavigationViewEvent> {
+        let prev_selected = self.selected_id();
         self.desc.rect = bounds;
         self.state.sync_viewport(&self.desc, bounds.size.x);
         let layout = self.desc.compute_layout(&self.state);
         let _ = self.state.handle_pointer_down(&self.desc, &layout, pos);
         let _ = self.state.handle_pointer_up(pos);
         let events = self.state.drain_events();
-        if events.iter().any(|ev| {
-            matches!(
-                ev,
-                NavigationViewEvent::PaneOpening
-                    | NavigationViewEvent::PaneClosing
-                    | NavigationViewEvent::SelectionChanged { .. }
-            )
-        }) {
+        let next_selected = self.selected_id();
+        if let Some(next_id) = next_selected
+            && prev_selected != Some(next_id)
+        {
+            let info = self.desc.infer_transition(prev_selected, next_id);
+            self.page_transition.navigate_with_mode(
+                next_id,
+                info,
+                self.page_transition.mode(),
+                prev_selected.is_some(),
+            );
+        }
+        if !self.motion_policy.reduced_motion
+            && events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    NavigationViewEvent::PaneOpening
+                        | NavigationViewEvent::PaneClosing
+                        | NavigationViewEvent::SelectionChanged { .. }
+                )
+            })
+        {
             // 动画刚启动时先推进一小步并重置时钟基线，确保点击当帧即可见视觉响应。
-            let _ = self.state.tick(1.0 / 60.0, &self.desc);
+            let _ = self
+                .state
+                .tick_with_policy(1.0 / 60.0, &self.desc, self.motion_policy);
             self.last_tick = Some(Instant::now());
         }
         self.last_layout = self.desc.compute_layout(&self.state);
@@ -371,5 +479,45 @@ mod tests {
             "expected pane width to restore near {expanded_w}, got {}",
             shell.pane_rect().size.x
         );
+    }
+
+    #[test]
+    fn navigation_shell_infers_transitions_and_respects_motion_policy() {
+        let items = vec![
+            NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Files")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(3, "Settings")),
+        ];
+        let mut shell = NavigationShell::new(items)
+            .with_pane_display_mode(NavigationViewPaneDisplayMode::Top)
+            .with_selected(1);
+
+        // 顶部导航向右切换推导 SlideFromRight，双轨退场槽位保留旧路由 1。
+        shell.select(2);
+        assert_eq!(
+            shell.page_transition().transition(),
+            NavigationTransitionInfo::SlideFromRight
+        );
+        let frame = shell.current_transition_frame();
+        assert_eq!(frame.effective_mode, TransitionMode::DualSlide);
+        assert_eq!(frame.incoming_route_id, 2);
+        assert_eq!(frame.outgoing_route_id, Some(1));
+        assert!(shell.is_animating());
+
+        // 推进至收敛后必须返回 false 并停止动画请求。
+        let mut steps = 0;
+        while shell.tick(0.05) {
+            steps += 1;
+            assert!(steps < 120, "navigation shell must converge to idle");
+        }
+        assert!(!shell.is_animating());
+        assert!(!shell.tick(0.016));
+
+        // 切换减弱动效后立即瞬切，不产生连续动画帧。
+        shell.set_motion_policy(MotionPolicy::reduced());
+        shell.select(1);
+        assert!(!shell.is_animating());
+        assert!(!shell.tick(0.016));
+        assert_eq!(shell.current_transition_frame().outgoing_route_id, None);
     }
 }
