@@ -10450,8 +10450,10 @@ mod tests {
                     crate::AppEvent::CloseRequested => {
                         if self.allow_close {
                             ctx.close_window(ctx.window_id());
+                            crate::EventOutcome::new(crate::DirtyFlags::PAINT)
+                        } else {
+                            crate::EventOutcome::handled(crate::DirtyFlags::PAINT)
                         }
-                        crate::EventOutcome::new(crate::DirtyFlags::PAINT)
                     }
                     crate::AppEvent::Moved { x, y } => {
                         self.moved.push((x, y));
