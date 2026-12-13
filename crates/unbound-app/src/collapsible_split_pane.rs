@@ -255,7 +255,8 @@ pub fn preempt_collapsible_pane_on_pointer_down(
     animator: &mut CollapsiblePaneAnimator,
 ) -> DirtyFlags {
     let progress = animator.progress();
-    let in_transition = animator.is_animating() || (progress > 0.0 && progress < 1.0 - EXPANDED_EPSILON);
+    let in_transition =
+        animator.is_animating() || (progress > 0.0 && progress < 1.0 - EXPANDED_EPSILON);
     if !in_transition {
         return DirtyFlags::NONE;
     }

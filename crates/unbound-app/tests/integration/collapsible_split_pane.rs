@@ -123,10 +123,18 @@ impl Application for CollapsibleSplitTestApp {
             &state.animator,
             |first| {
                 first_mounted.store(true, Ordering::Relaxed);
-                first.container(FIRST_CHILD_KEY, RawNodeDesc::container().size(200.0, 40.0), |_| {});
+                first.container(
+                    FIRST_CHILD_KEY,
+                    RawNodeDesc::container().size(200.0, 40.0),
+                    |_| {},
+                );
             },
             |second| {
-                second.container(SECOND_CHILD_KEY, RawNodeDesc::container().size(120.0, 40.0), |_| {});
+                second.container(
+                    SECOND_CHILD_KEY,
+                    RawNodeDesc::container().size(120.0, 40.0),
+                    |_| {},
+                );
             },
         );
     }
@@ -248,7 +256,10 @@ fn collapsible_split_pane_mid_flight_reversal_preserves_progress_and_scales_dura
     rt.invalidate();
     rt.frame(0.09);
     let mid = rt.state().animator.progress();
-    assert!(mid > 0.1 && mid < 0.9, "mid progress should be in (0.1, 0.9), got {mid}");
+    assert!(
+        mid > 0.1 && mid < 0.9,
+        "mid progress should be in (0.1, 0.9), got {mid}"
+    );
 
     // 中途反相折叠：起始进度不跳变，且剩余时长按 `0.16 * mid` 等比缩放。
     rt.state_mut().animator.collapse();
@@ -300,7 +311,11 @@ fn collapsible_split_pane_divider_drag_preempts_animation_and_hands_off_seamless
     rt.frame(1.0 / 60.0);
 
     let commits = commit_log.lock().expect("lock");
-    assert_eq!(commits.len(), 1, "release after preempted drag should commit once");
+    assert_eq!(
+        commits.len(),
+        1,
+        "release after preempted drag should commit once"
+    );
     assert!(
         (commits[0] - 647.0 / 994.0).abs() < 0.015,
         "committed ratio should track dragged pointer near 0.65, got {}",
@@ -372,11 +387,7 @@ impl Application for TreeChevronApp {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         if let AppEvent::Tick { dt } = event {
-            let dirty = step_tree_view_chevron_dirty(
-                state.tree.get_mut(),
-                dt,
-                ctx.motion_policy(),
-            );
+            let dirty = step_tree_view_chevron_dirty(state.tree.get_mut(), dt, ctx.motion_policy());
             state.last_tick_dirty = dirty;
             return EventOutcome::new(dirty);
         }

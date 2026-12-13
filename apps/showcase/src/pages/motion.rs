@@ -2,13 +2,13 @@
 //! lang-allow: pinyin/Shuangpin demo page; Chinese queries and IME labels are the subject
 
 use accesskit::Role;
+use unbound_app::compute_collapsible_split_geometry;
+use unbound_icons::FluentIcon;
+use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::WidgetCatalogId;
 use unbound_widgets::chart::{ChartDesc, ChartSeries, ChartState, emit_chart};
-use unbound_app::compute_collapsible_split_geometry;
-use unbound_icons::FluentIcon;
-use unbound_input::HitRegion;
 use unbound_widgets::curve_editor::{CurveEditorDesc, emit_curve_editor};
 use unbound_widgets::split_pane::{
     SplitPaneDesc, SplitPaneState, SplitPaneTokens, emit_split_pane_with_gutter,
@@ -1135,7 +1135,6 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
-
 /// 可折叠分栏平滑过渡与 `TreeView` 箭头旋转联合演练卡片。
 pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
@@ -1147,10 +1146,30 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
     let btn_h = 32.0;
     let mut bx = rect.origin.x + 16.0;
     let buttons = [
-        (1u16, locale.pick("Toggle", "切换反相"), ButtonVariant::Primary, 96.0),
-        (2u16, locale.pick("Appear", "入场"), ButtonVariant::Secondary, 88.0),
-        (3u16, locale.pick("Expand", "展开"), ButtonVariant::Secondary, 88.0),
-        (4u16, locale.pick("Collapse", "折叠"), ButtonVariant::Secondary, 92.0),
+        (
+            1u16,
+            locale.pick("Toggle", "切换反相"),
+            ButtonVariant::Primary,
+            96.0,
+        ),
+        (
+            2u16,
+            locale.pick("Appear", "入场"),
+            ButtonVariant::Secondary,
+            88.0,
+        ),
+        (
+            3u16,
+            locale.pick("Expand", "展开"),
+            ButtonVariant::Secondary,
+            88.0,
+        ),
+        (
+            4u16,
+            locale.pick("Collapse", "折叠"),
+            ButtonVariant::Secondary,
+            92.0,
+        ),
     ];
     for (part, label, variant, width) in buttons {
         let btn_rect = Rect::new(bx, toolbar_y, width, btn_h);
@@ -1178,11 +1197,8 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
         .with_ratio_bounds(0.20, 0.70)
         .with_handle(6.0);
     let animator = &ctx.state.demo.collapsible_pane;
-    let geom = compute_collapsible_split_geometry(
-        &split_desc,
-        ctx.state.demo.collapsible_ratio,
-        animator,
-    );
+    let geom =
+        compute_collapsible_split_geometry(&split_desc, ctx.state.demo.collapsible_ratio, animator);
 
     // 左侧可折叠面板：外层裁切槽位 + 内层定宽目标宽度 + GPU 轴向位移。
     if geom.mount_first && geom.first_slot_rect.width() > 0.5 {
@@ -1303,7 +1319,12 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
         } else {
             "Expanded (Static SplitPane)"
         };
-        let header_r = Rect::new(main_rect.origin.x + 14.0, main_rect.origin.y + 14.0, main_rect.width() - 28.0, 22.0);
+        let header_r = Rect::new(
+            main_rect.origin.x + 14.0,
+            main_rect.origin.y + 14.0,
+            main_rect.width() - 28.0,
+            22.0,
+        );
         ctx.canvas.text(
             "Main Content (Push Mode)",
             header_r,
@@ -1321,7 +1342,10 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
             ),
             format!(
                 "Active tree chevrons: {}",
-                ctx.state.demo.collapsible_tree.active_chevron_animation_count()
+                ctx.state
+                    .demo
+                    .collapsible_tree
+                    .active_chevron_animation_count()
             ),
             "Click folders on the left to animate chevron rotation.".to_string(),
         ];

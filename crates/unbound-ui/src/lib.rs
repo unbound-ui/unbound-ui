@@ -208,18 +208,18 @@ pub use unbound_app::avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
     DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
 };
+pub use unbound_app::flyout::{
+    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
+    FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
+    FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
+    assign_non_overlapping_flyout_tiers,
+};
 pub use unbound_app::{
     CollapsiblePaneAnimator, CollapsiblePaneTransition, CollapsibleSplitGeometry,
     collapsible_split_first_key, collapsible_split_inner_key, collapsible_split_second_key,
     collapsible_split_spacer_key, compute_collapsible_split_geometry,
     preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
     step_tree_view_chevron_dirty,
-};
-pub use unbound_app::flyout::{
-    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
-    FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
-    FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
-    assign_non_overlapping_flyout_tiers,
 };
 
 #[cfg(test)]
@@ -330,9 +330,8 @@ mod reexport_tests {
         animator.trigger(super::CollapsiblePaneTransition::Appear);
         assert!(animator.is_animating());
         assert!(animator.should_mount_content());
-        let desc = unbound_widgets::SplitPaneDesc::horizontal(super::Rect::new(
-            0.0, 0.0, 1000.0, 600.0,
-        ));
+        let desc =
+            unbound_widgets::SplitPaneDesc::horizontal(super::Rect::new(0.0, 0.0, 1000.0, 600.0));
         let geom = super::compute_collapsible_split_geometry(&desc, 0.3, &animator);
         assert!(geom.mount_first);
         assert!(geom.transitioning);

@@ -14,7 +14,6 @@ pub use crate::collapsible_split_pane::{
     preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
     step_tree_view_chevron_dirty,
 };
-pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 pub use crate::floating_host::{
     DEFAULT_DRAG_PROXY_CURSOR_OFFSET, DragProxyGhostState, compute_drag_proxy_rect,
 };
@@ -114,6 +113,7 @@ pub use crate::{
     const_fnv1a_hash, cursor_icon_from_kind, decide_window_close, global_locale, mix_key,
     set_global_locale, should_exit_windowless, ui_key,
 };
+pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 
 pub use accesskit::Role;
 pub use unbound_a11y::{A11yAction, SemanticIntent, SemanticRegion, SemanticRegionSpace};

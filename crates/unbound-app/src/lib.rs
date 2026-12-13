@@ -13393,8 +13393,7 @@ impl<'a> ViewBuilder<'a> {
         first: impl FnOnce(&mut Self),
         second: impl FnOnce(&mut Self),
     ) -> NodeId {
-        let (effective_key, _clamped_desc, ratio) =
-            self.resolve_split_pane_state(key, &split_pane);
+        let (effective_key, _clamped_desc, ratio) = self.resolve_split_pane_state(key, &split_pane);
         let is_horizontal = split_pane.desc.is_horizontal();
         let handle_size = split_pane.desc.handle_size;
         let outer_desc = Self::build_split_pane_outer_desc(&split_pane.desc);
@@ -13473,8 +13472,7 @@ impl<'a> ViewBuilder<'a> {
             return self.split_pane_with(key, split_pane, first, second);
         }
 
-        let (effective_key, clamped_desc, ratio) =
-            self.resolve_split_pane_state(key, &split_pane);
+        let (effective_key, clamped_desc, ratio) = self.resolve_split_pane_state(key, &split_pane);
 
         let geom = compute_collapsible_split_geometry(&clamped_desc, ratio, animator);
         let handle_size = split_pane.desc.handle_size;
