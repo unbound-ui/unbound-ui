@@ -74,6 +74,7 @@ pub(crate) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
 enum MeasurableText<'a> {
     Plain(&'a str, &'a TextStyle),
     Rich(&'a unbound_widgets::RichTextLineDesc),
+    Alert(&'a unbound_widgets::AlertDesc),
 }
 
 fn build_measurable_text_map(
@@ -88,6 +89,11 @@ fn build_measurable_text_map(
             WidgetSpec::RichTextLine(desc) if desc.word_wrap => {
                 Some((entry.node, MeasurableText::Rich(desc)))
             }
+            WidgetSpec::UiWidget(w) => w
+                .as_any()
+                .downcast_ref::<unbound_widgets::AlertDesc>()
+                .filter(|desc| desc.rect.height() <= 0.0)
+                .map(|desc| (entry.node, MeasurableText::Alert(desc))),
             _ => None,
         })
         .collect()
@@ -137,6 +143,7 @@ fn measure_text_node(
                 shaped.height.max(min_h).ceil(),
             )
         }
+        MeasurableText::Alert(desc) => desc.measure_for_width(width, text_engine),
     }
 }
 

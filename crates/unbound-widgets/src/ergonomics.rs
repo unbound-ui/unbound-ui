@@ -2679,13 +2679,21 @@ impl UiWidget for AlertDesc {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let t = text_ctx.measure_line(&self.title, 14.0, 600);
-        let m = text_ctx.measure_line(&self.message, 13.0, 400);
-        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
+        if self.rect.width() > 0.0 {
+            return self.measure_for_width(self.rect.width(), text_ctx.engine);
+        }
+        let t = text_ctx.measure_line(
+            &self.title,
+            crate::alert::ALERT_TITLE_FONT_SIZE,
+            crate::alert::ALERT_TITLE_WEIGHT,
+        );
+        let m = text_ctx.measure_line(
+            &self.message,
+            crate::alert::ALERT_MESSAGE_FONT_SIZE,
+            crate::alert::ALERT_MESSAGE_WEIGHT,
+        );
         Vec2::new(
-            (t.x.max(m.x) + 64.0 + copy_pad)
-                .max(self.rect.width())
-                .max(220.0),
+            (t.x.max(m.x) + self.chrome_horizontal_inset()).max(220.0),
             self.rect
                 .height()
                 .max(if self.message.is_empty() { 48.0 } else { 68.0 }),
@@ -2730,7 +2738,7 @@ impl UiWidget for AlertDesc {
         desc.rect = rect;
         desc.copied = self.copied || state.is_copied();
         let content_r = desc.content_rect();
-        let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
+        let lines = desc.wrapped_selectable_lines(rect, content_r, text_ctx.engine);
         let mut glyphs = Vec::new();
         let full_text = desc.copy_text();
         for line in &lines {
