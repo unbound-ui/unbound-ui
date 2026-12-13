@@ -21,7 +21,7 @@ use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 use crate::ergonomics::TextCtx;
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::primitive::{curve_stroke, glyphs_with_opacity, instance, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs_with_opacity, instance, outlined, outset_outline, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
@@ -1702,17 +1702,20 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     } else {
         tokens.row
     };
-    // 拖拽投放目标态与右键上下文目标态均独立于选中态与普通悬停态：
-    // - 命中 `drop_target` 时叠加 2.0px accent 描边与低透明度 accent 微底色，同时完整保留原有 `selected`/`hovered` 背景与选中条；
-    // - 右键上下文目标保活态叠加 1.5px 柔和主题/聚焦描边，图元数严格恒定。
-    let (border, border_width) = if drop_target {
-        (tokens.drop_target_border, 2.0)
-    } else if let Some(highlight) = options.border_highlight {
-        (highlight, 1.5)
-    } else if context_target {
-        (tokens.focus_ring, 1.5)
+    // 拖拽投放目标态、高亮态与右键上下文目标态均独立于选中态与普通悬停态，
+    // 统一以纯外扩 `PrimType::Stroke` 绘制于行背景胶囊外侧（不向内侵占内容区），图元数保持恒定。
+    let (outline_token, outline_width, outline_opacity) = if drop_target {
+        (tokens.drop_target_border, 2.0, 1.0)
+    } else if !disabled {
+        if let Some(highlight) = options.border_highlight {
+            (highlight, 1.5, 1.0)
+        } else if context_target {
+            (tokens.focus_ring, 1.5, 1.0)
+        } else {
+            (Token::NONE, 1.5, 0.0)
+        }
     } else {
-        (Token::NONE, 0.0)
+        (Token::NONE, 1.5, 0.0)
     };
     // 行内容统一位于 `row_z = desc.z + 1`，与 `emit_tree_background`（`desc.z`）严格分离，
     // 消除文件树底板与行 Hover/选中胶囊同 `(z, SubElement::Background)` 互盖闪烁。
@@ -1725,13 +1728,10 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         (rect.size.x - 8.0).max(0.0),
         (rect.size.y - 4.0).max(0.0),
     );
-    primitives.push(outlined(
+    primitives.push(surface(
         background,
         4.0, // ControlCornerRadius = 4
         fill,
-        border,
-        border_width,
-        0.0,
         row_z,
     ));
     if drop_target {
@@ -1771,6 +1771,17 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         }
         primitives.push(indicator_inst);
     }
+
+    // 动态选框恒定槽位：非激活态透明，激活态在行背景胶囊外侧纯外扩绘制。
+    primitives.push(outset_outline(
+        background,
+        4.0,
+        outline_token,
+        outline_width,
+        0.0,
+        outline_opacity,
+        row_z,
+    ));
 
     // 每个深度层级一条参考线，停在箭头列之前（导航窗格模式下默认关闭）。
     let indent = desc.indent;
@@ -2946,10 +2957,14 @@ mod tests {
             capsule.depth_u16() > bg_z,
             "tree row capsule must sit strictly above tree background"
         );
-        // 除首个胶囊与末尾焦点环外，所有图标与箭头均应处于 SubElement::Content 且 z >= capsule.depth_u16()。
-        let content_slice = &row_out.primitives[1..row_out.primitives.len() - 1];
-        assert!(!content_slice.is_empty());
-        for prim in content_slice {
+        // 除首个胶囊、纯外扩动态选框（Stroke）与末尾图元外，所有图标与箭头均应处于 SubElement::Content 且 z >= capsule.depth_u16()。
+        let content_prims: Vec<_> = row_out.primitives[1..row_out.primitives.len() - 1]
+            .iter()
+            .copied()
+            .filter(|p| p.prim_type() != PrimType::Stroke)
+            .collect();
+        assert!(!content_prims.is_empty());
+        for prim in content_prims {
             assert!(prim.depth_u16() >= capsule.depth_u16());
             assert_eq!(
                 (prim.prim_type_and_flags >> 16) & 0x7,
@@ -3286,34 +3301,67 @@ mod tests {
         assert_eq!(ctx_selected.primitives.len(), idle.primitives.len());
         assert_eq!(ctx_disabled.primitives.len(), idle.primitives.len());
 
-        // 未选中上下文目标行：柔和保活背景 + 1.5px 描边，左侧 3px 选中条保持不可见
+        let background = Rect::new(
+            row.rect.origin.x + 4.0,
+            row.rect.origin.y + 2.0,
+            (row.rect.size.x - 8.0).max(0.0),
+            (row.rect.size.y - 4.0).max(0.0),
+        );
+        // 未选中上下文目标行：柔和保活背景（无内侵边框） + 外侧 1.5px 纯外扩描边，左侧 3px 选中条保持不可见
         let unsel_bg = ctx_unselected.primitives[0];
         assert_eq!(unsel_bg.fill_token_or_uv, u32::from(tokens.row_hover.raw()));
+        assert_eq!(unsel_bg.border_width, 0);
+        let unsel_outline = ctx_unselected
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("context target outset outline");
         assert_eq!(
-            unsel_bg.border_token_or_tex,
+            unsel_outline.border_token_or_tex,
             u32::from(tokens.focus_ring.raw())
         );
-        assert_eq!(unsel_bg.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert_eq!(
+            unsel_outline.border_width,
+            unbound_math::f16::f32_to_f16(1.5)
+        );
+        assert!((unsel_outline.opacity() - 1.0).abs() < 0.01);
+        assert!((unsel_outline.local_pos[0] - (background.origin.x - 1.5)).abs() < 1e-3);
+        assert!((unsel_outline.local_pos[1] - (background.origin.y - 1.5)).abs() < 1e-3);
+        assert!((unsel_outline.size[0] - (background.size.x + 3.0)).abs() < 1e-3);
+        assert!((unsel_outline.size[1] - (background.size.y + 3.0)).abs() < 1e-3);
         assert_eq!(ctx_unselected.primitives[1].opacity(), 0.0);
 
-        // 已选中上下文目标行：保留选中背景与左侧选中条，并叠加 1.5px 描边
+        // 已选中上下文目标行：保留选中背景与左侧选中条，并在外侧叠加 1.5px 纯外扩描边
         let sel_bg = ctx_selected.primitives[0];
         assert_eq!(
             sel_bg.fill_token_or_uv,
             u32::from(tokens.row_selected.raw())
         );
+        assert_eq!(sel_bg.border_width, 0);
+        let sel_outline = ctx_selected
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("selected context target outset outline");
         assert_eq!(
-            sel_bg.border_token_or_tex,
+            sel_outline.border_token_or_tex,
             u32::from(tokens.focus_ring.raw())
         );
-        assert_eq!(sel_bg.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert_eq!(sel_outline.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert!((sel_outline.opacity() - 1.0).abs() < 0.01);
         assert!((ctx_selected.primitives[1].opacity() - 1.0).abs() < 0.01);
 
-        // 禁用行不显示保活背景与描边
+        // 禁用行不显示保活背景与外扩描边
         let dis_bg = ctx_disabled.primitives[0];
         assert_eq!(dis_bg.fill_token_or_uv, u32::from(tokens.row.raw()));
         assert_eq!(dis_bg.border_token_or_tex, u32::from(Token::NONE.raw()));
         assert_eq!(dis_bg.border_width, 0);
+        let dis_outline = ctx_disabled
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("disabled context target keeps stroke slot");
+        assert_eq!(dis_outline.opacity(), 0.0);
     }
 
     #[test]
@@ -3407,9 +3455,11 @@ mod tests {
         );
         assert_eq!(out.icons.len(), 1);
         assert_eq!(out.icons[0].options.color, Token::ACCENT);
+        assert_eq!(out.primitives[0].border_width, 0);
         assert!(out.primitives.iter().any(|p| {
-            p.prim_type() == PrimType::RoundedRect
+            p.prim_type() == PrimType::Stroke
                 && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
+                && (p.opacity() - 1.0).abs() < 0.01
         }));
         assert!(out.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
@@ -3570,14 +3620,31 @@ mod tests {
         // 兄弟行 row 1 零变化。
         assert_eq!(row1_with_other_target.primitives, row1_idle.primitives);
 
-        // 命中的单行 row 2 渲染 2.0px accent 边框与 0.14 透明度 accent 微底色。
+        // 命中的单行 row 2 渲染行背景（无内侵边框）、外侧 2.0px accent 纯外扩选框与 0.14 透明度微底色。
+        let row2_bg = Rect::new(
+            row2.rect.origin.x + 4.0,
+            row2.rect.origin.y + 2.0,
+            (row2.rect.size.x - 8.0).max(0.0),
+            (row2.rect.size.y - 4.0).max(0.0),
+        );
         let bg = row2_drop_target.primitives[0];
         assert_eq!(bg.fill_token_or_uv, u32::from(tokens.row.raw()));
+        assert_eq!(bg.border_width, 0);
+        let drop_outline = row2_drop_target
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("drop target outset outline");
         assert_eq!(
-            bg.border_token_or_tex,
+            drop_outline.border_token_or_tex,
             u32::from(tokens.drop_target_border.raw())
         );
-        assert_eq!(bg.border_width, unbound_math::f16::f32_to_f16(2.0));
+        assert_eq!(drop_outline.border_width, unbound_math::f16::f32_to_f16(2.0));
+        assert!((drop_outline.opacity() - 1.0).abs() < 0.01);
+        assert!((drop_outline.local_pos[0] - (row2_bg.origin.x - 2.0)).abs() < 1e-3);
+        assert!((drop_outline.local_pos[1] - (row2_bg.origin.y - 2.0)).abs() < 1e-3);
+        assert!((drop_outline.size[0] - (row2_bg.size.x + 4.0)).abs() < 1e-3);
+        assert!((drop_outline.size[1] - (row2_bg.size.y + 4.0)).abs() < 1e-3);
         assert!(row2_drop_target.primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect
                 && p.fill_token_or_uv == u32::from(tokens.drop_target_fill.raw())
@@ -3602,9 +3669,19 @@ mod tests {
             row1_selected_drop.primitives[0].fill_token_or_uv,
             u32::from(tokens.row_selected.raw())
         );
+        assert_eq!(row1_selected_drop.primitives[0].border_width, 0);
+        let sel_drop_outline = row1_selected_drop
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("selected drop target outset outline");
         assert_eq!(
-            row1_selected_drop.primitives[0].border_token_or_tex,
+            sel_drop_outline.border_token_or_tex,
             u32::from(tokens.drop_target_border.raw())
+        );
+        assert_eq!(
+            sel_drop_outline.border_width,
+            unbound_math::f16::f32_to_f16(2.0)
         );
         // 左侧选中条（宽 3.0px、填充 Token::PRIMARY）保持满不透明度。
         let indicator = row1_selected_drop
@@ -3635,10 +3712,12 @@ mod tests {
             row2_hovered_drop.primitives[0].fill_token_or_uv,
             u32::from(tokens.row_hover.raw())
         );
-        assert_eq!(
-            row2_hovered_drop.primitives[0].border_token_or_tex,
-            u32::from(tokens.drop_target_border.raw())
-        );
+        assert_eq!(row2_hovered_drop.primitives[0].border_width, 0);
+        assert!(row2_hovered_drop.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::Stroke
+                && p.border_token_or_tex == u32::from(tokens.drop_target_border.raw())
+                && (p.opacity() - 1.0).abs() < 0.01
+        }));
 
         // 禁用行不显示 drop_target 高亮。
         let row2_disabled = emit_tree_row_with_options(
@@ -3673,5 +3752,49 @@ mod tests {
             tokens,
         );
         assert_eq!(row2_restored.primitives, row2_idle.primitives);
+    }
+
+    #[test]
+    fn tree_row_border_highlight_emits_outset_outline_outside_background() {
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 140.0))
+            .with_density(TreeViewDensity::Compact);
+        let row = TreeViewRow {
+            row: TreeRow::new(1, 0, false),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, TREE_ROW_COMPACT),
+        };
+        let background = Rect::new(
+            row.rect.origin.x + 4.0,
+            row.rect.origin.y + 2.0,
+            (row.rect.size.x - 8.0).max(0.0),
+            (row.rect.size.y - 4.0).max(0.0),
+        );
+        let out = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_border_highlight(Some(Token::WARNING)),
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::navigation_pane(),
+        );
+        assert_eq!(out.primitives[0].border_width, 0);
+        let outline = out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("border_highlight outset outline");
+        assert_eq!(outline.border_token_or_tex, u32::from(Token::WARNING.raw()));
+        assert_eq!(outline.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert!((outline.opacity() - 1.0).abs() < 0.01);
+        assert!((outline.local_pos[0] - (background.origin.x - 1.5)).abs() < 1e-3);
+        assert!((outline.local_pos[1] - (background.origin.y - 1.5)).abs() < 1e-3);
+        assert!((outline.size[0] - (background.size.x + 3.0)).abs() < 1e-3);
+        assert!((outline.size[1] - (background.size.y + 3.0)).abs() < 1e-3);
+        assert_eq!(
+            outline.corner_radii,
+            unbound_math::f16::pack_radii([4.0 + 1.5; 4])
+        );
     }
 }

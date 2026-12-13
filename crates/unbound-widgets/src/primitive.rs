@@ -178,6 +178,68 @@ pub fn outlined(
     )
 }
 
+/// 构造纯外扩动态选框描边图元（`PrimType::Stroke`，遵循 ADR-0084 几何契约）。
+///
+/// GPU `PrimType::Stroke` 从图元外边界向内绘制 `width` 像素；
+/// 本辅助函数将 `rect` 向外扩张 `offset + width`（当 `offset == 0.0` 时内沿紧贴 `rect` 外边界），
+/// 并在 `r > 0` 时按同心圆角 `r + expand` 计算外圆角（`r == 0` 时保持直角 `0.0`），
+/// 确保动态选框完全位于内容区与静态结构边外部、绝不内侵内容区像素。
+///
+/// 当 `opacity == 0.0` 或 `border == Token::NONE` 时保持图元槽位存在但完全透明，
+/// 便于控件在各交互态下维持图元数恒定。
+#[must_use]
+pub fn outset_outline_radii(
+    rect: Rect,
+    radii: [f32; 4],
+    border: Token,
+    width: f32,
+    offset: f32,
+    opacity: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    let eff_width = width.max(0.0);
+    let expand = offset + eff_width;
+    let expanded = Rect::new(
+        rect.origin.x - expand,
+        rect.origin.y - expand,
+        (rect.size.x + expand * 2.0).max(0.0),
+        (rect.size.y + expand * 2.0).max(0.0),
+    );
+    let outer_radii = radii.map(|r| if r > 0.0 { (r + expand).max(0.0) } else { 0.0 });
+    let mut prim = instance(
+        expanded,
+        outer_radii,
+        Token::NONE,
+        border,
+        eff_width,
+        0.0,
+        PrimType::Stroke,
+        SubElement::Border,
+        z,
+    );
+    let effective_opacity = if border == Token::NONE || eff_width <= 0.0 {
+        0.0
+    } else {
+        opacity.clamp(0.0, 1.0)
+    };
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, effective_opacity);
+    prim
+}
+
+/// 均匀圆角版本的纯外扩动态选框描边图元（[`outset_outline_radii`] 便捷封装）。
+#[must_use]
+pub fn outset_outline(
+    rect: Rect,
+    radius: f32,
+    border: Token,
+    width: f32,
+    offset: f32,
+    opacity: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    outset_outline_radii(rect, [radius; 4], border, width, offset, opacity, z)
+}
+
 /// Emit positioned glyph quads with full opacity (`1.0`).
 ///
 /// Callers shape text with their own text engine so emitters remain decoupled
