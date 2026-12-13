@@ -191,10 +191,13 @@ fn strong_modal_swallows_escape_without_penetrating_lower_overlay() {
     assert!(overlay_contains(&rt, DIALOG_KEY));
 
     let (_, consumed) = rt.key_with_repeat_consumed(AppKey::Escape, true, bare, false);
-    assert!(consumed, "StrongModal 应吞没 Escape 防止穿透");
+    assert!(
+        consumed,
+        "StrongModal must swallow Escape to prevent penetration"
+    );
     assert!(
         rt.state().dismissed.is_empty(),
-        "Escape 绝不可穿透关闭底层 Popover 或强模态"
+        "Escape must not penetrate to dismiss underlying Popover or StrongModal"
     );
     assert!(overlay_contains(&rt, POPOVER_KEY));
     assert!(overlay_contains(&rt, DIALOG_KEY));
@@ -207,7 +210,7 @@ fn strong_modal_swallows_escape_without_penetrating_lower_overlay() {
     assert_eq!(
         rt.state().clicks,
         vec![CANCEL_KEY],
-        "Destructive 弹窗默认动作应指向 CancelSafe 而非 Confirm"
+        "Destructive dialog default action must target CancelSafe rather than Confirm"
     );
 }
 
@@ -262,10 +265,14 @@ fn modal_default_action_first_frame_suppressed_and_respects_button_and_multiline
     // 第 1 帧：模态刚入栈（opened_frame_id == current_frame_id），首帧 Enter 必须被抑制。
     let _ = rt.frame(0.0);
     rt.focus_node(Some(SINGLE_INPUT));
-    let _ = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
+    let (_, ff_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
+    assert!(
+        ff_consumed,
+        "suppressed first-frame Enter must return consumed == true"
+    );
     assert!(
         rt.state().clicks.is_empty(),
-        "入栈当帧 Enter 必须受首帧惯性抑制"
+        "Enter on modal opening frame must be suppressed by first-frame inertia guard"
     );
 
     // 推进到下一帧，先松开 Enter，再全新按下 Enter 应触发 Confirm 默认动作。
@@ -472,7 +479,7 @@ fn bring_into_view_scrolls_on_a11y_and_step4_paging_works() {
     // 目标 bottom = 532 + 4(margin) = 536，安全底边 = 200 - 10(sticky_bottom) = 190 -> delta = 346
     assert!(
         (last_offset.y - 346.0).abs() < 1.0,
-        "预期 BringIntoView 滚动至 ~346.0，实际 {:?}",
+        "expected BringIntoView scroll offset ~346.0, got {:?}",
         last_offset
     );
 
@@ -542,26 +549,222 @@ fn a11y_modal_projection_prunes_background_and_gates_actions() {
     // 验证 Semantics 同帧同步 active_modal_root 并裁剪背景按钮。
     let update = rt
         .take_accessibility_update()
-        .expect("应产出初始 AccessKit TreeUpdate");
+        .expect("expected initial AccessKit TreeUpdate");
     let root_id = accesskit::NodeId(rt.semantics().root());
     let root_node = update
         .nodes
         .iter()
         .find(|(id, _)| *id == root_id)
         .map(|(_, node)| node)
-        .expect("应包含根节点");
+        .expect("expected root node in TreeUpdate");
     assert!(
         !root_node.children().contains(&accesskit::NodeId(BG_BTN)),
-        "活动模态下背景按钮应被 Semantics::active_modal_root 裁剪"
+        "background button must be pruned by Semantics::active_modal_root while modal is active"
     );
 
     // 无障碍回流门禁：背景按钮 Click 被 InputArbiter 拦截，模态内按钮 Click 正常触发激活。
     let _ = rt.a11y(BG_BTN, A11yAction::Click, None);
     assert!(
         rt.state().clicks.is_empty(),
-        "活动模态下背景节点的 A11yAction::Click 必须被拦截"
+        "A11yAction::Click on background node must be blocked while modal is active"
     );
 
     let _ = rt.a11y(MODAL_BTN, A11yAction::Click, None);
     assert_eq!(rt.state().clicks, vec![MODAL_BTN]);
+}
+
+#[test]
+fn modal_first_frame_and_residual_enter_suppressed_when_button_focused() {
+    const ROOT_COL: u64 = 760_000;
+    const OPEN_BTN: u64 = 760_001;
+    const MODAL_KEY: u64 = 760_002;
+    const MODAL_BTN: u64 = 760_003;
+    const CONFIRM_BTN: u64 = 760_004;
+
+    struct State {
+        modal_open: bool,
+        clicks: Vec<u64>,
+    }
+
+    struct App;
+    impl Application for App {
+        type State = State;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            State {
+                modal_open: false,
+                clicks: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                state.clicks.push(node);
+                if node == OPEN_BTN {
+                    state.modal_open = true;
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+                return EventOutcome::stopping(DirtyFlags::PAINT);
+            }
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.column(ROOT_COL, |col| {
+                col.add(OPEN_BTN, FocusableFixture::button("Open Modal"));
+                if state.modal_open {
+                    let modal = StandardModal::new(MODAL_KEY, ModalSizePreset::Md)
+                        .title("Guard Modal")
+                        .default_action(DefaultActionPolicy::Confirm(CONFIRM_BTN));
+                    col.modal(modal, |body| {
+                        body.add(MODAL_BTN, FocusableFixture::button("Modal Action"));
+                        body.add(CONFIRM_BTN, FocusableFixture::button("Confirm"));
+                    });
+                }
+            });
+        }
+    }
+
+    let bare = Modifiers::default();
+    let mut rt = AppRuntime::new(App, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.0);
+
+    // 按住 Enter 激活按钮呼出模态，模拟残留 Enter 按压态进入模态首帧。
+    rt.focus_node(Some(OPEN_BTN));
+    let (_, open_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
+    assert!(open_consumed);
+    assert_eq!(rt.state().clicks, vec![OPEN_BTN]);
+
+    // 下一帧渲染模态入栈（此时 enter_key_held 仍为 true，会建立残留抑制并记录 opened_frame_id）。
+    let _ = rt.frame(0.016);
+    assert!(overlay_contains(&rt, MODAL_KEY));
+    rt.focus_node(Some(MODAL_BTN));
+
+    // 首帧 Enter 落在模态按钮上：必须被抑制且返回 consumed == true，不触发按钮激活。
+    let (_, first_frame_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
+    assert!(
+        first_frame_consumed,
+        "first-frame Enter on modal button must return consumed == true"
+    );
+    assert_eq!(
+        rt.state().clicks,
+        vec![OPEN_BTN],
+        "first-frame Enter must not activate focused modal button"
+    );
+
+    // 推进到后续帧但仍未松开 Enter（残留按压态）：继续抑制按钮激活且消费该键。
+    let _ = rt.frame(0.032);
+    rt.focus_node(Some(MODAL_BTN));
+    let (_, residual_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, true);
+    assert!(
+        residual_consumed,
+        "residual Enter on modal button must return consumed == true"
+    );
+    assert_eq!(
+        rt.state().clicks,
+        vec![OPEN_BTN],
+        "residual Enter must not activate focused modal button before release"
+    );
+
+    // 松开 Enter 后再全新按下，按钮正常触发激活。
+    let _ = rt.key_with_repeat_consumed(AppKey::Enter, false, bare, false);
+    let (_, fresh_consumed) = rt.key_with_repeat_consumed(AppKey::Enter, true, bare, false);
+    assert!(fresh_consumed);
+    assert_eq!(
+        rt.state().clicks,
+        vec![OPEN_BTN, MODAL_BTN],
+        "fresh Enter after release must activate focused modal button"
+    );
+}
+
+#[test]
+fn capture_space_scope_allows_typing_space_in_focused_text_input() {
+    use unbound_input::{FocusScope, KeyCapturePolicy, ScopeId};
+
+    const ROOT_COL: u64 = 770_000;
+    const CAPTURE_SCOPE: u64 = 770_001;
+    const TEXT_INPUT_KEY: u64 = 770_002;
+
+    struct State {
+        captured_keys: Vec<AppKey>,
+        typed_text: String,
+    }
+
+    struct App;
+    impl Application for App {
+        type State = State;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            State {
+                captured_keys: Vec::new(),
+                typed_text: String::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Key {
+                    key, pressed: true, ..
+                } if ctx.event_target == Some(CAPTURE_SCOPE) => {
+                    state.captured_keys.push(key);
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                AppEvent::Text { ref text } => {
+                    state.typed_text.push_str(text);
+                    EventOutcome::stopping(DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::default(),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.column(ROOT_COL, |col| {
+                col.focus_scope(
+                    FocusScope::new(ScopeId::from_raw(CAPTURE_SCOPE)).with_key_capture(
+                        KeyCapturePolicy::CAPTURE_SPACE | KeyCapturePolicy::CAPTURE_ARROWS,
+                    ),
+                    |scope| {
+                        scope.add(
+                            TEXT_INPUT_KEY,
+                            FocusableFixture::text_input("Search Query", false),
+                        );
+                    },
+                );
+            });
+        }
+    }
+
+    let bare = Modifiers::default();
+    let mut rt = AppRuntime::new(App, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.0);
+    rt.focus_node(Some(TEXT_INPUT_KEY));
+
+    // 在 CAPTURE_SPACE 作用域内聚焦 TextInput 键入 Space：Step 3.5 不应拦截，返回 consumed == false。
+    let (_, space_consumed) = rt.key_with_repeat_consumed(AppKey::Space, true, bare, false);
+    assert!(
+        !space_consumed,
+        "Space inside focused TextInput must not be intercepted by CAPTURE_SPACE"
+    );
+    assert!(
+        rt.state().captured_keys.is_empty(),
+        "CAPTURE_SPACE scope must not receive Space while TextInput is active"
+    );
+
+    // 紧接着原生窗口补发 AppEvent::Text(" ")，文本框应正常收到空格。
+    let _ = rt.text(" ");
+    assert_eq!(
+        rt.state().typed_text,
+        " ",
+        "focused TextInput must receive typed space text normally"
+    );
 }

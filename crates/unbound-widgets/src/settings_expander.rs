@@ -1052,6 +1052,7 @@ impl UiWidget for SettingsExpanderDesc {
                     || chord.ctrl
                     || chord.alt
                     || chord.meta
+                    || chord.shift
                 {
                     return WidgetReduceOutcome::ignored();
                 }

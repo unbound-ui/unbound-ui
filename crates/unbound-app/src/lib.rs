@@ -21175,9 +21175,9 @@ impl<A: Application> AppRuntime<A> {
             );
         }
         self.apply_semantic_regions();
-        // 在所有语义来源（控件、语义标注、ScaleOsd、自绘子区）齐备后清扫本帧消失节点。
-        let _ = self.collector.semantics.end_frame();
         self.sync_a11y_projection();
+        // 在所有语义来源（控件、语义标注、ScaleOsd、自绘子区、模态根投影）齐备后清扫本帧消失节点。
+        let _ = self.collector.semantics.end_frame();
         self.dispatch_lifecycle();
 
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
@@ -27163,7 +27163,7 @@ impl<A: Application> AppRuntime<A> {
         };
         let deltas = keyboard_dispatch::compute_nested_bring_into_view_deltas(
             target_rect,
-            keyboard_dispatch::FOCUS_VISUAL_MARGIN,
+            req.margin,
             &layers,
         );
         let mut moved_any = false;
@@ -27313,6 +27313,8 @@ impl<A: Application> AppRuntime<A> {
                 let mut modal_node = unbound_a11y::A11yNode::new(Role::Dialog, "Modal", bounds);
                 modal_node.modal = true;
                 self.collector.semantics.upsert(modal_key, modal_node);
+            } else {
+                self.collector.semantics.retain_frame_key(modal_key);
             }
             let sem_root = self.collector.semantics.root();
             let root_children: Vec<u64> = self.collector.semantics.children_of(sem_root).to_vec();

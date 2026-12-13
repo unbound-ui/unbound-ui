@@ -38,7 +38,7 @@ impl OverlayKeyboardSessionKind {
             OverlayKind::Menu => Some(Self::Menu),
             OverlayKind::Modal => Some(Self::ModalDialog),
             OverlayKind::Popover => Some(Self::Popover),
-            OverlayKind::Tooltip | OverlayKind::WindowOverlay => None,
+            OverlayKind::Tooltip | OverlayKind::Toast | OverlayKind::WindowOverlay => None,
         }
     }
 }

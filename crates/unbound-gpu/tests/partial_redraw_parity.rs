@@ -420,6 +420,7 @@ fn gpu_full_redraw_guards_fall_back_deterministically_and_recover() {
         noise_opacity: 0.02,
         saturation: 1.0,
         corner_n: 2.0,
+        fade_opacity: 1.0,
     }];
     let with_backdrop = SceneUpload {
         backdrops: &backdrops,

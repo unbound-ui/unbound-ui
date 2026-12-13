@@ -1341,6 +1341,8 @@ impl OverlayEntry {
             anchor_clipped: false,
             prefer_native_popup: false,
             parent_overlay: None,
+            default_action: DefaultActionPolicy::None,
+            escape_policy: EscapePolicy::Dismiss,
         }
     }
 

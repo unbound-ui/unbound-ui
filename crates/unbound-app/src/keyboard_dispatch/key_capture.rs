@@ -56,12 +56,16 @@ pub const fn matches_key_capture_policy(
     }
 
     if policy.contains(KeyCapturePolicy::CAPTURE_ARROWS)
+        && !text_input_active
+        && !ime_preedit_active
         && InputArbiter::is_arrow_capture_key(key, modifiers)
     {
         return Some(KeyCaptureMatch::Arrows);
     }
 
     if policy.contains(KeyCapturePolicy::CAPTURE_SPACE)
+        && !text_input_active
+        && !ime_preedit_active
         && !modifiers.ctrl
         && !modifiers.alt
         && !modifiers.meta
@@ -394,6 +398,38 @@ mod tests {
                 false,
                 false,
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn capture_space_and_arrows_yield_in_text_input_and_ime_while_tab_remains_active() {
+        let bare = Modifiers::default();
+        let all_capture = KeyCapturePolicy::CAPTURE_TAB
+            | KeyCapturePolicy::CAPTURE_ARROWS
+            | KeyCapturePolicy::CAPTURE_SPACE;
+
+        // 文本输入激活态下，Space 与方向键必须放行，仅 Tab 保持捕获。
+        assert_eq!(
+            matches_key_capture_policy(all_capture, AppKey::Space, bare, true, false),
+            None
+        );
+        assert_eq!(
+            matches_key_capture_policy(all_capture, AppKey::Down, bare, true, false),
+            None
+        );
+        assert_eq!(
+            matches_key_capture_policy(all_capture, AppKey::Tab, bare, true, false),
+            Some(KeyCaptureMatch::Tab)
+        );
+
+        // IME 预编辑态下，Space 与方向键同样必须放行。
+        assert_eq!(
+            matches_key_capture_policy(all_capture, AppKey::Space, bare, false, true),
+            None
+        );
+        assert_eq!(
+            matches_key_capture_policy(all_capture, AppKey::Left, bare, false, true),
             None
         );
     }

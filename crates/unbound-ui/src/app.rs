@@ -1099,7 +1099,7 @@ impl AppContext {
             pending_corner_preference: None,
             reduced_motion: false,
             title_bar_height: 32.0,
-            caption_buttons_width: 0.0,
+            caption_buttons_width: WindowCaptionButtons::new().total_width(),
             layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
             backdrop_active: false,

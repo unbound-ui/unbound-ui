@@ -140,8 +140,10 @@ impl<A: Application> AppRuntime<A> {
             focused_activation_policy: focus_policy,
             focused_is_multiline_text: self.is_focused_multiline_text_input(focused_key),
         });
-        let DefaultActionDecision::Trigger(target_key) = decision else {
-            return None;
+        let target_key = match decision {
+            DefaultActionDecision::Trigger(target_key) => target_key,
+            DefaultActionDecision::ConsumeSuppressed => return Some(DirtyFlags::NONE),
+            DefaultActionDecision::Ignore => return None,
         };
         if self
             .collector
@@ -1005,6 +1007,18 @@ impl<A: Application> AppRuntime<A> {
             .ctx
             .focused_raw()
             .filter(|_| !occludes_workspace || focused_in_active_overlay);
+        // 模态入栈首帧或残留 Enter 惯性抑制期间，若焦点位于顶层模态内，
+        // 阻断首帧/残留 Enter 触发按钮或容器激活，直接消费并短路返回。
+        if pressed
+            && key == AppKey::Enter
+            && let Some(session) = self.overlays.top_modal_session()
+            && (self.frame_count <= session.opened_frame_id || enter_residual_suppressed)
+            && active_focused_key
+                .is_some_and(|fk| self.is_node_descendant_of_overlay(fk, session.overlay_node))
+        {
+            self.mark(flags);
+            return (flags, true);
+        }
         let focus_policy = active_focused_key
             .and_then(|k| self.collector.focus_tree().node(FocusId::new(k)))
             .map_or(ActivationPolicy::None, |node| node.activation);

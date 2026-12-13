@@ -736,7 +736,6 @@ impl WidgetTickOutcome {
     }
 }
 
-
 /// 传递给 [`UiWidget::reduce`] 的只读路由与输入上下文。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WidgetReduceCtx {
