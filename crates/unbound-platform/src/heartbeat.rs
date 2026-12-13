@@ -582,7 +582,7 @@ mod tests {
         let hb = MainLoopHeartbeat::new();
         hb.set_phase_at(MainLoopPhase::Rendering, 100);
 
-        let result: Result<(), &str> = (|| {
+        let result: Result<(), &str> = {
             let _guard = MainLoopGpuRecoveryGuard::enter_at(&hb, 200);
             assert_eq!(hb.gpu_recovery_depth(), 1);
             assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
@@ -590,7 +590,7 @@ mod tests {
             hb.set_phase_at(MainLoopPhase::EventDispatch, 250);
             assert_eq!(hb.snapshot().phase, MainLoopPhase::GpuRecovery);
             Err("simulated circuit breaker abort")
-        })();
+        };
 
         assert!(result.is_err());
         assert_eq!(hb.gpu_recovery_depth(), 0);
