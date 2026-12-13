@@ -115,6 +115,7 @@ struct SharedFontSnapshot {
 struct HookState {
     hooks: Vec<CompletionHook>,
     completed: bool,
+    hooks_dispatched: bool,
 }
 
 /// 进程级共享字体库。
@@ -178,6 +179,7 @@ impl SharedFontDb {
             hook_state: Mutex::new(HookState {
                 hooks: Vec::new(),
                 completed: false,
+                hooks_dispatched: false,
             }),
             completion_cv: Condvar::new(),
             full_loader: Arc::new(merge_system_fonts_into_db),
@@ -211,6 +213,7 @@ impl SharedFontDb {
             hook_state: Mutex::new(HookState {
                 hooks: Vec::new(),
                 completed: false,
+                hooks_dispatched: false,
             }),
             completion_cv: Condvar::new(),
             full_loader: Arc::new(full_loader),
@@ -334,15 +337,12 @@ impl SharedFontDb {
     /// 返回 `true` 表示全量字体已就绪，`false` 表示等待超时。
     #[must_use]
     pub fn wait_for_full_load(&self, timeout: Duration) -> bool {
-        if self.is_full_loaded() {
-            return true;
-        }
         let deadline = Instant::now() + timeout;
         let mut guard = self
             .hook_state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        while !guard.completed {
+        while !guard.hooks_dispatched {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
@@ -351,7 +351,7 @@ impl SharedFontDb {
                 .wait_timeout(guard, remaining)
                 .unwrap_or_else(PoisonError::into_inner);
             guard = next_guard;
-            if wait_res.timed_out() && !guard.completed {
+            if wait_res.timed_out() && !guard.hooks_dispatched {
                 return false;
             }
         }
@@ -391,18 +391,26 @@ impl SharedFontDb {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         self.state.store(STATE_FULL_LOADED, Ordering::Release);
 
-        // 4. 取出全部完成钩子并通知等待者，随后在锁外逐一回调。
+        // 4. 标记已完成并取出全部完成钩子，在锁外逐一回调后再唤醒等待者，
+        //    避免 `wait_for_full_load` 返回时既有完成钩子尚未执行完毕。
         let hooks = {
             let mut guard = self
                 .hook_state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             guard.completed = true;
-            self.completion_cv.notify_all();
             core::mem::take(&mut guard.hooks)
         };
         for hook in hooks {
             hook();
+        }
+        {
+            let mut guard = self
+                .hook_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.hooks_dispatched = true;
+            self.completion_cv.notify_all();
         }
     }
 }
