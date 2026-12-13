@@ -819,8 +819,8 @@ impl Application for SettingsHighlightApp {
                 .size(720.0, 640.0)
                 .gap(8.0),
             |col| {
-                col.settings_section(485, "General", |sec| {
-                    sec.row_highlighted(
+                col.settings_card(485_u64, |card| {
+                    card.row_highlighted(
                         SETTINGS_PLAIN_ROW_KEY,
                         "Startup",
                         "Launch automatically",
@@ -832,7 +832,7 @@ impl Application for SettingsHighlightApp {
                             );
                         },
                     );
-                    sec.row_with_icon_highlighted(
+                    card.row_with_icon_highlighted(
                         SETTINGS_ICON_ROW_KEY,
                         FluentIcon::Settings,
                         "Notifications",
@@ -939,7 +939,7 @@ fn settings_containers_highlight_toggle_uses_outline_with_zero_relayout() {
             "container {key} must express highlight via 1.5px outline"
         );
         assert_eq!(node.desc.outline_color, u32::from(Token::PRIMARY.raw()));
-        assert_eq!(node.desc.outline_z_offset, OUTLINE_Z_ELEVATED);
+        assert_eq!(node.desc.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED);
     }
 
     let primary_raw = u32::from(Token::PRIMARY.raw());

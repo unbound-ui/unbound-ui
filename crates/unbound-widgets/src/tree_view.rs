@@ -21,7 +21,9 @@ use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 use crate::ergonomics::TextCtx;
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::primitive::{curve_stroke, glyphs_with_opacity, instance, outlined, outset_outline, surface};
+use crate::primitive::{
+    curve_stroke, glyphs_with_opacity, instance, outlined, outset_outline, surface,
+};
 use crate::scroll::{
     ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };

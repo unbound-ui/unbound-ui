@@ -17,7 +17,10 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined, outset_outline_radii, surface};
+use crate::primitive::{
+    concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined,
+    outset_outline_radii, surface,
+};
 use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};

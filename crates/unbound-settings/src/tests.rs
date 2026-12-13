@@ -1627,7 +1627,7 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
     );
     assert!((selector_node.desc.outline_width - 2.0).abs() < 1e-4);
     assert_eq!(
-        selector_node.desc.outline_z_offset,
+        selector_node.desc.resolved_outline_z_offset(),
         unbound_abi::OUTLINE_Z_ELEVATED
     );
 
@@ -3029,7 +3029,6 @@ fn background_path_pickers_decode_browse_and_input_changes_without_disk_io() {
     assert_eq!(bg_video.video_path, None);
 }
 
-
 #[test]
 fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_weight_shift() {
     use super::view::{
@@ -3141,7 +3140,10 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
     assert!((selector.desc.border_width - 1.0).abs() < 1e-4);
     assert_eq!(selector.desc.outline_color, u32::from(Token::PRIMARY.raw()));
     assert!((selector.desc.outline_width - 2.0).abs() < 1e-4);
-    assert_eq!(selector.desc.outline_z_offset, OUTLINE_Z_ELEVATED);
+    assert_eq!(
+        selector.desc.resolved_outline_z_offset(),
+        OUTLINE_Z_ELEVATED
+    );
 
     for (idx, &card_key) in card_keys.iter().enumerate() {
         let Some(card_id) = rt.world().find_key(card_key) else {
@@ -3160,7 +3162,7 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
         assert!((card.desc.outline_width - expected_outline_w).abs() < 1e-4);
         if is_light {
             assert_eq!(card.desc.outline_color, u32::from(Token::PRIMARY.raw()));
-            assert_eq!(card.desc.outline_z_offset, OUTLINE_Z_ELEVATED);
+            assert_eq!(card.desc.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED);
         }
 
         let Some(inner_id) = rt.world().find_key(mix_key(card_key, 0x4)) else {

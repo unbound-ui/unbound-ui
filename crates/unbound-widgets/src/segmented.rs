@@ -481,7 +481,8 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             (Token::NONE, Token::NONE, 0.0)
         };
 
-        primitives.push(outlined(seg_rect, 4.0, slot_fill, Token::NONE, 0.0, 0.0, slot_z));
+        // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
+        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
         primitives.push(outset_outline(
             seg_rect,
             4.0,
@@ -653,7 +654,8 @@ pub fn shape_and_emit_segmented(
             (Token::NONE, Token::NONE, 0.0)
         };
 
-        primitives.push(outlined(seg_rect, 4.0, slot_fill, Token::NONE, 0.0, 0.0, slot_z));
+        // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
+        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
         primitives.push(outset_outline(
             seg_rect,
             4.0,
@@ -803,7 +805,8 @@ pub fn shape_and_emit_segmented_with_state(
             (Token::NONE, Token::NONE, 0.0)
         };
 
-        primitives.push(outlined(seg_rect, 4.0, slot_fill, Token::NONE, 0.0, 0.0, slot_z));
+        // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
+        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
         primitives.push(outset_outline(
             seg_rect,
             4.0,
