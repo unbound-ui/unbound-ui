@@ -751,6 +751,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                 self.runtime.context().theme,
             );
             crate::sync_scene_inspector_params(&mut renderer, scene_data);
+            self.runtime.sync_renderer_exploded_view(&mut renderer);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             if self.partial_redraw_enabled {
                 let frame_damage = if bumps_gen { None } else { report.damage_rect };
@@ -1744,6 +1745,7 @@ impl OffscreenSurface {
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
             let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
             crate::sync_scene_inspector_params(&mut renderer, scene_data);
+            runtime.sync_renderer_exploded_view(&mut renderer);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
             self.uploaded_scene_revision = Some(current_revision);

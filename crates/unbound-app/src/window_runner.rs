@@ -169,6 +169,7 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
         true,
     );
     crate::sync_scene_inspector_params(renderer, scene_data);
+    runtime.sync_renderer_exploded_view(renderer);
     renderer.set_clear_alpha(clear_alpha);
     renderer
         .render(&scene)
@@ -3707,6 +3708,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         let _ = renderer
                             .set_timing_enabled(self.runtime.is_performance_monitor_active());
                         crate::sync_scene_inspector_params(renderer, scene_data);
+                        self.runtime.sync_renderer_exploded_view(renderer);
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
                         let frame_damage = if self.frame_dropped || blur_backfilled {

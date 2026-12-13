@@ -399,7 +399,7 @@ fn export_png_toast_is_native_and_strictly_anchored_inside_right_preview_canvas(
     let detail_rect = emitted.layout.detail_rect;
     let tree_rect = emitted.layout.tree_rect;
 
-    // 原生 Toast 背景为完全不透明的 Token::OVERLAY_BG 表面图元
+    // 原生 Toast 背景为完全不透明的 Token::OVERLAY_BG 表面图元（兼容 #1532 overlays 通道）
     let toast_bg = emitted
         .output
         .overlays

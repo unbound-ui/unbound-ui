@@ -8528,8 +8528,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             };
                             if showing_only {
                                 renderer.clear_inspector_params();
+                                renderer.set_exploded_view(None);
                             } else {
                                 crate::sync_scene_inspector_params(renderer, scene_data);
+                                ctx.runtime.sync_renderer_exploded_view(renderer);
                             }
                             let _ = renderer
                                 .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
@@ -8551,6 +8553,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 report.aux_changed,
                             );
                             crate::sync_scene_inspector_params(renderer, scene_data);
+                            ctx.runtime.sync_renderer_exploded_view(renderer);
                             let _ = renderer
                                 .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());

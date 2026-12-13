@@ -1,0 +1,1037 @@
+//! 爆炸视图（Exploded View）在 `AppRuntime` 侧的宿主接线与输入仲裁实现。
+//!
+//! 负责串联：
+//! - 独立于 `if docked` 门控的 2D 悬浮 HUD 预拦截（`Undocked` 模式 100% 可用且零穿透）；
+//! - 默认无锁三轨并行交互仲裁（`Lock Camera` 与 `Pick Mode` 解耦）；
+//! - 集中式 `captured_exploded_layer` 跨帧锁面（覆盖 `Router` 捕获、`reduce_pointer` 托管拖拽与
+//!   `DragSessionArbitrator`）与掠射角奇异防护；
+//! - 检查器逐层双通道拾取（含可见图元与 `clip` 校验）与 Elements 树双向联动；
+//! - 非侵入键盘仲裁（全局 `Ctrl/Cmd+Shift+E` / `Alt+R`、DevTools 非文本焦点单键 `R`、`Esc` 礼让宿主浮层）。
+
+use crate::Modifiers;
+use unbound_devtools::{
+    ExplodedHudControl, ExplodedZBand, decode_exploded_hud_key, emit_exploded_hud_with_text_ctx,
+    is_exploded_hud_key, z_spacing_from_slider_x,
+};
+use unbound_gpu::Renderer;
+use unbound_input::{DEBUG_LAYER, ExplodedPlaneHit, HitRegion, PointerButton};
+use unbound_math::{Rect, Vec2};
+use unbound_widgets::TextCtx;
+use unbound_world::NodeId;
+
+use crate::exploded_view::{
+    EXPLODED_DRAG_SLOP_PX, EXPLODED_ORBIT_DEG_PER_PX, ExplodedCameraGesture, ExplodedViewState,
+};
+use crate::{AppKey, AppRuntime, Application, DirtyFlags, ThemeKind};
+
+/// 爆炸视图下宿主指针坐标的 3D 射线解析结果。
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum ExplodedHostPointer {
+    /// 爆炸视图未激活，直接按原 2D 坐标透传。
+    PassThrough2D,
+    /// 处于冻结态或近侧面掠射死区，阻断本次向宿主派发。
+    Blocked,
+    /// 经 3D 射线或跨帧锁定平面解析出的 `(window_pos, host_pos, plane)`。
+    Mapped {
+        window_pos: Vec2,
+        host_pos: Vec2,
+        plane: Option<ExplodedPlaneHit>,
+    },
+}
+
+impl<A: Application> AppRuntime<A> {
+    /// 只读访问爆炸视图状态。
+    #[must_use]
+    pub const fn exploded_view(&self) -> &ExplodedViewState {
+        &self.exploded_view
+    }
+
+    /// 可变访问爆炸视图状态。
+    pub fn exploded_view_mut(&mut self) -> &mut ExplodedViewState {
+        &mut self.exploded_view
+    }
+
+    /// 当前是否处于爆炸视图激活态（含进入/退出过渡期间）。
+    #[inline]
+    #[must_use]
+    pub const fn is_exploded_view_active(&self) -> bool {
+        self.exploded_view.is_active()
+    }
+
+    /// 返回当前帧已生成的 GPU 爆炸视图配置（未激活时返回 `None`，保持零开销 2D 路径）。
+    #[must_use]
+    pub fn exploded_view_gpu_config(&self) -> Option<&unbound_gpu::ExplodedViewConfig> {
+        self.exploded_view.last_gpu_config.as_ref()
+    }
+
+    /// 将当前帧爆炸视图渲染配置同步到 `unbound-gpu::Renderer`。
+    pub fn sync_renderer_exploded_view(&self, renderer: &mut Renderer) {
+        renderer.set_exploded_view(self.exploded_view.last_gpu_config.clone());
+    }
+
+    /// 返回当前是否启用减弱动态效果（平台系统设置或运行时 `MotionPolicy` 覆写）。
+    #[inline]
+    pub(crate) fn exploded_reduced_motion(&self) -> bool {
+        self.ctx.motion_policy.reduced_motion
+            || self.ctx.motion_policy.speed_scale <= 0.0
+            || unbound_platform::prefers_reduced_motion()
+    }
+
+    /// 切换爆炸视图开关，返回切换后是否处于激活态。
+    pub fn toggle_exploded_view(&mut self) -> bool {
+        let next = !self.exploded_view.is_active();
+        self.set_exploded_view_enabled(next);
+        self.exploded_view.is_active()
+    }
+
+    /// 显式开启或关闭爆炸视图。
+    pub fn set_exploded_view_enabled(&mut self, enabled: bool) {
+        let reduced = self.exploded_reduced_motion();
+        if enabled {
+            if !self.exploded_view.is_active() {
+                if !self.inspector.enabled() && !self.devtools_policy.is_disabled() {
+                    self.inspector.set_enabled(true);
+                    self.ctx.devtools_open = true;
+                    self.sync_devtools_perf_consumer();
+                    self.sync_devtools_content_viewport();
+                }
+                let hint = usize::from(self.exploded_view.active_layer_count());
+                self.exploded_view.enter(hint, reduced);
+                self.exploded_view.last_host_content_vp = self.devtools_content_viewport();
+                self.sync_exploded_router_resolver();
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+            }
+        } else if self.exploded_view.is_active() {
+            self.exploded_view.exit(reduced);
+            if !self.exploded_view.is_active() {
+                self.router.set_exploded_resolver(None);
+            } else {
+                self.sync_exploded_router_resolver();
+            }
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        }
+    }
+
+    /// 平滑飞镜聚焦至指定 Elements 节点（用于树行双击或聚焦按钮；单击树行不调用本函数以保持视角稳定）。
+    pub fn focus_exploded_node(&mut self, node_key: u64) -> bool {
+        if !self.exploded_view.is_active() {
+            return false;
+        }
+        let host_vp = self.devtools_content_viewport();
+        let target_info = self
+            .inspector
+            .last_snapshot()
+            .and_then(|snap| snap.nodes.iter().find(|n| n.key == node_key))
+            .map(|n| {
+                // `snapshot.nodes` 在 Left 停靠下可能已平移 `+host_offset`，先还原回宿主内容本地坐标。
+                let host_rect = n.world_rect.translate(-host_vp.origin);
+                (host_rect, n.exploded_layer)
+            })
+            .or_else(|| {
+                let id = self.find_world_node_by_key(node_key)?;
+                let rect = self.world.get(id)?.world_rect;
+                let layer = self
+                    .exploded_view
+                    .active_node_layers()
+                    .get(&id)
+                    .map(|&(l, _)| l)
+                    .unwrap_or(0);
+                Some((rect, layer))
+            });
+        let Some((rect, layer)) = target_info else {
+            return false;
+        };
+        let reduced = self.exploded_reduced_motion();
+        self.exploded_view
+            .focus_node_rect(rect, layer, host_vp.size, reduced);
+        self.sync_exploded_router_resolver();
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::PAINT;
+        true
+    }
+
+    /// 将当前爆炸视图的 `ExplodedRaycastResolver` 同步到宿主 `Router`（关闭时置 `None` 恢复 2D 零开销路径）。
+    pub(crate) fn sync_exploded_router_resolver(&mut self) {
+        if !self.exploded_view.is_active() {
+            if self.router.exploded_resolver().is_some() {
+                self.router.set_exploded_resolver(None);
+            }
+            return;
+        }
+        let host_vp = self.devtools_content_viewport();
+        self.exploded_view.last_host_content_vp = host_vp;
+        let resolver = self.exploded_view.build_raycast_resolver(host_vp);
+        self.router.set_exploded_resolver(Some(resolver));
+    }
+
+    /// 检查器 3D 逐层双通道拾取：
+    /// 自近向远在可见层 `L` 优先命中该层 `HitRegion`，否则检测 `node.exploded_layer == L`、
+    /// `node.world_rect.contains_point(host_p_2d)`、实际发射了可见图元且通过 `node.clip` 裁剪校验的最深节点；
+    /// 仅在 `Pick Mode` 且全无可见命中时回退最近容器。
+    #[must_use]
+    pub(crate) fn pick_exploded_inspector_node(
+        &self,
+        screen_pos: Vec2,
+        allow_transparent_fallback: bool,
+    ) -> Option<(u64, u16)> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        let host_vp = self.devtools_content_viewport();
+        let resolver = self.exploded_view.build_raycast_resolver(host_vp);
+        let regions = self.router.regions();
+        let index = self.router.exploded_layer_index();
+        let node_layers = self.exploded_view.active_node_layers();
+        let visible_nodes = self.exploded_view.active_visible_prim_nodes();
+
+        let hit = resolver.pick_inspector_channel(regions, index, screen_pos, |plane| {
+            self.pick_visible_world_node_on_layer(
+                plane.layer,
+                plane.host_pos,
+                node_layers,
+                visible_nodes,
+                false,
+            )
+        });
+        if let Some(hit) = hit {
+            return match hit {
+                unbound_input::ExplodedInspectorHit::HitRegion { node, plane, .. } => {
+                    Some((node, plane.layer))
+                }
+                unbound_input::ExplodedInspectorHit::VisibleNode { node, plane } => {
+                    Some((node, plane.layer))
+                }
+            };
+        }
+        if allow_transparent_fallback {
+            return resolver.for_each_visible_layer_hit(screen_pos, |plane| {
+                self.pick_visible_world_node_on_layer(
+                    plane.layer,
+                    plane.host_pos,
+                    node_layers,
+                    visible_nodes,
+                    true,
+                )
+                .map(|key| (key, plane.layer))
+            });
+        }
+        None
+    }
+
+    fn pick_visible_world_node_on_layer(
+        &self,
+        target_layer: u16,
+        host_pos: Vec2,
+        node_layers: &rustc_hash::FxHashMap<NodeId, (u16, ExplodedZBand)>,
+        visible_nodes: &rustc_hash::FxHashSet<NodeId>,
+        allow_transparent: bool,
+    ) -> Option<u64> {
+        let mut best: Option<(u16, u64)> = None;
+        for (&id, &(layer, _)) in node_layers {
+            if layer != target_layer {
+                continue;
+            }
+            if !allow_transparent && !visible_nodes.contains(&id) {
+                continue;
+            }
+            let Some(node) = self.world.get(id) else {
+                continue;
+            };
+            if !node.world_rect.contains_point(host_pos) {
+                continue;
+            }
+            // 强制校验交点位于该节点有效 `clip` 裁剪区内，杜绝滚动溢出不可见区域被误命中。
+            if let Some(clip) = node.clip {
+                if !clip.contains_point(host_pos) {
+                    continue;
+                }
+            }
+            let key = if node.desc.key != 0 {
+                node.desc.key
+            } else {
+                self.synthetic_key_for_world_node(id)
+            };
+            if best.is_none_or(|(best_depth, _)| node.depth >= best_depth) {
+                best = Some((node.depth, key));
+            }
+        }
+        best.map(|(_, k)| k)
+    }
+
+    /// 与 `inspector.rs` 前序遍历规则一致，为无显式键的 `NodeId` 计算确定性高位合成键。
+    pub(crate) fn synthetic_key_for_world_node(&self, target: NodeId) -> u64 {
+        let root = self.world.root();
+        if root.is_none() {
+            return 0;
+        }
+        let mut synthetic = 1u64 << 63;
+        for id in self.world.walk(root) {
+            if self.world.node(id).desc.key == 0 {
+                synthetic += 1;
+                if id == target {
+                    return synthetic;
+                }
+            }
+        }
+        0
+    }
+
+    pub(crate) fn find_world_node_by_key(&self, key: u64) -> Option<NodeId> {
+        find_world_node_by_key_in_world(&self.world, key)
+    }
+
+    /// 独立于 `if docked` 门控的 2D HUD 指针移动预拦截（确保 `Undocked` 模式下 100% 可用且零穿透）。
+    pub(crate) fn handle_exploded_hud_pointer_move(&mut self, pos: Vec2) -> Option<DirtyFlags> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        if self.exploded_view.hud_dragging_z_slider {
+            let track = self.exploded_view.last_hud_layout.z_slider_track_rect;
+            let fine = self.current_modifiers.shift;
+            let next = z_spacing_from_slider_x(track, pos.x, fine);
+            self.exploded_view.camera.set_z_spacing(next);
+            self.exploded_view.user_custom_z_spacing = true;
+            self.exploded_view.needs_initial_adaptive_spacing = false;
+            self.exploded_view.transition = None;
+            self.sync_exploded_router_resolver();
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return Some(DirtyFlags::PAINT);
+        }
+
+        let hit_key = self.pick_exploded_hud_key(pos);
+        if hit_key.is_some() {
+            if self.exploded_view.hud.hovered_key != hit_key {
+                self.exploded_view.hud.hovered_key = hit_key;
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
+            return Some(DirtyFlags::PAINT);
+        }
+        if self.exploded_view.hud.hovered_key.take().is_some() {
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+        }
+        None
+    }
+
+    /// 独立于 `if docked` 门控的 2D HUD 指针按下预拦截。
+    pub(crate) fn handle_exploded_hud_pointer_down(
+        &mut self,
+        pos: Vec2,
+        button: PointerButton,
+    ) -> Option<DirtyFlags> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        let hit_key = self.pick_exploded_hud_key(pos)?;
+        let control = decode_exploded_hud_key(hit_key)?;
+        self.exploded_view.hud.pressed_key = Some(hit_key);
+        self.exploded_view.hud_swallow_next_up = Some(button);
+
+        if button == PointerButton::Left {
+            if control == ExplodedHudControl::ZSpacingSlider {
+                self.exploded_view.hud_dragging_z_slider = true;
+                let track = self.exploded_view.last_hud_layout.z_slider_track_rect;
+                let next = z_spacing_from_slider_x(track, pos.x, self.current_modifiers.shift);
+                self.exploded_view.camera.set_z_spacing(next);
+                self.exploded_view.user_custom_z_spacing = true;
+                self.exploded_view.needs_initial_adaptive_spacing = false;
+                self.exploded_view.transition = None;
+                self.sync_exploded_router_resolver();
+            } else {
+                let selected_layer = self.selected_node_exploded_layer();
+                let reduced = self.exploded_reduced_motion();
+                let outcome =
+                    self.exploded_view
+                        .apply_hud_control(control, selected_layer, reduced);
+                if outcome.toggle_pick_mode {
+                    let dt = self.inspector.devtools_mut();
+                    dt.pick_mode = !dt.pick_mode;
+                }
+                if !self.exploded_view.is_active() {
+                    self.router.set_exploded_resolver(None);
+                } else {
+                    self.sync_exploded_router_resolver();
+                }
+                if outcome.needs_layout {
+                    self.dirty |= DirtyFlags::LAYOUT;
+                }
+            }
+        }
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::PAINT;
+        Some(DirtyFlags::PAINT)
+    }
+
+    /// 独立于 `if docked` 门控的 2D HUD 指针抬起预拦截（吞噬配对 `pointer_up` 与滑块拖拽结束）。
+    pub(crate) fn handle_exploded_hud_pointer_up(
+        &mut self,
+        _pos: Vec2,
+        button: PointerButton,
+    ) -> Option<DirtyFlags> {
+        let mut consumed = false;
+        if self.exploded_view.hud_dragging_z_slider && button == PointerButton::Left {
+            self.exploded_view.hud_dragging_z_slider = false;
+            consumed = true;
+        }
+        if self.exploded_view.hud_swallow_next_up == Some(button) {
+            self.exploded_view.hud_swallow_next_up = None;
+            self.exploded_view.hud.pressed_key = None;
+            consumed = true;
+        }
+        if consumed {
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return Some(DirtyFlags::PAINT);
+        }
+        None
+    }
+
+    /// 独立于 `if docked` 门控的 2D HUD 滚轮预拦截（防止在 HUD 胶囊或弹出菜单上滚动穿透至 3D 相机/宿主）。
+    pub(crate) fn handle_exploded_hud_wheel(
+        &mut self,
+        pos: Vec2,
+        delta: Vec2,
+    ) -> Option<DirtyFlags> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        let hit_key = self.pick_exploded_hud_key(pos)?;
+        let control = decode_exploded_hud_key(hit_key);
+        if matches!(
+            control,
+            Some(ExplodedHudControl::FilterMenuBg | ExplodedHudControl::FilterMenuScroll)
+        ) || self
+            .exploded_view
+            .last_hud_layout
+            .filter_menu_rect
+            .is_some_and(|r| r.contains_point(pos))
+        {
+            let next_y =
+                (self.exploded_view.hud.filter_menu_scroll.offset().y - delta.y * 28.0).max(0.0);
+            self.exploded_view
+                .hud
+                .filter_menu_scroll
+                .set_offset_unclamped(Vec2::new(0.0, next_y));
+        } else if matches!(
+            control,
+            Some(ExplodedHudControl::OverflowMenuBg | ExplodedHudControl::OverflowMenuScroll)
+        ) || self
+            .exploded_view
+            .last_hud_layout
+            .overflow_menu_rect
+            .is_some_and(|r| r.contains_point(pos))
+        {
+            let next_y =
+                (self.exploded_view.hud.overflow_menu_scroll.offset().y - delta.y * 28.0).max(0.0);
+            self.exploded_view
+                .hud
+                .overflow_menu_scroll
+                .set_offset_unclamped(Vec2::new(0.0, next_y));
+        }
+        self.force_rebuild = true;
+        self.dirty |= DirtyFlags::PAINT;
+        Some(DirtyFlags::PAINT)
+    }
+
+    /// 在 `Router::regions` 中按 2D 屏幕坐标拾取位于 `DEBUG_LAYER` 的爆炸视图 HUD 控件键。
+    fn pick_exploded_hud_key(&self, pos: Vec2) -> Option<u64> {
+        let mut best: Option<((u32, u32, usize), u64)> = None;
+        for (idx, region) in self.router.regions().iter().enumerate() {
+            if region.layer != DEBUG_LAYER || !is_exploded_hud_key(region.node) {
+                continue;
+            }
+            if !region.hit(pos) {
+                continue;
+            }
+            let rank = (region.z, region.order, idx);
+            if best.is_none_or(|(cur, _)| rank > cur) {
+                best = Some((rank, region.node));
+            }
+        }
+        if let Some((_, key)) = best {
+            return Some(key);
+        }
+        // 保底命中几何检查（防止尚未刷新 regions 的首帧穿透）。
+        let layout = &self.exploded_view.last_hud_layout;
+        if layout
+            .filter_menu_rect
+            .is_some_and(|r| r.contains_point(pos))
+        {
+            return Some(ExplodedHudControl::FilterMenuBg.key());
+        }
+        if layout
+            .overflow_menu_rect
+            .is_some_and(|r| r.contains_point(pos))
+        {
+            return Some(ExplodedHudControl::OverflowMenuBg.key());
+        }
+        if layout.top_capsule_rect.contains_point(pos) {
+            return Some(ExplodedHudControl::TopCapsuleBg.key());
+        }
+        if layout.bottom_capsule_rect.contains_point(pos) {
+            return Some(ExplodedHudControl::BottomCapsuleBg.key());
+        }
+        None
+    }
+
+    fn selected_node_exploded_layer(&self) -> Option<u16> {
+        let selected_key = self.inspector.devtools().selected_key?;
+        self.inspector
+            .last_snapshot()
+            .and_then(|snap| snap.nodes.iter().find(|n| n.key == selected_key))
+            .map(|n| n.exploded_layer)
+            .or_else(|| {
+                let id = self.find_world_node_by_key(selected_key)?;
+                self.exploded_view
+                    .active_node_layers()
+                    .get(&id)
+                    .map(|&(l, _)| l)
+            })
+    }
+
+    /// 默认无锁三轨交互：在 2D HUD 之后、宿主 `Router` 之前处理相机手势按下。
+    pub(crate) fn handle_exploded_camera_pointer_down(
+        &mut self,
+        pos: Vec2,
+        button: PointerButton,
+    ) -> Option<DirtyFlags> {
+        if !self.exploded_view.is_active() || self.exploded_view.lock_camera {
+            return None;
+        }
+        let host_vp = self.devtools_content_viewport();
+        if !host_vp.contains_point(pos) {
+            return None;
+        }
+        match button {
+            PointerButton::Right => {
+                // 右键按下先进入 Pending：位移 > 3px 转 Orbit/Pan 并吞噬 up；<= 3px 放行右键或 Shift+右键 inspect_at。
+                self.exploded_view.gesture = ExplodedCameraGesture::PendingRight {
+                    start: pos,
+                    shift: self.current_modifiers.shift,
+                };
+                self.exploded_view.transition = None;
+                Some(DirtyFlags::PAINT)
+            }
+            PointerButton::Middle => {
+                // 中键直接进入相机平移，爆炸视图内优先于 auto_scroll。
+                self.exploded_view.gesture = ExplodedCameraGesture::Pan {
+                    last: pos,
+                    button: PointerButton::Middle,
+                };
+                self.exploded_view.transition = None;
+                Some(DirtyFlags::PAINT)
+            }
+            PointerButton::Left
+                if self.current_modifiers.alt && !self.inspector.devtools().pick_mode =>
+            {
+                // Alt+左键：> 3px 轨道旋转，<= 3px 快捷拾取并展开 Elements 树而不点击宿主。
+                self.exploded_view.gesture = ExplodedCameraGesture::PendingAltLeft { start: pos };
+                self.exploded_view.transition = None;
+                Some(DirtyFlags::PAINT)
+            }
+            _ => None,
+        }
+    }
+
+    /// 处理爆炸视图相机手势拖拽移动（Orbit / Pan）与 `> 3px` slop 阈值升级。
+    pub(crate) fn handle_exploded_camera_pointer_move(&mut self, pos: Vec2) -> Option<DirtyFlags> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        let host_vp = self.devtools_content_viewport();
+        match self.exploded_view.gesture {
+            ExplodedCameraGesture::None => None,
+            ExplodedCameraGesture::PendingRight { start, shift } => {
+                let delta = pos - start;
+                if delta.length() > EXPLODED_DRAG_SLOP_PX {
+                    if shift {
+                        self.exploded_view.gesture = ExplodedCameraGesture::Pan {
+                            last: pos,
+                            button: PointerButton::Right,
+                        };
+                        let pan_delta = Vec2::new(
+                            -delta.x / self.exploded_view.camera.zoom.max(0.25),
+                            -delta.y / self.exploded_view.camera.zoom.max(0.25),
+                        );
+                        self.exploded_view.camera.pan_by(pan_delta, host_vp.size);
+                    } else {
+                        self.exploded_view.gesture = ExplodedCameraGesture::Orbit {
+                            last: pos,
+                            button: PointerButton::Right,
+                        };
+                        self.exploded_view.camera.orbit_by(
+                            delta.x * EXPLODED_ORBIT_DEG_PER_PX,
+                            delta.y * EXPLODED_ORBIT_DEG_PER_PX,
+                        );
+                    }
+                    self.sync_exploded_router_resolver();
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                }
+                Some(DirtyFlags::PAINT)
+            }
+            ExplodedCameraGesture::PendingAltLeft { start } => {
+                let delta = pos - start;
+                if delta.length() > EXPLODED_DRAG_SLOP_PX {
+                    self.exploded_view.gesture = ExplodedCameraGesture::Orbit {
+                        last: pos,
+                        button: PointerButton::Left,
+                    };
+                    self.exploded_view.camera.orbit_by(
+                        delta.x * EXPLODED_ORBIT_DEG_PER_PX,
+                        delta.y * EXPLODED_ORBIT_DEG_PER_PX,
+                    );
+                    self.sync_exploded_router_resolver();
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                }
+                Some(DirtyFlags::PAINT)
+            }
+            ExplodedCameraGesture::Orbit { last, button } => {
+                let delta = pos - last;
+                self.exploded_view.gesture = ExplodedCameraGesture::Orbit { last: pos, button };
+                self.exploded_view.camera.orbit_by(
+                    delta.x * EXPLODED_ORBIT_DEG_PER_PX,
+                    delta.y * EXPLODED_ORBIT_DEG_PER_PX,
+                );
+                self.sync_exploded_router_resolver();
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+                Some(DirtyFlags::PAINT)
+            }
+            ExplodedCameraGesture::Pan { last, button } => {
+                let delta = pos - last;
+                self.exploded_view.gesture = ExplodedCameraGesture::Pan { last: pos, button };
+                let inv_zoom = 1.0 / self.exploded_view.camera.zoom.max(0.25);
+                self.exploded_view.camera.pan_by(
+                    Vec2::new(-delta.x * inv_zoom, -delta.y * inv_zoom),
+                    host_vp.size,
+                );
+                self.sync_exploded_router_resolver();
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+                Some(DirtyFlags::PAINT)
+            }
+        }
+    }
+
+    /// 处理爆炸视图相机手势抬起：
+    /// - 已触发 Orbit/Pan 时严格吞噬配对 `pointer_up`（杜绝宿主弹出上下文菜单）；
+    /// - 右键位移 `<= 3px` 时：含 Shift 执行 3D `inspect_at`，不含 Shift 按常规右键点击放行宿主；
+    /// - `Alt + 左键` 位移 `<= 3px` 时：直接选中并展开 Elements 树而不触发宿主点击。
+    pub(crate) fn handle_exploded_camera_pointer_up(
+        &mut self,
+        pos: Vec2,
+        button: PointerButton,
+    ) -> Option<DirtyFlags> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        match self.exploded_view.gesture {
+            ExplodedCameraGesture::None => None,
+            ExplodedCameraGesture::Orbit { button: b, .. }
+            | ExplodedCameraGesture::Pan { button: b, .. }
+                if b == button =>
+            {
+                self.exploded_view.gesture = ExplodedCameraGesture::None;
+                // 严格吞噬配对 pointer_up，禁止泄露给宿主右键菜单。
+                Some(DirtyFlags::PAINT)
+            }
+            ExplodedCameraGesture::PendingRight { shift, .. } if button == PointerButton::Right => {
+                self.exploded_view.gesture = ExplodedCameraGesture::None;
+                if shift && self.devtools_policy.allows_shift_right_click() {
+                    let _ = self.inspect_at(pos);
+                    return Some(DirtyFlags::PAINT);
+                }
+                if self.exploded_view.is_frozen() || self.inspector.devtools().pick_mode {
+                    return Some(DirtyFlags::PAINT);
+                }
+                // 位移 <= 3px 的常规右键点击：以 3D 射线重放给宿主。
+                let mut flags = self.dispatch_host_right_click_through_exploded(pos);
+                flags = flags.merge(DirtyFlags::PAINT);
+                Some(flags)
+            }
+            ExplodedCameraGesture::PendingAltLeft { .. } if button == PointerButton::Left => {
+                self.exploded_view.gesture = ExplodedCameraGesture::None;
+                let _ = self.inspect_at(pos);
+                Some(DirtyFlags::PAINT)
+            }
+            _ => None,
+        }
+    }
+
+    fn dispatch_host_right_click_through_exploded(&mut self, pos: Vec2) -> DirtyFlags {
+        let resolved = self.resolve_exploded_host_pointer(pos, true);
+        let mapped_pos = match resolved {
+            ExplodedHostPointer::Mapped { window_pos, .. } => window_pos,
+            ExplodedHostPointer::PassThrough2D => pos,
+            ExplodedHostPointer::Blocked => return DirtyFlags::NONE,
+        };
+        self.last_right_click_pos = Some(mapped_pos);
+        self.ctx.pointer = mapped_pos - self.devtools_content_viewport().origin;
+        let mut flags = DirtyFlags::NONE;
+        if let Some(down_ev) = self
+            .router
+            .pointer_down_button(pos, PointerButton::Right, self.time)
+        {
+            flags = flags.merge(self.reduce_pointer(down_ev));
+        }
+        let up_evs = self
+            .router
+            .pointer_up_button(pos, PointerButton::Right, self.time);
+        for ev in up_evs {
+            flags = flags.merge(self.reduce_pointer(ev));
+        }
+        self.exploded_view.clear_capture();
+        self.sync_router_context();
+        self.mark(flags);
+        flags
+    }
+
+    /// 处理爆炸视图滚轮仲裁：
+    /// - `Ctrl/Cmd + 滚轮`（未锁相机）：缩放 3D 相机；
+    /// - 冻结态下普通滚轮：若未锁相机则缩放相机，绝不转发给宿主；
+    /// - 普通滚轮指向 3D 空白背景（未命中任何宿主可滚动区且未锁相机）：回退缩放 3D 相机；
+    /// - 普通滚轮命中宿主可滚动区：返回 `None` 交由宿主滚动区正常滚动。
+    pub(crate) fn handle_exploded_camera_wheel(
+        &mut self,
+        pos: Vec2,
+        delta: Vec2,
+    ) -> Option<(DirtyFlags, bool)> {
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+        let host_vp = self.devtools_content_viewport();
+        if !host_vp.contains_point(pos) {
+            return None;
+        }
+        let zoom_modifier = self.current_modifiers.ctrl || self.current_modifiers.meta;
+        if zoom_modifier && !self.exploded_view.lock_camera {
+            self.exploded_view.transition = None;
+            self.exploded_view.camera.zoom_by_steps(delta.y);
+            self.sync_exploded_router_resolver();
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return Some((DirtyFlags::PAINT, true));
+        }
+        if self.exploded_view.is_frozen() {
+            if !self.exploded_view.lock_camera {
+                self.exploded_view.transition = None;
+                self.exploded_view.camera.zoom_by_steps(delta.y);
+                self.sync_exploded_router_resolver();
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
+            return Some((DirtyFlags::PAINT, true));
+        }
+        if !self.exploded_view.lock_camera {
+            let resolver = self.exploded_view.build_raycast_resolver(host_vp);
+            let hits_scrollable = resolver
+                .for_each_visible_layer_hit(pos, |plane| {
+                    let hit_scroll = self.scroll_areas.iter().any(|a| {
+                        a.layer != DEBUG_LAYER && a.viewport.contains_point(plane.window_pos)
+                    }) || self.logical_viewports.iter().any(|v| {
+                        v.layer != DEBUG_LAYER && v.viewport.contains_point(plane.window_pos)
+                    });
+                    hit_scroll.then_some(())
+                })
+                .is_some();
+            if !hits_scrollable {
+                self.exploded_view.transition = None;
+                self.exploded_view.camera.zoom_by_steps(delta.y);
+                self.sync_exploded_router_resolver();
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+                return Some((DirtyFlags::PAINT, true));
+            }
+        }
+        None
+    }
+
+    /// 爆炸视图非阻断 3D 悬停高亮刷新（仅爆炸视图激活时更新 `hovered_3d_node_key`，零污染 2D 非 Pick）。
+    pub(crate) fn update_exploded_3d_hover(&mut self, pos: Vec2) -> bool {
+        if !self.exploded_view.is_active() {
+            return false;
+        }
+        let picked = self.pick_exploded_inspector_node(pos, self.inspector.devtools().pick_mode);
+        let next_key = picked.map(|(k, _)| k);
+        let next_layer = picked.map(|(_, l)| l);
+        if self.exploded_view.hovered_3d_node_key != next_key
+            || self.exploded_view.hovered_3d_layer != next_layer
+        {
+            self.exploded_view.hovered_3d_node_key = next_key;
+            self.exploded_view.hovered_3d_layer = next_layer;
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return true;
+        }
+        false
+    }
+
+    /// 统一解析爆炸视图下的宿主指针坐标（含跨帧锁面与掠射角奇异防护）。
+    pub(crate) fn resolve_exploded_host_pointer(
+        &mut self,
+        screen_pos: Vec2,
+        is_down: bool,
+    ) -> ExplodedHostPointer {
+        if !self.exploded_view.is_active() {
+            return ExplodedHostPointer::PassThrough2D;
+        }
+        if self.exploded_view.is_frozen() {
+            return ExplodedHostPointer::Blocked;
+        }
+        let host_vp = self.devtools_content_viewport();
+        let resolver = self.exploded_view.build_raycast_resolver(host_vp);
+
+        // 1. 若当前存在已锁定的跨帧拖拽平面，跳过多平面遍历、仅与起始平面求交（含掠射角与 ±2x 保护）。
+        if let Some(locked_layer) = self.exploded_view.captured_exploded_layer {
+            let fallback = self.exploded_view.last_valid_locked_host_pos;
+            if let Some(hit) = resolver.intersect_locked_plane(screen_pos, locked_layer, fallback) {
+                self.exploded_view.last_valid_locked_host_pos = Some(hit.host_pos);
+                return ExplodedHostPointer::Mapped {
+                    window_pos: hit.window_pos,
+                    host_pos: hit.host_pos,
+                    plane: Some(hit),
+                };
+            }
+            return ExplodedHostPointer::Blocked;
+        }
+
+        // 2. 新发起点击处于近侧面掠射死区时抑制宿主点击，仅放行相机手势转出。
+        if is_down && self.exploded_view.camera.is_grazing_view() {
+            return ExplodedHostPointer::Blocked;
+        }
+
+        // 3. 常规按层射线求交。
+        if let Some(hit) = resolver.pick_host_region(
+            self.router.regions(),
+            self.router.exploded_layer_index(),
+            screen_pos,
+        ) {
+            return ExplodedHostPointer::Mapped {
+                window_pos: hit.plane.window_pos,
+                host_pos: hit.plane.host_pos,
+                plane: Some(hit.plane),
+            };
+        }
+
+        // 未命中任何宿主热区：若为非点击移动，回落至 layer 0 平面（或在掠射时保持安全坐标）。
+        if let Some(hit) = resolver.intersect_locked_plane(
+            screen_pos,
+            0,
+            self.exploded_view.last_valid_locked_host_pos,
+        ) {
+            ExplodedHostPointer::Mapped {
+                window_pos: hit.window_pos,
+                host_pos: hit.host_pos,
+                plane: None,
+            }
+        } else {
+            ExplodedHostPointer::Blocked
+        }
+    }
+
+    /// 检查 `pointer_down` 之后宿主是否进入了任一捕获/托管拖拽源；若是，立即锁定 `captured_exploded_layer`。
+    pub(crate) fn sync_exploded_capture_after_host_down(
+        &mut self,
+        plane: Option<ExplodedPlaneHit>,
+    ) {
+        if !self.exploded_view.is_active() {
+            return;
+        }
+        let has_capture = self.router.pointer().capture().is_some()
+            || self.has_active_exploded_managed_drag()
+            || self.drag_arbitrator.active() != unbound_workspace::ActiveDragKind::None;
+        if has_capture {
+            if let Some(plane) = plane {
+                self.exploded_view.lock_capture_plane(plane);
+            }
+        }
+    }
+
+    /// 检测 `reduce_pointer` 托管拖拽（`LogicalScrollbar` / `active_context_menu_slider_drag` / `active_split_drag`）。
+    #[must_use]
+    pub(crate) fn has_active_exploded_managed_drag(&self) -> bool {
+        if self.active_split_drag.is_some() || self.active_context_menu_slider_drag.is_some() {
+            return true;
+        }
+        let store = self.widget_state.borrow();
+        self.scroll_areas.iter().any(|area| {
+            store
+                .get::<unbound_widgets::LogicalScrollbar>(area.id)
+                .is_some_and(unbound_widgets::LogicalScrollbar::is_dragging)
+        })
+    }
+
+    /// 在异常取消、外拖交接或窗口失焦路径上强制清零全部爆炸视图捕获与手势态。
+    pub(crate) fn clear_exploded_capture_and_gestures(&mut self) {
+        self.exploded_view.clear_capture();
+        self.exploded_view.gesture = ExplodedCameraGesture::None;
+        self.exploded_view.hud_dragging_z_slider = false;
+        self.exploded_view.hud_swallow_next_up = None;
+        self.exploded_view.hud.pressed_key = None;
+    }
+
+    /// 爆炸视图非侵入键盘仲裁（`#1538` Q5）：
+    /// - 全局组合键：`Ctrl/Cmd+Shift+E` 切换爆炸视图、`Alt+R` 复位相机；
+    /// - 单键 `R` 复位：严格限定焦点位于 DevTools 面板且非文本输入框聚焦，绝不劫持宿主文本输入；
+    /// - `Esc`：严格礼让宿主活跃弹窗/菜单，仅在无宿主弹窗时依次退出 `Pick Mode` → 退出爆炸视图。
+    pub(crate) fn handle_exploded_key(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> Option<DirtyFlags> {
+        if !pressed {
+            return None;
+        }
+        let cmd_or_ctrl = modifiers.ctrl || modifiers.meta;
+
+        // 1. 全局组合键：Ctrl/Cmd + Shift + E 切换爆炸视图。
+        if cmd_or_ctrl
+            && modifiers.shift
+            && !modifiers.alt
+            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'e'))
+        {
+            if !self.devtools_policy.is_disabled() {
+                self.toggle_exploded_view();
+                return Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+            return None;
+        }
+
+        if !self.exploded_view.is_active() {
+            return None;
+        }
+
+        // 2. 全局组合键：Alt + R 复位相机与自适应层间距。
+        if modifiers.alt
+            && !cmd_or_ctrl
+            && !modifiers.shift
+            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'r'))
+        {
+            let reduced = self.exploded_reduced_motion();
+            self.exploded_view.reset_camera(reduced);
+            self.sync_exploded_router_resolver();
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return Some(DirtyFlags::PAINT);
+        }
+
+        // 3. 单键 `R` 仅限 DevTools 面板聚焦且非文本输入聚焦时复位，严禁劫持宿主文本输入。
+        if !cmd_or_ctrl
+            && !modifiers.alt
+            && !modifiers.shift
+            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'r'))
+            && self.devtools_panel_has_focus()
+            && !self.is_devtools_text_input_focused()
+        {
+            let reduced = self.exploded_reduced_motion();
+            self.exploded_view.reset_camera(reduced);
+            self.sync_exploded_router_resolver();
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return Some(DirtyFlags::PAINT);
+        }
+
+        // 4. `Esc` 严格礼让宿主活跃浮层/弹窗/菜单，无宿主浮层时先退 Pick Mode 再退出爆炸视图。
+        if key == AppKey::Escape {
+            let host_has_overlay = !self.overlays.stack().is_empty()
+                || self.builtin_text_context_menu.is_some()
+                || !self.active_context_menus.is_empty()
+                || !self.active_native_popups.is_empty();
+            if host_has_overlay {
+                return None;
+            }
+            if self.inspector.devtools().pick_mode {
+                self.inspector.devtools_mut().pick_mode = false;
+                let _ = self.inspector.clear_pick();
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+                return Some(DirtyFlags::PAINT);
+            }
+            self.set_exploded_view_enabled(false);
+            return Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+
+        None
+    }
+
+    /// 发射独立于 `if docked` 门控的双胶囊 2D 悬浮 HUD 到 2D 叠加段（`DEBUG_LAYER = 255`）。
+    pub(crate) fn emit_exploded_hud_overlay(
+        &mut self,
+        host_content_vp: Rect,
+        regions: &mut Vec<HitRegion>,
+        scale: f32,
+    ) {
+        if !self.exploded_view.is_active() {
+            return;
+        }
+        let pick_mode = self.inspector.devtools().pick_mode;
+        self.exploded_view.sync_hud_state(pick_mode);
+        let mut text_ctx = TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale: scale,
+            caret_blink_visible: true,
+        };
+        let mut hud_out = emit_exploded_hud_with_text_ctx(
+            host_content_vp,
+            &self.exploded_view.hud,
+            &mut text_ctx,
+        );
+        crate::resolve_widget_output_icons(
+            &mut hud_out.output,
+            &mut self.icon_atlas,
+            &mut text_ctx,
+            scale,
+            self.ctx.theme == ThemeKind::HighContrast,
+        );
+        self.exploded_view.last_hud_layout = hud_out.layout;
+
+        let payload_base = self.collector.payloads.len() as u32;
+        self.collector.payloads.extend(hud_out.output.payloads);
+        for mut prim in hud_out.output.primitives {
+            if payload_base != 0 && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim) {
+                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+            }
+            self.collector.primitives.push(prim);
+        }
+        if let Some(mut hit) = hud_out.output.hit {
+            hit.layer = DEBUG_LAYER;
+            regions.push(hit);
+        }
+        for mut hit in hud_out.output.sub_hits {
+            hit.layer = DEBUG_LAYER;
+            regions.push(hit);
+        }
+    }
+}
+
+/// 在 `UiWorld` 中按显式键或 `inspector.rs` 前序高位合成键查找 `NodeId`（不借用整棵 `AppRuntime`）。
+pub(crate) fn find_world_node_by_key_in_world(
+    world: &unbound_world::UiWorld,
+    key: u64,
+) -> Option<NodeId> {
+    if (key & (1u64 << 63)) != 0 {
+        let root = world.root();
+        if !root.is_none() {
+            let mut synthetic = 1u64 << 63;
+            for id in world.walk(root) {
+                if world.node(id).desc.key == 0 {
+                    synthetic += 1;
+                    if synthetic == key {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    world.find_key(key)
+}

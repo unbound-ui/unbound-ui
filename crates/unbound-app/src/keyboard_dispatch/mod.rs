@@ -566,6 +566,9 @@ impl<A: Application> AppRuntime<A> {
             self.dirty |= DirtyFlags::PAINT;
             return (DirtyFlags::PAINT, true);
         }
+        if let Some(exploded_flags) = self.handle_exploded_key(key, pressed, modifiers) {
+            return (exploded_flags, true);
+        }
         if let Some(devtools_flags) = self.handle_devtools_key(key, pressed, modifiers) {
             let devtools_text_focused = self.is_devtools_text_input_focused();
             let consumed = devtools_flags != DirtyFlags::NONE || !devtools_text_focused;

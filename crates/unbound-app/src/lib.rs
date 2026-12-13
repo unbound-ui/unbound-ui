@@ -89,6 +89,8 @@ pub use dialogs::{
 pub mod avoidance_session;
 mod devtools_host;
 pub mod devtools_window;
+mod exploded_host;
+pub mod exploded_view;
 pub mod floating_host;
 pub mod flyout;
 pub mod form;
@@ -15859,6 +15861,11 @@ pub struct AppRuntime<A: Application> {
     window_owner_id: unbound_platform::WindowId,
     /// 当前已同步至原生弹出窗宿主的越界浮层集合：`overlay_key -> config`。
     active_native_popups: FxHashMap<u64, unbound_platform::PopupWindowConfig>,
+    exploded_view: crate::exploded_view::ExplodedViewState,
+    exploded_raw_prim_tags: Vec<crate::exploded_view::RawLayerTag>,
+    exploded_raw_canvas_tags: Vec<crate::exploded_view::RawLayerTag>,
+    exploded_raw_region_tags: Vec<crate::exploded_view::RawLayerTag>,
+    exploded_last_tree_click: Option<(u64, u64)>,
     /// 真正脱离主窗口 GPU 管线、由独立 OS 原生子窗独立绘制的浮层节点键集合。
     ///
     /// 与仅表示意图声明的 `FlyoutDesc::prefer_native_popup` 严格区分：仅当宿主确认浮层进入独立原生子窗渲染时
@@ -16123,6 +16130,11 @@ impl<A: Application> AppRuntime<A> {
             last_moved_pos: None,
             window_owner_id: unbound_platform::WindowId(0),
             active_native_popups: FxHashMap::default(),
+            exploded_view: crate::exploded_view::ExplodedViewState::new(),
+            exploded_raw_prim_tags: Vec::new(),
+            exploded_raw_canvas_tags: Vec::new(),
+            exploded_raw_region_tags: Vec::new(),
+            exploded_last_tree_click: None,
             detached_native_popup_overlays: FxHashSet::default(),
             tooltip_pending_indices: FxHashSet::default(),
             avoidance_session: crate::avoidance_session::AvoidanceSession::default(),
@@ -17667,6 +17679,7 @@ impl<A: Application> AppRuntime<A> {
             || self.has_active_avoidance_animations
             || self.is_auto_scrolling_moving()
             || self.is_edge_autoscroll_moving()
+            || self.exploded_view.is_animating()
     }
 
     /// 若当前连续动画仅请求了有限目标帧率（`AnimationDemand::AtFps`），返回该目标 FPS。
@@ -18387,6 +18400,18 @@ impl<A: Application> AppRuntime<A> {
     pub fn tick_with_clock(&mut self, anim_dt: f32, clock_dt: f32) -> DirtyFlags {
         let tick_started = Instant::now();
         let anim_dirty = self.advance_with_clock(anim_dt, clock_dt);
+        let exploded_tick = self.exploded_view.tick(anim_dt);
+        if exploded_tick.changed {
+            if exploded_tick.exited {
+                self.router.set_exploded_resolver(None);
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+            } else {
+                self.sync_exploded_router_resolver();
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
+        }
         let timer_dirty = self.poll_timers();
         let mut shortcut_dirty = DirtyFlags::NONE;
         if !self.shortcut_engine.bindings().is_empty() {
@@ -19031,7 +19056,37 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.pointer = self.to_host_pointer(pos);
             return flags;
         }
-        let host_pos = self.to_host_pointer(pos);
+        if let Some(flags) = self.handle_exploded_hud_pointer_move(pos) {
+            self.ctx.pointer = self.to_host_pointer(pos);
+            return flags;
+        }
+        if let Some(flags) = self.handle_exploded_camera_pointer_move(pos) {
+            self.ctx.pointer = self.to_host_pointer(pos);
+            return flags;
+        }
+        let exploded_hover_changed = self.update_exploded_3d_hover(pos);
+        let (effective_pos, host_pos) = match self.resolve_exploded_host_pointer(pos, false) {
+            crate::exploded_host::ExplodedHostPointer::PassThrough2D => {
+                (pos, self.to_host_pointer(pos))
+            }
+            crate::exploded_host::ExplodedHostPointer::Blocked => {
+                return if exploded_hover_changed {
+                    DirtyFlags::PAINT
+                } else {
+                    DirtyFlags::NONE
+                };
+            }
+            crate::exploded_host::ExplodedHostPointer::Mapped {
+                window_pos,
+                host_pos,
+                ..
+            } => (window_pos, host_pos),
+        };
+        let router_move_pos = if self.exploded_view.captured_exploded_layer.is_some() {
+            effective_pos
+        } else {
+            pos
+        };
         self.ctx.pointer = host_pos;
         if let Some(session) = self.auto_scroll.as_mut() {
             session.pointer = pos;
@@ -19050,7 +19105,7 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::PAINT;
         }
         let mut flags = DirtyFlags::PAINT;
-        let event = self.router.pointer_move(pos);
+        let event = self.router.pointer_move(router_move_pos);
         if self.router.pointer().capture().is_none() {
             self.app_cursor_override = None;
         }
@@ -19059,7 +19114,7 @@ impl<A: Application> AppRuntime<A> {
         let synced_cursor = self.ctx.cursor;
         if let Some(event) = event {
             flags = flags.merge(self.reduce_pointer(event));
-        } else if let Some(slider_dirty) = self.try_drag_active_context_menu_slider(pos) {
+        } else if let Some(slider_dirty) = self.try_drag_active_context_menu_slider(effective_pos) {
             flags = flags.merge(slider_dirty);
         }
         if self.ctx.cursor != synced_cursor {
@@ -19227,9 +19282,23 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按下 `button`。
     pub fn pointer_down(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
+        if let Some(flags) = self.handle_exploded_hud_pointer_down(pos, button) {
+            return flags;
+        }
         if let Some(flags) = self.handle_devtools_pointer_down(pos, button) {
             return flags;
         }
+        if let Some(flags) = self.handle_exploded_camera_pointer_down(pos, button) {
+            return flags;
+        }
+        let exploded_down_plane = match self.resolve_exploded_host_pointer(pos, true) {
+            crate::exploded_host::ExplodedHostPointer::PassThrough2D => None,
+            crate::exploded_host::ExplodedHostPointer::Blocked => {
+                self.suppress_pointer_up_button = Some(button);
+                return DirtyFlags::NONE;
+            }
+            crate::exploded_host::ExplodedHostPointer::Mapped { plane, .. } => plane,
+        };
         if button == PointerButton::Right {
             self.last_right_click_pos = Some(pos);
             if self.current_modifiers.shift && self.devtools_policy.allows_shift_right_click() {
@@ -19571,6 +19640,7 @@ impl<A: Application> AppRuntime<A> {
         self.last_pointer_down_stopped = false;
         self.last_pointer_down_stopped_node = None;
         flags = flags.merge(event.map_or(DirtyFlags::NONE, |event| self.reduce_pointer(event)));
+        self.sync_exploded_capture_after_host_down(exploded_down_plane);
         if self.ctx.cursor != synced_cursor {
             self.app_cursor_override = Some(self.ctx.cursor);
         }
@@ -19654,9 +19724,27 @@ impl<A: Application> AppRuntime<A> {
 
     /// 释放 `button`。
     pub fn pointer_up(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
+        if let Some(flags) = self.handle_exploded_hud_pointer_up(pos, button) {
+            return flags;
+        }
         if let Some(flags) = self.handle_devtools_pointer_up(pos, button) {
             return flags;
         }
+        if let Some(flags) = self.handle_exploded_camera_pointer_up(pos, button) {
+            return flags;
+        }
+        if self.exploded_view.is_frozen() {
+            return DirtyFlags::NONE;
+        }
+        let had_locked_layer = self.exploded_view.captured_exploded_layer.is_some();
+        let up_pos = if had_locked_layer {
+            match self.resolve_exploded_host_pointer(pos, false) {
+                crate::exploded_host::ExplodedHostPointer::Mapped { window_pos, .. } => window_pos,
+                _ => pos,
+            }
+        } else {
+            pos
+        };
         if button == PointerButton::Left && self.scale_osd_captured_left {
             self.scale_osd_captured_left = false;
             let old_eff = self.ctx.effective_scale();
@@ -19732,7 +19820,11 @@ impl<A: Application> AppRuntime<A> {
             }
             return DirtyFlags::NONE;
         }
-        let events = self.router.pointer_up_button(pos, button, self.time);
+        let events = self.router.pointer_up_button(up_pos, button, self.time);
+        if had_locked_layer {
+            self.exploded_view.clear_capture();
+            self.router.refresh_at(pos);
+        }
         self.ctx.pointer = pos;
         self.suppress_context_menu_on_up = events.iter().any(|event| {
             matches!(
@@ -19791,6 +19883,7 @@ impl<A: Application> AppRuntime<A> {
         self.inspector.cancel_drags();
         self.inspector.clear_pick_swallow_next_up();
         self.inspector.clear_panel_swallow_next_up();
+        self.clear_exploded_capture_and_gestures();
         self.exit_auto_scroll();
         self.clear_edge_autoscroll();
         let _ = self.cancel_marquee_select();
@@ -19824,6 +19917,7 @@ impl<A: Application> AppRuntime<A> {
         self.inspector.cancel_drags();
         self.inspector.clear_pick_swallow_next_up();
         self.inspector.clear_panel_swallow_next_up();
+        self.clear_exploded_capture_and_gestures();
         self.exit_auto_scroll();
         self.clear_edge_autoscroll();
         // 清理底层 router 的按下与捕获态，但丢弃返回事件，不派发 `AppEvent::PointerCancel`。
@@ -19868,9 +19962,26 @@ impl<A: Application> AppRuntime<A> {
     /// 仅当事件未被上述任何目标消费且 `scale_osd_config().ctrl_wheel_zoom` 为 `true` 时，
     /// 才回落执行全局 `step_ui_scale` 并唤醒界面缩放浮层。
     pub fn wheel_consumed(&mut self, pos: Vec2, delta: Vec2) -> (DirtyFlags, bool) {
+        if let Some(flags) = self.handle_exploded_hud_wheel(pos, delta) {
+            return (flags, true);
+        }
         if let Some(flags) = self.handle_devtools_wheel(pos, delta) {
             return (flags, true);
         }
+        if let Some(res) = self.handle_exploded_camera_wheel(pos, delta) {
+            return res;
+        }
+        let pos = if self.exploded_view.is_active() {
+            match self.resolve_exploded_host_pointer(pos, false) {
+                crate::exploded_host::ExplodedHostPointer::Mapped { window_pos, .. } => window_pos,
+                crate::exploded_host::ExplodedHostPointer::Blocked => {
+                    return (DirtyFlags::NONE, true);
+                }
+                crate::exploded_host::ExplodedHostPointer::PassThrough2D => pos,
+            }
+        } else {
+            pos
+        };
         if self.auto_scroll.is_some() {
             return (DirtyFlags::NONE, true);
         }
@@ -20637,6 +20748,9 @@ impl<A: Application> AppRuntime<A> {
         self.last_devtools_content_viewport = content_vp;
         self.ctx.viewport = content_vp.size;
         self.last_effective_scale = scale;
+        if self.exploded_view.is_active() {
+            self.sync_exploded_router_resolver();
+        }
         if (size - prev_full).length() > 0.01 {
             self.begin_viewport_resize();
         }
@@ -20673,6 +20787,9 @@ impl<A: Application> AppRuntime<A> {
         let next_scale = self.ctx.effective_scale();
         if (next_full - prev_full).length() > 0.01 || (next_scale - prev_scale).abs() > 1e-4 {
             self.last_effective_scale = next_scale;
+            if self.exploded_view.is_active() {
+                self.sync_exploded_router_resolver();
+            }
             if self.frame_count > 0 {
                 self.begin_viewport_resize();
             }
@@ -21888,6 +22005,133 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // 爆炸视图（Exploded View）3D 层级压实 / 瞬态帧冻结回放 / 原生浮窗 3D 占位注入。
+        let exploded_active = self.exploded_view.is_active();
+        let mut exploded_layer_table: Vec<u32> = Vec::new();
+        let mut exploded_canvas_layers: Vec<u32> = Vec::new();
+        let mut exploded_3d_end_before_canvas: usize = 0;
+        let exploded_palette = if exploded_active {
+            Some(self.active_palette())
+        } else {
+            None
+        };
+        if exploded_active {
+            self.exploded_view.last_host_content_vp = host_content_vp;
+            if self.exploded_view.is_frozen() && self.exploded_view.frozen_frame.is_some() {
+                if let Some(frozen) = self.exploded_view.frozen_frame.as_ref() {
+                    self.collector.canvas_primitives.clear();
+                    self.collector.primitives = frozen.host_primitives.clone();
+                    self.collector.payloads = frozen.host_payloads.clone();
+                    self.collector.transforms = frozen.host_transforms.clone();
+                    self.collector.clips = frozen.host_clips.clone();
+                    self.backdrops = frozen.host_backdrops.clone();
+                    regions = frozen.host_regions.clone();
+                    exploded_layer_table = frozen.layer_table.clone();
+                }
+            } else {
+                let compaction = crate::exploded_view::compact_exploded_layers(
+                    &self.exploded_raw_prim_tags,
+                    &self.exploded_raw_canvas_tags,
+                    &self.exploded_raw_region_tags,
+                    self.exploded_view.grouping,
+                );
+                for (idx, region) in regions.iter_mut().enumerate() {
+                    if region.layer != unbound_input::DEBUG_LAYER {
+                        if let Some(&layer) = compaction.region_layers.get(idx) {
+                            region.exploded_layer = layer;
+                        }
+                    }
+                }
+                if self.exploded_view.needs_initial_adaptive_spacing && compaction.layer_count > 0 {
+                    let adaptive = unbound_input::ExplodedCamera::adaptive_z_spacing(usize::from(
+                        compaction.layer_count,
+                    ));
+                    if let Some(tr) = self.exploded_view.transition.as_mut() {
+                        if !tr.exiting {
+                            tr.to.z_spacing = adaptive;
+                        }
+                    } else if !self.exploded_view.user_custom_z_spacing {
+                        self.exploded_view.camera.set_z_spacing(adaptive);
+                    }
+                    self.exploded_view.needs_initial_adaptive_spacing = false;
+                }
+                exploded_layer_table = compaction.prim_layers.clone();
+                exploded_canvas_layers = compaction.canvas_prim_layers.clone();
+                if exploded_layer_table.len() < self.collector.primitives.len() {
+                    let pad_val = exploded_layer_table.last().copied().unwrap_or(0);
+                    exploded_layer_table.resize(self.collector.primitives.len(), pad_val);
+                } else {
+                    exploded_layer_table.truncate(self.collector.primitives.len());
+                }
+                let popup_layer = compaction.popup_layer;
+                self.exploded_view.compaction = compaction;
+
+                // 为脱离主窗渲染的独立原生 OS 浮窗（`active_native_popups`）补发 3D 半透明线框占位。
+                if !self.active_native_popups.is_empty() {
+                    let scale = self.ctx.effective_scale().max(1e-3);
+                    let popup_rects: Vec<Rect> = self
+                        .active_native_popups
+                        .values()
+                        .map(|cfg| {
+                            Rect::new(
+                                host_offset.x + cfg.screen_rect.x as f32 / scale,
+                                host_offset.y + cfg.screen_rect.y as f32 / scale,
+                                cfg.screen_rect.width as f32 / scale,
+                                cfg.screen_rect.height as f32 / scale,
+                            )
+                        })
+                        .collect();
+                    if let Some(pal) = exploded_palette.as_ref() {
+                        let (p_prims, p_layers) =
+                            crate::exploded_view::build_native_popup_placeholder_primitives(
+                                &popup_rects,
+                                popup_layer,
+                                pal,
+                            );
+                        self.collector.primitives.extend(p_prims);
+                        exploded_layer_table.extend(p_layers);
+                    }
+                }
+
+                // 若刚刚开启 Freeze Frame，在此捕获宿主 3D 场景与压实层表快照。
+                if self.exploded_view.pending_freeze_capture {
+                    let mut frozen_prims = self.collector.canvas_primitives.clone();
+                    frozen_prims.extend_from_slice(&self.collector.primitives);
+                    let mut frozen_layers = exploded_canvas_layers.clone();
+                    frozen_layers.extend_from_slice(&exploded_layer_table);
+                    self.exploded_view.frozen_frame =
+                        Some(crate::exploded_view::FrozenExplodedFrame {
+                            host_primitives: frozen_prims,
+                            host_payloads: self.collector.payloads.clone(),
+                            host_transforms: self.collector.transforms.clone(),
+                            host_clips: self.collector.clips.clone(),
+                            host_backdrops: self.backdrops.clone(),
+                            host_regions: regions.clone(),
+                            layer_table: frozen_layers,
+                            active_layers: self.exploded_view.compaction.active_layers.clone(),
+                            zband_boundary_layers: self
+                                .exploded_view
+                                .compaction
+                                .zband_boundary_layers
+                                .clone(),
+                            layer_count: self.exploded_view.compaction.layer_count,
+                            popup_layer: self.exploded_view.compaction.popup_layer,
+                            node_layers: self.exploded_view.compaction.node_layers.clone(),
+                            node_has_visible_prims: self
+                                .exploded_view
+                                .compaction
+                                .node_has_visible_prims
+                                .clone(),
+                            devtools_snapshot: None,
+                        });
+                    self.exploded_view.pending_freeze_capture = false;
+                }
+            }
+            exploded_3d_end_before_canvas = self.collector.primitives.len();
+        } else {
+            self.exploded_view.last_gpu_config = None;
+        }
+
         // DevTools 覆盖层 + 调试检查器循环：在 `router.set_regions(regions)` 之前执行，
         // 保证四路快照采集发生在 DevTools 自身图元/热区注入之前（零自污染），
         // 同时将 `DEBUG_LAYER` 面板热区写入本帧命中表以阻断穿透点击。
@@ -22037,22 +22281,112 @@ impl<A: Application> AppRuntime<A> {
                     caret_blink_visible: true,
                 };
 
-                // 1. 发射画布四层盒模型、布局边界、命中热区与静态违规红框高亮层（Z 65_000..=65_199，零热区）。
-                let highlight_out = unbound_devtools::emit_devtools_highlight_overlay_with_text_ctx(
-                    &snapshot,
-                    self.inspector.devtools(),
-                    &mut text_ctx,
-                );
-                let hl_payload_base = self.collector.payloads.len() as u32;
-                self.collector.payloads.extend(highlight_out.payloads);
-                for mut prim in highlight_out.primitives {
-                    if hl_payload_base != 0
-                        && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
-                    {
-                        prim.extra_payload_idx =
-                            prim.extra_payload_idx.saturating_add(hl_payload_base);
+                // 若爆炸视图激活，向快照注入压实层号与 ZBand，并在不污染 2D 非 Pick 契约的前提下注入 3D 非阻断悬停键。
+                if exploded_active {
+                    let node_layers = self.exploded_view.active_node_layers();
+                    for node in &mut snapshot.nodes {
+                        if let Some(world_id) =
+                            crate::exploded_host::find_world_node_by_key_in_world(
+                                &self.world,
+                                node.key,
+                            )
+                        {
+                            if let Some(&(layer, z_band)) = node_layers.get(&world_id) {
+                                node.exploded_layer = layer;
+                                node.z_band = z_band;
+                            }
+                        }
                     }
-                    self.collector.primitives.push(prim);
+                    if let Some(sel) = snapshot.selected.as_mut() {
+                        if let Some(matched) = snapshot.nodes.iter().find(|n| n.key == sel.key) {
+                            sel.exploded_layer = matched.exploded_layer;
+                            sel.z_band = matched.z_band;
+                        }
+                    }
+                    if snapshot.hovered_node_key.is_none() {
+                        snapshot.hovered_node_key = self.exploded_view.hovered_3d_node_key;
+                    }
+                }
+
+                // 1. 发射画布高亮层：爆炸视图激活时拆分 3D 盒模型（尾部注入 3D 段）与 2D 投影标签（留 2D 叠加段）。
+                if exploded_active {
+                    let projection = unbound_devtools::ExplodedHighlightProjection {
+                        view_proj: self
+                            .exploded_view
+                            .camera
+                            .view_proj_matrix(host_content_vp.size),
+                        host_content_vp,
+                        z_spacing: self.exploded_view.camera.z_spacing,
+                        z_epsilon: unbound_devtools::ExplodedHighlightProjection::DEFAULT_Z_EPSILON,
+                    };
+                    let split_hl =
+                        unbound_devtools::emit_devtools_exploded_highlight_overlay_with_text_ctx(
+                            &snapshot,
+                            self.inspector.devtools(),
+                            &projection,
+                            &mut text_ctx,
+                        );
+                    // 1a. 3D 目标平面框体追加至 3D 段尾部并同步写入层表。
+                    let world_hl_payload_base = self.collector.payloads.len() as u32;
+                    self.collector
+                        .payloads
+                        .extend(split_hl.world_space_highlights.output.payloads);
+                    for (idx, mut prim) in split_hl
+                        .world_space_highlights
+                        .output
+                        .primitives
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if world_hl_payload_base != 0
+                            && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+                        {
+                            prim.extra_payload_idx =
+                                prim.extra_payload_idx.saturating_add(world_hl_payload_base);
+                        }
+                        self.collector.primitives.push(prim);
+                        let layer = split_hl
+                            .world_space_highlights
+                            .prim_layers
+                            .get(idx)
+                            .copied()
+                            .unwrap_or(0);
+                        exploded_layer_table.push(unbound_gpu::pack_exploded_layer_entry(layer, 0));
+                    }
+                    exploded_3d_end_before_canvas = self.collector.primitives.len();
+
+                    // 1b. 2D 清晰信息标签留在 2D 屏幕叠加段。
+                    let label_payload_base = self.collector.payloads.len() as u32;
+                    self.collector
+                        .payloads
+                        .extend(split_hl.screen_space_labels.payloads);
+                    for mut prim in split_hl.screen_space_labels.primitives {
+                        if label_payload_base != 0
+                            && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+                        {
+                            prim.extra_payload_idx =
+                                prim.extra_payload_idx.saturating_add(label_payload_base);
+                        }
+                        self.collector.primitives.push(prim);
+                    }
+                } else {
+                    let highlight_out =
+                        unbound_devtools::emit_devtools_highlight_overlay_with_text_ctx(
+                            &snapshot,
+                            self.inspector.devtools(),
+                            &mut text_ctx,
+                        );
+                    let hl_payload_base = self.collector.payloads.len() as u32;
+                    self.collector.payloads.extend(highlight_out.payloads);
+                    for mut prim in highlight_out.primitives {
+                        if hl_payload_base != 0
+                            && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+                        {
+                            prim.extra_payload_idx =
+                                prim.extra_payload_idx.saturating_add(hl_payload_base);
+                        }
+                        self.collector.primitives.push(prim);
+                    }
                 }
 
                 // 2. 仅在停靠模式下于宿主窗口发射可交互 DevTools 面板（Z 65_200..=65_535）；
@@ -22112,6 +22446,12 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // 发射独立于 `if docked` 门控的双胶囊 2D 悬浮 HUD（位于 2D 叠加段、`DEBUG_LAYER = 255`）。
+        if exploded_active {
+            let hud_scale = self.ctx.effective_scale();
+            self.emit_exploded_hud_overlay(host_content_vp, &mut regions, hud_scale);
+        }
+
         // 在 DevTools 快照构建与高亮/面板发射之后再注入 F9 托管性能浮层，彻底杜绝观察者效应污染。
         if self.performance.managed_overlay && self.performance.is_overlay_visible() {
             let viewport_rect = Rect::new(
@@ -22167,9 +22507,16 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        if exploded_active {
+            let resolver = self.exploded_view.build_raycast_resolver(host_content_vp);
+            self.router.set_exploded_resolver(Some(resolver));
+        } else if self.router.exploded_resolver().is_some() {
+            self.router.set_exploded_resolver(None);
+        }
         let skip_hit_router = !self.last_frame_ran_layout
             && !self.force_rebuild
             && !inspector_active
+            && !exploded_active
             && regions.as_slice() == self.router.regions();
         if skip_hit_router {
             self.hit_router_skipped_frames = self.hit_router_skipped_frames.saturating_add(1);
@@ -22190,6 +22537,33 @@ impl<A: Application> AppRuntime<A> {
         let upload_prep_started = Instant::now();
         let canvas_count = self.collector.finalize_canvas_layer() as usize;
         self.host_primitive_count = host_ui_primitive_count.saturating_add(canvas_count);
+        if exploded_active {
+            let mut full_layer_table =
+                Vec::with_capacity(canvas_count + exploded_layer_table.len());
+            if canvas_count > 0 {
+                if exploded_canvas_layers.len() >= canvas_count {
+                    full_layer_table.extend_from_slice(&exploded_canvas_layers[..canvas_count]);
+                } else {
+                    full_layer_table.extend_from_slice(&exploded_canvas_layers);
+                    let pad = exploded_canvas_layers.last().copied().unwrap_or(0);
+                    full_layer_table.resize(canvas_count, pad);
+                }
+            }
+            full_layer_table.extend_from_slice(&exploded_layer_table);
+            let seg3d_count =
+                u32::try_from(exploded_3d_end_before_canvas.saturating_add(canvas_count))
+                    .unwrap_or(u32::MAX);
+            if let Some(pal) = exploded_palette.as_ref() {
+                self.exploded_view.last_gpu_config = Some(self.exploded_view.build_gpu_config(
+                    host_content_vp,
+                    self.full_viewport,
+                    host_offset,
+                    seg3d_count,
+                    full_layer_table,
+                    pal,
+                ));
+            }
+        }
         if canvas_count > 0 {
             for (idx, _, _) in &mut self.last_blur_primitive_targets {
                 *idx += canvas_count;
@@ -23722,6 +24096,12 @@ impl<A: Application> AppRuntime<A> {
             || self.is_any_scrollbar_dragging()
             || self.auto_scroll.is_some()
             || self.drag_arbitrator.active().is_marquee_select()
+            || self.exploded_view.captured_exploded_layer.is_some()
+            || !matches!(
+                self.exploded_view.gesture,
+                crate::exploded_view::ExplodedCameraGesture::None
+            )
+            || self.exploded_view.hud_dragging_z_slider
     }
 
     /// 同步原生窗口激活聚焦状态，并在变化时向应用派发 [`AppEvent::WindowFocused`] 与触发重绘。

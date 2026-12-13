@@ -75,6 +75,8 @@ fn make_dom_node(
         has_violation: false,
         is_hidden: false,
         is_portal: false,
+        exploded_layer: 0,
+        z_band: unbound_devtools::ExplodedZBand::default(),
     }
 }
 
@@ -134,6 +136,8 @@ fn make_style_snapshot() -> DevToolsSnapshot {
             style_groups,
             a11y: None,
             primitive_count: 4,
+            exploded_layer: 0,
+            z_band: unbound_devtools::ExplodedZBand::default(),
         }),
         ..DevToolsSnapshot::default()
     }

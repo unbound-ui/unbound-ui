@@ -641,6 +641,25 @@ impl Drop for TextureReadbackJob {
     }
 }
 
+/// 单帧爆炸视图 3D/2D 双段录制计划（仅在爆炸视图激活时构建）。
+#[derive(Copy, Clone, Debug)]
+struct ExplodedFramePlan {
+    /// 3D 爆炸段总图元数（宿主 3D 图元 + 毛玻璃 3D 代理 + 可选层线框），位于 `[0..seg3d_count)`。
+    seg3d_count: u32,
+    /// 2D 屏幕叠加段起始偏移与数量（DevTools 抽屉 + HUD + 2D 标签）。
+    overlay_2d_start: u32,
+    overlay_2d_count: u32,
+    /// 可选语义舞台暗场底板起始偏移与数量（位于 `host_content_vp` 2D 最底层）。
+    stage_start: u32,
+    stage_count: u32,
+    /// 3D 段外扩整数物理像素硬件 Scissor（严格隔离 `host_content_vp`）。
+    host_scissor: vk::Rect2D,
+    /// 本帧槽位对应的 `ExplodedViewParamsBuf` BDA 地址。
+    params_bda: u64,
+    /// 是否冻结 `CustomViewport` 离屏刷新。
+    freeze_custom_viewports: bool,
+}
+
 /// 渲染器主体：管理设备资源与帧执行调度。
 pub struct Renderer {
     pub gpu: Arc<Gpu>,
@@ -674,6 +693,26 @@ pub struct Renderer {
     inspector_params_generation: u64,
     /// 各在飞帧槽位已刷入的扩展检视参数代次。
     inspector_params_slot_generations: Vec<u64>,
+    /// 可选爆炸视图 3D 渲染配置；为 `None` 时 100% 走既有 2D 零开销热路径。
+    exploded_view: Option<crate::exploded::ExplodedViewConfig>,
+    /// 爆炸视图 3D 参数块按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配，关闭时释放）。
+    exploded_params_buffer: Option<Buffer>,
+    /// 单个爆炸视图参数槽位的对齐字节步长。
+    exploded_params_slot_stride: u64,
+    /// 爆炸视图紧凑层级侧表按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配，关闭时释放）。
+    exploded_layer_buffer: Option<Buffer>,
+    /// 单个爆炸视图层级侧表槽位的对齐字节步长。
+    exploded_layer_slot_stride: u64,
+    /// 爆炸视图跨帧复用的合成图元切片缓冲（仅在存在毛玻璃代理/线框/舞台底板时使用）。
+    exploded_staging_prims: Vec<GpuPrimitiveInstance>,
+    /// 爆炸视图跨帧复用的合成载荷切片缓冲（仅在舞台网格需要追加载荷时使用）。
+    exploded_staging_payloads: Vec<GpuPayload>,
+    /// 爆炸视图跨帧复用的层级侧表 CPU 暂存缓冲。
+    exploded_staging_layers: Vec<u32>,
+    /// 标记持久化图元池当前是否驻留了爆炸视图合成图元（退出爆炸视图时自动触发重传）。
+    exploded_synthetic_scene_uploaded: bool,
+    /// 当前正在录制的帧的爆炸视图计划。
+    exploded_active_plan: Option<ExplodedFramePlan>,
     /// 启用按需计时时的多槽位 GPU 时间戳查询环（ADR-0071）。
     timing: Option<crate::timing::TimestampRing>,
     /// 当前正在录制的在飞帧槽位下标。
@@ -1187,6 +1226,16 @@ impl Renderer {
             inspector_params_entries: Vec::new(),
             inspector_params_generation: 0,
             inspector_params_slot_generations: vec![0; lut_slot_count],
+            exploded_view: None,
+            exploded_params_buffer: None,
+            exploded_params_slot_stride: 0,
+            exploded_layer_buffer: None,
+            exploded_layer_slot_stride: 0,
+            exploded_staging_prims: Vec::new(),
+            exploded_staging_payloads: Vec::new(),
+            exploded_staging_layers: Vec::new(),
+            exploded_synthetic_scene_uploaded: false,
+            exploded_active_plan: None,
             timing: None,
             current_frame_slot: 0,
             retired_visible: 0,
@@ -1442,6 +1491,317 @@ impl Renderer {
         }
         self.inspector_params_slot_generations[slot] = self.inspector_params_generation;
         Ok(())
+    }
+
+    /// 配置或关闭检查器爆炸视图真 3D 透视渲染模式。
+    ///
+    /// 传入 `None` 时释放爆炸视图专属 BDA 缓冲并恢复严格零开销 2D 热路径。
+    pub fn set_exploded_view(&mut self, config: Option<crate::exploded::ExplodedViewConfig>) {
+        if config.is_none() {
+            let frames_in_flight = self.frames.len().max(1) as u32;
+            if let Some(old) = self.exploded_params_buffer.take() {
+                self.deferred_ring_destroys
+                    .defer(self.frame_index, frames_in_flight, old);
+            }
+            if let Some(old) = self.exploded_layer_buffer.take() {
+                self.deferred_ring_destroys
+                    .defer(self.frame_index, frames_in_flight, old);
+            }
+            self.exploded_params_slot_stride = 0;
+            self.exploded_layer_slot_stride = 0;
+            if self.exploded_synthetic_scene_uploaded {
+                self.generation = UploadGeneration::empty();
+                self.exploded_synthetic_scene_uploaded = false;
+            }
+        }
+        self.exploded_view = config;
+    }
+
+    /// 返回当前已配置的爆炸视图渲染参数（未启用时为 `None`）。
+    #[must_use]
+    pub fn exploded_view(&self) -> Option<&crate::exploded::ExplodedViewConfig> {
+        self.exploded_view.as_ref()
+    }
+
+    /// 返回爆炸视图专属 BDA 缓冲（参数块或层级侧表）是否已分配（用于关闭态零分配验证）。
+    #[must_use]
+    pub const fn has_exploded_buffers_allocated(&self) -> bool {
+        self.exploded_params_buffer.is_some() || self.exploded_layer_buffer.is_some()
+    }
+
+    /// 返回爆炸视图 3D 懒编译管线是否已触发编译（用于关闭态零编译验证）。
+    #[must_use]
+    pub fn is_exploded_pipelines_compiled(&self) -> bool {
+        self.pipelines.is_exploded_pipelines_compiled()
+    }
+
+    /// 爆炸视图激活时构建单帧 3D/2D 合成场景与参数块，并完成本槽位持久化池全量上传。
+    fn prepare_exploded_upload(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        frame_slot: usize,
+        target_extent: (u32, u32),
+    ) -> Result<UploadPlan, GpuError> {
+        let Some(cfg) = self.exploded_view.take() else {
+            self.exploded_active_plan = None;
+            self.ensure_primitive_buffers_capacity(scene.primitives.len())?;
+            self.sync_sorted_indices_slot(frame_slot);
+            return self.prepare_upload(scene, frame_slot);
+        };
+
+        let host_3d_count = cfg.exploded_3d_count.map_or(scene.primitives.len(), |n| {
+            (n as usize).min(scene.primitives.len())
+        });
+        let host_3d_prims = &scene.primitives[..host_3d_count];
+        let overlay_2d_prims = &scene.primitives[host_3d_count..];
+
+        crate::exploded::resolve_layer_table_into(
+            host_3d_prims,
+            &cfg.layer_table,
+            &mut self.exploded_staging_layers,
+        );
+
+        self.exploded_staging_prims.clear();
+        self.exploded_staging_prims.extend_from_slice(host_3d_prims);
+
+        // 毛玻璃降级为同层半透明 3D 圆角代理图元，避免在 3D 旋转态破坏离屏模糊读回。
+        for (idx, req) in scene.backdrops.iter().enumerate() {
+            let layer = crate::exploded::resolve_backdrop_layer(
+                req,
+                cfg.backdrop_layers.get(idx).copied(),
+                host_3d_prims,
+                &self.exploded_staging_layers[..host_3d_count],
+            );
+            let proxy = crate::exploded::degrade_backdrop_to_proxy(req, scene.camera.dpi_scale);
+            self.exploded_staging_prims.push(proxy);
+            self.exploded_staging_layers
+                .push(crate::exploded::pack_exploded_layer_entry(layer, 0));
+        }
+
+        // 可选辅助层级线框（默认关闭，仅在调用方启用时生成）。
+        if let Some(wf) = &cfg.wireframe
+            && wf.enabled
+        {
+            let (wf_prims, wf_layers) = crate::exploded::build_layer_wireframes(
+                wf,
+                &self.exploded_staging_layers,
+                cfg.visible_layer_min,
+                cfg.visible_layer_max,
+                cfg.host_content_vp,
+                (target_extent.0 as f32, target_extent.1 as f32),
+                scene.camera.dpi_scale,
+            );
+            self.exploded_staging_prims.extend_from_slice(&wf_prims);
+            self.exploded_staging_layers.extend_from_slice(&wf_layers);
+        }
+
+        let seg3d_count = self.exploded_staging_prims.len() as u32;
+        let overlay_2d_start = seg3d_count;
+        self.exploded_staging_prims
+            .extend_from_slice(overlay_2d_prims);
+        let overlay_2d_count = overlay_2d_prims.len() as u32;
+
+        // 可选语义舞台暗场底板（2D 平面，渲染在 3D 段之前并受硬件 Scissor 裁剪）。
+        let stage_start = self.exploded_staging_prims.len() as u32;
+        self.exploded_staging_payloads.clear();
+        let mut has_extra_payloads = false;
+        if let Some(stage_style) = &cfg.stage_style {
+            let (stage_prims, stage_payloads) = crate::exploded::build_stage_primitives(
+                stage_style,
+                cfg.host_content_vp,
+                (target_extent.0 as f32, target_extent.1 as f32),
+                scene.camera.dpi_scale,
+                scene.payloads.len() as u32,
+            );
+            self.exploded_staging_prims.extend_from_slice(&stage_prims);
+            if !stage_payloads.is_empty() {
+                self.exploded_staging_payloads
+                    .extend_from_slice(scene.payloads);
+                self.exploded_staging_payloads
+                    .extend_from_slice(&stage_payloads);
+                has_extra_payloads = true;
+            }
+        }
+        let stage_count = (self.exploded_staging_prims.len() as u32).saturating_sub(stage_start);
+
+        let max_layer = self
+            .exploded_staging_layers
+            .iter()
+            .map(|entry| (*entry & 0xFFFF) as u16)
+            .max()
+            .unwrap_or(0);
+        let dist_quant_scale = if cfg.dist_quant_scale.is_finite() && cfg.dist_quant_scale > 0.0 {
+            cfg.dist_quant_scale
+        } else {
+            crate::exploded::compute_auto_dist_quant_scale(cfg.cam_pos[2], max_layer, cfg.z_spacing)
+        };
+        let gpu_params = crate::exploded::GpuExplodedViewParams {
+            view_proj: cfg.view_proj,
+            cam_pos: cfg.cam_pos,
+            z_spacing: cfg.z_spacing.max(0.0),
+            dist_quant_scale,
+            flags: cfg.flags,
+            visible_layer_min: cfg.visible_layer_min,
+            visible_layer_max: cfg.visible_layer_max,
+            layer_table_bda: 0,
+            layer_table_len: self.exploded_staging_layers.len() as u32,
+            prim_base_index: 0,
+            reserved: [0; 4],
+        };
+        let host_scissor = crate::exploded::compute_host_scissor(
+            cfg.host_content_vp,
+            scene.camera.dpi_scale,
+            target_extent,
+        );
+        let freeze_custom_viewports = cfg.freeze_custom_viewports;
+
+        // 提前归还配置，确保后续任何 `?` 提前返回都不会丢失用户的爆炸视图配置。
+        self.exploded_view = Some(cfg);
+
+        let layers_tmp = core::mem::take(&mut self.exploded_staging_layers);
+        let params_bda_res = self.sync_exploded_buffers_slot(frame_slot, &layers_tmp, gpu_params);
+        self.exploded_staging_layers = layers_tmp;
+        let params_bda = params_bda_res?;
+
+        let prims_tmp = core::mem::take(&mut self.exploded_staging_prims);
+        let payloads_tmp = core::mem::take(&mut self.exploded_staging_payloads);
+        let synth_generation = self.frame_index.wrapping_add(1) & !(1u64 << 63);
+        let synth_scene = SceneUpload {
+            primitives: &prims_tmp,
+            payloads: if has_extra_payloads {
+                &payloads_tmp
+            } else {
+                scene.payloads
+            },
+            backdrops: &[],
+            generation: synth_generation,
+            dirty_ranges: &[],
+            aux_changed: true,
+            ..*scene
+        };
+        self.generation = UploadGeneration::empty();
+        self.exploded_synthetic_scene_uploaded = true;
+        let upload_res = (|| -> Result<UploadPlan, GpuError> {
+            self.ensure_primitive_buffers_capacity(synth_scene.primitives.len())?;
+            self.sync_sorted_indices_slot(frame_slot);
+            self.prepare_upload(&synth_scene, frame_slot)
+        })();
+        self.exploded_staging_prims = prims_tmp;
+        self.exploded_staging_payloads = payloads_tmp;
+        let upload = upload_res?;
+
+        self.exploded_active_plan = Some(ExplodedFramePlan {
+            seg3d_count,
+            overlay_2d_start,
+            overlay_2d_count,
+            stage_start,
+            stage_count,
+            host_scissor,
+            params_bda,
+            freeze_custom_viewports,
+        });
+        self.stats.submitted = seg3d_count
+            .saturating_add(overlay_2d_count)
+            .saturating_add(stage_count);
+        Ok(upload)
+    }
+
+    /// 为已退役的 `frame_slot` 懒分配并写入 `ExplodedLayerBuf` 与 `ExplodedViewParamsBuf`。
+    fn sync_exploded_buffers_slot(
+        &mut self,
+        frame_slot: usize,
+        layers: &[u32],
+        mut params: crate::exploded::GpuExplodedViewParams,
+    ) -> Result<u64, GpuError> {
+        let slot_count = self.frames.len().max(1);
+        let slot = frame_slot % slot_count;
+        let align = self
+            .gpu
+            .properties
+            .limits
+            .min_storage_buffer_offset_alignment
+            .max(self.gpu.properties.limits.non_coherent_atom_size)
+            .max(16);
+
+        // 1. 紧凑层级侧表缓冲（每图元 4B，懒分配 + 按需扩容）。
+        let layer_bytes = (layers.len().max(1) as u64).saturating_mul(4);
+        let needed_layer_stride = align_up(layer_bytes, align);
+        if self.exploded_layer_buffer.is_none()
+            || needed_layer_stride > self.exploded_layer_slot_stride
+        {
+            let grown_stride = align_up(needed_layer_stride.next_power_of_two().max(4096), align);
+            let total_bytes = grown_stride.saturating_mul(slot_count as u64);
+            let new_buf = self.gpu.create_buffer(
+                total_bytes,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+                MemoryKind::HostVisible,
+                "exploded-layers",
+            )?;
+            if let Some(old_buf) = self.exploded_layer_buffer.replace(new_buf) {
+                let frames_in_flight = self.frames.len().max(1) as u32;
+                self.deferred_ring_destroys
+                    .defer(self.frame_index, frames_in_flight, old_buf);
+            }
+            self.exploded_layer_slot_stride = grown_stride;
+        }
+        let layer_offset = (slot as u64) * self.exploded_layer_slot_stride;
+        let layer_bda = if let Some(buf) = &self.exploded_layer_buffer {
+            if !layers.is_empty() {
+                let bytes = bytemuck::cast_slice(layers);
+                let flush_len =
+                    align_up(bytes.len() as u64, align).min(self.exploded_layer_slot_stride);
+                // SAFETY: `exploded_layer_buffer` 为宿主可见映射缓冲，目标槽位围栏已退役。
+                unsafe {
+                    let ptr = buf.host_ptr(layer_offset).ok_or_else(|| {
+                        GpuError::Allocation("exploded layer buffer not mapped".into())
+                    })?;
+                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                    self.gpu.flush(buf, layer_offset, flush_len);
+                }
+            }
+            buf.address + layer_offset
+        } else {
+            0
+        };
+
+        // 2. 128B 爆炸视图参数块缓冲（懒分配）。
+        let params_stride = align_up(crate::exploded::GpuExplodedViewParams::STRIDE as u64, align);
+        if self.exploded_params_buffer.is_none() || params_stride > self.exploded_params_slot_stride
+        {
+            let total_bytes = params_stride.saturating_mul(slot_count as u64);
+            let new_buf = self.gpu.create_buffer(
+                total_bytes,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+                MemoryKind::HostVisible,
+                "exploded-params",
+            )?;
+            if let Some(old_buf) = self.exploded_params_buffer.replace(new_buf) {
+                let frames_in_flight = self.frames.len().max(1) as u32;
+                self.deferred_ring_destroys
+                    .defer(self.frame_index, frames_in_flight, old_buf);
+            }
+            self.exploded_params_slot_stride = params_stride;
+        }
+        params.layer_table_bda = layer_bda;
+        params.layer_table_len = layers.len() as u32;
+        let params_offset = (slot as u64) * self.exploded_params_slot_stride;
+        let params_bda = if let Some(buf) = &self.exploded_params_buffer {
+            let bytes = bytemuck::bytes_of(&params);
+            let flush_len =
+                align_up(bytes.len() as u64, align).min(self.exploded_params_slot_stride);
+            // SAFETY: `exploded_params_buffer` 为宿主可见映射缓冲，目标槽位围栏已退役。
+            unsafe {
+                let ptr = buf.host_ptr(params_offset).ok_or_else(|| {
+                    GpuError::Allocation("exploded params buffer not mapped".into())
+                })?;
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                self.gpu.flush(buf, params_offset, flush_len);
+            }
+            buf.address + params_offset
+        } else {
+            0
+        };
+        Ok(params_bda)
     }
 
     /// 设置根背景清屏 alpha。
@@ -2081,18 +2441,23 @@ impl Renderer {
             self.pool.reclaim(retired_timeline);
         }
 
-        self.ensure_primitive_buffers_capacity(scene.primitives.len())?;
-        self.sync_sorted_indices_slot(frame_slot);
-        let upload = self.prepare_upload(scene, frame_slot)?;
-        self.stats.patches = upload.patch_count;
-        self.stats.bytes_uploaded = upload.bytes;
-
         let target_extent = match self.external_color {
             Some((_, _, w, h)) => (w, h),
             None => (self.target.width, self.target.height),
         };
+        let upload = if self.exploded_view.is_some() {
+            self.prepare_exploded_upload(scene, frame_slot, target_extent)?
+        } else {
+            self.exploded_active_plan = None;
+            self.ensure_primitive_buffers_capacity(scene.primitives.len())?;
+            self.sync_sorted_indices_slot(frame_slot);
+            self.prepare_upload(scene, frame_slot)?
+        };
+        self.stats.patches = upload.patch_count;
+        self.stats.bytes_uploaded = upload.bytes;
+
         let guards = crate::damage::PartialRedrawGuards {
-            scene_diff_whole: upload.full_upload,
+            scene_diff_whole: upload.full_upload || self.exploded_active_plan.is_some(),
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
                 || self.last_clear_color != self.clear_color,
@@ -2230,6 +2595,196 @@ impl Renderer {
         }
 
         Ok(self.stats)
+    }
+
+    /// 录制爆炸视图 3D 段「清零计数 → `cull_exploded` → 8 趟基数排序 → `indirect_single`」。
+    #[expect(clippy::too_many_arguments)]
+    fn record_cull_sort_indirect_exploded(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        scene: &SceneUpload<'_>,
+        camera: Camera,
+        prim_start: u32,
+        n: u32,
+        frame_slot: usize,
+        exploded_pipes: crate::pipeline::ExplodedPipelineSet,
+        exploded_params_bda: u64,
+        emit_marks: bool,
+    ) -> Result<usize, GpuError> {
+        let pass_index = self.frame_pass_counts.get(frame_slot).copied().unwrap_or(0) as usize;
+        if let Some(slot_passes) = self.frame_pass_counts.get_mut(frame_slot) {
+            *slot_passes = slot_passes.saturating_add(1);
+        }
+        self.stats.render_passes = self.stats.render_passes.saturating_add(1);
+
+        let keys_offset = self.frame_slices.keys_offset(frame_slot);
+        let idx_offset = self.frame_slices.idx_offset(frame_slot);
+        let scratch_offset = self.frame_slices.sort_scratch_offset(frame_slot);
+        let commands_offset = self.frame_slices.commands_offset(frame_slot);
+        let counters_offset = self
+            .frame_slices
+            .counters_pass_offset(frame_slot, pass_index);
+
+        // SAFETY: 自有命令缓冲区，清零当前 Pass 专属 64B 计数器切片。
+        unsafe {
+            self.gpu
+                .device
+                .cmd_fill_buffer(cmd, self.counters.raw, counters_offset, 64, 0);
+        }
+        self.clear_keys_tail(cmd, n, frame_slot)?;
+        let barrier = [vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)];
+        // SAFETY: 向自有命令缓冲区录制内存屏障。
+        unsafe {
+            self.gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().memory_barriers(&barrier),
+            );
+        }
+
+        if n > 0 {
+            let pc = PushConstants {
+                frame: self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
+                prim_count: n,
+                scratch_bda: self.keys_a.address + keys_offset,
+                scratch_bda2: self.counters.address + counters_offset,
+                scratch_bda3: self.idx_a.address + idx_offset,
+                scratch_bda4: exploded_params_bda,
+                ..Default::default()
+            };
+            self.dispatch_raw_compute(
+                cmd,
+                exploded_pipes.cull_exploded,
+                &pc,
+                n.div_ceil(256),
+                frame_slot,
+            );
+            self.stats.compute_dispatches += 1;
+
+            if emit_marks {
+                self.mark(cmd, 2, vk::PipelineStageFlags::COMPUTE_SHADER);
+            }
+
+            let sort_barrier = [vk::MemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)];
+            // SAFETY: 同上。
+            unsafe {
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().memory_barriers(&sort_barrier),
+                );
+            }
+
+            let blocks = n.div_ceil(RADIX_BLOCK);
+            for pass in 0..RADIX_PASSES {
+                let (src_keys, dst_keys, src_idx, dst_idx) = if pass % 2 == 0 {
+                    (&self.keys_a, &self.keys_b, &self.idx_a, &self.idx_b)
+                } else {
+                    (&self.keys_b, &self.keys_a, &self.idx_b, &self.idx_a)
+                };
+                let shift = pass * 8;
+
+                let mut hist = PushConstants {
+                    prim_count: n,
+                    digit: shift,
+                    block_count: blocks,
+                    scratch_bda: src_keys.address + keys_offset,
+                    scratch_bda5: self.sort_scratch.address + scratch_offset,
+                    ..Default::default()
+                };
+                self.dispatch(
+                    cmd,
+                    crate::pipeline::ComputeStage::SortHist,
+                    &mut hist,
+                    blocks,
+                    frame_slot,
+                );
+                self.pipeline_barrier(cmd);
+
+                let mut scan = PushConstants {
+                    prim_count: n,
+                    digit: shift,
+                    block_count: blocks,
+                    scratch_bda5: self.sort_scratch.address + scratch_offset,
+                    ..Default::default()
+                };
+                self.dispatch(
+                    cmd,
+                    crate::pipeline::ComputeStage::SortScan,
+                    &mut scan,
+                    1,
+                    frame_slot,
+                );
+                self.pipeline_barrier(cmd);
+
+                let mut scatter = PushConstants {
+                    prim_count: n,
+                    digit: shift,
+                    block_count: blocks,
+                    scratch_bda: src_keys.address + keys_offset,
+                    scratch_bda2: dst_keys.address + keys_offset,
+                    scratch_bda3: src_idx.address + idx_offset,
+                    scratch_bda4: dst_idx.address + idx_offset,
+                    scratch_bda5: self.sort_scratch.address + scratch_offset,
+                    ..Default::default()
+                };
+                self.dispatch(
+                    cmd,
+                    crate::pipeline::ComputeStage::SortScatter,
+                    &mut scatter,
+                    blocks,
+                    frame_slot,
+                );
+                self.stats.sort_dispatches += 3;
+                self.stats.compute_dispatches += 3;
+                self.pipeline_barrier(cmd);
+            }
+        } else if emit_marks {
+            self.mark(cmd, 2, vk::PipelineStageFlags::COMPUTE_SHADER);
+        }
+
+        if emit_marks {
+            self.mark(cmd, 3, vk::PipelineStageFlags::COMPUTE_SHADER);
+        }
+
+        let ind_pc = PushConstants {
+            prim_count: n,
+            aux: 1,
+            scratch_bda: self.keys_a.address + keys_offset,
+            scratch_bda2: self.commands.address + commands_offset,
+            scratch_bda3: self.counters.address + counters_offset,
+            ..Default::default()
+        };
+        self.dispatch_raw_compute(cmd, exploded_pipes.indirect_single, &ind_pc, 1, frame_slot);
+        self.stats.compute_dispatches += 1;
+
+        let draw_barrier = [vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+            .dst_stage_mask(
+                vk::PipelineStageFlags2::DRAW_INDIRECT | vk::PipelineStageFlags2::VERTEX_SHADER,
+            )
+            .dst_access_mask(
+                vk::AccessFlags2::INDIRECT_COMMAND_READ | vk::AccessFlags2::SHADER_READ,
+            )];
+        // SAFETY: 同上。
+        unsafe {
+            self.gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().memory_barriers(&draw_barrier),
+            );
+        }
+
+        if emit_marks {
+            self.mark(cmd, 4, vk::PipelineStageFlags::COMPUTE_SHADER);
+        }
+        Ok(pass_index)
     }
 
     /// 对当前帧槽位录制一次「清零计数 → 视口剔除（可选 Z 区间）→ 基数排序 → 间接命令压缩」。
@@ -2540,6 +3095,157 @@ impl Renderer {
         } else {
             COLOR_FORMAT
         };
+        if let Some(plan) = self.exploded_active_plan.take() {
+            let exploded_pipes = self
+                .pipelines
+                .ensure_exploded_pipelines(&self.gpu, active_format)?;
+            let overlay_graphics = self
+                .pipelines
+                .graphics_tier0_for_format(&self.gpu, active_format)?;
+
+            if !plan.freeze_custom_viewports {
+                self.custom_viewport.record_passes(
+                    &self.gpu,
+                    cmd,
+                    self.frame_index,
+                    frame_slot,
+                    self.pipelines.sets[frame_slot],
+                    self.pipelines.set_layout,
+                );
+            }
+
+            let mut color_cleared =
+                self.external_color.is_some() && !self.external_clear_color_attachment;
+
+            // 可选语义舞台暗场底板（2D 平面，硬件 Scissor 严格约束在 `host_content_vp` 内）。
+            if plan.stage_count > 0 {
+                let stage_pass = self.record_cull_sort_indirect(
+                    cmd,
+                    scene,
+                    scene.camera,
+                    (PassLayer::Ui as u64) << 56,
+                    plan.stage_start,
+                    plan.stage_count,
+                    frame_slot,
+                    0,
+                    0,
+                    !color_cleared,
+                )?;
+                self.begin_rendering(cmd, frame_slot, !color_cleared);
+                self.record_graphics_with_scissor(
+                    cmd,
+                    scene,
+                    frame_slot,
+                    stage_pass,
+                    overlay_graphics,
+                    scene.camera,
+                    plan.stage_start,
+                    Some(plan.host_scissor),
+                );
+                self.end_rendering(cmd);
+                color_cleared = true;
+                self.record_pass_reuse_barrier(cmd);
+            }
+
+            // 段 1（3D 爆炸段）：`cull_exploded` -> 8 趟基数排序 -> `indirect_single` -> `exploded_uber`。
+            if plan.seg3d_count > 0 || !color_cleared {
+                let pass_index = self.record_cull_sort_indirect_exploded(
+                    cmd,
+                    scene,
+                    scene.camera,
+                    0,
+                    plan.seg3d_count,
+                    frame_slot,
+                    exploded_pipes,
+                    plan.params_bda,
+                    !color_cleared,
+                )?;
+                self.begin_rendering(cmd, frame_slot, !color_cleared);
+                self.record_graphics_exploded(
+                    cmd,
+                    scene,
+                    frame_slot,
+                    pass_index,
+                    exploded_pipes.exploded_uber,
+                    scene.camera,
+                    0,
+                    plan.host_scissor,
+                    plan.params_bda,
+                );
+                self.end_rendering(cmd);
+            }
+
+            // 段 2（2D 屏幕叠加段）：DevTools 停靠抽屉 + 爆炸视图双胶囊 HUD + 2D 投影标签。
+            if plan.overlay_2d_count > 0 {
+                self.record_pass_reuse_barrier(cmd);
+                let overlay_pass = self.record_cull_sort_indirect(
+                    cmd,
+                    scene,
+                    scene.camera,
+                    scene.key_prefix,
+                    plan.overlay_2d_start,
+                    plan.overlay_2d_count,
+                    frame_slot,
+                    0,
+                    0,
+                    false,
+                )?;
+                self.begin_rendering(cmd, frame_slot, false);
+                self.record_graphics(
+                    cmd,
+                    scene,
+                    frame_slot,
+                    overlay_pass,
+                    overlay_graphics,
+                    scene.camera,
+                    plan.overlay_2d_start,
+                );
+                self.end_rendering(cmd);
+            }
+
+            if let (true, Some((image, _, _, _))) = (self.external_present, self.external_color) {
+                let to_present = [image_barrier(
+                    image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    false,
+                )];
+                // SAFETY: 向自有命令缓冲区录制；图像刚绘制完成且在呈现前由本帧独占。
+                unsafe {
+                    self.gpu.device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&to_present),
+                    );
+                }
+            } else if let (true, Some((image, _, _, _))) =
+                (self.external_shader_read_only, self.external_color)
+            {
+                let to_read = [image_barrier(
+                    image,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    false,
+                )];
+                // SAFETY: 同上。
+                unsafe {
+                    self.gpu.device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+                    );
+                }
+            }
+            self.mark(cmd, 5, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
+            return Ok(());
+        }
+
         let active_graphics = if self.external_alpha_erase || !scene.backdrops.is_empty() {
             self.pipelines
                 .ensure_tier1_graphics_for_format(&self.gpu, active_format)?
@@ -5994,6 +6700,37 @@ impl Renderer {
         }
     }
 
+    fn dispatch_raw_compute(
+        &self,
+        cmd: vk::CommandBuffer,
+        pipeline: vk::Pipeline,
+        pc: &PushConstants,
+        groups: u32,
+        frame_slot: usize,
+    ) {
+        let device = &self.gpu.device;
+        // SAFETY: 处于录制状态，计算管线与主描述符集均由本渲染器持有且有效。
+        unsafe {
+            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
+            device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.pipelines.compute_layout,
+                0,
+                &[self.pipelines.set_for_frame(frame_slot)],
+                &[],
+            );
+            device.cmd_push_constants(
+                cmd,
+                self.pipelines.compute_layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                bytemuck::bytes_of(pc),
+            );
+            device.cmd_dispatch(cmd, groups, 1, 1);
+        }
+    }
+
     #[allow(dead_code)]
     fn frame_constants(&self, scene: &SceneUpload<'_>, frame_slot: usize) -> FramePushConstants {
         self.frame_constants_for_pass(scene, frame_slot, scene.camera, 0)
@@ -6316,6 +7053,76 @@ impl Renderer {
     }
 
     #[expect(clippy::too_many_arguments)]
+    fn record_graphics_exploded(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        scene: &SceneUpload<'_>,
+        frame_slot: usize,
+        pass_index: usize,
+        exploded_uber: vk::Pipeline,
+        camera: Camera,
+        prim_start: u32,
+        host_scissor: vk::Rect2D,
+        exploded_params_bda: u64,
+    ) {
+        let device = &self.gpu.device;
+        let commands_offset = self.frame_slices.commands_offset(frame_slot);
+        let counters_offset = self
+            .frame_slices
+            .counters_pass_offset(frame_slot, pass_index);
+        let (width, height) = match self.external_color {
+            Some((_, _, w, h)) => (w, h),
+            None => (self.target.width, self.target.height),
+        };
+        let viewport = vk::Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: width as f32,
+            height: height as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        let pc = PushConstants::from_frame_with_exploded(
+            self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
+            exploded_params_bda,
+            self.inspector_params_address_for_slot(frame_slot),
+        );
+        // SAFETY: 处于录制状态，管线、描述符集与间接命令缓冲均由本渲染器持有且有效。
+        unsafe {
+            device.cmd_set_viewport(cmd, 0, &[viewport]);
+            device.cmd_set_scissor(cmd, 0, &[host_scissor]);
+            device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipelines.graphics_layout,
+                0,
+                &[self.pipelines.set_for_frame(frame_slot)],
+                &[],
+            );
+            device.cmd_push_constants(
+                cmd,
+                self.pipelines.graphics_layout,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                0,
+                bytemuck::bytes_of(&pc),
+            );
+            // 跳过 `opaque_core` 预 Pass，单次 `exploded_uber` 间接绘制完成 3D 透明分层混合。
+            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, exploded_uber);
+            device.cmd_draw_indirect_count(
+                cmd,
+                self.commands.raw,
+                commands_offset,
+                self.counters.raw,
+                counters_offset + 4,
+                1,
+                16,
+            );
+            self.stats.draw_calls += 1;
+            self.stats.recorded_draw_calls += 1;
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
     fn record_graphics(
         &mut self,
         cmd: vk::CommandBuffer,
@@ -6325,6 +7132,23 @@ impl Renderer {
         graphics: GraphicsPipelineSet,
         camera: Camera,
         prim_start: u32,
+    ) {
+        self.record_graphics_with_scissor(
+            cmd, scene, frame_slot, pass_index, graphics, camera, prim_start, None,
+        );
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn record_graphics_with_scissor(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        scene: &SceneUpload<'_>,
+        frame_slot: usize,
+        pass_index: usize,
+        graphics: GraphicsPipelineSet,
+        camera: Camera,
+        prim_start: u32,
+        scissor_override: Option<vk::Rect2D>,
     ) {
         let device = &self.gpu.device;
         let commands_offset = self.frame_slices.commands_offset(frame_slot);
@@ -6345,13 +7169,15 @@ impl Renderer {
             min_depth: 0.0,
             max_depth: 1.0,
         };
-        let scissor = self.active_render_damage.map_or(
-            vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent,
-            },
-            crate::damage::DamageRect::to_vk_rect2d,
-        );
+        let scissor = scissor_override.unwrap_or_else(|| {
+            self.active_render_damage.map_or(
+                vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent,
+                },
+                crate::damage::DamageRect::to_vk_rect2d,
+            )
+        });
         let pc = PushConstants::from_frame_with_inspector(
             self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
             self.inspector_params_address_for_slot(frame_slot),
@@ -6781,6 +7607,12 @@ impl Renderer {
             this.target.destroy(&this.gpu);
             this.backdrop_blur.destroy_blur_targets(&this.gpu);
             if let Some(buf) = &this.inspector_params_buffer {
+                this.gpu.destroy_buffer(buf);
+            }
+            if let Some(buf) = &this.exploded_params_buffer {
+                this.gpu.destroy_buffer(buf);
+            }
+            if let Some(buf) = &this.exploded_layer_buffer {
                 this.gpu.destroy_buffer(buf);
             }
             for b in [

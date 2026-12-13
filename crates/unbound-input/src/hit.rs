@@ -215,6 +215,8 @@ pub struct HitRegion {
     ///
     /// 用于同层不透明浮岛背板、遮罩层或弹窗表面，防止祖先悬停向下穿透误亮被遮挡的底层卡片。
     pub block_ancestor_hover: bool,
+    /// 爆炸视图中的压实逻辑层级编号（常规 2D 模式下保持默认 `0`）。
+    pub exploded_layer: u16,
 }
 
 impl HitRegion {
@@ -233,6 +235,7 @@ impl HitRegion {
             cursor: None,
             receive_ancestor_hover: false,
             block_ancestor_hover: false,
+            exploded_layer: 0,
         }
     }
 
@@ -311,6 +314,13 @@ impl HitRegion {
         self
     }
 
+    /// 设置该区域在爆炸视图中的压实逻辑层级编号（默认 `0`）。
+    #[must_use]
+    pub fn with_exploded_layer(mut self, layer: u16) -> Self {
+        self.exploded_layer = layer;
+        self
+    }
+
     /// 对单个点执行粗筛 + 精测。
     #[must_use]
     pub fn hit(&self, point: Vec2) -> bool {
@@ -334,7 +344,7 @@ impl HitRegion {
 
     /// 排序键：数值越大越优先。同 `(layer, z)` 下按显式 `order` 与切片注册次序 `index` 后发先至，
     /// 绝不比较 64 位哈希 `node` ID。
-    fn rank(&self, index: usize) -> (u8, u32, u32, usize) {
+    pub(crate) fn rank(&self, index: usize) -> (u8, u32, u32, usize) {
         (self.layer, self.z, self.order, index)
     }
 }
