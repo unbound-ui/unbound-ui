@@ -3995,8 +3995,12 @@ mod tests {
 
         let mut instance_exts = config.instance_extensions.clone();
         resolve_instance_extension_dependencies(&mut instance_exts, &config.device_extensions);
-        let has_surface_maint = instance_exts.iter().any(|e| e == "VK_EXT_surface_maintenance1");
-        let has_caps2 = instance_exts.iter().any(|e| e == "VK_KHR_get_surface_capabilities2");
+        let has_surface_maint = instance_exts
+            .iter()
+            .any(|e| e == "VK_EXT_surface_maintenance1");
+        let has_caps2 = instance_exts
+            .iter()
+            .any(|e| e == "VK_KHR_get_surface_capabilities2");
         assert!(!has_surface_maint);
         assert!(!has_caps2);
 

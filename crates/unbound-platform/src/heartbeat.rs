@@ -44,7 +44,10 @@ impl MainLoopPhase {
     /// 返回当前阶段是否纳入卡死超时监控（`IdleSleep` 与 `ModalLoop` 恒返回 `false`）。
     #[must_use]
     pub const fn is_stall_monitored(self) -> bool {
-        matches!(self, Self::EventDispatch | Self::Rendering | Self::GpuRecovery)
+        matches!(
+            self,
+            Self::EventDispatch | Self::Rendering | Self::GpuRecovery
+        )
     }
 }
 

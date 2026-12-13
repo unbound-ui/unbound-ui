@@ -5171,9 +5171,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 instance_extensions,
                 self.pipeline_cache_path.clone(),
             );
-            let (gpu, _attempts) =
-                recover_with(conservative_recovery_policy(), || Gpu::new(gpu_config.clone()))
-                    .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
+            let (gpu, _attempts) = recover_with(conservative_recovery_policy(), || {
+                Gpu::new(gpu_config.clone())
+            })
+            .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
             let shared = Arc::new(gpu);
             self.shared_gpu = Some(Arc::clone(&shared));
             shared
@@ -13788,7 +13789,11 @@ mod tests {
                 "recovery config must omit {stripped}"
             );
         }
-        assert!(cfg.device_extensions.iter().any(|e| e == "VK_KHR_swapchain"));
+        assert!(
+            cfg.device_extensions
+                .iter()
+                .any(|e| e == "VK_KHR_swapchain")
+        );
     }
 
     #[test]
@@ -13798,14 +13803,14 @@ mod tests {
         let hook_calls = Arc::new(AtomicUsize::new(0));
         let hook_calls_clone = Arc::clone(&hook_calls);
 
-        let cfg = MultiWindowConfig::<TaggedApp>::default().with_on_before_gpu_recovery(move || {
-            hook_calls_clone.fetch_add(1, Ordering::SeqCst);
-        });
+        let cfg =
+            MultiWindowConfig::<TaggedApp>::default().with_on_before_gpu_recovery(move || {
+                hook_calls_clone.fetch_add(1, Ordering::SeqCst);
+            });
         assert!(cfg.on_before_gpu_recovery.is_some());
 
-        let mut coord = MultiWindowCoordinator::new(WindowConfig::default(), |id, _| TaggedApp {
-            tag: id.0,
-        });
+        let mut coord =
+            MultiWindowCoordinator::new(WindowConfig::default(), |id, _| TaggedApp { tag: id.0 });
         coord.on_before_gpu_recovery = cfg.on_before_gpu_recovery;
         coord.tray_menu_shown = true;
         coord.tray_menu_dirty = true;
