@@ -1715,3 +1715,766 @@ fn anchored_side_flyout_horizontal_shrink_honors_explicit_horizontal_and_both_sc
         "explicit Both axis must activate vertical scrollbar thumb"
     );
 }
+
+#[test]
+fn native_popup_dismissed_suppresses_anchor_reopen_within_window() {
+    use unbound_input::PointerButton;
+    use unbound_widgets::ButtonDesc;
+
+    const ROOT_KEY: u64 = 0x1391_0001;
+    const ANCHOR_CONTAINER_KEY: u64 = 0x1391_0002;
+    const ANCHOR_CHILD_BTN_KEY: u64 = 0x1391_0003;
+    const OTHER_BTN_KEY: u64 = 0x1391_0004;
+    const POPUP_KEY: u64 = 0x1391_0005;
+    const POPUP_BODY_KEY: u64 = 0x1391_0006;
+
+    #[derive(Default)]
+    struct SuppressState {
+        open: bool,
+        anchor_clicks: usize,
+        other_clicks: usize,
+        native_dismissed: usize,
+    }
+
+    struct SuppressApp;
+
+    impl Application for SuppressApp {
+        type State = SuppressState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            SuppressState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click {
+                    node: ANCHOR_CONTAINER_KEY | ANCHOR_CHILD_BTN_KEY,
+                    ..
+                } => {
+                    state.anchor_clicks += 1;
+                    state.open = !state.open;
+                    EventOutcome::stopping(DirtyFlags::ALL)
+                }
+                AppEvent::Click {
+                    node: OTHER_BTN_KEY,
+                    ..
+                } => {
+                    state.other_clicks += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::NativePopupDismissed { id: POPUP_KEY } => {
+                    state.native_dismissed += 1;
+                    state.open = false;
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container().row().size(640.0, 400.0).gap(16.0),
+                |row| {
+                    row.container(
+                        ANCHOR_CONTAINER_KEY,
+                        RawNodeDesc::container()
+                            .row()
+                            .size(140.0, 36.0)
+                            .flags(unbound_abi::NodeFlags::INTERACTIVE),
+                        |anchor| {
+                            anchor.button(
+                                ANCHOR_CHILD_BTN_KEY,
+                                ButtonDesc::new(Rect::new(0.0, 0.0, 90.0, 28.0), "Toggle"),
+                            );
+                        },
+                    );
+                    row.button(
+                        OTHER_BTN_KEY,
+                        ButtonDesc::new(Rect::new(0.0, 0.0, 110.0, 36.0), "Other"),
+                    );
+                },
+            );
+            if state.open {
+                ui.flyout_simple(
+                    POPUP_KEY,
+                    FlyoutDesc::anchored(ANCHOR_CONTAINER_KEY, Placement::BottomStart)
+                        .with_sizing(FlyoutSizing::fixed(180.0, 90.0))
+                        .with_prefer_native_popup(true),
+                    |body| {
+                        body.spacer(POPUP_BODY_KEY);
+                    },
+                );
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(SuppressApp, Vec2::new(640.0, 400.0));
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert!(rt.overlays().stack().contains(POPUP_KEY));
+
+    let anchor_rect = rt
+        .widget_rect(ANCHOR_CONTAINER_KEY)
+        .expect("anchor container rect");
+    let child_rect = rt
+        .widget_rect(ANCHOR_CHILD_BTN_KEY)
+        .expect("anchor child button rect");
+    let other_rect = rt.widget_rect(OTHER_BTN_KEY).expect("other button rect");
+    let anchor_outer_pos = Vec2::new(anchor_rect.max().x - 8.0, anchor_rect.center().y);
+    let child_pos = child_rect.center();
+    let other_pos = other_rect.center();
+
+    // 1. 原生弹窗关闭后 250ms 窗口内再次点击锚点本体：吸收按下并抑制抬起，不重开。
+    let _ = rt.notify_native_popup_dismissed(POPUP_KEY);
+    let _ = rt.frame(0.08);
+    assert!(!rt.state().open);
+    let _ = rt.pointer_down(anchor_outer_pos, PointerButton::Left);
+    let _ = rt.pointer_up(anchor_outer_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.state().anchor_clicks,
+        0,
+        "click on anchor within 250ms after native popup dismissal must be absorbed"
+    );
+    assert!(!rt.state().open);
+
+    // 2. 原生弹窗关闭后 250ms 窗口内点击锚点子树节点：同样吸收，不重开。
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert!(rt.overlays().stack().contains(POPUP_KEY));
+    let _ = rt.notify_native_popup_dismissed(POPUP_KEY);
+    let _ = rt.frame(0.10);
+    let _ = rt.pointer_down(child_pos, PointerButton::Left);
+    let _ = rt.pointer_up(child_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.state().anchor_clicks,
+        0,
+        "click on anchor subtree child within 250ms after native popup dismissal must be absorbed"
+    );
+    assert!(!rt.state().open);
+
+    // 3. 原生弹窗关闭后 250ms 窗口内点击其他无关控件：严禁误吞，立即正常响应。
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert!(rt.overlays().stack().contains(POPUP_KEY));
+    let _ = rt.notify_native_popup_dismissed(POPUP_KEY);
+    let _ = rt.frame(0.05);
+    let _ = rt.pointer_down(other_pos, PointerButton::Left);
+    let _ = rt.pointer_up(other_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.state().other_clicks,
+        1,
+        "unrelated control click within 250ms window must NOT be swallowed"
+    );
+
+    // 4. 超过 250ms 抑制窗口后再次点击锚点：正常放行并重新打开浮层。
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert!(rt.overlays().stack().contains(POPUP_KEY));
+    let _ = rt.notify_native_popup_dismissed(POPUP_KEY);
+    let _ = rt.frame(0.30);
+    let _ = rt.pointer_down(child_pos, PointerButton::Left);
+    let _ = rt.pointer_up(child_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.state().anchor_clicks,
+        1,
+        "click on anchor after 250ms window must reopen flyout"
+    );
+    assert!(rt.state().open);
+}
+
+#[test]
+fn flyout_header_with_close_and_header_bar_with_close_render_icon_only_and_dismiss() {
+    use accesskit::Role;
+    use unbound_input::PointerButton;
+    use unbound_widgets::ButtonDesc;
+
+    const ROOT_KEY: u64 = 0x1392_0001;
+    const ANCHOR_KEY_LOCAL: u64 = 0x1392_0002;
+    const FLYOUT_KEY: u64 = 0x1392_0003;
+    const CLOSE_BTN_KEY: u64 = 0x1392_0004;
+    const CUSTOM_LEFT_KEY: u64 = 0x1392_0005;
+    const BODY_ITEM_KEY: u64 = 0x1392_0006;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum HeaderMode {
+        WithClose,
+        BarWithClose,
+        Headerless,
+    }
+
+    struct HeaderCloseState {
+        open: bool,
+        mode: HeaderMode,
+        close_clicks: usize,
+    }
+
+    struct HeaderCloseApp;
+
+    impl Application for HeaderCloseApp {
+        type State = HeaderCloseState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            HeaderCloseState {
+                open: true,
+                mode: HeaderMode::WithClose,
+                close_clicks: 0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click {
+                    node: CLOSE_BTN_KEY,
+                    ..
+                } => {
+                    state.close_clicks += 1;
+                    state.open = false;
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container().column().size(640.0, 420.0),
+                |col| {
+                    col.button(
+                        ANCHOR_KEY_LOCAL,
+                        ButtonDesc::new(Rect::new(20.0, 20.0, 100.0, 32.0), "Open"),
+                    );
+                },
+            );
+            if state.open {
+                let desc = FlyoutDesc::anchored(ANCHOR_KEY_LOCAL, Placement::BottomStart)
+                    .with_sizing(FlyoutSizing::fixed(260.0, 180.0));
+                match state.mode {
+                    HeaderMode::WithClose => {
+                        ui.flyout(FLYOUT_KEY, desc, |slots| {
+                            slots.header_with_close("Filter Options", CLOSE_BTN_KEY);
+                            slots.body(|body| {
+                                body.text_primary(BODY_ITEM_KEY, "Body Item", 13.0, 400);
+                            });
+                        });
+                    }
+                    HeaderMode::BarWithClose => {
+                        ui.flyout(FLYOUT_KEY, desc, |slots| {
+                            slots.header_bar_with_close(
+                                |left| {
+                                    left.text_primary(CUSTOM_LEFT_KEY, "Custom Title", 14.0, 600);
+                                },
+                                CLOSE_BTN_KEY,
+                            );
+                            slots.body(|body| {
+                                body.text_primary(BODY_ITEM_KEY, "Body Item", 13.0, 400);
+                            });
+                        });
+                    }
+                    HeaderMode::Headerless => {
+                        ui.flyout_simple(FLYOUT_KEY, desc, |body| {
+                            body.text_primary(BODY_ITEM_KEY, "Quick Action", 13.0, 400);
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. `header_with_close`：渲染 28x28 `×` 图标按钮（无障碍语义为 Button / "Close"），点击即关闭。
+    let mut rt = AppRuntime::new(HeaderCloseApp, Vec2::new(640.0, 420.0));
+    let _ = rt.frame(0.016);
+    let close_rect = rt
+        .widget_rect(CLOSE_BTN_KEY)
+        .expect("header_with_close must mount close icon button");
+    assert!(
+        (close_rect.width() - 28.0).abs() <= 0.5 && (close_rect.height() - 28.0).abs() <= 0.5,
+        "close icon button must match StandardModal 28x28 size, got {:?}",
+        close_rect.size
+    );
+    let close_a11y = rt
+        .semantics()
+        .get(CLOSE_BTN_KEY)
+        .expect("close icon button must expose a11y node");
+    assert_eq!(close_a11y.role, Role::Button);
+    assert_eq!(close_a11y.label, "Close");
+    // 确认未额外挂载可见的 "Close" 文本节点，仅保留图标按钮自身。
+    assert!(
+        rt.semantics()
+            .iter()
+            .filter(|&(id, node)| id != CLOSE_BTN_KEY && node.label == "Close")
+            .count()
+            == 0,
+        "header_with_close must not render visible 'Close' text label"
+    );
+
+    let click_pos = close_rect.center();
+    let _ = rt.pointer_down(click_pos, PointerButton::Left);
+    let _ = rt.pointer_up(click_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.state().close_clicks, 1);
+    assert!(!rt.state().open);
+    assert!(!rt.overlays().stack().contains(FLYOUT_KEY));
+
+    // 2. `header_bar_with_close`：自定义左侧内容 + 右侧标准 28x28 `×` 关闭图标按钮，点击即关闭。
+    rt.state_mut().mode = HeaderMode::BarWithClose;
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    let bar_close_rect = rt
+        .widget_rect(CLOSE_BTN_KEY)
+        .expect("header_bar_with_close must mount close icon button");
+    assert!(
+        (bar_close_rect.width() - 28.0).abs() <= 0.5
+            && (bar_close_rect.height() - 28.0).abs() <= 0.5
+    );
+    let _ = rt.pointer_down(bar_close_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(bar_close_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.state().close_clicks, 2);
+    assert!(!rt.state().open);
+
+    // 3. 无标题轻菜单：不挂载任何关闭按钮。
+    rt.state_mut().mode = HeaderMode::Headerless;
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(CLOSE_BTN_KEY).is_none(),
+        "headerless flyout must not render close button"
+    );
+    assert!(rt.semantics().get(CLOSE_BTN_KEY).is_none());
+}
+
+#[test]
+fn non_modal_flyout_auto_focuses_on_open_degrades_escape_and_restores_trigger_focus() {
+    use unbound_app::{AppKey, ImeUpdate, Modifiers};
+    use unbound_widgets::overlay::OverlayKind;
+    use unbound_widgets::{ButtonDesc, TextInputDesc};
+
+    // 1. 校验 `FlyoutDesc::auto_focus_on_open` 默认策略与显式覆写优先级。
+    assert!(FlyoutDesc::anchored(1, Placement::BottomStart).auto_focus_on_open);
+    assert!(
+        FlyoutDesc::anchored(1, Placement::BottomStart)
+            .with_kind(OverlayKind::Modal)
+            .auto_focus_on_open
+    );
+    assert!(
+        !FlyoutDesc::anchored(1, Placement::BottomStart)
+            .with_kind(OverlayKind::Tooltip)
+            .auto_focus_on_open
+    );
+    assert!(
+        !FlyoutDesc::floating(Rect::new(0.0, 0.0, 120.0, 60.0))
+            .with_kind(OverlayKind::WindowOverlay)
+            .auto_focus_on_open
+    );
+    assert!(
+        !FlyoutDesc::anchored(1, Placement::BottomStart)
+            .with_auto_focus_on_open(false)
+            .with_kind(OverlayKind::Modal)
+            .auto_focus_on_open
+    );
+    assert!(
+        FlyoutDesc::anchored(1, Placement::BottomStart)
+            .with_kind(OverlayKind::Tooltip)
+            .with_auto_focus_on_open(true)
+            .auto_focus_on_open
+    );
+
+    const ROOT_KEY: u64 = 0x1393_0001;
+    const TRIGGER_KEY: u64 = 0x1393_0002;
+    const FLYOUT_KEY: u64 = 0x1393_0003;
+    const CHILD_BTN_KEY: u64 = 0x1393_0004;
+    const CHILD_INPUT_KEY: u64 = 0x1393_0005;
+    const SPACER_KEY: u64 = 0x1393_0006;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FocusCase {
+        PopoverWithButton,
+        PopoverEmpty,
+        PopoverWithInput,
+        Tooltip,
+        WindowOverlay,
+    }
+
+    struct AutoFocusState {
+        open: bool,
+        case: FocusCase,
+        dismissed: Vec<u64>,
+    }
+
+    struct AutoFocusApp;
+
+    impl Application for AutoFocusApp {
+        type State = AutoFocusState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            AutoFocusState {
+                open: false,
+                case: FocusCase::PopoverWithButton,
+                dismissed: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::OverlayDismissed { node } = event {
+                state.dismissed.push(node);
+                if node == FLYOUT_KEY {
+                    state.open = false;
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container().column().size(640.0, 420.0),
+                |col| {
+                    col.button(
+                        TRIGGER_KEY,
+                        ButtonDesc::new(Rect::new(20.0, 20.0, 100.0, 32.0), "Trigger"),
+                    );
+                },
+            );
+            if state.open {
+                match state.case {
+                    FocusCase::PopoverWithButton => {
+                        ui.flyout_simple(
+                            FLYOUT_KEY,
+                            FlyoutDesc::anchored(TRIGGER_KEY, Placement::BottomStart)
+                                .with_sizing(FlyoutSizing::fixed(200.0, 100.0)),
+                            |body| {
+                                body.button(
+                                    CHILD_BTN_KEY,
+                                    ButtonDesc::new(Rect::new(0.0, 0.0, 100.0, 32.0), "Apply"),
+                                );
+                            },
+                        );
+                    }
+                    FocusCase::PopoverEmpty => {
+                        ui.flyout_simple(
+                            FLYOUT_KEY,
+                            FlyoutDesc::anchored(TRIGGER_KEY, Placement::BottomStart)
+                                .with_sizing(FlyoutSizing::fixed(200.0, 100.0)),
+                            |body| {
+                                body.spacer(SPACER_KEY);
+                            },
+                        );
+                    }
+                    FocusCase::PopoverWithInput => {
+                        ui.flyout_simple(
+                            FLYOUT_KEY,
+                            FlyoutDesc::anchored(TRIGGER_KEY, Placement::BottomStart)
+                                .with_sizing(FlyoutSizing::fixed(220.0, 100.0)),
+                            |body| {
+                                body.text_input(
+                                    CHILD_INPUT_KEY,
+                                    TextInputDesc::text("").placeholder("Search..."),
+                                );
+                            },
+                        );
+                    }
+                    FocusCase::Tooltip => {
+                        ui.flyout_simple(
+                            FLYOUT_KEY,
+                            FlyoutDesc::anchored(TRIGGER_KEY, Placement::BottomStart)
+                                .with_kind(OverlayKind::Tooltip)
+                                .with_sizing(FlyoutSizing::fixed(160.0, 48.0)),
+                            |body| {
+                                body.spacer(SPACER_KEY);
+                            },
+                        );
+                    }
+                    FocusCase::WindowOverlay => {
+                        ui.flyout_simple(
+                            FLYOUT_KEY,
+                            FlyoutDesc::floating(Rect::new(240.0, 240.0, 180.0, 80.0))
+                                .with_kind(OverlayKind::WindowOverlay),
+                            |body| {
+                                body.button(
+                                    CHILD_BTN_KEY,
+                                    ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 28.0), "HUD"),
+                                );
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(AutoFocusApp, Vec2::new(640.0, 420.0));
+    let _ = rt.frame(0.016);
+
+    // 2. 非模态 Popover 含可聚焦子节点：打开首帧自动入焦至首个子节点，Esc 退栈并归还焦点给触发按钮。
+    rt.focus_node(Some(TRIGGER_KEY));
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
+
+    rt.state_mut().case = FocusCase::PopoverWithButton;
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(CHILD_BTN_KEY),
+        "Popover must auto-focus its first focusable child on open"
+    );
+
+    let (_, consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.016);
+    assert!(consumed);
+    assert!(!rt.state().open);
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(TRIGGER_KEY),
+        "Escape dismissal must restore focus to trigger button via ReturnFocusEntry"
+    );
+
+    // 3. 非模态 Popover 无可聚焦子节点：打开首帧落于浮层容器本身，Esc 退栈并归还触发按钮焦点。
+    rt.state_mut().case = FocusCase::PopoverEmpty;
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(FLYOUT_KEY),
+        "Popover without focusable children must fall back to focusing flyout container itself"
+    );
+    let (_, consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.016);
+    assert!(consumed);
+    assert!(!rt.state().open);
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
+
+    // 4. Popover 内含文本输入框且处于 IME 组合态：首次 Esc 取消 IME 组合态不关浮层，二次 Esc 退栈并还焦。
+    rt.state_mut().case = FocusCase::PopoverWithInput;
+    rt.state_mut().open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(CHILD_INPUT_KEY));
+
+    let _ = rt.ime(ImeUpdate {
+        enabled: true,
+        preedit: "nihao".to_owned(),
+        cursor_range: Some((0, 5)),
+        commit: None,
+        cancelled: false,
+    });
+    let _ = rt.frame(0.016);
+    let (_, consumed_ime) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.016);
+    assert!(consumed_ime);
+    assert!(
+        rt.state().open,
+        "first Escape during IME preedit must cancel IME without closing Popover"
+    );
+    assert_eq!(rt.context().focused_raw(), Some(CHILD_INPUT_KEY));
+
+    let (_, consumed_close) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.016);
+    assert!(consumed_close);
+    assert!(!rt.state().open, "second Escape must dismiss Popover");
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_KEY));
+
+    // 5. Tooltip 与 WindowOverlay 默认不抢焦，焦点保留在触发按钮上。
+    for non_focusing_case in [FocusCase::Tooltip, FocusCase::WindowOverlay] {
+        rt.state_mut().case = non_focusing_case;
+        rt.state_mut().open = true;
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.context().focused_raw(),
+            Some(TRIGGER_KEY),
+            "Tooltip/WindowOverlay must not steal focus on open"
+        );
+        rt.state_mut().open = false;
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+    }
+}
+
+#[test]
+fn input_attached_dropdowns_and_non_stealing_flyout_preserve_input_focus() {
+    use unbound_app::{AppKey, Modifiers};
+    use unbound_widgets::{
+        AddressBarDesc, AddressBarState, ButtonDesc, ComboItem, ComboboxDesc, SearchBoxDesc,
+    };
+
+    const ROOT_KEY: u64 = 0x1394_0001;
+    const SEARCH_KEY: u64 = 0x1394_0002;
+    const COMBO_KEY: u64 = 0x1394_0003;
+    const ADDR_KEY: u64 = 0x1394_0004;
+    const ATTACHED_FLYOUT_KEY: u64 = 0x1394_0005;
+    const SUGGESTION_BTN_KEY: u64 = 0x1394_0006;
+
+    struct InputAttachedState {
+        attached_open: bool,
+        addr_state: AddressBarState,
+    }
+
+    struct InputAttachedApp;
+
+    impl Application for InputAttachedApp {
+        type State = InputAttachedState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            InputAttachedState {
+                attached_open: false,
+                addr_state: AddressBarState::default(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::OverlayDismissed {
+                node: ATTACHED_FLYOUT_KEY,
+            } = event
+            {
+                state.attached_open = false;
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(720.0, 480.0)
+                    .gap(12.0),
+                |col| {
+                    col.search_box(
+                        SEARCH_KEY,
+                        SearchBoxDesc::new(Rect::new(0.0, 0.0, 260.0, 32.0))
+                            .with_placeholder("Search items"),
+                    );
+                    col.combobox(
+                        COMBO_KEY,
+                        ComboboxDesc::new(
+                            Rect::new(0.0, 0.0, 260.0, 32.0),
+                            vec![ComboItem::new("a", "Alpha"), ComboItem::new("b", "Beta")],
+                        ),
+                    );
+                    col.address_bar(
+                        ADDR_KEY,
+                        AddressBarDesc::new(
+                            Rect::new(0.0, 0.0, 420.0, 32.0),
+                            vec!["C:".to_owned(), "Projects".to_owned()],
+                        ),
+                        &state.addr_state,
+                    );
+                },
+            );
+            if state.attached_open {
+                ui.flyout_simple(
+                    ATTACHED_FLYOUT_KEY,
+                    FlyoutDesc::anchored(SEARCH_KEY, Placement::BottomStart)
+                        .with_sizing(FlyoutSizing::fixed(260.0, 120.0))
+                        .with_auto_focus_on_open(false),
+                    |body| {
+                        body.button(
+                            SUGGESTION_BTN_KEY,
+                            ButtonDesc::new(Rect::new(0.0, 0.0, 220.0, 28.0), "Suggestion 1"),
+                        );
+                    },
+                );
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(InputAttachedApp, Vec2::new(720.0, 480.0));
+    let _ = rt.frame(0.016);
+
+    // 1. SearchBox 聚焦期间打开附着型候选 Popover（`.with_auto_focus_on_open(false)`）：
+    //    不抢占 SearchBox 焦点，继续键入正常生效，按 Esc 退栈后仍保持聚焦在 SearchBox。
+    rt.focus_node(Some(SEARCH_KEY));
+    let _ = rt.text("rust");
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
+
+    rt.state_mut().attached_open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert!(rt.overlays().stack().contains(ATTACHED_FLYOUT_KEY));
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(SEARCH_KEY),
+        "input-attached Popover with auto_focus_on_open(false) must not steal SearchBox focus"
+    );
+
+    let _ = rt.text(" ui");
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some("rust ui"));
+
+    // 首次 Esc 遵循三段降级：先由非空 SearchBox 消费清空输入文本，不关闭附着浮层。
+    let (_, consumed_clear) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.016);
+    assert!(consumed_clear);
+    assert_eq!(rt.search_box_value(SEARCH_KEY).as_deref(), Some(""));
+    assert!(
+        rt.state().attached_open,
+        "first Escape must be consumed by non-empty SearchBox before dismissing attached Popover"
+    );
+    assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
+
+    // 切换焦点至普通 Combobox 后按 Esc：直接退栈关闭附着浮层并保持原焦点不被抢占。
+    rt.focus_node(Some(COMBO_KEY));
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(COMBO_KEY));
+    let (_, consumed_dismiss) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.016);
+    assert!(consumed_dismiss);
+    assert!(!rt.state().attached_open);
+    // 附着浮层退栈后经 `ReturnFocusEntry` 归还至打开前的锚定输入框 `SEARCH_KEY`。
+    assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
+
+    // 2. Combobox 与 AddressBar 挂载并保持各自输入焦点不被意外抢占。
+    rt.focus_node(Some(COMBO_KEY));
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(COMBO_KEY));
+
+    rt.state_mut().addr_state.editing = true;
+    rt.focus_node(Some(ADDR_KEY));
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(ADDR_KEY));
+}

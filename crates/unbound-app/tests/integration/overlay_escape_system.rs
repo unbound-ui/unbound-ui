@@ -108,7 +108,8 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
                 ui.flyout_simple(
                     POPOVER_KEY,
                     FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
-                        .with_sizing(FlyoutSizing::fixed(180.0, 100.0)),
+                        .with_sizing(FlyoutSizing::fixed(180.0, 100.0))
+                        .with_auto_focus_on_open(false),
                     |pop| {
                         pop.spacer(POPOVER_BODY_KEY);
                     },
@@ -269,7 +270,8 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
                 ui.flyout_simple(
                     POPOVER_KEY,
                     FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
-                        .with_sizing(FlyoutSizing::fixed(160.0, 80.0)),
+                        .with_sizing(FlyoutSizing::fixed(160.0, 80.0))
+                        .with_auto_focus_on_open(false),
                     |pop| {
                         pop.spacer(POPOVER_BODY_KEY);
                     },
