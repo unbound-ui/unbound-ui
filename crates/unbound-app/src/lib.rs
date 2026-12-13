@@ -31,6 +31,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, SemanticIntent};
 pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
 use unbound_abi::{Dim, DimUnit, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
+pub use unbound_backdrop::{
+    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_BACKDROP_STRENGTH,
+    MaterialKind, sanitize_backdrop_strength,
+};
 pub use unbound_devtools::{DevToolsLocale, DevToolsStrings};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{

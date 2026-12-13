@@ -602,6 +602,17 @@ impl SettingsRenderHooks for NoopSettingsHooks {}
 pub struct SettingsActionDecoder;
 
 impl SettingsActionDecoder {
+    /// 判断指定 `action_key` 是否属于支持连续拖拽实时预览的设置页交互控件（如滑块、色盘）。
+    #[must_use]
+    pub const fn is_draggable_control_key(action_key: u64) -> bool {
+        matches!(
+            action_key,
+            SETTINGS_SLIDER_CORNER_N_KEY
+                | SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY
+                | SETTINGS_ACCENT_COLOR_PICKER_KEY
+        )
+    }
+
     /// 从 [`AppContext`] 同步设置视图内文本输入框（搜索框、Hex 颜色输入框）的最新编辑值到 `view_state`。
     pub fn sync_text_inputs(ctx: &AppContext, view_state: &mut SettingsViewState) {
         if let Some(query) = ctx.text_input_value(SETTINGS_SEARCH_INPUT_KEY) {

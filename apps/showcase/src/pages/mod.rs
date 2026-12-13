@@ -889,6 +889,7 @@ impl KnobSpec {
         match label {
             "Active" => "激活状态",
             "Active Only" => "仅显示活跃",
+            "Backdrop Strength" => "后景材质强度",
             "Crosshair" => "十字准星",
             "Expand Subfolders" => "展开子文件夹",
             "Fallback Value" => "回退数值",

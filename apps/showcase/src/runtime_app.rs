@@ -344,21 +344,25 @@ impl Application for GalleryApp {
             //
             //
             AppEvent::DragStart { node, pos, .. } | AppEvent::Drag { node, pos, .. } => {
-                if self.state.active_page == PageId::Settings
-                    && node == unbound_settings::SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY
-                {
-                    if matches!(
-                        crate::pages::settings::handle_settings_click(
-                            node,
-                            &mut self.state,
-                            ctx,
-                            &mut self.updater,
-                        ),
-                        crate::pages::settings::SettingsClickOutcome::Handled
+                let handled = self.state.active_page == PageId::Settings
+                    && match crate::pages::settings::handle_settings_drag(
+                        node,
+                        &mut self.state,
+                        ctx,
+                        &mut self.updater,
                     ) {
-                        self.sync_backdrop_plan();
-                    }
-                } else {
+                        crate::pages::settings::SettingsClickOutcome::Handled => {
+                            self.sync_backdrop_plan();
+                            true
+                        }
+                        crate::pages::settings::SettingsClickOutcome::HostAction(action) => {
+                            self.sync_backdrop_plan();
+                            self.handle_updater_host_action(action, ctx);
+                            true
+                        }
+                        crate::pages::settings::SettingsClickOutcome::NotHandled => false,
+                    };
+                if !handled {
                     self.pointer_move(pos);
                 }
             }

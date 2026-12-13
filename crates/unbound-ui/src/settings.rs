@@ -34,21 +34,21 @@ pub use unbound_app::settings::{
 pub use unbound_settings::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_BLUR_PRESETS, BG_OPACITY_PRESETS,
     BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
-    DEFAULT_BACKDROP_STRENGTH, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
-    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DevToolsPolicy,
-    DisplaySettings, FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
-    MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PROMPT_ACTION_ASK,
-    PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
-    PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual, PromptActionOption, PromptDecisionError,
-    PromptDecisionRecord, PromptDecisionRegistry, PromptDecisionStore, PromptDescriptor,
-    PromptDisplayPlacement, PromptSuppressionScope, PromptsAndBehaviorSettings,
-    SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_DEVTOOLS_OPEN_KEY,
-    SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_SEARCH_INPUT_KEY,
-    SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
-    SETTINGS_SELECT_CORNER_SCALE_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
-    SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
-    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
-    SETTINGS_THEME_CARD_DARK_KEY,
+    DEFAULT_BACKDROP_STRENGTH, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
+    DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
+    DevToolsPolicy, DisplaySettings, FONT_SCALE_PRESETS, LanguageSettings, LocaleOption,
+    MAX_RECENT_ACCENT_COLORS, MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks,
+    PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
+    PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PreviewBackdropVisual,
+    PromptActionOption, PromptDecisionError, PromptDecisionRecord, PromptDecisionRegistry,
+    PromptDecisionStore, PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
+    PromptsAndBehaviorSettings, SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY,
+    SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_CORNER_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY,
+    SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_BG_BLUR_KEY,
+    SETTINGS_SELECT_CORNER_PRESET_KEY, SETTINGS_SELECT_CORNER_SCALE_KEY,
+    SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
+    SETTINGS_SELECT_WINDOW_CLOSE_KEY, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+    SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_THEME_CARD_DARK_KEY,
     SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
     SETTINGS_THEME_CARD_SYSTEM_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
     SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
@@ -190,6 +190,7 @@ pub struct SettingsCanvasView {
     scroll_y: f32,
     max_scroll_y: f32,
     active_input: Option<CanvasInputTarget>,
+    active_slider_drag: Option<Rect>,
     content_clip: Option<Rect>,
     next_widget_node_id: u64,
     router: WidgetRouter<CanvasAction>,
@@ -222,6 +223,7 @@ impl SettingsCanvasView {
             scroll_y: 0.0,
             max_scroll_y: 0.0,
             active_input: None,
+            active_slider_drag: None,
             content_clip: None,
             next_widget_node_id: 8100,
             router: WidgetRouter::new(),
@@ -285,13 +287,60 @@ impl SettingsCanvasView {
         ev
     }
 
-    /// 处理指针移动并更新悬停状态；当悬停目标变化时返回 `true` 提示宿主重绘。
+    /// 返回当前是否正在拖拽画布内的后景强度滑块。
+    #[must_use]
+    pub const fn is_dragging_slider(&self) -> bool {
+        self.active_slider_drag.is_some()
+    }
+
+    /// 处理鼠标左键按下：命中滑块轨道时立即捕获拖拽状态并同步产出实时预览事件。
+    pub fn handle_pointer_down(&mut self, pos: Vec2) -> Vec<SettingsEvent> {
+        let Some(CanvasAction::SetBackdropStrengthTrack(track_rect)) = self.router.hit_test(pos)
+        else {
+            self.active_slider_drag = None;
+            return Vec::new();
+        };
+        self.active_input = None;
+        self.active_slider_drag = Some(track_rect);
+        let strength = slider_value_from_x(pos.x, track_rect);
+        self.view_state.backdrop_strength_input = strength;
+        let ev = SettingsEvent::BackdropStrengthChanged(strength);
+        apply_event(&mut self.state, &ev);
+        vec![ev]
+    }
+
+    /// 处理指针移动：更新悬停状态，并在滑块拖拽捕获期间逐帧发射实时预览事件（60fps 连续调强）。
+    ///
+    /// 返回 `(needs_redraw, events)`：悬停目标或滑块数值发生可见变化时 `needs_redraw` 为 `true`。
+    pub fn handle_pointer_move(&mut self, pos: Vec2) -> (bool, Vec<SettingsEvent>) {
+        let hover_changed = self.router.on_pointer_move(pos);
+        let Some(track_rect) = self.active_slider_drag else {
+            return (hover_changed, Vec::new());
+        };
+        let strength = slider_value_from_x(pos.x, track_rect);
+        if (self.state.appearance.effective_backdrop_strength() - strength).abs() < 1e-4 {
+            return (hover_changed, Vec::new());
+        }
+        self.view_state.backdrop_strength_input = strength;
+        let ev = SettingsEvent::BackdropStrengthChanged(strength);
+        apply_event(&mut self.state, &ev);
+        (true, vec![ev])
+    }
+
+    /// 处理鼠标左键抬起，释放滑块拖拽捕获；若刚刚结束一次拖拽则返回 `true` 提示宿主重绘。
+    pub fn handle_pointer_up(&mut self) -> bool {
+        self.active_slider_drag.take().is_some()
+    }
+
+    /// 处理指针移动并更新悬停状态；当悬停目标变化或拖拽滑块值变化时返回 `true` 提示宿主重绘。
     pub fn on_pointer_move(&mut self, pos: Vec2) -> bool {
-        self.router.on_pointer_move(pos)
+        let (changed, events) = self.handle_pointer_move(pos);
+        changed || !events.is_empty()
     }
 
     /// 处理鼠标左键点击，执行状态归约并返回本帧产生的强类型 [`SettingsEvent`] 列表。
     pub fn handle_click(&mut self, pos: Vec2) -> Vec<SettingsEvent> {
+        let was_dragging_slider = self.active_slider_drag.take().is_some();
         let Some(action) = self.router.hit_test(pos) else {
             self.active_input = None;
             return Vec::new();
@@ -357,10 +406,17 @@ impl SettingsCanvasView {
             CanvasAction::SetBackdropStrengthTrack(track_rect) => {
                 self.active_input = None;
                 let strength = slider_value_from_x(pos.x, track_rect);
-                self.view_state.backdrop_strength_input = strength;
-                let ev = SettingsEvent::BackdropStrengthChanged(strength);
-                apply_event(&mut self.state, &ev);
-                events.push(ev);
+                // 若此前已通过 handle_pointer_down / handle_pointer_move 完成同一数值的拖拽归约，
+                // 避免抬起后的点击事件重复发射相同事件。
+                if !was_dragging_slider
+                    || (self.state.appearance.effective_backdrop_strength() - strength).abs()
+                        >= 1e-4
+                {
+                    self.view_state.backdrop_strength_input = strength;
+                    let ev = SettingsEvent::BackdropStrengthChanged(strength);
+                    apply_event(&mut self.state, &ev);
+                    events.push(ev);
+                }
             }
             CanvasAction::Emit(ev) => {
                 self.active_input = None;
@@ -1436,7 +1492,11 @@ impl SettingsCanvasView {
         );
 
         let slider_rect = Rect::new(slider_x, slider_y, slider_w, 32.0);
-        let ctrl = self.router.control_state(slider_rect, false, false);
+        let mut ctrl = self.router.control_state(slider_rect, false, false);
+        if self.active_slider_drag.is_some() {
+            self.active_slider_drag = Some(slider_rect);
+            ctrl.phase = PointerPhase::Pressed;
+        }
         let slider_desc = SliderDesc::new(slider_rect, "", strength, 0.0, 1.0).with_step(0.01);
         let node_id = self.alloc_node_id();
         canvas.emit_widget(node_id, &slider_desc, slider_rect, ctrl, &strength);
@@ -2627,7 +2687,10 @@ mod tests {
         assert_eq!(events.len(), 1);
         match events[0] {
             SettingsEvent::BackdropStrengthChanged(v) => {
-                assert!((v - 0.5).abs() <= 0.02, "expected ~0.5 at midpoint, got {v}");
+                assert!(
+                    (v - 0.5).abs() <= 0.02,
+                    "expected ~0.5 at midpoint, got {v}"
+                );
                 assert!((view.state.appearance.backdrop_strength - v).abs() < 1e-6);
                 assert!((view.view_state.backdrop_strength_input - v).abs() < 1e-6);
             }
@@ -2645,10 +2708,11 @@ mod tests {
                 Locale::EnUs,
             );
             assert!(
-                !view.router.targets().iter().any(|(_, a)| matches!(
-                    a,
-                    super::CanvasAction::SetBackdropStrengthTrack(_)
-                )),
+                !view
+                    .router
+                    .targets()
+                    .iter()
+                    .any(|(_, a)| matches!(a, super::CanvasAction::SetBackdropStrengthTrack(_))),
                 "BackdropPreferenceKind::None must hide backdrop_strength slider"
             );
         }
@@ -2664,10 +2728,11 @@ mod tests {
                 Locale::EnUs,
             );
             assert!(
-                !view.router.targets().iter().any(|(_, a)| matches!(
-                    a,
-                    super::CanvasAction::SetBackdropStrengthTrack(_)
-                )),
+                !view
+                    .router
+                    .targets()
+                    .iter()
+                    .any(|(_, a)| matches!(a, super::CanvasAction::SetBackdropStrengthTrack(_))),
                 "HighContrast theme must hide backdrop_strength slider"
             );
         }
@@ -2708,7 +2773,79 @@ mod tests {
         });
         assert_eq!(rt.backdrop(), Some(WindowBackdropMaterial::Acrylic));
         assert!((rt.backdrop_strength() - 0.42).abs() < 1e-6);
-        assert_eq!(rt.app().ui_context().backdrop(), BackdropPreference::Acrylic);
+        assert_eq!(
+            rt.app().ui_context().backdrop(),
+            BackdropPreference::Acrylic
+        );
         assert!((rt.app().ui_context().backdrop_strength() - 0.42).abs() < 1e-6);
+    }
+
+    #[test]
+    fn backdrop_strength_slider_continuous_drag_emits_live_preview_events() {
+        use unbound_theme::{BackdropPreferenceKind, BackgroundMode, ThemePreference};
+
+        let mut view = SettingsCanvasView::with_defaults();
+        view.view_state
+            .navigate_to(BuiltinSettingsModule::Background, None);
+        view.state.background.mode = BackgroundMode::FollowDesktop;
+        view.state.appearance.backdrop = BackdropPreferenceKind::Mica;
+        view.state.appearance.theme = ThemePreference::Dark;
+
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        let track_rect = {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 960.0),
+                Locale::EnUs,
+            );
+            view.router
+                .targets()
+                .iter()
+                .find_map(|(_, action)| match action {
+                    super::CanvasAction::SetBackdropStrengthTrack(r) => Some(*r),
+                    _ => None,
+                })
+                .expect("backdrop_strength slider track must be rendered")
+        };
+
+        // 1. 按下滑块轨道起点（约 25% 位置）立即捕获并产出首次事件。
+        let start_x = track_rect.origin.x + track_rect.size.x * 0.25;
+        let down_events = view.handle_pointer_down(Vec2::new(start_x, track_rect.center().y));
+        assert!(view.is_dragging_slider());
+        assert_eq!(down_events.len(), 1);
+        let first_val = view.state.appearance.effective_backdrop_strength();
+        assert!((first_val - 0.25).abs() <= 0.02);
+
+        // 2. 连续拖动至 75%（即使纵坐标移出轨道外，捕获态仍持续追踪并逐帧发事件）。
+        let drag_x = track_rect.origin.x + track_rect.size.x * 0.75;
+        let (needs_redraw, move_events) =
+            view.handle_pointer_move(Vec2::new(drag_x, track_rect.origin.y + 120.0));
+        assert!(needs_redraw);
+        assert_eq!(move_events.len(), 1);
+        assert!(
+            matches!(move_events[0], SettingsEvent::BackdropStrengthChanged(v) if (v - 0.75).abs() <= 0.02)
+        );
+
+        // 3. 同一横坐标下仅纵坐标微移应去重不重复发射事件。
+        let (_, dup_events) =
+            view.handle_pointer_move(Vec2::new(drag_x, track_rect.origin.y + 140.0));
+        assert!(dup_events.is_empty());
+
+        // 4. 拖出轨道左边界应安全钳制到 0.0。
+        let (clamp_redraw, clamp_events) =
+            view.handle_pointer_move(Vec2::new(track_rect.origin.x - 40.0, track_rect.center().y));
+        assert!(clamp_redraw);
+        assert_eq!(clamp_events.len(), 1);
+        assert!((view.state.appearance.effective_backdrop_strength() - 0.0).abs() < 1e-6);
+
+        // 5. 抬起释放捕获，后续移动不再发射滑块事件。
+        assert!(view.handle_pointer_up());
+        assert!(!view.is_dragging_slider());
+        let (_, post_up_events) = view.handle_pointer_move(track_rect.center());
+        assert!(post_up_events.is_empty());
     }
 }

@@ -401,7 +401,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             locale.pick("STRENGTH", "后景强度"),
             format!(
                 "{}% · α={clear_alpha:.2} / op={self_drawn_opacity:.2}",
-                (strength * 100.0).round() as u32
+                (strength * 100.0).round().clamp(0.0, 100.0) as u32
             ),
             false,
         ),

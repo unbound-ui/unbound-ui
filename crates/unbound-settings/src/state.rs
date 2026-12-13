@@ -99,18 +99,7 @@ pub enum AccentMode {
 
 pub use unbound_theme::BackdropPreferenceKind;
 
-/// 默认后景效果强度（`1.0`，表示 `100%` 标准后景材质混合强度）。
-pub const DEFAULT_BACKDROP_STRENGTH: f32 = 1.0;
-
-/// 规范化后景效果强度：非有限值（`NaN` / `±inf`）回退默认 `1.0`，其余钳制到 `0.0..=1.0`。
-#[must_use]
-pub fn sanitize_backdrop_strength(strength: f32) -> f32 {
-    if strength.is_finite() {
-        strength.clamp(0.0, 1.0)
-    } else {
-        DEFAULT_BACKDROP_STRENGTH
-    }
-}
+pub use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
 
 /// Serde 默认值辅助函数：旧版 JSON 缺失 `backdrop_strength` 字段时回退 `1.0`。
 const fn default_backdrop_strength() -> f32 {

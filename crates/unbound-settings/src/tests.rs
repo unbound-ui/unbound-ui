@@ -322,6 +322,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             accent_mode: AccentMode::Brand(AccentBrand::Violet),
             recent_accent_colors: vec![0x00_78D4, 0xE8_1123],
             backdrop: BackdropPreferenceKind::Tabbed,
+            backdrop_strength: 0.65,
             show_accent_on_title_bar: true,
             corner: unbound_theme::CornerSettings::default(),
         },
@@ -3313,7 +3314,6 @@ fn bilingual_search_hits_backdrop_strength_item() {
         ("mica strength", Locale::EnUs),
         ("intensity", Locale::EnUs),
         ("后景效果强度", Locale::ZhCn),
-        ("强度", Locale::ZhCn),
         ("强弱", Locale::ZhCn),
         ("云母 强度", Locale::ZhCn),
     ] {
@@ -3328,6 +3328,16 @@ fn bilingual_search_hits_backdrop_strength_item() {
             SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
         );
     }
+
+    // 泛化词「强度」同时匹配「模糊强度」与「后景效果强度」，验证必中且归属背景模块。
+    let generic_hits = SettingsSearchIndex::search(&registry, "强度", Locale::ZhCn, 10);
+    assert!(
+        generic_hits.iter().any(|hit| {
+            hit.item_id == "appearance.backdrop_strength"
+                && hit.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
+        }),
+        "query 强度 must hit appearance.backdrop_strength under Background module"
+    );
 }
 
 #[test]
@@ -3359,8 +3369,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
             let mut view_state = SettingsViewState::new();
-            view_state.active_module =
-                SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
+            view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
             BackdropStrengthSliderState {
                 settings: self.initial.clone(),
                 view_state,
@@ -3528,4 +3537,28 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
         "backdrop strength slider must be hidden outside FollowDesktop mode"
     );
     assert!((rt_pic.state().settings.appearance.backdrop_strength - 0.55).abs() < 1e-6);
+}
+
+#[test]
+fn settings_action_decoder_identifies_draggable_controls_and_excludes_buttons() {
+    use super::view::{
+        SETTINGS_ACCENT_COLOR_PICKER_KEY, SETTINGS_SELECT_BACKDROP_KEY,
+        SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
+        SETTINGS_THEME_CARD_DARK_KEY, SettingsActionDecoder,
+    };
+    assert!(SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY
+    ));
+    assert!(SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_SLIDER_CORNER_N_KEY
+    ));
+    assert!(SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_ACCENT_COLOR_PICKER_KEY
+    ));
+    assert!(!SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_SELECT_BACKDROP_KEY
+    ));
+    assert!(!SettingsActionDecoder::is_draggable_control_key(
+        SETTINGS_THEME_CARD_DARK_KEY
+    ));
 }
