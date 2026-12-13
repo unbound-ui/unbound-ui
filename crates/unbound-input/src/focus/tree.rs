@@ -8,8 +8,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::types::{
-    FocusId, FocusNode, FocusScope, RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode,
-    TextInputMode,
+    ActivationPolicy, FocusId, FocusNode, FocusScope, RovingActivation, RovingOrientation,
+    RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
 };
 
 /// FNV-1a 64-bit 偏移基值，用于增量拓扑指纹计算。
@@ -917,24 +917,45 @@ impl FocusTree {
         let flags = nav_bits
             | (u64::from(scope.is_landmark) << 2)
             | (u64::from(scope.self_focusable) << 3)
-            | (u64::from(scope.enabled) << 4);
+            | (u64::from(scope.enabled) << 4)
+            | (u64::from(scope.key_capture.bits()) << 5);
         self.mix_u64(flags);
         match scope.roving {
             None => self.mix_u64(0),
-            Some(RovingPolicy::Linear { orientation, wrap }) => {
+            Some(RovingPolicy::Linear {
+                orientation,
+                wrap,
+                activation,
+            }) => {
                 let orient_bits = match orientation {
                     RovingOrientation::Horizontal => 1_u64,
                     RovingOrientation::Vertical => 2_u64,
                     RovingOrientation::Both => 3_u64,
                 };
-                self.mix_u64((1 << 8) | (orient_bits << 1) | u64::from(wrap));
+                let act_bit = match activation {
+                    RovingActivation::ManualActivate => 0_u64,
+                    RovingActivation::FollowFocus => 1_u64,
+                };
+                self.mix_u64((1 << 8) | (act_bit << 4) | (orient_bits << 1) | u64::from(wrap));
             }
-            Some(RovingPolicy::Grid { columns, wrap }) => {
-                self.mix_u64((2 << 8) | u64::from(wrap));
+            Some(RovingPolicy::Grid {
+                columns,
+                wrap,
+                activation,
+            }) => {
+                let act_bit = match activation {
+                    RovingActivation::ManualActivate => 0_u64,
+                    RovingActivation::FollowFocus => 1_u64,
+                };
+                self.mix_u64((2 << 8) | (act_bit << 4) | u64::from(wrap));
                 self.mix_u64(columns as u64);
             }
-            Some(RovingPolicy::Tree { wrap }) => {
-                self.mix_u64((3 << 8) | u64::from(wrap));
+            Some(RovingPolicy::Tree { wrap, activation }) => {
+                let act_bit = match activation {
+                    RovingActivation::ManualActivate => 0_u64,
+                    RovingActivation::FollowFocus => 1_u64,
+                };
+                self.mix_u64((3 << 8) | (act_bit << 4) | u64::from(wrap));
             }
         }
     }
@@ -947,10 +968,18 @@ impl FocusTree {
             TextInputMode::None => 0_u64,
             TextInputMode::Active { ime_allowed, .. } => 1_u64 | (u64::from(ime_allowed) << 1),
         };
+        let activation_bits = match node.activation {
+            ActivationPolicy::None => 0_u64,
+            ActivationPolicy::Button => 1_u64,
+            ActivationPolicy::Toggle => 2_u64,
+            ActivationPolicy::Link => 3_u64,
+            ActivationPolicy::Custom => 4_u64,
+        };
         let flags = u64::from(node.tab_stop)
             | (u64::from(node.enabled) << 1)
             | (u64::from(node.focusable_when_disabled) << 2)
-            | (text_bits << 3);
+            | (text_bits << 3)
+            | (activation_bits << 5);
         self.mix_u64(flags);
     }
 }
