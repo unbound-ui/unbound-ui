@@ -5,6 +5,7 @@
 //! 1. [`KeyArbitrationDecision::EngineDebugAndTransient`]（引擎调试热键、拖拽/框选/AutoScroll `Esc` 取消、快捷键录制态）
 //! 2. [`KeyArbitrationDecision::ImeComposition`]（IME 组合预编辑态，独占 `Esc`/`Enter`/方向键/字符键）
 //! 3. [`KeyArbitrationDecision::TextEditAndFocusedBubble`]（文本编辑保护态与聚焦节点 → 祖先 `FocusScope` 冒泡）
+//! 3.5. [`KeyArbitrationDecision::ScopeKeyCapture`]（祖先 `FocusScope` `KeyCapturePolicy` 作用域按键让渡）
 //! 4. [`KeyArbitrationDecision::FrameworkNavAndOverlayEscape`]（L1 框架托管导航：`Tab`/`F6`/`Roving`/`ContextMenu` 与 3 段浮层 `Esc`）
 //! 5. [`KeyArbitrationDecision::ScopedAndGlobalShortcuts`]（沿 `FocusScope` 祖先链由内向外匹配局部快捷键 → 全局快捷键）
 //! 6. [`KeyArbitrationDecision::UnfocusedFallbackBroadcast`]（无焦点兜底广播，受模态/浮层阻断约束）
@@ -29,6 +30,8 @@ pub struct InputArbiterSnapshot {
     pub text_input_active: bool,
     /// 第 3 级：当前是否存在可冒泡的逻辑聚焦节点。
     pub has_focused_node: bool,
+    /// 第 3.5 级：当前焦点（或活跃窗口）祖先 `FocusScope` 链是否命中 `KeyCapturePolicy` 让渡。
+    pub scope_key_capture_active: bool,
     /// 第 4 级：是否存在活跃模态陷阱。
     pub modal_active: bool,
     /// 第 4 级：是否存在可按 `Esc` 关闭的临时浮层（或 OSD）。
@@ -48,6 +51,8 @@ pub enum KeyArbitrationDecision {
     ImeComposition,
     /// 第 3 级：文本编辑保护与聚焦节点冒泡层。
     TextEditAndFocusedBubble,
+    /// 第 3.5 级：祖先 `FocusScope` `KeyCapturePolicy` 作用域按键让渡层。
+    ScopeKeyCapture,
     /// 第 4 级：L1 框架托管导航与浮层 `Esc` 层。
     FrameworkNavAndOverlayEscape,
     /// 第 5 级：作用域局部快捷键 → 全局快捷键层。
@@ -66,10 +71,11 @@ impl KeyArbitrationDecision {
             Self::EngineDebugAndTransient => 0,
             Self::ImeComposition => 1,
             Self::TextEditAndFocusedBubble => 2,
-            Self::FrameworkNavAndOverlayEscape => 3,
-            Self::ScopedAndGlobalShortcuts => 4,
-            Self::UnfocusedFallbackBroadcast => 5,
-            Self::Blocked => 6,
+            Self::ScopeKeyCapture => 3,
+            Self::FrameworkNavAndOverlayEscape => 4,
+            Self::ScopedAndGlobalShortcuts => 5,
+            Self::UnfocusedFallbackBroadcast => 6,
+            Self::Blocked => 7,
         }
     }
 }
@@ -200,6 +206,38 @@ impl InputArbiter {
         }
     }
 
+    /// 判断按键是否满足 Step 3.5 `KeyCapturePolicy::CAPTURE_ARROWS`（不含 `Ctrl`/`Alt`/`Meta`）。
+    #[must_use]
+    pub const fn is_arrow_capture_key(key: AppKey, modifiers: Modifiers) -> bool {
+        if modifiers.ctrl || modifiers.alt || modifiers.meta {
+            return false;
+        }
+        matches!(
+            key,
+            AppKey::Left | AppKey::Right | AppKey::Up | AppKey::Down
+        )
+    }
+
+    /// 判断按键是否满足 Step 3.5 `KeyCapturePolicy::TYPE_TO_FILTER` 严格门控：
+    /// 仅在 `TextInputMode::None`、`!ime_preedit_active` 且无 `Ctrl`/`Alt`/`Meta` 时匹配可打印字符。
+    #[must_use]
+    pub const fn is_type_to_filter_key(
+        key: AppKey,
+        modifiers: Modifiers,
+        text_input_active: bool,
+        ime_preedit_active: bool,
+    ) -> bool {
+        if text_input_active
+            || ime_preedit_active
+            || modifiers.ctrl
+            || modifiers.alt
+            || modifiers.meta
+        {
+            return false;
+        }
+        matches!(key, AppKey::Character(ch) if !ch.is_control())
+    }
+
     /// 依据 6 级确定性全序规则判定本次键盘事件的首个命中阶段。
     #[must_use]
     pub const fn resolve_key(
@@ -223,6 +261,11 @@ impl InputArbiter {
         // 第 3 级：文本编辑保护与聚焦节点冒泡。
         if snapshot.has_focused_node {
             return KeyArbitrationDecision::TextEditAndFocusedBubble;
+        }
+
+        // 第 3.5 级：祖先 FocusScope 按键捕获让渡。
+        if snapshot.scope_key_capture_active {
+            return KeyArbitrationDecision::ScopeKeyCapture;
         }
 
         // 第 4 级：L1 框架托管导航与浮层 Esc。
@@ -277,6 +320,7 @@ mod tests {
             ime_preedit_active: true,
             text_input_active: true,
             has_focused_node: true,
+            scope_key_capture_active: true,
             modal_active: false,
             escape_dismissible_overlay: true,
             shortcuts_active: true,
@@ -310,9 +354,16 @@ mod tests {
             KeyArbitrationDecision::TextEditAndFocusedBubble
         );
 
-        // 第 4 级：无聚焦节点时，L1 框架导航与浮层 Esc 接管。
+        // 第 3.5 级：作用域按键让渡先于第 4 级框架导航。
         snap.has_focused_node = false;
         snap.text_input_active = false;
+        assert_eq!(
+            InputArbiter::resolve_key(&snap, AppKey::Tab, mods),
+            KeyArbitrationDecision::ScopeKeyCapture
+        );
+
+        // 第 4 级：无聚焦节点且未命中让渡时，L1 框架导航与浮层 Esc 接管。
+        snap.scope_key_capture_active = false;
         assert_eq!(
             InputArbiter::resolve_key(&snap, AppKey::Tab, mods),
             KeyArbitrationDecision::FrameworkNavAndOverlayEscape
