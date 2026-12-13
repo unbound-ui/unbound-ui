@@ -267,6 +267,8 @@ pub struct GalleryApp {
     /// 整窗云母背板（壁纸派生；默认启用，Win11 的层次依赖它）。
     pub mica: unbound_app::MicaBackdrop,
     pub scene: gallery::Gallery,
+    /// 当前帧表面材质解析上下文（与运行时 `SceneCollector` 同步，ADR-0085）。
+    pub(crate) surface_context: unbound_widgets::SurfaceContext,
     pub labels: Labels,
     pub layout: ShellLayout,
     /// 上次重建产生的焦点顺序。
@@ -521,6 +523,7 @@ impl GalleryApp {
             state,
             mica: unbound_app::MicaBackdrop::new(),
             scene: gallery::Gallery::new(),
+            surface_context: unbound_widgets::SurfaceContext::default(),
             labels,
             layout,
             focus_order: Vec::new(),
@@ -1875,6 +1878,7 @@ impl GalleryApp {
         search_desc.rect = layout.search;
         let GalleryApp {
             scene,
+            surface_context,
             labels,
             state,
             nav_view,
@@ -1910,6 +1914,7 @@ impl GalleryApp {
             pixel_snap,
         )
         .with_high_contrast(high_contrast)
+        .with_surface_context(*surface_context)
         .with_focus_visible(inter.focus_visible);
         if let Some(icon_atlas) = shared_icon_atlas {
             canvas = canvas.with_shared_icon_atlas(icon_atlas);
@@ -6980,20 +6985,20 @@ fn draw_navigation_view_pane(
         ..Default::default()
     };
 
-    let clip_rect = nav_layout.overlay_rect.unwrap_or(nav_layout.pane_rect);
+    // Overlay 浮层态（`overlay_rect.is_some()`）不施加外框裁剪，以免切掉 `SurfaceChrome::panel` 的外扩阴影。
+    let clip_rect = nav_layout.pane_rect;
     let has_flyout = nav_layout.flyout_rect.is_some();
-    let base_prim = canvas.span_start();
-    if !has_flyout && clip_rect.width() > 0.0 && clip_rect.height() > 0.0 {
-        canvas.begin_clip(clip_rect);
-        canvas.widget_output(WidgetCatalogId::NavigationView, 0, &pane_out);
-        canvas.end_clip();
-    } else {
-        canvas.widget_output(WidgetCatalogId::NavigationView, 0, &pane_out);
-    }
-    // `SurfaceChrome` 解析后的底板图元会被前置到 `pane_out.primitives` 之前，
-    // 记录按行精确跨度时须跳过前置表面图元偏移，避免 Overlay 态行跨度错位。
-    let prim_offset = (canvas.span_start() - base_prim).saturating_sub(pane_out.primitives.len());
-    let prim_base = base_prim + prim_offset;
+    let is_overlay = nav_layout.overlay_rect.is_some();
+    let prim_base =
+        if !has_flyout && !is_overlay && clip_rect.width() > 0.0 && clip_rect.height() > 0.0 {
+            canvas.begin_clip(clip_rect);
+            let base =
+                canvas.widget_output_with_prim_start(WidgetCatalogId::NavigationView, 0, &pane_out);
+            canvas.end_clip();
+            base
+        } else {
+            canvas.widget_output_with_prim_start(WidgetCatalogId::NavigationView, 0, &pane_out)
+        };
     // 按行记录精确的图元跨度 `[start, end)`，确保悬停单行导航项时的脏切片归因于该行自身。
     // 焦点环已迁移至声明式 Focus Adorner，各行跨度由相邻导航行起始图元界定。
     let mut cursor = 0usize;

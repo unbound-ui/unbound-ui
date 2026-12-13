@@ -4586,6 +4586,21 @@ mod tests {
         compact_closed_col.push(92, compact_closed_out.output);
         assert!(compact_closed_col.backdrops.is_empty());
 
+        // 2.5 Top 顶部导航条（非 Overlay）：按 ADR-0026 保持透明以透出窗口级 Mica，不发射 SurfaceChrome::panel
+        let top_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1200.0, 720.0), items.clone())
+            .pane_display_mode(NavigationViewPaneDisplayMode::Top);
+        let mut top_state = NavigationViewState::from_desc(&top_desc);
+        top_state.set_animations_enabled(false, &top_desc);
+        let top_out =
+            emit_navigation_view(94, &top_desc, ControlState::default(), &top_state, &mut ctx);
+        assert!(top_out.backdrop.is_none());
+        assert!(top_out.output.surfaces.is_empty());
+
+        let mut top_col = crate::SceneCollector::new(0);
+        top_col.set_surface_context(crate::SurfaceContext::default());
+        top_col.push(94, top_out.output);
+        assert!(top_col.backdrops.is_empty());
+
         // 3. Left 常驻侧栏显式传入 surface_override：按调用方覆写发射 SurfaceRole::Panel
         let override_desc = left_desc
             .clone()

@@ -134,6 +134,8 @@ pub struct Canvas<'a> {
     snap: bool,
     /// 当前是否启用高对比度主题（透传至 `IconEmitContext::with_high_contrast`）。
     high_contrast: bool,
+    /// 当前帧表面材质解析上下文（透传至 `SurfaceChrome::resolve`，ADR-0085）。
+    surface_context: unbound_widgets::SurfaceContext,
     static_ids: u64,
     /// 每个控件拥有的图元范围。
     node_spans: FxHashMap<u64, (u32, u32)>,
@@ -192,6 +194,7 @@ impl<'a> Canvas<'a> {
             scale: scale.max(0.25),
             snap,
             high_contrast: false,
+            surface_context: unbound_widgets::SurfaceContext::default(),
             static_ids: 0,
             node_spans: FxHashMap::default(),
             emitted_widgets: FxHashSet::default(),
@@ -202,6 +205,13 @@ impl<'a> Canvas<'a> {
     #[must_use]
     pub fn with_shared_icon_atlas(mut self, icon_atlas: &'a mut unbound_icons::IconAtlas) -> Self {
         self.shared_icon_atlas = Some(icon_atlas);
+        self
+    }
+
+    /// 设置当前帧表面材质解析上下文（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_context(mut self, ctx: unbound_widgets::SurfaceContext) -> Self {
+        self.surface_context = ctx;
         self
     }
 
@@ -843,6 +853,11 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn control_output(&mut self, node: u64, output: &WidgetOutput) {
+        let _ = self.control_output_with_prim_start(node, output);
+    }
+
+    /// 发射控件输出并返回 `output.primitives` 在场景图元表中的真实起始索引（跳过前置 `surfaces`，不含尾部 `icons`）。
+    pub fn control_output_with_prim_start(&mut self, node: u64, output: &WidgetOutput) -> usize {
         let start = self.scene.primitives.len();
         let payload_base = self.scene.payloads.len() as u32;
         let outer_clip_idx = self.clip_index();
@@ -862,6 +877,34 @@ impl<'a> Canvas<'a> {
             }
             Some(base)
         };
+        // 按与 `SceneCollector::push_with_owner` 一致的顺序前置解析 `output.surfaces`，
+        // 将解析出的底板图元写入 `scene.primitives` 并将背板模糊请求记录到 `scene.backdrops`。
+        if !output.surfaces.is_empty() {
+            for mut chrome in output.surfaces.iter().copied() {
+                if chrome.node == 0 {
+                    chrome.node = node;
+                }
+                let resolved = chrome.resolve(self.surface_context);
+                let mut first_surface_z = None;
+                for mut primitive in resolved.primitives {
+                    let prim_z = self.next_z();
+                    if first_surface_z.is_none() {
+                        first_surface_z = Some(prim_z);
+                    }
+                    primitive.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(prim_z, primitive.opacity());
+                    if primitive.clip_idx == CLIP_NONE {
+                        primitive.clip_idx = outer_clip_idx;
+                    }
+                    self.scene.primitives.push(primitive);
+                }
+                if let Some(mut backdrop) = resolved.backdrop {
+                    backdrop.z = first_surface_z.unwrap_or(self.z);
+                    self.scene.backdrops.push(backdrop);
+                }
+            }
+        }
+        let primitives_start = self.scene.primitives.len();
         for mut primitive in output.primitives.iter().copied() {
             primitive.z_and_opacity =
                 GpuPrimitiveInstance::pack_z_opacity(self.next_z(), primitive.opacity());
@@ -1050,6 +1093,7 @@ impl<'a> Canvas<'a> {
         if let Some(spec) = output.focus_visual {
             self.focus_visuals.push(spec);
         }
+        primitives_start
     }
 
     /// 绘制真实组件的输出并记录其发射器已运行。
@@ -1059,8 +1103,18 @@ impl<'a> Canvas<'a> {
     /// 确实运行了真实的 `unbound-widgets` 发射器而非手绘替身。
     ///
     pub fn widget_output(&mut self, id: WidgetCatalogId, node: u64, output: &WidgetOutput) {
+        let _ = self.widget_output_with_prim_start(id, node, output);
+    }
+
+    /// 绘制真实组件输出并返回 `output.primitives` 写入前的真实起始索引（跳过前置 `surfaces`，不含尾部 `icons`）。
+    pub fn widget_output_with_prim_start(
+        &mut self,
+        id: WidgetCatalogId,
+        node: u64,
+        output: &WidgetOutput,
+    ) -> usize {
         self.emitted_widgets.insert(id);
-        self.control_output(node, output);
+        self.control_output_with_prim_start(node, output)
     }
 
     /// 本帧实际运行的真实组件发射器。
