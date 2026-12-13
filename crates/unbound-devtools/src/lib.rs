@@ -24,6 +24,7 @@ use unbound_gpu::data::ImageChannelMask;
 use unbound_gpu::{GpuVramInventorySnapshot, TlsfTopologySnapshot, VramCategory, VramSubItem};
 use unbound_math::{Rect, Vec2};
 use unbound_text::ansi::AnsiSpan;
+use unbound_text::search::{SearchField, SearchMatcher};
 
 use unbound_widgets::performance_monitor::{
     CpuStageTiming, FrameCaptureSnapshot, GpuStageTiming, PerformanceRecordingSummary, RamLedger,
@@ -3750,7 +3751,7 @@ impl DevToolsState {
         }
     }
 
-    /// 使用调用方预小写的搜索词判断单条控制台日志是否通过过滤条件（避免热路径逐条重复分配）。
+    /// 使用调用方预处理后的搜索词判断单条控制台日志是否通过过滤条件（统一走 `SearchMatcher`，支持中英文、全拼、双拼与首字母）。
     #[must_use]
     pub fn console_matches_entry_with_query(
         &self,
@@ -3763,11 +3764,15 @@ impl DevToolsState {
         if !self.console_source_filter.matches(entry.source) {
             return false;
         }
-        let Some(q_lower) = query_lower else {
+        let Some(query) = query_lower.map(str::trim).filter(|q| !q.is_empty()) else {
             return true;
         };
-        entry.plain_text.to_ascii_lowercase().contains(q_lower)
-            || entry.target.to_ascii_lowercase().contains(q_lower)
+        let matcher = SearchMatcher::new();
+        let fields = [
+            SearchField::new(&entry.plain_text, 100),
+            SearchField::new(&entry.target, 80),
+        ];
+        matcher.match_fields(&fields, query).is_some()
     }
 
     /// 判断单条控制台日志是否通过当前的级别、来源与搜索词过滤条件。
@@ -3921,11 +3926,11 @@ impl DevToolsState {
         if trimmed.is_empty() {
             return Vec::new();
         }
-        let needle = trimmed.to_lowercase();
+        let matcher = SearchMatcher::new();
         nodes
             .iter()
             .enumerate()
-            .filter_map(|(idx, node)| node_matches_query(node, &needle).then_some(idx))
+            .filter_map(|(idx, node)| node_matches_query(&matcher, node, trimmed).then_some(idx))
             .collect()
     }
 
@@ -5024,9 +5029,9 @@ impl DevToolsState {
     }
 }
 
-/// 有搜索词时忽略大小写匹配 `tag` / `label` / `display_name` / `semantic_id` / `#key`，并保留全部祖先路径，返回原始下标。
+/// 有搜索词时通过 `SearchMatcher` 匹配 `tag` / `label` / `display_name` / `semantic_id` / `#key`，并保留全部祖先路径，返回原始下标。
 fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> Vec<usize> {
-    let needle = trimmed_query.to_lowercase();
+    let matcher = SearchMatcher::new();
     let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
     for node in nodes {
         parent_map.insert(node.key, node.parent_key);
@@ -5034,7 +5039,7 @@ fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> 
 
     let mut visible_keys: FxHashSet<u64> = FxHashSet::default();
     for node in nodes {
-        if node_matches_query(node, &needle) {
+        if node_matches_query(&matcher, node, trimmed_query) {
             visible_keys.insert(node.key);
             let mut ancestor = node.parent_key;
             let mut guard = 0usize;
@@ -5055,26 +5060,17 @@ fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> 
         .collect()
 }
 
-/// 判断单个节点是否匹配小写化后的搜索词（支持 `tag`、`label`、`display_name`、`semantic_id` 与 `#key`）。
-fn node_matches_query(node: &DevToolsNodeItem, needle_lower: &str) -> bool {
-    if node.tag.to_lowercase().contains(needle_lower) {
-        return true;
-    }
-    if node.label.to_lowercase().contains(needle_lower) {
-        return true;
-    }
-    if let Some(display_name) = node.display_name.as_deref() {
-        if display_name.to_lowercase().contains(needle_lower) {
-            return true;
-        }
-    }
-    if let Some(semantic_id) = node.semantic_id.as_deref() {
-        if semantic_id.to_lowercase().contains(needle_lower) {
-            return true;
-        }
-    }
+/// 判断单个节点是否通过 `SearchMatcher` 命中搜索词（支持 `tag`、`label`、`display_name`、`semantic_id` 与 `#key`）。
+fn node_matches_query(matcher: &SearchMatcher, node: &DevToolsNodeItem, query: &str) -> bool {
     let key_tag = format!("#{}", node.key);
-    key_tag.contains(needle_lower)
+    let fields = [
+        SearchField::new(&node.tag, 100),
+        SearchField::new(&node.label, 100),
+        SearchField::new(node.display_name.as_deref().unwrap_or(""), 90),
+        SearchField::new(node.semantic_id.as_deref().unwrap_or(""), 80),
+        SearchField::new(&key_tag, 60),
+    ];
+    matcher.match_fields(&fields, query).is_some()
 }
 
 /// 沿 `parent_key` 向上收集从根节点到 `selected_key` 的祖先链（返回 `nodes` 下标顺序：根 -> 选中节点）。
