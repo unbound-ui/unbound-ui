@@ -924,6 +924,7 @@ impl<A: Application> WindowContext<A> {
         self.runtime
             .asset_hub_mut()
             .set_tile_atlas_gpu_backed(false);
+        self.runtime.asset_hub_mut().set_gpu_device_luid(None);
         // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
         self.theme_driver.invalidate_uploaded();
         // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
@@ -5234,6 +5235,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
         ctx.runtime
             .asset_hub_mut()
+            .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
+        ctx.runtime
+            .asset_hub_mut()
             .set_video_upload_tier(renderer.video_upload_capabilities().active_tier);
         ctx.swapchain = Some(swapchain);
         ctx.surface = Some(surface);
@@ -5487,6 +5491,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
         ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        ctx.runtime
+            .asset_hub_mut()
+            .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
         ctx.swapchain = Some(swapchain);
         if self.video_zero_copy_demoted {
             renderer.demote_video_upload_to_async_staging();

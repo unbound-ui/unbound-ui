@@ -1237,6 +1237,24 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         needs_redraw = true;
                     }
                 }
+                TileAtlasOp::BlitCellFromExternal {
+                    page_id,
+                    cell_index,
+                    source,
+                } => {
+                    if let Err(error) = renderer
+                        .stage_tile_atlas_cell_blit_from_external(page_id, cell_index, source)
+                    {
+                        eprintln!(
+                            "[unbound-app] Could not stage external tile atlas blit for cell {cell_index} on page {page_id}: {error:?}"
+                        );
+                    } else {
+                        needs_redraw = true;
+                    }
+                }
+                TileAtlasOp::EvictExternalHeaps { keys } => {
+                    let _ = renderer.evict_external_heaps(&keys);
+                }
                 TileAtlasOp::DestroyPage { page_id } => {
                     if let Err(error) = renderer.destroy_tile_atlas_page(page_id) {
                         eprintln!(
@@ -1275,6 +1293,7 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         self.runtime
             .asset_hub_mut()
             .set_tile_atlas_gpu_backed(false);
+        self.runtime.asset_hub_mut().set_gpu_device_luid(None);
         let renderer = self.renderer.take();
         let swapchain = swapchain.take();
         let surface = surface.take();

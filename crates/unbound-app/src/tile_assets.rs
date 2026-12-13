@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use unbound_gpu::device::GpuError;
+use unbound_gpu::inspector::ExternalImageDesc;
 use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS};
 use unbound_gpu::tile_atlas::{
     DEFAULT_COLD_PAGE_RETAIN_FRAMES, TileAtlasAllocator, TileAtlasLayout, TileAtlasPagePreset,
@@ -92,6 +93,20 @@ pub enum TileAtlasOp {
         height: u32,
         /// 紧凑 RGBA8 像素字节（长度精确等于 `width * height * 4`）。
         rgba: Vec<u8>,
+    },
+    /// 通过统一轻量化采样着色器将外部显存纹理 GPU-to-GPU 直接写入指定图集格及 Halo（零 CPU 回读）。
+    BlitCellFromExternal {
+        /// 目标逻辑图集页编号。
+        page_id: u32,
+        /// 页内固定格索引。
+        cell_index: u32,
+        /// 外部共享显存图像描述。
+        source: ExternalImageDesc,
+    },
+    /// 显式驱逐指定 `heap_cache_key` 对应的外部共享显存缓存条目。
+    EvictExternalHeaps {
+        /// 待驱逐的外部堆缓存键列表。
+        keys: Vec<u64>,
     },
     /// 销毁已超龄空置的冷图集页并延迟释放其外部 Bindless 槽位。
     DestroyPage {
@@ -200,6 +215,10 @@ pub struct TileAtlasPool {
     pending_ops: Vec<TileAtlasOp>,
     evicted_handles: Vec<TileAtlasHandle>,
     eviction_count: u64,
+    /// 本池独立的单帧 CPU 字节上传预算节流器（默认 8 格/帧）。
+    upload_budget: TileUploadBudgetThrottler,
+    /// 本池独立的单帧 GPU-to-GPU Blit 预算节流器（默认 64 格/帧）。
+    gpu_blit_budget: TileUploadBudgetThrottler,
     dirty: bool,
 }
 
@@ -240,8 +259,95 @@ impl TileAtlasPool {
             pending_ops: Vec::new(),
             evicted_handles: Vec::new(),
             eviction_count: 0,
+            upload_budget: TileUploadBudgetThrottler::new(DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME),
+            gpu_blit_budget: TileUploadBudgetThrottler::new(DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME),
             dirty: false,
         }
+    }
+
+    /// 构造期配置本池单帧 CPU 字节上传预算上限（下限自动钳制为 `1`）。
+    #[must_use]
+    pub fn with_upload_budget_per_frame(mut self, budget: usize) -> Self {
+        self.upload_budget.set_budget_per_frame(budget);
+        self
+    }
+
+    /// 构造期配置本池单帧 GPU-to-GPU 采样写入预算上限（下限自动钳制为 `1`）。
+    #[must_use]
+    pub fn with_gpu_blit_budget_per_frame(mut self, budget: usize) -> Self {
+        self.gpu_blit_budget.set_budget_per_frame(budget);
+        self
+    }
+
+    /// 动态调整本池单帧 CPU 字节上传预算上限（下限自动钳制为 `1`）。
+    pub fn set_upload_budget_per_frame(&mut self, budget: usize) {
+        self.upload_budget.set_budget_per_frame(budget);
+    }
+
+    /// 动态调整本池单帧 GPU-to-GPU 采样写入预算上限（下限自动钳制为 `1`）。
+    pub fn set_gpu_blit_budget_per_frame(&mut self, budget: usize) {
+        self.gpu_blit_budget.set_budget_per_frame(budget);
+    }
+
+    /// 只读访问本池的 CPU 字节上传预算节流器。
+    #[inline]
+    #[must_use]
+    pub const fn upload_budget(&self) -> &TileUploadBudgetThrottler {
+        &self.upload_budget
+    }
+
+    /// 可变访问本池的 CPU 字节上传预算节流器。
+    #[inline]
+    pub fn upload_budget_mut(&mut self) -> &mut TileUploadBudgetThrottler {
+        &mut self.upload_budget
+    }
+
+    /// 只读访问本池的 GPU-to-GPU 采样写入预算节流器。
+    #[inline]
+    #[must_use]
+    pub const fn gpu_blit_budget(&self) -> &TileUploadBudgetThrottler {
+        &self.gpu_blit_budget
+    }
+
+    /// 可变访问本池的 GPU-to-GPU 采样写入预算节流器。
+    #[inline]
+    pub fn gpu_blit_budget_mut(&mut self) -> &mut TileUploadBudgetThrottler {
+        &mut self.gpu_blit_budget
+    }
+
+    /// 在帧初重置本池 CPU 上传与 GPU Blit 两路预算计数器。
+    pub fn begin_frame_budgets(&mut self) {
+        self.upload_budget.begin_frame();
+        self.gpu_blit_budget.begin_frame();
+    }
+
+    /// 按指定页预设重新配置本图集池几何规格（如切换至 [`TileAtlasPagePreset::Thumbnail128`]）。
+    ///
+    /// 若新布局与当前布局相同则无操作；若布局变更，会发出既有活跃页的 [`TileAtlasOp::DestroyPage`]
+    /// 并将既有驻留句柄回退为 `Evicted`，按新规格重新推导最大活跃页数上限。
+    pub fn reconfigure_preset(&mut self, preset: TileAtlasPagePreset) {
+        let new_layout = preset.to_layout();
+        if self.allocator.layout() == new_layout {
+            return;
+        }
+        let mut page_ids: Vec<u32> = self.page_slots.keys().copied().collect();
+        page_ids.sort_unstable();
+        self.pending_ops
+            .retain(|op| matches!(op, TileAtlasOp::EvictExternalHeaps { .. }));
+        for page_id in page_ids {
+            self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
+        }
+        self.page_slots.clear();
+        for (&handle, record) in &mut self.entries {
+            if record.status == TileRecordStatus::Resident {
+                record.status = TileRecordStatus::Evicted;
+                self.evicted_handles.push(handle);
+            }
+        }
+        let max_pages = max_pages_for_budget(new_layout, self.vram_budget_bytes);
+        let retain_frames = self.allocator.cold_page_retain_frames();
+        self.allocator = TileAtlasAllocator::new(new_layout, max_pages, retain_frames);
+        self.dirty = true;
     }
 
     /// 标记当前瓦片图集池是否已挂载真实 GPU 渲染器。
@@ -422,6 +528,158 @@ impl TileAtlasPool {
         self.apply_alloc_outcome(handle, content_width, content_height, outcome, rgba)
     }
 
+    /// 分配新句柄并入队一次外部显存纹理到满格图集的 GPU-to-GPU 采样写入任务（零 CPU 回读）。
+    ///
+    /// # Errors
+    /// 当外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn blit_tile_from_external(
+        &mut self,
+        source: ExternalImageDesc,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        let tile_px = self.allocator.layout().tile_px;
+        self.blit_tile_from_external_with_content_size(tile_px, tile_px, source)
+    }
+
+    /// 分配新句柄并入队一次外部显存纹理到指定内容尺寸图集格的 GPU-to-GPU 采样写入任务。
+    ///
+    /// # Errors
+    /// 当内容尺寸越界、外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn blit_tile_from_external_with_content_size(
+        &mut self,
+        content_width: u32,
+        content_height: u32,
+        source: ExternalImageDesc,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        let layout = self.allocator.layout();
+        if content_width == 0
+            || content_height == 0
+            || content_width > layout.tile_px
+            || content_height > layout.tile_px
+        {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile content size {content_width}x{content_height} must be in 1..={}",
+                layout.tile_px
+            )));
+        }
+        source
+            .validate()
+            .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+
+        let handle = TileAtlasHandle(self.next_handle_id);
+        self.next_handle_id = self.next_handle_id.wrapping_add(1).max(1);
+
+        let outcome = self.allocator.allocate_or_evict(handle)?;
+        self.apply_alloc_outcome_for_external_blit(
+            handle,
+            content_width,
+            content_height,
+            outcome,
+            source,
+        )?;
+        Ok(handle)
+    }
+
+    /// 使用外部显存纹理 GPU-to-GPU 原地覆写已有瓦片句柄；若句柄曾被淘汰则重新分配驻留。
+    ///
+    /// # Errors
+    /// 当句柄不存在、已释放、外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn update_tile_from_external(
+        &mut self,
+        handle: TileAtlasHandle,
+        source: ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        source
+            .validate()
+            .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+
+        let (content_width, content_height) = match self.entries.get(&handle) {
+            Some(record) if record.status != TileRecordStatus::Released => {
+                (record.content_width, record.content_height)
+            }
+            Some(_) => {
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas handle {} has already been released",
+                    handle.0
+                )));
+            }
+            None => {
+                return Err(GpuError::InvalidArgument(format!(
+                    "tile atlas handle {} does not exist",
+                    handle.0
+                )));
+            }
+        };
+
+        let outcome = self.allocator.allocate_or_evict(handle)?;
+        self.apply_alloc_outcome_for_external_blit(
+            handle,
+            content_width,
+            content_height,
+            outcome,
+            source,
+        )
+    }
+
+    /// 入队显式驱逐外部共享显存缓存键的操作，供窗口运行器在帧初转发给 GPU 渲染器。
+    pub fn evict_external_heaps(&mut self, keys: Vec<u64>) {
+        if keys.is_empty() {
+            return;
+        }
+        self.pending_ops
+            .push(TileAtlasOp::EvictExternalHeaps { keys });
+        self.dirty = true;
+    }
+
+    fn apply_alloc_outcome_for_external_blit(
+        &mut self,
+        handle: TileAtlasHandle,
+        content_width: u32,
+        content_height: u32,
+        outcome: unbound_gpu::tile_atlas::TileAllocOutcome<TileAtlasHandle>,
+        source: ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        let layout = self.allocator.layout();
+        if outcome.created_page {
+            self.pending_ops.push(TileAtlasOp::CreatePage {
+                page_id: outcome.location.page_id,
+                layout,
+                srgb: self.srgb,
+            });
+            let slot_state = if self.gpu_backed {
+                TilePageSlotState::Pending
+            } else {
+                TilePageSlotState::Ready(Self::fallback_page_slot(outcome.location.page_id))
+            };
+            self.page_slots.insert(outcome.location.page_id, slot_state);
+        }
+
+        if let Some(evicted_handle) = outcome.evicted {
+            if let Some(evicted_record) = self.entries.get_mut(&evicted_handle) {
+                evicted_record.status = TileRecordStatus::Evicted;
+            }
+            self.eviction_count = self.eviction_count.saturating_add(1);
+            self.evicted_handles.push(evicted_handle);
+        }
+
+        self.pending_ops.push(TileAtlasOp::BlitCellFromExternal {
+            page_id: outcome.location.page_id,
+            cell_index: outcome.location.cell_index,
+            source,
+        });
+
+        self.entries.insert(
+            handle,
+            TileRecord {
+                content_width,
+                content_height,
+                status: TileRecordStatus::Resident,
+            },
+        );
+        self.evicted_handles.retain(|h| *h != handle);
+        self.dirty = true;
+        Ok(())
+    }
+
     fn apply_alloc_outcome(
         &mut self,
         handle: TileAtlasHandle,
@@ -501,8 +759,10 @@ impl TileAtlasPool {
         true
     }
 
-    /// 推进一帧逻辑时钟并自动回收所有超龄空置的冷图集页，返回被回收的 `page_id` 列表。
+    /// 推进一帧逻辑时钟、重置单帧上传/GPU Blit 预算并自动回收所有超龄空置的冷图集页，
+    /// 返回被回收的 `page_id` 列表。
     pub fn advance_frame(&mut self) -> Vec<u32> {
+        self.begin_frame_budgets();
         let _ = self.allocator.advance_frame();
         let reclaimed = self.allocator.reclaim_cold_pages();
         for &page_id in &reclaimed {
@@ -719,8 +979,11 @@ impl TileAtlasPool {
     }
 }
 
-/// 默认单帧瓦片上传预算（常规显存下的基线值）。
+/// 默认单帧瓦片 CPU 字节上传预算（常规显存下的基线值）。
 pub const DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME: usize = 8;
+
+/// 默认单帧 GPU-to-GPU 外部采样写入预算（无 CPU 回读，单帧可安全批处理 64 格）。
+pub const DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME: usize = 64;
 
 /// 单帧瓦片上传预算节流器。
 ///
@@ -1004,5 +1267,80 @@ mod tests {
         assert_eq!(pool.tile_label(h0), Some("tile://thumb/0-renamed"));
         assert!(pool.release_tile(h0));
         assert_eq!(pool.tile_label(h0), None);
+    }
+
+    #[test]
+    fn thumbnail128_pool_preset_and_independent_budgets_work() {
+        let mut pool = TileAtlasPool::new(TileAtlasPagePreset::Thumbnail128)
+            .with_upload_budget_per_frame(12)
+            .with_gpu_blit_budget_per_frame(48);
+        assert_eq!(pool.layout().tile_px, 128);
+        assert_eq!(pool.layout().halo_px, 2);
+        assert_eq!(pool.layout().cell_px(), 132);
+        assert_eq!(pool.layout().grid_dim, 15);
+        assert_eq!(pool.layout().cells_per_page(), 225);
+        assert_eq!(pool.upload_budget().budget_per_frame(), 12);
+        assert_eq!(pool.gpu_blit_budget().budget_per_frame(), 48);
+
+        let default_pool = TileAtlasPool::default();
+        assert_eq!(
+            default_pool.layout(),
+            TileAtlasPagePreset::Standard2080.to_layout()
+        );
+        assert_eq!(
+            default_pool.upload_budget().budget_per_frame(),
+            DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME
+        );
+        assert_eq!(
+            default_pool.gpu_blit_budget().budget_per_frame(),
+            DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME
+        );
+
+        assert_eq!(pool.gpu_blit_budget_mut().try_consume_n(100), 48);
+        assert_eq!(pool.gpu_blit_budget().remaining_this_frame(), 0);
+        let _ = pool.advance_frame();
+        assert_eq!(pool.gpu_blit_budget().remaining_this_frame(), 48);
+
+        pool.reconfigure_preset(TileAtlasPagePreset::Standard2080);
+        assert_eq!(pool.layout().tile_px, 512);
+    }
+
+    #[test]
+    fn blit_tile_from_external_and_evict_heaps_emit_ops() {
+        let mut pool = TileAtlasPool::new(TileAtlasPagePreset::Thumbnail128);
+        let desc = ExternalImageDesc::from_format(
+            256,
+            256,
+            unbound_gpu::ExternalTextureFormat::Rgba8Unorm,
+            unbound_gpu::ExternalMemoryHandleKind::OpaqueWin32,
+            0x1234,
+            256 * 256 * 4,
+        )
+        .with_memory_offset(4096)
+        .with_heap_cache_key(99);
+
+        let h0 = pool
+            .blit_tile_from_external(desc)
+            .expect("blit tile from external should succeed");
+        assert!(pool.resolve(h0).is_some());
+        pool.evict_external_heaps(vec![99, 100]);
+
+        let ops = pool.take_ops();
+        assert_eq!(ops.len(), 3);
+        assert!(matches!(ops[0], TileAtlasOp::CreatePage { page_id: 0, .. }));
+        assert_eq!(
+            ops[1],
+            TileAtlasOp::BlitCellFromExternal {
+                page_id: 0,
+                cell_index: 0,
+                source: desc,
+            }
+        );
+        assert_eq!(
+            ops[2],
+            TileAtlasOp::EvictExternalHeaps {
+                keys: vec![99, 100],
+            }
+        );
     }
 }

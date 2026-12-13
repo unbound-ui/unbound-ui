@@ -1,0 +1,83 @@
+#version 460
+
+// ---------------------------------------------------------------------------
+// 统一轻量化外部纹理至固定格瓦片图集（TileAtlas）GPU-to-GPU 采样写入着色器。
+//
+// 一次 Compute Dispatch 覆盖单个物理格（`cell_px = tile_px + halo_px * 2`），
+// 对有效内容区采样源纹理并自动向四边 `halo_px` 钳边复制防渗色边距。
+// 通吃 RGBA / BGRA / BC1-BC7 / Depth（`DEPTH_BIT` + `NEAREST`）/ sRGB 等
+// 所有物理设备支持 `SAMPLED_IMAGE` 的 2D 格式，零 CPU 回读。
+// ---------------------------------------------------------------------------
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_src;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D u_dst_atlas;
+
+layout(push_constant) uniform TileAtlasBlitPush {
+    uint dst_x;
+    uint dst_y;
+    uint tile_px;
+    uint halo_px;
+    uint flags;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+} pc;
+
+// 深度纹理模式：取 R 通道深度值并灰度广播至 RGB，Alpha 置 1.0。
+const uint FLAG_IS_DEPTH    = 1u << 0;
+// 目标存储视图需要输出 sRGB 编码值（源纹理为硬件 sRGB 解码或目标页为 sRGB 语义）。
+const uint FLAG_ENCODE_SRGB = 1u << 1;
+// 垂直翻转采样 UV（适配坐标系差异）。
+const uint FLAG_FLIP_Y      = 1u << 2;
+
+float linear_to_srgb_ch(float c) {
+    float x = clamp(c, 0.0, 1.0);
+    if (x <= 0.0031308) {
+        return 12.92 * x;
+    }
+    return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+vec3 linear_to_srgb(vec3 linear_rgb) {
+    return vec3(
+        linear_to_srgb_ch(linear_rgb.r),
+        linear_to_srgb_ch(linear_rgb.g),
+        linear_to_srgb_ch(linear_rgb.b)
+    );
+}
+
+void main() {
+    uint cell_px = pc.tile_px + pc.halo_px * 2u;
+    uint gx = gl_GlobalInvocationID.x;
+    uint gy = gl_GlobalInvocationID.y;
+    if (gx >= cell_px || gy >= cell_px) {
+        return;
+    }
+
+    // 钳位至有效内容区 [0, tile_px - 1]，自然生成四边防渗色 Halo。
+    int cx = clamp(int(gx) - int(pc.halo_px), 0, int(pc.tile_px) - 1);
+    int cy = clamp(int(gy) - int(pc.halo_px), 0, int(pc.tile_px) - 1);
+    vec2 uv = (vec2(float(cx), float(cy)) + 0.5) / vec2(float(pc.tile_px));
+    if ((pc.flags & FLAG_FLIP_Y) != 0u) {
+        uv.y = 1.0 - uv.y;
+    }
+
+    vec4 color = textureLod(u_src, uv, 0.0);
+
+    if ((pc.flags & FLAG_IS_DEPTH) != 0u) {
+        float d = clamp(color.r, 0.0, 1.0);
+        color = vec4(d, d, d, 1.0);
+    }
+
+    if ((pc.flags & FLAG_ENCODE_SRGB) != 0u) {
+        color.rgb = linear_to_srgb(color.rgb);
+    }
+
+    imageStore(
+        u_dst_atlas,
+        ivec2(int(pc.dst_x + gx), int(pc.dst_y + gy)),
+        clamp(color, 0.0, 1.0)
+    );
+}

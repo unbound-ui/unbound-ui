@@ -11,7 +11,7 @@ use ash::vk;
 
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Gpu, GpuError, MemoryKind};
-use crate::inspector::ImportedExternalTexture;
+use crate::inspector::{ExternalHeapCache, HeapLeaseId, ImportedExternalTexture};
 use crate::pipeline::{
     EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureFilter, ExternalTextureSlots,
     MAX_RGBA_BINDLESS_SLOTS, Pipelines, TextureAddressMode,
@@ -409,19 +409,37 @@ impl ManagedExternalTexture {
     }
 }
 
-/// 托管的 Win32 零拷贝导入外部纹理资源包装（供延迟销毁队列回收）。
+/// 待在帧初命令缓冲区中录制的非阻塞外部导入纹理布局过渡记录。
+#[derive(Copy, Clone, Debug)]
+struct PendingImportedTransition {
+    image: vk::Image,
+    aspect_mask: vk::ImageAspectFlags,
+    mip_levels: u32,
+    array_layers: u32,
+}
+
+/// 托管的 Win32 零拷贝导入外部纹理资源包装（供延迟销毁队列回收，支持共享堆引用计数释放）。
 #[derive(Debug)]
-struct OwnedImportedTexture(ImportedExternalTexture);
+struct OwnedImportedTexture {
+    imported: ImportedExternalTexture,
+    heap_lease: Option<HeapLeaseId>,
+}
 
 impl OwnedImportedTexture {
     /// # Safety
     /// 调用方须确保已无在飞命令缓冲区引用该导入纹理。
-    unsafe fn destroy(self, gpu: &Gpu) {
+    unsafe fn destroy(self, gpu: &Gpu, heap_cache: &mut ExternalHeapCache) {
         // SAFETY: 调用方保证已无在飞命令缓冲区引用该导入纹理。
         unsafe {
-            gpu.device.destroy_image_view(self.0.view, None);
-            gpu.device.destroy_image(self.0.image, None);
-            gpu.device.free_memory(self.0.memory, None);
+            gpu.device.destroy_image_view(self.imported.view, None);
+            gpu.device.destroy_image(self.imported.image, None);
+            if let Some(lease_id) = self.heap_lease {
+                if let Some(freed_mem) = heap_cache.release_lease(lease_id) {
+                    gpu.device.free_memory(freed_mem, None);
+                }
+            } else {
+                gpu.device.free_memory(self.imported.memory, None);
+            }
         }
     }
 }
@@ -806,6 +824,7 @@ pub(crate) struct ExternalTextureManager {
     next_generation: u64,
     deferred_destroys: DeferredDestroyQueue<ManagedExternalTexture>,
     deferred_imported_destroys: DeferredDestroyQueue<OwnedImportedTexture>,
+    pending_imported_transitions: Vec<PendingImportedTransition>,
 }
 
 impl ExternalTextureManager {
@@ -819,6 +838,7 @@ impl ExternalTextureManager {
             next_generation: 0,
             deferred_destroys: DeferredDestroyQueue::new(),
             deferred_imported_destroys: DeferredDestroyQueue::new(),
+            pending_imported_transitions: Vec::new(),
         }
     }
 
@@ -851,8 +871,87 @@ impl ExternalTextureManager {
     )]
     pub(crate) fn register_imported(&mut self, imported: ImportedExternalTexture) {
         let slot = imported.bindless_slot;
-        self.imported.insert(slot, OwnedImportedTexture(imported));
+        self.imported.insert(
+            slot,
+            OwnedImportedTexture {
+                imported,
+                heap_lease: None,
+            },
+        );
         self.bump_slot_generation(slot);
+    }
+
+    /// 登记非阻塞导入的外部纹理，并将初始 `UNDEFINED -> SHADER_READ_ONLY_OPTIMAL` 屏障推入帧初录制队列。
+    #[cfg_attr(
+        not(windows),
+        expect(
+            dead_code,
+            reason = "only used by Win32 non-blocking external image import"
+        )
+    )]
+    pub(crate) fn register_imported_non_blocking(
+        &mut self,
+        imported: ImportedExternalTexture,
+        heap_lease: Option<HeapLeaseId>,
+        aspect_mask: vk::ImageAspectFlags,
+        mip_levels: u32,
+        array_layers: u32,
+    ) {
+        let slot = imported.bindless_slot;
+        self.pending_imported_transitions
+            .push(PendingImportedTransition {
+                image: imported.image,
+                aspect_mask,
+                mip_levels: mip_levels.max(1),
+                array_layers: array_layers.max(1),
+            });
+        self.imported.insert(
+            slot,
+            OwnedImportedTexture {
+                imported,
+                heap_lease,
+            },
+        );
+        self.bump_slot_generation(slot);
+    }
+
+    /// 将所有新导入但尚未完成初始布局过渡的外部纹理屏障批量录制至帧初命令缓冲区（零阻塞同步）。
+    pub(crate) fn record_pending_transitions(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer) {
+        if self.pending_imported_transitions.is_empty() {
+            return;
+        }
+        let pending = core::mem::take(&mut self.pending_imported_transitions);
+        let barriers: Vec<vk::ImageMemoryBarrier2<'_>> = pending
+            .iter()
+            .map(|t| {
+                vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                    .src_access_mask(vk::AccessFlags2::NONE)
+                    .dst_stage_mask(
+                        vk::PipelineStageFlags2::FRAGMENT_SHADER
+                            | vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    )
+                    .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                    .dst_queue_family_index(gpu.families.graphics)
+                    .image(t.image)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(t.aspect_mask)
+                            .level_count(t.mip_levels)
+                            .layer_count(t.array_layers),
+                    )
+            })
+            .collect();
+        // SAFETY: `cmd` 处于帧初录制状态，所有导入图像句柄均在活跃表中存活。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&barriers),
+            );
+        }
     }
 
     /// 查询指定外部槽位对应的托管纹理描述；若槽位未托管则返回 `None`。
@@ -867,7 +966,7 @@ impl ExternalTextureManager {
         self.managed
             .get(&slot)
             .map(|tex| tex.view)
-            .or_else(|| self.imported.get(&slot).map(|imp| imp.0.view))
+            .or_else(|| self.imported.get(&slot).map(|imp| imp.imported.view))
     }
 
     /// 查询指定托管外部纹理的底层图像句柄与图像视图。
@@ -879,7 +978,7 @@ impl ExternalTextureManager {
             .or_else(|| {
                 self.imported
                     .get(&slot)
-                    .map(|imp| (imp.0.image, imp.0.view))
+                    .map(|imp| (imp.imported.image, imp.imported.view))
             })
     }
 
@@ -1048,7 +1147,7 @@ impl ExternalTextureManager {
         }
         if let Some(imported) = self.imported.get(&slot) {
             let sampler = pipelines.sampler_for(filter, address_mode);
-            pipelines.bind_external_texture(gpu, slot, imported.0.view, sampler)?;
+            pipelines.bind_external_texture(gpu, slot, imported.imported.view, sampler)?;
             return Ok(());
         }
         Err(GpuError::InvalidArgument(format!(
@@ -1170,6 +1269,8 @@ impl ExternalTextureManager {
             }
             self.slot_generations.remove(&slot);
             external_slots.release(slot);
+            self.pending_imported_transitions
+                .retain(|t| t.image != imported.imported.image);
             self.deferred_imported_destroys
                 .defer(frame_index, frames_in_flight, imported);
             return Ok(());
@@ -1239,7 +1340,12 @@ impl ExternalTextureManager {
     }
 
     /// 回收已完成全部在飞帧引用的延迟销毁外部纹理。
-    pub(crate) fn reclaim_deferred(&mut self, gpu: &Gpu, completed_generation: u64) {
+    pub(crate) fn reclaim_deferred(
+        &mut self,
+        gpu: &Gpu,
+        heap_cache: &mut ExternalHeapCache,
+        completed_generation: u64,
+    ) {
         self.deferred_destroys
             .drain_ready_with(completed_generation, |texture| {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该纹理。
@@ -1248,7 +1354,7 @@ impl ExternalTextureManager {
         self.deferred_imported_destroys
             .drain_ready_with(completed_generation, |imported| {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该导入纹理。
-                unsafe { imported.destroy(gpu) };
+                unsafe { imported.destroy(gpu, heap_cache) };
             });
     }
 
@@ -1256,15 +1362,16 @@ impl ExternalTextureManager {
     ///
     /// # Safety
     /// 调用方须确保设备已空闲且引用这些视图的描述符集已销毁。
-    pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu) {
+    pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu, heap_cache: &mut ExternalHeapCache) {
         self.slot_generations.clear();
+        self.pending_imported_transitions.clear();
         for (_, texture) in self.managed.drain() {
             // SAFETY: 设备已空闲，可直接销毁托管外部纹理。
             unsafe { texture.destroy(gpu) };
         }
         for (_, imported) in self.imported.drain() {
             // SAFETY: 设备已空闲，可直接销毁 Win32 导入外部纹理。
-            unsafe { imported.destroy(gpu) };
+            unsafe { imported.destroy(gpu, heap_cache) };
         }
         self.deferred_destroys.drain_all_with(|texture| {
             // SAFETY: 设备已空闲，可立即排空全部延迟销毁对象。
@@ -1272,7 +1379,7 @@ impl ExternalTextureManager {
         });
         self.deferred_imported_destroys.drain_all_with(|imported| {
             // SAFETY: 设备已空闲，可立即排空全部延迟销毁导入对象。
-            unsafe { imported.destroy(gpu) };
+            unsafe { imported.destroy(gpu, heap_cache) };
         });
     }
 }
