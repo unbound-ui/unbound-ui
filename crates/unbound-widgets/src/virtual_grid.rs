@@ -521,40 +521,56 @@ pub fn emit_virtual_grid(
     ));
 
     // 仅发射与容器视口相交的 O(visible) 个单元格：
-    // 先跳过完全落在容器 `desc.rect` 之外的 overscan 单元格，再将半截露出的边缘单元格裁剪至容器内，
+    // 先将循环不变量 `layout_columns()` / `max_scroll_y()` / 行列步长提到循环外，
+    // 再跳过完全落在容器 `desc.rect` 之外的 overscan 单元格并将边缘单元格裁剪至容器内，
     // 防止越界图元覆盖下方或上方相邻控件。
+    let (columns, cell_width) = desc.layout_columns();
+    let clamped_scroll = state.scroll_y.clamp(0.0, desc.max_scroll_y());
+    let row_stride = desc.row_stride();
+    let col_stride = cell_width + desc.column_gap;
+    let base_x = r.origin.x + desc.padding;
+    let base_y = r.origin.y + desc.padding;
     let mut visible_cells: Vec<(usize, Rect, bool)> = Vec::with_capacity(visible);
     for idx in window.item_range.clone() {
-        if let Some(cell_r) = desc.cell_rect(idx, state.scroll_y) {
-            if !cell_r.intersects(&r) {
-                continue;
-            }
-            let clipped_r = cell_r.intersect(&r);
-            if clipped_r.is_empty() {
-                continue;
-            }
-            let is_selected = state.selected_index == Some(idx);
-            let is_focused = state.focused_index == Some(idx);
-            let (fill, border) = if control.disabled {
-                (Token::CONTROL_DISABLED_BG, Token::CONTROL_DISABLED_BORDER)
-            } else if is_selected {
-                (Token::PRIMARY_SOFT, Token::PRIMARY)
-            } else if is_focused {
-                (Token::HOVER, Token::FOCUS_RING)
-            } else {
-                (Token::CARD_BG, Token::CARD_BORDER)
-            };
-            primitives.push(outlined(
-                clipped_r,
-                GRID_RADIUS,
-                fill,
-                border,
-                1.0,
-                0.0,
-                z + 1,
-            ));
-            visible_cells.push((idx, clipped_r, is_selected));
+        if idx >= desc.item_count {
+            continue;
         }
+        let row = idx / columns;
+        let col = idx % columns;
+        let cell_r = Rect::new(
+            base_x + col as f32 * col_stride,
+            base_y + row as f32 * row_stride - clamped_scroll,
+            cell_width,
+            desc.row_height,
+        );
+        if !cell_r.intersects(&r) {
+            continue;
+        }
+        let clipped_r = cell_r.intersect(&r);
+        if clipped_r.is_empty() {
+            continue;
+        }
+        let is_selected = state.selected_index == Some(idx);
+        let is_focused = state.focused_index == Some(idx);
+        let (fill, border) = if control.disabled {
+            (Token::CONTROL_DISABLED_BG, Token::CONTROL_DISABLED_BORDER)
+        } else if is_selected {
+            (Token::PRIMARY_SOFT, Token::PRIMARY)
+        } else if is_focused {
+            (Token::HOVER, Token::FOCUS_RING)
+        } else {
+            (Token::CARD_BG, Token::CARD_BORDER)
+        };
+        primitives.push(outlined(
+            clipped_r,
+            GRID_RADIUS,
+            fill,
+            border,
+            1.0,
+            0.0,
+            z + 1,
+        ));
+        visible_cells.push((idx, clipped_r, is_selected));
     }
 
     if !glyphs.is_empty() {

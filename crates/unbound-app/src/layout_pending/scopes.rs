@@ -19,7 +19,10 @@ impl<A: Application> AppRuntime<A> {
     /// 开启滚动裁剪与平移作用域并同步滚动偏移与滚动条。
     #[inline(never)]
     pub(super) fn emit_scroll_scope_begin(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::ScrollScopeBegin {
+        let WidgetSpec::ScrollScopeBegin(spec) = &entry.spec else {
+            return;
+        };
+        let crate::ScrollScopeBeginSpec {
             scroll_key,
             content_node,
             axis,
@@ -29,10 +32,7 @@ impl<A: Application> AppRuntime<A> {
             viewport_depth_z,
             scrollbar_host_rect,
             scrollbar_host_node,
-        } = &entry.spec
-        else {
-            return;
-        };
+        } = spec.as_ref();
         let rect = ctx.rect;
         let state = ctx.state;
         let content_size = self
