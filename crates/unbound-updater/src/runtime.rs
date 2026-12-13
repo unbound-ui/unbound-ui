@@ -29,8 +29,9 @@ use unbound_settings::{
 };
 
 use crate::engine::{
-    ArtifactFetcher, CoordinatorPhase, IncrementalUpdateRequest, MirrorArtifactFetcher,
-    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics, UpdateDownloadLinks,
+    ArtifactFetcher, CoordinatorPhase, DEFAULT_MAX_CONCURRENT_FILES, IncrementalUpdateRequest,
+    MAX_CONCURRENT_FILES, MirrorArtifactFetcher, UpdateCheckSummary, UpdateCoordinator,
+    UpdateDeltaMetrics, UpdateDownloadLinks,
 };
 use crate::error::{UpdaterError, UpdaterResult};
 use crate::handoff::{
@@ -39,10 +40,10 @@ use crate::handoff::{
 };
 use crate::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
 use crate::network::{
-    DetectedSystemProxy, ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand,
-    MirrorProbeResult, MirrorRequestOptions, MirrorRuleMode, NetworkProfileMode,
-    NetworkProfileStore, ProxyAuth, ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule,
-    detect_system_proxy,
+    DEFAULT_DOWNLOAD_CONNECTIONS, DetectedSystemProxy, MAX_DOWNLOAD_CONNECTIONS,
+    ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
+    MirrorRequestOptions, MirrorRuleMode, NetworkProfileMode, NetworkProfileStore, ProxyAuth,
+    ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule, detect_system_proxy,
 };
 use crate::progress::{ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot};
 
@@ -89,6 +90,10 @@ pub struct AppUpdaterConfig {
     pub auto_check: bool,
     /// 是否默认开启应用正常退出时自动交接已暂存更新。
     pub apply_on_exit: bool,
+    /// 多文件增量更新最大并发下载线程数（默认 [`DEFAULT_MAX_CONCURRENT_FILES`]）。
+    pub max_concurrent_downloads: usize,
+    /// 单文件多线程 HTTP `Range` 分片最大并发连接数（默认 [`DEFAULT_DOWNLOAD_CONNECTIONS`]）。
+    pub max_connections_per_file: usize,
     /// 后台线程状态变化时触发的唤醒回调（宿主可传入 `WakeHandle::wake()`）。
     pub on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -141,6 +146,8 @@ impl AppUpdaterConfig {
             managed_readonly_hint: None,
             auto_check: true,
             apply_on_exit: true,
+            max_concurrent_downloads: DEFAULT_MAX_CONCURRENT_FILES,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
             on_wake: None,
         }
     }
@@ -214,6 +221,18 @@ impl AppUpdaterConfig {
     pub const fn with_lifecycle_flags(mut self, auto_check: bool, apply_on_exit: bool) -> Self {
         self.auto_check = auto_check;
         self.apply_on_exit = apply_on_exit;
+        self
+    }
+
+    /// 设置多线程并发下载参数（多文件并发线程数与单文件分片连接数，自动安全钳制）。
+    #[must_use]
+    pub fn with_download_concurrency(
+        mut self,
+        max_concurrent_downloads: usize,
+        max_connections_per_file: usize,
+    ) -> Self {
+        self.max_concurrent_downloads = max_concurrent_downloads.clamp(1, MAX_CONCURRENT_FILES);
+        self.max_connections_per_file = max_connections_per_file.clamp(1, MAX_DOWNLOAD_CONNECTIONS);
         self
     }
 
@@ -1784,6 +1803,8 @@ impl AppUpdaterRuntime {
             relaunch_exe: self.config.resolved_relaunch_exe(),
             signature_verifier: self.config.signature_verifier.clone(),
             full_package_fallback: None,
+            max_concurrent_downloads: self.config.max_concurrent_downloads,
+            max_connections_per_file: self.config.max_connections_per_file,
         }
     }
 }
