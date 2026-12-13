@@ -32,14 +32,14 @@ pub use release_notes::{
 };
 pub use search::{SettingsSearchHit, SettingsSearchIndex};
 pub use state::{
-    AccentMode, AppearanceSettings, BackdropPreferenceKind, DEFAULT_FALLBACK_ACCENT_RGB,
-    DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DisplaySettings, LanguageSettings,
-    MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
+    AccentMode, AppearanceSettings, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH,
+    DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DisplaySettings,
+    LanguageSettings, MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
     MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode, MirrorRuleView, NetworkProfileMode,
     NetworkSettingsState, PromptsAndBehaviorSettings, ProxyMode, ProxyProtocol, ProxySettingsView,
     ReleaseNotesGroup, SettingsState, UpdateChannel, UpdateDeltaSummary, UpdateDownloadLinks,
     UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState, UpdateVerificationLevel,
-    backdrop_preference_to_window_backdrop,
+    backdrop_preference_to_window_backdrop, sanitize_backdrop_strength,
 };
 pub use unbound_app::DevToolsPolicy;
 pub use unbound_app::prompt_decisions::{
@@ -66,6 +66,7 @@ pub use view::{
     SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
     SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
     SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SETTINGS_SELECT_WINDOW_CLOSE_KEY,
+    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
     SETTINGS_SLIDER_CORNER_N_KEY, SETTINGS_THEME_CARD_DARK_KEY,
     SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
     SETTINGS_THEME_CARD_SYSTEM_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,

@@ -54,6 +54,7 @@ use super::state::{
     AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode,
     NetworkProfileMode, ProxyMode, ProxyProtocol, SettingsState, UpdateChannel,
     UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState, UpdateVerificationLevel,
+    sanitize_backdrop_strength,
 };
 
 /// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
@@ -160,6 +161,8 @@ pub const SETTINGS_BG_PICTURE_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIE
 pub const SETTINGS_BG_SLIDESHOW_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 12);
 /// 自定义动态视频背景路径选择器（`PathPickerDesc`）确定性节点键。
 pub const SETTINGS_BG_VIDEO_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 13);
+/// 窗口后景效果强度滑块（`0.0..=1.0`，步进 `0.01`）确定性节点键。
+pub const SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 14);
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
@@ -671,6 +674,9 @@ impl SettingsActionDecoder {
                     view_state.background_video_path_input = video;
                 }
             }
+            if let Some(strength) = ctx.slider_value(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY) {
+                view_state.backdrop_strength_input = sanitize_backdrop_strength(strength);
+            }
         }
         if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Network) {
             if let Some(host) = ctx.text_input_value(SETTINGS_PROXY_HOST_INPUT_KEY) {
@@ -1024,6 +1030,11 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
             return Some(SettingsEvent::CornerCustomNChanged(
                 view_state.corner_custom_n_input,
+            ));
+        }
+        if action_key == SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY {
+            return Some(SettingsEvent::BackdropStrengthChanged(
+                sanitize_backdrop_strength(view_state.backdrop_strength_input),
             ));
         }
         if action_key == SETTINGS_ACCENT_COLOR_PICKER_KEY {
@@ -2966,6 +2977,38 @@ fn render_background_module(
                         });
                     },
                 );
+
+                let effective_theme = state.effective_theme_kind(config.system_dark);
+                if state.appearance.backdrop != BackdropPreferenceKind::None
+                    && effective_theme != ThemeKind::HighContrast
+                {
+                    let strength = state.appearance.effective_backdrop_strength();
+                    let strength_pct = (strength * 100.0).round().clamp(0.0, 100.0) as u32;
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x21),
+                        strings.backdrop_strength_label,
+                        strings.backdrop_strength_description,
+                        hl("appearance.backdrop_strength"),
+                        |right, _| {
+                            right.text_muted(
+                                mix_key(mod_key, 0x22),
+                                format!("{strength_pct}%"),
+                                typography::font_size::BODY,
+                            );
+                            right.unscoped(|u| {
+                                let slider = SliderDesc::new(
+                                    Rect::new(0.0, 0.0, 180.0, 32.0),
+                                    "",
+                                    strength,
+                                    0.0,
+                                    1.0,
+                                )
+                                .with_step(0.01);
+                                u.slider(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, slider);
+                            });
+                        },
+                    );
+                }
             }
             BackgroundMode::Picture => {
                 let effective_pic = if !view_state.background_picture_path_input.is_empty() {

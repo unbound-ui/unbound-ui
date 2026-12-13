@@ -113,6 +113,10 @@ pub struct SettingsStrings {
     pub backdrop_acrylic: &'static str,
     /// 后景材质：无。
     pub backdrop_none: &'static str,
+    /// 后景效果强度行标题。
+    pub backdrop_strength_label: &'static str,
+    /// 后景效果强度行说明副标题。
+    pub backdrop_strength_description: &'static str,
     /// 圆角系统折叠卡标题。
     pub corner_label: &'static str,
     /// 圆角系统折叠卡说明。
@@ -558,6 +562,8 @@ impl SettingsStrings {
         backdrop_tabbed: "Mica Alt (Tabbed)",
         backdrop_acrylic: "Acrylic",
         backdrop_none: "None (Solid)",
+        backdrop_strength_label: "Backdrop strength",
+        backdrop_strength_description: "Adjust the blend intensity of Mica, Tabbed, or Acrylic backdrop",
         corner_label: "Corner system",
         corner_description: "Choose global corner curve preset, radius scale, or superellipse curvature",
         corner_preset_sharp: "None (Sharp)",
@@ -808,6 +814,8 @@ impl SettingsStrings {
         backdrop_tabbed: "云母替代 (Tabbed)",
         backdrop_acrylic: "亚克力 (Acrylic)",
         backdrop_none: "无（纯色）",
+        backdrop_strength_label: "后景效果强度",
+        backdrop_strength_description: "调节云母、Tabbed 或亚克力后景材质的透出强弱",
         corner_label: "圆角系统",
         corner_description: "调整全局圆角曲率预设、圆角尺度或超椭圆连续曲率",
         corner_preset_sharp: "无圆角（直角）",
