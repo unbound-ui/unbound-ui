@@ -12,10 +12,16 @@
 4. **浅色模式描边行为**：顶/左/右边保持 `#E5E5E5` 不变；底边在 Hover 态加深为 **`#CCCCCC`**（微妙抬升阴影），Pressed 态回落至 `#E5E5E5`。
 5. **展开箭头区无独立底框**：右侧 `32 × 32 px` `ExpanderToggleButton` 与整张折叠卡头共享完全相同的填充色（RGB 差分严格为 `0`），严禁为展开箭头绘制独立的悬停小方框。
 
-| 主题 | 状态 | 物理尺寸增量 | 顶部 `1 px` 描边（Rest → Hover → Pressed） | 左/右 `1 px` 描边 | 底部 `1 px` 描边 |
-| --- | --- | --- | --- | --- | --- |
-| 浅色 | 折叠 / 展开 | `0 × 0 px` | `#E5E5E5 → #E5E5E5 → #E5E5E5` | `#E5E5E5 → #E5E5E5 → #E5E5E5` | `#E5E5E5 → #CCCCCC → #E5E5E5` |
-| 深色 | 折叠 / 展开 | `0 × 0 px`（视觉 `+2 px`） | `#1D1D1D → #353535 → #303030` | `#1D1D1D → #303030 → #303030` | `#1D1D1D → #303030 → #303030` |
+6. **展开态高亮范围严格限定在折叠头（Win11 Build `26100` 热机实拍核验，#1567 / #1569）**：
+   - **折叠态（`!show_body`）**：外层单外框随悬停/按下切至 `Token::CARD_BORDER_HOVER`，折叠头切至 `HOVER` / `PRESSED`；
+   - **展开态（`show_body`）**：外层单外框**锁定静息 `Token::CARD_BORDER`**，悬停或按下仅切换折叠头底色（Light `#FBFBFB → #F6F6F6`，Dark `#2B2B2B → #323232`），并在悬停时同步加深**折叠头底部分隔线**（`Token::CARD_BORDER_HOVER_BOTTOM`，Light `#E5E5E5 → #CCCCCC`）；展开体背景（`EXPANDER_CONTENT_BG`）、内部分隔线（`SETTINGS_CARD_DIVIDER`）与左/右/底外框保持 **0 像素变化**；右侧 `^` 箭头与折叠头共享统一热区，鼠标移离后无残留恢复静息态（与静息帧逐比特一致）。
+
+| 主题 | 状态 | 物理尺寸增量 | 外框描边范围（Rest → Hover → Pressed） | 折叠头底部分隔线（展开态） |
+| --- | --- | --- | --- | --- |
+| 浅色 | 折叠态 | `0 × 0 px` | 顶/左/右 `#E5E5E5`；底 `#E5E5E5 → #CCCCCC → #E5E5E5` | 不适用 |
+| 浅色 | 展开态 | `0 × 0 px` | 外框锁定静息 `#E5E5E5`（展开体 0 像素变化） | `#E5E5E5 → #CCCCCC → #E5E5E5` |
+| 深色 | 折叠态 | `0 × 0 px`（视觉 `+2 px`） | 顶 `#1D1D1D → #353535 → #303030`；左/右/底 `#1D1D1D → #303030 → #303030` | 不适用 |
+| 深色 | 展开态 | `0 × 0 px` | 外框锁定静息 `CARD_BORDER`（展开体 0 像素变化） | `SETTINGS_CARD_DIVIDER → CARD_BORDER_HOVER_BOTTOM → SETTINGS_CARD_DIVIDER` |
 
 ## 2. 明/暗双主题 `Rest → Hover → Pressed` 亮度方向矩阵
 
