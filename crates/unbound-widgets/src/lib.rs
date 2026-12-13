@@ -2903,6 +2903,24 @@ pub struct SceneCollector {
     ///
     /// 登记时排除语义根，因此这里只含有真实控件的键。
     semantic_nodes: FxHashSet<u64>,
+    /// 上一次完成语义层级重建时的语义控件键集合，用于 O(1) 判定键集是否变化。
+    prev_semantic_nodes: FxHashSet<u64>,
+    /// 本帧是否登记过不在 `prev_semantic_nodes` 中的新语义键。
+    semantic_key_added_this_frame: bool,
+    /// 是否已完成至少一次语义层级重建。
+    semantic_hierarchy_initialized: bool,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：`(child, parent)` 链接列表。
+    sem_links_scratch: Vec<(u64, u64)>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：父键到分组索引的映射。
+    sem_index_scratch: FxHashMap<u64, usize>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：按父键聚合的子节点列表。
+    sem_groups_scratch: Vec<(u64, Vec<u64>)>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：已归属世界树的全部语义子节点集合。
+    sem_moved_scratch: FxHashSet<u64>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：非世界树语义子节点去重集合。
+    sem_seen_extra_scratch: FxHashSet<u64>,
+    /// `rebuild_semantic_hierarchy` 复用缓冲区：暂存旧子列表以规避借用冲突。
+    sem_existing_scratch: Vec<u64>,
     /// 本帧采集构建的声明式焦点拓扑树（供帧末交由 [`unbound_input::FocusManager::reconcile`] 调和）。
     focus_tree: FocusTree,
     /// 本帧收集到的全部可滚动区域（按绘制顺序排列，涵盖控件输出与壳层显式注册）。
@@ -3382,9 +3400,12 @@ impl SceneCollector {
         }
     }
 
-    /// 为新的一帧重置收集器，复用既有内存分配。
-    pub fn reset(&mut self, root: u64) {
+    /// 清空每帧绘制、命中、裁剪与辅助缓冲（不动 `Semantics` 持久化状态）。
+    fn clear_frame_buffers(&mut self) {
         self.primitives.clear();
+        self.canvas_primitives.clear();
+        self.canvas_primitive_count = 0;
+        self.canvas_node_spans.clear();
         self.transforms.clear();
         self.clips.clear();
         self.payloads.clear();
@@ -3411,6 +3432,14 @@ impl SceneCollector {
         self.active_z_guard = None;
         self.z_band_overflows.clear();
         self.semantic_nodes.clear();
+    }
+
+    /// 为新的一帧重置收集器，复用既有内存分配（含完整重置语义树）。
+    pub fn reset(&mut self, root: u64) {
+        self.clear_frame_buffers();
+        self.prev_semantic_nodes.clear();
+        self.semantic_key_added_this_frame = false;
+        self.semantic_hierarchy_initialized = false;
         self.semantics.reset(root);
         // 语义根节点必须存在：AccessKit 的树以它为根，语义路径也从它起步。
         // 若根节点缺席，读取方会收到一棵没有根的树，路径也会缺掉窗口这一段。
@@ -3422,13 +3451,26 @@ impl SceneCollector {
         );
     }
 
+    /// 开启新一帧的增量场景收集：清空渲染与命中缓冲，但保留 `Semantics` 树状态以支持真增量更新。
+    pub fn begin_frame(&mut self, root: u64) {
+        self.clear_frame_buffers();
+        self.semantic_key_added_this_frame = false;
+        if self.semantics.root() != root {
+            self.prev_semantic_nodes.clear();
+            self.semantic_hierarchy_initialized = false;
+        }
+        self.semantics.begin_frame(root);
+    }
+
     /// 登记一个控件的语义节点。
     ///
     /// 与 [`Semantics::upsert`] 的区别在于：本方法会把键记入 `semantic_nodes`，
     /// 使该控件在后续的层级重建中被识别为「承载语义」的世界节点。
     /// 语义根不经过本方法登记。
     pub fn upsert_semantic(&mut self, key: u64, node: A11yNode) {
-        self.semantic_nodes.insert(key);
+        if self.semantic_nodes.insert(key) && !self.prev_semantic_nodes.contains(&key) {
+            self.semantic_key_added_this_frame = true;
+        }
         self.semantics.upsert(key, node);
     }
 
@@ -3436,6 +3478,23 @@ impl SceneCollector {
     #[must_use]
     pub fn has_semantic_node(&self, key: u64) -> bool {
         self.semantic_nodes.contains(&key)
+    }
+
+    /// 仅当世界树拓扑变化、语义节点键集变化或尚未完成初始化时重建语义层级。
+    ///
+    /// 返回 `true` 表示执行了重建，`false` 表示命中 O(1) 跳过路径。
+    pub fn rebuild_semantic_hierarchy_if_needed(
+        &mut self,
+        world: &UiWorld,
+        topology_changed: bool,
+    ) -> bool {
+        let semantic_set_changed = self.semantic_key_added_this_frame
+            || self.semantic_nodes.len() != self.prev_semantic_nodes.len();
+        if self.semantic_hierarchy_initialized && !topology_changed && !semantic_set_changed {
+            return false;
+        }
+        self.rebuild_semantic_hierarchy(world);
+        true
     }
 
     /// 依据世界树的层级关系重建语义树的父子结构。
@@ -3450,50 +3509,75 @@ impl SceneCollector {
             return;
         }
         let root = self.semantics.root();
-        // 语义子节点 → 语义父键。
-        let mut links: Vec<(u64, u64)> = Vec::new();
+        // 语义子节点 → 语义父键（复用内部缓冲避免每帧堆分配）。
+        let mut links = std::mem::take(&mut self.sem_links_scratch);
+        links.clear();
         self.collect_semantic_links(world, world.root(), root, &mut links);
         if links.is_empty() {
+            self.sem_links_scratch = links;
+            self.prev_semantic_nodes.clear();
+            self.prev_semantic_nodes
+                .extend(self.semantic_nodes.iter().copied());
+            self.semantic_key_added_this_frame = false;
+            self.semantic_hierarchy_initialized = true;
             return;
         }
         // 按父键分组。分组顺序必须让父节点先于子节点写入：
         // `set_children` 会把子节点从旧父节点摘下，顺序颠倒会让子节点的父链
         // 被后写入的父节点清掉。
-        let mut index_of: FxHashMap<u64, usize> = FxHashMap::default();
-        let mut groups: Vec<(u64, Vec<u64>)> = Vec::new();
-        for (child, parent) in links {
-            let index = match index_of.get(&parent) {
-                Some(index) => *index,
+        self.sem_index_scratch.clear();
+        for (_, children) in &mut self.sem_groups_scratch {
+            children.clear();
+        }
+        let mut group_count = 0usize;
+        for &(child, parent) in &links {
+            let index = match self.sem_index_scratch.get(&parent) {
+                Some(&index) => index,
                 None => {
-                    groups.push((parent, Vec::new()));
-                    let index = groups.len() - 1;
-                    index_of.insert(parent, index);
+                    let index = group_count;
+                    if index < self.sem_groups_scratch.len() {
+                        self.sem_groups_scratch[index].0 = parent;
+                        self.sem_groups_scratch[index].1.clear();
+                    } else {
+                        self.sem_groups_scratch.push((parent, Vec::new()));
+                    }
+                    self.sem_index_scratch.insert(parent, index);
+                    group_count += 1;
                     index
                 }
             };
-            groups[index].1.push(child);
+            self.sem_groups_scratch[index].1.push(child);
         }
-        let moved: FxHashSet<u64> = groups
-            .iter()
-            .flat_map(|(_, children)| children.iter().copied())
-            .collect();
-        let mut seen_extra: FxHashSet<u64> = FxHashSet::default();
-        for (parent, mut children) in groups {
+        self.sem_moved_scratch.clear();
+        for (_, children) in &self.sem_groups_scratch[..group_count] {
+            self.sem_moved_scratch.extend(children.iter().copied());
+        }
+        for idx in 0..group_count {
+            let parent = self.sem_groups_scratch[idx].0;
             // 保留已挂在 `parent` 下的非世界树语义子节点（如 `sub_a11y` / `overlay.a11y`），
             // 避免 `set_children` 覆写子列表时将其从树中摘离沦为孤立节点。
-            // `moved` 已涵盖全部世界树子节点，配合 `seen_extra` 消除 `children.contains` 的 O(N^2) 检查。
-            seen_extra.clear();
-            let existing: Vec<u64> = self.semantics.children_of(parent).to_vec();
-            for child in existing {
-                if !moved.contains(&child)
+            // `sem_moved_scratch` 已涵盖全部世界树子节点，配合 `sem_seen_extra_scratch` 消除 O(N^2) 检查。
+            self.sem_seen_extra_scratch.clear();
+            self.sem_existing_scratch.clear();
+            self.sem_existing_scratch
+                .extend_from_slice(self.semantics.children_of(parent));
+            let children = &mut self.sem_groups_scratch[idx].1;
+            for &child in &self.sem_existing_scratch {
+                if !self.sem_moved_scratch.contains(&child)
                     && self.semantics.get(child).is_some()
-                    && seen_extra.insert(child)
+                    && self.sem_seen_extra_scratch.insert(child)
                 {
                     children.push(child);
                 }
             }
-            self.semantics.set_children(parent, &children);
+            self.semantics.set_children(parent, children);
         }
+        self.sem_links_scratch = links;
+        self.prev_semantic_nodes.clear();
+        self.prev_semantic_nodes
+            .extend(self.semantic_nodes.iter().copied());
+        self.semantic_key_added_this_frame = false;
+        self.semantic_hierarchy_initialized = true;
     }
 
     /// 递归收集语义节点与其最近语义祖先的对应关系。
@@ -5835,5 +5919,121 @@ mod tests {
             .expect("adorner slot retained");
         assert!((hidden[0].opacity() - 0.0).abs() < 1e-3);
         assert!((hidden[1].opacity() - 0.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn collector_begin_frame_preserves_semantics_and_skips_unchanged_hierarchy() {
+        let loc = core::panic::Location::caller();
+        let mut world = UiWorld::new();
+        let root = world.root();
+        let group = world.insert(root, unbound_abi::RawNodeDesc::container().key(10), loc);
+        let _btn_a = world.insert(group, unbound_abi::RawNodeDesc::container().key(20), loc);
+        let _btn_b = world.insert(group, unbound_abi::RawNodeDesc::container().key(30), loc);
+
+        let mut collector = SceneCollector::new(1);
+        collector.begin_frame(1);
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Group,
+                "Toolbar",
+                Rect::new(0.0, 0.0, 200.0, 40.0),
+            ),
+        );
+        collector.upsert_semantic(
+            20,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Run",
+                Rect::new(0.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        collector.upsert_semantic(
+            30,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Stop",
+                Rect::new(90.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        assert!(collector.rebuild_semantic_hierarchy_if_needed(&world, true));
+        assert!(!collector.semantics.end_frame());
+
+        assert_eq!(collector.semantics.children_of(1), &[10]);
+        assert_eq!(collector.semantics.children_of(10), &[20, 30]);
+        let initial = collector
+            .semantics
+            .take_update()
+            .expect("first frame must emit full AccessKit snapshot");
+        assert!(initial.tree.is_some());
+        assert!(collector.semantics.is_initialized());
+
+        // 第二帧使用 begin_frame：语义树状态保留，且层级未变化时命中 O(1) 跳过路径。
+        collector.begin_frame(1);
+        assert!(collector.semantics.is_initialized());
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Group,
+                "Toolbar",
+                Rect::new(0.0, 0.0, 200.0, 40.0),
+            ),
+        );
+        collector.upsert_semantic(
+            20,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Run",
+                Rect::new(0.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        collector.upsert_semantic(
+            30,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Stop",
+                Rect::new(90.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        assert!(!collector.rebuild_semantic_hierarchy_if_needed(&world, false));
+        assert!(!collector.semantics.end_frame());
+        assert!(collector.semantics.take_update().is_none());
+
+        // 对比全量重建结果，确保与增量跳过路径产出的父子层级完全一致。
+        let mut baseline = SceneCollector::new(1);
+        baseline.reset(1);
+        baseline.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Group,
+                "Toolbar",
+                Rect::new(0.0, 0.0, 200.0, 40.0),
+            ),
+        );
+        baseline.upsert_semantic(
+            20,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Run",
+                Rect::new(0.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        baseline.upsert_semantic(
+            30,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Stop",
+                Rect::new(90.0, 0.0, 80.0, 32.0),
+            ),
+        );
+        baseline.rebuild_semantic_hierarchy(&world);
+        assert_eq!(
+            collector.semantics.children_of(1),
+            baseline.semantics.children_of(1)
+        );
+        assert_eq!(
+            collector.semantics.children_of(10),
+            baseline.semantics.children_of(10)
+        );
     }
 }
