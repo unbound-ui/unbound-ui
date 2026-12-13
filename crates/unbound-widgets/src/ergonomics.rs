@@ -2144,6 +2144,32 @@ fn attach_notice_selection_highlights(
     if let Some(range) = selection.selection_range() {
         let rects = crate::selectable_text::selection_line_rects(full_text, lines, range, text_ctx);
         if !rects.is_empty() {
+            // 浮层类通知（如 Toast 经 OverlaySurface::toast 发射）需将选区高亮注入同一浮层，
+            // 防止滞留在 ZBand::Flow 被顶层亚克力背板遮挡。
+            if output.primitives.is_empty()
+                && let Some(overlay) = output.overlays.first_mut()
+            {
+                let highlight_z = overlay
+                    .primitives
+                    .iter()
+                    .find(|p| p.prim_type() == unbound_gpu::data::PrimType::Glyph)
+                    .map(|p| p.depth_u16().saturating_sub(1))
+                    .unwrap_or(1);
+                let highlights = crate::selectable_text::build_selection_highlights(
+                    &rects,
+                    crate::selectable_text::SELECTABLE_TEXT_HIGHLIGHT_RADIUS,
+                    unbound_theme::Token::ACCENT_SOFT,
+                    highlight_z,
+                    opacity,
+                );
+                let insert_at = overlay
+                    .primitives
+                    .iter()
+                    .position(|p| p.prim_type() == unbound_gpu::data::PrimType::Glyph)
+                    .unwrap_or(overlay.primitives.len());
+                overlay.primitives.splice(insert_at..insert_at, highlights);
+                return;
+            }
             let highlight_z = output
                 .primitives
                 .iter()
@@ -7809,19 +7835,31 @@ impl UiWidget for crate::toast::ToastEntry {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let t = text_ctx.measure_line(&self.title, 13.5, 600);
+        let title = self.display_title();
+        let t = text_ctx.measure_line(&title, 13.5, 600);
         let m = text_ctx.measure_line(&self.message, 12.0, 400);
         let copy_pad = if self.copyable { 32.0 } else { 0.0 };
-        Vec2::new(
-            (t.x.max(m.x) + 84.0 + copy_pad).max(260.0),
-            if self.message.is_empty() { 48.0 } else { 68.0 },
-        )
+        let action_pad = if self.action_label.is_some() {
+            84.0
+        } else {
+            0.0
+        };
+        let width = (t.x.max(m.x) + 100.0 + copy_pad + action_pad).max(260.0);
+        let height = self.measure_height_with(width, |text, font_size, max_w| {
+            let weight = if font_size >= 13.0 { 600 } else { 400 };
+            let measured = text_ctx.measure_line(text, font_size, weight);
+            let line_h = measured.y.max(if font_size >= 13.0 { 18.0 } else { 16.0 });
+            let lines = (measured.x / max_w.max(1.0)).ceil().max(1.0);
+            lines * line_h
+        });
+        Vec2::new(width, height)
     }
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let offset_y = self.y_spring.value + self.layout_y_spring.value;
         let shifted = Rect::new(
             rect.origin.x,
-            rect.origin.y + self.y_spring.value,
+            rect.origin.y + offset_y,
             rect.width(),
             rect.height(),
         );
@@ -7833,9 +7871,10 @@ impl UiWidget for crate::toast::ToastEntry {
             let _ = state.queue_copy(self.copy_text());
             return true;
         }
-        let full_text = self.copy_text();
+        let title = self.display_title();
+        let full_text = crate::copy_button::format_copyable_notice_text(&title, &self.message);
         let content_r = self.content_rect(shifted);
-        let lines = dual_line_notice_lines(&self.title, &self.message, shifted, content_r);
+        let lines = dual_line_notice_lines(&title, &self.message, shifted, content_r);
         crate::selectable_text::reduce_notice_selection(state, &full_text, &lines, content_r, event)
     }
 
@@ -7849,9 +7888,10 @@ impl UiWidget for crate::toast::ToastEntry {
     ) -> WidgetOutput {
         let mut entry = self.clone();
         entry.copied = self.copied || state.is_copied();
+        let title = entry.display_title();
         let content_r = entry.content_rect(rect);
-        let lines = dual_line_notice_lines(&entry.title, &entry.message, rect, content_r);
-        let full_text = entry.copy_text();
+        let lines = dual_line_notice_lines(&title, &entry.message, rect, content_r);
+        let full_text = crate::copy_button::format_copyable_notice_text(&title, &entry.message);
         let mut glyphs = Vec::new();
         for line in &lines {
             glyphs.extend(text_ctx.shape_line(
@@ -7865,10 +7905,11 @@ impl UiWidget for crate::toast::ToastEntry {
         }
         let mut out = crate::toast::emit_toast(node, &entry, rect, &glyphs, control).output;
         out.focusable = !control.disabled;
+        let offset_y = entry.y_spring.value + entry.layout_y_spring.value;
         let shifted_lines: Vec<crate::selectable_text::SelectableTextLine> = lines
             .into_iter()
             .map(|mut l| {
-                l.rect.origin.y += entry.y_spring.value;
+                l.rect.origin.y += offset_y;
                 l
             })
             .collect();
@@ -7877,7 +7918,7 @@ impl UiWidget for crate::toast::ToastEntry {
             &full_text,
             &shifted_lines,
             state.selection(),
-            entry.opacity_spring.value.clamp(0.0, 1.0),
+            entry.opacity(),
             text_ctx,
         );
         out

@@ -18175,13 +18175,45 @@ impl<A: Application> AppRuntime<A> {
         }
         if self.builtin_text_context_menu.is_some() {
             let host_pos = self.to_host_pointer(pos);
-            let inside_builtin_menu = self.active_context_menus.iter().any(|menu| {
-                menu.owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY
-                    && menu
-                        .levels
+            let hit_item_idx = self.active_context_menus.iter().rev().find_map(|menu| {
+                if menu.owner_key != BUILTIN_TEXT_CONTEXT_MENU_KEY {
+                    return None;
+                }
+                menu.levels.first().and_then(|lvl| {
+                    lvl.items
                         .iter()
-                        .any(|lvl| lvl.rect.contains_point(host_pos))
+                        .position(|item| item.rect.contains_point(host_pos))
+                })
             });
+            let inside_builtin_menu = hit_item_idx.is_some()
+                || self.active_context_menus.iter().any(|menu| {
+                    menu.owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY
+                        && menu
+                            .levels
+                            .iter()
+                            .any(|lvl| lvl.rect.contains_point(host_pos))
+                });
+            // 内置文本右键菜单打开在顶层 Toast（ZBand::TopMost）上方或重叠区时，
+            // 优先按几何热区响应 Copy/Select All，避免被顶层 Toast 命中截断。
+            if button == PointerButton::Left
+                && let Some(item_idx) = hit_item_idx
+                && let Some(menu) = self.builtin_text_context_menu.take()
+            {
+                match item_idx {
+                    0 => {
+                        let _ = self.selectable_widget_copy(menu.target_key);
+                    }
+                    1 => {
+                        let _ = self.selectable_widget_select_all(menu.target_key);
+                    }
+                    _ => {}
+                }
+                self.suppress_next_double_click = true;
+                self.force_rebuild = true;
+                let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                self.mark(dirty);
+                return dirty;
+            }
             if !inside_builtin_menu {
                 self.builtin_text_context_menu = None;
                 self.force_rebuild = true;

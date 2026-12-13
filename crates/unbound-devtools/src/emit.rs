@@ -1862,13 +1862,9 @@ pub(super) fn emit_native_toast(
     weight: u16,
     z_base: u16,
 ) {
-    // 右侧预留关闭按钮区（8px 边距 + 24px 按钮）+ 12px 文本安全间距（>= 10px），杜绝省略号紧贴关闭按钮。
-    let text_rect = Rect::new(
-        rect.origin.x + 12.0,
-        rect.origin.y,
-        (rect.size.x - 56.0).max(0.0),
-        rect.size.y,
-    );
+    // 使用 ToastEntry::content_rect 避开左侧 16px 语义图标与右侧关闭按钮区。
+    let content = entry.content_rect(rect);
+    let text_rect = Rect::new(content.origin.x, rect.origin.y, content.size.x, rect.size.y);
     let glyphs = if text.is_empty() {
         Vec::new()
     } else {

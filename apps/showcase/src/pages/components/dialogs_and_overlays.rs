@@ -1346,7 +1346,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             draw_stage_header(ctx, id, Some(&header));
 
             let toast_w = stage.size.x.min(392.0);
-            let toast_h = 80.0_f32.min((stage.size.y - 44.0).max(60.0));
+            let mut preview_entry =
+                ToastEntry::new(u64::from(count), title, sev).with_message(message);
+            if show_action {
+                preview_entry = preview_entry.with_action(action_label);
+            }
+            let toast_h = preview_entry
+                .estimated_height(toast_w)
+                .min((stage.size.y - 44.0).max(48.0));
             let toast_r = Rect::new(
                 o.x + (stage.size.x - toast_w) * 0.5,
                 o.y + ((stage.size.y - 40.0 - toast_h) * 0.5).max(0.0),
@@ -1354,10 +1361,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 toast_h,
             );
             if visible {
-                let mut entry = ToastEntry::new(u64::from(count), title, sev).with_message(message);
-                if show_action {
-                    entry = entry.with_action(action_label);
-                }
+                let mut entry = preview_entry;
                 entry.y_spring.value = 0.0;
                 entry.opacity_spring.value = opacity;
 

@@ -914,13 +914,14 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
     assert!(default_alert_counts.windows(2).all(|w| w[0] == w[1]));
     assert!(override_alert_counts.windows(2).all(|w| w[0] == w[1]));
 
-    // 2. ToastEntry：默认 Severity vs 覆写 FluentColorIcon。
-    let toast_rect = Rect::new(900.0, 600.0, 320.0, 64.0);
-    let mut default_toast = ToastEntry::new(20, "Sync finished", Severity::Success);
+    // 2. ToastEntry：默认语义图标 vs 覆写 FluentColorIcon（顶层 OverlaySurface::toast 通道）。
+    let toast_rect = Rect::new(900.0, 600.0, 320.0, 68.0);
+    let mut default_toast = ToastEntry::new(20, "Sync finished", Severity::Success).copyable(true);
     default_toast.y_spring.value = 0.0;
     default_toast.opacity_spring.value = 1.0;
 
     let mut override_toast = ToastEntry::new(21, "Sync finished", Severity::Success)
+        .copyable(true)
         .with_icon(FluentColorIcon::TaskCenter);
     override_toast.y_spring.value = 0.0;
     override_toast.opacity_spring.value = 1.0;
@@ -931,20 +932,26 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         atlas.begin_frame((idx + 20) as u64);
 
         let mut def_res = emit_toast(20, &default_toast, toast_rect, &[], control_state(disabled));
+        let def_ov = &def_res.output.overlays[0];
         assert_eq!(
-            def_res.output.icons.len(),
-            1,
-            "default copyable ToastEntry must emit only the compact copy FluentIcon::Copy command"
+            def_ov.icons.len(),
+            3,
+            "copyable ToastEntry must emit leading semantic icon + close icon + copy icon"
         );
         assert_eq!(
-            def_res.output.icons[0].source,
-            IconSource::fluent(FluentIcon::Copy)
+            def_ov.icons[0].source,
+            IconSource::fluent(FluentIcon::Check)
         );
+        assert_eq!(
+            def_ov.icons[1].source,
+            IconSource::fluent(FluentIcon::Close)
+        );
+        assert_eq!(def_ov.icons[2].source, IconSource::fluent(FluentIcon::Copy));
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut def_res.output);
-        default_toast_counts.push(def_res.output.primitives.len());
-        assert_eq!(def_res.output.primitives.len(), 8);
+        default_toast_counts.push(def_res.output.overlays[0].primitives.len());
+        assert_eq!(def_res.output.overlays[0].primitives.len(), 5);
 
         let mut ov_res = emit_toast(
             21,
@@ -953,26 +960,31 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
             &[],
             control_state(disabled),
         );
-        assert_eq!(ov_res.output.icons.len(), 2);
-        assert_eq!(ov_res.output.icons[0].options.disabled, disabled);
+        let ov_surface = &ov_res.output.overlays[0];
+        assert_eq!(ov_surface.icons.len(), 3);
+        assert_eq!(ov_surface.icons[0].options.disabled, disabled);
         assert_eq!(
-            ov_res.output.icons[1].source,
+            ov_surface.icons[1].source,
+            IconSource::fluent(FluentIcon::Close)
+        );
+        assert_eq!(
+            ov_surface.icons[2].source,
             IconSource::fluent(FluentIcon::Copy)
         );
-        assert_eq!(ov_res.output.icons[1].options.disabled, disabled);
-        let pre_len = ov_res.output.primitives.len();
-        assert_eq!(pre_len, 6);
+        assert_eq!(ov_surface.icons[2].options.disabled, disabled);
+        let pre_len = ov_surface.primitives.len();
+        assert_eq!(pre_len, 2);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut ov_res.output);
-        override_toast_counts.push(ov_res.output.primitives.len());
-        assert_eq!(ov_res.output.primitives.len(), 8);
+        override_toast_counts.push(ov_res.output.overlays[0].primitives.len());
+        assert_eq!(ov_res.output.overlays[0].primitives.len(), 5);
         assert_eq!(
-            ov_res.output.primitives[pre_len + 1].prim_type(),
+            ov_res.output.overlays[0].primitives[pre_len + 2].prim_type(),
             PrimType::Glyph
         );
 
-        let icon_prim = &ov_res.output.primitives[pre_len];
+        let icon_prim = &ov_res.output.overlays[0].primitives[pre_len];
         if high_contrast {
             assert_eq!(icon_prim.prim_type(), PrimType::Glyph);
             let expected = if disabled {
@@ -1046,7 +1058,7 @@ fn notice_family_compact_copy_button_uses_monochrome_fluent_icon_channel() {
         (
             "Toast",
             Box::new(move |copied: bool, ctrl: ControlState| {
-                let mut entry = ToastEntry::new(5, "Notice", Severity::Info);
+                let mut entry = ToastEntry::new(5, "Notice", Severity::Info).copyable(true);
                 entry.copied = copied;
                 entry.y_spring.value = 0.0;
                 entry.opacity_spring.value = 1.0;
@@ -1065,32 +1077,49 @@ fn notice_family_compact_copy_button_uses_monochrome_fluent_icon_channel() {
             for (idx, (disabled, high_contrast)) in scenarios.into_iter().enumerate() {
                 atlas.begin_frame((idx + 100) as u64);
                 let mut out = emit_fn(copied, control_state(disabled));
-                raw_counts.push(out.primitives.len());
-                assert_eq!(
-                    out.icons.len(),
-                    1,
-                    "{name} (copied={copied}) must emit exactly 1 copy icon command"
-                );
-                assert_eq!(
-                    out.icons[0].source,
-                    IconSource::fluent(expected_icon),
-                    "{name} (copied={copied}) must emit {expected_icon:?}"
-                );
-                let pre_len = out.primitives.len();
+                let is_overlay = !out.overlays.is_empty();
+                let (pre_len, icon_count) = if is_overlay {
+                    let ov = &out.overlays[0];
+                    assert!(
+                        ov.icons
+                            .iter()
+                            .any(|ic| ic.source == IconSource::fluent(expected_icon)),
+                        "{name} (copied={copied}) overlay must emit {expected_icon:?}"
+                    );
+                    (ov.primitives.len(), ov.icons.len())
+                } else {
+                    assert_eq!(
+                        out.icons.len(),
+                        1,
+                        "{name} (copied={copied}) must emit exactly 1 copy icon command"
+                    );
+                    assert_eq!(
+                        out.icons[0].source,
+                        IconSource::fluent(expected_icon),
+                        "{name} (copied={copied}) must emit {expected_icon:?}"
+                    );
+                    (out.primitives.len(), out.icons.len())
+                };
+                raw_counts.push(pre_len);
                 IconEmitContext::new(&mut atlas, 1.0)
                     .with_high_contrast(high_contrast)
                     .resolve_widget_output(&mut out);
+                let prims = if is_overlay {
+                    &out.overlays[0].primitives
+                } else {
+                    &out.primitives
+                };
                 assert_eq!(
-                    out.primitives.len(),
-                    pre_len + 1,
-                    "{name} (copied={copied}) copy icon must resolve to 1 glyph primitive"
+                    prims.len(),
+                    pre_len + icon_count,
+                    "{name} (copied={copied}) icons must resolve to 1 glyph primitive each"
                 );
                 assert_eq!(
-                    out.primitives[pre_len].prim_type(),
+                    prims[pre_len + icon_count - 1].prim_type(),
                     PrimType::Glyph,
                     "{name} copy icon must stay monochrome (ADR-0078)"
                 );
-                resolved_counts.push(out.primitives.len());
+                resolved_counts.push(prims.len());
             }
         }
         assert!(
