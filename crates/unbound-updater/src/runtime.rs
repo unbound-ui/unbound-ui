@@ -36,7 +36,7 @@ use crate::engine::{
 use crate::error::{UpdaterError, UpdaterResult};
 use crate::handoff::{
     ExternalUpdaterLaunchPlan, InstallCapability, ProcessLauncher, SystemProcessLauncher,
-    detect_install_capability,
+    cleanup_legacy_updater_artifacts, detect_install_capability,
 };
 use crate::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
 use crate::network::{
@@ -964,6 +964,8 @@ impl AppUpdaterRuntime {
         backend: Arc<dyn UpdaterBackend>,
     ) -> UpdaterResult<Self> {
         let app_dir = config.resolved_app_dir();
+        let updates_dir = config.resolved_updates_dir();
+        let _ = cleanup_legacy_updater_artifacts(&updates_dir, Some(&app_dir), None);
         let install_capability = config
             .install_capability_override
             .unwrap_or_else(|| detect_install_capability(&app_dir));
@@ -1349,8 +1351,11 @@ impl AppUpdaterRuntime {
         }
         let updates_dir = self.config.resolved_updates_dir();
         let launcher = self.backend.process_launcher();
-        self.coordinator
-            .commit_and_restart(&updates_dir, launcher.as_ref())
+        self.coordinator.commit_and_restart(
+            &updates_dir,
+            launcher.as_ref(),
+            Some(self.install_capability),
+        )
     }
 
     /// 宿主正常退出钩子：若开启了 `apply_on_exit` 且存在有效未过期的 `pending-update.json`，
@@ -1365,7 +1370,11 @@ impl AppUpdaterRuntime {
         }
         let updates_dir = self.config.resolved_updates_dir();
         let launcher = self.backend.process_launcher();
-        self.coordinator.on_exit(&updates_dir, launcher.as_ref())
+        self.coordinator.on_exit(
+            &updates_dir,
+            launcher.as_ref(),
+            Some(self.install_capability),
+        )
     }
 
     /// 保存网络配置草稿至活跃档案并立即热重载生效。

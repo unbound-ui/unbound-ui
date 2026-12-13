@@ -1743,7 +1743,7 @@ checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 [[package]]
 name = "pengj-updater"
 version = "0.1.0"
-source = "git+https://github.com/pengjiaxusz/pengj-updater.git?rev=ee708d31d9dd352f6d2d1d62d1e784250f408cb3#ee708d31d9dd352f6d2d1d62d1e784250f408cb3"
+source = "git+https://github.com/pengjiaxusz/pengj-updater.git?rev=f0fe6a3cb056d036fbfe7c1e8af323197141793a#f0fe6a3cb056d036fbfe7c1e8af323197141793a"
 
 [[package]]
 name = "percent-encoding"

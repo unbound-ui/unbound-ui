@@ -38,12 +38,14 @@ pub use engine::{
 pub use error::{UpdaterError, UpdaterResult};
 pub use handoff::{
     DEFAULT_HANDOFF_TTL_SECS, DEFAULT_UPDATER_LOG_FILE_NAME, DEFAULT_WAIT_TIMEOUT_MS,
-    ExternalUpdaterLaunchPlan, HANDOFF_SCHEMA_VERSION, InstallCapability,
-    PENDING_HANDOFF_FILE_NAME, PORTABLE_MARKER_FILE_NAME, PendingUpdateHandoff, ProcessLauncher,
-    STAGED_MANIFEST_FILE_NAME, StagedReplacementEntry, StagedTransactionManifest,
-    SystemProcessLauncher, classify_install_capability, commit_and_launch_updater,
-    current_unix_secs, detect_install_capability, format_windows_command_line,
-    prepare_external_updater_launch, run_exit_handoff,
+    ExternalUpdaterLaunchPlan, HANDOFF_SCHEMA_VERSION, InstallCapability, LEGACY_RUNNER_PREFIX,
+    LEGACY_TMP_DIR_NAME, PENDING_HANDOFF_FILE_NAME, PORTABLE_MARKER_FILE_NAME,
+    PendingUpdateHandoff, ProcessLauncher, ROLLBACK_BACKUP_DIR_NAME, STAGED_MANIFEST_FILE_NAME,
+    StagedReplacementEntry, StagedTransactionManifest, SystemProcessLauncher,
+    WINDOWS_ELEVATED_SHOW_CMD, build_rollback_backup_dir, classify_install_capability,
+    cleanup_legacy_updater_artifacts, commit_and_launch_updater, current_unix_secs,
+    detect_install_capability, format_windows_command_line, prepare_external_updater_launch,
+    run_exit_handoff,
 };
 pub use local_package::{
     LocalPackageArchiveFormat, LocalPackageStageReport, LocalPackageStageRequest,
@@ -96,5 +98,5 @@ pub use signature::{
 // 重导出 pengj-updater 核心清单、版本与通用外部更新器配置类型，便于宿主复用
 pub use pengj_updater::{
     ExternalUpdaterOptions, ManifestSignatureVerifier, ReleaseChannel, SemVer, UpdateManifest,
-    VersionPolicy,
+    VersionPolicy, cleanup_rollback_backups, cleanup_stale_backup_dirs,
 };
