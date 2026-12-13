@@ -22,7 +22,7 @@ pub use event::{
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
     SettingsViewState, apply_event, apply_settings_to_context,
 };
-pub use i18n::SettingsStrings;
+pub use i18n::{LocalizedText, SettingsStrings};
 pub use module::{
     BuiltinSettingsModule, LocaleOption, SettingsItemMeta, SettingsModuleDescriptor,
     SettingsModuleId, SettingsRegistry,

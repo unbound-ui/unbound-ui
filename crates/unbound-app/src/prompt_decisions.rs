@@ -761,6 +761,30 @@ pub(crate) const fn window_close_dialog_copy(locale: Locale) -> WindowCloseDialo
             exit: "退出",
             remember_choice: "记住我的选择",
         },
+        Locale::ZhTw => WindowCloseDialogCopy {
+            title: "關閉主視窗？",
+            message: "請選擇最小化至系統匣，或直接結束應用程式。",
+            cancel: "取消",
+            minimize_to_tray: "最小化至系統匣",
+            exit: "結束",
+            remember_choice: "記住我的選擇",
+        },
+        Locale::JaJp => WindowCloseDialogCopy {
+            title: "メインウィンドウを閉じますか？",
+            message: "システムトレイに最小化するか、アプリを終了するかを選択してください。",
+            cancel: "キャンセル",
+            minimize_to_tray: "トレイに最小化",
+            exit: "終了",
+            remember_choice: "この選択を記憶する",
+        },
+        Locale::KoKr => WindowCloseDialogCopy {
+            title: "기본 창을 닫으시겠습니까?",
+            message: "시스템 트레이로 최소화할지 앱을 종료할지 선택하세요.",
+            cancel: "취소",
+            minimize_to_tray: "트레이로 최소화",
+            exit: "종료",
+            remember_choice: "내 선택 기억",
+        },
     }
 }
 

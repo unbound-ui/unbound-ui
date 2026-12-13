@@ -430,6 +430,8 @@ pub struct SettingsViewConfig<'a> {
     pub title_override: Option<&'a str>,
     /// 宿主是否支持托盘/主窗口关闭行为策略（默认 `false`；仅声明支持时展示「关闭主窗口行为」行）。
     pub supports_window_close_policy: bool,
+    /// 可选自定义设置文案表覆写（用于注入额外 BCP-47 语种或业务定制文案；`None` 时按 `locale` 使用内置表）。
+    pub strings_override: Option<&'a SettingsStrings>,
 }
 
 impl Default for SettingsViewConfig<'_> {
@@ -449,6 +451,7 @@ impl Default for SettingsViewConfig<'_> {
             max_search_results: DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
             title_override: None,
             supports_window_close_policy: false,
+            strings_override: None,
         }
     }
 }
@@ -560,6 +563,22 @@ impl<'a> SettingsViewConfig<'a> {
     pub const fn with_window_close_policy(mut self, supported: bool) -> Self {
         self.supports_window_close_policy = supported;
         self
+    }
+
+    /// 覆写设置中心界面文案表（支持任意额外 BCP-47 语种或业务文案定制）。
+    #[must_use]
+    pub const fn with_strings_override(mut self, strings: &'a SettingsStrings) -> Self {
+        self.strings_override = Some(strings);
+        self
+    }
+
+    /// 解析当前生效的设置文案表（优先使用 [`Self::strings_override`]，否则按 [`Self::locale`] 返回内置表）。
+    #[must_use]
+    pub const fn resolved_strings(&self) -> SettingsStrings {
+        match self.strings_override {
+            Some(custom) => *custom,
+            None => SettingsStrings::for_locale(self.locale),
+        }
     }
 }
 
@@ -1784,7 +1803,7 @@ pub fn render_settings_view(
     registry: &SettingsRegistry,
     hooks: &mut dyn SettingsRenderHooks,
 ) -> NodeId {
-    let strings = SettingsStrings::for_locale(config.locale);
+    let strings = config.resolved_strings();
     if view.overlays().is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
         view_state.nav_drawer_open = false;
     }
@@ -2393,7 +2412,7 @@ pub fn render_builtin_module_cards_with_hooks(
     registry: &SettingsRegistry,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
-    let strings = SettingsStrings::for_locale(config.locale);
+    let strings = config.resolved_strings();
     match module {
         BuiltinSettingsModule::Appearance => {
             render_appearance_module(col, root_key, config, state, view_state, &strings);
@@ -2434,7 +2453,7 @@ pub fn render_theme_preview_card_selector(
     state: &SettingsState,
     highlighted: bool,
 ) {
-    let strings = SettingsStrings::for_locale(config.locale);
+    let strings = config.resolved_strings();
     let selector_key = mix_key(mod_key, 0x100);
     let mut container_desc = RawNodeDesc::container()
         .column()
@@ -7426,5 +7445,95 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn settings_view_config_strings_override_takes_effect_in_render() {
+        use super::{SettingsViewConfig, render_settings_view};
+        use crate::{NoopSettingsHooks, SettingsRegistry, SettingsState, SettingsViewState};
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        };
+        use unbound_math::Vec2;
+
+        const CUSTOM_STRINGS: SettingsStrings = SettingsStrings {
+            settings_title: "Preferences",
+            search_placeholder: "Search preferences",
+            theme_label: "Custom theme label",
+            ..SettingsStrings::EN
+        };
+
+        let default_cfg = SettingsViewConfig::new(Locale::JaJp);
+        assert_eq!(
+            default_cfg.resolved_strings().settings_title,
+            SettingsStrings::JA.settings_title
+        );
+
+        let override_cfg =
+            SettingsViewConfig::new(Locale::JaJp).with_strings_override(&CUSTOM_STRINGS);
+        assert_eq!(
+            override_cfg.resolved_strings().settings_title,
+            "Preferences"
+        );
+        assert_eq!(
+            override_cfg.resolved_strings().theme_label,
+            "Custom theme label"
+        );
+
+        struct OverrideTestState {
+            state: SettingsState,
+            view_state: SettingsViewState,
+            registry: SettingsRegistry,
+        }
+
+        struct OverrideTestApp;
+
+        impl Application for OverrideTestApp {
+            type State = OverrideTestState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                OverrideTestState {
+                    state: SettingsState::default(),
+                    view_state: SettingsViewState::default(),
+                    registry: SettingsRegistry::with_default_modules(),
+                }
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+                let cfg =
+                    SettingsViewConfig::new(Locale::JaJp).with_strings_override(&CUSTOM_STRINGS);
+                let mut view_state = state.view_state.clone();
+                let mut hooks = NoopSettingsHooks;
+                let _ = render_settings_view(
+                    view,
+                    0x5E77_1561,
+                    &cfg,
+                    &state.state,
+                    &mut view_state,
+                    &state.registry,
+                    &mut hooks,
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(OverrideTestApp, Vec2::new(1100.0, 800.0));
+        let _ = rt.frame(0.0);
+        assert!(
+            rt.semantics().contains_text("Preferences"),
+            "expected overridden settings_title in rendered semantics tree"
+        );
+        assert!(
+            rt.semantics().contains_text("Custom theme label"),
+            "expected overridden theme_label in rendered semantics tree"
+        );
     }
 }
