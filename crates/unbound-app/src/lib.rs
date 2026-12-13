@@ -107,6 +107,8 @@ mod layout_pending;
 pub mod local_hover;
 #[cfg(feature = "control-plane")]
 pub mod mcp_settings;
+pub mod memo;
+pub use memo::{MemoContextStamp, MemoEntry, MemoInteractionStamp, MemoStats, ViewMemoCache};
 pub mod multi_window;
 pub mod overlay_manager;
 pub mod path_picker_dialog;
@@ -6369,6 +6371,32 @@ fn extract_view_panic_summary(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct MemoImpureSnapshot {
+    declared_overlays_len: usize,
+    overlay_pending_ranges_len: usize,
+    workspace_pending_ranges_len: usize,
+    pending_flyout_placements_len: usize,
+    avoidance_exclusion_zones_len: usize,
+    window_content_overlay_active: Option<u64>,
+    title_bar_bindings_len: usize,
+    title_bar_binding_seq: u64,
+    form_bindings_seq: u64,
+    registered_selects_len: usize,
+    active_select_popups_len: usize,
+    registered_path_pickers_len: usize,
+    path_picker_inputs_len: usize,
+    managed_path_pickers_len: usize,
+    active_settings_expanders_len: usize,
+    scroll_areas_len: usize,
+    collector_scroll_areas_len: usize,
+    collector_primitives_len: usize,
+    collector_regions_len: usize,
+    collector_backdrops_len: usize,
+    extra_atlas_uploads_len: usize,
+    ephemeral_nodes_len: usize,
+}
+
 pub struct ViewBuilder<'a> {
     collector: &'a mut SceneCollector,
     /// 不可变帧上下文。
@@ -6443,6 +6471,8 @@ pub struct ViewBuilder<'a> {
     devtools_top_inset_hint: Option<f32>,
     /// 本帧由应用自持图集缓存（如独立字形/图标/演示资产）追加的上传批次，自动汇入 `FrameReport::atlas_uploads`。
     extra_atlas_uploads: &'a mut Vec<AtlasUpload>,
+    /// 子树记忆化缓存与嵌套捕获栈。
+    memo_cache: &'a mut ViewMemoCache,
 }
 
 impl<'a> ViewBuilder<'a> {
@@ -6666,7 +6696,10 @@ impl<'a> ViewBuilder<'a> {
 
     /// 将指定 [`ScopeId`] 绑定到局部快捷键上下文名称（供 Step 5 沿祖先作用域链由内向外自动匹配）。
     pub fn bind_scope_shortcut_context(&mut self, scope: ScopeId, context: impl Into<String>) {
-        self.scope_shortcut_contexts.insert(scope, context.into());
+        let context_str = context.into();
+        self.memo_cache
+            .record_scope_shortcut_context(scope, &context_str);
+        self.scope_shortcut_contexts.insert(scope, context_str);
     }
 
     /// 控件键对应的局部状态。
@@ -6715,7 +6748,7 @@ impl<'a> ViewBuilder<'a> {
             output.focusable = false;
         }
         self.resolve_output_icons(&mut output);
-        if self.pending.is_empty() {
+        if self.pending.is_empty() && !self.memo_cache.is_capturing() {
             self.collector
                 .set_active_z_guard(Some((self.z_base, z_band_for_base(self.z_base))));
             self.collector.push(key, output);
@@ -6947,6 +6980,8 @@ impl<'a> ViewBuilder<'a> {
         } else {
             key
         };
+        self.memo_cache
+            .record_semantic_intent(effective_key, &intent);
         self.semantic_intents.insert(effective_key, intent);
     }
 
@@ -7311,6 +7346,7 @@ impl<'a> ViewBuilder<'a> {
             .map(|data| data.desc.key)
             .filter(|&k| k != 0)
             .unwrap_or(fallback_key);
+        self.memo_cache.record_title_bar_slot_shield(effective_key);
         self.title_bar_slot_shields.insert(effective_key);
         self.pending.push(PendingWidget {
             key: effective_key,
@@ -7492,6 +7528,19 @@ impl<'a> ViewBuilder<'a> {
         } else {
             key
         };
+        if effective_key == 0 {
+            if let Some(frame) = self.memo_cache.top_frame_mut() {
+                frame.local_seq = frame.local_seq.wrapping_add(1);
+                let memo_key = frame.memo_key;
+                let seq = frame.local_seq;
+                let auto_key = mix_key(memo_key, seq ^ 0x4D45_4D4F_0000_0000);
+                effective_key = if auto_key == 0 || auto_key == ROOT {
+                    self.derive_reserved_key(mix_key(memo_key, seq))
+                } else {
+                    auto_key
+                };
+            }
+        }
         if effective_key == ROOT {
             // 语义根键是保留键。控件占用它会让语义根成为自身的子节点，
             // 树遍历随即死循环；此处把控件改派到一个未被占用的派生键上。
@@ -7517,6 +7566,9 @@ impl<'a> ViewBuilder<'a> {
                 }
                 salt = salt.wrapping_add(1);
             }
+        }
+        if effective_key != 0 {
+            self.memo_cache.record_seen_key(effective_key);
         }
         desc.key = effective_key;
         if effective_key != 0 {
@@ -7773,6 +7825,205 @@ impl<'a> ViewBuilder<'a> {
     /// 若 `build` 正常完成则返回 `true`；若捕获 Panic，会立即回滚作用域游标、
     /// `pending` 队列（防止未闭合 `ClipScopeBegin` / `TransformScopeBegin` / `OpacityScopeBegin`
     /// 泄漏污染同窗其他分屏）、以及当前父节点在 `declared_children` 中新增的半成品子节点，
+    /// 声明式子树记忆化边界：当 `generation`、环境上下文指纹与交互状态指纹均未变化时，
+    /// 跳过 `build` 闭包并直接复用已对账的世界树节点与延迟控件切片。
+    ///
+    /// 返回 `true` 表示命中缓存（跳过了 `build`），返回 `false` 表示执行了重建。
+    #[track_caller]
+    #[inline]
+    pub fn memo(&mut self, key: u64, generation: u64, build: impl FnOnce(&mut Self)) -> bool {
+        let mut build = Some(build);
+        self.memo_dyn(key, generation, &mut |ui| {
+            if let Some(f) = build.take() {
+                f(ui);
+            }
+        })
+    }
+
+    /// `memo` 的非泛型类型擦除内核，避免多处闭包调用点触发单态化膨胀。
+    fn memo_dyn(
+        &mut self,
+        key: u64,
+        generation: u64,
+        build: &mut dyn FnMut(&mut Self),
+    ) -> bool {
+        let mut effective_memo_key = self.scoped_key(key);
+        if effective_memo_key == 0 || effective_memo_key == ROOT {
+            effective_memo_key = mix_key(
+                self.key_scope.raw() ^ 0x4D45_4D4F_524F_4F54,
+                key ^ 0x9E37_79B9_7F4A_7C15,
+            );
+        }
+
+        let current_context_stamp = MemoContextStamp::capture(
+            self.parent,
+            self.depth,
+            self.z_base,
+            self.key_scope,
+            self.in_tooltip_overlay,
+            &self.ctx,
+        );
+        let duplicate_in_pass = self.memo_cache.seen_in_pass(effective_memo_key);
+
+        let can_hit = !self.ctx.force
+            && !duplicate_in_pass
+            && self
+                .memo_cache
+                .get(effective_memo_key)
+                .is_some_and(|entry| {
+                    if !entry.cacheable
+                        || entry.generation != generation
+                        || entry.context_stamp != current_context_stamp
+                        || entry.interaction_stamp.has_active_interaction()
+                    {
+                        return false;
+                    }
+                    let current_interaction = MemoInteractionStamp::capture(
+                        &self.ctx,
+                        self.active_managed_tooltip_anchor,
+                        &entry.subtree_key_set,
+                    );
+                    if current_interaction.has_active_interaction() {
+                        return false;
+                    }
+                    if !entry.root_nodes.iter().all(|&node_id| {
+                        self.world
+                            .get(node_id)
+                            .is_some_and(|node| node.parent == self.parent)
+                    }) {
+                        return false;
+                    }
+                    entry
+                        .subtree_keys
+                        .iter()
+                        .all(|subtree_key| !self.seen_keys.contains(subtree_key))
+                });
+
+        if can_hit {
+            let mut state_store = self.widget_state.borrow_mut();
+            let mut targets = memo::MemoReplayTargets {
+                parent: self.parent,
+                seen_keys: self.seen_keys,
+                declared_children: self.declared_children,
+                pending: self.pending,
+                widget_state: &mut state_store,
+                semantic_intents: self.semantic_intents,
+                semantic_regions: self.semantic_regions,
+                scope_shortcut_contexts: self.scope_shortcut_contexts,
+                managed_tooltip_anchors: self.managed_tooltip_anchors,
+                title_bar_slot_shields: self.title_bar_slot_shields,
+            };
+            if self.memo_cache.replay_hit(effective_memo_key, &mut targets) {
+                return true;
+            }
+        }
+
+        let impure_before = self.capture_impure_snapshot();
+        let saved_has_icon_anim = self.has_active_icon_animations.get();
+        self.has_active_icon_animations.set(false);
+        let saved_camera_override = self.canvas_camera_override.take();
+        let saved_devtools_inset = self.devtools_top_inset_hint.take();
+
+        let saved_parent = self.parent;
+        let saved_pending_len = self.pending.len();
+        let saved_root_children_len = self
+            .declared_children
+            .get(&saved_parent)
+            .map_or(0, Vec::len);
+        let saved_semantic_regions_len = self.semantic_regions.len();
+        let state_touch_start = self.widget_state.borrow_mut().begin_touch_capture();
+        let capture_mark = self.memo_cache.begin_capture(effective_memo_key);
+
+        build(self);
+
+        let retained_state_keys = self
+            .widget_state
+            .borrow_mut()
+            .end_touch_capture(state_touch_start);
+        let subtree_has_icon_anim = self.has_active_icon_animations.get();
+        self.has_active_icon_animations
+            .set(saved_has_icon_anim || subtree_has_icon_anim);
+        let camera_mutated = self.canvas_camera_override.is_some();
+        if !camera_mutated {
+            self.canvas_camera_override = saved_camera_override;
+        }
+        let devtools_inset_mutated = self.devtools_top_inset_hint.is_some();
+        if !devtools_inset_mutated {
+            self.devtools_top_inset_hint = saved_devtools_inset;
+        }
+
+        let impure_after = self.capture_impure_snapshot();
+        let is_impure = impure_before != impure_after
+            || subtree_has_icon_anim
+            || camera_mutated
+            || devtools_inset_mutated
+            || self.parent != saved_parent;
+
+        if duplicate_in_pass || is_impure {
+            self.memo_cache
+                .finish_bail(effective_memo_key, !duplicate_in_pass);
+            return false;
+        }
+
+        let root_nodes = self
+            .declared_children
+            .get(&saved_parent)
+            .map_or_else(Vec::new, |children| {
+                let start = saved_root_children_len.min(children.len());
+                children[start..].to_vec()
+            });
+        let pending_start = saved_pending_len.min(self.pending.len());
+        let pending_widgets = self.pending[pending_start..].to_vec();
+        let regions_start = saved_semantic_regions_len.min(self.semantic_regions.len());
+        let semantic_regions = self.semantic_regions[regions_start..].to_vec();
+
+        self.memo_cache.finish_capture(
+            capture_mark,
+            memo::MemoCaptureCommit {
+                effective_memo_key,
+                generation,
+                context_stamp: current_context_stamp,
+                root_nodes,
+                pending_widgets,
+                retained_state_keys,
+                semantic_regions,
+            },
+            &self.ctx,
+            self.active_managed_tooltip_anchor,
+        );
+        false
+    }
+
+    fn capture_impure_snapshot(&self) -> MemoImpureSnapshot {
+        MemoImpureSnapshot {
+            declared_overlays_len: self.declared_overlays.len(),
+            overlay_pending_ranges_len: self.overlay_pending_ranges.len(),
+            workspace_pending_ranges_len: self.workspace_pending_ranges.len(),
+            pending_flyout_placements_len: self.pending_flyout_placements.len(),
+            avoidance_exclusion_zones_len: self.avoidance_exclusion_zones.len(),
+            window_content_overlay_active: self
+                .window_content_overlay
+                .active()
+                .map(|entry| entry.key),
+            title_bar_bindings_len: self.title_bar_bindings.len(),
+            title_bar_binding_seq: *self.title_bar_binding_seq,
+            form_bindings_seq: self.form_bindings.mutation_seq(),
+            registered_selects_len: self.registered_selects.len(),
+            active_select_popups_len: self.active_select_popups.len(),
+            registered_path_pickers_len: self.registered_path_pickers.len(),
+            path_picker_inputs_len: self.path_picker_inputs.len(),
+            managed_path_pickers_len: self.managed_path_pickers.len(),
+            active_settings_expanders_len: self.active_settings_expanders.borrow().len(),
+            scroll_areas_len: self.scroll_areas.borrow().len(),
+            collector_scroll_areas_len: self.collector.scroll_areas.len(),
+            collector_primitives_len: self.collector.primitives.len(),
+            collector_regions_len: self.collector.regions.len(),
+            collector_backdrops_len: self.collector.backdrops.len(),
+            extra_atlas_uploads_len: self.extra_atlas_uploads.len(),
+            ephemeral_nodes_len: self.ephemeral_nodes.len(),
+        }
+    }
+
     /// 通过 [`crate::crash::report_runtime_fault`] 上报 [`crate::crash::RuntimeFaultKind::ViewPanic`]，
     /// 随后调用 `fallback(&summary, self)` 渲染降级 UI 并返回 `false`。
     pub fn with_error_boundary<F, G>(&mut self, key: u64, build: F, fallback: G) -> bool
@@ -7794,6 +8045,8 @@ impl<'a> ViewBuilder<'a> {
         let saved_overlay_ranges_len = self.overlay_pending_ranges.len();
         let saved_workspace_ranges_len = self.workspace_pending_ranges.len();
         let saved_semantic_regions_len = self.semantic_regions.len();
+        let saved_memo_state = self.memo_cache.capture_unwind_state();
+        let saved_widget_touch_state = self.widget_state.borrow().touch_capture_state();
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             build(self);
@@ -7815,6 +8068,10 @@ impl<'a> ViewBuilder<'a> {
                 self.workspace_pending_ranges
                     .truncate(saved_workspace_ranges_len);
                 self.semantic_regions.truncate(saved_semantic_regions_len);
+                self.memo_cache.restore_unwind_state(saved_memo_state);
+                self.widget_state
+                    .borrow_mut()
+                    .restore_touch_capture_state(saved_widget_touch_state);
 
                 // 回滚当前父节点下新增的半成品子节点，并清理其子树索引与世界节点。
                 let rolled_back_children: Vec<NodeId> =
@@ -10232,6 +10489,8 @@ impl<'a> ViewBuilder<'a> {
     ) -> Option<NodeId> {
         let effective_anchor = self.scoped_key(anchor_key);
         let delay_ms = desc.delay_ms.max(0.0).round() as u64;
+        self.memo_cache
+            .record_managed_tooltip_anchor(effective_anchor, delay_ms);
         self.managed_tooltip_anchors
             .insert(effective_anchor, delay_ms);
         if self.active_managed_tooltip_anchor != Some(effective_anchor) {
@@ -10359,6 +10618,8 @@ impl<'a> ViewBuilder<'a> {
     ) -> Option<NodeId> {
         let effective_anchor = self.scoped_key(anchor_key);
         let delay_ms = desc.delay_ms.max(0.0).round() as u64;
+        self.memo_cache
+            .record_managed_tooltip_anchor(effective_anchor, delay_ms);
         self.managed_tooltip_anchors
             .insert(effective_anchor, delay_ms);
         if self.active_managed_tooltip_anchor != Some(effective_anchor) {
@@ -14882,6 +15143,7 @@ pub struct AppRuntime<A: Application> {
     vanished_nodes_scratch: Vec<(u64, NodeId)>,
     declared_children: FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: Vec<NodeId>,
+    memo_cache: ViewMemoCache,
     last_layout_stats: LayoutStats,
     layout_initialized: bool,
     overlays: OverlayManager,
@@ -15180,6 +15442,7 @@ impl<A: Application> AppRuntime<A> {
             vanished_nodes_scratch: Vec::new(),
             declared_children: FxHashMap::default(),
             ephemeral_nodes: Vec::new(),
+            memo_cache: ViewMemoCache::new(),
             last_layout_stats: LayoutStats::default(),
             layout_initialized: false,
             overlays: OverlayManager::new(),
@@ -17959,6 +18222,12 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub const fn hit_router_skipped_frames(&self) -> u64 {
         self.hit_router_skipped_frames
+    }
+
+    /// 返回当前运行时子树记忆化缓存的统计指标（命中、未命中、非纯回退与淘汰计数）。
+    #[must_use]
+    pub fn memo_stats(&self) -> MemoStats {
+        self.memo_cache.stats()
     }
 
     /// 返回当前运行时是否处于需要实时响应修饰键变化的拖拽或悬停协商态。
@@ -20908,9 +21177,11 @@ impl<A: Application> AppRuntime<A> {
         let mut layout_elapsed_ms = 0.0_f32;
         let mut custom_scale_osd_drawn = false;
         let mut frame_topology_changed = false;
+        self.memo_cache.begin_frame(self.frame_count);
         for convergence_pass in 0..2u8 {
             let scale_osd_frame_snapshot = self.ctx.scale_osd_frame();
             let view_started = Instant::now();
+            self.memo_cache.begin_pass();
             self.scope_shortcut_contexts.clear();
             self.asset_hub.begin_bc7_view_pass();
             self.collector.begin_frame(ROOT);
@@ -21055,6 +21326,7 @@ impl<A: Application> AppRuntime<A> {
                 canvas_camera_override: None,
                 devtools_top_inset_hint: None,
                 extra_atlas_uploads: &mut self.deferred_atlas_uploads,
+                memo_cache: &mut self.memo_cache,
             };
             crate::crash::record_breadcrumb(
                 self.frame_count,
@@ -21180,6 +21452,7 @@ impl<A: Application> AppRuntime<A> {
             }
             break;
         }
+        let _ = self.memo_cache.evict_unseen(self.frame_count);
         let workspace_primitives = self
             .collector
             .primitives

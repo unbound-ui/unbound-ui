@@ -73,6 +73,10 @@ pub struct WidgetStateStore {
     /// 不透明窗口内容覆盖层遮蔽底层工作区期间被冻结的既有控件键集合（免误扫保护）。
     frozen_keys: FxHashSet<u64>,
     occluding_last_frame: bool,
+    /// 子树记忆化捕获期间记录的状态访问键日志（支持嵌套共享缓冲）。
+    touch_log: Vec<u64>,
+    /// 当前活跃的子树记忆化捕获深度（大于 0 时向 `touch_log` 追加键）。
+    touch_capture_depth: u32,
 }
 
 impl core::fmt::Debug for WidgetStateStore {
@@ -95,10 +99,18 @@ impl WidgetStateStore {
         Self::default()
     }
 
+    #[inline]
+    fn record_visited(&mut self, key: u64) {
+        self.visited.insert(key);
+        if self.touch_capture_depth > 0 {
+            self.touch_log.push(key);
+        }
+    }
+
     /// 获取 `key` 的状态，首次使用时通过 `T::default()` 创建并标记为已访问，
     /// 以保持本帧挂载状态。
     pub fn use_state<T: Default + Send + Sync + 'static>(&mut self, key: u64) -> &mut T {
-        self.visited.insert(key);
+        self.record_visited(key);
         self.entry(key)
     }
 
@@ -109,7 +121,7 @@ impl WidgetStateStore {
         key: u64,
         init: impl FnOnce() -> T,
     ) -> &mut T {
-        self.visited.insert(key);
+        self.record_visited(key);
         self.entries
             .entry((key, TypeId::of::<T>()))
             .or_insert_with(|| Box::new(init()))
@@ -119,7 +131,44 @@ impl WidgetStateStore {
 
     /// 显式保留指定键在本帧的活跃状态，防止帧末生命周期回收将其移除（如切离标签页的持久化滚动区）。
     pub fn retain_key(&mut self, key: u64) {
-        self.visited.insert(key);
+        self.record_visited(key);
+    }
+
+    /// 开始一次子树记忆化状态触及捕获，返回当前日志起点偏移。
+    pub fn begin_touch_capture(&mut self) -> usize {
+        self.touch_capture_depth = self.touch_capture_depth.saturating_add(1);
+        self.touch_log.len()
+    }
+
+    /// 结束一次子树记忆化状态触及捕获，返回 `[start..]` 期间触及的去重键列表。
+    pub fn end_touch_capture(&mut self, start: usize) -> Vec<u64> {
+        let mut keys = Vec::new();
+        if start < self.touch_log.len() {
+            keys.extend_from_slice(&self.touch_log[start..]);
+            keys.sort_unstable();
+            keys.dedup();
+        }
+        self.touch_capture_depth = self.touch_capture_depth.saturating_sub(1);
+        if self.touch_capture_depth == 0 {
+            self.touch_log.clear();
+        }
+        keys
+    }
+
+    /// 读取当前捕获栈深度与日志长度（供错误边界 panic 回滚恢复）。
+    #[must_use]
+    pub(crate) fn touch_capture_state(&self) -> (u32, usize) {
+        (self.touch_capture_depth, self.touch_log.len())
+    }
+
+    /// 恢复错误边界捕获的状态触及日志位置。
+    pub(crate) fn restore_touch_capture_state(&mut self, state: (u32, usize)) {
+        self.touch_capture_depth = state.0;
+        if self.touch_capture_depth == 0 {
+            self.touch_log.clear();
+        } else {
+            self.touch_log.truncate(state.1);
+        }
     }
 
     /// 若存在，则读取 `(key, T)` 的状态。
@@ -139,7 +188,7 @@ impl WidgetStateStore {
 
     /// 插入或替换 `(key, T)` 的状态。
     pub fn insert_state<T: Send + Sync + 'static>(&mut self, key: u64, value: T) {
-        self.visited.insert(key);
+        self.record_visited(key);
         self.entries
             .insert((key, TypeId::of::<T>()), Box::new(value));
     }
@@ -166,6 +215,8 @@ impl WidgetStateStore {
     /// 开始记录本帧触及的键。
     pub fn begin_frame(&mut self) {
         self.visited.clear();
+        self.touch_log.clear();
+        self.touch_capture_depth = 0;
     }
 
     /// 结束本帧：报告挂载 / 卸载差集并回收已消失键的状态。

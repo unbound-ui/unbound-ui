@@ -73,6 +73,7 @@ mod split_pane_clip;
 mod split_pane_drag;
 mod standard_dialogs_contract;
 mod startup_contracts;
+mod subtree_memo;
 mod surface_card_panel_contract;
 mod surface_material_l3;
 mod surface_material_system;
