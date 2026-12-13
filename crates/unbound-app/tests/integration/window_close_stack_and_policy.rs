@@ -292,7 +292,7 @@ fn window_context_size_is_independent_of_app_state_and_closes_on_256k_stack() {
             let mut aux_float_cfg = WindowConfig::default().with_title("Large State Floating");
             aux_float_cfg.role = WindowRole::FloatingIsland;
 
-            let mut coord = MultiWindowCoordinator::new(main_cfg.clone(), |_, _| LargeStateApp);
+            let mut coord = MultiWindowCoordinator::new(main_cfg.clone(), |_id: WindowId, _cfg: &WindowConfig| LargeStateApp);
             let main_id = WindowId(1);
             let aux_std_id = WindowId(2);
             let aux_float_id = WindowId(3);

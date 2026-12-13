@@ -24314,10 +24314,11 @@ impl<A: Application> AppRuntime<A> {
             };
             if should_commit {
                 let val = WidgetValue::Text(normalized);
-                if self
-                    .form_bindings
-                    .apply_commit(input_key, &mut *self.state as &mut dyn Any, &val)
-                {
+                if self.form_bindings.apply_commit(
+                    input_key,
+                    &mut *self.state as &mut dyn Any,
+                    &val,
+                ) {
                     mutated = true;
                 }
             }

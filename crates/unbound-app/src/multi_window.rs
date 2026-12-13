@@ -4765,7 +4765,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::RequestClose => {
                     // 防循环重入护栏：同帧内仅处理首次 `RequestClose`，忽略回调中嵌套推入的重入请求。
-                    if !allow_request_close || handled_request_close || to_close.contains(&source_id) {
+                    if !allow_request_close
+                        || handled_request_close
+                        || to_close.contains(&source_id)
+                    {
                         continue;
                     }
                     handled_request_close = true;
@@ -4773,9 +4776,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     let has_live_tray = self.has_live_tray();
                     let policy_and_action = self.registry.get_mut(source_id).map(|ctx| {
                         let policy = ctx.runtime.window_close_policy();
-                        let action = ctx
-                            .residency
-                            .handle_close_request(policy, visible_count, has_live_tray);
+                        let action = ctx.residency.handle_close_request(
+                            policy,
+                            visible_count,
+                            has_live_tray,
+                        );
                         if action == crate::CloseAction::HideToTray {
                             let _ = ctx.deferred_reveal.cancel();
                             let _ = ctx.deferred_hide.cancel();
@@ -4921,10 +4926,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         .capabilities()
                         .supports_global_positioning
                     {
-                        if let Some(cur) = self
-                            .registry
-                            .get(source_id)
-                            .map(|ctx| ctx.outer_bounds())
+                        if let Some(cur) =
+                            self.registry.get(source_id).map(|ctx| ctx.outer_bounds())
                         {
                             let rect = ScreenRect::new(x, y, cur.width, cur.height);
                             let _ = self
@@ -4933,11 +4936,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                 }
                 WindowCommand::SetInnerSize { width, height } => {
-                    if let Some(cur) = self
-                        .registry
-                        .get(source_id)
-                        .map(|ctx| ctx.outer_bounds())
-                    {
+                    if let Some(cur) = self.registry.get(source_id).map(|ctx| ctx.outer_bounds()) {
                         let rect = ScreenRect::new(cur.x, cur.y, width, height);
                         let _ =
                             self.apply_headless_standard_outer_rect(source_id, rect, true, true);
@@ -6092,9 +6091,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             let has_live_tray = self.has_live_tray();
             let policy_and_action = self.registry.get_mut(id).map(|ctx| {
                 let policy = ctx.runtime.window_close_policy();
-                let action = ctx
-                    .residency
-                    .handle_close_request(policy, visible_count, has_live_tray);
+                let action =
+                    ctx.residency
+                        .handle_close_request(policy, visible_count, has_live_tray);
                 if action == crate::CloseAction::HideToTray {
                     let _ = ctx.deferred_reveal.cancel();
                     let _ = ctx.deferred_hide.cancel();
@@ -7494,8 +7493,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 return Flow::Exit;
             }
             self.flush_floating_live_sync(id, window);
-            let (cmd_flow, _, _) =
-                self.drain_window_commands_live_inner(id, state, window, true);
+            let (cmd_flow, _, _) = self.drain_window_commands_live_inner(id, state, window, true);
             if cmd_flow == Flow::Exit {
                 return Flow::Exit;
             }
