@@ -522,6 +522,17 @@ impl<A: Application> AppRuntime<A> {
     /// 返回 `Some(flags)` 表示事件已被 DevTools 消费并应立即短路，绝不传递给底层应用。
     pub(super) fn handle_devtools_pointer_move(&mut self, pos: Vec2) -> Option<DirtyFlags> {
         if !self.inspector.enabled() {
+            if self.exploded_view.is_active() && self.inspector.devtools().pick_mode {
+                let pick_changed = self.update_exploded_3d_hover(pos);
+                self.ctx.hovered = None;
+                self.ctx.hovered_ancestors.clear();
+                self.ctx.cursor = CursorKind::Crosshair;
+                return Some(if pick_changed {
+                    self.mark_devtools_paint()
+                } else {
+                    DirtyFlags::NONE
+                });
+            }
             return None;
         }
         let docked = self.inspector.devtools().dock.is_docked();
@@ -711,10 +722,13 @@ impl<A: Application> AppRuntime<A> {
         }
         let any_hover_cleared = tree_hover_cleared || ctrl_hover_cleared;
         if self.inspector.devtools().pick_mode {
-            let host_pos = self.to_host_pointer(pos);
-            let pick_changed =
+            let pick_changed = if self.exploded_view.is_active() {
+                self.update_exploded_3d_hover(pos)
+            } else {
+                let host_pos = self.to_host_pointer(pos);
                 self.inspector
-                    .update_for_page_pick(&self.world, self.router.regions(), host_pos);
+                    .update_for_page_pick(&self.world, self.router.regions(), host_pos)
+            };
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();
             self.ctx.cursor = CursorKind::Crosshair;
@@ -859,6 +873,15 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector.close();
                 self.ctx.devtools_open = false;
                 self.sync_devtools_perf_consumer();
+                needs_layout = true;
+            }
+            unbound_devtools::DevToolsAction::ToggleExplodedView => {
+                self.toggle_exploded_view();
+                let dt = self.inspector.devtools_mut();
+                dt.exploded_view_active = self.exploded_view.is_active();
+                dt.dock_menu_open = false;
+                dt.target_menu_open = false;
+                dt.close_context_menu();
                 needs_layout = true;
             }
             unbound_devtools::DevToolsAction::FocusSearch(focused) => {
@@ -1275,6 +1298,13 @@ impl<A: Application> AppRuntime<A> {
             Some(unbound_devtools::DevToolsHitTarget::PickButton) => {
                 let _ = self
                     .handle_devtools_action(unbound_devtools::DevToolsAction::TogglePick, viewport);
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::ToggleExplodedViewButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::ToggleExplodedView,
+                    viewport,
+                );
                 changed = true;
             }
             Some(unbound_devtools::DevToolsHitTarget::DockToggleButton) => {
@@ -2010,12 +2040,15 @@ impl<A: Application> AppRuntime<A> {
         pos: Vec2,
         button: PointerButton,
     ) -> Option<DirtyFlags> {
-        if !self.inspector.enabled() {
+        let exploded_pick_without_panel = !self.inspector.enabled()
+            && self.exploded_view.is_active()
+            && self.inspector.devtools().pick_mode;
+        if !self.inspector.enabled() && !exploded_pick_without_panel {
             return None;
         }
 
         let viewport = self.full_viewport;
-        let docked = self.inspector.devtools().dock.is_docked();
+        let docked = self.inspector.enabled() && self.inspector.devtools().dock.is_docked();
         let layout = self.devtools_layout();
         let hit_devtools = if docked {
             self.devtools_hit_at(pos)
@@ -2116,7 +2149,20 @@ impl<A: Application> AppRuntime<A> {
                         .pick_page_node_key(&self.world, self.router.regions(), pos)
                 };
                 if let Some(target_key) = picked {
+                    let was_open = self.inspector.enabled();
+                    if !was_open && !self.devtools_policy.is_disabled() {
+                        self.inspector.set_enabled(true);
+                        self.ctx.devtools_open = true;
+                        self.sync_devtools_perf_consumer();
+                        self.sync_devtools_content_viewport();
+                        self.dirty |= DirtyFlags::LAYOUT;
+                    }
+                    self.inspector.devtools_mut().active_panel =
+                        unbound_devtools::DevToolsPanel::Elements;
                     self.inspector.select_node_and_expand(target_key, viewport);
+                    if self.inspector.enabled() && self.inspector.devtools().dock.is_docked() {
+                        self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Pointer);
+                    }
                 } else {
                     self.inspector.devtools_mut().pick_mode = false;
                 }
@@ -2299,6 +2345,12 @@ impl<A: Application> AppRuntime<A> {
                     unbound_devtools::DevToolsContextAction::ToggleBoxModel => {
                         let _ = self.handle_devtools_action(
                             unbound_devtools::DevToolsAction::ToggleBoxModel,
+                            viewport,
+                        );
+                    }
+                    unbound_devtools::DevToolsContextAction::ToggleExplodedView => {
+                        let _ = self.handle_devtools_action(
+                            unbound_devtools::DevToolsAction::ToggleExplodedView,
                             viewport,
                         );
                     }
