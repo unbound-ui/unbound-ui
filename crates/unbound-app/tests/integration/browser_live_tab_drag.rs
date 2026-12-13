@@ -925,3 +925,48 @@ fn cjk_drag_feedback_hud_in_compact_viewport_folds_without_bottom_clipping() {
         );
     }
 }
+
+#[test]
+fn app_context_monitor_work_areas_feeds_drag_dpi_converter_from_monitors() {
+    use unbound_app::DragDpiConverter;
+    use unbound_platform::{MonitorWorkArea, ScreenRect};
+
+    let primary_cfg = make_secondary_config(
+        WorkspaceWindowId::new(1),
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+    );
+    let mut mw = unbound_app::MultiWindowCoordinator::new(
+        primary_cfg.clone(),
+        |_: PlatformWindowId, _: &WindowConfig| BrowserWindowApp::default(),
+    );
+    let monitors = vec![
+        MonitorWorkArea {
+            monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
+            work_area: ScreenRect::new(0, 0, 1920, 1040),
+            scale_factor: 1.0,
+            is_primary: true,
+        },
+        MonitorWorkArea {
+            monitor_bounds: ScreenRect::new(1920, 0, 2880, 1620),
+            work_area: ScreenRect::new(1920, 0, 2880, 1560),
+            scale_factor: 1.5,
+            is_primary: false,
+        },
+    ];
+    mw.set_headless_work_areas(monitors.clone());
+    let win_id = unbound_platform::WindowId(1);
+    mw.register_headless_window(win_id, primary_cfg);
+
+    let cached = mw
+        .registry()
+        .get(win_id)
+        .expect("registered window context")
+        .runtime
+        .context()
+        .monitor_work_areas();
+    assert_eq!(cached, monitors.as_slice());
+
+    let converter = DragDpiConverter::from_monitors(cached);
+    assert!((converter.scale_for_screen_px(Point2D::new(500.0, 500.0)) - 1.0).abs() < 1e-6);
+    assert!((converter.scale_for_screen_px(Point2D::new(2500.0, 500.0)) - 1.5).abs() < 1e-6);
+}

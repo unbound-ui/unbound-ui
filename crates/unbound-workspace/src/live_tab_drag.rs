@@ -529,7 +529,14 @@ impl LiveTabDragSession {
             })
         };
 
-        let grab_offset_in_window = if source_entry.is_single_tab_window() {
+        // 仅当拖动唯一顶层槽位时按单标签整窗移动路径相对窗口原点计算抓握偏移；
+        // 若窗口顶层仅 1 个含多个叶子标签的嵌套工作台且拖动的是其内层子标签，
+        // 需与 `update_attached` 判定语义对齐，沿用标签卡片局部抓握偏移。
+        let is_dragging_unique_top_level_slot = matches!(
+            source_entry.workspace.root(),
+            LayoutNode::TabGroup(g) if g.id == source_group_id && g.slots.len() == 1
+        );
+        let grab_offset_in_window = if is_dragging_unique_top_level_slot {
             Point2D::new(
                 (params.press_cursor.x - source_entry.bounds.x)
                     .clamp(0.0, source_entry.normal_bounds.width.max(1.0)),
@@ -6205,5 +6212,132 @@ mod tests {
             .workspace;
         assert_eq!(ws2.root(), &orig_root);
         assert_eq!(ws2.undo_stack().undo_len(), 0);
+    }
+
+    fn make_unique_top_level_nested_workspace_window() -> (LiveWindowEntry, SlotId, SlotId, SlotId)
+    {
+        let top_slot = SlotId::new(10);
+        let inner_slot_a = SlotId::new(21);
+        let inner_slot_b = SlotId::new(22);
+        let inner_group = LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId::new(2),
+            vec![
+                TabSlot::page(inner_slot_a, ContentId::new(101)),
+                TabSlot::page(inner_slot_b, ContentId::new(102)),
+            ],
+        ));
+        let root = LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId::new(1),
+            vec![TabSlot::nested(
+                top_slot,
+                inner_group,
+                Some("NestedDesk".to_string()),
+            )],
+        ));
+        let ws = Workspace::from_tree(WindowId::new(1), true, root, WorkspacePolicy::default())
+            .expect("valid unique top-level nested workspace");
+        let entry = LiveWindowEntry::new(
+            WindowId::new(1),
+            true,
+            LayoutRect::new(100.0, 200.0, 800.0, 600.0),
+            ws,
+            SnapshotLayoutMetrics::default(),
+        );
+        assert!(entry.is_single_tab_window());
+        (entry, top_slot, inner_slot_a, inner_slot_b)
+    }
+
+    #[test]
+    fn unique_top_level_nested_workspace_dragging_inner_sub_tab_uses_tab_grab_offset() {
+        let (entry, _top_slot, _inner_slot_a, inner_slot_b) =
+            make_unique_top_level_nested_workspace_window();
+        let snapshot = capture_window_snapshot(&entry);
+        let inner_card = snapshot
+            .groups
+            .iter()
+            .flat_map(|g| g.tab_cards.iter())
+            .find(|c| c.slot_id == inner_slot_b)
+            .expect("inner sub-tab card rect")
+            .rect;
+
+        // 按在内层第二个子标签卡片内部 (12, 8) 处，确保与窗口原点偏移明显不同。
+        let press_cursor = Point2D::new(inner_card.x + 12.0, inner_card.y + 8.0);
+        assert!((press_cursor.x - entry.bounds.x - 12.0).abs() > 20.0);
+        assert!((press_cursor.y - entry.bounds.y - 8.0).abs() > 10.0);
+
+        let mut session = LiveTabDragSession::begin(
+            vec![entry],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: inner_slot_b,
+                press_cursor,
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin dragging inner sub-tab");
+
+        assert!((session.grab_offset_in_window().x - 12.0).abs() < 1e-6);
+        assert!((session.grab_offset_in_window().y - 8.0).abs() < 1e-6);
+
+        // 拖出内层标签栏后应拆出新临时窗，而非按单标签整窗移动。
+        let step = session
+            .update(
+                Point2D::new(inner_card.x + 12.0, inner_card.bottom() + 120.0),
+                false,
+                false,
+            )
+            .expect("detach inner sub-tab");
+        assert!(matches!(
+            step.action,
+            LiveTabDragAction::DetachedToNewLiveWindow {
+                new_window_id,
+                slot_id,
+                ..
+            } if new_window_id == WindowId::new(100) && slot_id == inner_slot_b
+        ));
+    }
+
+    #[test]
+    fn unique_top_level_nested_workspace_dragging_top_level_slot_uses_window_grab_offset() {
+        let (entry, top_slot, _inner_slot_a, _inner_slot_b) =
+            make_unique_top_level_nested_workspace_window();
+        let press_cursor = Point2D::new(entry.bounds.x + 150.0, entry.bounds.y + 18.0);
+
+        let mut session = LiveTabDragSession::begin(
+            vec![entry],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: top_slot,
+                press_cursor,
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin dragging unique top-level slot");
+
+        assert!((session.grab_offset_in_window().x - 150.0).abs() < 1e-6);
+        assert!((session.grab_offset_in_window().y - 18.0).abs() < 1e-6);
+
+        // 拖动唯一顶层槽位超过起拖阈值后仍应走单标签整窗移动路径。
+        let step = session
+            .update(
+                Point2D::new(press_cursor.x + 40.0, press_cursor.y + 30.0),
+                false,
+                false,
+            )
+            .expect("start single-tab window move for unique top-level slot");
+        assert!(matches!(
+            step.action,
+            LiveTabDragAction::StartedSingleTabWindowMove {
+                window_id,
+                slot_id,
+                ..
+            } if window_id == WindowId::new(1) && slot_id == top_slot
+        ));
     }
 }
