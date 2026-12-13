@@ -601,6 +601,8 @@ pub enum TrayThemeMode {
     Light,
     /// 强制深色外观。
     Dark,
+    /// 强制高对比度外观。
+    HighContrast,
 }
 
 /// 跨平台系统托盘交互与生命周期事件。

@@ -161,7 +161,7 @@ impl ThemeTransitionDriver {
 
     /// 依据托盘外观主题模式解析对应的 4 KiB 主题 LUT 与深色窗口标志。
     ///
-    /// - `TrayThemeMode::Light` / `Dark` 使用当前产品预设与强调色的对应明暗调色板；
+    /// - `TrayThemeMode::Light` / `Dark` / `HighContrast` 使用当前产品预设与强调色的对应调色板；
     /// - `TrayThemeMode::System` 复用当前主窗口生效的主题 LUT。
     #[must_use]
     pub fn lut_for_tray_theme(&self, mode: unbound_platform::TrayThemeMode) -> (ThemeLut, bool) {
@@ -172,6 +172,10 @@ impl ThemeTransitionDriver {
             ),
             unbound_platform::TrayThemeMode::Dark => (
                 ThemeLut::from_palette(self.theme.palette(ThemeKind::Dark)),
+                true,
+            ),
+            unbound_platform::TrayThemeMode::HighContrast => (
+                ThemeLut::from_palette(self.theme.palette(ThemeKind::HighContrast)),
                 true,
             ),
             unbound_platform::TrayThemeMode::System => (
@@ -479,5 +483,29 @@ mod tests {
 
         let steady_after = driver.sync_palette_at(42, dark, cfg, 1.1, false, false);
         assert!(!steady_after.lut_updated);
+    }
+
+    #[test]
+    fn lut_for_tray_theme_returns_exact_high_contrast_lut() {
+        let set = ThemeSet::default_set();
+        let expected_hc = ThemeLut::from_palette(set.palette(ThemeKind::HighContrast));
+        let expected_light = ThemeLut::from_palette(set.palette(ThemeKind::Light));
+        let expected_dark = ThemeLut::from_palette(set.palette(ThemeKind::Dark));
+
+        let driver = ThemeTransitionDriver::new(set, ThemeKind::Light);
+        let (hc_lut, hc_dark) =
+            driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::HighContrast);
+        assert_eq!(hc_lut, expected_hc);
+        assert!(hc_dark);
+
+        let (light_lut, light_dark) =
+            driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::Light);
+        assert_eq!(light_lut, expected_light);
+        assert!(!light_dark);
+
+        let (dark_lut, dark_dark) =
+            driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::Dark);
+        assert_eq!(dark_lut, expected_dark);
+        assert!(dark_dark);
     }
 }

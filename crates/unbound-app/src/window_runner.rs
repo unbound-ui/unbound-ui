@@ -287,6 +287,8 @@ pub(crate) struct TrayMenuWindowSurface {
     atlases: Arc<AtlasSet>,
     /// 与 `atlases` 严格 1:1 配对的独立字形缓存，绝不与主窗口 `GlyphCache` 混用。
     glyph_cache: unbound_text::GlyphCache,
+    /// 与 `atlases` 严格 1:1 配对的独立图标图集，绝不与主窗口 `IconAtlas` 混用。
+    icon_atlas: unbound_icons::IconAtlas,
     atlas_clock: u64,
     scene_generation: u64,
     pub(crate) pointer: Vec2,
@@ -321,7 +323,8 @@ impl TrayMenuWindowSurface {
                 return Err(format!("tray menu renderer creation failed: {err:?}"));
             }
         };
-        let atlases = match AtlasSet::new(&renderer.gpu, 16) {
+        // `ICON_RGBA8_BASE_LAYER = 40`、`ICON_R8_BASE_LAYER = 56`，需 64 层以容纳字形与图标图集。
+        let atlases = match AtlasSet::new(&renderer.gpu, 64) {
             Ok(a) => Arc::new(a),
             Err(err) => {
                 swapchain.destroy(&renderer.gpu);
@@ -343,6 +346,7 @@ impl TrayMenuWindowSurface {
             renderer,
             atlases,
             glyph_cache: unbound_text::GlyphCache::new(),
+            icon_atlas: unbound_icons::IconAtlas::new(),
             atlas_clock: 0,
             scene_generation: 0,
             pointer: Vec2::ZERO,
@@ -350,9 +354,15 @@ impl TrayMenuWindowSurface {
         })
     }
 
-    pub(crate) fn glyph_cache_and_clock_mut(&mut self) -> (&mut unbound_text::GlyphCache, u64) {
+    pub(crate) fn caches_and_clock_mut(
+        &mut self,
+    ) -> (
+        &mut unbound_text::GlyphCache,
+        &mut unbound_icons::IconAtlas,
+        u64,
+    ) {
         self.atlas_clock = self.atlas_clock.wrapping_add(1);
-        (&mut self.glyph_cache, self.atlas_clock)
+        (&mut self.glyph_cache, &mut self.icon_atlas, self.atlas_clock)
     }
 
     pub(crate) fn render_frame(
@@ -572,6 +582,8 @@ pub struct WindowedRunner<A: Application> {
     tray_menu_shown: bool,
     /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
+    /// 最近一次渲染托盘菜单时使用的主程序表面材质上下文，用于感知外观切换并触发重绘。
+    tray_menu_last_surface_ctx: Option<unbound_widgets::SurfaceContext>,
     /// Chrome 风格独立原生 DevTools 窗口表面（仅在 `Undocked` 模式按需创建）。
     devtools_window: Option<crate::devtools_window::DevToolsWindowSurface>,
     /// 是否已向平台循环提交独立 DevTools 窗口创建请求、等待 `window_created` 回调。
@@ -705,6 +717,7 @@ impl<A: Application> WindowedRunner<A> {
             tray_menu_dirty: false,
             tray_menu_shown: false,
             tray_menu_last_rect: None,
+            tray_menu_last_surface_ctx: None,
             devtools_window: None,
             devtools_window_pending: false,
             pending_devtools_close: None,
@@ -1036,6 +1049,26 @@ impl<A: Application> WindowedRunner<A> {
             // 过渡期间逐帧请求重绘，收敛后自动停止请求并回落 0% 占用。
             window.request_redraw();
         }
+        self.sync_open_tray_menu_appearance(outcome.lut_updated);
+    }
+
+    /// 若自绘托盘菜单当前处于打开态且主程序主题或表面材质上下文发生变化，则同步主题并触发重绘。
+    fn sync_open_tray_menu_appearance(&mut self, theme_changed: bool) {
+        if !self.tray_menu_host.is_open() {
+            return;
+        }
+        let surface_ctx = self.runtime.context().surface_context();
+        let mut dirty = theme_changed || self.tray_menu_last_surface_ctx != Some(surface_ctx);
+        if theme_changed {
+            let tray_mode = crate::tray::tray_theme_mode_from_kind(surface_ctx.theme);
+            if self.tray_menu_host.sync_theme(tray_mode) {
+                dirty = true;
+            }
+        }
+        if dirty {
+            self.tray_menu_dirty = true;
+            self.queue_tray_menu_sync(None, None);
+        }
     }
 
     /// 将外观意图账本同步至窗口与渲染器，并同步当前后景激活态至 `AppContext`。
@@ -1057,6 +1090,7 @@ impl<A: Application> WindowedRunner<A> {
         }
         self.theme_driver
             .set_transparent_backdrop(transparent_backdrop);
+        self.sync_open_tray_menu_appearance(false);
     }
 
     /// 判断给定平台窗口是否为原生弹出窗并返回其业务浮层 ID。
@@ -1489,6 +1523,7 @@ impl<A: Application> WindowedRunner<A> {
         state.pacer.set_visible(false);
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
+        self.tray_menu_last_surface_ctx = None;
         self.tray_menu_dirty = false;
     }
 
@@ -1503,6 +1538,7 @@ impl<A: Application> WindowedRunner<A> {
             let result = {
                 let host_rc = self.runtime.tray_host_handle();
                 let host = host_rc.borrow();
+                let surface_ctx = self.runtime.context().surface_context();
                 let text_engine = self.runtime.text_engine_mut();
                 let theme_driver = &self.theme_driver;
                 let tray_menu_surface = &mut self.tray_menu_surface;
@@ -1516,14 +1552,16 @@ impl<A: Application> WindowedRunner<A> {
                             return Err("prewarmed tray menu surface not ready".to_owned());
                         };
                         let initial_state = ContextMenuState::new();
-                        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
+                        let (glyph_cache, icon_atlas, clock) = surface.caches_and_clock_mut();
                         let frame = TrayCustomMenuHost::build_render_frame_for(
                             menu_desc,
                             &initial_state,
                             theme,
+                            surface_ctx,
                             scale_factor,
                             text_engine,
                             glyph_cache,
+                            icon_atlas,
                             clock,
                         );
                         let (theme_lut, _) = theme_driver.lut_for_tray_theme(theme);
@@ -1549,16 +1587,21 @@ impl<A: Application> WindowedRunner<A> {
         let Some(surface) = self.tray_menu_surface.as_mut() else {
             return Err("tray menu surface unavailable".to_owned());
         };
+        let surface_ctx = self.runtime.context().surface_context();
         let text_engine = self.runtime.text_engine_mut();
-        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
-        let Some(frame) = self
-            .tray_menu_host
-            .build_render_frame(text_engine, glyph_cache, clock)
-        else {
+        let (glyph_cache, icon_atlas, clock) = surface.caches_and_clock_mut();
+        let Some(frame) = self.tray_menu_host.build_render_frame(
+            surface_ctx,
+            text_engine,
+            glyph_cache,
+            icon_atlas,
+            clock,
+        ) else {
             return Ok(false);
         };
         let (theme_lut, is_dark) = self.theme_driver.lut_for_tray_theme(frame.theme);
         surface.render_frame(&frame, &theme_lut, popup_rect)?;
+        self.tray_menu_last_surface_ctx = Some(surface_ctx);
         Ok(is_dark)
     }
 

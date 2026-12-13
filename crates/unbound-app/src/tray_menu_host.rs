@@ -2,7 +2,7 @@
 
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
-use unbound_icons::FluentIcon;
+use unbound_icons::{FluentIcon, IconAtlas, IconAtlasFormat};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
     FloatingWindowPolicy, ScreenRect, SurfaceAlpha, TrayCustomMenuRequest, TrayId, TrayMenuAnchor,
@@ -10,6 +10,7 @@ use unbound_platform::{
     WindowConfig, WindowId, WindowLaunchToken, WindowRole,
 };
 use unbound_text::{AtlasTarget, GlyphCache, TextEngine};
+use unbound_theme::ThemeKind;
 use unbound_theme::typography::font_size;
 use unbound_widgets::context_menu::{ContextClose, ContextKey, ContextMenuState};
 use unbound_widgets::menu::{
@@ -17,7 +18,9 @@ use unbound_widgets::menu::{
     emit_menu_with_text_ctx, measure_menu_width,
 };
 use unbound_widgets::shell::WidgetIcon;
-use unbound_widgets::{ControlState, PointerPhase, TextCtx};
+use unbound_widgets::{
+    ControlState, PointerPhase, SurfaceContext, SurfaceOverride, SurfaceStyle, TextCtx,
+};
 
 use crate::tray::ManagedTrayHost;
 
@@ -258,6 +261,49 @@ fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
     };
 
     Vec2::new(width, total_height)
+}
+
+/// 将托盘菜单外观主题模式与主程序当前 [`ThemeKind`] 解析为实际生效的 [`ThemeKind`]。
+#[must_use]
+pub const fn resolve_tray_theme_kind(mode: TrayThemeMode, app_theme: ThemeKind) -> ThemeKind {
+    match mode {
+        TrayThemeMode::Light => ThemeKind::Light,
+        TrayThemeMode::Dark => ThemeKind::Dark,
+        TrayThemeMode::HighContrast => ThemeKind::HighContrast,
+        TrayThemeMode::System => app_theme,
+    }
+}
+
+/// 将主程序 [`SurfaceContext`] 与托盘主题模式安全收敛为独立浮岛托盘菜单专用 [`SurfaceContext`]。
+///
+/// - 独立浮岛托盘窗无 DWM 后景模糊，将 [`SurfaceStyle::Acrylic`] 与 [`SurfaceStyle::Translucent`]
+///   收敛为 [`SurfaceStyle::Solid`]（100% 不透明 `ACRYLIC_FALLBACK` + `1px FLYOUT_STROKE`），杜绝透底；
+/// - 保留 [`SurfaceStyle::Flat`]（扁平无阴影 + `CARD_BORDER`）；
+/// - 处于 [`ThemeKind::HighContrast`] 或系统关闭透明效果（`!system_transparency_enabled`）时强制收敛为 [`SurfaceStyle::Solid`]。
+#[must_use]
+pub const fn resolve_tray_surface_context(
+    app_surface_ctx: SurfaceContext,
+    theme: TrayThemeMode,
+) -> SurfaceContext {
+    let resolved_theme = resolve_tray_theme_kind(theme, app_surface_ctx.theme);
+    let resolved_style = if matches!(resolved_theme, ThemeKind::HighContrast)
+        || !app_surface_ctx.system_transparency_enabled
+    {
+        SurfaceStyle::Solid
+    } else {
+        match app_surface_ctx.style {
+            SurfaceStyle::Flat => SurfaceStyle::Flat,
+            SurfaceStyle::Solid | SurfaceStyle::Acrylic | SurfaceStyle::Translucent => {
+                SurfaceStyle::Solid
+            }
+        }
+    };
+    SurfaceContext {
+        theme: resolved_theme,
+        style: resolved_style,
+        system_transparency_enabled: app_surface_ctx.system_transparency_enabled,
+        corner: app_surface_ctx.corner,
+    }
 }
 
 /// 归一化显示器 DPI 缩放因子（非有限或小于等于 `0.25` 时回退至 `1.0`）。
@@ -825,6 +871,19 @@ impl TrayCustomMenuHost {
         self.session.as_ref().map(|s| s.theme)
     }
 
+    /// 同步更新当前活动菜单会话的外观主题模式；若会话处于打开态且主题发生变化则返回 `true`。
+    pub fn sync_theme(&mut self, theme: TrayThemeMode) -> bool {
+        let Some(session) = self.session.as_mut() else {
+            return false;
+        };
+        if session.theme != theme {
+            session.theme = theme;
+            true
+        } else {
+            false
+        }
+    }
+
     /// 返回当前活动菜单生效的 DPI 缩放因子。
     #[must_use]
     pub fn active_scale_factor(&self) -> Option<f32> {
@@ -837,45 +896,63 @@ impl TrayCustomMenuHost {
         self.last_outcome
     }
 
-    /// 为指定 [`MenuDesc`] 与 [`ContextMenuState`] 生成一帧 GPU 图元与字形上传计划。
+    /// 为指定 [`MenuDesc`] 与 [`ContextMenuState`] 生成一帧 GPU 图元、底板与图标/字形上传计划。
     ///
     /// 该纯构建辅助无需已打开的活动会话，供运行器在 `present_request` 的 `prepare_surface` 闭包中
     /// （即 `claim_custom_menu` 之前）完成首帧预渲染与失败退票判定。
+    #[expect(clippy::too_many_arguments)]
     pub fn build_render_frame_for(
         level_desc: &MenuDesc,
         context_state: &ContextMenuState,
         theme: TrayThemeMode,
+        surface_ctx: SurfaceContext,
         scale_factor: f32,
         text_engine: &mut TextEngine,
         glyph_cache: &mut GlyphCache,
+        icon_atlas: &mut IconAtlas,
         atlas_clock: u64,
     ) -> TrayMenuRenderFrame {
         Self::build_render_frame_inner(
             level_desc,
             context_state,
             theme,
+            surface_ctx,
             scale_factor,
             0,
             false,
             text_engine,
             glyph_cache,
+            icon_atlas,
             atlas_clock,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn build_render_frame_inner(
         level_desc: &MenuDesc,
         context_state: &ContextMenuState,
         theme: TrayThemeMode,
+        surface_ctx: SurfaceContext,
         scale_factor: f32,
         header_rows: usize,
         back_row_hovered: bool,
         text_engine: &mut TextEngine,
         glyph_cache: &mut GlyphCache,
+        icon_atlas: &mut IconAtlas,
         atlas_clock: u64,
     ) -> TrayMenuRenderFrame {
         let scale_factor = normalize_scale(scale_factor);
+        let tray_surface_ctx = resolve_tray_surface_context(surface_ctx, theme);
+        let high_contrast = tray_surface_ctx.theme == ThemeKind::HighContrast;
+        // 显式透传收敛后的托盘表面风格（`Solid` 或 `Flat`），避免 `menu.rs` 在 `backdrop_blur <= 0.0` 时将 `Flat` 覆盖回 `Solid`。
+        let effective_desc = if level_desc.surface_override.is_none() {
+            level_desc
+                .clone()
+                .with_surface_override(SurfaceOverride::Style(tray_surface_ctx.style))
+        } else {
+            level_desc.clone()
+        };
+
         let mut level_state = context_state.menu.clone();
         // `level_desc` 已经切片到当前活动层级，发射时将 `open_path` 置空并将高亮索引偏移过合成返回头。
         level_state.open_path.clear();
@@ -890,7 +967,7 @@ impl TrayCustomMenuHost {
             caret_blink_visible: true,
         };
 
-        let row_phases: Vec<PointerPhase> = level_desc
+        let row_phases: Vec<PointerPhase> = effective_desc
             .items
             .iter()
             .enumerate()
@@ -912,10 +989,10 @@ impl TrayCustomMenuHost {
             })
             .collect();
 
-        let (output, _) = emit_menu_with_text_ctx(
+        let (mut output, _) = emit_menu_with_text_ctx(
             TRAY_MENU_NODE_KEY,
             TRAY_MENU_ANCHOR_KEY,
-            level_desc,
+            &effective_desc,
             &level_state,
             ControlState::default(),
             &row_phases,
@@ -923,7 +1000,34 @@ impl TrayCustomMenuHost {
             &mut text_ctx,
         );
 
-        let atlas_uploads = glyph_cache
+        // 解析菜单项前导图标、勾选/单选与子菜单指示器延迟图标流。
+        crate::resolve_widget_output_icons(
+            &mut output,
+            icon_atlas,
+            &mut text_ctx,
+            scale_factor,
+            high_contrast,
+        );
+
+        // 解析 `output.surfaces` 底板并前置至图元列表头部（与 `SceneCollector::push_with_owner` 一致）；
+        // 独立浮岛弹窗维持零外扩几何，强制清空阴影避免透明窗边缘硬裁切出半截阴影脏边。
+        if !output.surfaces.is_empty() {
+            let mut surface_primitives = Vec::with_capacity(output.surfaces.len() * 2);
+            for mut chrome in output.surfaces.drain(..) {
+                if chrome.node == 0 {
+                    chrome.node = TRAY_MENU_NODE_KEY;
+                }
+                chrome.elevation_shadow = 0.0;
+                let resolved = chrome.resolve(tray_surface_ctx);
+                surface_primitives.extend(resolved.primitives);
+            }
+            if !surface_primitives.is_empty() {
+                surface_primitives.extend(output.primitives);
+                output.primitives = surface_primitives;
+            }
+        }
+
+        let mut atlas_uploads: Vec<AtlasUpload> = glyph_cache
             .take_updates()
             .into_iter()
             .map(|update| AtlasUpload {
@@ -939,22 +1043,39 @@ impl TrayCustomMenuHost {
                 data: update.data,
             })
             .collect();
+        for upload in icon_atlas.take_pending_uploads() {
+            let kind = match upload.format {
+                IconAtlasFormat::R8 => AtlasKind::R8,
+                IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
+            };
+            atlas_uploads.push(AtlasUpload {
+                kind,
+                layer: upload.layer,
+                x: upload.x,
+                y: upload.y,
+                width: upload.width,
+                height: upload.height,
+                data: upload.data,
+            });
+        }
 
         TrayMenuRenderFrame {
             primitives: output.primitives,
             payloads: output.payloads,
             atlas_uploads,
-            logical_size: level_desc.rect.size,
+            logical_size: effective_desc.rect.size,
             scale_factor,
             theme,
         }
     }
 
-    /// 使用 [`emit_menu_with_text_ctx`] 与 `unbound_text` 塑形为当前活动菜单生成一帧 GPU 图元与字形上传计划。
+    /// 使用 [`emit_menu_with_text_ctx`] 与 `unbound_text` / `unbound_icons` 为当前活动菜单生成一帧 GPU 图元与图集上传计划。
     pub fn build_render_frame(
         &self,
+        surface_ctx: SurfaceContext,
         text_engine: &mut TextEngine,
         glyph_cache: &mut GlyphCache,
+        icon_atlas: &mut IconAtlas,
         atlas_clock: u64,
     ) -> Option<TrayMenuRenderFrame> {
         let session = self.session.as_ref()?;
@@ -968,23 +1089,27 @@ impl TrayCustomMenuHost {
             &level_desc,
             &session.context_state,
             session.theme,
+            surface_ctx,
             session.scale_factor,
             header_rows,
             session.back_row_hovered,
             text_engine,
             glyph_cache,
+            icon_atlas,
             atlas_clock,
         ))
     }
 
-    /// 便捷入口：发射当前活动菜单的 GPU 图元与字形上传批次（委托至 [`Self::build_render_frame`]）。
+    /// 便捷入口：发射当前活动菜单的 GPU 图元与图集上传批次（委托至 [`Self::build_render_frame`]）。
     pub fn emit_active_menu_primitives(
         &self,
+        surface_ctx: SurfaceContext,
         text_engine: &mut TextEngine,
         glyph_cache: &mut GlyphCache,
+        icon_atlas: &mut IconAtlas,
         atlas_clock: u64,
     ) -> Option<TrayMenuRenderFrame> {
-        self.build_render_frame(text_engine, glyph_cache, atlas_clock)
+        self.build_render_frame(surface_ctx, text_engine, glyph_cache, icon_atlas, atlas_clock)
     }
 }
 
@@ -1337,6 +1462,9 @@ mod tests {
         let mut text_engine = unbound_text::TextEngine::new();
         let mut main_glyph_cache = unbound_text::GlyphCache::new();
         let mut tray_glyph_cache = unbound_text::GlyphCache::new();
+        let mut main_icon_atlas = unbound_icons::IconAtlas::new();
+        let mut tray_icon_atlas = unbound_icons::IconAtlas::new();
+        let surface_ctx = unbound_widgets::SurfaceContext::default();
 
         let backend = MockTrayBackend::new();
         let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
@@ -1358,12 +1486,24 @@ mod tests {
             TrayCustomMenuPresentResult::PresentedCustom { .. }
         ));
 
-        // 模拟主窗口已经提前光栅化并消费了相同字符的图集更新
+        // 模拟主窗口已经提前光栅化并消费了相同字符与图标的图集更新
         let _main_frame = custom_host
-            .build_render_frame(&mut text_engine, &mut main_glyph_cache, 1)
+            .build_render_frame(
+                surface_ctx,
+                &mut text_engine,
+                &mut main_glyph_cache,
+                &mut main_icon_atlas,
+                1,
+            )
             .expect("main prewarm frame");
         let stale_second_frame = custom_host
-            .build_render_frame(&mut text_engine, &mut main_glyph_cache, 2)
+            .build_render_frame(
+                surface_ctx,
+                &mut text_engine,
+                &mut main_glyph_cache,
+                &mut main_icon_atlas,
+                2,
+            )
             .expect("main second frame");
         assert!(
             stale_second_frame.atlas_uploads.is_empty(),
@@ -1372,7 +1512,13 @@ mod tests {
 
         // 独立托盘字形缓存必须仍为所有字形产出非空图集上传，杜绝托盘窗缺字
         let tray_frame = custom_host
-            .build_render_frame(&mut text_engine, &mut tray_glyph_cache, 1)
+            .build_render_frame(
+                surface_ctx,
+                &mut text_engine,
+                &mut tray_glyph_cache,
+                &mut tray_icon_atlas,
+                1,
+            )
             .expect("tray frame");
         assert!(
             !tray_frame.atlas_uploads.is_empty(),
@@ -1428,5 +1574,213 @@ mod tests {
             sub[1].widget_icon,
             WidgetIcon::inline_rgba(2, 2, vec![255; 16])
         );
+    }
+
+    #[test]
+    fn tray_menu_render_frame_prepends_opaque_shadowless_surface_and_follows_style() {
+        use unbound_gpu::data::PrimType;
+        use unbound_platform::TrayThemeMode;
+        use unbound_theme::{ThemeKind, Token};
+        use unbound_widgets::{SurfaceContext, SurfaceStyle};
+
+        let backend = MockTrayBackend::new();
+        let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
+        let menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(1, "Show Window"),
+            TrayMenuNode::action(2, "Quit"),
+        ]);
+        let tray_id = tray_host
+            .mount(TrayConfig::new("Surface Test").with_menu(menu))
+            .expect("mount tray");
+        assert!(
+            backend
+                .simulate_context_menu(tray_id, TrayMenuAnchor::new((300, 300)))
+                .is_some()
+        );
+        let requests = tray_host.drain_custom_menu_requests();
+        let mut custom_host = TrayCustomMenuHost::new();
+        assert!(matches!(
+            custom_host.present_request(&tray_host, requests[0].clone(), |_, _, _| Ok(())),
+            TrayCustomMenuPresentResult::PresentedCustom { .. }
+        ));
+
+        let mut text_engine = unbound_text::TextEngine::new();
+        let mut glyph_cache = unbound_text::GlyphCache::new();
+        let mut icon_atlas = unbound_icons::IconAtlas::new();
+
+        // Acrylic 与 Translucent 在独立托盘浮岛窗下均安全收敛为 Solid（ACRYLIC_FALLBACK + FLYOUT_STROKE，无越界阴影）
+        for style in [
+            SurfaceStyle::Acrylic,
+            SurfaceStyle::Translucent,
+            SurfaceStyle::Solid,
+        ] {
+            let ctx = SurfaceContext {
+                theme: ThemeKind::Dark,
+                style,
+                system_transparency_enabled: true,
+                ..SurfaceContext::default()
+            };
+            let frame = custom_host
+                .build_render_frame(ctx, &mut text_engine, &mut glyph_cache, &mut icon_atlas, 1)
+                .expect("tray render frame");
+            let base = frame
+                .primitives
+                .first()
+                .expect("surface panel primitive must be prepended");
+            assert_eq!(
+                base.prim_type_and_flags & 0xFF,
+                PrimType::RoundedRect as u32
+            );
+            assert_eq!(
+                base.fill_token_or_uv,
+                u32::from(Token::ACRYLIC_FALLBACK.raw())
+            );
+            assert_eq!(
+                base.border_token_or_tex,
+                u32::from(Token::FLYOUT_STROKE.raw())
+            );
+            assert_eq!(
+                base.shadow_blur, 0,
+                "tray floating surface must not clip shadow"
+            );
+            assert!(
+                (base.opacity() - 1.0).abs() < 1e-3,
+                "tray surface must be 100% opaque, got {}",
+                base.opacity()
+            );
+        }
+
+        // 主程序为 Flat 时保留 Flat（CARD_BORDER + 100% 不透明 + 无阴影）
+        let flat_ctx = SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+            ..SurfaceContext::default()
+        };
+        let flat_frame = custom_host
+            .build_render_frame(
+                flat_ctx,
+                &mut text_engine,
+                &mut glyph_cache,
+                &mut icon_atlas,
+                2,
+            )
+            .expect("flat tray render frame");
+        let flat_base = flat_frame.primitives.first().expect("flat base primitive");
+        assert_eq!(
+            flat_base.prim_type_and_flags & 0xFF,
+            PrimType::RoundedRect as u32
+        );
+        assert_eq!(
+            flat_base.fill_token_or_uv,
+            u32::from(Token::ACRYLIC_FALLBACK.raw())
+        );
+        assert_eq!(
+            flat_base.border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
+        assert_eq!(flat_base.shadow_blur, 0);
+        assert!((flat_base.opacity() - 1.0).abs() < 1e-3);
+
+        // HighContrast 或关闭系统透明时自动收敛为 Solid（FLYOUT_STROKE）
+        for (ctx, mode) in [
+            (
+                SurfaceContext {
+                    theme: ThemeKind::HighContrast,
+                    style: SurfaceStyle::Flat,
+                    system_transparency_enabled: true,
+                    ..SurfaceContext::default()
+                },
+                TrayThemeMode::HighContrast,
+            ),
+            (
+                SurfaceContext {
+                    theme: ThemeKind::Dark,
+                    style: SurfaceStyle::Flat,
+                    system_transparency_enabled: false,
+                    ..SurfaceContext::default()
+                },
+                TrayThemeMode::Dark,
+            ),
+        ] {
+            let resolved = super::resolve_tray_surface_context(ctx, mode);
+            assert_eq!(resolved.style, SurfaceStyle::Solid);
+        }
+    }
+
+    #[test]
+    fn tray_menu_render_frame_resolves_icons_and_emits_icon_atlas_uploads() {
+        let backend = MockTrayBackend::new();
+        let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
+        let menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(1, "Settings").with_icon(FluentIcon::Settings),
+            TrayMenuNode::submenu(
+                2,
+                "Appearance",
+                vec![TrayMenuNode::radio_item(3, "Dark", "theme", true)],
+            )
+            .with_icon(FluentIcon::Palette),
+        ]);
+        let tray_id = tray_host
+            .mount(TrayConfig::new("Icon Pipeline Test").with_menu(menu))
+            .expect("mount tray");
+        assert!(
+            backend
+                .simulate_context_menu(tray_id, TrayMenuAnchor::new((300, 300)))
+                .is_some()
+        );
+        let requests = tray_host.drain_custom_menu_requests();
+        let mut custom_host = TrayCustomMenuHost::new();
+        assert!(matches!(
+            custom_host.present_request(&tray_host, requests[0].clone(), |_, _, _| Ok(())),
+            TrayCustomMenuPresentResult::PresentedCustom { .. }
+        ));
+
+        let mut text_engine = unbound_text::TextEngine::new();
+        let mut glyph_cache = unbound_text::GlyphCache::new();
+        let mut icon_atlas = unbound_icons::IconAtlas::new();
+        let frame = custom_host
+            .build_render_frame(
+                unbound_widgets::SurfaceContext::default(),
+                &mut text_engine,
+                &mut glyph_cache,
+                &mut icon_atlas,
+                1,
+            )
+            .expect("icon tray frame");
+
+        // IconAtlas 使用 40+ 层（RGBA8 基址 40、R8 基址 56），验证图集上传与图标图元均已产出
+        assert!(
+            frame.atlas_uploads.iter().any(|u| u.layer >= 40),
+            "icon atlas uploads (layer >= 40) must be merged into TrayMenuRenderFrame.atlas_uploads"
+        );
+        assert!(
+            frame.primitives.len() > 3,
+            "resolved tray menu frame should include base surface, icons, and glyphs"
+        );
+    }
+
+    #[test]
+    fn tray_sync_theme_preserves_high_contrast_mode() {
+        use unbound_platform::TrayThemeMode;
+        use unbound_theme::ThemeKind;
+
+        let backend = MockTrayBackend::new();
+        let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
+        let tray_id = tray_host
+            .mount(TrayConfig::new("HC Theme Test"))
+            .expect("mount tray");
+
+        tray_host.sync_theme(ThemeKind::HighContrast);
+        let snap = backend.snapshot(tray_id).expect("tray snapshot");
+        assert_eq!(snap.theme, TrayThemeMode::HighContrast);
+
+        tray_host.sync_theme(ThemeKind::Light);
+        let snap_light = backend.snapshot(tray_id).expect("tray snapshot light");
+        assert_eq!(snap_light.theme, TrayThemeMode::Light);
+
+        tray_host.sync_theme(ThemeKind::Dark);
+        let snap_dark = backend.snapshot(tray_id).expect("tray snapshot dark");
+        assert_eq!(snap_dark.theme, TrayThemeMode::Dark);
     }
 }

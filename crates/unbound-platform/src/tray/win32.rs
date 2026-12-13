@@ -151,7 +151,7 @@ enum PreferredAppMode {
 #[must_use]
 const fn theme_mode_to_preferred_app_mode(theme: TrayThemeMode) -> PreferredAppMode {
     match theme {
-        TrayThemeMode::System => PreferredAppMode::AllowDark,
+        TrayThemeMode::System | TrayThemeMode::HighContrast => PreferredAppMode::AllowDark,
         TrayThemeMode::Dark => PreferredAppMode::ForceDark,
         TrayThemeMode::Light => PreferredAppMode::ForceLight,
     }
@@ -2450,6 +2450,14 @@ mod tests {
         assert_eq!(
             theme_mode_to_preferred_app_mode(TrayThemeMode::Light) as i32,
             3
+        );
+        assert_eq!(
+            theme_mode_to_preferred_app_mode(TrayThemeMode::HighContrast),
+            PreferredAppMode::AllowDark
+        );
+        assert_eq!(
+            theme_mode_to_preferred_app_mode(TrayThemeMode::HighContrast) as i32,
+            1
         );
     }
 
