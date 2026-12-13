@@ -18,6 +18,13 @@ use unbound_widgets::TITLE_BAR_HEIGHT;
 /// （`PORTAL_Z_BASE + 100`），使覆盖层内弹出的菜单或对话框仍保持在最顶层。
 pub const WINDOW_CONTENT_OVERLAY_Z_BASE: u16 = (PORTAL_Z_BASE as u16).saturating_add(20);
 
+/// 窗口级不透明覆盖层遮蔽底层工作区时使用的 [`crate::WidgetStateStore`] 作用域冻结 ID。
+///
+/// 与 [`crate::state_store::WINDOW_OCCLUSION_FREEZE_SCOPE_ID`] 严格对齐，使整窗遮蔽冻结
+/// 成为作用域级冻结（`ScopedFreeze`）体系的内置特例，关闭覆盖层时不影响其他后台保活页。
+pub const WINDOW_CONTENT_OVERLAY_FREEZE_SCOPE_ID: u64 =
+    crate::state_store::WINDOW_OCCLUSION_FREEZE_SCOPE_ID;
+
 /// 窗口级内容覆盖层的覆盖区域模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WindowContentOverlayMode {
@@ -234,6 +241,16 @@ impl WindowContentOverlayState {
         }
     }
 
+    /// 当不透明覆盖层处于遮蔽激活态时，返回对应的作用域级冻结 ID；否则返回 `None`。
+    #[must_use]
+    pub const fn active_freeze_scope_id(&self) -> Option<u64> {
+        if self.is_occluding_background() {
+            Some(WINDOW_CONTENT_OVERLAY_FREEZE_SCOPE_ID)
+        } else {
+            None
+        }
+    }
+
     /// 只读访问遮挡剔除统计数据。
     #[must_use]
     pub const fn stats(&self) -> &OcclusionCullingStats {
@@ -314,7 +331,10 @@ impl WindowContentOverlayState {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        WINDOW_CONTENT_OVERLAY_FREEZE_SCOPE_ID, WindowContentOverlayDesc, WindowContentOverlayState,
+    };
+    use crate::state_store::WidgetStateStore;
     use crate::{
         AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
         ViewBuilder,
@@ -323,7 +343,9 @@ mod tests {
     use std::path::PathBuf;
     use std::rc::Rc;
     use unbound_abi::RawNodeDesc;
+    use unbound_math::{Rect, Vec2};
     use unbound_theme::Token;
+    use unbound_widgets::TITLE_BAR_HEIGHT;
 
     const WORKSPACE_CARD_KEY: u64 = 10_001;
     const OVERLAY_KEY: u64 = 20_001;
@@ -580,5 +602,82 @@ mod tests {
         assert_eq!(runtime.state().workspace_wheel_hits, 1);
         assert_eq!(runtime.state().workspace_file_drop_hits, 1);
         assert_eq!(runtime.state().workspace_key_hits, 1);
+    }
+
+    #[test]
+    fn active_freeze_scope_id_tracks_opaque_occlusion_and_coexists_with_tab_freeze() {
+        let mut overlay = WindowContentOverlayState::new();
+        assert_eq!(overlay.active_freeze_scope_id(), None);
+
+        // 非不透明覆盖层不触发底层遮蔽冻结作用域。
+        let non_opaque = WindowContentOverlayDesc::new(OVERLAY_KEY)
+            .full_window()
+            .opaque_occludes_background(false);
+        overlay.activate(super::ActiveWindowContentOverlay {
+            key: non_opaque.key,
+            mode: non_opaque.mode,
+            opaque_occludes_background: non_opaque.opaque_occludes_background,
+            bounds: non_opaque.resolve_bounds(Vec2::new(800.0, 600.0)),
+            escape_dismissible: non_opaque.escape_dismissible,
+            allow_file_drop: non_opaque.allow_file_drop,
+            blocks_unfocused_keys: non_opaque.blocks_unfocused_keys,
+            z_index: non_opaque.z_index,
+        });
+        assert_eq!(overlay.active_freeze_scope_id(), None);
+
+        // 不透明覆盖层激活时返回专用遮蔽作用域 ID。
+        let opaque = WindowContentOverlayDesc::new(OVERLAY_KEY)
+            .below_title_bar()
+            .opaque_occludes_background(true);
+        overlay.activate(super::ActiveWindowContentOverlay {
+            key: opaque.key,
+            mode: opaque.mode,
+            opaque_occludes_background: opaque.opaque_occludes_background,
+            bounds: opaque.resolve_bounds(Vec2::new(800.0, 600.0)),
+            escape_dismissible: opaque.escape_dismissible,
+            allow_file_drop: opaque.allow_file_drop,
+            blocks_unfocused_keys: opaque.blocks_unfocused_keys,
+            z_index: opaque.z_index,
+        });
+        assert_eq!(
+            overlay.active_freeze_scope_id(),
+            Some(WINDOW_CONTENT_OVERLAY_FREEZE_SCOPE_ID)
+        );
+
+        // 与 WidgetStateStore 的独立标签冻结作用域共存：关闭整窗遮蔽后后台标签仍保持冻结。
+        const BACKGROUND_TAB_SCOPE: u64 = 777;
+        const BACKGROUND_TAB_KEY: u64 = 7771;
+        const ACTIVE_WORKSPACE_KEY: u64 = 8881;
+
+        let mut store = WidgetStateStore::new();
+        store.begin_frame();
+        store.with_scope(BACKGROUND_TAB_SCOPE, |s| {
+            *s.use_state::<u32>(BACKGROUND_TAB_KEY) = 123;
+        });
+        let _ = store.end_frame_with_occlusion(false);
+
+        store.begin_frame();
+        store.freeze_scope(BACKGROUND_TAB_SCOPE);
+        *store.use_state::<u32>(ACTIVE_WORKSPACE_KEY) = 456;
+        let _ = store.end_frame_with_occlusion(false);
+
+        // 不透明覆盖层遮蔽期间，工作区与后台标签均被保护。
+        store.begin_frame();
+        let occluding = overlay.active_freeze_scope_id().is_some();
+        let c_occ = store.end_frame_with_occlusion(occluding);
+        assert!(c_occ.unmounted.is_empty());
+        assert!(store.is_scope_frozen(WINDOW_CONTENT_OVERLAY_FREEZE_SCOPE_ID));
+        assert!(store.is_scope_frozen(BACKGROUND_TAB_SCOPE));
+
+        // 关闭覆盖层并恢复当前工作区，后台标签冻结状态不受影响。
+        overlay.clear();
+        assert_eq!(overlay.active_freeze_scope_id(), None);
+        store.begin_frame();
+        assert_eq!(*store.use_state::<u32>(ACTIVE_WORKSPACE_KEY), 456);
+        let c_restore = store.end_frame_with_occlusion(overlay.is_occluding_background());
+        assert!(c_restore.is_empty());
+        assert!(!store.is_scope_frozen(WINDOW_CONTENT_OVERLAY_FREEZE_SCOPE_ID));
+        assert!(store.is_scope_frozen(BACKGROUND_TAB_SCOPE));
+        assert_eq!(store.get::<u32>(BACKGROUND_TAB_KEY), Some(&123));
     }
 }
