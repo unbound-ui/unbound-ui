@@ -484,7 +484,7 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
         .find(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
         .expect("blurred text input should emit glyphs");
     assert!(
-        first_glyph.local_pos[0] >= text_r.origin.x - 1.0,
+        (first_glyph.local_pos[0] - text_r.origin.x).abs() <= 4.0,
         "blurred first glyph x ({}) should align near text_r.origin.x ({})",
         first_glyph.local_pos[0],
         text_r.origin.x
@@ -576,7 +576,7 @@ fn path_picker_input_clips_long_path_and_syncs_horizontal_scroll() {
     let picker = PathPickerDesc::directory(long_path);
     let input_desc = picker.text_input_desc(long_path);
     let rect = Rect::new(10.0, 10.0, 180.0, 32.0);
-    let mut state = input_desc.initial_state();
+    let state = input_desc.initial_state();
     let mut engine = TextEngine::new();
     let mut cache = GlyphCache::new();
     let mut text_ctx = make_text_ctx(&mut engine, &mut cache);

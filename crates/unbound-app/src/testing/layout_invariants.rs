@@ -306,7 +306,9 @@ pub fn check_headless_layout_invariants_with_config<A: Application>(
                         });
                 }
                 // 遇到独立滚动视口后停止向下穿透，避免将合法滚动内容误判为越界。
-                if !child_node.desc.has(NodeFlags::SCROLLABLE) {
+                if !child_node.desc.has(NodeFlags::SCROLL_X)
+                    && !child_node.desc.has(NodeFlags::SCROLL_Y)
+                {
                     stack.extend(world.children(child_id));
                 }
             }
@@ -439,7 +441,7 @@ mod tests {
             clip_idx,
             prim_type_and_flags: GpuPrimitiveInstance::pack_type(
                 PrimType::Glyph,
-                BlendMode::Alpha,
+                BlendMode::Normal,
                 0,
             ),
             ..GpuPrimitiveInstance::default()
