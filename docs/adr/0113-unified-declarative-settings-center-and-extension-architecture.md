@@ -1,0 +1,77 @@
+# ADR-0113：统一声明式设置中心单轨收口、完备扩展架构与全出血宿主契约
+
+- **状态**：已采纳（2026-12-14）
+- **关联工单**：`unbound-ui/unbound-ui#1560`、`#1561`、`#1562`、`#1563`、`#1564`、`#1565`
+- **关联 ADR**：ADR-0062、ADR-0078、ADR-0079、ADR-0085、ADR-0091、ADR-0092、ADR-0112
+
+## 背景
+
+ADR-0079 建立了框架级模块化 Win11 设置系统，但在后续演进与多类桌面宿主应用接入中逐渐暴露出结构性双轨与能力缺口：
+
+1. **命令式与声明式双轨漂移**：门面层的命令式遗留视图 `SettingsCanvasView` 与声明式入口 `render_settings_view` / `ViewBuilder::settings_system` 长期并存，且底层单模块卡片渲染函数（`render_builtin_module_cards` 及带钩子变体）对外公开，诱使下游宿主绕开统一设置外壳自行拼装侧栏、搜索框与容器壳层，导致视觉与交互持续漂移。
+2. **双语硬编码瓶颈**：内置 `Locale` 仅覆盖英语与简体中文两语种，模块与设置项元数据采用硬编码双语字段，无法原生满足繁体中文、日语、韩语及宿主自定义语种的渲染与多语种全局搜索。
+3. **复杂信息架构与扩展能力缺口**：大规模桌面宿主需要将多个关联内置模块合并为单页阅读（并共享吸顶预览与输入框同步），并在侧栏配置轻量分组头、置底固定模块与红点/数字徽标；同时旧版兜底钩子 `render_module_extra` 与结构化插槽并存，缺少非裁切顶层浮层与子页接管闭环。
+4. **外壳与交互体验不足**：侧栏搜索与子页头部尚未统一升级为标准 `InputDropdown` 浮层、可选全页搜索视图及 `win11_breadcrumb_header` 配轻转场体验，且缺少明确的「全出血与单宽侧栏宿主契约」。
+
+## 决策
+
+承接并演进 ADR-0079，将 `unbound-settings` 与 `unbound-ui` 门面彻底收口为**单一声明式设置中心组件**，确立以下六项核心架构契约：
+
+### 1. 单轨唯一声明式入口与可见性收口（零兼容层）
+
+- **彻底删除命令式遗留视图**：从 `unbound-ui::settings` 及 `unbound-ui` 顶层门面彻底移除 `SettingsCanvasView` 及全部命令式画布辅助代码，不保留 `#[deprecated]` 兼容垫片；保留与之解耦的可选文件持久化适配器 `JsonSettingsStore` 与 `apply_settings_to_facade_context`（严格守住 ADR-0062 核心层零磁盘 I/O 红线）。
+- **封死散调逃生舱**：将 `render_builtin_module_cards` 与 `render_builtin_module_cards_with_hooks` 收口为 `pub(crate)` 并移出 `unbound-settings` / `unbound-ui` 公开导出；全下游宿主统一且仅能经由 `render_settings_view` 或 `ViewBuilder::settings_system` 挂载设置中心。
+- **完备门面导出**：`unbound-ui::settings` 与 `unbound-ui` 顶层同步完整重导出统一设置中心公开 API（含 `LocalizedText`、`SettingsModuleKind`、`SettingsModulePlacement`、`SettingsSidebarSurface`、`SettingsSearchResultMode`、`SettingsBadge`、`SettingsExtensionSlot`、`SettingsRenderHooks`、`SettingsViewConfig`、`SettingsViewBuilderExt`、`render_settings_view` 等）。
+
+### 2. 五语种国际化与纯数据 `LocalizedText` 分层
+
+- **五语种内置 `Locale`（`unbound-app`）**：扩充 `Locale` 枚举至 `EnUs`、`ZhCn`、`ZhTw`、`JaJp`、`KoKr`，补齐 `ALL`、`index`、`from_index`、`tag`、`from_tag`、`native_name`、`short_label` 与工作区全量穷尽匹配分支。
+- **纯数据 `LocalizedText` 值类型（`unbound-settings`）**：以必含英文回退与多语种映射表的 `LocalizedText`（提供 `LocalizedText::bilingual(en, zh)`、`.with(locale, text)` 与按 `Locale` 确定性回退解析）全面替换模块描述符、设置项元数据与侧栏分组头中的硬编码双语字段。
+- **五语种 `SettingsStrings` 与覆写扩展口**：补齐 `SettingsStrings` 五语种静态文案表，并在 `SettingsViewConfig` 提供 `strings_override: Option<&'a SettingsStrings>`，支持宿主注入额外 BCP-47 语种或业务定制文案而无需侵入框架源码。
+
+### 3. 八大内置模块、复合模块、侧栏布局与全语种检索
+
+- **默认平铺八大内置模块**：`SettingsRegistry::with_default_modules()` 默认平铺全部 8 大内置模块（`Appearance`、`Background`、`Display`、`Language`、`Motion`、`Network`、`Updates`、`PromptsAndBehavior`），保证中小应用开箱即用。
+- **复合模块（`SettingsModuleKind::Composite`）**：原生支持将多个有序内置模块聚合至单一侧栏入口与同一滚动页内，提供 `registry.module_contains_builtin(&module_id, builtin)` 查询方法；`SettingsActionDecoder::sync_text_inputs` 与内容区吸顶预览判定统一改查包含关系，复合页天然保留吸顶预览与输入框同步能力。
+- **侧栏轻量分组与置底固定**：`SettingsModuleDescriptor` 支持可选 `LocalizedText` 轻量分组头与 `placement: SettingsModulePlacement::{Primary, PinnedBottom}`（默认 `Primary`）。
+- **全语种聚合搜索**：`SettingsSearchIndex` 索引全部已注册语种文本与 `keywords`，并自动将复合模块所含全部内置模块的检索条目聚合至该复合模块入口，确保跨语种与复合架构下检索直达无遗漏。
+
+### 4. 对称结构化扩展插槽与渲染钩子闭环
+
+- **彻底删除旧版兜底钩子**：移除 `SettingsRenderHooks::render_module_extra`，消除双轨扩展面。
+- **对称结构化 `SettingsExtensionSlot<'a>`**：
+  - `ContentTopBanner`：固定于内容区顶部滚动区外；
+  - `ModuleExtraOptions(BuiltinSettingsModule)`：紧随对应内置模块主选项区后；
+  - `ModuleFooterSections(BuiltinSettingsModule)`：对应内置模块底部；
+  - `CompositeFooterSections(&'a str)`：复合模块整体末尾。
+  复合页按声明顺序渲染各内置模块并依次触发对应选项与底部插槽，最后触发复合底部插槽。
+- **完备渲染钩子闭环（`SettingsRenderHooks`）**：补齐 `render_overlays`（渲染于页面脚手架之外的顶层非裁切模态/弹窗浮层）、`subpage_title`（解析含动态参数的子页本地化面包屑标题）、`render_subpage`（返回 `true` 时接管任意内置、复合或自定义模块的子页渲染，返回 `false` 回退默认渲染）与 `module_badge`（返回 `Option<SettingsBadge>`，支持红点 `Dot` 与数字 `Count(u32)` 徽标）。
+
+### 5. 侧栏材质、响应式断点、统一搜索浮层与面包屑轻转场
+
+- **可配置外壳材质与持久化命名空间**：`SettingsViewConfig` 支持 `sidebar_surface: SettingsSidebarSurface::{Transparent, NavBg}`（默认 `Transparent`）、可配置滚动持久化命名空间前缀（满足 ADR-0062 且默认兼容既有键）、内置重置按钮显隐开关以及内置响应式断点（宽屏 `260px`、`< 760px` 收窄至 `240px`、`< 900px` 自动折叠为汉堡抽屉）。
+- **标准 `InputDropdown` 搜索浮层与可选全页搜索**：侧栏搜索升级为统一 `InputDropdown` 浮层（支持键盘上下选择、Enter 跳转、Esc 清空、前置模块图标与尾部所属模块副标）；通过 `search_result_mode: SettingsSearchResultMode::{DropdownOnly, DropdownAndFullPage}` 支持在搜索词非空时于右侧展示带命中数徽标的完整全页搜索结果视图。
+- **标准面包屑与轻转场**：子页头部升级为标准 `win11_breadcrumb_header` + 内置 `PageTransitionState` 父子页轻转场；所有新增滚动区显式声明 `ScrollPersistence::Persist(PersistKey)` 或 `ScrollPersistence::Ephemeral`。
+
+### 6. 全出血与单宽侧栏宿主契约（Full-Bleed & Single-Wide-Sidebar Host Contract）
+
+- 宿主挂载设置中心时，外层容器必须以**零内边距、零冗余页头**的方式全出血承载 `render_settings_view` / `ViewBuilder::settings_system`。
+- 已具备外层主导航栏（`NavigationView` / `NavigationShell`）的宿主在切入设置页时，必须将外层主导航折叠为紧凑图标轨，由设置中心独占唯一展开侧栏；**严禁**双宽侧栏并排与双页面标题叠层。
+- 图标色彩继续严格遵守 ADR-0078 / ADR-0079 分层红线：设置侧栏一级分类轨允许使用 `FluentColorIcon`，正文卡片严格守住单色（`FluentIcon`）或主题双色（`DuotonePreset`）边界。
+
+## 考虑并淘汰的方案
+
+| 已否决方案 | 否决原因 |
+|---|---|
+| 保留 `SettingsCanvasView` 并同步新特性 | 维持命令式与声明式双轨会持续引发视觉与交互漂移，违背零兼容层与唯一组件目标。 |
+| 保持 `render_builtin_module_cards*` 为 `pub fn` | 公开散调入口会诱导下游绕开统一设置外壳手拼侧栏与搜索框，必须从编译期可见性封死。 |
+| 保留 `render_module_extra` 兜底钩子 | 与结构化 `SettingsExtensionSlot` 形成双轨扩展面，缺乏编译期位点约束。 |
+| 仅提供侧栏手风琴分组而拒绝 `CompositeModule` | 无法满足将多个关联内置模块合并为单页阅读、共享吸顶预览与输入框同步的需求。 |
+| `Locale` 维持 2 语种、靠钩子覆写多语种文案 | `SettingsSearchIndex` 脱离渲染钩子运行，无法对繁体中文、日语、韩语建立原生全局检索。 |
+| 在 `unbound-settings` 强行内置应用专属 `About` 页与业务重置逻辑 | 关于页元数据与重置策略高度耦合业务持久化格式，应继续由宿主经自定义模块或底部扩展插槽挂载。 |
+
+## 影响
+
+- 下游桌面应用统一通过 `render_settings_view` / `ViewBuilder::settings_system` 接入设置中心，消除命令式与声明式双轨维护成本；
+- 5 语种内置本地化、复合模块、结构化插槽、非裁切顶层浮层、子页接管、`InputDropdown` 搜索与面包屑轻转场均在框架层一次到位；
+- `GLOSSARY.md`「模块化设置系统」章节同步修正为 8 大内置模块与多语种搜索，并补充复合设置模块、语义扩展插槽、`LocalizedText` 与全出血设置宿主契约术语。

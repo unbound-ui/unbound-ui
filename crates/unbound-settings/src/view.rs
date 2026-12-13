@@ -3316,8 +3316,9 @@ fn nearest_preset_index(presets: &[f32], current: f32) -> usize {
         .map_or(0, |(idx, _)| idx)
 }
 
-/// 声明式渲染可嵌入式单内置模块设置卡片（供自带外层设置壳的宿主按模块按需嵌入）。
-pub fn render_builtin_module_cards(
+/// crate 内部声明式渲染单内置模块设置卡片（外部统一经 [`render_settings_view`] / `ViewBuilder::settings_system` 接入）。
+#[cfg(test)]
+pub(crate) fn render_builtin_module_cards(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
     module: BuiltinSettingsModule,
@@ -3332,9 +3333,9 @@ pub fn render_builtin_module_cards(
     );
 }
 
-/// 声明式渲染可嵌入式单内置模块设置卡片，并允许宿主通过 [`SettingsRenderHooks`] 挂载语义扩展插槽。
+/// crate 内部声明式渲染单内置模块设置卡片，并允许挂载 [`SettingsRenderHooks`] 语义扩展插槽。
 #[allow(clippy::too_many_arguments)]
-pub fn render_builtin_module_cards_with_hooks(
+pub(crate) fn render_builtin_module_cards_with_hooks(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
     module: BuiltinSettingsModule,

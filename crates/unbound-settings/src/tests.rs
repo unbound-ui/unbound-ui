@@ -3546,7 +3546,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
 
     use super::{
         SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, SettingsActionDecoder, SettingsViewConfig,
-        render_builtin_module_cards,
+        view::render_builtin_module_cards,
     };
 
     struct BackdropStrengthSliderState {

@@ -1,6 +1,6 @@
 //! 模块化设置系统核心引擎。
 //!
-//! 将设置数据状态（[`state`]）、模块注册与扩展契约（[`module`]）、内置双语全局搜索
+//! 将设置数据状态（[`state`]）、模块注册与扩展契约（[`module`]）、内置多语种全局搜索
 //! （[`search`]）、强类型事件流与视图状态（[`event`]）、Release Notes 渲染净化器
 //! （[`release_notes`]）以及内置本地化文案表（[`i18n`]）
 //! 组织为高内聚、零磁盘 I/O 的纯内存引擎，供设置渲染层与宿主应用直接组装复用。
@@ -78,7 +78,6 @@ pub use view::{
     SettingsSearchResultMode, SettingsSidebarSurface, SettingsViewBuilderExt, SettingsViewConfig,
     UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, decode_action_key,
     encode_action_key, format_hex_rgb, mirror_rule_section_key, parse_hex_rgb,
-    render_builtin_module_cards, render_builtin_module_cards_with_hooks,
     render_settings_preview_card, render_settings_view, render_theme_preview_card_selector,
     settings_mirror_rule_expander_key, settings_prompt_decision_clear_key,
     settings_prompt_decision_select_key,
