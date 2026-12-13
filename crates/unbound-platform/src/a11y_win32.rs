@@ -157,6 +157,7 @@ impl Win32A11y {
             if let Some(action) = engine_action(request.action) {
                 let value = match &request.data {
                     Some(accesskit::ActionData::Value(value)) => Some(value.as_ref().to_owned()),
+                    Some(accesskit::ActionData::NumericValue(value)) => Some(value.to_string()),
                     _ => None,
                 };
                 out.push(A11yRequest {

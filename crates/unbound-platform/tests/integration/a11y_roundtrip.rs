@@ -67,9 +67,14 @@ fn set_value_carries_the_text_and_unknown_actions_are_dropped() {
     assert_eq!(translated.action, A11yAction::SetValue);
     assert_eq!(translated.value.as_deref(), Some("hello"));
 
+    let scroll_left = bridge
+        .translate(&action_request(Action::ScrollLeft, 7, None))
+        .expect("scroll-left maps");
+    assert_eq!(scroll_left.action, A11yAction::ScrollLeft);
+
     assert!(
         bridge
-            .translate(&action_request(Action::ScrollLeft, 7, None))
+            .translate(&action_request(Action::ShowTooltip, 7, None))
             .is_none()
     );
 }

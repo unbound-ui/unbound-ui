@@ -16,6 +16,7 @@ unbound-input.workspace = true
 accesskit.workspace = true
 raw-window-handle = "0.6"
 log.workspace = true
+tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

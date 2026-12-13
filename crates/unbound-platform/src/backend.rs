@@ -483,14 +483,24 @@ pub fn raw_window_handle(window: &NativeWindow) -> Option<raw_window_handle::Raw
     window.window_handle().ok().map(|handle| handle.as_raw())
 }
 
-/// 排空入站无障碍动作并发布出站增量。
-/// 判定窗口是否应将 OLE Drop 与 AccessKit A11y 等重型宿主集成延迟至首帧呈现并显窗后挂载。
+/// 判定窗口是否应将 OLE Drop 等重型宿主集成延迟至首帧呈现并显窗后挂载。
 ///
 /// 显式开启 `defer_post_present_integrations` 或以隐藏态（`visible == false`，ADR-0070 零白屏延迟显窗）
-/// 创建的窗口均走首帧后延迟挂载路径，将它们移出启动关键路径。
+/// 创建的窗口均走首帧后延迟挂载路径，将 OLE Drop 移出启动关键路径。
+/// 注意：Win32 AccessKit UIA 子类化适配器不纳入延迟列表，详见 [`should_attach_win32_a11y_before_show`]。
 #[must_use]
 pub const fn should_defer_post_present_integrations(config: &WindowConfig) -> bool {
     config.defer_post_present_integrations || !config.visible
+}
+
+/// 判定 Win32 窗口是否必须在 `ShowWindow` 之前挂载轻量子类化 UIA 适配器。
+///
+/// `accesskit_windows::SubclassingAdapter` 依赖显窗前子类化以捕获 `WM_GETOBJECT`（显窗后
+/// `IsWindowVisible` 为真会导致挂载永久失败），且惰性激活在辅助技术接入前几乎零开销，
+/// 因此无论是否开启极速启动延迟挂载，均必须在显窗前完成挂载。
+#[must_use]
+pub const fn should_attach_win32_a11y_before_show(_config: &WindowConfig) -> bool {
+    true
 }
 
 /// 首帧后延迟能力挂载状态机（纯状态抽象，便于跨平台 L1 单测覆盖）。
@@ -3065,7 +3075,10 @@ mod win32 {
             redraw_requested,
             destroyed,
         ));
-        let a11y = (!defer_integrations).then(|| PlatformA11y::for_win32(hwnd.0 as isize));
+        // AccessKit SubclassingAdapter 必须在 ShowWindow 之前完成窗口子类化（否则 IsWindowVisible
+        // 为真会导致 WM_GETOBJECT 永久失效），且其惰性激活在辅助技术接入前几乎零开销，故不纳入延迟列表。
+        let a11y = super::should_attach_win32_a11y_before_show(config)
+            .then(|| PlatformA11y::for_win32(hwnd.0 as isize));
         let show_no_activate = should_show_no_activate(config);
         if config.visible {
             if !show_no_activate && config.initial_maximized {
@@ -3755,7 +3768,7 @@ mod win32 {
                 if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                     break 'main_loop;
                 }
-                // 首帧呈现并显窗后，再挂载延迟的 Win32 OLE Drop 与 AccessKit A11y 树。
+                // 首帧呈现并显窗后，再挂载延迟的 Win32 OLE Drop（AccessKit UIA 已在显窗前轻量子类化）。
                 let window_revealed =
                     entry.state.visible || entry.window.is_visible() == Some(true);
                 if let Some(attach_drop) = entry
@@ -3777,9 +3790,6 @@ mod win32 {
                             );
                             entry.user_data.inbound_drop_reg.set(Some(reg));
                         }
-                    }
-                    if entry.a11y.is_none() {
-                        entry.a11y = Some(PlatformA11y::for_win32(entry.hwnd.0 as isize));
                     }
                 }
                 if let Some(a11y) = entry.a11y.as_mut() {
@@ -4695,5 +4705,18 @@ mod deferred_integration_tests {
             resolve_win32_paint_action(true, true),
             Win32PaintAction::ValidateOnly
         );
+    }
+
+    #[test]
+    fn win32_a11y_always_attaches_before_show_even_when_deferred_or_hidden() {
+        let deferred_cfg = WindowConfig::default().with_defer_post_present_integrations(true);
+        let hidden_cfg = WindowConfig {
+            visible: false,
+            ..WindowConfig::default()
+        };
+        assert!(should_defer_post_present_integrations(&deferred_cfg));
+        assert!(should_defer_post_present_integrations(&hidden_cfg));
+        assert!(should_attach_win32_a11y_before_show(&deferred_cfg));
+        assert!(should_attach_win32_a11y_before_show(&hidden_cfg));
     }
 }

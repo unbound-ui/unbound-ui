@@ -3385,15 +3385,22 @@ impl SceneCollector {
         self.active_z_guard = None;
         self.z_band_overflows.clear();
         self.semantic_nodes.clear();
-        self.semantics.reset(root);
+        // 开启帧级增量 Diff：保留既有语义树与已发布状态，避免每帧清空重建导致全量快照退化。
+        self.semantics.begin_frame(root);
         // 语义根节点必须存在：AccessKit 的树以它为根，语义路径也从它起步。
-        // 若根节点缺席，读取方会收到一棵没有根的树，路径也会缺掉窗口这一段。
-        //
+        // 若根节点已存在则保留其元数据（标题/窗口边界），仅在缺席时补建默认窗口根。
         // 根不登记进 `semantic_nodes`：它是语义树本身的根，不是某个控件。
-        self.semantics.upsert(
-            root,
-            A11yNode::new(accesskit::Role::Window, String::new(), Rect::ZERO),
-        );
+        if self.semantics.get(root).is_none() {
+            self.semantics.upsert(
+                root,
+                A11yNode::new(accesskit::Role::Window, String::new(), Rect::ZERO),
+            );
+        }
+    }
+
+    /// 结束当前帧的语义增量 Diff，裁剪本帧未再访问的失活语义节点。
+    pub fn end_semantic_frame(&mut self) {
+        self.semantics.end_frame();
     }
 
     /// 登记一个控件的语义节点。
@@ -3458,6 +3465,7 @@ impl SceneCollector {
             for child in existing {
                 if !moved.contains(&child)
                     && !children.contains(&child)
+                    && self.semantics.is_frame_alive(child)
                     && self.semantics.get(child).is_some()
                 {
                     children.push(child);
@@ -5586,5 +5594,87 @@ mod tests {
             .expect("adorner slot retained");
         assert!((hidden[0].opacity() - 0.0).abs() < 1e-3);
         assert!((hidden[1].opacity() - 0.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn scene_collector_incremental_semantic_diff_across_frames() {
+        let mut collector = SceneCollector::default();
+
+        // 第 1 帧：首次建立语义树并发出完整快照（带 TreeInfo）。
+        collector.reset(1);
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Confirm",
+                Rect::new(0.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.upsert_semantic(
+            11,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Cancel",
+                Rect::new(90.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.end_semantic_frame();
+        let u1 = collector
+            .semantics
+            .take_accessibility_update(1.5, "Dialog", (400.0, 200.0))
+            .expect("frame 1 full tree");
+        assert!(u1.tree.is_some());
+        assert_eq!(u1.nodes.len(), 3);
+
+        // 第 2 帧：节点完全未变，reset 不应清空语义树，导出应返回 None。
+        collector.reset(1);
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Confirm",
+                Rect::new(0.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.upsert_semantic(
+            11,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Cancel",
+                Rect::new(90.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.end_semantic_frame();
+        assert!(
+            collector
+                .semantics
+                .take_accessibility_update(1.5, "Dialog", (400.0, 200.0))
+                .is_none()
+        );
+
+        // 第 3 帧：仅保留节点 10，节点 11 失活裁剪，仅下发父节点增量（不带 TreeInfo）。
+        collector.reset(1);
+        collector.upsert_semantic(
+            10,
+            A11yNode::new(
+                accesskit::Role::Button,
+                "Confirm",
+                Rect::new(0.0, 0.0, 80.0, 28.0),
+            )
+            .clickable(),
+        );
+        collector.end_semantic_frame();
+        assert!(collector.semantics.get(11).is_none());
+        let u3 = collector
+            .semantics
+            .take_accessibility_update(1.5, "Dialog", (400.0, 200.0))
+            .expect("frame 3 parent delta");
+        assert!(u3.tree.is_none());
+        assert_eq!(u3.nodes.len(), 1);
+        assert_eq!(u3.nodes[0].0, accesskit::NodeId(1));
     }
 }

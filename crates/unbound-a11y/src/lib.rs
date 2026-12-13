@@ -20,7 +20,13 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-use accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Action, Live, Node, NodeId, Role, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
+};
+pub use accesskit::{
+    Live as A11yLive, Role as A11yRole, TextPosition, TextSelection as A11yTextSelection,
+    Toggled as A11yToggled,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_math::Rect;
 
@@ -37,6 +43,14 @@ pub enum A11yAction {
     Collapse,
     ScrollIntoView,
     ShowContextMenu,
+    ReplaceSelectedText,
+    SetTextSelection,
+    ScrollUp,
+    ScrollDown,
+    ScrollLeft,
+    ScrollRight,
+    SetScrollOffset,
+    SetSequentialFocusNavigationStartingPoint,
 }
 
 impl A11yAction {
@@ -54,6 +68,16 @@ impl A11yAction {
             Self::Collapse => Action::Collapse,
             Self::ScrollIntoView => Action::ScrollIntoView,
             Self::ShowContextMenu => Action::ShowContextMenu,
+            Self::ReplaceSelectedText => Action::ReplaceSelectedText,
+            Self::SetTextSelection => Action::SetTextSelection,
+            Self::ScrollUp => Action::ScrollUp,
+            Self::ScrollDown => Action::ScrollDown,
+            Self::ScrollLeft => Action::ScrollLeft,
+            Self::ScrollRight => Action::ScrollRight,
+            Self::SetScrollOffset => Action::SetScrollOffset,
+            Self::SetSequentialFocusNavigationStartingPoint => {
+                Action::SetSequentialFocusNavigationStartingPoint
+            }
         }
     }
 
@@ -71,13 +95,23 @@ impl A11yAction {
             Self::Collapse => "collapse",
             Self::ScrollIntoView => "scroll-into-view",
             Self::ShowContextMenu => "show-context-menu",
+            Self::ReplaceSelectedText => "replace-selected-text",
+            Self::SetTextSelection => "set-text-selection",
+            Self::ScrollUp => "scroll-up",
+            Self::ScrollDown => "scroll-down",
+            Self::ScrollLeft => "scroll-left",
+            Self::ScrollRight => "scroll-right",
+            Self::SetScrollOffset => "set-scroll-offset",
+            Self::SetSequentialFocusNavigationStartingPoint => {
+                "set-sequential-focus-navigation-starting-point"
+            }
         }
     }
 }
 
 /// [`A11yAction`] 的紧凑集合。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct A11yActions(u16);
+pub struct A11yActions(u32);
 
 impl A11yActions {
     pub const NONE: Self = Self(0);
@@ -90,16 +124,16 @@ impl A11yActions {
     }
 
     pub fn insert(&mut self, action: A11yAction) {
-        self.0 |= 1 << (action as u16);
+        self.0 |= 1 << (action as u32);
     }
 
     pub fn remove(&mut self, action: A11yAction) {
-        self.0 &= !(1 << (action as u16));
+        self.0 &= !(1 << (action as u32));
     }
 
     #[must_use]
     pub fn contains(self, action: A11yAction) -> bool {
-        self.0 & (1 << (action as u16)) != 0
+        self.0 & (1 << (action as u32)) != 0
     }
 
     #[must_use]
@@ -109,7 +143,7 @@ impl A11yActions {
 
     /// 按声明顺序迭代动作（顺序确定）。
     pub fn iter(self) -> impl Iterator<Item = A11yAction> {
-        const ALL: [A11yAction; 10] = [
+        const ALL: [A11yAction; 18] = [
             A11yAction::Click,
             A11yAction::Focus,
             A11yAction::Blur,
@@ -120,6 +154,14 @@ impl A11yActions {
             A11yAction::Collapse,
             A11yAction::ScrollIntoView,
             A11yAction::ShowContextMenu,
+            A11yAction::ReplaceSelectedText,
+            A11yAction::SetTextSelection,
+            A11yAction::ScrollUp,
+            A11yAction::ScrollDown,
+            A11yAction::ScrollLeft,
+            A11yAction::ScrollRight,
+            A11yAction::SetScrollOffset,
+            A11yAction::SetSequentialFocusNavigationStartingPoint,
         ];
         ALL.into_iter().filter(move |a| self.contains(*a))
     }
@@ -142,17 +184,51 @@ pub struct A11yNode {
     pub label: String,
     pub description: String,
     pub value: String,
-    /// 屏幕空间包围盒，单位为物理像素。
+    /// 窗口内逻辑像素包围盒（与 `UiWorld` 坐标系一致）；在导出 AccessKit 更新时按 `scale_factor` 换算为窗口物理像素。
     pub bounds: Rect,
     pub disabled: bool,
     pub read_only: bool,
     pub selected: bool,
+    /// 三态切换状态（适用于复选框、开关、切换按钮等）。
+    pub toggled: Option<Toggled>,
     pub live: Option<Live>,
     /// 仅对可展开元素为 `Some`。
     pub expanded: Option<bool>,
     pub focusable: bool,
     /// 标题层级或树深度；不适用时为 `0`。
     pub level: u32,
+    /// 数值控件当前值（滑块、进度条、数字输入框、评分等）。
+    pub numeric_value: Option<f64>,
+    /// 数值控件最小边界。
+    pub min_numeric_value: Option<f64>,
+    /// 数值控件最大边界。
+    pub max_numeric_value: Option<f64>,
+    /// 数值控件步进增量。
+    pub numeric_value_step: Option<f64>,
+    /// 文本输入控件的占位提示文本。
+    pub placeholder: String,
+    /// 文本编辑器的当前选区/光标位置。
+    pub text_selection: Option<TextSelection>,
+    /// 集合内 1-based 序号（如列表项、页签、单选按钮）。
+    pub pos_in_set: Option<usize>,
+    /// 所属集合总条目数。
+    pub size_of_set: Option<usize>,
+    /// 虚拟化复合容器当前活动后代节点键（遵循 ADR-0087 容器级单焦点约束）。
+    pub active_descendant: Option<u64>,
+    /// 是否为模态对话框/抽屉。
+    pub modal: bool,
+    /// 提供可读名称的关联节点键列表（`labelled_by`）。
+    pub labelled_by: Vec<u64>,
+    /// 提供补充描述的关联节点键列表（`described_by`）。
+    pub described_by: Vec<u64>,
+    /// 水平滚动当前偏移量。
+    pub scroll_x: Option<f64>,
+    /// 垂直滚动当前偏移量。
+    pub scroll_y: Option<f64>,
+    /// 水平滚动最大偏移量。
+    pub scroll_x_max: Option<f64>,
+    /// 垂直滚动最大偏移量。
+    pub scroll_y_max: Option<f64>,
     pub actions: A11yActions,
     /// 逻辑叠放/绘制 Z 序（默认 `0`）。
     pub z_index: i32,
@@ -171,10 +247,27 @@ impl Default for A11yNode {
             disabled: false,
             read_only: false,
             selected: false,
+            toggled: None,
             live: None,
             expanded: None,
             focusable: false,
             level: 0,
+            numeric_value: None,
+            min_numeric_value: None,
+            max_numeric_value: None,
+            numeric_value_step: None,
+            placeholder: String::new(),
+            text_selection: None,
+            pos_in_set: None,
+            size_of_set: None,
+            active_descendant: None,
+            modal: false,
+            labelled_by: Vec::new(),
+            described_by: Vec::new(),
+            scroll_x: None,
+            scroll_y: None,
+            scroll_x_max: None,
+            scroll_y_max: None,
             actions: A11yActions::NONE,
             z_index: 0,
             tags: Vec::new(),
@@ -306,18 +399,156 @@ impl A11yNode {
         self
     }
 
-    /// 转换为 AccessKit 表示形式，并填充 `children`。
+    /// 设置三态切换状态（复选框、开关、切换按钮）。
+    #[must_use]
+    pub const fn with_toggled(mut self, toggled: Toggled) -> Self {
+        self.toggled = Some(toggled);
+        self
+    }
+
+    /// 设置可聚焦标志。
+    #[must_use]
+    pub const fn with_focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// 设置数值控件当前值。
+    #[must_use]
+    pub const fn with_numeric_value(mut self, value: f64) -> Self {
+        self.numeric_value = Some(value);
+        self
+    }
+
+    /// 一次性设置数值控件的范围（最小值、最大值与可选步长）。
+    #[must_use]
+    pub const fn with_numeric_range(mut self, min: f64, max: f64, step: Option<f64>) -> Self {
+        self.min_numeric_value = Some(min);
+        self.max_numeric_value = Some(max);
+        self.numeric_value_step = step;
+        self
+    }
+
+    /// 设置数值控件最小值。
+    #[must_use]
+    pub const fn with_min_numeric_value(mut self, min: f64) -> Self {
+        self.min_numeric_value = Some(min);
+        self
+    }
+
+    /// 设置数值控件最大值。
+    #[must_use]
+    pub const fn with_max_numeric_value(mut self, max: f64) -> Self {
+        self.max_numeric_value = Some(max);
+        self
+    }
+
+    /// 设置数值控件步进增量。
+    #[must_use]
+    pub const fn with_numeric_value_step(mut self, step: f64) -> Self {
+        self.numeric_value_step = Some(step);
+        self
+    }
+
+    /// 设置文本输入占位提示。
+    #[must_use]
+    pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    /// 设置文本选区/光标位置。
+    #[must_use]
+    pub const fn with_text_selection(mut self, selection: TextSelection) -> Self {
+        self.text_selection = Some(selection);
+        self
+    }
+
+    /// 同时设置集合内 1-based 序号与集合总条目数。
+    #[must_use]
+    pub const fn with_position_in_set(mut self, pos: usize, size: usize) -> Self {
+        self.pos_in_set = Some(pos);
+        self.size_of_set = Some(size);
+        self
+    }
+
+    /// 设置集合内 1-based 序号。
+    #[must_use]
+    pub const fn with_pos_in_set(mut self, pos: usize) -> Self {
+        self.pos_in_set = Some(pos);
+        self
+    }
+
+    /// 设置集合总条目数。
+    #[must_use]
+    pub const fn with_size_of_set(mut self, size: usize) -> Self {
+        self.size_of_set = Some(size);
+        self
+    }
+
+    /// 设置虚拟化容器的当前活动后代节点键。
+    #[must_use]
+    pub const fn with_active_descendant(mut self, id: u64) -> Self {
+        self.active_descendant = Some(id);
+        self
+    }
+
+    /// 设置模态标记（对话框/抽屉）。
+    #[must_use]
+    pub const fn with_modal(mut self, modal: bool) -> Self {
+        self.modal = modal;
+        self
+    }
+
+    /// 设置 `labelled_by` 关联节点键列表。
+    #[must_use]
+    pub fn with_labelled_by(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
+        self.labelled_by = ids.into_iter().collect();
+        self
+    }
+
+    /// 设置 `described_by` 关联节点键列表。
+    #[must_use]
+    pub fn with_described_by(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
+        self.described_by = ids.into_iter().collect();
+        self
+    }
+
+    /// 设置水平滚动当前偏移量与最大偏移量。
+    #[must_use]
+    pub const fn with_scroll_x(mut self, offset: f64, max: f64) -> Self {
+        self.scroll_x = Some(offset);
+        self.scroll_x_max = Some(max);
+        self
+    }
+
+    /// 设置垂直滚动当前偏移量与最大偏移量。
+    #[must_use]
+    pub const fn with_scroll_y(mut self, offset: f64, max: f64) -> Self {
+        self.scroll_y = Some(offset);
+        self.scroll_y_max = Some(max);
+        self
+    }
+
+    /// 转换为 AccessKit 表示形式（`scale_factor = 1.0`），并填充 `children`。
     #[must_use]
     pub fn to_accesskit(&self, children: &[u64]) -> Node {
+        self.to_accesskit_scaled(children, 1.0)
+    }
+
+    /// 按指定 DPI 缩放因子将逻辑像素边界换算为窗口物理像素，并转换为 AccessKit 节点。
+    #[must_use]
+    pub fn to_accesskit_scaled(&self, children: &[u64], scale_factor: f32) -> Node {
+        let scale = normalize_scale_factor(scale_factor);
         let mut node = Node::new(self.role);
         node.set_bounds(accesskit::Rect::from_origin_size(
             accesskit::Point::new(
-                f64::from(self.bounds.origin.x),
-                f64::from(self.bounds.origin.y),
+                f64::from(self.bounds.origin.x) * scale,
+                f64::from(self.bounds.origin.y) * scale,
             ),
             accesskit::Size::new(
-                f64::from(self.bounds.size.x.max(0.0)),
-                f64::from(self.bounds.size.y.max(0.0)),
+                f64::from(self.bounds.size.x.max(0.0)) * scale,
+                f64::from(self.bounds.size.y.max(0.0)) * scale,
             ),
         ));
         if !self.label.is_empty() {
@@ -329,11 +560,17 @@ impl A11yNode {
         if !self.value.is_empty() {
             node.set_value(self.value.clone());
         }
+        if !self.placeholder.is_empty() {
+            node.set_placeholder(self.placeholder.clone());
+        }
         if self.disabled {
             node.set_disabled();
         }
         if self.read_only {
             node.set_read_only();
+        }
+        if let Some(toggled) = self.toggled {
+            node.set_toggled(toggled);
         }
         if let Some(live) = self.live {
             node.set_live(live);
@@ -345,12 +582,58 @@ impl A11yNode {
             node.set_expanded(expanded);
         }
         if self.focusable {
-            // AccessKit 0.24 没有显式的 `focusable` 标志：当节点声明了 `Focus`
-            // 动作时即视为可聚焦。
+            // AccessKit 没有独立的 `focusable` 布尔标志：当节点声明 `Action::Focus` 时即视为可聚焦。
             node.add_action(Action::Focus);
         }
         if self.level > 0 {
             node.set_level(self.level as usize);
+        }
+        if let Some(numeric_value) = self.numeric_value {
+            node.set_numeric_value(numeric_value);
+        }
+        if let Some(min_numeric_value) = self.min_numeric_value {
+            node.set_min_numeric_value(min_numeric_value);
+        }
+        if let Some(max_numeric_value) = self.max_numeric_value {
+            node.set_max_numeric_value(max_numeric_value);
+        }
+        if let Some(numeric_value_step) = self.numeric_value_step {
+            node.set_numeric_value_step(numeric_value_step);
+        }
+        if let Some(text_selection) = self.text_selection {
+            node.set_text_selection(text_selection);
+        }
+        if let Some(pos_in_set) = self.pos_in_set {
+            node.set_position_in_set(pos_in_set);
+        }
+        if let Some(size_of_set) = self.size_of_set {
+            node.set_size_of_set(size_of_set);
+        }
+        if let Some(active_descendant) = self.active_descendant {
+            node.set_active_descendant(NodeId(active_descendant));
+        }
+        if self.modal {
+            node.set_modal();
+        }
+        if !self.labelled_by.is_empty() {
+            let ids: Vec<NodeId> = self.labelled_by.iter().map(|id| NodeId(*id)).collect();
+            node.set_labelled_by(ids);
+        }
+        if !self.described_by.is_empty() {
+            let ids: Vec<NodeId> = self.described_by.iter().map(|id| NodeId(*id)).collect();
+            node.set_described_by(ids);
+        }
+        if let Some(scroll_x) = self.scroll_x {
+            node.set_scroll_x(scroll_x);
+        }
+        if let Some(scroll_y) = self.scroll_y {
+            node.set_scroll_y(scroll_y);
+        }
+        if let Some(scroll_x_max) = self.scroll_x_max {
+            node.set_scroll_x_max(scroll_x_max);
+        }
+        if let Some(scroll_y_max) = self.scroll_y_max {
+            node.set_scroll_y_max(scroll_y_max);
         }
         if !children.is_empty() {
             let ids: Vec<NodeId> = children.iter().map(|id| NodeId(*id)).collect();
@@ -371,7 +654,7 @@ impl A11yNode {
 ///
 /// 只有显式给出的字段会被写入（`None` 表示不覆盖），因此意图可以叠加在
 /// 控件自身产出的语义之上——例如给一个按钮补上当前值，而不改写它的角色。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SemanticIntent {
     /// 语义角色。
     pub role: Option<Role>,
@@ -383,14 +666,58 @@ pub struct SemanticIntent {
     pub value: Option<String>,
     /// 选中态。
     pub selected: Option<bool>,
+    /// 三态切换状态。
+    pub toggled: Option<Toggled>,
     /// 展开态。
     pub expanded: Option<bool>,
     /// 禁用态。
     pub disabled: Option<bool>,
+    /// 只读态。
+    pub read_only: Option<bool>,
+    /// 可聚焦态。
+    pub focusable: Option<bool>,
+    /// 实时区域播报级别。
+    pub live: Option<Live>,
     /// 层级（标题层级或树深度）。
     pub level: Option<u32>,
+    /// 数值控件当前值。
+    pub numeric_value: Option<f64>,
+    /// 数值控件最小边界。
+    pub min_numeric_value: Option<f64>,
+    /// 数值控件最大边界。
+    pub max_numeric_value: Option<f64>,
+    /// 数值控件步进增量。
+    pub numeric_value_step: Option<f64>,
+    /// 文本占位提示。
+    pub placeholder: Option<String>,
+    /// 文本选区/光标位置。
+    pub text_selection: Option<TextSelection>,
+    /// 集合内 1-based 序号。
+    pub pos_in_set: Option<usize>,
+    /// 集合总条目数。
+    pub size_of_set: Option<usize>,
+    /// 虚拟化容器活动后代节点键。
+    pub active_descendant: Option<u64>,
+    /// 是否为模态对话框/抽屉。
+    pub modal: Option<bool>,
+    /// `labelled_by` 关联节点键列表。
+    pub labelled_by: Option<Vec<u64>>,
+    /// `described_by` 关联节点键列表。
+    pub described_by: Option<Vec<u64>>,
+    /// 水平滚动当前偏移量。
+    pub scroll_x: Option<f64>,
+    /// 垂直滚动当前偏移量。
+    pub scroll_y: Option<f64>,
+    /// 水平滚动最大偏移量。
+    pub scroll_x_max: Option<f64>,
+    /// 垂直滚动最大偏移量。
+    pub scroll_y_max: Option<f64>,
     /// 可用动作。
     pub actions: Option<A11yActions>,
+    /// 逻辑叠放/绘制 Z 序。
+    pub z_index: Option<i32>,
+    /// 领域无关自由标签列表。
+    pub tags: Option<Vec<String>>,
 }
 
 impl SemanticIntent {
@@ -425,6 +752,13 @@ impl SemanticIntent {
         self
     }
 
+    /// 设置三态切换状态。
+    #[must_use]
+    pub fn with_toggled(mut self, toggled: Toggled) -> Self {
+        self.toggled = Some(toggled);
+        self
+    }
+
     /// 设置展开态。
     #[must_use]
     pub fn with_expanded(mut self, expanded: bool) -> Self {
@@ -439,10 +773,157 @@ impl SemanticIntent {
         self
     }
 
+    /// 设置只读态。
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = Some(read_only);
+        self
+    }
+
+    /// 设置可聚焦态。
+    #[must_use]
+    pub fn with_focusable(mut self, focusable: bool) -> Self {
+        self.focusable = Some(focusable);
+        self
+    }
+
+    /// 设置实时区域播报级别。
+    #[must_use]
+    pub fn with_live(mut self, live: Live) -> Self {
+        self.live = Some(live);
+        self
+    }
+
+    /// 设置层级（标题层级或树深度）。
+    #[must_use]
+    pub fn with_level(mut self, level: u32) -> Self {
+        self.level = Some(level);
+        self
+    }
+
+    /// 设置数值控件当前值。
+    #[must_use]
+    pub fn with_numeric_value(mut self, value: f64) -> Self {
+        self.numeric_value = Some(value);
+        self
+    }
+
+    /// 设置数值控件范围（最小值、最大值与可选步长）。
+    #[must_use]
+    pub fn with_numeric_range(mut self, min: f64, max: f64, step: Option<f64>) -> Self {
+        self.min_numeric_value = Some(min);
+        self.max_numeric_value = Some(max);
+        self.numeric_value_step = step;
+        self
+    }
+
+    /// 设置文本占位提示。
+    #[must_use]
+    pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// 设置文本选区/光标位置。
+    #[must_use]
+    pub fn with_text_selection(mut self, selection: TextSelection) -> Self {
+        self.text_selection = Some(selection);
+        self
+    }
+
+    /// 同时设置集合内 1-based 序号与集合总条目数。
+    #[must_use]
+    pub fn with_position_in_set(mut self, pos: usize, size: usize) -> Self {
+        self.pos_in_set = Some(pos);
+        self.size_of_set = Some(size);
+        self
+    }
+
+    /// 设置集合内 1-based 序号。
+    #[must_use]
+    pub fn with_pos_in_set(mut self, pos: usize) -> Self {
+        self.pos_in_set = Some(pos);
+        self
+    }
+
+    /// 设置集合总条目数。
+    #[must_use]
+    pub fn with_size_of_set(mut self, size: usize) -> Self {
+        self.size_of_set = Some(size);
+        self
+    }
+
+    /// 设置虚拟化容器活动后代节点键。
+    #[must_use]
+    pub fn with_active_descendant(mut self, id: u64) -> Self {
+        self.active_descendant = Some(id);
+        self
+    }
+
+    /// 设置模态标记。
+    #[must_use]
+    pub fn with_modal(mut self, modal: bool) -> Self {
+        self.modal = Some(modal);
+        self
+    }
+
+    /// 设置 `labelled_by` 关联节点键列表。
+    #[must_use]
+    pub fn with_labelled_by(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
+        self.labelled_by = Some(ids.into_iter().collect());
+        self
+    }
+
+    /// 设置 `described_by` 关联节点键列表。
+    #[must_use]
+    pub fn with_described_by(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
+        self.described_by = Some(ids.into_iter().collect());
+        self
+    }
+
+    /// 设置水平滚动当前偏移量与最大偏移量。
+    #[must_use]
+    pub fn with_scroll_x(mut self, offset: f64, max: f64) -> Self {
+        self.scroll_x = Some(offset);
+        self.scroll_x_max = Some(max);
+        self
+    }
+
+    /// 设置垂直滚动当前偏移量与最大偏移量。
+    #[must_use]
+    pub fn with_scroll_y(mut self, offset: f64, max: f64) -> Self {
+        self.scroll_y = Some(offset);
+        self.scroll_y_max = Some(max);
+        self
+    }
+
     /// 设置可用动作。
     #[must_use]
     pub fn with_actions(mut self, actions: A11yActions) -> Self {
         self.actions = Some(actions);
+        self
+    }
+
+    /// 设置逻辑叠放/绘制 Z 序。
+    #[must_use]
+    pub fn with_z_index(mut self, z_index: i32) -> Self {
+        self.z_index = Some(z_index);
+        self
+    }
+
+    /// 追加单个领域无关诊断标签。
+    #[must_use]
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.get_or_insert_with(Vec::new).push(tag.into());
+        self
+    }
+
+    /// 追加一组领域无关诊断标签。
+    #[must_use]
+    pub fn with_tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags
+            .get_or_insert_with(Vec::new)
+            .extend(tags.into_iter().map(Into::into));
         self
     }
 
@@ -463,17 +944,83 @@ impl SemanticIntent {
         if let Some(selected) = self.selected {
             node.selected = selected;
         }
+        if let Some(toggled) = self.toggled {
+            node.toggled = Some(toggled);
+        }
         if let Some(expanded) = self.expanded {
             node.expanded = Some(expanded);
         }
         if let Some(disabled) = self.disabled {
             node.disabled = disabled;
         }
+        if let Some(read_only) = self.read_only {
+            node.read_only = read_only;
+        }
+        if let Some(focusable) = self.focusable {
+            node.focusable = focusable;
+        }
+        if let Some(live) = self.live {
+            node.live = Some(live);
+        }
         if let Some(level) = self.level {
             node.level = level;
         }
+        if let Some(numeric_value) = self.numeric_value {
+            node.numeric_value = Some(numeric_value);
+        }
+        if let Some(min_numeric_value) = self.min_numeric_value {
+            node.min_numeric_value = Some(min_numeric_value);
+        }
+        if let Some(max_numeric_value) = self.max_numeric_value {
+            node.max_numeric_value = Some(max_numeric_value);
+        }
+        if let Some(numeric_value_step) = self.numeric_value_step {
+            node.numeric_value_step = Some(numeric_value_step);
+        }
+        if let Some(placeholder) = &self.placeholder {
+            node.placeholder.clone_from(placeholder);
+        }
+        if let Some(text_selection) = self.text_selection {
+            node.text_selection = Some(text_selection);
+        }
+        if let Some(pos_in_set) = self.pos_in_set {
+            node.pos_in_set = Some(pos_in_set);
+        }
+        if let Some(size_of_set) = self.size_of_set {
+            node.size_of_set = Some(size_of_set);
+        }
+        if let Some(active_descendant) = self.active_descendant {
+            node.active_descendant = Some(active_descendant);
+        }
+        if let Some(modal) = self.modal {
+            node.modal = modal;
+        }
+        if let Some(labelled_by) = &self.labelled_by {
+            node.labelled_by.clone_from(labelled_by);
+        }
+        if let Some(described_by) = &self.described_by {
+            node.described_by.clone_from(described_by);
+        }
+        if let Some(scroll_x) = self.scroll_x {
+            node.scroll_x = Some(scroll_x);
+        }
+        if let Some(scroll_y) = self.scroll_y {
+            node.scroll_y = Some(scroll_y);
+        }
+        if let Some(scroll_x_max) = self.scroll_x_max {
+            node.scroll_x_max = Some(scroll_x_max);
+        }
+        if let Some(scroll_y_max) = self.scroll_y_max {
+            node.scroll_y_max = Some(scroll_y_max);
+        }
         if let Some(actions) = self.actions {
             node.actions = actions;
+        }
+        if let Some(z_index) = self.z_index {
+            node.z_index = z_index;
+        }
+        if let Some(tags) = &self.tags {
+            node.tags.clone_from(tags);
         }
     }
 }
@@ -643,6 +1190,16 @@ impl SemanticRegion {
 /// 保证任何畸形输入都只会被截断，不会把进程拖进无限循环。
 pub const MAX_TREE_DEPTH: usize = 256;
 
+/// 将外部传入的 DPI 缩放比归一为合法正值，避免 NaN 或非正值污染物理坐标。
+#[inline]
+fn normalize_scale_factor(scale_factor: f32) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        f64::from(scale_factor)
+    } else {
+        1.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Semantics {
     nodes: FxHashMap<u64, A11yNode>,
@@ -654,6 +1211,9 @@ pub struct Semantics {
     removed: FxHashSet<u64>,
     structural: FxHashSet<u64>,
     published: FxHashSet<u64>,
+    frame_seen: FxHashSet<u64>,
+    in_frame: bool,
+    last_scale_factor: Option<f32>,
     initialized: bool,
     updates: u64,
 }
@@ -686,6 +1246,9 @@ impl Semantics {
             removed: FxHashSet::default(),
             structural: FxHashSet::default(),
             published: FxHashSet::default(),
+            frame_seen: FxHashSet::default(),
+            in_frame: false,
+            last_scale_factor: None,
             initialized: false,
             updates: 0,
         }
@@ -721,25 +1284,135 @@ impl Semantics {
         self.children.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    /// 插入或更新节点。将其标记为脏；若为新建节点则返回 `true`。
+    /// 开启帧级增量 Diff：清空本帧存活键集合并保留现有树与已发布状态。
+    ///
+    /// 与 [`Self::reset`] 不同，本方法不会丢弃已有节点或重置 `initialized`，
+    /// 从而在帧内仅对真正发生属性或结构变化的节点标脏；未在本帧触达的节点
+    /// 将在 [`Self::end_frame`] 时被裁剪。若 `root` 发生变化则自动回退为完整重置。
+    pub fn begin_frame(&mut self, root: u64) {
+        if self.root != root {
+            self.reset(root);
+        }
+        self.frame_seen.clear();
+        self.in_frame = true;
+        self.frame_seen.insert(root);
+    }
+
+    /// 显式标记节点在本帧仍然存活（无需重写节点属性）。
+    pub fn mark_frame_alive(&mut self, id: u64) {
+        if self.in_frame {
+            self.frame_seen.insert(id);
+        }
+    }
+
+    /// 当前是否处于帧级增量 Diff 作用域内。
+    #[must_use]
+    pub const fn is_in_frame(&self) -> bool {
+        self.in_frame
+    }
+
+    /// 指定节点键在本帧是否已被标记为存活（不在帧作用域内时恒返回 `true`）。
+    #[must_use]
+    pub fn is_frame_alive(&self, id: u64) -> bool {
+        !self.in_frame || id == self.root || self.frame_seen.contains(&id)
+    }
+
+    /// 结束帧级增量 Diff：裁剪所有本帧未再访问的失活节点并仅标记受影响父节点结构变脏。
+    pub fn end_frame(&mut self) {
+        if !self.in_frame {
+            return;
+        }
+        self.in_frame = false;
+        let stale: Vec<u64> = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| *id != self.root && !self.frame_seen.contains(id))
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        let stale_set: FxHashSet<u64> = stale.iter().copied().collect();
+        for id in stale {
+            if let Some(parent) = self.parents.remove(&id) {
+                if !stale_set.contains(&parent) {
+                    if let Some(children) = self.children.get_mut(&parent) {
+                        let before = children.len();
+                        children.retain(|c| *c != id);
+                        if children.len() != before {
+                            self.structural.insert(parent);
+                        }
+                    }
+                }
+            }
+            if let Some(children) = self.children.remove(&id) {
+                for child in children {
+                    if self.parents.get(&child) == Some(&id) {
+                        self.parents.remove(&child);
+                    }
+                }
+            }
+            self.nodes.remove(&id);
+            self.dirty.remove(&id);
+            self.structural.remove(&id);
+            self.removed.insert(id);
+        }
+    }
+
+    /// 回填或更新根 `Role::Window` 节点的窗口标题与窗口逻辑尺寸（仅在元数据变化时标脏）。
+    pub fn set_root_window_metadata(&mut self, title: impl Into<String>, logical_size: (f32, f32)) {
+        let title = title.into();
+        let bounds = Rect::new(0.0, 0.0, logical_size.0.max(0.0), logical_size.1.max(0.0));
+        if self.in_frame {
+            self.frame_seen.insert(self.root);
+        }
+        if let Some(existing) = self.nodes.get_mut(&self.root) {
+            let changed = existing.role != Role::Window
+                || existing.label != title
+                || existing.bounds != bounds;
+            if changed {
+                existing.role = Role::Window;
+                existing.label = title;
+                existing.bounds = bounds;
+                self.dirty.insert(self.root);
+            }
+        } else {
+            self.nodes
+                .insert(self.root, A11yNode::new(Role::Window, title, bounds));
+            self.dirty.insert(self.root);
+        }
+    }
+
+    /// 插入或更新节点。仅在节点新建或属性与既有快照不同时标记为脏；若为新建节点则返回 `true`。
     pub fn upsert(&mut self, id: u64, node: A11yNode) -> bool {
-        let is_new = self.nodes.insert(id, node).is_none();
+        if self.in_frame {
+            self.frame_seen.insert(id);
+        }
+        if let Some(existing) = self.nodes.get_mut(&id) {
+            if *existing != node {
+                *existing = node;
+                self.dirty.insert(id);
+            }
+            return false;
+        }
+        self.nodes.insert(id, node);
         self.dirty.insert(id);
-        if is_new && id != self.root {
+        if id != self.root {
             // 没有父节点的新节点会违反协议；将其挂载到根节点下，以保持树结构合法。
-            //
-            self.children.entry(self.root).or_default().push(id);
+            let list = self.children.entry(self.root).or_default();
+            if !list.contains(&id) {
+                list.push(id);
+            }
             self.parents.insert(id, self.root);
             self.structural.insert(self.root);
         }
-        is_new
+        true
     }
 
-    /// 重置语义树以开始新一帧，同时保留所有已分配内存。
+    /// 完全清空语义树，同时保留所有已分配内存。
     ///
-    /// 根节点保持不变；下一次更新将再次为完整快照。
-    /// 复用内部映射表可确保稳态帧不会每帧分配新的语义树。
-    ///
+    /// 根节点重置为 `root`；下一次更新将再次为完整快照。
+    /// 常规帧刷新应优先使用 [`Self::begin_frame`] / [`Self::end_frame`] 保持增量 Diff。
     pub fn reset(&mut self, root: u64) {
         self.nodes.clear();
         self.children.clear();
@@ -748,6 +1421,9 @@ impl Semantics {
         self.removed.clear();
         self.structural.clear();
         self.published.clear();
+        self.frame_seen.clear();
+        self.in_frame = false;
+        self.last_scale_factor = None;
         self.root = root;
         self.focus = root;
         self.initialized = false;
@@ -771,6 +1447,13 @@ impl Semantics {
         }
         let children = &accepted[..];
         let previous = self.children.get(&parent).cloned().unwrap_or_default();
+        if previous.as_slice() == children
+            && children
+                .iter()
+                .all(|child| self.parents.get(child) == Some(&parent))
+        {
+            return;
+        }
         for old in &previous {
             if !children.contains(old) {
                 self.parents.remove(old);
@@ -804,6 +1487,14 @@ impl Semantics {
         }
         // 目标父节点不存在时拒绝摘离，防止子节点从根节点脱钩后沦为不可达孤立节点。
         if parent != self.root && !self.nodes.contains_key(&parent) {
+            return;
+        }
+        if self.parents.get(&child) == Some(&parent)
+            && self
+                .children
+                .get(&parent)
+                .is_some_and(|list| list.contains(&child))
+        {
             return;
         }
         if let Some(old) = self.parents.get(&child).copied() {
@@ -1025,12 +1716,41 @@ impl Semantics {
         }
     }
 
-    /// 生成下一次 `TreeUpdate`。
+    /// 生成下一次 `TreeUpdate`（使用默认 `scale_factor = 1.0`）。
     ///
     /// 若无任何变更则返回 `None`，使调用方可完全跳过平台调用——
     /// “静止态 0% CPU”要求即由此起步。
     pub fn take_update(&mut self) -> Option<TreeUpdate> {
-        if self.initialized && self.dirty.is_empty() && self.structural.is_empty() {
+        self.take_update_scaled(1.0)
+    }
+
+    /// 回填根 `Role::Window` 节点元数据并按 `scale_factor` 导出窗口物理像素 `TreeUpdate`。
+    pub fn take_accessibility_update(
+        &mut self,
+        scale_factor: f32,
+        window_title: &str,
+        logical_size: (f32, f32),
+    ) -> Option<TreeUpdate> {
+        self.set_root_window_metadata(window_title, logical_size);
+        self.take_update_scaled(scale_factor)
+    }
+
+    /// 按指定 DPI `scale_factor` 生成下一次 `TreeUpdate`（出口统一换算为窗口物理像素）。
+    ///
+    /// 若仍处于帧级增量 Diff 作用域内，将在导出前自动收口失活节点裁剪；
+    /// 若 `scale_factor` 相对上次导出发生变化，将重新下发所有可达节点的物理边界。
+    pub fn take_update_scaled(&mut self, scale_factor: f32) -> Option<TreeUpdate> {
+        if self.in_frame {
+            self.end_frame();
+        }
+        let scale = normalize_scale_factor(scale_factor) as f32;
+        let scale_changed = self.initialized
+            && self
+                .last_scale_factor
+                .is_some_and(|prev| (prev - scale).abs() > 1e-4);
+
+        if self.initialized && !scale_changed && self.dirty.is_empty() && self.structural.is_empty()
+        {
             return None;
         }
         if self.nodes.is_empty() {
@@ -1053,7 +1773,7 @@ impl Semantics {
         }
 
         let first = !self.initialized;
-        let ids: Vec<u64> = if first {
+        let ids: Vec<u64> = if first || scale_changed {
             reachable_order
         } else {
             let mut emit_set: FxHashSet<u64> = FxHashSet::default();
@@ -1089,12 +1809,14 @@ impl Semantics {
 
         if !first && ids.is_empty() {
             self.published = reachable_set;
+            self.last_scale_factor = Some(scale);
             return None;
         }
 
         self.updates += 1;
         self.initialized = true;
         self.published = reachable_set;
+        self.last_scale_factor = Some(scale);
 
         // 当调用方尚未显式 upsert 根节点但已插入子节点时，合成隐式窗口根，
         // 保证生成的 TreeUpdate 始终自带合法根节点且不破坏增量桥接行为。
@@ -1107,7 +1829,7 @@ impl Semantics {
                 .or_else(|| (id == self.root).then_some(&fallback_root));
             if let Some(node) = node {
                 let children = clean_children.get(&id).map_or(&[][..], Vec::as_slice);
-                nodes.push((NodeId(id), node.to_accesskit(children)));
+                nodes.push((NodeId(id), node.to_accesskit_scaled(children, scale)));
             }
         }
 
@@ -1684,5 +2406,274 @@ mod tests {
             .expect("children without explicit root must emit valid snapshot");
         let consumer = accesskit_consumer::Tree::new(update, true);
         assert_eq!(consumer.state().root().children().count(), 1);
+    }
+
+    #[test]
+    fn extended_node_properties_and_actions_reach_accesskit() {
+        let sel = TextSelection {
+            anchor: TextPosition {
+                node: NodeId(20),
+                character_index: 2,
+            },
+            focus: TextPosition {
+                node: NodeId(20),
+                character_index: 5,
+            },
+        };
+        let actions: A11yActions = [
+            A11yAction::ReplaceSelectedText,
+            A11yAction::SetTextSelection,
+            A11yAction::ScrollUp,
+            A11yAction::ScrollDown,
+            A11yAction::ScrollLeft,
+            A11yAction::ScrollRight,
+            A11yAction::SetScrollOffset,
+            A11yAction::SetSequentialFocusNavigationStartingPoint,
+        ]
+        .into_iter()
+        .collect();
+
+        let node = A11yNode::new(Role::Slider, "Volume", rect(10.0, 20.0, 120.0, 24.0))
+            .with_toggled(Toggled::Mixed)
+            .with_numeric_value(42.5)
+            .with_numeric_range(0.0, 100.0, Some(0.5))
+            .with_placeholder("Enter volume")
+            .with_text_selection(sel)
+            .with_position_in_set(3, 10)
+            .with_active_descendant(99)
+            .with_modal(true)
+            .with_labelled_by([11, 12])
+            .with_described_by([13])
+            .with_scroll_x(5.0, 50.0)
+            .with_scroll_y(10.0, 200.0)
+            .with_live(Live::Polite)
+            .with_actions(actions);
+
+        let out = node.to_accesskit(&[]);
+        assert_eq!(out.toggled(), Some(Toggled::Mixed));
+        assert_eq!(out.numeric_value(), Some(42.5));
+        assert_eq!(out.min_numeric_value(), Some(0.0));
+        assert_eq!(out.max_numeric_value(), Some(100.0));
+        assert_eq!(out.numeric_value_step(), Some(0.5));
+        assert_eq!(out.placeholder(), Some("Enter volume"));
+        assert_eq!(out.text_selection(), Some(&sel));
+        assert_eq!(out.position_in_set(), Some(3));
+        assert_eq!(out.size_of_set(), Some(10));
+        assert_eq!(out.active_descendant(), Some(NodeId(99)));
+        assert!(out.is_modal());
+        assert_eq!(out.labelled_by(), &[NodeId(11), NodeId(12)]);
+        assert_eq!(out.described_by(), &[NodeId(13)]);
+        assert_eq!(out.scroll_x(), Some(5.0));
+        assert_eq!(out.scroll_x_max(), Some(50.0));
+        assert_eq!(out.scroll_y(), Some(10.0));
+        assert_eq!(out.scroll_y_max(), Some(200.0));
+        assert_eq!(out.live(), Some(Live::Polite));
+        assert!(out.supports_action(Action::ReplaceSelectedText));
+        assert!(out.supports_action(Action::SetTextSelection));
+        assert!(out.supports_action(Action::ScrollUp));
+        assert!(out.supports_action(Action::ScrollDown));
+        assert!(out.supports_action(Action::ScrollLeft));
+        assert!(out.supports_action(Action::ScrollRight));
+        assert!(out.supports_action(Action::SetScrollOffset));
+        assert!(out.supports_action(Action::SetSequentialFocusNavigationStartingPoint));
+    }
+
+    #[test]
+    fn semantic_intent_applies_all_extended_fields() {
+        let intent = SemanticIntent::new(Role::Switch, "Dark Mode")
+            .with_toggled(Toggled::True)
+            .with_read_only(true)
+            .with_focusable(true)
+            .with_live(Live::Assertive)
+            .with_level(2)
+            .with_numeric_value(75.0)
+            .with_numeric_range(0.0, 100.0, Some(5.0))
+            .with_placeholder("Theme")
+            .with_position_in_set(1, 4)
+            .with_active_descendant(88)
+            .with_modal(true)
+            .with_labelled_by([10])
+            .with_described_by([20])
+            .with_scroll_x(1.0, 10.0)
+            .with_scroll_y(2.0, 20.0)
+            .with_z_index(7)
+            .with_tag("settings")
+            .with_tags(["appearance"]);
+
+        let mut node = A11yNode::default();
+        intent.apply(&mut node);
+
+        assert_eq!(node.role, Role::Switch);
+        assert_eq!(node.label, "Dark Mode");
+        assert_eq!(node.toggled, Some(Toggled::True));
+        assert!(node.read_only);
+        assert!(node.focusable);
+        assert_eq!(node.live, Some(Live::Assertive));
+        assert_eq!(node.level, 2);
+        assert_eq!(node.numeric_value, Some(75.0));
+        assert_eq!(node.min_numeric_value, Some(0.0));
+        assert_eq!(node.max_numeric_value, Some(100.0));
+        assert_eq!(node.numeric_value_step, Some(5.0));
+        assert_eq!(node.placeholder, "Theme");
+        assert_eq!(node.pos_in_set, Some(1));
+        assert_eq!(node.size_of_set, Some(4));
+        assert_eq!(node.active_descendant, Some(88));
+        assert!(node.modal);
+        assert_eq!(node.labelled_by, vec![10]);
+        assert_eq!(node.described_by, vec![20]);
+        assert_eq!(node.scroll_x, Some(1.0));
+        assert_eq!(node.scroll_x_max, Some(10.0));
+        assert_eq!(node.scroll_y, Some(2.0));
+        assert_eq!(node.scroll_y_max, Some(20.0));
+        assert_eq!(node.z_index, 7);
+        assert_eq!(node.tags, vec!["settings", "appearance"]);
+    }
+
+    #[test]
+    fn frame_incremental_diff_emits_only_changes_and_prunes_stale_nodes() {
+        let mut s = Semantics::new(1);
+
+        // 第 1 帧：首次建立树并发出完整快照（带 TreeInfo）。
+        s.begin_frame(1);
+        s.set_root_window_metadata("Demo", (800.0, 600.0));
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Save", rect(10.0, 10.0, 80.0, 30.0)).clickable(),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Cancel", rect(100.0, 10.0, 80.0, 30.0)).clickable(),
+        );
+        s.set_children(1, &[2, 3]);
+        s.end_frame();
+
+        let frame1 = s.take_update().expect("frame 1 must emit full tree");
+        assert!(frame1.tree.is_some());
+        assert_eq!(frame1.nodes.len(), 3);
+        let mut consumer = accesskit_consumer::Tree::new(frame1, true);
+        assert_eq!(consumer.state().root().children().count(), 2);
+
+        // 第 2 帧：完全无变化，必须返回 None（零更新开销）。
+        s.begin_frame(1);
+        s.set_root_window_metadata("Demo", (800.0, 600.0));
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Save", rect(10.0, 10.0, 80.0, 30.0)).clickable(),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Cancel", rect(100.0, 10.0, 80.0, 30.0)).clickable(),
+        );
+        s.set_children(1, &[2, 3]);
+        s.end_frame();
+        assert!(
+            s.take_update().is_none(),
+            "unchanged frame must not emit TreeUpdate"
+        );
+
+        // 第 3 帧：仅修改节点 2 标签，仅下发节点 2 且不携带 TreeInfo。
+        s.begin_frame(1);
+        s.set_root_window_metadata("Demo", (800.0, 600.0));
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Save All", rect(10.0, 10.0, 80.0, 30.0)).clickable(),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Cancel", rect(100.0, 10.0, 80.0, 30.0)).clickable(),
+        );
+        s.set_children(1, &[2, 3]);
+        s.end_frame();
+        let frame3 = s.take_update().expect("frame 3 must emit delta");
+        assert!(frame3.tree.is_none());
+        assert_eq!(frame3.nodes.len(), 1);
+        assert_eq!(frame3.nodes[0].0, NodeId(2));
+        let mut handler = NoopTreeChangeHandler;
+        consumer.update_and_process_changes(frame3, &mut handler);
+
+        // 第 4 帧：节点 3 未再出现，end_frame 裁剪之并仅更新父节点 1。
+        s.begin_frame(1);
+        s.set_root_window_metadata("Demo", (800.0, 600.0));
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Save All", rect(10.0, 10.0, 80.0, 30.0)).clickable(),
+        );
+        s.set_children(1, &[2]);
+        s.end_frame();
+        assert!(s.get(3).is_none(), "stale node 3 must be pruned");
+        let frame4 = s.take_update().expect("frame 4 must emit parent delta");
+        assert!(frame4.tree.is_none());
+        assert_eq!(frame4.nodes.len(), 1);
+        assert_eq!(frame4.nodes[0].0, NodeId(1));
+        consumer.update_and_process_changes(frame4, &mut handler);
+        assert_eq!(consumer.state().root().children().count(), 1);
+    }
+
+    #[test]
+    fn dpi_scaling_and_root_window_metadata_are_applied_at_export() {
+        let mut s = Semantics::new(1);
+        s.begin_frame(1);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Apply", rect(10.0, 20.0, 80.0, 30.0)).clickable(),
+        );
+        s.set_children(1, &[2]);
+        s.end_frame();
+
+        let update = s
+            .take_accessibility_update(2.0, "Settings", (800.0, 600.0))
+            .expect("first scaled update");
+        let root_node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| id.0 == 1)
+            .expect("root node present")
+            .1
+            .clone();
+        assert_eq!(root_node.role(), Role::Window);
+        assert_eq!(root_node.label(), Some("Settings"));
+        let root_bounds = root_node.bounds().expect("root bounds");
+        assert!((root_bounds.x0 - 0.0).abs() < 1e-6);
+        assert!((root_bounds.y0 - 0.0).abs() < 1e-6);
+        assert!((root_bounds.x1 - 1600.0).abs() < 1e-6);
+        assert!((root_bounds.y1 - 1200.0).abs() < 1e-6);
+
+        let btn_node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| id.0 == 2)
+            .expect("button node present")
+            .1
+            .clone();
+        let btn_bounds = btn_node.bounds().expect("button bounds");
+        assert!((btn_bounds.x0 - 20.0).abs() < 1e-6);
+        assert!((btn_bounds.y0 - 40.0).abs() < 1e-6);
+        assert!((btn_bounds.x1 - 180.0).abs() < 1e-6);
+        assert!((btn_bounds.y1 - 100.0).abs() < 1e-6);
+
+        // 缩放比与元数据不变时，导出返回 None。
+        assert!(
+            s.take_accessibility_update(2.0, "Settings", (800.0, 600.0))
+                .is_none()
+        );
+
+        // DPI 缩放比变为 1.5 时，重新下发全部可达节点的物理边界（不重置 TreeInfo）。
+        let rescaled = s
+            .take_accessibility_update(1.5, "Settings", (800.0, 600.0))
+            .expect("DPI change must re-emit bounds");
+        assert!(rescaled.tree.is_none());
+        assert_eq!(rescaled.nodes.len(), 2);
+        let btn_rescaled = rescaled
+            .nodes
+            .iter()
+            .find(|(id, _)| id.0 == 2)
+            .expect("button present")
+            .1
+            .bounds()
+            .expect("bounds");
+        assert!((btn_rescaled.x0 - 15.0).abs() < 1e-6);
+        assert!((btn_rescaled.y0 - 30.0).abs() < 1e-6);
+        assert!((btn_rescaled.x1 - 135.0).abs() < 1e-6);
+        assert!((btn_rescaled.y1 - 75.0).abs() < 1e-6);
     }
 }
