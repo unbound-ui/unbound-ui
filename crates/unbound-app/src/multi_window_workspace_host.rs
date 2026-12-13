@@ -32,7 +32,9 @@ use crate::workspace_drag::{
 use crate::workspace_shell::{
     WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
 };
-use crate::{AppContext, AppEvent, Application, MultiWindowCoordinator, ViewBuilder, WindowCommand};
+use crate::{
+    AppContext, AppEvent, Application, MultiWindowCoordinator, ViewBuilder, WindowCommand,
+};
 
 /// 受管多窗宿主中单个工作区窗口的运行时状态。
 struct ManagedWorkspaceWindow {
@@ -146,9 +148,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         let z_order = self.z_order_counter;
         let shell = WorkspaceWindowShell::new(workspace, self.shell_config.clone())
             .with_shared_drag_coordinator(Arc::clone(&self.drag_coordinator));
-        self.next_window_id = self
-            .next_window_id
-            .max(window_id.raw().saturating_add(1));
+        self.next_window_id = self.next_window_id.max(window_id.raw().saturating_add(1));
         self.windows.insert(
             window_id,
             ManagedWorkspaceWindow {
@@ -332,17 +332,14 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         duplicate_requested: bool,
         now_ms: u64,
     ) -> Result<LiveTabDragPhase, WorkspaceDragStartError> {
-        let is_singleton = self
-            .windows
-            .get(&source_window)
-            .is_some_and(|w| {
-                w.shell
-                    .workspace()
-                    .collect_slot_content_ids(slot_id)
-                    .into_iter()
-                    .flatten()
-                    .any(|cid| self.delegate.is_singleton(cid))
-            });
+        let is_singleton = self.windows.get(&source_window).is_some_and(|w| {
+            w.shell
+                .workspace()
+                .collect_slot_content_ids(slot_id)
+                .into_iter()
+                .flatten()
+                .any(|cid| self.delegate.is_singleton(cid))
+        });
         let entries = self.build_live_window_entries_top_to_bottom();
         let params = LiveTabDragStartParams {
             source_window,
@@ -475,7 +472,8 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             .windows
             .iter()
             .filter_map(|(&id, win)| {
-                let is_empty_secondary = !win.is_main_window && win.shell.workspace().total_leaf_tab_count() == 0;
+                let is_empty_secondary =
+                    !win.is_main_window && win.shell.workspace().total_leaf_tab_count() == 0;
                 let is_hidden_ephemeral = win.is_ephemeral && !win.visible;
                 let is_hidden_secondary = !win.is_main_window && !win.visible;
                 if is_empty_secondary || is_hidden_ephemeral || is_hidden_secondary {
@@ -489,10 +487,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             self.enqueue_deferred_recycle(id);
         }
         if let Some(reusable) = self.reusable_ephemeral_window.take()
-            && self
-                .windows
-                .get(&reusable)
-                .is_some_and(|w| !w.visible)
+            && self.windows.get(&reusable).is_some_and(|w| !w.visible)
         {
             self.enqueue_deferred_recycle(reusable);
         }
@@ -649,7 +644,11 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
         visible.sort_by_key(|a| std::cmp::Reverse(a.z_order));
         visible
             .into_iter()
-            .map(|w| w.shell.live_window_entry(w.bounds).with_native_handle(w.native_handle))
+            .map(|w| {
+                w.shell
+                    .live_window_entry(w.bounds)
+                    .with_native_handle(w.native_handle)
+            })
             .collect()
     }
 
@@ -1041,7 +1040,9 @@ mod tests {
             WorkspacePolicy::default(),
         );
         let root_group = ws.root().id();
-        let LayoutNode::TabGroup(g) = ws.root() else { panic!("expected root TabGroup"); };
+        let LayoutNode::TabGroup(g) = ws.root() else {
+            panic!("expected root TabGroup");
+        };
         let s1 = g.slots[0].id;
         let s2 = ws
             .add_tab(root_group, ContentId::new(c2), false)
@@ -1056,7 +1057,9 @@ mod tests {
             ContentId::new(c1),
             WorkspacePolicy::default(),
         );
-        let LayoutNode::TabGroup(g) = ws.root() else { panic!("expected root TabGroup"); };
+        let LayoutNode::TabGroup(g) = ws.root() else {
+            panic!("expected root TabGroup");
+        };
         let s1 = g.slots[0].id;
         (ws, s1)
     }
@@ -1119,17 +1122,16 @@ mod tests {
         host.register_window(win2, ws2, LayoutRect::new(900.0, 0.0, 800.0, 600.0), false);
         host.bind_platform_window(win2, PlatformWindowId(2), Some(0x2002));
 
-        let undo_before = host.window_shell(win2).unwrap().workspace().undo_stack().undo_len();
+        let undo_before = host
+            .window_shell(win2)
+            .unwrap()
+            .workspace()
+            .undo_stack()
+            .undo_len();
 
         // 1. 从 win1 拖出标签 102，越过 36dp 阈值触发 SW_SHOWNOACTIVATE 无激活拆窗。
-        host.begin_tab_drag(
-            win1,
-            s2,
-            Point2D::new(220.0, 16.0),
-            false,
-            0,
-        )
-        .expect("begin tab drag");
+        host.begin_tab_drag(win1, s2, Point2D::new(220.0, 16.0), false, 0)
+            .expect("begin tab drag");
 
         let step_tear = host
             .update_drag(
@@ -1167,7 +1169,10 @@ mod tests {
             )
             .expect("live edge dock step");
         assert!(
-            workspace_has_content(host.window_shell(win2).unwrap().workspace(), ContentId::new(102)),
+            workspace_has_content(
+                host.window_shell(win2).unwrap().workspace(),
+                ContentId::new(102)
+            ),
             "target window must immediately contain dragged ContentId(102) during live dock"
         );
         assert!(
@@ -1197,7 +1202,11 @@ mod tests {
         // 3. 松手提交：仅写入 1 条原子撤销记录，且已隐藏临时窗进入单窗围栏延迟回收队列。
         let _committed = host.commit_drag().expect("commit drag");
         assert_eq!(
-            host.window_shell(win2).unwrap().workspace().undo_stack().undo_len(),
+            host.window_shell(win2)
+                .unwrap()
+                .workspace()
+                .undo_stack()
+                .undo_len(),
             undo_before + 1,
             "commit must record exactly 1 atomic undo entry on target window"
         );
@@ -1209,10 +1218,11 @@ mod tests {
         assert!(recycled.contains(&detached_id));
         assert!(host.window_shell(detached_id).is_none());
         let close_cmds = host.drain_window_commands();
-        assert!(close_cmds.iter().any(|c| matches!(
-            c,
-            WindowCommand::CloseWindow(PlatformWindowId(3))
-        )));
+        assert!(
+            close_cmds
+                .iter()
+                .any(|c| matches!(c, WindowCommand::CloseWindow(PlatformWindowId(3))))
+        );
     }
 
     #[test]
@@ -1257,9 +1267,10 @@ mod tests {
                 16,
             )
             .expect("tentative dock to win1 right edge");
-        assert!(
-            workspace_has_content(host.window_shell(win1).unwrap().workspace(), ContentId::new(201))
-        );
+        assert!(workspace_has_content(
+            host.window_shell(win1).unwrap().workspace(),
+            ContentId::new(201)
+        ));
         assert!(!host.is_window_visible(win2));
 
         // 移入第三方遮挡区（x=100, y=300）：必须自动原子回滚并复显 win2。
@@ -1283,7 +1294,12 @@ mod tests {
         );
 
         // 再次试停至 win1 右缘，然后用看门狗 Esc 取消：必须 100% 原子回滚且零撤销栈污染。
-        let undo_before = host.window_shell(win1).unwrap().workspace().undo_stack().undo_len();
+        let undo_before = host
+            .window_shell(win1)
+            .unwrap()
+            .workspace()
+            .undo_stack()
+            .undo_len();
         let _ = host.update_drag(
             Point2D::new(720.0, 300.0),
             WorkspaceDragModifiers::default(),
@@ -1299,14 +1315,16 @@ mod tests {
             WatchdogVerdict::CancelAndRollback(DragCancelReason::EscapeKey)
         );
         assert!(host.is_window_visible(win2));
-        assert!(
-            !workspace_has_content(
-                host.window_shell(win1).unwrap().workspace(),
-                ContentId::new(201),
-            )
-        );
+        assert!(!workspace_has_content(
+            host.window_shell(win1).unwrap().workspace(),
+            ContentId::new(201),
+        ));
         assert_eq!(
-            host.window_shell(win1).unwrap().workspace().undo_stack().undo_len(),
+            host.window_shell(win1)
+                .unwrap()
+                .workspace()
+                .undo_stack()
+                .undo_len(),
             undo_before,
             "cancel rollback must not pollute undo stack"
         );

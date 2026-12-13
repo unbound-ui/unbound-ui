@@ -526,10 +526,9 @@ pub use workspace_delegate::{
 };
 pub use workspace_drag::{
     DEFAULT_WATCHDOG_INTERVAL_MS, DragCancelReason, DragDpiConverter, DragWatchdog,
-    FocusSwitchTarget, MonitorDpiMapping,
-    GhostWindowDirective, TearOutFrameSnapshot, TitleBarDragAction, WatchdogTickInput,
-    WatchdogVerdict, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceDragStartError,
-    WorkspaceWindowDescriptor,
+    FocusSwitchTarget, GhostWindowDirective, MonitorDpiMapping, TearOutFrameSnapshot,
+    TitleBarDragAction, WatchdogTickInput, WatchdogVerdict, WorkspaceDragCoordinator,
+    WorkspaceDragModifiers, WorkspaceDragStartError, WorkspaceWindowDescriptor,
 };
 pub use workspace_shell::{
     MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP, MaximizedDragRestoreBounds, MultiWindowTitleBarDragMode,
@@ -4709,13 +4708,6 @@ impl AppContext {
         }
     }
 
-
-
-
-
-
-
-
     /// Requests the coordinator to show, move, or hide the cross-screen drag proxy ghost window.
     pub fn sync_drag_proxy_ghost(
         &mut self,
@@ -6863,8 +6855,6 @@ impl<'a> ViewBuilder<'a> {
         }
         self.collector.register_scroll_area(area);
     }
-
-
 
     /// 挂载非交互外部拖拽代理卡片（用于 `TearOut` 或跨窗拖拽跟随反馈）。
     pub fn drag_proxy(
@@ -9993,8 +9983,6 @@ impl<'a> ViewBuilder<'a> {
             })),
         )
     }
-
-
 
     /// 声明式画布缩略导航小地图控件。
     #[track_caller]
@@ -22479,15 +22467,6 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.window_at_screen_pos(screen_x, screen_y)
     }
 
-
-
-
-
-
-
-
-
-
     /// Queues a command to show, move, or hide the cross-screen drag proxy ghost window.
     pub fn sync_drag_proxy_ghost(
         &mut self,
@@ -27957,8 +27936,8 @@ mod tests {
     fn desktop_widgets_emit_primitives_and_semantics() {
         use unbound_widgets::{
             AddressBarDesc, AddressBarState, Command, CommandPaletteDesc, CommandPaletteState,
-            ContextMenuState, ImageDesc, MenuDesc, MenuItem,
-            MinimapDesc, MinimapItem, ObjectFit, TreeViewDesc, TreeViewState,
+            ContextMenuState, ImageDesc, MenuDesc, MenuItem, MinimapDesc, MinimapItem, ObjectFit,
+            TreeViewDesc, TreeViewState,
         };
         use unbound_world::TreeRow;
 

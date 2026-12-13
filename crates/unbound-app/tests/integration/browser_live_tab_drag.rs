@@ -22,8 +22,7 @@ use unbound_app::{
     AppContext, AppEvent, Application, DirtyFlags, DragCancelReason, DropEffect, EventOutcome,
     LiveDockIndicator, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams,
     LiveWindowEntry, TitleBarDragAction, ViewBuilder, WatchdogTickInput, WatchdogVerdict,
-    WorkspaceDragCoordinator,
-    WorkspaceDragModifiers,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers,
 };
 use unbound_platform::{
     GhostPurpose, PlatformApp, WindowConfig, WindowId as PlatformWindowId, WindowRole,

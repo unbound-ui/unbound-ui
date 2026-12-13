@@ -411,5 +411,4 @@ impl<A: Application> AppRuntime<A> {
         );
         self.collector.pop_clip();
     }
-
 }

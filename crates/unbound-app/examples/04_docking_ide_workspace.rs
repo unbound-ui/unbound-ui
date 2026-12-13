@@ -860,9 +860,8 @@ impl IdeWorkspaceApp {
                 .find(|&id| id != MAIN_WINDOW_ID)
                 .and_then(|id| self.host.window_shell(id))
                 .map_or(0, |s| s.workspace().total_leaf_tab_count());
-            state.last_status = format!(
-                "Slot torn out into live secondary window ({sec_tabs} leaf tabs)"
-            );
+            state.last_status =
+                format!("Slot torn out into live secondary window ({sec_tabs} leaf tabs)");
         }
     }
 

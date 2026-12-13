@@ -465,7 +465,6 @@ fn build_dpi_converter_from_coordinator<A: Application>(
     converter
 }
 
-
 /// 拖出瞬间捕获的源视图真实帧 RGBA8 像素快照（供外部宿主可选使用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TearOutFrameSnapshot {
@@ -1364,7 +1363,10 @@ impl WorkspaceDragCoordinator {
         now_ms: u64,
         dpi_scale: f32,
     ) -> Result<LiveTabDragPhase, WorkspaceDragStartError> {
-        let kind = ActiveDragKind::WindowDrag { source_window, dockable: true };
+        let kind = ActiveDragKind::WindowDrag {
+            source_window,
+            dockable: true,
+        };
         self.arbitrator
             .try_begin(kind)
             .map_err(WorkspaceDragStartError::Conflict)?;
@@ -2009,7 +2011,13 @@ mod tests {
             .iter()
             .find(|w| w.window_id == WorkspaceWindowId::new(1))
             .expect("main window");
-        assert!(main_after.workspace.root().collect_content_ids().contains(&ContentId::new(99)));
+        assert!(
+            main_after
+                .workspace
+                .root()
+                .collect_content_ids()
+                .contains(&ContentId::new(99))
+        );
         assert!(main_after.workspace.undo_stack().can_undo());
     }
 

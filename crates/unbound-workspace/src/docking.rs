@@ -1480,7 +1480,6 @@ impl DockSession {
                     hit.candidate,
                     DockCandidate::NoOp | DockCandidate::UpgradeToWindowMove { .. }
                 )
-
             {
                 self.simulation_count = self.simulation_count.saturating_add(1);
                 self.predicted_layout =

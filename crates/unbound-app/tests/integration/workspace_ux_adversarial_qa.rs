@@ -12,10 +12,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DragCancelReason, EventOutcome,
-    GhostPurpose, Modifiers, MultiWindowCoordinator, ViewBuilder,
-    WORKSPACE_SHELL_BASE_KEY, WatchdogTickInput, WatchdogVerdict, WindowCommand,
-    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceShellConfig, WorkspaceTabMeta,
-    WorkspaceWindowShell, mix_key,
+    GhostPurpose, Modifiers, MultiWindowCoordinator, ViewBuilder, WORKSPACE_SHELL_BASE_KEY,
+    WatchdogTickInput, WatchdogVerdict, WindowCommand, WorkspaceContentRenderContext,
+    WorkspaceDelegate, WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowShell, mix_key,
 };
 use unbound_gpu::data::PrimType;
 use unbound_input::PointerButton;
@@ -620,8 +619,7 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
         );
         coord.sync_ghost_to_multi_window(main_plat_id, &mut mw);
         assert!(
-            mw.ghosts_by_purpose(GhostPurpose::DragProxy)
-                .is_empty(),
+            mw.ghosts_by_purpose(GhostPurpose::DragProxy).is_empty(),
             "MultiWindowCoordinator must never spawn TearOutPreview ghost for sole tab"
         );
     }
@@ -686,7 +684,10 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
         assert!(
             matches!(
                 coord.live_tab_drag_phase(),
-                Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: false, .. })
+                Some(LiveTabDragPhase::DetachedLiveWindow {
+                    is_ephemeral_window: false,
+                    ..
+                })
             ),
             "dragging sole top-level nested shell outside window must upgrade to WindowMove"
         );
@@ -748,7 +749,10 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
         assert!(
             matches!(
                 coord.live_tab_drag_phase(),
-                Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+                Some(LiveTabDragPhase::DetachedLiveWindow {
+                    is_ephemeral_window: true,
+                    ..
+                })
             ),
             "tearing out an inner tab from a multi-tab sole nested workbench must spawn DetachedFloating"
         );
@@ -799,7 +803,10 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
         let coord = shell.drag_coordinator().lock().expect("coord");
         assert!(matches!(
             coord.live_tab_drag_phase(),
-            Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                is_ephemeral_window: true,
+                ..
+            })
         ));
     }
 
@@ -849,7 +856,11 @@ fn qa_05_live_tear_out_never_spawns_ghost_preview_and_rolls_back_on_esc() {
             })
         ));
         let session = coord.live_tab_drag_session().expect("active live session");
-        assert_eq!(session.windows().len(), 2, "tear-out must spawn a real 2nd live window");
+        assert_eq!(
+            session.windows().len(),
+            2,
+            "tear-out must spawn a real 2nd live window"
+        );
         assert!(
             mw.ghosts_by_purpose(GhostPurpose::DragProxy).is_empty(),
             "live tab tear-out must never spawn legacy ghost preview windows"
@@ -1266,7 +1277,11 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
         let title = {
             let shell = rt.app().shell.borrow();
             let d = rt.app().delegate.borrow();
-            let group = shell.workspace().root().find_group(root_gid).expect("root group");
+            let group = shell
+                .workspace()
+                .root()
+                .find_group(root_gid)
+                .expect("root group");
             let slot_ref = group.find_slot(slot).expect("slot");
             match &slot_ref.kind {
                 TabSlotKind::Nested(nw) => slot_ref.custom_title.clone().unwrap_or_else(|| {
@@ -1282,8 +1297,17 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
         let start = tab_body_point(rt, root_gid, slot);
         real_drag_to(rt, start, Vec2::new(-120.0, 220.0));
         assert!(matches!(
-            rt.app().shell.borrow().drag_coordinator().lock().expect("coord").live_tab_drag_phase(),
-            Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+            rt.app()
+                .shell
+                .borrow()
+                .drag_coordinator()
+                .lock()
+                .expect("coord")
+                .live_tab_drag_phase(),
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                is_ephemeral_window: true,
+                ..
+            })
         ));
         rt.key(AppKey::Escape, true, Modifiers::default());
         rt.frame(1.0 / 60.0);

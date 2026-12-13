@@ -1203,13 +1203,12 @@ pub use descriptions::{
 };
 pub use divider::{DividerDesc, DividerOrientation, DividerTokens, emit_divider};
 pub use dock::{
-    DockNode, DockPane, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane,
-    emit_dock_tab,
+    DockNode, DockPane, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane, emit_dock_tab,
 };
-pub use docking_overlay::{ DRAG_PROXY_DEFAULT_HEIGHT,
-    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DockDragProxy, DockDropKind, DockDropSemantic,
-    DockOverlayTokens, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET, NEST_FILL_ALPHA,
-    PREVIEW_BORDER_WIDTH, clamp_rect_to_bounds, elide_hint_label, emit_drag_proxy,
+pub use docking_overlay::{
+    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DRAG_PROXY_DEFAULT_HEIGHT, DockDragProxy, DockDropKind,
+    DockDropSemantic, DockOverlayTokens, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET,
+    NEST_FILL_ALPHA, PREVIEW_BORDER_WIDTH, clamp_rect_to_bounds, elide_hint_label, emit_drag_proxy,
     emit_drag_proxy_with_text, layout_hint_pill,
 };
 pub use drawer::{

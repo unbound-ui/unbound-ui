@@ -17,9 +17,9 @@ use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DragCancelReason, EventOutcome,
-    MultiWindowCoordinator, ViewBuilder, WorkspaceContentRenderContext,
-    WorkspaceDelegate, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig,
-    WorkspaceTabMeta, WorkspaceWindowShell,
+    MultiWindowCoordinator, ViewBuilder, WorkspaceContentRenderContext, WorkspaceDelegate,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
+    WorkspaceWindowShell,
 };
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_input::{CursorKind, PointerButton};
@@ -1369,7 +1369,12 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
             .app()
             .shell
             .borrow()
-            .live_window_entry(LayoutRect::new(1080.0, 120.0, sec_bounds.width, sec_bounds.height));
+            .live_window_entry(LayoutRect::new(
+                1080.0,
+                120.0,
+                sec_bounds.width,
+                sec_bounds.height,
+            ));
         let sec_wid = sec_entry.window_id;
         let mut coord = shared_coord.lock().expect("shared coord");
         let _ = coord
@@ -1624,9 +1629,7 @@ fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero
     assert_eq!(mw.window_visible(plat_a), Some(false));
     assert!(window_map.contains_key(&WorkspaceWindowId::new(1)));
     assert!(mw.drain_deferred_window_closes().is_empty());
-    assert!(
-        mw.drag_proxy_ghost().is_none()
-    );
+    assert!(mw.drag_proxy_ghost().is_none());
 
     // 3. 松手提交：必须消费 step.destroyed_windows，从 window_map 移除 A 并排入 schedule_deferred_window_close。
     let commit_step = coord.commit_live_tab_drag().expect("commit reattached tab");
@@ -1658,7 +1661,5 @@ fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero
         vec![plat_a],
         "commit must schedule deferred close for destroyed hidden single-tab source window"
     );
-    assert!(
-        mw.drag_proxy_ghost().is_none()
-    );
+    assert!(mw.drag_proxy_ghost().is_none());
 }

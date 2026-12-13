@@ -685,5 +685,4 @@ mod tests {
             .filter(|p| p.prim_type() == PrimType::Glyph)
             .count();
     }
-
 }

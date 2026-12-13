@@ -13,12 +13,12 @@ use std::path::PathBuf;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     ActiveDragKind, AppContext, AppEvent, AppRuntime, Application, DelegateCloneProvider,
-    DragConflict, DragFeedbackHudSpec, DragHudTokens, DragModifiers, DragPayload,
-    DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, EventOutcome,
-    MultiWindowCoordinator, StandardPayload, ViewBuilder, WindowCommand,
-    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceDragCoordinator,
-    WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowDescriptor,
-    WorkspaceWindowShell, emit_drag_feedback_hud, negotiate_drop_target, resolve_file_drop_effect,
+    DragConflict, DragFeedbackHudSpec, DragHudTokens, DragModifiers, DragPayload, DragTypeId,
+    DropContext, DropEffect, DropResponse, DropTarget, EventOutcome, MultiWindowCoordinator,
+    StandardPayload, ViewBuilder, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
+    WorkspaceWindowDescriptor, WorkspaceWindowShell, emit_drag_feedback_hud, negotiate_drop_target,
+    resolve_file_drop_effect,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -876,7 +876,13 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
             150,
         )
         .expect("live dock after dwell");
-    assert!(matches!(step_ctrl.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(_), .. })));
+    assert!(matches!(
+        step_ctrl.phase,
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            hover_indicator: Some(_),
+            ..
+        })
+    ));
     let frozen_before = coord
         .frozen_baseline_snapshot()
         .expect("frozen baseline")
@@ -904,7 +910,9 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
             240,
         )
         .expect("alt nest live dock");
-    assert!(matches!(step_alt.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(ref ind), .. }) if ind.is_nest));
+    assert!(
+        matches!(step_alt.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(ref ind), .. }) if ind.is_nest)
+    );
     assert_eq!(
         coord.frozen_baseline_snapshot().expect("frozen baseline"),
         &frozen_before
@@ -1000,11 +1008,17 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
         .expect("live tear out");
     assert!(matches!(
         step_tear.phase,
-        Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            is_ephemeral_window: true,
+            ..
+        })
     ));
     let mut win_map = rustc_hash::FxHashMap::default();
     win_map.insert(WorkspaceWindowId::new(1), main_plat);
-    let _ = coord.sync_live_tab_drag_step_to_multi_window(&step_tear, &mut mw, &mut win_map, |_, _| WindowConfig::default());
+    let _ =
+        coord.sync_live_tab_drag_step_to_multi_window(&step_tear, &mut mw, &mut win_map, |_, _| {
+            WindowConfig::default()
+        });
     let committed = coord.commit_live_tab_drag().expect("commit live tear out");
     assert!(matches!(
         committed.action,
@@ -1267,16 +1281,16 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
 
 #[test]
 fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use unbound_app::testing::VirtualDesktopHarness;
     use unbound_app::{
         DragCancelReason, MultiWindowWorkspaceHost, TitleBarDragAction, WindowCommand,
         WorkspaceDragModifiers,
     };
     use unbound_platform::{
-        ExternalDragFeedback, FileDragEffect, PlatformDragProbe, ProcessElevationLevel, ProcessIntegrityLevel,
-        ScreenRect, ZOrderHitTarget, ZOrderProbeFilter,
+        ExternalDragFeedback, FileDragEffect, PlatformDragProbe, ProcessElevationLevel,
+        ProcessIntegrityLevel, ScreenRect, ZOrderHitTarget, ZOrderProbeFilter,
     };
     use unbound_workspace::{DragPolicy, LayoutNode, TabSlotKind};
 
@@ -1352,22 +1366,26 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
             height: 600,
             ..WindowConfig::default()
         },
-        |_id: PlatformWindowId, _cfg: &WindowConfig| GateShellApp::new(
-            Workspace::new(
-                WorkspaceWindowId::new(99),
-                true,
-                ContentId::new(1),
-                WorkspacePolicy::default(),
-            ),
-            WorkspaceShellConfig::default(),
-        ),
+        |_id: PlatformWindowId, _cfg: &WindowConfig| {
+            GateShellApp::new(
+                Workspace::new(
+                    WorkspaceWindowId::new(99),
+                    true,
+                    ContentId::new(1),
+                    WorkspacePolicy::default(),
+                ),
+                WorkspaceShellConfig::default(),
+            )
+        },
     );
     let plat_a = harness.window_ids()[0];
 
     let win_a = WorkspaceWindowId::new(1);
     let mut ws_a = Workspace::new(win_a, true, ContentId::new(1), WorkspacePolicy::default());
     let root_gid = ws_a.focused_group_id();
-    let slot_2 = ws_a.add_tab(root_gid, ContentId::new(2), false).expect("add tab 2");
+    let slot_2 = ws_a
+        .add_tab(root_gid, ContentId::new(2), false)
+        .expect("add tab 2");
 
     let external_on_top = Arc::new(AtomicBool::new(false));
     let probe = Arc::new(ToggleExternalProbe {
@@ -1392,7 +1410,11 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     host.begin_tab_drag(win_a, slot_2, Point2D::new(120.0, 16.0), false, 0)
         .expect("begin tab drag");
     let tear_step = host
-        .update_drag(Point2D::new(1050.0, 260.0), WorkspaceDragModifiers::default(), 16)
+        .update_drag(
+            Point2D::new(1050.0, 260.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
         .expect("tear out step");
     assert!(tear_step.lifecycle_events.is_empty() || !tear_step.lifecycle_events.is_empty());
 
@@ -1413,7 +1435,11 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
 
     // 2. 跨窗实时拖入主窗右缘：目标窗实时包含 ContentId(2) 且拆出窗进入试停隐藏复用。
     let dock_step = host
-        .update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 32)
+        .update_drag(
+            Point2D::new(760.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            32,
+        )
         .expect("trial dock step");
     assert!(dock_step.hidden_windows.contains(&win_b));
     assert!(!host.is_window_visible(win_b));
@@ -1433,7 +1459,11 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
 
     // 3. 移出 12dp 退出滞回带：原拆出窗立即复显，主窗移除试停内容。
     let exit_step = host
-        .update_drag(Point2D::new(980.0, 300.0), WorkspaceDragModifiers::default(), 48)
+        .update_drag(
+            Point2D::new(980.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            48,
+        )
         .expect("exit hysteresis step");
     assert!(exit_step.shown_windows.contains(&win_b));
     assert!(host.is_window_visible(win_b));
@@ -1445,7 +1475,11 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     // 4. 第三方窗口 OS 顶层 Z 序不穿透短路：ExternalWindow 置顶时严禁穿透停靠到 win_a。
     external_on_top.store(true, Ordering::SeqCst);
     let _blocked_step = host
-        .update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 64)
+        .update_drag(
+            Point2D::new(760.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            64,
+        )
         .expect("blocked external z-order step");
     assert!(host.is_window_visible(win_b));
     assert!(!has_content(
@@ -1456,7 +1490,11 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     // 5. 恢复自有窗顶层后再次试停，随后模拟 WM_CAPTURECHANGED (CaptureLost) 原子回滚。
     external_on_top.store(false, Ordering::SeqCst);
     let _ = host
-        .update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 80)
+        .update_drag(
+            Point2D::new(760.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            80,
+        )
         .expect("re-enter trial dock");
     assert!(!host.is_window_visible(win_b));
     let undo_before = host
@@ -1490,13 +1528,22 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
     let mut ws_c = Workspace::new(win_c, false, ContentId::new(30), WorkspacePolicy::default());
     let c_gid = ws_c.focused_group_id();
     let _ = ws_c.split_group(c_gid, SplitDirection::Right, ContentId::new(31));
-    host.register_window(win_c, ws_c, LayoutRect::new(900.0, 40.0, 500.0, 400.0), false);
+    host.register_window(
+        win_c,
+        ws_c,
+        LayoutRect::new(900.0, 40.0, 500.0, 400.0),
+        false,
+    );
     assert_eq!(
         host.begin_titlebar_drag(win_c, Point2D::new(1000.0, 56.0), 100)
             .expect("begin whole window drag"),
         TitleBarDragAction::LiveWholeWindowDock
     );
-    let _ = host.update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 116);
+    let _ = host.update_drag(
+        Point2D::new(760.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        116,
+    );
     assert!(!host.is_window_visible(win_c));
     let _ = host
         .cancel_drag(DragCancelReason::EscapeKey)
@@ -1512,7 +1559,11 @@ fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
             .expect("re-begin whole window drag"),
         TitleBarDragAction::LiveWholeWindowDock
     );
-    let _ = host.update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 148);
+    let _ = host.update_drag(
+        Point2D::new(760.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        148,
+    );
     assert!(!host.is_window_visible(win_c));
     assert!(host.commit_drag().is_some());
     assert!(has_content(

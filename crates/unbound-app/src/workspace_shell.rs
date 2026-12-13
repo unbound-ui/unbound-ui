@@ -60,18 +60,17 @@ use unbound_widgets::{
     workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
 };
 use unbound_workspace::{
-    BatchCloseScope, BatchRestoreItemPlan, CloseTabOutcome, ClosedEntry,
-    ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
-    EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, LiveTabDragAction,
-    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId,
-    OpenSpaceInNewWindowOutcome, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
-    SlowDragDropOutcome, SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget,
-    SnapshotLayoutMetrics, SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome,
-    TabGroupColor, TabGroupNode, TabSlotKind, TabStripMainAxis,
-    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceCommand,
-    WorkspaceHibernationState, WorkspaceLifecycleEvent, WorkspaceLifecycleTransition,
-    WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId, WorkspaceSpaceManager,
-    resolve_restore_plan,
+    BatchCloseScope, BatchRestoreItemPlan, CloseTabOutcome, ClosedEntry, ClosedTabCapturePolicy,
+    ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId, EscCancelContext, EscCancelStep,
+    LastTabPolicy, LayoutNode, LayoutRect, LiveTabDragAction, LiveTabDragStartParams,
+    LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
+    Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SlowDragDropOutcome,
+    SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget, SnapshotLayoutMetrics,
+    SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor,
+    TabGroupNode, TabSlotKind, TabStripMainAxis, WindowId as WorkspaceWindowId, WorkAreaRect,
+    Workspace, WorkspaceCommand, WorkspaceHibernationState, WorkspaceLifecycleEvent,
+    WorkspaceLifecycleTransition, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
+    WorkspaceSpaceManager, resolve_restore_plan,
 };
 
 use crate::shell_context_menu::{
@@ -5031,7 +5030,8 @@ impl WorkspaceWindowShell {
         if let Some(entry) = windows.iter().find(|w| w.window_id == my_id) {
             let changed = self.workspace.root() != entry.workspace.root()
                 || self.workspace.focused_group_id() != entry.workspace.focused_group_id()
-                || self.workspace.undo_stack().undo_len() != entry.workspace.undo_stack().undo_len();
+                || self.workspace.undo_stack().undo_len()
+                    != entry.workspace.undo_stack().undo_len();
             self.workspace = entry.workspace.clone();
             return changed;
         }
@@ -5055,7 +5055,10 @@ impl WorkspaceWindowShell {
                 coord.live_dock_indicator().cloned(),
             )
         };
-        let is_detached = matches!(phase, Some(unbound_workspace::LiveTabDragPhase::DetachedLiveWindow { .. }));
+        let is_detached = matches!(
+            phase,
+            Some(unbound_workspace::LiveTabDragPhase::DetachedLiveWindow { .. })
+        );
         let has_multi_level = self.workspace.root().max_nesting_depth() > 0;
         let nest_mode = self.current_modifiers.alt;
         let singleton_copy_blocked = self.current_modifiers.ctrl && self.live_drag_slot_singleton;

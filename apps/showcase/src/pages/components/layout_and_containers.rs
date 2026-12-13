@@ -28,8 +28,7 @@ use unbound_widgets::content_presenter::{
 use unbound_widgets::content_sizer::{ContentSizerDesc, emit_content_sizer};
 use unbound_widgets::divider::{DividerDesc, DividerTokens, emit_divider};
 use unbound_widgets::dock::{
-    DockNode, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane,
-    emit_dock_tab,
+    DockNode, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane, emit_dock_tab,
 };
 use unbound_widgets::dock_layout::{
     DockLayoutDesc, DockLayoutEdge, DockLayoutItem, emit_dock_layout_with_shaper,

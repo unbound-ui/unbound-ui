@@ -28,6 +28,7 @@ pub use crate::multi_window::{
     MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry, run_multi_window,
     run_multi_window_with_config,
 };
+pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
     PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
@@ -79,7 +80,6 @@ pub use crate::workspace_drag::{
     WatchdogVerdict, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceDragStartError,
     WorkspaceWindowDescriptor,
 };
-pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::workspace_shell::{
     ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
     WorkspaceShellConfig, WorkspaceShellDragBridgeMode, WorkspaceShellDragCommand,

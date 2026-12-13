@@ -932,7 +932,17 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
                     }
                 },
                 |ui| {
-                    ui.text(30, format!("Dock panes: {}", state.dock.layout(unbound_math::Rect::new(0.0, 0.0, 400.0, 480.0)).len()), TextStyle::sized(14.0));
+                    ui.text(
+                        30,
+                        format!(
+                            "Dock panes: {}",
+                            state
+                                .dock
+                                .layout(unbound_math::Rect::new(0.0, 0.0, 400.0, 480.0))
+                                .len()
+                        ),
+                        TextStyle::sized(14.0),
+                    );
                     if state.stage >= 2 {
                         ui.text(23, "Second Split Content", TextStyle::sized(14.0));
                     }

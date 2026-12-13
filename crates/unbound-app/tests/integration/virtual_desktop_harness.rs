@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex};
 use unbound_abi::RawNodeDesc;
 use unbound_app::testing::{GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor};
 use unbound_app::{
-    GhostPurpose,
-    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, Modifiers,
+    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, GhostPurpose, Modifiers,
     SemanticAnchorTarget, ViewBuilder, WorkspaceDragCoordinator, WorkspaceDragModifiers,
 };
 use unbound_math::{Rect, Vec2};
@@ -23,9 +22,9 @@ use unbound_platform::{
 use unbound_widgets::button::emit_button;
 use unbound_widgets::{ButtonDesc, ButtonVariant, SplitPane};
 use unbound_workspace::{
-    ContentId, DragPolicy, LayoutRect, LiveTabDragAction, LiveTabDragPhase,
-    LiveTabDragStartParams, LiveWindowEntry, Point2D, SlotId, SnapshotLayoutMetrics,
-    SplitDirection, WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
+    ContentId, DragPolicy, LayoutRect, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams,
+    LiveWindowEntry, Point2D, SlotId, SnapshotLayoutMetrics, SplitDirection,
+    WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
 };
 
 const SPLIT_KEY: u64 = 40501;

@@ -94,8 +94,6 @@ fn platform_window_id(window: &NativeWindow) -> WindowId {
     WindowId(window.id().0 as u64)
 }
 
-
-
 /// 判断交换链重建返回的真实范围是否滞后于当前窗口客户区尺寸（如最小化还原过渡帧）。
 #[must_use]
 pub(crate) const fn should_retry_swapchain_after_recreate(
@@ -1209,10 +1207,7 @@ fn ensure_launch_token(config: &mut WindowConfig) -> WindowLaunchToken {
 }
 
 const fn is_drag_proxy_purpose(purpose: Option<GhostPurpose>) -> bool {
-    matches!(
-        purpose,
-        Some(GhostPurpose::DragProxy)
-    )
+    matches!(purpose, Some(GhostPurpose::DragProxy))
 }
 
 fn matches_pending_drag_proxy(config: &WindowConfig, proxy: &crate::DragProxyGhostState) -> bool {
@@ -1223,10 +1218,7 @@ fn matches_pending_drag_proxy(config: &WindowConfig, proxy: &crate::DragProxyGho
         .ghost_purpose
         .or(config.floating_policy.ghost_purpose)
     {
-        if !matches!(
-            purpose,
-            GhostPurpose::DragProxy
-        ) {
+        if !matches!(purpose, GhostPurpose::DragProxy) {
             return false;
         }
     }
@@ -1290,9 +1282,6 @@ impl WindowGeometry {
             && screen_physical.y < bottom
     }
 }
-
-
-
 
 /// 多窗口共享 `VkDevice` 的运行时协调器。
 /// Composite visual payload rendered inside the persistent `GhostPurpose::DragProxy` window.
@@ -2757,12 +2746,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.cross_drag_wake_count
     }
 
-
-
-
-
-
-
     /// Returns the active cross-screen drag proxy ghost window state, if any.
     #[must_use]
     pub fn drag_proxy_ghost(&self) -> Option<&crate::DragProxyGhostState> {
@@ -2977,8 +2960,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Some((out, layout, None))
     }
 
-
-
     /// 使用当前缓存的 `active_drag_hud` 规格统一发射 `DragFeedbackHud` 渲染图元。
     #[must_use]
     pub fn emit_active_drag_feedback_hud(
@@ -2998,7 +2979,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             z,
         ))
     }
-
 
     /// 同步窗口 `WindowDrag` 期间的可选不透明度（默认保持 `1.0` 不透明）。
     pub fn sync_window_drag_opacity(&mut self, window_id: WindowId, opacity: f32) -> bool {
@@ -3274,7 +3254,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.tab_hover_timer.reset();
     }
 
-
     fn clamp_drag_proxy_rect(&self, desired: ScreenRect) -> ScreenRect {
         if self
             .floating_host
@@ -3481,10 +3460,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
     }
-
-
-
-
 
     /// 统计当前注册表中处于可见状态的 `Standard` 主窗口数量。
     #[must_use]
@@ -9402,8 +9377,6 @@ mod tests {
         assert!(wayland.click_through);
     }
 
-
-
     #[test]
     fn hit_test_screen_window_short_circuits_on_external_occlusion_and_desktop_blank() {
         let mut coord = MultiWindowCoordinator::new(
@@ -9593,8 +9566,6 @@ mod tests {
         assert_eq!(rt_a.window_at_screen_pos(750, 180), Some(win_b));
         assert_eq!(rt_a.context().window_at_screen_pos(200, 150), Some(win_a));
     }
-
-
 
     #[test]
     fn standard_window_runtime_always_on_top_toggle_and_wayland_degradation() {
@@ -10239,10 +10210,7 @@ mod tests {
             Some(ScreenRect::new(20, 40, 240, 140))
         );
         assert_eq!(coord.window_visible(custom_id), Some(true));
-        assert_eq!(
-            coord.ghost_purpose(tear_id),
-            Some(GhostPurpose::Custom(99))
-        );
+        assert_eq!(coord.ghost_purpose(tear_id), Some(GhostPurpose::Custom(99)));
         assert_eq!(
             coord.ghost_purpose(custom_id),
             Some(GhostPurpose::Custom(7))
@@ -10673,7 +10641,6 @@ mod tests {
         assert!(coord.drain_deferred_window_closes().is_empty());
     }
 
-
     #[test]
     fn multi_window_minimized_occluded_and_visibility_restore_force_full_rebuild() {
         let primary_cfg = WindowConfig::default().with_title("Primary");
@@ -10730,7 +10697,6 @@ mod tests {
         assert!(ctx.runtime.needs_full_rebuild());
     }
 
-
     #[test]
     fn targeted_standard_window_controls_queue_live_syncs_and_activations() {
         let cfg_a = WindowConfig::default().with_title("Main");
@@ -10771,7 +10737,6 @@ mod tests {
         assert_eq!(coord.take_pending_window_activations(), vec![win_b]);
         assert!(coord.take_pending_window_activations().is_empty());
     }
-
 
     #[test]
     fn swapchain_recreate_retries_when_driver_extent_lags_or_is_empty() {

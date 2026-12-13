@@ -295,11 +295,17 @@ fn real_pointer_flow_three_stage_tab_drag_and_multi_window_ghost_routing() {
         .expect("stage 3 live tear out");
     assert!(matches!(
         stage3.phase,
-        Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: None, .. })
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            hover_indicator: None,
+            ..
+        })
     ));
     let mut win_map = rustc_hash::FxHashMap::default();
     win_map.insert(WorkspaceWindowId::new(1), main_plat_id);
-    let _ = coord.sync_live_tab_drag_step_to_multi_window(&stage3, &mut mw, &mut win_map, |_, _| WindowConfig::default());
+    let _ =
+        coord.sync_live_tab_drag_step_to_multi_window(&stage3, &mut mw, &mut win_map, |_, _| {
+            WindowConfig::default()
+        });
 
     // 松手提交：保留 3 个窗口并释放降噪抑制。
     let committed = coord.commit_live_tab_drag().expect("commit live drag");
@@ -383,7 +389,13 @@ fn ctrl_copy_singleton_alt_nest_and_live_dock_commit() {
             32,
         )
         .expect("copy dock");
-    assert!(matches!(step_copy.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(_), .. })));
+    assert!(matches!(
+        step_copy.phase,
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            hover_indicator: Some(_),
+            ..
+        })
+    ));
 
     let step_alt = coord
         .update_live_tab_drag_at(
@@ -396,7 +408,9 @@ fn ctrl_copy_singleton_alt_nest_and_live_dock_commit() {
             32,
         )
         .expect("alt nest dock");
-    assert!(matches!(step_alt.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(ref ind), .. }) if ind.is_nest));
+    assert!(
+        matches!(step_alt.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(ref ind), .. }) if ind.is_nest)
+    );
     let _ = coord.commit_live_tab_drag();
 
     // 2. 单例标签按住 Ctrl：禁止复制，退化为移动并保持叶标签总数不变。
@@ -522,7 +536,10 @@ fn whole_window_live_dock_dwell_and_single_vs_multi_packaging() {
         .expect("pass-through step");
     assert!(matches!(
         pass.phase,
-        Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: None, .. })
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            hover_indicator: None,
+            ..
+        })
     ));
     let _ = coord.commit_live_tab_drag();
     assert_eq!(coord.last_live_windows().map(<[_]>::len), Some(2));
@@ -574,7 +591,10 @@ fn whole_window_live_dock_dwell_and_single_vs_multi_packaging() {
     // 多 Tab/分屏副窗整窗实时停靠回靠：自动打包为 Nested 工作台保留子结构。
     let _ = coord
         .begin_live_whole_window_drag(
-            vec![main_desc.into_live_entry(), sec_multi_desc.into_live_entry()],
+            vec![
+                main_desc.into_live_entry(),
+                sec_multi_desc.into_live_entry(),
+            ],
             WorkspaceWindowId::new(3),
             Point2D::new(1200.0, 16.0),
             10,
@@ -611,7 +631,10 @@ fn whole_window_live_dock_dwell_and_single_vs_multi_packaging() {
         .find(|w| w.window_id == WorkspaceWindowId::new(1))
         .expect("main window");
     assert_eq!(main_after_multi.workspace.total_leaf_tab_count(), 5);
-    assert!(matches!(main_after_multi.workspace.root(), LayoutNode::Split(_)));
+    assert!(matches!(
+        main_after_multi.workspace.root(),
+        LayoutNode::Split(_)
+    ));
 }
 
 #[test]
@@ -832,7 +855,13 @@ fn preview_less_live_dock_immediate_topology_and_cancel_rollback() {
             32,
         )
         .expect("live dock split");
-    assert!(matches!(step.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(_), .. })));
+    assert!(matches!(
+        step.phase,
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            hover_indicator: Some(_),
+            ..
+        })
+    ));
     let live_ws = &coord
         .live_tab_drag_session()
         .expect("active session")
@@ -1105,9 +1134,14 @@ fn regression_589_title_bar_smart_routing_and_maximized_4dp_restore() {
 
 #[test]
 fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
-    use unbound_app::{MultiWindowWorkspaceHost, TitleBarDragAction, WorkspaceDelegate, WorkspaceTabMeta};
+    use unbound_app::{
+        MultiWindowWorkspaceHost, TitleBarDragAction, WorkspaceDelegate, WorkspaceTabMeta,
+    };
     use unbound_platform::WindowPosition;
-    use unbound_workspace::{ContentId, DragPolicy, LayoutNode, LayoutRect, Point2D, TabSlotKind, WindowId as WsWindowId, Workspace, WorkspacePolicy};
+    use unbound_workspace::{
+        ContentId, DragPolicy, LayoutNode, LayoutRect, Point2D, TabSlotKind,
+        WindowId as WsWindowId, Workspace, WorkspacePolicy,
+    };
     fn has_content(node: &LayoutNode, target: ContentId) -> bool {
         match node {
             LayoutNode::TabGroup(g) => g.slots.iter().any(|s| match &s.kind {
@@ -1174,32 +1208,56 @@ fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
     )
     .with_drag_policy(policy);
     host.bind_platform_window(win_a, plat_a, Some(0xA001));
-    host.register_window(win_b, ws_b, LayoutRect::new(600.0, 0.0, 500.0, 400.0), false);
+    host.register_window(
+        win_b,
+        ws_b,
+        LayoutRect::new(600.0, 0.0, 500.0, 400.0),
+        false,
+    );
     host.bind_platform_window(win_b, plat_b, Some(0xB002));
 
     // 1. 整窗标题栏拖动 win_b 移入 win_a 右缘：实时试停且隐藏 win_b，随后取消回滚复显。
     assert_eq!(
-        host.begin_titlebar_drag(win_b, Point2D::new(700.0, 16.0), 0).unwrap(),
+        host.begin_titlebar_drag(win_b, Point2D::new(700.0, 16.0), 0)
+            .unwrap(),
         TitleBarDragAction::LiveWholeWindowDock
     );
-    let _ = host.update_drag(Point2D::new(450.0, 200.0), WorkspaceDragModifiers::default(), 16);
-    assert!(has_content(host.window_shell(win_a).unwrap().workspace().root(), ContentId::new(20)));
+    let _ = host.update_drag(
+        Point2D::new(450.0, 200.0),
+        WorkspaceDragModifiers::default(),
+        16,
+    );
+    assert!(has_content(
+        host.window_shell(win_a).unwrap().workspace().root(),
+        ContentId::new(20)
+    ));
     assert!(!host.is_window_visible(win_b));
     let _ = host.sync_to_coordinator(&mut mw);
 
     let _ = host.cancel_drag(DragCancelReason::EscapeKey);
-    assert!(!has_content(host.window_shell(win_a).unwrap().workspace().root(), ContentId::new(20)));
+    assert!(!has_content(
+        host.window_shell(win_a).unwrap().workspace().root(),
+        ContentId::new(20)
+    ));
     assert!(host.is_window_visible(win_b));
     let _ = host.sync_to_coordinator(&mut mw);
 
     // 2. 再次整窗拖动并松手提交：目标窗保留内容且 win_b 进入单窗围栏延迟回收队列。
     assert_eq!(
-        host.begin_titlebar_drag(win_b, Point2D::new(700.0, 16.0), 32).unwrap(),
+        host.begin_titlebar_drag(win_b, Point2D::new(700.0, 16.0), 32)
+            .unwrap(),
         TitleBarDragAction::LiveWholeWindowDock
     );
-    let _ = host.update_drag(Point2D::new(450.0, 200.0), WorkspaceDragModifiers::default(), 48);
+    let _ = host.update_drag(
+        Point2D::new(450.0, 200.0),
+        WorkspaceDragModifiers::default(),
+        48,
+    );
     assert!(host.commit_drag().is_some());
-    assert!(has_content(host.window_shell(win_a).unwrap().workspace().root(), ContentId::new(20)));
+    assert!(has_content(
+        host.window_shell(win_a).unwrap().workspace().root(),
+        ContentId::new(20)
+    ));
     assert!(host.pending_deferred_recycles().contains(&win_b));
     assert_eq!(host.flush_deferred_recycles(), vec![win_b]);
     let _ = host.sync_to_coordinator(&mut mw);
@@ -1449,9 +1507,7 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
         }
     }
 
-    assert!(
-        mw.drag_proxy_ghost().is_none()
-    );
+    assert!(mw.drag_proxy_ghost().is_none());
     assert!(rt_a.app().shell.borrow().active_drag_hud().is_none());
     assert!(shell_b.active_drag_hud().is_none());
     assert_eq!(
