@@ -264,7 +264,7 @@ mod reexport_tests {
     fn facade_reexports_standard_dialogs_wrapped_text_and_safe_insets_types() {
         let dialog = super::StandardAlertDialog::new(0xD101, "Confirm", "Proceed?");
         assert_eq!(dialog.title, "Confirm");
-        let modal = super::StandardModal::new(0xD102, unbound_app::ModalSizePreset::Medium);
+        let modal = super::StandardModal::new(0xD102, unbound_app::ModalSizePreset::Md);
         assert_eq!(modal.key, 0xD102);
         let wrapped = super::WrappedTextDesc::new(
             "Long text",
