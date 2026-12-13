@@ -76,6 +76,7 @@ pub use damage::{
 };
 pub use data::{
     BlendMode, CLIP_NONE, DrawIndirectCommand, FramePushConstants, GRADIENT_FLAG_DIRECT_RGBA,
+    GRADIENT_FLAG_MIRRORED, GRADIENT_MIRRORED,
     GpuClipNode, GpuInspectorParams, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch,
     GpuTransform, IMAGE_ADDRESS_MODE_MASK, IMAGE_ADDRESS_MODE_SHIFT, IMAGE_FILTER_MASK,
     IMAGE_FILTER_SHIFT, IMAGE_FLAG_DISABLE_ALPHA, IMAGE_FLAG_EXTENDED_INSPECTOR,

@@ -55,6 +55,7 @@
 #define FLAG_CORNER_EXEMPT      (1u << 15)
 #define FLAG_GRADIENT_ANY       (FLAG_GRADIENT_LINEAR | FLAG_GRADIENT_RADIAL)
 #define GRADIENT_FLAG_DIRECT_RGBA 1u
+#define GRADIENT_FLAG_MIRRORED    (1u << 1)
 
 // 图像载荷标志位（镜像 Rust `unbound_gpu::data`）：
 //   bits 0..=2 : ImageChannelMask (0=Rgba, 1=Red, 2=Green, 3=Blue, 4=Alpha, 5=Luma)

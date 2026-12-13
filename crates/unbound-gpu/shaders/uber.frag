@@ -735,6 +735,11 @@ void main() {
             t = dot(n - pl.p0, d) / max(dot(d, d), 1e-8);
         }
         t = clamp(t, 0.0, 1.0);
+        if ((flags & FLAG_GRADIENT_RADIAL) == 0u && (pl.flags & GRADIENT_FLAG_MIRRORED) != 0u) {
+            // 对称钟形包络（0 -> 1 -> 0）：两端柔和羽化，中段高光平滑过渡。
+            float bell = 1.0 - abs(2.0 * t - 1.0);
+            t = smoothstep(0.0, 1.0, bell);
+        }
         float e = pl.p2.y;
         if (e > 0.0 && abs(e - 1.0) > 1e-4) {
             t = pow(t, e);
