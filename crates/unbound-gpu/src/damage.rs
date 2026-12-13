@@ -432,6 +432,12 @@ impl SwapchainDamageRing {
         };
     }
 
+    /// 读取当前局部重绘面积回退阈值（默认 `0.40`）。
+    #[must_use]
+    pub const fn max_area_ratio(&self) -> f32 {
+        self.max_area_ratio
+    }
+
     /// 当前追踪的交换链图像数量。
     #[must_use]
     pub fn image_count(&self) -> usize {

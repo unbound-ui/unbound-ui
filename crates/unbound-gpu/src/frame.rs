@@ -5625,7 +5625,10 @@ impl Renderer {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal external-attachment render entry carries Vulkan handles, sync semaphores, and partial-redraw guard parameters"
+    )]
     fn render_external_with_damage(
         &mut self,
         scene: &SceneUpload<'_>,

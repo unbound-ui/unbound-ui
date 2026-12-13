@@ -1182,6 +1182,11 @@ impl Swapchain {
     ) -> Result<(), GpuError> {
         gpu.wait_idle();
         let mut replacement = Self::with_old(gpu, surface, width, height, config, self.swapchain)?;
+        // 继承旧交换链的 WSI 保真降级标志与局部重绘面积阈值，防止缩放重建覆盖配置。
+        replacement.preserves_contents = self.preserves_contents;
+        replacement
+            .damage_ring
+            .set_max_area_ratio(self.damage_ring.max_area_ratio());
         // 窗口仍在拖拽期间合成器可能丢弃呈现请求，下一帧不得阻塞等待。
         replacement.skip_present_wait_once = true;
         let mut old = core::mem::replace(self, replacement);

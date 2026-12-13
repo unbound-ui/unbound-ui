@@ -501,6 +501,9 @@ impl<'a> UiCanvas<'a> {
     }
 
     /// 在指定矩形内以统一图标管线绘制任意 [`IconSource`]（默认使用单色前景色 `color`）。
+    ///
+    /// 若传入持续动画类型的 [`IconSource::Animated`]，本入口仅自动注册帧保活需求而不会自动推进
+    /// `progress` 相位；调用方需自行随帧传入更新后的相位，或改用 [`Self::animated_icon`] 获取自驱相位。
     pub fn icon(&mut self, rect: Rect, source: &IconSource, color: Token) {
         self.icon_with_options(rect, source, IconRenderOptions::new(color));
     }
