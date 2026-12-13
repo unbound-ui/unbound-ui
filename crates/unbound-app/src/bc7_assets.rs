@@ -24,7 +24,24 @@ use unbound_math::{Rect, Vec2};
 use unbound_widgets::ResolvedImage;
 
 use crate::DirtyFlags;
-use crate::assets::AssetResidency;
+use crate::assets::{AssetResidency, ContentHash128, ContentHasher128};
+
+/// 单张 `2048×2048` BC7 动态图集页的物理显存字节数（4 MiB，1 B/px）。
+pub(crate) const BC7_ATLAS_PAGE_VRAM_BYTES: u64 = 2048 * 2048;
+
+fn hash_bc7_payload(payload: &CompressedTexturePayload) -> ContentHash128 {
+    let (stored_w, stored_h) = payload.stored_content_size();
+    let mut h = ContentHasher128::new(b"bc7-unorm-v1");
+    h.write_u32(payload.width());
+    h.write_u32(payload.height());
+    h.write_u32(payload.logical_width());
+    h.write_u32(payload.logical_height());
+    h.write_u32(stored_w);
+    h.write_u32(stored_h);
+    h.write_bool(payload.pre_rotated_cw90());
+    h.write_bytes(payload.bytes());
+    h.finish()
+}
 
 /// 默认 BC7 显存预算上限（128 MiB，按真实 1 B/px 记账）。
 pub const DEFAULT_BC7_VRAM_BUDGET_BYTES: u64 = 128 * 1024 * 1024;
@@ -139,10 +156,22 @@ struct Bc7Entry {
     stored_content_width: u32,
     stored_content_height: u32,
     pre_rotated_cw90: bool,
-    /// 当前实际占用的显存字节数（精确 1 B/px；未驻留时为 0）。
+    /// 当前逻辑条目的显存字节数（共享物理内容的副句柄为 0 以防重复记账）。
     vram_bytes: u64,
     storage: Bc7EntryStorage,
+    content_key: Option<ContentHash128>,
     last_used_frame: u64,
+}
+
+/// BC7 内容寻址去重物理存储项（附带引用计数与 0-ref 延迟 LRU 时间戳）。
+#[derive(Clone, Debug)]
+struct Bc7ContentEntry {
+    owner_id: AssetId,
+    storage: Bc7EntryStorage,
+    vram_bytes: u64,
+    ref_count: usize,
+    zero_ref_since: Option<u64>,
+    holders: Vec<AssetId>,
 }
 
 /// BC7 动态图集页内的只读装箱子项信息。
@@ -175,6 +204,9 @@ pub(crate) struct Bc7AssetPool {
     pending_ops: Vec<Bc7GpuOp>,
     current_frame: u64,
     vram_bytes: u64,
+    standalone_vram_bytes: u64,
+    zero_ref_retain_frames: u64,
+    content_cache: FxHashMap<ContentHash128, Bc7ContentEntry>,
     uploads_this_frame: usize,
     eviction_count: u64,
     dirty: bool,
@@ -218,6 +250,9 @@ impl Bc7AssetPool {
             pending_ops: Vec::new(),
             current_frame: 0,
             vram_bytes: 0,
+            standalone_vram_bytes: 0,
+            zero_ref_retain_frames: DEFAULT_BC7_COLD_PAGE_RETAIN_FRAMES,
+            content_cache: FxHashMap::default(),
             uploads_this_frame: 0,
             eviction_count: 0,
             dirty: false,
@@ -248,11 +283,19 @@ impl Bc7AssetPool {
         self.capabilities
     }
 
-    /// 设置 BC7 显存预算上限（字节，按真实 1 B/px 计）。
+    /// 设置 BC7 显存预算上限（字节，按物理页总字节 + 独立大纹理计）。
     pub(crate) fn set_vram_budget_bytes(&mut self, budget_bytes: u64) {
         self.vram_budget_bytes = budget_bytes;
-        if self.vram_bytes > budget_bytes {
+        if self.physical_vram_bytes() > budget_bytes || self.vram_bytes > budget_bytes {
             self.dirty = true;
+        }
+    }
+
+    /// 设置 0-ref 去重内容延迟 LRU 保留帧数阈值（`0` 表示引用归零时立即释放物理存储）。
+    pub(crate) fn set_zero_ref_retain_frames(&mut self, frames: u64) {
+        self.zero_ref_retain_frames = frames;
+        if frames == 0 {
+            self.reclaim_expired_zero_ref_entries();
         }
     }
 
@@ -289,7 +332,7 @@ impl Bc7AssetPool {
         self.cold_page_retain_frames
     }
 
-    /// 为指定 `AssetId` 提交 BC7 压缩载荷并排入节拍上传队列。
+    /// 为指定 `AssetId` 提交 BC7 压缩载荷并排入节拍上传队列（命中已有内容哈希时零上传复用物理存储）。
     ///
     /// 若该 `AssetId` 已在队列中则就地去重覆写；若曾被驱逐或失效则重新进入排队状态。
     pub(crate) fn submit_for(
@@ -303,6 +346,57 @@ impl Bc7AssetPool {
         let logical_height = payload.logical_height();
         let (stored_content_width, stored_content_height) = payload.stored_content_size();
         let pre_rotated_cw90 = payload.pre_rotated_cw90();
+        let content_key = hash_bc7_payload(&payload);
+
+        // 内容寻址去重快路径：物理内容已驻留（含 0-ref 延迟 LRU 池）时零入队零上传复用。
+        if self.content_cache.contains_key(&content_key) {
+            let _ = self.upload_queue.cancel(id);
+            let already_same_key = self
+                .entries
+                .get(&id)
+                .is_some_and(|e| e.content_key == Some(content_key));
+            if !already_same_key {
+                self.detach_entry_from_content(id);
+            }
+            if let Some(shared) = self.content_cache.get_mut(&content_key) {
+                if !shared.holders.contains(&id) {
+                    shared.holders.push(id);
+                    shared.ref_count = shared.ref_count.saturating_add(1);
+                }
+                shared.zero_ref_since = None;
+                let storage = shared.storage;
+                let is_ready = match storage {
+                    Bc7EntryStorage::Atlas(alloc) => matches!(
+                        self.page_slots.get(&alloc.page),
+                        Some(Bc7PageSlotState::Ready(_))
+                    ),
+                    Bc7EntryStorage::Standalone { slot: Some(_) } => true,
+                    _ => false,
+                };
+                self.entries.insert(
+                    id,
+                    Bc7Entry {
+                        width,
+                        height,
+                        logical_width,
+                        logical_height,
+                        stored_content_width,
+                        stored_content_height,
+                        pre_rotated_cw90,
+                        vram_bytes: 0,
+                        storage,
+                        content_key: Some(content_key),
+                        last_used_frame: self.current_frame,
+                    },
+                );
+                if is_ready {
+                    self.newly_ready.push(id);
+                }
+                self.dirty = true;
+                return Ok(id);
+            }
+        }
+
         self.upload_queue.enqueue(id, payload)?;
 
         match self.entries.get_mut(&id) {
@@ -321,6 +415,7 @@ impl Bc7AssetPool {
                     entry.stored_content_height = stored_content_height;
                     entry.pre_rotated_cw90 = pre_rotated_cw90;
                     entry.storage = Bc7EntryStorage::Queued;
+                    entry.content_key = None;
                 }
             }
             None => {
@@ -336,6 +431,7 @@ impl Bc7AssetPool {
                         pre_rotated_cw90,
                         vram_bytes: 0,
                         storage: Bc7EntryStorage::Queued,
+                        content_key: None,
                         last_used_frame: self.current_frame,
                     },
                 );
@@ -343,6 +439,22 @@ impl Bc7AssetPool {
         }
         self.dirty = true;
         Ok(id)
+    }
+
+    /// 主动释放指定 BC7 资产的逻辑引用；引用计数归零后进入 0-ref 延迟 LRU 回收。
+    pub(crate) fn release_asset(&mut self, id: AssetId) -> bool {
+        let cancelled_queued = self.upload_queue.cancel(id);
+        if !self.entries.contains_key(&id) {
+            return cancelled_queued;
+        }
+        self.detach_entry_from_content(id);
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.storage = Bc7EntryStorage::Evicted;
+            entry.vram_bytes = 0;
+            entry.content_key = None;
+        }
+        self.dirty = true;
+        true
     }
 
     /// 立即取消队列中尚未上传的压缩纹理任务。
@@ -375,6 +487,9 @@ impl Bc7AssetPool {
         self.uploads_this_frame = 0;
         self.uploaded_this_frame.clear();
 
+        // 先回收已满 0-ref 延迟保留期的去重内容项。
+        self.reclaim_expired_zero_ref_entries();
+
         let batch = self.upload_queue.drain_batch(self.upload_pacing);
         for item in batch.items {
             let id = item.id;
@@ -386,9 +501,50 @@ impl Bc7AssetPool {
             let (stored_content_width, stored_content_height) = payload.stored_content_size();
             let pre_rotated_cw90 = payload.pre_rotated_cw90();
             let entry_vram = payload.vram_bytes();
+            let content_key = hash_bc7_payload(&payload);
 
-            // 若同 AssetId 之前已有驻留记录（覆写更新），先释放旧分配并扣减旧显存。
-            self.release_resident_storage(id);
+            // 若同 AssetId 之前已有驻留记录（覆写更新），先脱离旧引用。
+            self.detach_entry_from_content(id);
+
+            // 同帧批次内命中内容去重：直接复用物理存储，不发出重复 GPU 上传操作。
+            if let Some(shared) = self.content_cache.get_mut(&content_key) {
+                if !shared.holders.contains(&id) {
+                    shared.holders.push(id);
+                    shared.ref_count = shared.ref_count.saturating_add(1);
+                }
+                shared.zero_ref_since = None;
+                let storage = shared.storage;
+                let is_ready = match storage {
+                    Bc7EntryStorage::Atlas(alloc) => matches!(
+                        self.page_slots.get(&alloc.page),
+                        Some(Bc7PageSlotState::Ready(_))
+                    ),
+                    Bc7EntryStorage::Standalone { slot: Some(_) } => true,
+                    _ => false,
+                };
+                self.entries.insert(
+                    id,
+                    Bc7Entry {
+                        width,
+                        height,
+                        logical_width,
+                        logical_height,
+                        stored_content_width,
+                        stored_content_height,
+                        pre_rotated_cw90,
+                        vram_bytes: 0,
+                        storage,
+                        content_key: Some(content_key),
+                        last_used_frame: self.current_frame,
+                    },
+                );
+                self.uploaded_this_frame.insert(id);
+                if is_ready {
+                    self.newly_ready.push(id);
+                }
+                self.dirty = true;
+                continue;
+            }
 
             match route_compressed_texture(width, height, self.atlas_threshold_px) {
                 CompressedTextureRoute::AtlasPage => match self.allocator.allocate(width, height) {
@@ -416,6 +572,7 @@ impl Bc7AssetPool {
                             height,
                             bytes: payload.into_bytes(),
                         });
+                        let storage = Bc7EntryStorage::Atlas(alloc);
                         self.entries.insert(
                             id,
                             Bc7Entry {
@@ -427,8 +584,20 @@ impl Bc7AssetPool {
                                 stored_content_height,
                                 pre_rotated_cw90,
                                 vram_bytes: entry_vram,
-                                storage: Bc7EntryStorage::Atlas(alloc),
+                                storage,
+                                content_key: Some(content_key),
                                 last_used_frame: self.current_frame,
+                            },
+                        );
+                        self.content_cache.insert(
+                            content_key,
+                            Bc7ContentEntry {
+                                owner_id: id,
+                                storage,
+                                vram_bytes: entry_vram,
+                                ref_count: 1,
+                                zero_ref_since: None,
+                                holders: vec![id],
                             },
                         );
                         self.vram_bytes = self.vram_bytes.saturating_add(entry_vram);
@@ -455,6 +624,7 @@ impl Bc7AssetPool {
                                 pre_rotated_cw90,
                                 vram_bytes: 0,
                                 storage: Bc7EntryStorage::Failed,
+                                content_key: None,
                                 last_used_frame: self.current_frame,
                             },
                         );
@@ -473,6 +643,7 @@ impl Bc7AssetPool {
                         height,
                         bytes: payload.into_bytes(),
                     });
+                    let storage = Bc7EntryStorage::Standalone { slot: initial_slot };
                     self.entries.insert(
                         id,
                         Bc7Entry {
@@ -484,11 +655,25 @@ impl Bc7AssetPool {
                             stored_content_height,
                             pre_rotated_cw90,
                             vram_bytes: entry_vram,
-                            storage: Bc7EntryStorage::Standalone { slot: initial_slot },
+                            storage,
+                            content_key: Some(content_key),
                             last_used_frame: self.current_frame,
                         },
                     );
+                    self.content_cache.insert(
+                        content_key,
+                        Bc7ContentEntry {
+                            owner_id: id,
+                            storage,
+                            vram_bytes: entry_vram,
+                            ref_count: 1,
+                            zero_ref_since: None,
+                            holders: vec![id],
+                        },
+                    );
                     self.vram_bytes = self.vram_bytes.saturating_add(entry_vram);
+                    self.standalone_vram_bytes =
+                        self.standalone_vram_bytes.saturating_add(entry_vram);
                     self.uploaded_this_frame.insert(id);
                     self.uploads_this_frame += 1;
                     if initial_slot.is_some() {
@@ -531,7 +716,7 @@ impl Bc7AssetPool {
         }
     }
 
-    /// 帧末执行显存预算检查与离屏 LRU 驱逐，并在整页变空时立即回收冷页。
+    /// 帧末执行显存预算检查与离屏 LRU 驱逐（按物理页总字节 `active_pages * 4 MiB` + 独立纹理驱动预算）。
     ///
     /// 返回本帧是否发生了驱逐（若发生驱逐则下一帧应重绘以更新占位表现）。
     pub(crate) fn finish_frame_lru(&mut self) -> bool {
@@ -553,41 +738,65 @@ impl Bc7AssetPool {
             }
         }
 
-        if self.vram_bytes <= self.vram_budget_bytes {
+        if self.physical_vram_bytes() <= self.vram_budget_bytes
+            && self.vram_bytes <= self.vram_budget_bytes
+        {
             return false;
         }
 
-        // 仅驱逐不在受保护集合中的离屏驻留条目，按 last_used_frame 从旧到新排序。
-        let mut candidates: Vec<(u64, u32, AssetId)> = self
-            .entries
+        let mut evicted_any = false;
+
+        // 优先回收 0-ref 延迟 LRU 池中的内容项。
+        let mut zero_ref_candidates: Vec<(u64, u128, ContentHash128)> = self
+            .content_cache
             .iter()
-            .filter_map(|(&id, entry)| {
-                if protected.contains(&id) {
+            .filter_map(|(&key, entry)| {
+                (entry.ref_count == 0).then_some((entry.zero_ref_since.unwrap_or(0), key.0, key))
+            })
+            .collect();
+        zero_ref_candidates.sort_unstable();
+        for (_, _, key) in zero_ref_candidates {
+            if !self.is_over_budget_for_eviction() {
+                break;
+            }
+            if self.destroy_content_entry(key) > 0 {
+                evicted_any = true;
+            }
+        }
+
+        if !self.is_over_budget_for_eviction() {
+            return evicted_any;
+        }
+
+        // 仅驱逐所有持有句柄均不在受保护集合中的离屏驻留物理项，按最旧使用帧号排序。
+        let mut candidates: Vec<(u64, u32, ContentHash128)> = self
+            .content_cache
+            .iter()
+            .filter_map(|(&key, shared)| {
+                if shared.ref_count == 0 {
                     return None;
                 }
-                match entry.storage {
-                    Bc7EntryStorage::Atlas(_) | Bc7EntryStorage::Standalone { .. } => {
-                        Some((entry.last_used_frame, id.raw(), id))
-                    }
-                    Bc7EntryStorage::Queued
-                    | Bc7EntryStorage::Evicted
-                    | Bc7EntryStorage::Failed => None,
+                if shared.holders.iter().any(|h| protected.contains(h)) {
+                    return None;
                 }
+                let latest_used = shared
+                    .holders
+                    .iter()
+                    .filter_map(|h| self.entries.get(h).map(|e| e.last_used_frame))
+                    .max()
+                    .unwrap_or(0);
+                Some((latest_used, shared.owner_id.raw(), key))
             })
             .collect();
         candidates.sort_unstable();
 
-        let mut evicted_any = false;
-        for (_, _, id) in candidates {
-            if self.vram_bytes <= self.vram_budget_bytes {
+        for (_, _, key) in candidates {
+            if !self.is_over_budget_for_eviction() {
                 break;
             }
-            if self.release_resident_storage(id) {
-                if let Some(entry) = self.entries.get_mut(&id) {
-                    entry.storage = Bc7EntryStorage::Evicted;
-                    entry.vram_bytes = 0;
-                }
-                self.eviction_count = self.eviction_count.saturating_add(1);
+            let evicted_holders = self.destroy_content_entry(key);
+            if evicted_holders > 0 {
+                self.eviction_count = self.eviction_count.saturating_add(evicted_holders as u64);
                 self.dirty = true;
                 evicted_any = true;
             }
@@ -596,17 +805,89 @@ impl Bc7AssetPool {
         evicted_any
     }
 
-    /// 释放单条已驻留 BC7 资产的图集区域或独立外部槽，并自动回收变空的冷页。
-    fn release_resident_storage(&mut self, id: AssetId) -> bool {
-        let Some(entry) = self.entries.get_mut(&id) else {
-            return false;
+    #[inline]
+    fn occupied_page_count(&self) -> usize {
+        self.allocator
+            .active_page_count()
+            .saturating_sub(self.empty_page_since.len())
+    }
+
+    #[inline]
+    fn budget_pressure_vram_bytes(&self) -> u64 {
+        (self.occupied_page_count() as u64)
+            .saturating_mul(BC7_ATLAS_PAGE_VRAM_BYTES)
+            .saturating_add(self.standalone_vram_bytes)
+    }
+
+    #[inline]
+    fn is_over_budget_for_eviction(&self) -> bool {
+        self.budget_pressure_vram_bytes() > self.vram_budget_bytes
+            || self.vram_bytes > self.vram_budget_bytes
+    }
+
+    fn reclaim_expired_zero_ref_entries(&mut self) {
+        let mut expired: Vec<(u64, u128, ContentHash128)> = self
+            .content_cache
+            .iter()
+            .filter_map(|(&key, entry)| {
+                if entry.ref_count == 0
+                    && entry.zero_ref_since.is_some_and(|since| {
+                        self.current_frame.saturating_sub(since) >= self.zero_ref_retain_frames
+                    })
+                {
+                    Some((entry.zero_ref_since.unwrap_or(0), key.0, key))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        expired.sort_unstable();
+        for (_, _, key) in expired {
+            let _ = self.destroy_content_entry(key);
+        }
+    }
+
+    /// 将单个逻辑 `AssetId` 从其关联的内容去重项解除绑定；引用归零时立即销毁或进入延迟 LRU。
+    fn detach_entry_from_content(&mut self, id: AssetId) {
+        let Some(content_key) = self.entries.get_mut(&id).and_then(|e| e.content_key.take()) else {
+            return;
         };
-        let storage = entry.storage;
-        let old_vram = entry.vram_bytes;
-        match storage {
-            Bc7EntryStorage::Atlas(alloc) => {
+        let mut destroy_now = false;
+        if let Some(shared) = self.content_cache.get_mut(&content_key) {
+            let prev_len = shared.holders.len();
+            shared.holders.retain(|h| *h != id);
+            if shared.holders.len() != prev_len {
+                shared.ref_count = shared.ref_count.saturating_sub(1);
+            }
+            if shared.ref_count == 0 {
+                if self.zero_ref_retain_frames == 0 {
+                    destroy_now = true;
+                } else {
+                    shared.zero_ref_since = Some(self.current_frame);
+                }
+            }
+        }
+        if destroy_now {
+            let _ = self.destroy_content_entry(content_key);
+        }
+    }
+
+    /// 彻底销毁一条物理内容项及其底层图集分配/独立外部槽，并将所有关联逻辑句柄置为 `Evicted`。
+    fn destroy_content_entry(&mut self, content_key: ContentHash128) -> usize {
+        let Some(shared) = self.content_cache.remove(&content_key) else {
+            return 0;
+        };
+        let evicted_holders = shared.holders.len();
+        for holder in shared.holders {
+            if let Some(entry) = self.entries.get_mut(&holder) {
+                entry.storage = Bc7EntryStorage::Evicted;
                 entry.vram_bytes = 0;
-                self.vram_bytes = self.vram_bytes.saturating_sub(old_vram);
+                entry.content_key = None;
+            }
+        }
+        self.vram_bytes = self.vram_bytes.saturating_sub(shared.vram_bytes);
+        match shared.storage {
+            Bc7EntryStorage::Atlas(alloc) => {
                 let _ = self.allocator.free(alloc);
                 if self.allocator.is_page_empty(alloc.page) {
                     if self.cold_page_retain_frames == 0 {
@@ -622,19 +903,21 @@ impl Bc7AssetPool {
                             .or_insert(self.current_frame);
                     }
                 }
-                true
             }
             Bc7EntryStorage::Standalone { slot } => {
-                entry.vram_bytes = 0;
-                self.vram_bytes = self.vram_bytes.saturating_sub(old_vram);
+                self.standalone_vram_bytes =
+                    self.standalone_vram_bytes.saturating_sub(shared.vram_bytes);
                 if let Some(slot) = slot {
-                    self.pending_ops
-                        .push(Bc7GpuOp::DestroyStandalone { asset_id: id, slot });
+                    self.pending_ops.push(Bc7GpuOp::DestroyStandalone {
+                        asset_id: shared.owner_id,
+                        slot,
+                    });
                 }
-                true
             }
-            Bc7EntryStorage::Queued | Bc7EntryStorage::Evicted | Bc7EntryStorage::Failed => false,
+            Bc7EntryStorage::Queued | Bc7EntryStorage::Evicted | Bc7EntryStorage::Failed => {}
         }
+        self.dirty = true;
+        evicted_holders
     }
 
     /// 取出并清空本帧累积的 BC7 GPU 操作列表。
@@ -664,12 +947,24 @@ impl Bc7AssetPool {
                 *state = Bc7PageSlotState::Failed;
                 self.empty_page_since.remove(&page_id);
                 let _ = self.allocator.remove_page(page_id);
-                for entry in self.entries.values_mut() {
-                    if matches!(entry.storage, Bc7EntryStorage::Atlas(alloc) if alloc.page == page_id)
-                    {
-                        self.vram_bytes = self.vram_bytes.saturating_sub(entry.vram_bytes);
-                        entry.vram_bytes = 0;
-                        entry.storage = Bc7EntryStorage::Failed;
+                let failed_keys: Vec<ContentHash128> = self
+                    .content_cache
+                    .iter()
+                    .filter_map(|(&key, shared)| {
+                        matches!(shared.storage, Bc7EntryStorage::Atlas(alloc) if alloc.page == page_id)
+                            .then_some(key)
+                    })
+                    .collect();
+                for key in failed_keys {
+                    if let Some(shared) = self.content_cache.remove(&key) {
+                        self.vram_bytes = self.vram_bytes.saturating_sub(shared.vram_bytes);
+                        for holder in shared.holders {
+                            if let Some(entry) = self.entries.get_mut(&holder) {
+                                entry.vram_bytes = 0;
+                                entry.storage = Bc7EntryStorage::Failed;
+                                entry.content_key = None;
+                            }
+                        }
                     }
                 }
             }
@@ -677,29 +972,51 @@ impl Bc7AssetPool {
         self.dirty = true;
     }
 
-    /// 由窗口运行器回写独立 BC7 外部纹理的 Bindless 槽位分配结果。
+    /// 由窗口运行器回写独立 BC7 外部纹理的 Bindless 槽位分配结果（同步更新全部共享逻辑句柄）。
     pub(crate) fn commit_standalone_slot(&mut self, asset_id: AssetId, slot: Result<u32, String>) {
-        let Some(entry) = self.entries.get_mut(&asset_id) else {
+        let content_key = self.entries.get(&asset_id).and_then(|e| e.content_key);
+        let Some(content_key) = content_key else {
             return;
         };
-        if !matches!(entry.storage, Bc7EntryStorage::Standalone { .. }) {
-            return;
-        }
         match slot {
             Ok(bound_slot) => {
-                let was_ready =
-                    matches!(entry.storage, Bc7EntryStorage::Standalone { slot: Some(_) });
-                entry.storage = Bc7EntryStorage::Standalone {
+                let Some(shared) = self.content_cache.get_mut(&content_key) else {
+                    return;
+                };
+                if !matches!(shared.storage, Bc7EntryStorage::Standalone { .. }) {
+                    return;
+                }
+                let was_ready = matches!(
+                    shared.storage,
+                    Bc7EntryStorage::Standalone { slot: Some(_) }
+                );
+                shared.storage = Bc7EntryStorage::Standalone {
                     slot: Some(bound_slot),
                 };
-                if !was_ready {
-                    self.newly_ready.push(asset_id);
+                for &holder in &shared.holders {
+                    if let Some(entry) = self.entries.get_mut(&holder) {
+                        entry.storage = Bc7EntryStorage::Standalone {
+                            slot: Some(bound_slot),
+                        };
+                        if !was_ready {
+                            self.newly_ready.push(holder);
+                        }
+                    }
                 }
             }
             Err(_) => {
-                self.vram_bytes = self.vram_bytes.saturating_sub(entry.vram_bytes);
-                entry.vram_bytes = 0;
-                entry.storage = Bc7EntryStorage::Failed;
+                if let Some(shared) = self.content_cache.remove(&content_key) {
+                    self.vram_bytes = self.vram_bytes.saturating_sub(shared.vram_bytes);
+                    self.standalone_vram_bytes =
+                        self.standalone_vram_bytes.saturating_sub(shared.vram_bytes);
+                    for holder in shared.holders {
+                        if let Some(entry) = self.entries.get_mut(&holder) {
+                            entry.vram_bytes = 0;
+                            entry.storage = Bc7EntryStorage::Failed;
+                            entry.content_key = None;
+                        }
+                    }
+                }
             }
         }
         self.dirty = true;
@@ -714,15 +1031,18 @@ impl Bc7AssetPool {
         self.allocator.clear();
         self.page_slots.clear();
         self.empty_page_since.clear();
+        self.content_cache.clear();
         self.uploaded_this_frame.clear();
         self.newly_ready.clear();
         self.view_touched.borrow_mut().clear();
         self.explicit_touched.borrow_mut().clear();
         self.vram_bytes = 0;
+        self.standalone_vram_bytes = 0;
         self.uploads_this_frame = 0;
         for entry in self.entries.values_mut() {
             entry.storage = Bc7EntryStorage::Evicted;
             entry.vram_bytes = 0;
+            entry.content_key = None;
         }
         self.dirty = true;
     }
@@ -800,10 +1120,24 @@ impl Bc7AssetPool {
         self.allocator.active_page_count()
     }
 
-    /// 当前已驻留 BC7 资产占用的真实显存字节数（精确 1 B/px）。
+    /// 当前已驻留 BC7 资产占用的逻辑内容显存字节数（精确 1 B/px）。
     #[must_use]
     pub(crate) const fn vram_bytes(&self) -> u64 {
         self.vram_bytes
+    }
+
+    /// 当前 BC7 压缩资产池按物理页总字节（`active_page_count() * 4 MiB` + 独立大纹理）计入的真实显存字节数。
+    #[must_use]
+    pub(crate) fn physical_vram_bytes(&self) -> u64 {
+        (self.allocator.active_page_count() as u64)
+            .saturating_mul(BC7_ATLAS_PAGE_VRAM_BYTES)
+            .saturating_add(self.standalone_vram_bytes)
+    }
+
+    /// 当前物理驻留的唯一 BC7 内容数量（去重共享句柄仅计 1 次）。
+    #[must_use]
+    pub(crate) fn unique_resident_count(&self) -> usize {
+        self.content_cache.len()
     }
 
     /// 本帧从节拍队列出队上传的 BC7 纹理数量。
@@ -1052,5 +1386,96 @@ mod tests {
         pool.invalidate_all_pages();
         assert!(pool.empty_page_since.is_empty());
         assert_eq!(pool.active_pages(), 0);
+    }
+
+    fn make_bc7_payload_filled(width: u32, height: u32, seed: u8) -> CompressedTexturePayload {
+        let blocks = ((width / 4) as usize) * ((height / 4) as usize);
+        let mut bytes = Vec::with_capacity(blocks * 16);
+        let mut block = BC7_MODE6_TRANSPARENT_BLACK;
+        block[15] = seed;
+        for _ in 0..blocks {
+            bytes.extend_from_slice(&block);
+        }
+        CompressedTexturePayload::bc7_unorm(width, height, bytes).expect("valid BC7 payload")
+    }
+
+    #[test]
+    fn bc7_content_dedup_shares_single_upload_and_reclaims_after_release() {
+        let mut pool = Bc7AssetPool::new();
+        pool.set_upload_pacing(UploadPacingBudget::unlimited());
+        pool.set_cold_page_retain_frames(0);
+        pool.set_zero_ref_retain_frames(0);
+
+        let payload = make_bc7_payload_filled(256, 256, 0x42);
+        // 1. 同帧提交 3 份相同 BC7 内容，仅发生 1 次物理分配与 1 次 GPU 上传。
+        pool.submit_for(AssetId(1), payload.clone()).expect("s1");
+        pool.submit_for(AssetId(2), payload.clone()).expect("s2");
+        let _ = pool.poll_frame();
+        assert_eq!(pool.uploads_this_frame(), 1);
+        assert_eq!(pool.unique_resident_count(), 1);
+        let ops = pool.take_ops();
+        let upload_ops = ops
+            .iter()
+            .filter(|op| matches!(op, Bc7GpuOp::UploadAtlasRegion { .. }))
+            .count();
+        assert_eq!(upload_ops, 1);
+
+        // 2. 已驻留后再次提交相同内容，走快路径零上传且共享相同图集区域。
+        pool.submit_for(AssetId(3), payload).expect("s3");
+        assert!(pool.take_ops().is_empty());
+        assert_eq!(pool.resolve(AssetId(1)), pool.resolve(AssetId(2)));
+        assert_eq!(pool.resolve(AssetId(1)), pool.resolve(AssetId(3)));
+        assert_eq!(pool.unique_resident_count(), 1);
+
+        // 3. 全部释放后物理驻留与活跃页归零。
+        assert!(pool.release_asset(AssetId(1)));
+        assert_eq!(pool.unique_resident_count(), 1);
+        assert!(pool.release_asset(AssetId(2)));
+        assert_eq!(pool.unique_resident_count(), 1);
+        assert!(pool.release_asset(AssetId(3)));
+        assert_eq!(pool.unique_resident_count(), 0);
+        assert_eq!(pool.active_pages(), 0);
+        assert_eq!(pool.physical_vram_bytes(), 0);
+    }
+
+    #[test]
+    fn bc7_fragmented_pages_trigger_lru_eviction_by_physical_page_bytes() {
+        let mut pool = Bc7AssetPool::new();
+        pool.set_upload_pacing(UploadPacingBudget::unlimited());
+        pool.set_cold_page_retain_frames(0);
+        pool.set_zero_ref_retain_frames(0);
+
+        // 先填满 Page 0（16 张 512×512），再开辟 Page 1（1 张 512×512），
+        // 随后释放 Page 0 的 15 张，制造“2 个物理页各仅驻留 1 张 512×512”的低占用碎片场景。
+        for i in 0..16u32 {
+            pool.submit_for(AssetId(100 + i), make_bc7_payload_filled(512, 512, i as u8))
+                .expect("submit page0");
+        }
+        let _ = pool.poll_frame();
+        pool.submit_for(AssetId(200), make_bc7_payload_filled(512, 512, 0xEE))
+            .expect("submit page1");
+        let _ = pool.poll_frame();
+        assert_eq!(pool.active_pages(), 2);
+
+        for i in 1..16u32 {
+            assert!(pool.release_asset(AssetId(100 + i)));
+        }
+        // 此时逻辑内容仅 2 * 256 KiB = 512 KiB，但实际占用了 2 张物理页 = 8 MiB！
+        assert_eq!(pool.active_pages(), 2);
+        assert_eq!(pool.vram_bytes(), 2 * 512 * 512);
+        assert_eq!(pool.physical_vram_bytes(), 2 * BC7_ATLAS_PAGE_VRAM_BYTES);
+
+        // 将预算设为 6 MiB（远大于逻辑 512 KiB，但小于物理 8 MiB），并保护 Page 1 上的 AssetId(200)。
+        pool.set_vram_budget_bytes(6 * 1024 * 1024);
+        let _ = pool.poll_frame();
+        pool.touch_explicit(AssetId(200));
+        assert!(
+            pool.finish_frame_lru(),
+            "fragmented 2-page pool (8 MiB physical) must trigger LRU eviction under 6 MiB budget"
+        );
+        assert_eq!(pool.active_pages(), 1);
+        assert_eq!(pool.physical_vram_bytes(), BC7_ATLAS_PAGE_VRAM_BYTES);
+        assert!(pool.resolve(AssetId(200)).is_some());
+        assert!(pool.resolve(AssetId(100)).is_none());
     }
 }
