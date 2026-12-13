@@ -29,6 +29,34 @@ pub mod child_window_style_bits {
     pub const WS_VISIBLE: u32 = 0x1000_0000;
     /// 禁止向父窗口发送 `WM_PARENTNOTIFY`（`WS_EX_NOPARENTNOTIFY`）。
     pub const WS_EX_NOPARENTNOTIFY: u32 = 0x0000_0004;
+    /// 保持窗口当前尺寸（`SWP_NOSIZE`）。
+    pub const SWP_NOSIZE: u32 = 0x0001;
+    /// 保持窗口当前位置（`SWP_NOMOVE`）。
+    pub const SWP_NOMOVE: u32 = 0x0002;
+    /// 保持窗口当前 Z 序（`SWP_NOZORDER`）。
+    pub const SWP_NOZORDER: u32 = 0x0004;
+    /// 不激活或抢占窗口焦点（`SWP_NOACTIVATE`）。
+    pub const SWP_NOACTIVATE: u32 = 0x0010;
+    /// 刷新窗口样式缓存与非客户区框架（`SWP_FRAMECHANGED`）。
+    pub const SWP_FRAMECHANGED: u32 = 0x0020;
+    /// 事后补加父窗口样式位后刷新 Win32 样式缓存所需的 `SetWindowPos` 标志组合。
+    pub const PARENT_STYLE_REFRESH_SWP_FLAGS: u32 =
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+}
+
+/// 计算为父窗口补加 `WS_CLIPCHILDREN` 后的目标样式位。
+///
+/// 若原样式尚未包含 `WS_CLIPCHILDREN`，返回叠加后的新样式位（调用方须随即携带
+/// [`child_window_style_bits::PARENT_STYLE_REFRESH_SWP_FLAGS`] 调用 `SetWindowPos` 刷新样式缓存）；
+/// 若已包含则返回 `None` 表示无需变更。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn resolve_parent_clip_children_style_update(current_style: u32) -> Option<u32> {
+    if (current_style & child_window_style_bits::WS_CLIPCHILDREN) == 0 {
+        Some(current_style | child_window_style_bits::WS_CLIPCHILDREN)
+    } else {
+        None
+    }
 }
 
 /// 嵌入式子窗口唯一逻辑标识。
@@ -482,8 +510,8 @@ mod win32_child {
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongPtrW,
         HWND_TOPMOST, IsChild, IsWindow, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW, WS_CLIPCHILDREN,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW,
     };
     use ::windows::core::w;
 
@@ -529,17 +557,32 @@ mod win32_child {
         Ok(hinstance)
     }
 
+    // 编译期校验跨平台样式刷新标志常量与 Win32 绑定常量完全一致。
+    const _: () = assert!(
+        (SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOZORDER.0 | SWP_NOACTIVATE.0 | SWP_FRAMECHANGED.0)
+            == super::child_window_style_bits::PARENT_STYLE_REFRESH_SWP_FLAGS
+    );
+
     /// 确保父窗口具备 `WS_CLIPCHILDREN` 样式，避免父窗口绘制覆盖嵌入式子窗口表面。
     fn ensure_parent_clip_children(parent_hwnd: HWND) {
-        // SAFETY: 仅在父窗口句柄有效时读写其基础样式位并叠加 `WS_CLIPCHILDREN`。
+        // SAFETY: 仅在父窗口句柄有效时读写其基础样式位，补加 `WS_CLIPCHILDREN` 后立即通过
+        // `SetWindowPos(..., SWP_FRAMECHANGED)` 刷新 Win32 样式缓存。
         unsafe {
             if !IsWindow(Some(parent_hwnd)).as_bool() {
                 return;
             }
             let style = GetWindowLongPtrW(parent_hwnd, GWL_STYLE) as u32;
-            if (style & WS_CLIPCHILDREN.0) == 0 {
-                let _ =
-                    SetWindowLongPtrW(parent_hwnd, GWL_STYLE, (style | WS_CLIPCHILDREN.0) as isize);
+            if let Some(updated_style) = super::resolve_parent_clip_children_style_update(style) {
+                let _ = SetWindowLongPtrW(parent_hwnd, GWL_STYLE, updated_style as isize);
+                let _ = SetWindowPos(
+                    parent_hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
             }
         }
     }
@@ -1635,5 +1678,27 @@ mod tests {
             focus.classify_win32_message(0x010F),
             MessageDisposition::HandleInParent
         );
+    }
+
+    #[test]
+    fn parent_clip_children_style_update_appends_bit_and_defines_framechanged_refresh() {
+        let base_style = 0x00CF_0000;
+        assert_eq!(
+            resolve_parent_clip_children_style_update(base_style),
+            Some(base_style | child_window_style_bits::WS_CLIPCHILDREN)
+        );
+        assert_eq!(
+            resolve_parent_clip_children_style_update(
+                base_style | child_window_style_bits::WS_CLIPCHILDREN
+            ),
+            None
+        );
+
+        let refresh_flags = child_window_style_bits::PARENT_STYLE_REFRESH_SWP_FLAGS;
+        assert_ne!(refresh_flags & child_window_style_bits::SWP_NOMOVE, 0);
+        assert_ne!(refresh_flags & child_window_style_bits::SWP_NOSIZE, 0);
+        assert_ne!(refresh_flags & child_window_style_bits::SWP_NOZORDER, 0);
+        assert_ne!(refresh_flags & child_window_style_bits::SWP_NOACTIVATE, 0);
+        assert_ne!(refresh_flags & child_window_style_bits::SWP_FRAMECHANGED, 0);
     }
 }

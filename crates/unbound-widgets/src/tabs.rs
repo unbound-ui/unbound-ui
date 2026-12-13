@@ -17,7 +17,10 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined, surface};
+use crate::primitive::{
+    concave_corner_with_opacity, curve_stroke, glyphs_with_opacity, instance, outlined,
+    outset_outline_radii, surface,
+};
 use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -1256,19 +1259,7 @@ pub fn emit_tab(
             } else {
                 tokens.tab
             };
-            let (border, border_width) = match item.border_highlight {
-                Some(highlight) => (highlight, 1.5),
-                None => (Token::NONE, 0.0),
-            };
-            primitives.push(outlined(
-                rect,
-                TAB_RADIUS,
-                fill,
-                border,
-                border_width,
-                0.0,
-                desc.z,
-            ));
+            primitives.push(surface(rect, TAB_RADIUS, fill, desc.z));
             [TAB_RADIUS; 4]
         }
         TabViewStyle::ShellChrome => {
@@ -1286,17 +1277,13 @@ pub fn emit_tab(
             } else {
                 tokens.tab
             };
-            // 1. 标签卡片底板（选中时为顶圆角 8px + 底直角 0px，填充 SURFACE_RAISED）。
-            let (card_border, card_border_width) = match item.border_highlight {
-                Some(highlight) => (highlight, 1.5),
-                None => (Token::NONE, 0.0),
-            };
+            // 1. 标签卡片底板（选中时为顶圆角 8px + 底直角 0px，填充 SURFACE_RAISED，不向内描边）。
             primitives.push(instance(
                 rect,
                 radii,
                 fill,
-                card_border,
-                card_border_width,
+                Token::NONE,
+                0.0,
                 0.0,
                 PrimType::RoundedRect,
                 SubElement::Background,
@@ -1419,6 +1406,22 @@ pub fn emit_tab(
             radii
         }
     };
+
+    // 标签动态高亮选框采用纯外扩 PrimType::Stroke（ADR-0084），不内侵标签内容区；
+    // 无高亮时保持透明槽位以维持图元数恒定。
+    let (highlight_token, highlight_opacity) = match item.border_highlight {
+        Some(highlight) => (highlight, 1.0),
+        None => (Token::NONE, 0.0),
+    };
+    primitives.push(outset_outline_radii(
+        rect,
+        hit_radii,
+        highlight_token,
+        1.5,
+        0.0,
+        highlight_opacity,
+        desc.z.saturating_add(1),
+    ));
 
     let mut icons = Vec::new();
     let item_opacity = item.opacity.clamp(0.0, 1.0);
@@ -2812,11 +2815,13 @@ mod tests {
     #[test]
     fn tab_item_border_highlight_propagates_in_standard_and_shell_styles() {
         let tab = TabItem::new(7, "Pinned").with_border_highlight(Some(Token::PRIMARY));
+        let plain_tab = TabItem::new(8, "Plain");
         assert_eq!(tab.border_highlight, Some(Token::PRIMARY));
 
         let std_desc = TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), &[])
-            .with_items(vec![tab.clone()]);
+            .with_items(vec![tab.clone(), plain_tab.clone()]);
         let state = TabsState::default();
+        let std_rect = std_desc.tab_rect(0, state.scroll_x);
         let std_out = emit_tab(
             &std_desc,
             &state,
@@ -2825,14 +2830,47 @@ mod tests {
             &[],
             TabsTokens::standard(),
         );
-        assert!(std_out.primitives.iter().any(|p| {
-            p.prim_type() == PrimType::RoundedRect
-                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
-        }));
+        let std_plain = emit_tab(
+            &std_desc,
+            &state,
+            1,
+            ControlState::default(),
+            &[],
+            TabsTokens::standard(),
+        );
+        // 底板不向内描边，高亮以纯外扩 PrimType::Stroke 绘制于标签外侧且图元数恒定。
+        assert_eq!(std_out.primitives[0].border_width, 0);
+        assert_eq!(std_out.primitives.len(), std_plain.primitives.len());
+        let std_outline = std_out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("standard tab highlight outset outline");
+        assert_eq!(
+            std_outline.border_token_or_tex,
+            u32::from(Token::PRIMARY.raw())
+        );
+        assert_eq!(std_outline.border_width, unbound_math::f16::f32_to_f16(1.5));
+        assert!((std_outline.opacity() - 1.0).abs() < 0.01);
+        assert!((std_outline.local_pos[0] - (std_rect.origin.x - 1.5)).abs() < 1e-3);
+        assert!((std_outline.local_pos[1] - (std_rect.origin.y - 1.5)).abs() < 1e-3);
+        assert!((std_outline.size[0] - (std_rect.size.x + 3.0)).abs() < 1e-3);
+        assert!((std_outline.size[1] - (std_rect.size.y + 3.0)).abs() < 1e-3);
+        assert_eq!(
+            std_outline.corner_radii,
+            unbound_math::f16::pack_radii([TAB_RADIUS + 1.5; 4])
+        );
+        let std_plain_outline = std_plain
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("plain standard tab keeps constant stroke slot");
+        assert_eq!(std_plain_outline.opacity(), 0.0);
 
         let shell_desc = TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), &[])
             .with_style(TabViewStyle::ShellChrome)
-            .with_items(vec![tab]);
+            .with_items(vec![tab, plain_tab]);
+        let shell_rect = shell_desc.tab_rect(0, state.scroll_x);
         let shell_out = emit_tab(
             &shell_desc,
             &state,
@@ -2841,10 +2879,34 @@ mod tests {
             &[],
             TabsTokens::standard(),
         );
-        assert!(shell_out.primitives.iter().any(|p| {
-            p.prim_type() == PrimType::RoundedRect
-                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
-        }));
+        assert_eq!(shell_out.primitives[0].border_width, 0);
+        let shell_outline = shell_out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Stroke)
+            .expect("shell chrome tab highlight outset outline");
+        assert_eq!(
+            shell_outline.border_token_or_tex,
+            u32::from(Token::PRIMARY.raw())
+        );
+        assert_eq!(
+            shell_outline.border_width,
+            unbound_math::f16::f32_to_f16(1.5)
+        );
+        assert!((shell_outline.opacity() - 1.0).abs() < 0.01);
+        assert!((shell_outline.local_pos[0] - (shell_rect.origin.x - 1.5)).abs() < 1e-3);
+        assert!((shell_outline.local_pos[1] - (shell_rect.origin.y - 1.5)).abs() < 1e-3);
+        assert!((shell_outline.size[0] - (shell_rect.size.x + 3.0)).abs() < 1e-3);
+        assert!((shell_outline.size[1] - (shell_rect.size.y + 3.0)).abs() < 1e-3);
+        assert_eq!(
+            shell_outline.corner_radii,
+            unbound_math::f16::pack_radii([
+                TAB_SHELL_CORNER_RADIUS + 1.5,
+                TAB_SHELL_CORNER_RADIUS + 1.5,
+                0.0,
+                0.0,
+            ])
+        );
     }
 
     #[test]

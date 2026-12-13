@@ -110,6 +110,8 @@ pub fn dark() -> Palette {
         (Token::OUTLINE, c(58, 58, 58, 255)),
         (Token::OUTLINE_STRONG, c(92, 92, 92, 255)),
         (Token::DIVIDER, c(255, 255, 255, veil(14))),
+        // 设置卡片专属 `1px` 清晰硬边分隔线：不透明 `#1D1D1D` 确保在卡片底色、展开体底色与透明 Mica 档位下均稳定合成命中 `#1D1D1D`。
+        (Token::SETTINGS_CARD_DIVIDER, c(29, 29, 29, 255)),
         // 深色 `CardStrokeColorDefault` 为 `#19000000`（10% 黑），叠在 `#202020` 上实测为 (29,29,29)。
         (Token::CARD_BORDER, c(0, 0, 0, 38)),
         // 深色卡片悬停/按下外描边：由 `#1D1D1D` 点亮为 `#303030`（左/右/底）+ 顶部 `#353535` 高光边（#1048 实测）。
@@ -311,6 +313,8 @@ pub fn light() -> Palette {
         (Token::OUTLINE, c(209, 209, 209, 255)),
         (Token::OUTLINE_STRONG, c(134, 134, 134, 255)),
         (Token::DIVIDER, c(0, 0, 0, light_base_veil(18))),
+        // 设置卡片专属 `1px` 清晰硬边分隔线：浅色主题稳定命中 `#E5E5E5`。
+        (Token::SETTINGS_CARD_DIVIDER, c(229, 229, 229, 255)),
         // 浅色 `CardStrokeColorDefault` 对齐 Win11 Fluent 2 6% 黑色薄纱，确保浅色卡片边框柔和自然。
         (Token::CARD_BORDER, c(0, 0, 0, light_base_veil(15))),
         // 浅色卡片悬停外描边：顶/左/右保持 `#E5E5E5`，底边 1px 加深至 `#CCCCCC`（#1048 实测）。
@@ -898,8 +902,49 @@ mod tests {
         );
         assert_eq!(mica_pal.color(Token::NAV_SELECTED), c(255, 255, 255, 1));
 
-        // 浅色主题不受暗色透明 Mica 校准影响
+        // 设置卡片分隔线在暗色不透明（卡片/展开体底板）与透明 Mica 档位下均合成命中 `#1D1D1D` (29)
+        let dark_card = composite_over(dark_pal.color(Token::CARD_BG), canvas);
+        let dark_exp = composite_over(dark_pal.color(Token::EXPANDER_CONTENT_BG), canvas);
+        let div_over_card =
+            to_srgb8(composite_over(dark_pal.color(Token::SETTINGS_CARD_DIVIDER), dark_card).r);
+        let div_over_exp =
+            to_srgb8(composite_over(dark_pal.color(Token::SETTINGS_CARD_DIVIDER), dark_exp).r);
+        let mica_div =
+            to_srgb8(composite_over(mica_pal.color(Token::SETTINGS_CARD_DIVIDER), canvas).r);
+        assert!(
+            (div_over_card - 29.0).abs() <= 1.0,
+            "dark SETTINGS_CARD_DIVIDER over CARD_BG should hit #1D1D1D (29), got {div_over_card}"
+        );
+        assert!(
+            (div_over_exp - 29.0).abs() <= 1.0,
+            "dark SETTINGS_CARD_DIVIDER over EXPANDER_CONTENT_BG should hit #1D1D1D (29), got {div_over_exp}"
+        );
+        assert!(
+            (mica_div - 29.0).abs() <= 1.0,
+            "dark Mica SETTINGS_CARD_DIVIDER should hit #1D1D1D (29), got {mica_div}"
+        );
+        // 通用 CARD_BORDER 与 DIVIDER 保持原值不变
+        assert_eq!(dark_pal.color(Token::CARD_BORDER), c(0, 0, 0, 38));
+        assert_eq!(dark_pal.color(Token::DIVIDER), c(255, 255, 255, veil(14)));
+
+        // 浅色主题不受暗色透明 Mica 校准影响，且 SETTINGS_CARD_DIVIDER 命中 `#E5E5E5` (229)
         let light_pal = light();
+        let light_canvas = light_pal.color(Token::SURFACE);
+        let light_card = composite_over(light_pal.color(Token::CARD_BG), light_canvas);
+        let light_div =
+            to_srgb8(composite_over(light_pal.color(Token::SETTINGS_CARD_DIVIDER), light_card).r);
+        assert!(
+            (light_div - 229.0).abs() <= 1.0,
+            "light SETTINGS_CARD_DIVIDER over CARD_BG should hit #E5E5E5 (229), got {light_div}"
+        );
+        assert_eq!(
+            light_pal.color(Token::CARD_BORDER),
+            c(0, 0, 0, light_base_veil(15))
+        );
+        assert_eq!(
+            light_pal.color(Token::DIVIDER),
+            c(0, 0, 0, light_base_veil(18))
+        );
         assert_eq!(
             light_pal
                 .with_transparent_mica_calibration(true)

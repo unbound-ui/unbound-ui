@@ -82,17 +82,33 @@ void main() {
     uint prim_flags = (p.type_flags >> 16) & 0xFFFFu;
     bool bitmap_glyph = prim_type == PRIM_GLYPH
         || (prim_type == PRIM_GLYPH_COLOR && (prim_flags & FLAG_MSDF) == 0u);
+    bool hard_line = prim_type == PRIM_LINE && (prim_flags & FLAG_NO_AA) != 0u;
 
     // 在 chunk 局部空间应用仿射变换，再叠加 chunk_base 转入相机相对空间，
     // 避免非零 camera_local 或跨 chunk 时线性矩阵误旋转/缩放相机偏移。
     vec2 eff_origin = chunk_base + (m * p.local_pos + trans);
     vec2 eff_size = p.size;
-    if (!animated && axis_aligned) {
+    if ((!animated || hard_line) && axis_aligned && scale > 1e-5) {
         vec2 box_min_s = floor(rel_to_screen(eff_origin, scale, half_vp) + 0.5);
         vec2 size_s;
         if (bitmap_glyph) {
             // 一纹素对应一像素：四边形逻辑尺寸乘以缩放因子恰好等于图集分配的整数纹素数。
             size_s = max(floor(p.size * scale + 0.5), vec2(1.0));
+        } else if (hard_line) {
+            // 显式声明 `FLAG_NO_AA` 的轴对齐线段（含静止与动画态）：沿主轴与容器像素边齐平，
+            // 沿厚度轴四舍五入至整数物理像素且 >= 1.0px，消除分数 DPI 与滚动/展开动画下的发虚抖动。
+            vec2 box_max_s = floor(rel_to_screen(eff_origin + p.size, scale, half_vp) + 0.5);
+            if (p.size.x >= p.size.y) {
+                size_s = vec2(
+                    max(box_max_s.x - box_min_s.x, 1.0),
+                    max(floor(p.size.y * scale + 0.5), 1.0)
+                );
+            } else {
+                size_s = vec2(
+                    max(floor(p.size.x * scale + 0.5), 1.0),
+                    max(box_max_s.y - box_min_s.y, 1.0)
+                );
+            }
         } else {
             vec2 box_max_s = floor(rel_to_screen(eff_origin + p.size, scale, half_vp) + 0.5);
             size_s = max(box_max_s - box_min_s, vec2(1.0));

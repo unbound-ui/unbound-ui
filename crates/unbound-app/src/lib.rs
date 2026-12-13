@@ -334,7 +334,7 @@ pub use tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
-pub use unbound_abi::{FillColor, NodeCursorIcon};
+pub use unbound_abi::{Edges, FillColor, NodeCursorIcon};
 pub use unbound_devtools::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
     DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
@@ -1927,6 +1927,8 @@ pub struct AppContext {
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
     pub active_title_bar_height: f32,
+    /// 本帧主标题栏窗口控制按钮组的实际逻辑宽度（来源于 `WindowCaptionButtons::total_width()`，未注册或无可见三键时为 `0.0`）。
+    pub active_caption_buttons_width: f32,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
     pub window_fullscreen: bool,
     /// 当前原生窗口是否被完全遮挡或虚拟桌面隐藏（由窗口运行器自动同步）。
@@ -2122,6 +2124,26 @@ impl AppContext {
         self.active_title_bar_height
     }
 
+    /// 返回本帧主标题栏窗口控制按钮组的实际逻辑宽度（无自定义标题栏或无可见三键时返回 `0.0`）。
+    #[must_use]
+    pub const fn caption_buttons_width(&self) -> f32 {
+        self.active_caption_buttons_width
+    }
+
+    /// 返回当前主标题栏与系统三键的安全区内边距（自动感知 LTR/RTL 阅读方向）。
+    ///
+    /// - 无自定义标题栏时返回 [`Edges::ZERO`]；
+    /// - LTR 下：`top = title_bar_height`，`right = caption_buttons_width`，`left = 0.0`，`bottom = 0.0`；
+    /// - RTL 下：`top = title_bar_height`，`left = caption_buttons_width`，`right = 0.0`，`bottom = 0.0`。
+    #[must_use]
+    pub fn title_bar_safe_insets(&self) -> Edges {
+        compute_title_bar_safe_insets(
+            self.active_title_bar_height,
+            self.active_caption_buttons_width,
+            self.i18n.borrow().direction(),
+        )
+    }
+
     /// 构造默认应用上下文（供测试与扩展设置系统 crate 复用）。
     #[must_use]
     pub fn new(viewport: Vec2) -> Self {
@@ -2173,6 +2195,7 @@ impl AppContext {
             corner_settings: unbound_theme::CornerSettings::default(),
             pending_corner_preference: None,
             active_title_bar_height: 0.0,
+            active_caption_buttons_width: 0.0,
             window_fullscreen: false,
             window_occluded: false,
             supports_global_window_positioning:
@@ -4750,6 +4773,8 @@ pub struct ViewContext {
     pub backdrop_active: bool,
     /// 当前生效的主标题栏逻辑高度（与 [`AppContext::active_title_bar_height`] 同步）。
     pub active_title_bar_height: f32,
+    /// 当前生效的主标题栏窗口控制按钮组逻辑宽度（与 [`AppContext::active_caption_buttons_width`] 同步）。
+    pub active_caption_buttons_width: f32,
     /// 当前激活的标准语言区域。
     pub locale: Locale,
     /// 当前激活区域的阅读布局方向（LTR / RTL）。
@@ -4795,6 +4820,22 @@ impl ViewContext {
     #[must_use]
     pub const fn title_bar_height(&self) -> f32 {
         self.active_title_bar_height
+    }
+
+    /// 返回当前生效的主标题栏窗口控制按钮组逻辑宽度（无自定义标题栏或无可见三键时返回 `0.0`）。
+    #[must_use]
+    pub const fn caption_buttons_width(&self) -> f32 {
+        self.active_caption_buttons_width
+    }
+
+    /// 返回当前主标题栏与系统三键的安全区内边距（自动感知 [`Self::direction`]）。
+    #[must_use]
+    pub fn title_bar_safe_insets(&self) -> Edges {
+        compute_title_bar_safe_insets(
+            self.active_title_bar_height,
+            self.active_caption_buttons_width,
+            self.direction,
+        )
     }
 
     /// 返回因声明式祖先悬停冒泡而同步进入悬停态的同层祖先节点切片。
@@ -5731,8 +5772,121 @@ pub(crate) struct CustomViewportNodePolicy {
     pub consume_wheel: bool,
 }
 
-fn build_custom_viewport_spec(desc: &unbound_widgets::CustomViewportDesc<'_>) -> WidgetSpec {
-    WidgetSpec::CustomViewport {
+/// 滚动裁剪与平移作用域的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
+#[derive(Clone, Debug)]
+pub struct ScrollScopeBeginSpec {
+    /// 滚动状态键。
+    pub scroll_key: u64,
+    /// 内部内容容器节点 ID。
+    pub content_node: NodeId,
+    /// 允许滚动的轴向。
+    pub axis: unbound_widgets::ScrollAxis,
+    /// 滚动条可见性策略。
+    pub scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+    /// 滚动条样式。
+    pub scrollbar_style: unbound_widgets::ScrollBarStyle,
+    /// 滚动偏移持久化策略。
+    pub persistence: unbound_widgets::ScrollPersistence,
+    /// 滚动视口基准深度。
+    pub viewport_depth_z: u16,
+    /// 可选滚动条锚定宿主外框矩形（如 Flyout 外框），使滚动条严格贴紧宿主最右缘。
+    pub scrollbar_host_rect: Option<Rect>,
+    /// 可选滚动条锚定宿主世界树节点（单帧自适应落位后动态读取其 `world_rect`）。
+    pub scrollbar_host_node: Option<NodeId>,
+}
+
+/// 虚拟树形视图的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
+#[derive(Clone, Debug)]
+pub struct TreeViewSpec {
+    /// 树形视图描述符。
+    pub desc: unbound_widgets::TreeViewDesc,
+    /// 本帧滚动偏移（逻辑像素）。
+    pub scroll_y: f32,
+    /// 扁平化总内容高度（逻辑像素）。
+    pub content_height: f32,
+    /// 当前指针悬停的单行出现键。
+    pub hovered_row: Option<u64>,
+    /// 本帧可见行快照列表（发射阶段将基于最终布局矩形重算每行世界坐标）。
+    pub rows: Vec<TreeViewRowSnapshot>,
+}
+
+/// 可拖拽调宽与列尾过滤表头的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
+#[derive(Clone, Debug)]
+pub struct ColumnHeaderBarSpec {
+    /// 表头描述符。
+    pub desc: unbound_widgets::ColumnHeaderBarDesc,
+    /// 表头交互状态快照。
+    pub state: unbound_widgets::ColumnHeaderBarState,
+}
+
+/// 右键上下文菜单的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
+#[derive(Clone, Debug)]
+pub struct ContextMenuSpec {
+    /// 调用 `ViewBuilder::context_menu` 时传入的有效菜单键（用于回传点击激活项索引）。
+    pub owner_key: u64,
+    /// 触发菜单的锚点节点键。
+    pub anchor_key: u64,
+    /// 当前菜单会话令牌（用于懒加载子菜单事件关联与去重）。
+    pub session_token: unbound_widgets::SessionToken,
+    /// 菜单描述符。
+    pub desc: unbound_widgets::MenuDesc,
+    /// 菜单内部高亮与滚动状态。
+    pub menu_state: unbound_widgets::MenuState,
+}
+
+/// 全局命令面板的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
+#[derive(Clone, Debug)]
+pub struct CommandPaletteSpec {
+    /// 命令面板描述符。
+    pub desc: unbound_widgets::CommandPaletteDesc,
+    /// 命令面板查询与选中状态。
+    pub state: unbound_widgets::CommandPaletteState,
+}
+
+/// 领域无关通用外部 GPU 视口容器的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
+#[derive(Clone, Debug)]
+pub struct CustomViewportSpec {
+    /// 外部视口唯一标识。
+    pub viewport_id: unbound_gpu::ViewportId,
+    /// 期望逻辑尺寸。
+    pub size: Vec2,
+    /// 四角圆角半径。
+    pub radius: [f32; 4],
+    /// 边框线宽。
+    pub border_width: f32,
+    /// 边框颜色令牌。
+    pub border_color: unbound_theme::Token,
+    /// 色调叠加令牌。
+    pub tint: unbound_theme::Token,
+    /// 不透明度。
+    pub opacity: f32,
+    /// 渲染缩放比。
+    pub render_scale: f32,
+    /// 占位底色令牌。
+    pub placeholder_color: unbound_theme::Token,
+    /// 回退外部纹理句柄。
+    pub fallback_external_texture: Option<ExternalTextureHandle>,
+    /// 外部纹理槽位索引。
+    pub texture_slot: Option<u32>,
+    /// 是否接收指针交互。
+    pub interactive: bool,
+    /// 是否抑制中键自动滚动。
+    pub suppress_middle_auto_scroll: bool,
+    /// 是否消费滚轮事件。
+    pub consume_wheel: bool,
+    /// 悬停光标样式。
+    pub cursor: unbound_input::CursorKind,
+    /// 无障碍替代文本。
+    pub alt: String,
+    /// 局部 Z 深度偏移。
+    pub z: u16,
+}
+
+fn build_custom_viewport_spec(
+    desc: &unbound_widgets::CustomViewportDesc<'_>,
+    effective_z: u16,
+) -> WidgetSpec {
+    WidgetSpec::CustomViewport(Box::new(CustomViewportSpec {
         viewport_id: desc.viewport_id,
         size: desc.size,
         radius: desc.radius,
@@ -5749,8 +5903,8 @@ fn build_custom_viewport_spec(desc: &unbound_widgets::CustomViewportDesc<'_>) ->
         consume_wheel: desc.consume_wheel,
         cursor: desc.cursor,
         alt: desc.alt.to_owned(),
-        z: desc.z,
-    }
+        z: effective_z,
+    }))
 }
 
 #[derive(Clone, Debug)]
@@ -5841,20 +5995,8 @@ pub enum WidgetSpec {
     },
     /// 关闭容器裁剪作用域。
     ClipScopeEnd,
-    /// 开启滚动裁剪与平移作用域。
-    ScrollScopeBegin {
-        scroll_key: u64,
-        content_node: NodeId,
-        axis: unbound_widgets::ScrollAxis,
-        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
-        scrollbar_style: unbound_widgets::ScrollBarStyle,
-        persistence: unbound_widgets::ScrollPersistence,
-        viewport_depth_z: u16,
-        /// 可选滚动条锚定宿主外框矩形（如 Flyout 外框），使滚动条严格贴紧宿主最右缘。
-        scrollbar_host_rect: Option<Rect>,
-        /// 可选滚动条锚定宿主世界树节点（单帧自适应落位后动态读取其 `world_rect`）。
-        scrollbar_host_node: Option<NodeId>,
-    },
+    /// 开启滚动裁剪与平移作用域（装箱以压缩 `PendingWidget` 体积）。
+    ScrollScopeBegin(Box<ScrollScopeBeginSpec>),
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
     /// 开启虚拟视口 `f64` 逻辑滚动裁剪作用域（子元素保持 `[0, viewport]` 局部 `f32` 坐标，无物理占位）。
@@ -5918,19 +6060,8 @@ pub enum WidgetSpec {
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
-    /// 虚拟树形视图。
-    TreeView {
-        /// 树形视图描述符。
-        desc: unbound_widgets::TreeViewDesc,
-        /// 本帧滚动偏移（逻辑像素）。
-        scroll_y: f32,
-        /// 扁平化总内容高度（逻辑像素）。
-        content_height: f32,
-        /// 当前指针悬停的单行出现键。
-        hovered_row: Option<u64>,
-        /// 本帧可见行快照列表（发射阶段将基于最终布局矩形重算每行世界坐标）。
-        rows: Vec<TreeViewRowSnapshot>,
-    },
+    /// 虚拟树形视图（装箱以压缩 `PendingWidget` 体积）。
+    TreeView(Box<TreeViewSpec>),
     /// 双模路径地址栏。
     AddressBar {
         /// 地址栏描述符。
@@ -5939,17 +6070,12 @@ pub enum WidgetSpec {
         /// 地址栏交互状态快照（装箱：状态含两套文本编辑核心，直接内联会让整个枚举膨胀近 600 字节）。
         state: Box<unbound_widgets::AddressBarState>,
     },
-    /// 通用可拖拽调宽与列尾过滤表头控件。
-    ColumnHeaderBar {
-        /// 表头描述符。
-        desc: unbound_widgets::ColumnHeaderBarDesc,
-        /// 表头交互状态快照。
-        state: unbound_widgets::ColumnHeaderBarState,
-    },
+    /// 通用可拖拽调宽与列尾过滤表头控件（装箱以压缩 `PendingWidget` 体积）。
+    ColumnHeaderBar(Box<ColumnHeaderBarSpec>),
     /// 停靠面板树。
     Dock {
-        /// 停靠区状态快照。
-        state: unbound_widgets::DockState,
+        /// 停靠区状态快照（装箱以压缩 `PendingWidget` 体积）。
+        state: Box<unbound_widgets::DockState>,
     },
     /// 缩略导航小地图。
     Minimap {
@@ -5967,52 +6093,18 @@ pub enum WidgetSpec {
         /// 是否由外壳直接绘制 `desc.label` 与一等快捷键提示（`tooltip_with` 传 `false`）。
         render_content: bool,
     },
-    /// 右键上下文菜单。
-    ContextMenu {
-        /// 调用 `ViewBuilder::context_menu` 时传入的有效菜单键（用于回传点击激活项索引）。
-        owner_key: u64,
-        /// 触发菜单的锚点节点键。
-        anchor_key: u64,
-        /// 当前菜单会话令牌（用于懒加载子菜单事件关联与去重）。
-        session_token: unbound_widgets::SessionToken,
-        /// 菜单描述符。
-        desc: unbound_widgets::MenuDesc,
-        /// 菜单内部高亮与滚动状态。
-        menu_state: unbound_widgets::MenuState,
-    },
-    /// 全局命令面板。
-    CommandPalette {
-        /// 命令面板描述符。
-        desc: unbound_widgets::CommandPaletteDesc,
-        /// 命令面板查询与选中状态。
-        state: unbound_widgets::CommandPaletteState,
-    },
+    /// 右键上下文菜单（装箱以压缩 `PendingWidget` 体积）。
+    ContextMenu(Box<ContextMenuSpec>),
+    /// 全局命令面板（装箱以压缩 `PendingWidget` 体积）。
+    CommandPalette(Box<CommandPaletteSpec>),
     /// 声明式焦点作用域开始标记（布局发射时向 [`SceneCollector`] 开启 [`FocusScope`]）。
     FocusScopeBegin(FocusScope),
     /// 声明式焦点作用域结束标记。
     FocusScopeEnd,
     /// 已预布局完成的原始控件输出（按声明顺序在 `layout_pending` 中写入收集器）。
     RawOutput(Box<WidgetOutput>),
-    /// 领域无关的通用外部 GPU 视口容器控件。
-    CustomViewport {
-        viewport_id: unbound_gpu::ViewportId,
-        size: Vec2,
-        radius: [f32; 4],
-        border_width: f32,
-        border_color: unbound_theme::Token,
-        tint: unbound_theme::Token,
-        opacity: f32,
-        render_scale: f32,
-        placeholder_color: unbound_theme::Token,
-        fallback_external_texture: Option<ExternalTextureHandle>,
-        texture_slot: Option<u32>,
-        interactive: bool,
-        suppress_middle_auto_scroll: bool,
-        consume_wheel: bool,
-        cursor: unbound_input::CursorKind,
-        alt: String,
-        z: u16,
-    },
+    /// 领域无关的通用外部 GPU 视口容器控件（装箱以压缩 `PendingWidget` 体积）。
+    CustomViewport(Box<CustomViewportSpec>),
     /// 通用布局回调自定义控件（在 Taffy 求解出矩形后回调外部闭包发射 `WidgetOutput`）。
     CustomLayoutWidget {
         emitter: CustomLayoutEmitter,
@@ -6363,11 +6455,9 @@ impl<'a> ViewBuilder<'a> {
                 while let Some(anc) = self.world.get(cur) {
                     if anc.desc.has(NodeFlags::SCROLL_X) || anc.desc.has(NodeFlags::SCROLL_Y) {
                         if let Some(scroll_key) =
-                            self.pending.iter().find_map(|entry| match entry.spec {
-                                WidgetSpec::ScrollScopeBegin { scroll_key, .. }
-                                    if entry.node == cur =>
-                                {
-                                    Some(scroll_key)
+                            self.pending.iter().find_map(|entry| match &entry.spec {
+                                WidgetSpec::ScrollScopeBegin(spec) if entry.node == cur => {
+                                    Some(spec.scroll_key)
                                 }
                                 _ => None,
                             })
@@ -6425,11 +6515,9 @@ impl<'a> ViewBuilder<'a> {
                         let scroll_key = self
                             .pending
                             .iter()
-                            .find_map(|entry| match entry.spec {
-                                WidgetSpec::ScrollScopeBegin { scroll_key, .. }
-                                    if entry.node == cur =>
-                                {
-                                    Some(scroll_key)
+                            .find_map(|entry| match &entry.spec {
+                                WidgetSpec::ScrollScopeBegin(spec) if entry.node == cur => {
+                                    Some(spec.scroll_key)
                                 }
                                 _ => None,
                             })
@@ -6976,7 +7064,7 @@ impl<'a> ViewBuilder<'a> {
             .maximized(is_maximized)
             .labels(desc.caption_labels);
         let root_key = desc.id;
-        self.register_title_bar_binding_with_meta(
+        self.register_title_bar_binding_with_caption_width(
             root_key,
             desc.minimize_id,
             desc.maximize_id,
@@ -6984,6 +7072,7 @@ impl<'a> ViewBuilder<'a> {
             desc.software_drag,
             i32::from(unbound_widgets::title_bar::TITLE_BAR_CHROME_Z),
             desc.height,
+            caption.total_width(),
         );
         let mut bar_desc = RawNodeDesc::container()
             .row()
@@ -7209,7 +7298,7 @@ impl<'a> ViewBuilder<'a> {
             .labels(desc.caption_labels);
         let root_key = desc.id;
         let overlay_z = i32::from(unbound_widgets::WorkspaceZLayer::TitleBarControls.z_base());
-        self.register_title_bar_binding_with_meta(
+        self.register_title_bar_binding_with_caption_width(
             root_key,
             desc.minimize_id,
             desc.maximize_id,
@@ -7217,6 +7306,7 @@ impl<'a> ViewBuilder<'a> {
             desc.software_drag,
             overlay_z,
             desc.height,
+            caption.total_width(),
         );
         let mut bar_desc = RawNodeDesc::container()
             .row()
@@ -7256,6 +7346,15 @@ impl<'a> ViewBuilder<'a> {
         key: u64,
         desc: unbound_widgets::WindowCaptionButtons,
     ) -> NodeId {
+        let caption_w = desc.total_width().max(0.0);
+        for binding in self.title_bar_bindings.values_mut() {
+            if binding.minimize_id == desc.minimize_id
+                && binding.maximize_id == desc.maximize_id
+                && binding.close_id == desc.close_id
+            {
+                binding.caption_buttons_width = caption_w;
+            }
+        }
         let window_maximized = self.ctx.window_maximized;
         let mut caption_row_desc = RawNodeDesc::container()
             .row()
@@ -7485,8 +7584,6 @@ impl<'a> ViewBuilder<'a> {
         let has_surface = fill_color.is_visible()
             || (desc.border_width > 0.0 && border_color.is_visible())
             || desc.shadow_blur > 0.0;
-        let outline_color = desc.resolved_outline_color();
-        let has_outline = desc.outline_width > 0.0 && outline_color.is_visible();
         let is_interactive = desc.has(NodeFlags::INTERACTIVE);
         let is_focusable = desc.has(NodeFlags::FOCUSABLE);
         let pointer_through = desc.has(NodeFlags::POINTER_THROUGH);
@@ -7625,24 +7722,7 @@ impl<'a> ViewBuilder<'a> {
                 z_base: next_z_base,
             });
         }
-        if has_outline {
-            let outline_z = next_z_base.saturating_add(desc.resolved_outline_z_offset());
-            self.pending.push(PendingWidget {
-                key: effective_key
-                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    .wrapping_add(2),
-                node,
-                spec: WidgetSpec::BoxOutline {
-                    color: outline_color,
-                    width: desc.outline_width,
-                    offset: desc.outline_offset,
-                    radii: desc.radius,
-                    opacity: desc.opacity,
-                    z: outline_z,
-                },
-                z_base: next_z_base,
-            });
-        }
+        self.emit_node_outline_if_visible(effective_key, node, &desc, next_z_base);
         if has_transform {
             self.pending.push(PendingWidget {
                 key: 0,
@@ -7853,16 +7933,17 @@ impl<'a> ViewBuilder<'a> {
                 Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
             }
             WidgetSpec::SettingsPreviewCard(desc) => Some(desc.effective_size()),
-            WidgetSpec::CustomViewport { size, .. } => {
+            WidgetSpec::CustomViewport(spec) => {
+                let size = spec.size;
                 (size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0)
-                    .then_some(*size)
+                    .then_some(size)
             }
             WidgetSpec::CanvasDrawList { bounds_hint, .. } => {
                 bounds_hint.filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0)
             }
-            WidgetSpec::TreeView { desc, .. } => (desc.rect.width() > 0.0
-                && desc.rect.height() > 0.0)
-                .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
+            WidgetSpec::TreeView(spec) => (spec.desc.rect.width() > 0.0
+                && spec.desc.rect.height() > 0.0)
+                .then_some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height())),
             WidgetSpec::AddressBar { desc, .. } => (desc.rect.width() > 0.0).then_some(Vec2::new(
                 desc.rect.width(),
                 if desc.rect.height() > 0.0 {
@@ -7871,7 +7952,8 @@ impl<'a> ViewBuilder<'a> {
                     unbound_widgets::ADDRESS_BAR_HEIGHT
                 },
             )),
-            WidgetSpec::ColumnHeaderBar { desc, .. } => {
+            WidgetSpec::ColumnHeaderBar(spec) => {
+                let desc = &spec.desc;
                 (desc.rect.width() > 0.0).then_some(Vec2::new(
                     desc.rect.width(),
                     if desc.rect.height() > 0.0 {
@@ -7885,11 +7967,11 @@ impl<'a> ViewBuilder<'a> {
                 || desc.rect.height() > 0.0)
                 .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
             WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
-            WidgetSpec::ContextMenu { desc, .. } => {
-                Some(Vec2::new(desc.rect.width(), desc.rect.height()))
+            WidgetSpec::ContextMenu(spec) => {
+                Some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height()))
             }
-            WidgetSpec::CommandPalette { desc, .. } => {
-                Some(Vec2::new(desc.rect.width(), desc.rect.height()))
+            WidgetSpec::CommandPalette(spec) => {
+                Some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height()))
             }
             WidgetSpec::Dock { .. }
             | WidgetSpec::Text { .. }
@@ -7901,7 +7983,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::InteractiveHit { .. }
             | WidgetSpec::ClipScopeBegin { .. }
             | WidgetSpec::ClipScopeEnd
-            | WidgetSpec::ScrollScopeBegin { .. }
+            | WidgetSpec::ScrollScopeBegin(_)
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::VirtualViewportScopeBegin { .. }
             | WidgetSpec::VirtualViewportScopeEnd
@@ -7958,13 +8040,59 @@ impl<'a> ViewBuilder<'a> {
         if let Some(fp) = measure_fp {
             self.world.set_measure_fingerprint(node, fp);
         }
+        let outline_z_base = self.resolved_node_z_base(&desc);
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
             spec,
             z_base: self.z_base,
         });
+        self.emit_node_outline_if_visible(effective_key, node, &desc, outline_z_base);
         node
+    }
+
+    /// 计算节点在当前上下文中的有效绘制基准深度（兼容 Portal 提权）。
+    fn resolved_node_z_base(&self, desc: &RawNodeDesc) -> u16 {
+        if desc.z_index >= PORTAL_Z_BASE {
+            u16::try_from(desc.z_index)
+                .unwrap_or(u16::MAX)
+                .max(self.z_base)
+        } else {
+            self.z_base
+        }
+    }
+
+    /// 当节点声明可见外框时发射脱离布局的 [`WidgetSpec::BoxOutline`] 图元（ADR-0084）。
+    ///
+    /// 供 `container_dyn`、`widget` 与 `add_with_layout` 共享调用，确保容器与全部声明式叶子控件
+    /// 均遵守纯外扩同心圆角、逃逸自身 `ClipScopeEnd` 且继承祖先滚动视口裁剪的统一契约。
+    fn emit_node_outline_if_visible(
+        &mut self,
+        effective_key: u64,
+        node: NodeId,
+        desc: &RawNodeDesc,
+        z_base: u16,
+    ) {
+        let outline_color = desc.resolved_outline_color();
+        if desc.outline_width <= 0.0 || !outline_color.is_visible() {
+            return;
+        }
+        let outline_z = z_base.saturating_add(desc.resolved_outline_z_offset());
+        self.pending.push(PendingWidget {
+            key: effective_key
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(2),
+            node,
+            spec: WidgetSpec::BoxOutline {
+                color: outline_color,
+                width: desc.outline_width,
+                offset: desc.outline_offset,
+                radii: desc.radius,
+                opacity: desc.opacity,
+                z: outline_z,
+            },
+            z_base,
+        });
     }
 
     /// 添加任意支持自动固有尺寸测量与布局的声明式 [`UiWidget`]。
@@ -7997,12 +8125,14 @@ impl<'a> ViewBuilder<'a> {
             self.registered_selects
                 .push((effective_key, select_desc.clone()));
         }
+        let outline_z_base = self.resolved_node_z_base(&desc);
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
             spec: WidgetSpec::UiWidget(Arc::new(widget)),
             z_base: self.z_base,
         });
+        self.emit_node_outline_if_visible(effective_key, node, &desc, outline_z_base);
         node
     }
 
@@ -8853,7 +8983,7 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// - 若 `desc.viewport` 为零，自动填充当前窗口逻辑视口矩形；
     /// - 通过 [`unbound_widgets::TextCtx`] 精确测量胶囊宽度并设置不可收缩布局约束，
-    ///   同步写入 `fill`/`border_color` 令牌供外部布局与诊断检查可见；
+    ///   同步写入 `fill`/`outline_color` 令牌供外部布局与诊断检查可见（外框不进入 Taffy 盒模型）；
     /// - 支持链式调用 `bind_action(key, action)` 绑定点击跳转完整性能面板动作，
     ///   鼠标悬停时自动展开鼠标穿透亚克力详情浮层，离开即隐藏且空载零自激重绘。
     #[track_caller]
@@ -8897,7 +9027,7 @@ impl<'a> ViewBuilder<'a> {
             .fill_token(u32::from(bg_token.raw()))
             .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
         if border_token != unbound_theme::Token::NONE {
-            layout = layout.border(u32::from(border_token.raw()), 1.0);
+            layout = layout.outline(border_token.raw(), 1.0);
         }
         layout.flex_shrink = 0.0;
         self.add_with_layout(key, layout, desc)
@@ -9255,6 +9385,20 @@ impl<'a> ViewBuilder<'a> {
         self.custom_viewport_with_layout(key, node_desc, desc)
     }
 
+    /// 计算 `CustomViewport` 在当前节点深度与所属 `ZBand` 下的有效相对 Z 偏移。
+    ///
+    /// 以当前节点深度对应的祖先容器 `InteractiveHit` 深度上限（`base_depth_z + 1`）作为
+    /// 相对 Z 保底下限，从框架层杜绝带填充色或 `NodeFlags::INTERACTIVE` 的祖先容器反杀
+    /// 子 `CustomViewport`；同时将其绝对深度封顶于所属 `ZBand` 上界之内（预留 1 档给
+    /// 视口边框图元 `z + 1`），严禁跨带越界压过更高层级。
+    fn effective_custom_viewport_z(&self, requested_z: u16) -> u16 {
+        let base_depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        let min_rel_z = base_depth_z.saturating_add(1);
+        let band_max = z_band_for_base(self.z_base).max();
+        let max_rel_z = band_max.saturating_sub(1).saturating_sub(self.z_base);
+        requested_z.max(min_rel_z).min(max_rel_z)
+    }
+
     /// 带自定义容器布局约束的声明式外部 GPU 视口控件。
     #[track_caller]
     pub fn custom_viewport_with_layout(
@@ -9264,15 +9408,17 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::CustomViewportDesc<'_>,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let spec = build_custom_viewport_spec(&desc);
+        let effective_z = self.effective_custom_viewport_z(desc.z);
+        let spec = build_custom_viewport_spec(&desc, effective_z);
         self.widget(raw_key, node_desc, spec)
     }
 
     /// 统一单容器外部 GPU 视口，支持在同一布局容器内挂载任意覆盖层子控件。
     ///
-    /// 容器本身负责承载离屏 GPU 表面与命中边界，同时将 `overlay` 子树的绘制与命中顺序
-    /// 统一抬升至视口表面之上（保持在 `PORTAL_Z_BASE` 以下），确保上层 HUD 按钮与控件
-    /// 优先拦截指针点击而不被底层视口抢占。
+    /// 容器本身负责承载离屏 GPU 表面与命中边界（自动以祖先 `InteractiveHit` 深度上限为
+    /// 保底下限并在当前 `ZBand` 内封顶），同时将同 `ZBand` 内的 `overlay` 子树绘制与命中
+    /// 顺序相对抬升至视口表面之上并严格封顶于当前 `ZBand` 上界，确保上层 HUD 按钮与控件
+    /// 恒定高于视口表面且绝不跨带压过更高层级。
     #[track_caller]
     pub fn custom_viewport_with_overlay(
         &mut self,
@@ -9282,7 +9428,8 @@ impl<'a> ViewBuilder<'a> {
         overlay: impl FnOnce(&mut Self),
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let vp_abs_z = self.z_base.saturating_add(desc.z);
+        let effective_z = self.effective_custom_viewport_z(desc.z);
+        let vp_abs_z = self.z_base.saturating_add(effective_z);
         node_desc.key = raw_key;
         if node_desc.width == Dim::AUTO && desc.size.x.is_finite() && desc.size.x > 0.0 {
             node_desc.width = Dim::px(desc.size.x);
@@ -9290,7 +9437,7 @@ impl<'a> ViewBuilder<'a> {
         if node_desc.height == Dim::AUTO && desc.size.y.is_finite() && desc.size.y > 0.0 {
             node_desc.height = Dim::px(desc.size.y);
         }
-        let spec = build_custom_viewport_spec(&desc);
+        let spec = build_custom_viewport_spec(&desc, effective_z);
         let (effective_key, node) =
             self.reconcile_node(raw_key, node_desc, core::panic::Location::caller());
         if desc.size.x.is_finite()
@@ -9344,13 +9491,14 @@ impl<'a> ViewBuilder<'a> {
         self.widget(raw_key, node_desc, spec)
     }
 
-    /// 将自定义视口叠加子控件提升至 `vp_abs_z` 之上，同时保持在常规流 Z 区间内。
+    /// 将自定义视口同 `ZBand` 内的叠加子控件提升至 `vp_abs_z` 之上，并严格封顶于当前 `ZBand` 上界。
     fn lift_custom_viewport_overlay_z(&mut self, start_idx: usize, vp_abs_z: u16) {
-        let max_flow_z = (PORTAL_Z_BASE as u16).saturating_sub(1);
-        let surface_floor = vp_abs_z.saturating_add(3).min(max_flow_z);
-        let control_floor = vp_abs_z.saturating_add(10).min(max_flow_z);
+        let vp_band = z_band_for_base(self.z_base);
+        let band_max = vp_band.max();
+        let surface_floor = vp_abs_z.saturating_add(3).min(band_max);
+        let control_floor = vp_abs_z.saturating_add(10).min(band_max);
         for entry in &mut self.pending[start_idx..] {
-            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+            if z_band_for_base(entry.z_base) != vp_band {
                 continue;
             }
             let z_base = entry.z_base;
@@ -9360,7 +9508,7 @@ impl<'a> ViewBuilder<'a> {
                 | WidgetSpec::BoxOutline { z, .. } => {
                     if *z < surface_floor {
                         let rel = (z.saturating_sub(z_base).saturating_sub(80) / 6).min(6);
-                        *z = surface_floor.saturating_add(rel).min(max_flow_z);
+                        *z = surface_floor.saturating_add(rel).min(band_max);
                     }
                 }
                 WidgetSpec::Button(b) => {
@@ -9420,14 +9568,17 @@ impl<'a> ViewBuilder<'a> {
                 }
                 WidgetSpec::RawOutput(out) => {
                     for prim in &mut out.primitives {
-                        let cur_z = prim.depth_u16();
-                        if z_base.saturating_add(cur_z) < control_floor {
-                            let lifted = control_floor.saturating_sub(z_base);
+                        if prim.depth_u16() < control_floor {
                             prim.z_and_opacity =
                                 unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(
-                                    lifted,
+                                    control_floor,
                                     prim.opacity(),
                                 );
+                        }
+                    }
+                    for cmd in &mut out.icons {
+                        if cmd.options.z < control_floor {
+                            cmd.options.z = control_floor;
                         }
                     }
                     if let Some(hit) = out.hit.as_mut() {
@@ -9542,13 +9693,13 @@ impl<'a> ViewBuilder<'a> {
         self.widget(
             key,
             node_desc,
-            WidgetSpec::TreeView {
+            WidgetSpec::TreeView(Box::new(TreeViewSpec {
                 desc,
                 scroll_y,
                 content_height,
                 hovered_row,
                 rows,
-            },
+            })),
         )
     }
 
@@ -9607,10 +9758,10 @@ impl<'a> ViewBuilder<'a> {
         self.widget(
             key,
             node_desc,
-            WidgetSpec::ColumnHeaderBar {
+            WidgetSpec::ColumnHeaderBar(Box::new(ColumnHeaderBarSpec {
                 desc,
                 state: state.clone(),
-            },
+            })),
         )
     }
 
@@ -9624,7 +9775,7 @@ impl<'a> ViewBuilder<'a> {
             key,
             node_desc,
             WidgetSpec::Dock {
-                state: state.clone(),
+                state: Box::new(state.clone()),
             },
         )
     }
@@ -10197,13 +10348,13 @@ impl<'a> ViewBuilder<'a> {
             ov.widget(
                 menu_key,
                 menu_node_desc,
-                WidgetSpec::ContextMenu {
+                WidgetSpec::ContextMenu(Box::new(ContextMenuSpec {
                     owner_key: effective_key,
                     anchor_key,
                     session_token,
                     desc: placed_desc,
                     menu_state,
-                },
+                })),
             );
         })
     }
@@ -10247,10 +10398,10 @@ impl<'a> ViewBuilder<'a> {
             ov.widget(
                 cp_key,
                 cp_node_desc,
-                WidgetSpec::CommandPalette {
+                WidgetSpec::CommandPalette(Box::new(CommandPaletteSpec {
                     desc,
                     state: state_snapshot,
-                },
+                })),
             );
         })
     }
@@ -10306,7 +10457,7 @@ impl<'a> ViewBuilder<'a> {
         self.pending.push(PendingWidget {
             key: effective_key,
             node: scroll_node,
-            spec: WidgetSpec::ScrollScopeBegin {
+            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
                 scroll_key: effective_key,
                 content_node,
                 axis: unbound_widgets::ScrollAxis::Vertical,
@@ -10316,7 +10467,7 @@ impl<'a> ViewBuilder<'a> {
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
-            },
+            })),
             z_base: self.z_base,
         });
 
@@ -10451,7 +10602,7 @@ impl<'a> ViewBuilder<'a> {
         self.pending.push(PendingWidget {
             key: effective_key,
             node: scroll_node,
-            spec: WidgetSpec::ScrollScopeBegin {
+            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
                 scroll_key: effective_key,
                 content_node,
                 axis: unbound_widgets::ScrollAxis::Vertical,
@@ -10461,7 +10612,7 @@ impl<'a> ViewBuilder<'a> {
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
-            },
+            })),
             z_base: self.z_base,
         });
 
@@ -10627,7 +10778,7 @@ impl<'a> ViewBuilder<'a> {
         self.pending.push(PendingWidget {
             key: effective_key,
             node: scroll_node,
-            spec: WidgetSpec::ScrollScopeBegin {
+            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
                 scroll_key: effective_key,
                 content_node,
                 axis: unbound_widgets::ScrollAxis::Vertical,
@@ -10637,7 +10788,7 @@ impl<'a> ViewBuilder<'a> {
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
-            },
+            })),
             z_base: self.z_base,
         });
 
@@ -12016,7 +12167,7 @@ impl<'a> ViewBuilder<'a> {
         self.pending.push(PendingWidget {
             key: effective_key,
             node: scroll_node,
-            spec: WidgetSpec::ScrollScopeBegin {
+            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
                 scroll_key: effective_key,
                 content_node,
                 axis: if vertical {
@@ -12030,7 +12181,7 @@ impl<'a> ViewBuilder<'a> {
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
-            },
+            })),
             z_base: self.z_base,
         });
         self.parent = content_node;
@@ -12155,7 +12306,7 @@ impl<'a> ViewBuilder<'a> {
         self.pending.push(PendingWidget {
             key: effective_key,
             node: scroll_node,
-            spec: WidgetSpec::ScrollScopeBegin {
+            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
                 scroll_key: effective_key,
                 content_node,
                 axis: unbound_widgets::ScrollAxis::Vertical,
@@ -12165,7 +12316,7 @@ impl<'a> ViewBuilder<'a> {
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
-            },
+            })),
             z_base: self.z_base,
         });
         self.parent = content_node;
@@ -12237,7 +12388,7 @@ impl<'a> ViewBuilder<'a> {
         self.pending.push(PendingWidget {
             key: effective_key,
             node: scroll_node,
-            spec: WidgetSpec::ScrollScopeBegin {
+            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
                 scroll_key: effective_key,
                 content_node,
                 axis: unbound_widgets::ScrollAxis::Both,
@@ -12247,7 +12398,7 @@ impl<'a> ViewBuilder<'a> {
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
-            },
+            })),
             z_base: self.z_base,
         });
         self.parent = content_node;
@@ -12861,6 +13012,34 @@ impl<'a> ViewBuilder<'a> {
         z_order: i32,
         height: f32,
     ) {
+        self.register_title_bar_binding_with_caption_width(
+            root_key,
+            minimize_id,
+            maximize_id,
+            close_id,
+            software_drag,
+            z_order,
+            height,
+            0.0,
+        );
+    }
+
+    /// 注册带 Z 序、高度与窗口控制按钮组动态宽度的标题栏绑定。
+    ///
+    /// `caption_buttons_width` 须动态来源于 `WindowCaptionButtons::total_width()`，
+    /// 供运行时同步至 `AppContext` / `ViewContext` 的安全区查询 API（ADR-0029）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn register_title_bar_binding_with_caption_width(
+        &mut self,
+        root_key: u64,
+        minimize_id: u64,
+        maximize_id: u64,
+        close_id: u64,
+        software_drag: bool,
+        z_order: i32,
+        height: f32,
+        caption_buttons_width: f32,
+    ) {
         *self.title_bar_binding_seq = self.title_bar_binding_seq.saturating_add(1);
         let seq = *self.title_bar_binding_seq;
         self.title_bar_bindings.insert(
@@ -12872,7 +13051,16 @@ impl<'a> ViewBuilder<'a> {
                 software_drag,
                 z_order,
                 seq,
-                height: height.max(0.0),
+                height: if height.is_finite() {
+                    height.max(0.0)
+                } else {
+                    0.0
+                },
+                caption_buttons_width: if caption_buttons_width.is_finite() {
+                    caption_buttons_width.max(0.0)
+                } else {
+                    0.0
+                },
             },
         );
     }
@@ -13067,7 +13255,7 @@ impl<'a> ViewBuilder<'a> {
                     popup.pending.push(PendingWidget {
                         key: effective_scroll_key,
                         node: scroll_node,
-                        spec: WidgetSpec::ScrollScopeBegin {
+                        spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
                             scroll_key: effective_scroll_key,
                             content_node,
                             axis: unbound_widgets::ScrollAxis::Vertical,
@@ -13078,7 +13266,7 @@ impl<'a> ViewBuilder<'a> {
                                 .min(480),
                             scrollbar_host_rect: None,
                             scrollbar_host_node: None,
-                        },
+                        })),
                         z_base: popup_z_u16,
                     });
                     popup.parent = content_node;
@@ -13767,7 +13955,11 @@ pub enum WindowCommand {
     Minimize,
     /// 切换最大化与还原状态。
     ToggleMaximize,
-    /// 请求关闭窗口。
+    /// 请求关闭窗口并经由 [`WindowClosePolicy`] 策略仲裁（标题栏关闭按钮默认走此路径）；
+    /// 与 [`Self::Close`] 的区分在于本命令先走策略状态机与 [`AppEvent::CloseRequested`] 协商，
+    /// 而 [`Self::Close`] 表示已裁决的强制硬关窗。
+    RequestClose,
+    /// 已裁决的强制硬关窗命令（跳过 [`WindowClosePolicy`] 策略仲裁，直接关闭当前窗口）。
     Close,
     /// 在指定逻辑坐标处弹出系统原生窗口菜单（Win32 系统菜单，供标题栏空白区右键使用）。
     ShowSystemMenu {
@@ -13977,6 +14169,33 @@ struct TitleBarBinding {
     pub z_order: i32,
     pub seq: u64,
     pub height: f32,
+    pub caption_buttons_width: f32,
+}
+
+/// 根据标题栏高度、三键动态宽度与阅读方向计算标题栏安全区内边距（ADR-0029）。
+#[must_use]
+fn compute_title_bar_safe_insets(
+    height: f32,
+    caption_buttons_width: f32,
+    direction: LayoutDirection,
+) -> Edges {
+    let top = if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        0.0
+    };
+    let caption_w = if caption_buttons_width.is_finite() && caption_buttons_width > 0.0 {
+        caption_buttons_width
+    } else {
+        0.0
+    };
+    if top <= 0.0 && caption_w <= 0.0 {
+        return Edges::ZERO;
+    }
+    match direction {
+        LayoutDirection::Ltr => Edges::ltrb(0.0, top, caption_w, 0.0),
+        LayoutDirection::Rtl => Edges::ltrb(caption_w, top, 0.0, 0.0),
+    }
 }
 
 /// 事件是否继续沿命中路径向上冒泡。
@@ -14406,9 +14625,20 @@ struct ActiveVramEncodeTask {
     rx: Receiver<Result<std::path::PathBuf, String>>,
 }
 
+/// 原生弹出窗关闭后对同一触发锚点防重开点击的抑制窗口（秒，250ms）。
+const NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC: f64 = 0.25;
+
+/// 原生弹出窗关闭后的锚点短期防重开抑制记录。
+#[derive(Copy, Clone, Debug)]
+struct NativePopupAnchorSuppress {
+    geometry_anchor: Option<u64>,
+    lifecycle_anchor: Option<u64>,
+    dismissed_at: f64,
+}
+
 pub struct AppRuntime<A: Application> {
     app: A,
-    state: A::State,
+    state: Box<A::State>,
     ctx: AppContext,
     router: Router,
     focus: FocusManager,
@@ -14537,6 +14767,8 @@ pub struct AppRuntime<A: Application> {
     /// 命中区域键 → 所属控件节点键，由 `SceneCollector` 每帧登记。
     hit_owners: FxHashMap<u64, u64>,
     seen_keys: FxHashSet<u64>,
+    /// 复用暂存缓冲：收集本帧消失的旧节点键值，避免每帧堆分配临时 `Vec`。
+    vanished_nodes_scratch: Vec<(u64, NodeId)>,
     declared_children: FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: Vec<NodeId>,
     last_layout_stats: LayoutStats,
@@ -14663,8 +14895,12 @@ pub struct AppRuntime<A: Application> {
     has_active_avoidance_animations: bool,
     /// 窗口连续缩放结束后的自动静默解锁时间戳（毫秒；到期后自动调用 `set_resizing(false)`）。
     resize_settle_deadline_ms: Option<u64>,
+    /// 原生弹出窗关闭后针对原锚点的短期防重开抑制记录（窗口 ~250ms）。
+    native_popup_dismiss_suppress: Option<NativePopupAnchorSuppress>,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
+    /// 本帧新打开且启用 `auto_focus_on_open` 的 Flyout 焦点作用域列表（在 `reconcile_focus_tree` 中入焦）。
+    pending_flyout_auto_focus_scopes: Vec<(u64, ScopeId)>,
     /// 本帧因可用空间不足触发局部子树重排的 Flyout 确定性计数器（快路径为 0，单压缩为 1）。
     flyout_subtree_relayout_count: usize,
     /// 本帧最终提交至 GPU 的唯一 split_z 分段数（供非重叠同级合批确定性门禁断言）。
@@ -14735,7 +14971,7 @@ impl<A: Application> AppRuntime<A> {
         ctx.share_tray_host(Rc::clone(&tray_host));
         ctx.share_timer_tokens(timers.tokens());
         ctx.install_async(async_tx.clone(), waker.clone());
-        let state = app.init(&mut ctx);
+        let state = Box::new(app.init(&mut ctx));
         let initial_backdrop = ctx.pending_backdrop.take().unwrap_or(None);
         let mut runtime = Self {
             app,
@@ -14821,6 +15057,7 @@ impl<A: Application> AppRuntime<A> {
             node_keys: FxHashMap::default(),
             hit_owners: FxHashMap::default(),
             seen_keys: FxHashSet::default(),
+            vanished_nodes_scratch: Vec::new(),
             declared_children: FxHashMap::default(),
             ephemeral_nodes: Vec::new(),
             last_layout_stats: LayoutStats::default(),
@@ -14893,7 +15130,9 @@ impl<A: Application> AppRuntime<A> {
             pending_avoidance_dt_sec: 0.0,
             has_active_avoidance_animations: false,
             resize_settle_deadline_ms: None,
+            native_popup_dismiss_suppress: None,
             pending_flyout_placements: Vec::new(),
+            pending_flyout_auto_focus_scopes: Vec::new(),
             flyout_subtree_relayout_count: 0,
             last_frame_split_z_tiers: 0,
             managed_tooltip: ManagedTooltipState::default(),
@@ -15477,18 +15716,32 @@ impl<A: Application> AppRuntime<A> {
         });
 
         let mut cached_ledger: Option<unbound_gpu::GpuMemoryLedger> = None;
-        if self.performance.should_sample_memory(now_ms) {
-            let ram = self.collect_ram_ledger();
-            self.performance.update_ram_ledger(ram);
-
-            let ledger = renderer.memory_ledger(swapchain_vram_bytes);
-            let vram = renderer
-                .gpu
-                .query_vram_telemetry(ledger.total_tracked_bytes());
-            self.performance
-                .update_vram_ledger(VramLedgerSnapshot::from_gpu(ledger, vram));
+        // 仅在录制会话进行中，或 DevTools 打开并停留在需要内存/显存账本的面板时才执行 OS/驱动查询，
+        // 避免空闲或常规浏览期间每 250ms 同步阻塞主线程。
+        let devtools_open = self.inspector.enabled();
+        let dt_state = self.inspector.devtools();
+        let needs_ram_sample = self.performance.is_recording()
+            || (devtools_open
+                && dt_state.active_panel == unbound_devtools::DevToolsPanel::Performance
+                && dt_state.active_perf_view == unbound_devtools::PerformanceSubView::MemoryVram);
+        let needs_vram_sample = needs_ram_sample
+            || (devtools_open && dt_state.active_panel == unbound_devtools::DevToolsPanel::Vram);
+        if (needs_ram_sample || needs_vram_sample) && self.performance.should_sample_memory(now_ms)
+        {
+            if needs_ram_sample {
+                let ram = self.collect_ram_ledger();
+                self.performance.update_ram_ledger(ram);
+            }
+            if needs_vram_sample {
+                let ledger = renderer.memory_ledger(swapchain_vram_bytes);
+                let vram = renderer
+                    .gpu
+                    .query_vram_telemetry(ledger.total_tracked_bytes());
+                self.performance
+                    .update_vram_ledger(VramLedgerSnapshot::from_gpu(ledger, vram));
+                cached_ledger = Some(ledger);
+            }
             self.performance.mark_memory_sampled(now_ms);
-            cached_ledger = Some(ledger);
         }
 
         if self.performance.take_tlsf_topology_request() {
@@ -16397,7 +16650,6 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_caret_blink_period_ms(&mut self, period_ms: u64) {
         let now_ms = self.now_ms();
         if self.caret_blink.set_period_ms(period_ms, now_ms) {
-            self.force_rebuild = true;
             self.mark(DirtyFlags::PAINT);
         }
     }
@@ -16412,7 +16664,6 @@ impl<A: Application> AppRuntime<A> {
     fn poll_caret_blink(&mut self) -> DirtyFlags {
         let now_ms = self.now_ms();
         if self.caret_blink.poll(now_ms) {
-            self.force_rebuild = true;
             self.dirty = self.dirty.merge(DirtyFlags::PAINT);
             DirtyFlags::PAINT
         } else {
@@ -16424,7 +16675,6 @@ impl<A: Application> AppRuntime<A> {
     fn reset_caret_blink_on_interaction(&mut self) -> DirtyFlags {
         let now_ms = self.now_ms();
         if self.caret_blink.reset(now_ms) {
-            self.force_rebuild = true;
             self.mark(DirtyFlags::PAINT);
             DirtyFlags::PAINT
         } else {
@@ -17474,6 +17724,15 @@ impl<A: Application> AppRuntime<A> {
         self.dirty
     }
 
+    /// 返回运行时是否仍有待下一帧处理的未消费脏位或强制重建标志。
+    ///
+    /// 与 `FrameReport::dirty`（代表本帧开头已消费的旧脏位）不同，本方法反映本帧结束后
+    /// 仍然挂起、需要继续唤醒下一帧的真实待处理工作。
+    #[must_use]
+    pub const fn has_pending_dirty(&self) -> bool {
+        self.dirty.bits() != 0 || self.force_rebuild
+    }
+
     /// 获取焦点管理器，供外壳接入平台焦点事件。
     #[must_use]
     pub fn focus(&self) -> &FocusManager {
@@ -17944,6 +18203,29 @@ impl<A: Application> AppRuntime<A> {
             return flags.merge(DirtyFlags::PAINT);
         }
         let mut flags = self.reset_caret_blink_on_interaction();
+        if let Some(suppress) = self.native_popup_dismiss_suppress {
+            let elapsed = self.time - suppress.dismissed_at;
+            if !(0.0..=NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC).contains(&elapsed) {
+                self.native_popup_dismiss_suppress = None;
+            } else if let Some(hit) = self.router.pick(pos) {
+                let hit_anchor = suppress
+                    .geometry_anchor
+                    .is_some_and(|anchor| self.is_node_within_subtree(hit.node, anchor))
+                    || suppress
+                        .lifecycle_anchor
+                        .is_some_and(|anchor| self.is_node_within_subtree(hit.node, anchor));
+                self.native_popup_dismiss_suppress = None;
+                if hit_anchor {
+                    self.ctx.pointer = pos;
+                    self.suppress_pointer_up_button = Some(button);
+                    self.suppress_next_double_click = true;
+                    self.mark(flags);
+                    return flags;
+                }
+            } else {
+                self.native_popup_dismiss_suppress = None;
+            }
+        }
         if self.ctx.scale_osd.is_interactive() {
             let host_pos = self.to_host_pointer(pos);
             let (inside_pill, hit_btn) = self.ctx.hit_test_scale_osd(host_pos);
@@ -19350,6 +19632,48 @@ impl<A: Application> AppRuntime<A> {
         contexts
     }
 
+    /// 判断命中节点 `node_key` 是否等于 `ancestor_key` 或位于其逻辑子树内。
+    fn is_node_within_subtree(&self, node_key: u64, ancestor_key: u64) -> bool {
+        if node_key == ancestor_key {
+            return true;
+        }
+        let owner_key = self.hit_owners.get(&node_key).copied();
+        if owner_key == Some(ancestor_key) {
+            return true;
+        }
+        let target_node_id = self
+            .node_keys
+            .get(&ancestor_key)
+            .copied()
+            .or_else(|| self.world.find_key(ancestor_key));
+        let mut curr_id = self
+            .node_keys
+            .get(&node_key)
+            .copied()
+            .or_else(|| owner_key.and_then(|k| self.node_keys.get(&k).copied()))
+            .or_else(|| self.world.find_key(node_key))
+            .or_else(|| owner_key.and_then(|k| self.world.find_key(k)));
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(id) = curr_id else {
+                break;
+            };
+            if target_node_id == Some(id) {
+                return true;
+            }
+            let Some(data) = self.world.get(id) else {
+                break;
+            };
+            if data.desc.key == ancestor_key {
+                return true;
+            }
+            if data.parent == id {
+                break;
+            }
+            curr_id = Some(data.parent);
+        }
+        false
+    }
+
     /// 判断节点 `node_key` 是否位于指定浮层 `overlay_key` 的子树（或显式焦点作用域）内。
     fn is_node_descendant_of_overlay(&self, node_key: u64, overlay_key: u64) -> bool {
         if node_key == overlay_key {
@@ -20406,7 +20730,8 @@ impl<A: Application> AppRuntime<A> {
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             } else if scrollbar_changed {
-                self.force_rebuild = true;
+                // 仅滚动条淡入/淡出透明度变化，标记 `PAINT` 即可进入 `frame()` 刷新图元，
+                // 避免设置 `force_rebuild` 破坏增量布局与 `diff_primitives` 切片上传。
                 self.mark(DirtyFlags::PAINT);
             }
         }
@@ -20435,7 +20760,7 @@ impl<A: Application> AppRuntime<A> {
             && self.has_active_icon_animations.get()
             && !self.ctx.motion_policy.reduced_motion
         {
-            self.force_rebuild = true;
+            // 图标动画仅变更绘制参数，保持纯 `PAINT` 以走增量布局与增量上传快路径。
             self.mark(DirtyFlags::PAINT);
         }
     }
@@ -20798,6 +21123,7 @@ impl<A: Application> AppRuntime<A> {
                 window_fullscreen: self.ctx.window_fullscreen,
                 backdrop_active: self.ctx.backdrop_active,
                 active_title_bar_height: self.ctx.active_title_bar_height,
+                active_caption_buttons_width: self.ctx.active_caption_buttons_width,
                 locale: self.ctx.i18n.borrow().active_locale_enum(),
                 direction: self.ctx.i18n.borrow().direction(),
                 os_scale: self.ctx.os_scale,
@@ -20821,7 +21147,6 @@ impl<A: Application> AppRuntime<A> {
             }
             self.managed_tooltip.registered_anchors.clear();
             let active_managed_tooltip_anchor = self.managed_tooltip.visible_anchor();
-            self.glyph_cache.begin_frame(self.frame_count);
             let _ = self.flush_scroll_commands();
             self.active_settings_expanders.borrow_mut().clear();
             self.has_active_icon_animations.set(false);
@@ -20914,6 +21239,7 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             self.ctx.active_title_bar_height = self.active_title_bar_height();
+            self.ctx.active_caption_buttons_width = self.active_caption_buttons_width();
             if let Some(cam_opt) = canvas_camera_override {
                 self.ctx.canvas_camera = cam_opt;
             }
@@ -20935,16 +21261,20 @@ impl<A: Application> AppRuntime<A> {
                 &workspace_pending_ranges,
             );
             // 帧级声明式排除区统一在 `layout_pending` 首趟 Taffy 求解后实时解析并无条件刷新。
-            let vanished: Vec<(u64, NodeId)> = self
-                .node_keys
-                .iter()
-                .filter(|(k, _)| !self.seen_keys.contains(k))
-                .map(|(k, v)| (*k, *v))
-                .collect();
-            for (k, node) in vanished {
-                self.node_keys.remove(&k);
-                if self.world.get(node).is_some() {
-                    self.world.remove(node);
+            // `seen_keys` 恒为 `node_keys` 键集的子集；稳态帧键数量一致时直接跳过扫描与分配。
+            if self.seen_keys.len() < self.node_keys.len() {
+                self.vanished_nodes_scratch.clear();
+                self.vanished_nodes_scratch.extend(
+                    self.node_keys
+                        .iter()
+                        .filter(|(k, _)| !self.seen_keys.contains(k))
+                        .map(|(&k, &v)| (k, v)),
+                );
+                for (k, node) in self.vanished_nodes_scratch.drain(..) {
+                    self.node_keys.remove(&k);
+                    if self.world.get(node).is_some() {
+                        self.world.remove(node);
+                    }
                 }
             }
             let mut reordered_any = false;
@@ -21158,9 +21488,23 @@ impl<A: Application> AppRuntime<A> {
                 );
                 let theme_lut =
                     unbound_theme::ThemeLut::from_palette(theme_set.palette(self.ctx.theme));
+                // 仅当当前面板需要元素树或开启拾取/布局边界/热区/体检时才遍历 `UiWorld`，
+                // 停留在 `Performance` / `VRAM` 面板时跳过全量树构建以消除观察者效应。
+                let needs_element_tree = {
+                    let dt = self.inspector.devtools();
+                    self.debug_sanitizers
+                        || dt.pick_mode
+                        || dt.show_layout_bounds
+                        || dt.show_hit_regions
+                        || matches!(
+                            dt.active_panel,
+                            unbound_devtools::DevToolsPanel::Elements
+                                | unbound_devtools::DevToolsPanel::Console
+                        )
+                };
                 let mut snapshot = {
                     let i18n = self.ctx.i18n();
-                    self.inspector.build_snapshot(
+                    self.inspector.build_snapshot_with_tree(
                         &self.world,
                         &self.collector.semantics,
                         &self.collector,
@@ -21170,21 +21514,36 @@ impl<A: Application> AppRuntime<A> {
                         &self.last_layout_stats,
                         self.full_viewport,
                         &i18n,
+                        needs_element_tree,
                     )
                 };
-                // 补充本帧已移出的宿主热区矩形（排除 DEBUG_LAYER 与 DevTools 自身键）。
-                let host_hit_rects: Vec<Rect> = regions
-                    .iter()
-                    .filter(|r| {
-                        r.layer != unbound_input::DEBUG_LAYER
-                            && !unbound_devtools::is_devtools_key(r.node)
-                            && r.bounds.size.x > 0.0
-                            && r.bounds.size.y > 0.0
-                    })
-                    .map(|r| r.bounds)
-                    .collect();
-                let hit_region_count = host_hit_rects.len();
-                snapshot.hit_region_rects = host_hit_rects;
+                // 补充本帧已移出的宿主热区矩形（排除 DEBUG_LAYER 与 DevTools 自身键）；
+                // 未构建元素树时仅统计热区数量而不分配矩形向量。
+                let hit_region_count = if needs_element_tree {
+                    let host_hit_rects: Vec<Rect> = regions
+                        .iter()
+                        .filter(|r| {
+                            r.layer != unbound_input::DEBUG_LAYER
+                                && !unbound_devtools::is_devtools_key(r.node)
+                                && r.bounds.size.x > 0.0
+                                && r.bounds.size.y > 0.0
+                        })
+                        .map(|r| r.bounds)
+                        .collect();
+                    let count = host_hit_rects.len();
+                    snapshot.hit_region_rects = host_hit_rects;
+                    count
+                } else {
+                    regions
+                        .iter()
+                        .filter(|r| {
+                            r.layer != unbound_input::DEBUG_LAYER
+                                && !unbound_devtools::is_devtools_key(r.node)
+                                && r.bounds.size.x > 0.0
+                                && r.bounds.size.y > 0.0
+                        })
+                        .count()
+                };
 
                 // 若处于左侧停靠，将快照节点与盒模型矩形平移 `+host_offset`，使画布高亮与渲染内容严格对齐。
                 if host_offset.x.abs() > 1e-4 || host_offset.y.abs() > 1e-4 {
@@ -21216,8 +21575,10 @@ impl<A: Application> AppRuntime<A> {
                 let render_us = (perf_snap.cpu.render_ms.max(0.0) * 1000.0) as u64;
                 {
                     let dt_mut = self.inspector.devtools_mut();
-                    dt_mut.sync_default_roots(&snapshot.nodes);
-                    dt_mut.sync_search_matches(&snapshot);
+                    if needs_element_tree {
+                        dt_mut.sync_default_roots(&snapshot.nodes);
+                        dt_mut.sync_search_matches(&snapshot);
+                    }
                     dt_mut.sync_perf_from_snapshot(
                         perf_snap,
                         self.last_layout_stats.total_us(),
@@ -21419,9 +21780,21 @@ impl<A: Application> AppRuntime<A> {
         self.diff = diff.clone();
         self.backdrops.clear();
         self.backdrops.extend_from_slice(&self.collector.backdrops);
-        // 检查器会闪烁并跟随指针，因此它的存在会强制下一帧重建，
-        // 即便没有其他元素变脏。
-        self.force_rebuild = inspector_active;
+        // 本帧重建完毕后立即复位强制重建标志，避免 DevTools 开启期间每帧绕过早退与
+        // `diff_primitives` 增量上传；若停靠面板存在瞬态提示倒计时则仅标 `PAINT`。
+        self.force_rebuild = false;
+        if self.inspector.enabled() && self.inspector.devtools().dock.is_docked() {
+            let dt_state = self.inspector.devtools();
+            let has_toast_ttl = dt_state.copy_feedback.is_some()
+                || matches!(
+                    dt_state.vram.export_state,
+                    unbound_devtools::VramExportState::Completed { .. }
+                        | unbound_devtools::VramExportState::Failed { .. }
+                );
+            if has_toast_ttl {
+                self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+            }
+        }
 
         let video_surface_ops = self.asset_hub.drain_video_surface_ops(self.frame_count);
         let video_metrics = self.asset_hub.video_surface_metrics();
@@ -22185,9 +22558,15 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.set_search_box_value(key, text);
     }
 
+    /// 向应用层派发 [`AppEvent::CloseRequested`] 并返回完整归约结果（含 [`Propagation`]），
+    /// 供运行器与多窗口协调器判定应用是否拦截了默认关窗行为。
+    pub fn request_close_outcome(&mut self) -> EventOutcome {
+        self.dispatch_outcome(AppEvent::CloseRequested)
+    }
+
     /// 向应用层派发 [`AppEvent::CloseRequested`]，由应用决定拦截或显式下发关闭命令。
     pub fn request_close(&mut self) -> DirtyFlags {
-        self.dispatch(AppEvent::CloseRequested)
+        self.request_close_outcome().dirty
     }
 
     /// 同步窗口外框位置并去重派发 [`AppEvent::Moved`]；若坐标与上次相同则直接跳过。
@@ -22522,6 +22901,27 @@ impl<A: Application> AppRuntime<A> {
 
     /// 将平台侧越界原生弹出窗关闭信号回流给应用运行时并同步关闭对应浮层。
     pub fn notify_native_popup_dismissed(&mut self, id: u64) -> DirtyFlags {
+        // 必须在 `overlays.close` 移除栈条目之前提取锚点键，用于 250ms 窗口内防重开抑制。
+        let suppress_anchors = self
+            .overlays
+            .stack()
+            .entries()
+            .iter()
+            .rev()
+            .find(|entry| entry.node == id)
+            .and_then(|entry| {
+                let geometry_anchor = entry.geometry_anchor.filter(|&k| k != 0);
+                let lifecycle_anchor = entry.lifecycle_anchor.filter(|&k| k != 0);
+                (geometry_anchor.is_some() || lifecycle_anchor.is_some())
+                    .then_some((geometry_anchor, lifecycle_anchor))
+            });
+        if let Some((geometry_anchor, lifecycle_anchor)) = suppress_anchors {
+            self.native_popup_dismiss_suppress = Some(NativePopupAnchorSuppress {
+                geometry_anchor,
+                lifecycle_anchor,
+                dismissed_at: self.time,
+            });
+        }
         self.active_native_popups.remove(&id);
         self.detached_native_popup_overlays.remove(&id);
         let _ = self
@@ -22811,6 +23211,13 @@ impl<A: Application> AppRuntime<A> {
         self.primary_title_bar_binding().map_or(0.0, |b| b.height)
     }
 
+    /// 返回当前帧主标题栏窗口控制按钮组的逻辑宽度（未注册标题栏或无可见三键时返回 `0.0`）。
+    #[must_use]
+    pub fn active_caption_buttons_width(&self) -> f32 {
+        self.primary_title_bar_binding()
+            .map_or(0.0, |b| b.caption_buttons_width)
+    }
+
     /// 应用实例本身，供测试与调试覆盖层检查。
     #[must_use]
     pub fn app(&self) -> &A {
@@ -22889,7 +23296,30 @@ impl<A: Application> AppRuntime<A> {
         );
         let cull_workspace = self.window_content_overlay.is_occluding_background()
             && !workspace_pending_ranges.is_empty();
-        if !overlay_pending_ranges.is_empty() || cull_workspace {
+        // 常见稳态快路径：本帧无 declared overlays 且无需裁剪背景工作区时直接零拷贝跳过重排；
+        // 若仅有单个已位于队列尾部的存活浮层且无需裁剪工作区，同样零拷贝跳过搬运。
+        let single_tail_overlay_fast_path =
+            !cull_workspace && overlay_pending_ranges.len() == 1 && {
+                let (overlay_key, _, start, end) = overlay_pending_ranges[0];
+                let clamped_end = end.min(self.pending.len());
+                clamped_end == self.pending.len()
+                    && self
+                        .overlays
+                        .stack()
+                        .entries()
+                        .iter()
+                        .find(|e| e.node == overlay_key)
+                        .is_some_and(|entry| {
+                            if entry.kind == unbound_widgets::overlay::OverlayKind::Tooltip {
+                                for idx in start..clamped_end {
+                                    self.tooltip_pending_indices.insert(idx);
+                                }
+                            }
+                            true
+                        })
+            };
+        if (!overlay_pending_ranges.is_empty() && !single_tail_overlay_fast_path) || cull_workspace
+        {
             let mut is_overlay_idx = vec![false; self.pending.len()];
             for &(_, _, start, end) in overlay_pending_ranges {
                 let end = end.min(self.pending.len());
@@ -23428,15 +23858,16 @@ impl<A: Application> AppRuntime<A> {
                         Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
                     }
                     WidgetSpec::SettingsPreviewCard(desc) => Some(desc.effective_size()),
-                    WidgetSpec::CustomViewport { size, .. } => {
+                    WidgetSpec::CustomViewport(spec) => {
+                        let size = spec.size;
                         (size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0)
-                            .then_some(*size)
+                            .then_some(size)
                     }
                     WidgetSpec::CanvasDrawList { bounds_hint, .. } => bounds_hint
                         .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0),
-                    WidgetSpec::TreeView { desc, .. } => (desc.rect.width() > 0.0
-                        && desc.rect.height() > 0.0)
-                        .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
+                    WidgetSpec::TreeView(spec) => (spec.desc.rect.width() > 0.0
+                        && spec.desc.rect.height() > 0.0)
+                        .then_some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height())),
                     WidgetSpec::AddressBar { desc, .. } => {
                         (desc.rect.width() > 0.0).then_some(Vec2::new(
                             desc.rect.width(),
@@ -23447,24 +23878,25 @@ impl<A: Application> AppRuntime<A> {
                             },
                         ))
                     }
-                    WidgetSpec::ColumnHeaderBar { desc, .. } => (desc.rect.width() > 0.0)
-                        .then_some(Vec2::new(
-                            desc.rect.width(),
-                            if desc.rect.height() > 0.0 {
-                                desc.rect.height()
+                    WidgetSpec::ColumnHeaderBar(spec) => {
+                        (spec.desc.rect.width() > 0.0).then_some(Vec2::new(
+                            spec.desc.rect.width(),
+                            if spec.desc.rect.height() > 0.0 {
+                                spec.desc.rect.height()
                             } else {
                                 unbound_widgets::COLUMN_HEADER_BAR_HEIGHT
                             },
-                        )),
+                        ))
+                    }
                     WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
                         || desc.rect.height() > 0.0)
                         .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
                     WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
-                    WidgetSpec::ContextMenu { desc, .. } => {
-                        Some(Vec2::new(desc.rect.width(), desc.rect.height()))
+                    WidgetSpec::ContextMenu(spec) => {
+                        Some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height()))
                     }
-                    WidgetSpec::CommandPalette { desc, .. } => {
-                        Some(Vec2::new(desc.rect.width(), desc.rect.height()))
+                    WidgetSpec::CommandPalette(spec) => {
+                        Some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height()))
                     }
                     WidgetSpec::Dock { .. }
                     | WidgetSpec::Text { .. }
@@ -23474,7 +23906,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TitleBarSlotShield
                     | WidgetSpec::ClipScopeBegin { .. }
                     | WidgetSpec::ClipScopeEnd
-                    | WidgetSpec::ScrollScopeBegin { .. }
+                    | WidgetSpec::ScrollScopeBegin(_)
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::VirtualViewportScopeBegin { .. }
                     | WidgetSpec::VirtualViewportScopeEnd
@@ -24698,7 +25130,7 @@ impl<A: Application> AppRuntime<A> {
                             } else if target == binding.maximize_id {
                                 self.window_commands.push(WindowCommand::ToggleMaximize);
                             } else if target == binding.close_id {
-                                self.window_commands.push(WindowCommand::Close);
+                                self.window_commands.push(WindowCommand::RequestClose);
                             }
                         }
                         _ => {}
@@ -24736,7 +25168,7 @@ impl<A: Application> AppRuntime<A> {
         };
         if let Some(val) = maybe_val {
             self.form_bindings
-                .apply(key, &mut self.state as &mut dyn Any, &val)
+                .apply(key, &mut *self.state as &mut dyn Any, &val)
         } else {
             false
         }
@@ -24817,10 +25249,11 @@ impl<A: Application> AppRuntime<A> {
             };
             if should_commit {
                 let val = WidgetValue::Text(normalized);
-                if self
-                    .form_bindings
-                    .apply_commit(input_key, &mut self.state as &mut dyn Any, &val)
-                {
+                if self.form_bindings.apply_commit(
+                    input_key,
+                    &mut *self.state as &mut dyn Any,
+                    &val,
+                ) {
                     mutated = true;
                 }
             }
@@ -24841,7 +25274,7 @@ impl<A: Application> AppRuntime<A> {
             .insert(input_key, current.clone());
         self.form_bindings.apply_commit(
             input_key,
-            &mut self.state as &mut dyn Any,
+            &mut *self.state as &mut dyn Any,
             &WidgetValue::Text(current),
         )
     }
@@ -25665,7 +26098,7 @@ impl<A: Application> AppRuntime<A> {
                     let _ = self.sync_form_binding(input_key);
                     let _ = self.form_bindings.apply_commit(
                         input_key,
-                        &mut self.state as &mut dyn Any,
+                        &mut *self.state as &mut dyn Any,
                         &WidgetValue::Text(final_path),
                     );
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -26450,8 +26883,28 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 返回 `true` 表示焦点发生变更（需要触发同帧 `DirtyFlags::PAINT` 收敛重绘）。
     fn reconcile_focus_tree(&mut self) -> bool {
+        let auto_focus_scopes = core::mem::take(&mut self.pending_flyout_auto_focus_scopes);
         if let Some((key, cause)) = self.pending_focus_request.take() {
             self.focus.request_focus(FocusId::new(key), cause);
+        } else if !auto_focus_scopes.is_empty() {
+            let tree = self.collector.focus_tree();
+            if let Some(target) =
+                auto_focus_scopes
+                    .into_iter()
+                    .rev()
+                    .find_map(|(overlay_key, scope_id)| {
+                        if !self.overlays.stack().contains(overlay_key) {
+                            return None;
+                        }
+                        if self.focus.is_focus_within(tree, scope_id) {
+                            return None;
+                        }
+                        tree.first_focusable_in_scope(scope_id)
+                            .filter(|&fid| self.focus.is_allowed_by_trap(tree, fid))
+                    })
+            {
+                self.focus.request_focus(target, FocusCause::Programmatic);
+            }
         }
         let changed = self.focus.reconcile(self.collector.focus_tree());
         self.sync_focus_context();
@@ -34693,6 +35146,220 @@ mod tests {
                 unbound_widgets::TITLE_BAR_CLOSE_ID,
             )),
             "overlay title bar must supersede base title bar as primary binding"
+        );
+    }
+
+    #[test]
+    fn title_bar_safe_insets_syncs_dynamic_caption_width_and_ltr_rtl_direction() {
+        use unbound_abi::Edges;
+
+        struct SafeInsetsApp {
+            has_title_bar: bool,
+            show_minimize: bool,
+            observed_view_caption_w: f32,
+            observed_view_insets: Edges,
+        }
+
+        impl Application for SafeInsetsApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                self.observed_view_caption_w = ui.ctx.caption_buttons_width();
+                self.observed_view_insets = ui.ctx.title_bar_safe_insets();
+                if self.has_title_bar {
+                    ui.title_bar_custom(
+                        unbound_widgets::TitleBarDesc::new("Safe Insets")
+                            .height_preset(unbound_widgets::TitleBarHeight::Tall)
+                            .show_minimize(self.show_minimize),
+                        TitleBarSlots::default(),
+                    );
+                }
+            }
+        }
+
+        // 1. 无自定义标题栏时安全区与三键宽度均为零。
+        let mut rt_none = AppRuntime::new(
+            SafeInsetsApp {
+                has_title_bar: false,
+                show_minimize: true,
+                observed_view_caption_w: -1.0,
+                observed_view_insets: Edges::all(1.0),
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt_none.frame(0.016);
+        assert_eq!(rt_none.context().caption_buttons_width(), 0.0);
+        assert_eq!(rt_none.context().title_bar_safe_insets(), Edges::ZERO);
+
+        // 2. 标准三键标题栏（LTR）：宽度动态等于 WindowCaptionButtons::total_width()，安全区预留在右侧。
+        let expected_3btn_w = unbound_widgets::title_bar::WindowCaptionButtons::new().total_width();
+        let mut rt_ltr = AppRuntime::new(
+            SafeInsetsApp {
+                has_title_bar: true,
+                show_minimize: true,
+                observed_view_caption_w: 0.0,
+                observed_view_insets: Edges::ZERO,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt_ltr.frame(0.016);
+        assert_eq!(rt_ltr.active_caption_buttons_width(), expected_3btn_w);
+        assert_eq!(rt_ltr.context().caption_buttons_width(), expected_3btn_w);
+        assert_eq!(
+            rt_ltr.context().title_bar_safe_insets(),
+            Edges::ltrb(
+                0.0,
+                unbound_widgets::TITLE_BAR_FUSED_HEIGHT,
+                expected_3btn_w,
+                0.0
+            )
+        );
+        // 下一帧 ViewContext 同步收到相同安全区数值。
+        rt_ltr.invalidate();
+        let _ = rt_ltr.frame(0.016);
+        assert_eq!(rt_ltr.app().observed_view_caption_w, expected_3btn_w);
+        assert_eq!(
+            rt_ltr.app().observed_view_insets,
+            Edges::ltrb(
+                0.0,
+                unbound_widgets::TITLE_BAR_FUSED_HEIGHT,
+                expected_3btn_w,
+                0.0
+            )
+        );
+
+        // 3. 隐藏最小化按钮（仅 2 键）且切换至 RTL：宽度动态缩减，安全区自动切至左侧。
+        let expected_2btn_w = unbound_widgets::title_bar::WindowCaptionButtons::new()
+            .show_minimize(false)
+            .total_width();
+        let mut rt_rtl = AppRuntime::new(
+            SafeInsetsApp {
+                has_title_bar: true,
+                show_minimize: false,
+                observed_view_caption_w: 0.0,
+                observed_view_insets: Edges::ZERO,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        rt_rtl
+            .context_mut()
+            .i18n
+            .borrow_mut()
+            .set_rtl_override(Some(true));
+        let _ = rt_rtl.frame(0.016);
+        assert_eq!(rt_rtl.context().caption_buttons_width(), expected_2btn_w);
+        assert_eq!(
+            rt_rtl.context().title_bar_safe_insets(),
+            Edges::ltrb(
+                expected_2btn_w,
+                unbound_widgets::TITLE_BAR_FUSED_HEIGHT,
+                0.0,
+                0.0
+            )
+        );
+        rt_rtl.invalidate();
+        let _ = rt_rtl.frame(0.016);
+        assert_eq!(
+            rt_rtl.app().observed_view_insets,
+            Edges::ltrb(
+                expected_2btn_w,
+                unbound_widgets::TITLE_BAR_FUSED_HEIGHT,
+                0.0,
+                0.0
+            )
+        );
+    }
+
+    #[test]
+    fn multiline_text_hard_breaks_long_url_and_alert_dialog_footer_wraps_in_narrow_viewport() {
+        const URL_TEXT_KEY: u64 = 0x7E20;
+        const DIALOG_KEY: u64 = 0x7E30;
+        const SEC_BTN_KEY: u64 = 0x7E31;
+        const CANCEL_BTN_KEY: u64 = 0x7E32;
+        const CONFIRM_BTN_KEY: u64 = 0x7E33;
+        const LONG_URL: &str = "https://example.com/very/long/unbroken/resource/path/that/exceeds/container/width?token=0123456789abcdef0123456789abcdef";
+
+        struct WrapAndDialogApp;
+
+        impl Application for WrapAndDialogApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("wrap_root"), |col| {
+                    let narrow_box = RawNodeDesc::container().column().width(Dim::px(180.0));
+                    col.container(ui_key!("narrow_url_box"), narrow_box, |box_ui| {
+                        box_ui.text(URL_TEXT_KEY, LONG_URL, TextStyle::sized(14.0));
+                    });
+                    col.alert_dialog(
+                        StandardAlertDialog::new(DIALOG_KEY, "Authorization Required", LONG_URL)
+                            .secondary_action(SEC_BTN_KEY, "Inspect Source Details")
+                            .cancel_action(CANCEL_BTN_KEY, "Deny Remote Request")
+                            .confirm_action(CONFIRM_BTN_KEY, "Allow Once For Session"),
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(WrapAndDialogApp, Vec2::new(300.0, 480.0));
+        let _ = rt.frame(0.016);
+
+        // 1. 多行文本节点在 180px 容器内应对长无空格 URL 硬断行，宽度不超容器且高度大于单行。
+        let url_rect = rt
+            .widget_rect(URL_TEXT_KEY)
+            .expect("multiline URL text must be laid out");
+        assert!(
+            url_rect.width() <= 180.5,
+            "multiline text with long URL must not overflow 180px container, got {}",
+            url_rect.width()
+        );
+        assert!(
+            url_rect.height() >= 36.0,
+            "multiline text with long URL must wrap into at least 2 lines, got height {}",
+            url_rect.height()
+        );
+
+        // 2. StandardAlertDialog 底部按钮栏应启用 NodeFlags::WRAP，窄视口下按钮折行不挤压。
+        let footer_key = mix_key(DIALOG_KEY, 8);
+        let footer_node = *rt
+            .node_keys
+            .get(&footer_key)
+            .expect("alert dialog footer node must exist");
+        let footer_desc = rt.world.get(footer_node).expect("footer node data").desc;
+        assert!(
+            footer_desc.has(NodeFlags::WRAP),
+            "StandardAlertDialog footer must enable NodeFlags::WRAP"
+        );
+        let sec_rect = rt.widget_rect(SEC_BTN_KEY).expect("secondary button rect");
+        let confirm_rect = rt
+            .widget_rect(CONFIRM_BTN_KEY)
+            .expect("confirm button rect");
+        assert!(
+            confirm_rect.origin.y > sec_rect.origin.y + 4.0,
+            "long buttons in narrow alert dialog must wrap onto a new row (sec_y={}, confirm_y={})",
+            sec_rect.origin.y,
+            confirm_rect.origin.y
         );
     }
 

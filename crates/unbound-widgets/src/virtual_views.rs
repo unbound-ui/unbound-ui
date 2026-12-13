@@ -490,7 +490,10 @@ impl VariableVirtualList {
         let first = self.first_visible_f64(safe_offset).saturating_sub(overscan);
         let bottom = safe_offset + viewport;
         let mut last = first;
-        while last < self.heights.len() && self.offset_of_f64(last) < bottom {
+        // 找到首行后仅查询一次 Fenwick 前缀和，随后按行高线性累加，避免 O(V log N) 重复查树。
+        let mut y = self.offset_of_f64(first);
+        while last < self.heights.len() && y < bottom {
+            y += f64::from(self.heights[last]);
             last += 1;
         }
         let last = (last + overscan).min(self.heights.len());

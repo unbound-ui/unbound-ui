@@ -27,3 +27,13 @@
 - `unbound-widgets` 新增并导出 `WindowCaptionButtons` 描述符与发射器，`TitleBarDesc` 改为内部复用且保持对外行为兼容；
 - `apps/showcase` 移除手绘 `draw_window_controls` 及硬编码三钮 `FrameHitMetrics`，改走统一契约；
 - 外部框架使用者构建自定义顶栏时可直接复用一套默认即 Win11 风格的窗口控制按钮组。
+
+## 后续演进：标题栏三键安全区查询契约（2026-12-13）
+
+为彻底消除全窗覆盖层（`WindowContentOverlayMode::FullWindow`）自绘沉浸顶栏时硬编码三键宽度或与系统三键重叠的问题，补充如下安全区只读查询契约：
+
+- **动态宽度唯一数据源**：`WindowCaptionButtons::total_width()` 计算得到的实际逻辑宽度经 `unbound-app` 的 `title_bar_bindings`（按 `(z_order, seq)` 确定性选取主标题栏，并在 `title_bar_custom`、`title_bar_overlay_with` 及 `window_caption_buttons` 中同步）实时刷新至 `unbound_app::AppContext`、`unbound_app::ViewContext` 与 `unbound_ui::AppContext`；严禁在上下文中硬编码固定像素宽度（如 `138.0`）。
+- **统一只读查询接口**：三类上下文均暴露：
+  - `caption_buttons_width(&self) -> f32`：返回当前主标题栏可见三键占用的动态逻辑宽度（无自定义标题栏或无可见三键时返回 `0.0`）；
+  - `title_bar_safe_insets(&self) -> Edges`：自动感知 LTR/RTL 阅读方向返回标题栏安全区内边距——LTR 下为 `top = title_bar_height, right = caption_buttons_width, left = 0.0, bottom = 0.0`；RTL 下自动切换至 `left = caption_buttons_width, right = 0.0`；无自定义标题栏时返回 `Edges::ZERO`。
+- 全窗覆盖层与沉浸式顶栏应将该查询接口作为避让系统三键的唯一权威数据源。

@@ -4,18 +4,18 @@
 //! 1. **头部卡片**：与 `SettingsCard` 同源的左图标槽、主标题、副标题描述、右侧内容槽，
 //!    以及整行可点击的展开/收起触发器与右侧旋转指示箭头（收起 `ChevronDown` / 展开 `ChevronLeft`）；
 //! 2. **展开子项列表**：位于头部下方，采用 WinUI `ExpanderContentBackground` 次级表面与 1px
-//!    `CardStrokeColorDefault` 边框，子项之间自动插入 1px 水平分隔线（`Token::DIVIDER`），
+//!    `CardStrokeColorDefault` 边框，子项之间自动插入 1px 水平分隔线（`Token::SETTINGS_CARD_DIVIDER`），
 //!    左侧文本缩进与头部卡片严格对齐。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
-use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
+use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{glyphs as emit_glyphs, surface};
+use crate::primitive::{glyphs as emit_glyphs, instance, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use unbound_theme::typography::geometry as theme_geo;
 use crate::settings_card::{
@@ -545,17 +545,45 @@ pub fn shape_and_emit_settings_expander(
     let progress = desc.effective_progress();
     let is_open = progress > 0.001 && !desc.items.is_empty();
     let r = desc.corner_radius;
-    // 1. 头部卡片背景与 1px 边框（统一经 SurfaceChrome::card 解析，展开态将底圆角归零 `[r, r, 0, 0]`）
-    let header_radii = if is_open { [r, r, 0.0, 0.0] } else { [r; 4] };
-    let mut header_chrome = SurfaceChrome::card(header_r, z)
+    // 1. 单一外框容器：承载唯一 1px `CARD_BORDER`（悬停时点亮 `CARD_BORDER_HOVER`）与 `[r, r, r, r]` 圆角，
+    //    展开态外框仅绘 1px 外描边（`Token::NONE` 填充），头卡底色（`header_bg`）与展开体底色
+    //    （`EXPANDER_CONTENT_BG`）分别严格限制在各自内缘区域绘制，彻底杜绝底色双层混合与悬停渗漏。
+    let outer_r = Rect::new(
+        header_r.origin.x,
+        header_r.origin.y,
+        header_r.width(),
+        desc.total_height(),
+    );
+    let inner_r = (r - 1.0).max(0.0);
+    let mut outer_chrome = SurfaceChrome::card(outer_r, z)
         .with_node(node)
-        .with_corner_radii(header_radii)
+        .with_corner_radii([r; 4])
         .with_border_token(header_border)
         .with_border_width(1.0)
         .with_override_opt(desc.surface_override);
-    if header_bg != Token::CARD_BG {
-        header_chrome = header_chrome.with_fill_token(header_bg);
-    }
+    let header_chrome = if is_open {
+        outer_chrome = outer_chrome.with_fill_token(Token::NONE);
+        let inner_header_r = Rect::new(
+            header_r.origin.x + 1.0,
+            header_r.origin.y + 1.0,
+            (header_r.width() - 2.0).max(0.0),
+            (header_r.height() - 1.0).max(0.0),
+        );
+        Some(
+            SurfaceChrome::card(inner_header_r, z)
+                .with_node(node)
+                .with_corner_radii([inner_r, inner_r, 0.0, 0.0])
+                .with_fill_token(header_bg)
+                .with_border_token(Token::NONE)
+                .with_border_width(0.0)
+                .with_override_opt(desc.surface_override),
+        )
+    } else {
+        if header_bg != Token::CARD_BG {
+            outer_chrome = outer_chrome.with_fill_token(header_bg);
+        }
+        None
+    };
     // 1b. 悬停态 1px 顶边高光（深色 #353535）与底边抬升阴影（浅色 #CCCCCC）；
     // 始终发射以保持 24 态 `stable_shape` 图元数严格恒定。
     let top_inset = r.min(header_r.width() * 0.5);
@@ -731,29 +759,37 @@ pub fn shape_and_emit_settings_expander(
         );
     }
 
-    // 5. 展开态子项容器与带 1px 分隔线的子项列表（按 progress 驱动高度与裁剪）
+    // 5. 展开态子项容器与带 1px 锐利分隔线的子项列表（内嵌于单一外框内，不重复描边）
     let mut clips = Vec::new();
     let mut items_chrome = None;
     if is_open {
         let items_r = desc.items_container_rect();
-        // 取消 -1px 重叠，保留 1px 独立间隙并由头/体各自的深色 `Token::CARD_BORDER` 形成原生暗缝。
-        let joined_items_r = Rect::new(
-            items_r.origin.x,
-            header_r.max().y + 1.0,
-            items_r.width(),
-            items_r.height(),
+        let inner_items_r = Rect::new(
+            items_r.origin.x + 1.0,
+            items_r.origin.y,
+            (items_r.width() - 2.0).max(0.0),
+            (items_r.height() - 1.0).max(0.0),
         );
-        let content_bg = EXPANDER_CONTENT_BG_TOKEN;
-        let content_border = Token::CARD_BORDER;
         items_chrome = Some(
-            SurfaceChrome::card(joined_items_r, z)
+            SurfaceChrome::card(inner_items_r, z)
                 .with_node(node)
-                .with_corner_radii([0.0, 0.0, r, r])
-                .with_fill_token(content_bg)
-                .with_border_token(content_border)
-                .with_border_width(1.0)
+                .with_corner_radii([0.0, 0.0, inner_r, inner_r])
+                .with_fill_token(EXPANDER_CONTENT_BG_TOKEN)
+                .with_border_token(Token::NONE)
+                .with_border_width(0.0)
                 .with_override_opt(desc.surface_override),
         );
+
+        // 头与展开体之间的唯一 1px 全宽锐利分隔线（`SETTINGS_CARD_DIVIDER` + `Line` + `NO_AA`）。
+        primitives.push(settings_expander_divider_line(
+            Rect::new(
+                header_r.origin.x + 1.0,
+                header_r.max().y,
+                (header_r.width() - 2.0).max(0.0),
+                1.0,
+            ),
+            z + 1,
+        ));
 
         let items_clip_idx = if progress < 0.999 && items_r.width() > 0.0 && items_r.height() > 0.0 {
             clips.push(GpuClipNode::from_aabb(items_r.to_min_max_array()));
@@ -766,15 +802,13 @@ pub fn shape_and_emit_settings_expander(
         for (idx, item) in desc.items.iter().enumerate() {
             let item_r = desc.item_rect(idx);
             if idx > 0 {
-                primitives.push(surface(
+                primitives.push(settings_expander_divider_line(
                     Rect::new(
                         item_r.origin.x + 1.0,
                         item_r.origin.y,
                         (item_r.width() - 2.0).max(0.0),
                         1.0,
                     ),
-                    0.0,
-                    Token::CARD_BORDER,
                     z + 1,
                 ));
             }
@@ -929,11 +963,31 @@ pub fn shape_and_emit_settings_expander(
         focus_visual,
         ..Default::default()
     }
-    .with_surface(header_chrome);
+    .with_surface(outer_chrome);
+    if let Some(chrome) = header_chrome {
+        out = out.with_surface(chrome);
+    }
     if let Some(chrome) = items_chrome {
         out = out.with_surface(chrome);
     }
     out
+}
+
+/// 发射设置折叠展开体专用的 1px 锐利水平分隔线（`PrimType::Line` + `PrimFlags::NO_AA` + `SETTINGS_CARD_DIVIDER`）。
+fn settings_expander_divider_line(rect: Rect, z: u16) -> GpuPrimitiveInstance {
+    let mut prim = instance(
+        rect,
+        [0.0; 4],
+        Token::SETTINGS_CARD_DIVIDER,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::Line,
+        SubElement::Background,
+        z,
+    );
+    prim.prim_type_and_flags |= u32::from(PrimFlags::NO_AA.bits()) << 16;
+    prim
 }
 
 /// 绑定 [`SettingsExpanderState`] 的便捷发射入口，自动将 `state.expanded` 与 `state.progress` 同步到描述符。
@@ -1022,8 +1076,40 @@ mod tests {
             caret_blink_visible: true,
         };
         let out = shape_and_emit_settings_expander(20, &desc, ControlState::default(), &mut text_ctx);
-        assert_eq!(out.surfaces.len(), 2);
+        assert_eq!(out.surfaces.len(), 3);
         assert!(out.surfaces.iter().all(|s| s.role == SurfaceRole::Card));
+        // 展开态：外层容器仅绘 1px CARD_BORDER（Token::NONE 填充），头卡与展开体各自独立填充且不重复描边。
+        assert_eq!(out.surfaces[0].corner_radii, [4.0, 4.0, 4.0, 4.0]);
+        let outer_prim = out.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+        let header_prim = out.surfaces[1].resolve(SurfaceContext::default()).primitives[0];
+        let body_prim = out.surfaces[2].resolve(SurfaceContext::default()).primitives[0];
+        assert_eq!(outer_prim.fill_token_or_uv, u32::from(Token::NONE.raw()));
+        assert_eq!(outer_prim.border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
+        assert_ne!(outer_prim.border_width, 0);
+        assert_eq!(header_prim.fill_token_or_uv, u32::from(Token::CARD_BG.raw()));
+        assert_eq!(header_prim.border_token_or_tex, u32::from(Token::NONE.raw()));
+        assert_eq!(header_prim.border_width, 0);
+        assert_eq!(
+            body_prim.fill_token_or_uv,
+            u32::from(Token::EXPANDER_CONTENT_BG.raw())
+        );
+        assert_eq!(body_prim.border_token_or_tex, u32::from(Token::NONE.raw()));
+        assert_eq!(body_prim.border_width, 0);
+        // 头-体之间 1 条 + 2 个子项之间 1 条 = 共 2 条 1px SETTINGS_CARD_DIVIDER Line + NO_AA 分隔线。
+        let dividers: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Line)
+            .collect();
+        assert_eq!(dividers.len(), 2);
+        for div in dividers {
+            assert_eq!(
+                div.fill_token_or_uv,
+                u32::from(Token::SETTINGS_CARD_DIVIDER.raw())
+            );
+            assert_ne!(((div.prim_type_and_flags >> 16) as u16) & PrimFlags::NO_AA.bits(), 0);
+            assert_eq!(div.size[1], 1.0);
+        }
 
         let mut collector = SceneCollector::new(0);
         collector.set_surface_context(SurfaceContext {
@@ -1160,6 +1246,60 @@ mod tests {
         );
         assert_eq!(expanded_idle.primitives[0].size, expanded_hover.primitives[0].size);
         assert_eq!(expanded_idle.primitives.len(), expanded_hover.primitives.len());
+        // 展开态 24 态 stable_shape 图元数与表面数恒定，外层单框仅描边无填充且尺寸变化严格为 0×0px，
+        // 悬停/按下头卡底色严格限制在 header_r 内，绝不渗漏至展开体。
+        let expanded_outer_idle = expanded_idle.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+        let expanded_outer_hover = expanded_hover.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+        let expanded_header_hover = expanded_hover.surfaces[1].resolve(SurfaceContext::default()).primitives[0];
+        let expanded_body_hover = expanded_hover.surfaces[2].resolve(SurfaceContext::default()).primitives[0];
+        assert_eq!(expanded_outer_idle.size, expanded_outer_hover.size);
+        assert_eq!(expanded_outer_idle.fill_token_or_uv, u32::from(Token::NONE.raw()));
+        assert_eq!(expanded_outer_hover.fill_token_or_uv, u32::from(Token::NONE.raw()));
+        assert_eq!(
+            expanded_outer_hover.border_token_or_tex,
+            u32::from(Token::CARD_BORDER_HOVER.raw())
+        );
+        assert_eq!(
+            expanded_header_hover.fill_token_or_uv,
+            u32::from(Token::HOVER.raw())
+        );
+        assert!(expanded_header_hover.local_pos[1] + expanded_header_hover.size[1] <= desc.header_rect().max().y + 0.01);
+        assert_eq!(
+            expanded_body_hover.fill_token_or_uv,
+            u32::from(Token::EXPANDER_CONTENT_BG.raw())
+        );
+        assert!(expanded_body_hover.local_pos[1] >= desc.header_rect().max().y - 0.01);
+
+        let expanded_pressed = emit_settings_expander(
+            10,
+            &desc,
+            &state,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut text_ctx,
+        );
+        let expanded_outer_pressed = expanded_pressed.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+        let expanded_header_pressed = expanded_pressed.surfaces[1].resolve(SurfaceContext::default()).primitives[0];
+        let expanded_body_pressed = expanded_pressed.surfaces[2].resolve(SurfaceContext::default()).primitives[0];
+        assert_eq!(expanded_outer_pressed.fill_token_or_uv, u32::from(Token::NONE.raw()));
+        assert_eq!(
+            expanded_header_pressed.fill_token_or_uv,
+            u32::from(Token::PRESSED.raw())
+        );
+        assert_eq!(
+            expanded_body_pressed.fill_token_or_uv,
+            u32::from(Token::EXPANDER_CONTENT_BG.raw())
+        );
+
+        let expanded_expected_len = expanded_idle.primitives.len();
+        let expanded_expected_surfaces = expanded_idle.surfaces.len();
+        for st in all_24_control_states() {
+            let out = emit_settings_expander(10, &desc, &state, st, &mut text_ctx);
+            assert_eq!(out.primitives.len(), expanded_expected_len);
+            assert_eq!(out.surfaces.len(), expanded_expected_surfaces);
+        }
     }
 
     #[test]

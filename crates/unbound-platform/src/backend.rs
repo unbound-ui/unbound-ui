@@ -861,12 +861,13 @@ pub(crate) fn compute_window_style(config: &WindowConfig) -> u32 {
         return WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
     }
     // 标准窗口（含无边框模式）统一保留 WS_SYSMENU 与完整重叠窗口样式位，
+    // 并默认启用 WS_CLIPCHILDREN 避免嵌入式子窗口附着前后的样式窗口期不一致，
     // 确保 Win11 DWM 维持圆角、阴影、系统过渡动画、系统菜单与 Snap Layouts；
     // 无边框模式的非客户区由 WM_NCCALCSIZE(wparam != 0) 裁切归零。
     if config.resizable {
-        WS_OVERLAPPEDWINDOW
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
     } else {
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
     }
 }
 
@@ -4064,40 +4065,52 @@ mod style_tests {
 
     #[test]
     fn decorated_windows_keep_the_system_caption() {
-        let style = compute_window_style(&config(true, true));
-        assert_ne!(style & WS_CAPTION, 0);
-        assert_ne!(style & WS_THICKFRAME, 0);
+        let resizable_style = compute_window_style(&config(true, true));
+        assert_eq!(resizable_style, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN);
+        assert_ne!(resizable_style & WS_CAPTION, 0);
+        assert_ne!(resizable_style & WS_THICKFRAME, 0);
+        assert_ne!(resizable_style & WS_CLIPCHILDREN, 0);
+
+        let fixed_style = compute_window_style(&config(true, false));
+        assert_eq!(
+            fixed_style,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
+        );
+        assert_ne!(fixed_style & WS_CLIPCHILDREN, 0);
     }
 
     #[test]
     fn borderless_windows_keep_overlapped_caption_for_dwm_animations() {
-        // 无边框可缩放窗口必须使用完整的 WS_OVERLAPPEDWINDOW（保留 WS_CAPTION、WS_SYSMENU 与 WS_THICKFRAME，
-        // 不使用 WS_POPUP），确保 DWM 保留最小化/最大化系统动画、阴影、Win11 圆角与 Snap Layouts，
-        // 非客户区由 WM_NCCALCSIZE 归零。
+        // 无边框可缩放窗口必须使用完整的 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN（保留 WS_CAPTION、
+        // WS_SYSMENU 与 WS_THICKFRAME，不使用 WS_POPUP），确保 DWM 保留最小化/最大化系统动画、
+        // 阴影、Win11 圆角与 Snap Layouts，且默认裁剪子窗口区域；非客户区由 WM_NCCALCSIZE 归零。
         let resizable_style = compute_window_style(&config(false, true));
-        assert_eq!(resizable_style, WS_OVERLAPPEDWINDOW);
+        assert_eq!(resizable_style, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN);
         assert_ne!(resizable_style & WS_CAPTION, 0);
         assert_ne!(resizable_style & WS_THICKFRAME, 0);
         assert_eq!(resizable_style & WS_POPUP, 0);
         assert_ne!(resizable_style & WS_MINIMIZEBOX, 0);
         assert_ne!(resizable_style & WS_MAXIMIZEBOX, 0);
+        assert_ne!(resizable_style & WS_CLIPCHILDREN, 0);
         assert_ne!(
             resizable_style & WS_SYSMENU,
             0,
             "borderless standard window must keep WS_SYSMENU for DWM frame, system menu, and Win11 rounded corners"
         );
 
-        // 不可缩放的无边框窗口保留 WS_CAPTION、WS_SYSMENU 与 WS_MINIMIZEBOX，去掉 WS_THICKFRAME 与 WS_MAXIMIZEBOX。
+        // 不可缩放的无边框窗口保留 WS_CAPTION、WS_SYSMENU、WS_MINIMIZEBOX 与 WS_CLIPCHILDREN，
+        // 去掉 WS_THICKFRAME 与 WS_MAXIMIZEBOX。
         let fixed_style = compute_window_style(&config(false, false));
         assert_eq!(
             fixed_style,
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
         );
         assert_ne!(fixed_style & WS_CAPTION, 0);
         assert_eq!(fixed_style & WS_THICKFRAME, 0);
         assert_eq!(fixed_style & WS_MAXIMIZEBOX, 0);
         assert_eq!(fixed_style & WS_POPUP, 0);
         assert_ne!(fixed_style & WS_SYSMENU, 0);
+        assert_ne!(fixed_style & WS_CLIPCHILDREN, 0);
     }
 
     #[test]

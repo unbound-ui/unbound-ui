@@ -57,7 +57,7 @@
 
 2. **语义化自动排布容器族与显式图标策略（`unbound-widgets` / `unbound-app` / `unbound-ui`）**
    - **`SettingsPage` / `SettingsSection` / `SettingsCardGroup`**（及 `ViewBuilder::settings_page` / `settings_section` / `settings_card_group`）：由框架内部全权托管 `1000px` 限宽、`32px` 跨节间距、`8px` 节头间距与 `3px` 卡片间距，下游页面无需手写任何像素 gap；
-   - **增强 `SettingsExpander`（`SettingsExpanderBody`）**：支持在展开体内挂载任意声明式子控件行（开关、下拉框、滑块、按钮、属性行与自定义行），自动插入全宽 `1px` 分隔线、对齐 `59px / 45px` 左右基线、衔接 `[4,4,0,0]` / `[0,0,4,4]` 圆角并驱动 180ms 展开动画，彻底消除下游手拼“展开”按钮的需求；
+   - **增强 `SettingsExpander`（`SettingsExpanderBody`）**：支持在展开体内挂载任意声明式子控件行（开关、下拉框、滑块、按钮、属性行与自定义行），由外层单一容器统一承载 `1px` 外描边与 `[4,4,4,4]` 圆角裁剪（详见 Phase 3 单外框 `1px` 接缝契约），自动插入全宽 `1px` 分隔线、对齐 `59px / 45px` 左右基线并驱动 180ms 展开动画，彻底消除下游手拼“展开”按钮的需求；
    - **显式图标槽位策略枚举（`SettingsIconSlot` / `SettingsCardIconPolicy`）**：提供 `Standard(WidgetIcon)`、`StatusBadge { base, badge_color }` 与 `ExplicitlyIconless` 三态策略，对齐 Win11 设置四层图标边界。
 
 ## Phase 2 侧边栏 L1 彩色分类图标与正文边界红线（2026-12-11 补充，关联 #1151 / #1156 / #1157）
@@ -72,14 +72,20 @@
    - 设置正文区域（`SettingsCard`、`SettingsExpander` 及其子行）严格遵守 **L3 单色线性（`FluentIcon`）**、**L2 双色语义状态徽章（`SettingsIconSlot::StatusBadge` / `DuotonePreset`）** 与 **L4 显式无图标（`ExplicitlyIconless`）** 三态边界；
    - **严禁**在设置正文卡片、折叠子行或行内开关中使用 L1 全彩渐变图标（`FluentColorIcon`），防止正文视觉噪点喧宾夺主。
 
-## Phase 3 外观 4 卡片主题预览选择器与设置侧栏 20px / 40px 对齐（2026-12-12 补充，关联 #1196 / #1199 / #1200 / #1201）
+## Phase 3 外观 4 卡片主题预览选择器、侧栏对称边距与卡片分隔线契约（2026-12-12 补充，2026-12-13 修订，关联 #1196 / #1199 / #1200 / #1201 / #1408 / #1411）
 
-为进一步对齐 Windows 11 设置「个性化 > 主题」交互直观性与侧栏光学密度，补充以下契约：
+为进一步对齐 Windows 11 设置「个性化 > 主题」交互直观性、侧栏光学呼吸感、折叠展开体接缝精度与卡片分隔线锐利度，补充并修订以下契约：
 
 1. **外观模块 4 卡片单选主题预览选择器（`unbound-widgets` + `unbound-settings`）**：
    - `SettingsPreviewCardDesc` 新增 `PreviewThemeMode::Single(ThemeKind) | TriSplit`；在 `TriSplit` 模式下仅绘制 1 遍共享底层背景（壁纸 / 纯色 / 幻灯片 / 视频与预模糊底板），通过 `WidgetOutput::clips` 输出 3 个水平三等分 `GpuClipNode` 分别裁剪绘制 **左黑（`Dark`）/ 中白（`Light`）/ 右高对比（`HighContrast`）** 微型窗口与任务栏，并叠加两条 `1px` 柔和垂直分割线，零新增着色器与离屏纹理。
    - `Appearance` 模块移除顶部单张预览卡与「应用主题」下拉行，改为 **4 张横向单选主题预览卡片**（严格顺序：`Dark` / `Light` / `HighContrast` / `System`，窄屏自动折行），每张卡复用当前真实背景/薄纱/视频参数并在底部配标准单选圆点与标签；点击直接发射 `SettingsEvent::ThemeChanged`。
    - `Background` 模块与吸顶预览区保留单张实时预览卡；搜索词条 `"appearance.theme"` 的高亮作用于 4 卡片选择器整组容器，同时保留 `SETTINGS_SELECT_THEME_KEY` 解码分支以保障历史单测与下游兼容。
-2. **设置侧栏 `20px` L1 图标与 `40px` 节距隔离规格（`unbound-theme` + `unbound-app` + `unbound-settings` + `unbound-ui`）**：
-   - 保持通用 `NAV_ICON_SIZE = 16.0` 不变（严守 WinUI 3 `NavigationView` 16px 单色图标 Parity 基准）；新增设置专属 `SETTINGS_NAV_ICON_SIZE = 20.0` 仅应用于 `win11_nav_sidebar_item` 与 `SettingsCanvasView` 设置侧栏。
-   - 设置侧栏导航列表区保持 `4px` 左右内边距、`36px` 项高 + `4px` 项间距（总节距 **`40px`**）；顶部标题与搜索框相对 `4px` 侧栏边距额外左右内缩 `12px`（距窗左 `16px`，与导航项图标左缘严格垂直对齐）。
+2. **设置侧栏 `12.0px` 对称内边距、头部齐平与 `20px` / `40px` 规格（`unbound-theme` + `unbound-app` + `unbound-settings` + `unbound-ui`）**：
+   - 保持通用 `NAV_ICON_SIZE = 16.0` 不变（严守 WinUI 3 `NavigationView` 16px 单色图标 Parity 基准）；设置专属 `SETTINGS_NAV_ICON_SIZE = 20.0` 仅应用于 `win11_nav_sidebar_item` 与 `SettingsCanvasView` 设置侧栏。
+   - 在 `unbound-theme::typography::geometry` 新增单一真相源常量 `SETTINGS_SIDEBAR_PADDING_X = 12.0`，全部三处设置侧栏入口（`unbound-app`、`unbound-settings`、`unbound-ui`）统一消费该常量，保持左右对称 **`12.0px`** 内边距、`36px` 项高 + `4px` 项间距（总节距 **`40px`**），严禁在各视图硬编码魔数。
+   - 侧栏顶部标题与搜索框额外水平内缩归零（`0.0`），与导航选中胶囊左缘在 `12.0px` 处严格垂直齐平。
+3. **折叠展开体单外框 `1px` 接缝与设置卡片统一硬边分隔线契约（`unbound-theme` + `unbound-gpu` + `unbound-widgets` + `unbound-app`）**：
+   - **折叠展开体单外框 `1px` 接缝**：`SettingsExpander`（覆盖 `Standard` 与 `Compact` 密度）与对应控件层收口为外层单一容器承载唯一 `1px CARD_BORDER`、`[4, 4, 4, 4]` 圆角、`NodeFlags::CLIP` 裁剪与 `gap(0.0)`；内部 `header`（`CARD_BG`）与 `body`（`EXPANDER_CONTENT_BG`）移除各自重复四边 `1px` 外描边，仅在头体交界处插入唯一一条与子行同源的 `1px` 全宽分隔线，消除头体双描边叠加间隙导致的 `3px` 暗带；严格维持 `68px` 头卡 + `1px` 头体分隔线 + `50px` 子行实测契约，并保留头卡悬停 `0×0px` 物理尺寸稳定与 `CARD_BORDER_HOVER` 点亮语义。
+   - **设置卡片专属分隔线令牌（`Token::SETTINGS_CARD_DIVIDER`）**：在 `unbound-theme` 新增独立语义令牌 `Token::SETTINGS_CARD_DIVIDER` 并注册至全局令牌表与名称映射，不修改既有通用 `Token::CARD_BORDER` 与 `Token::DIVIDER` 色值；双主题校准为 Dark（含不透明与 Mica 透明档位）合成命中 `#1D1D1D`、Light 命中 `#E5E5E5`、HighContrast 保持高对比可见。
+   - **多行设置卡片与展开体统一硬边分隔线（`PrimType::Line` + `PrimFlags::NO_AA`）**：废除 `SettingsCard` 行分隔线发射中的展开体内外分叉，普通多行设置卡片与折叠展开体一律通过 `Token::SETTINGS_CARD_DIVIDER` + `PrimType::Line` + `PrimFlags::NO_AA` 发射 `1px` 全宽分隔线；通用非卡片分割线 `DividerDesc::rule()` 继续消费 `Token::DIVIDER`。
+   - **GPU 物理像素硬边 opt-in 门控**：`unbound-gpu` 仅对图元类型为 `PRIM_LINE` 且携带 `FLAG_NO_AA` 的轴对齐线段在顶点着色器执行物理像素整数对齐并保证物理像素高度 `>= 1.0`（覆盖 `100% / 125% / 150% / 200%` 缩放及滚动/展开动画态），片元着色器走 `step(sd, 0.0)` 二值硬边绘制；严禁修改不带 `FLAG_NO_AA` 的图元或全局 `PRIM_ROUNDED_RECT` 的描边与覆盖率公式。

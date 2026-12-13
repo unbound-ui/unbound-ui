@@ -81,14 +81,15 @@ pub use unbound_widgets as widgets;
 pub use unbound_widgets::ergonomics::UiWidget;
 
 pub use unbound_app::{
-    ActiveLeaseInfo, ByteBudgetLru, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
-    FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, IdleReclaimCallback,
-    InterruptCallback, LaunchMode, LaunchOptions, OperationSilenceGuard, PathPickerDialogOptions,
-    ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
-    A11yAction, A11yActions, Live, ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId,
-    SemanticIntent, SemanticRegion, SemanticRegionSpace, Toggled,
-    TabNavigationMode, TextInputMode, TextOverflow, app_args, is_headless_requested,
-    launch_options, path_picker_labels, strip_framework_args,
+    A11yAction, A11yActions, ActiveLeaseInfo, ByteBudgetLru, Edges, F6Result, FocusCause,
+    FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy,
+    FocusVisualState, IdleReclaimCallback, InterruptCallback, LaunchMode, LaunchOptions,
+    LayoutDirection, Live, OperationSilenceGuard, PathPickerDialogOptions, ResourceKey,
+    ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+    ResourceTelemetrySnapshot, Role, RovingPolicy, ScopeId, SemanticIntent, SemanticRegion,
+    SemanticRegionSpace, StandardAlertDialog, StandardModal, TabNavigationMode, TextInputMode,
+    TextOverflow, Toggled, WrappedTextDesc, app_args, is_headless_requested, launch_options,
+    path_picker_labels, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -257,6 +258,26 @@ mod reexport_tests {
         assert_eq!(
             store.window_close_action(),
             Some(super::PROMPT_ACTION_WINDOW_CLOSE_EXIT)
+        );
+    }
+
+    #[test]
+    fn facade_reexports_standard_dialogs_wrapped_text_and_safe_insets_types() {
+        let dialog = super::StandardAlertDialog::new(0xD101, "Confirm", "Proceed?");
+        assert_eq!(dialog.title, "Confirm");
+        let modal = super::StandardModal::new(0xD102, unbound_app::ModalSizePreset::Md);
+        assert_eq!(modal.key, 0xD102);
+        let wrapped = super::WrappedTextDesc::new(
+            "Long text",
+            unbound_text::TextStyle::sized(14.0),
+            super::Token::TEXT_PRIMARY,
+            240.0,
+        );
+        assert_eq!(wrapped.text, "Long text");
+        assert_eq!(super::Edges::ZERO.top, 0.0);
+        assert_eq!(
+            super::LayoutDirection::default(),
+            super::LayoutDirection::Ltr
         );
     }
 }

@@ -5,7 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::{snap_screen, Token};
@@ -38,6 +38,10 @@ pub struct DividerDesc {
     pub label_gap: f32,
     /// 细线厚度。
     pub thickness: f32,
+    /// 可选自定义线条颜色令牌；为 `None` 时回落到 `DividerTokens::rule`（默认 `Token::DIVIDER`）。
+    pub rule_token: Option<Token>,
+    /// 是否携带 `PrimFlags::NO_AA` 走硬像素直通路径（用于 1px 卡片分隔线在任意 DPI 下防模糊）。
+    pub no_aa: bool,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -54,8 +58,32 @@ impl DividerDesc {
             label_gap: 12.0,
             // WinUI 的 Divider 模板只有 1px 高的 Border，线宽恒为 1（`DividerStrokeColorDefault`）。
             thickness: 1.0,
+            rule_token: None,
+            no_aa: false,
             z: 300,
         }
+    }
+
+    /// 设置页卡片/折叠展开体专用的无 Rect 1px 水平分隔线（`SETTINGS_CARD_DIVIDER` + `PrimFlags::NO_AA`）。
+    #[must_use]
+    pub fn settings_card_rule() -> Self {
+        Self::horizontal(Rect::ZERO)
+            .with_rule_token(Token::SETTINGS_CARD_DIVIDER)
+            .with_no_aa(true)
+    }
+
+    /// 覆写线条颜色令牌。
+    #[must_use]
+    pub const fn with_rule_token(mut self, token: Token) -> Self {
+        self.rule_token = Some(token);
+        self
+    }
+
+    /// 设置是否携带 `PrimFlags::NO_AA` 硬边直通标志。
+    #[must_use]
+    pub const fn with_no_aa(mut self, no_aa: bool) -> Self {
+        self.no_aa = no_aa;
+        self
     }
 
     /// 贯穿给定矩形的垂直分隔线。
@@ -199,13 +227,14 @@ pub fn emit_divider(
     let mut primitives = Vec::with_capacity(3 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
 
+    let rule_color = desc.rule_token.unwrap_or(tokens.rule);
     match desc.labelled_segments(label_width) {
         Some((first, second, _band)) => {
-            primitives.push(line(first, tokens.rule, desc.z));
-            primitives.push(line(second, tokens.rule, desc.z));
+            primitives.push(line(first, rule_color, desc.z, desc.no_aa));
+            primitives.push(line(second, rule_color, desc.z, desc.no_aa));
             glyphs(label, tokens.label, desc.z, &mut primitives, &mut payloads);
         }
-        None => primitives.push(line(desc.rule_rect(), tokens.rule, desc.z)),
+        None => primitives.push(line(desc.rule_rect(), rule_color, desc.z, desc.no_aa)),
     }
 
     let a11y = desc
@@ -224,8 +253,8 @@ pub fn emit_divider(
 }
 
 /// 实心线段图元。
-fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
-    instance(
+fn line(rect: Rect, color: Token, z: u16, no_aa: bool) -> GpuPrimitiveInstance {
+    let mut prim = instance(
         rect,
         [0.0; 4],
         color,
@@ -235,7 +264,11 @@ fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
         PrimType::Line,
         SubElement::Background,
         z,
-    )
+    );
+    if no_aa {
+        prim.prim_type_and_flags |= u32::from(PrimFlags::NO_AA.bits()) << 16;
+    }
+    prim
 }
 
 #[cfg(test)]
@@ -314,5 +347,29 @@ mod tests {
             tokens.rule.raw() as u32
         );
         assert_eq!(output.primitives[0].prim_type(), PrimType::Line);
+        assert_eq!(
+            ((output.primitives[0].prim_type_and_flags >> 16) as u16) & PrimFlags::NO_AA.bits(),
+            0,
+            "generic DividerDesc::rule must keep default AA behavior"
+        );
+    }
+
+    #[test]
+    fn settings_card_rule_uses_settings_card_divider_token_with_no_aa() {
+        let mut desc = DividerDesc::settings_card_rule();
+        desc.rect = Rect::new(0.0, 0.0, 300.0, 1.0);
+        let output = emit_divider(&desc, &[], 0.0, DividerTokens::standard());
+        assert_eq!(output.primitives.len(), 1);
+        let prim = output.primitives[0];
+        assert_eq!(prim.prim_type(), PrimType::Line);
+        assert_eq!(
+            prim.fill_token_or_uv,
+            u32::from(Token::SETTINGS_CARD_DIVIDER.raw())
+        );
+        assert_ne!(
+            ((prim.prim_type_and_flags >> 16) as u16) & PrimFlags::NO_AA.bits(),
+            0,
+            "settings card divider must carry PrimFlags::NO_AA"
+        );
     }
 }

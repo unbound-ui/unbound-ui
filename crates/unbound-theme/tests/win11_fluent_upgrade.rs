@@ -23,6 +23,7 @@ fn assert_new_tokens_valid(palette: &Palette, label: &str) {
         Token::INFO_SOFT,
         Token::EXPANDER_CONTENT_BG,
         Token::CHROME_SURFACE,
+        Token::SETTINGS_CARD_DIVIDER,
     ] {
         let color = palette.color(token);
         assert!(
@@ -44,6 +45,7 @@ fn new_win11_tokens_are_valid_and_distinct_from_none_across_themes() {
         Token::INFO_SOFT,
         Token::EXPANDER_CONTENT_BG,
         Token::CHROME_SURFACE,
+        Token::SETTINGS_CARD_DIVIDER,
     ];
 
     // 1. 令牌 ID 与 Token::NONE 不冲突、两两唯一且已注册进全局 TOKENS 与名称表。
@@ -75,6 +77,10 @@ fn new_win11_tokens_are_valid_and_distinct_from_none_across_themes() {
         Some("EXPANDER_CONTENT_BG")
     );
     assert_eq!(Token::CHROME_SURFACE.name(), Some("CHROME_SURFACE"));
+    assert_eq!(
+        Token::SETTINGS_CARD_DIVIDER.name(),
+        Some("SETTINGS_CARD_DIVIDER")
+    );
 
     // 2. 在 Win11 明暗调色板、Standard 与全部专业产品预设中均解析为有效非全透明色。
     assert_new_tokens_valid(&win11::dark(), "win11::dark");
@@ -173,6 +179,10 @@ fn standard_dark_switch_thumb_off_is_visible_on_dark_surface() {
 #[expect(deprecated)]
 fn win11_typography_geometry_and_font_size_constants_match_spec() {
     assert!(
+        (typography::geometry::SETTINGS_SIDEBAR_PADDING_X - 12.0).abs() < f32::EPSILON,
+        "SETTINGS_SIDEBAR_PADDING_X must be 12.0"
+    );
+    assert!(
         (typography::geometry::SETTINGS_CARD_STACK_GAP - 3.0).abs() < f32::EPSILON,
         "SETTINGS_CARD_STACK_GAP must be 3.0 (Phase 1 measured)"
     );
@@ -224,4 +234,56 @@ fn win11_typography_geometry_and_font_size_constants_match_spec() {
     assert!(
         (typography::font_size::TITLE - typography::font_size::PAGE_TITLE).abs() < f32::EPSILON
     );
+}
+
+#[test]
+fn settings_card_divider_hits_calibrated_targets_across_all_themes_and_presets() {
+    let to_srgb8 = |v: f32| {
+        let s = if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        (s.clamp(0.0, 1.0) * 255.0).round()
+    };
+
+    for preset in [
+        ProductPreset::Win11,
+        ProductPreset::Standard,
+        ProductPreset::AssetManager,
+        ProductPreset::RenderWorkbench,
+    ] {
+        let set = ThemeSet::for_product(preset, AccentBrand::Blue);
+
+        // Dark（不透明卡片/展开体底板与透明 Mica 档位）均命中 #1D1D1D (29)
+        let dark = set.palette(ThemeKind::Dark);
+        let dark_surface = dark.color(Token::SURFACE);
+        let dark_card = composite_over(dark.color(Token::CARD_BG), dark_surface);
+        let dark_exp = composite_over(dark.color(Token::EXPANDER_CONTENT_BG), dark_surface);
+        let dark_div = dark.color(Token::SETTINGS_CARD_DIVIDER);
+        assert!((to_srgb8(composite_over(dark_div, dark_card).r) - 29.0).abs() <= 1.0);
+        assert!((to_srgb8(composite_over(dark_div, dark_exp).r) - 29.0).abs() <= 1.0);
+
+        let mica = dark.with_transparent_mica_calibration(true);
+        let mica_div = mica.color(Token::SETTINGS_CARD_DIVIDER);
+        assert!(
+            (to_srgb8(composite_over(mica_div, dark_surface).r) - 29.0).abs() <= 1.0,
+            "{preset:?} Mica dark SETTINGS_CARD_DIVIDER must hit #1D1D1D"
+        );
+
+        // Light 命中 #E5E5E5 (229)
+        let light = set.palette(ThemeKind::Light);
+        let light_surface = light.color(Token::SURFACE);
+        let light_card = composite_over(light.color(Token::CARD_BG), light_surface);
+        let light_div = light.color(Token::SETTINGS_CARD_DIVIDER);
+        assert!(
+            (to_srgb8(composite_over(light_div, light_card).r) - 229.0).abs() <= 1.0,
+            "{preset:?} light SETTINGS_CARD_DIVIDER must hit #E5E5E5"
+        );
+
+        // HighContrast 保持不透明高对比可见
+        let hc = set.palette(ThemeKind::HighContrast);
+        let hc_div = hc.color(Token::SETTINGS_CARD_DIVIDER);
+        assert_eq!(hc_div, Color::WHITE);
+    }
 }

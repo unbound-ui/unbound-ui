@@ -117,36 +117,50 @@ fn elide_end<F>(text: &str, chars: &[(usize, char)], max_width: f32, measure: &m
 where
     F: FnMut(&str) -> f32,
 {
+    // 复用单个 String 缓冲，消除二分循环内反复 format! 分配。
+    let mut buf = String::with_capacity(text.len() + ELLIPSIS.len());
     let mut lo = 0usize;
     let mut hi = chars.len();
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        let candidate = format!("{}{ELLIPSIS}", byte_prefix(text, chars, mid));
-        if measure(&candidate) <= max_width {
+        buf.clear();
+        buf.push_str(byte_prefix(text, chars, mid));
+        buf.push_str(ELLIPSIS);
+        if measure(&buf) <= max_width {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    format!("{}{ELLIPSIS}", byte_prefix(text, chars, lo))
+    buf.clear();
+    buf.push_str(byte_prefix(text, chars, lo));
+    buf.push_str(ELLIPSIS);
+    buf
 }
 
 fn elide_start<F>(text: &str, chars: &[(usize, char)], max_width: f32, measure: &mut F) -> String
 where
     F: FnMut(&str) -> f32,
 {
+    // 复用单个 String 缓冲，消除二分循环内反复 format! 分配。
+    let mut buf = String::with_capacity(text.len() + ELLIPSIS.len());
     let mut lo = 0usize;
     let mut hi = chars.len();
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        let candidate = format!("{ELLIPSIS}{}", byte_suffix(text, chars, mid));
-        if measure(&candidate) <= max_width {
+        buf.clear();
+        buf.push_str(ELLIPSIS);
+        buf.push_str(byte_suffix(text, chars, mid));
+        if measure(&buf) <= max_width {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    format!("{ELLIPSIS}{}", byte_suffix(text, chars, lo))
+    buf.clear();
+    buf.push_str(ELLIPSIS);
+    buf.push_str(byte_suffix(text, chars, lo));
+    buf
 }
 
 /// 路径感知的中部省略：若包含路径分隔符（`/` 或 `\`），优先完整保留末段文件名（含扩展名）
@@ -161,6 +175,9 @@ fn elide_middle<F>(
 where
     F: FnMut(&str) -> f32,
 {
+    // 全流程复用单个 String 缓冲，避免各分支与二分循环内重复堆分配。
+    let mut buf = String::with_capacity(text.len() + ELLIPSIS.len());
+
     if let Some(sep_pos) = text.rfind(['/', '\\']) {
         let sep_len = text[sep_pos..].chars().next().map_or(1, char::len_utf8);
         let tail = &text[sep_pos..]; // 含分隔符与完整文件名（如 `\\capture.rdc` 或 `/frame.png`）
@@ -168,48 +185,73 @@ where
         if sep_pos + sep_len < text.len() {
             // 检测盘符或根段（如 `C:\`、`C:/` 或 `/`），宽度允许时完整保留根段避免截断为孤立字母。
             let root_prefix = extract_path_root(head_part);
-            let min_with_root = format!("{root_prefix}{ELLIPSIS}{tail}");
-            let min_with_tail = format!("{ELLIPSIS}{tail}");
-            let head_chars: Vec<(usize, char)> = head_part.char_indices().collect();
-            let root_char_count = root_prefix.chars().count();
-            if !root_prefix.is_empty() && measure(&min_with_root) <= max_width {
-                let mut lo = root_char_count;
-                let mut hi = head_chars.len();
-                while lo < hi {
-                    let mid = lo + (hi - lo).div_ceil(2);
-                    let prefix = byte_prefix(head_part, &head_chars, mid);
-                    let candidate = format!("{prefix}{ELLIPSIS}{tail}");
-                    if measure(&candidate) <= max_width {
-                        lo = mid;
-                    } else {
-                        hi = mid - 1;
-                    }
-                }
-                let prefix = byte_prefix(head_part, &head_chars, lo);
-                return format!("{prefix}{ELLIPSIS}{tail}");
-            }
-            if measure(&min_with_tail) <= max_width {
-                return min_with_tail;
-            }
-            // 文件名本身超宽时，尽量保留完整扩展名（如 `.rdc` / `.png`）避免切碎。
-            if let Some(dot_pos) = tail.rfind('.') {
-                let ext = &tail[dot_pos..];
-                if dot_pos > sep_len && measure(&format!("{ELLIPSIS}{ext}")) <= max_width {
-                    let stem = &tail[sep_len..dot_pos];
-                    let stem_chars: Vec<(usize, char)> = stem.char_indices().collect();
-                    let mut lo = 0usize;
-                    let mut hi = stem_chars.len();
+            if !root_prefix.is_empty() {
+                buf.clear();
+                buf.push_str(root_prefix);
+                buf.push_str(ELLIPSIS);
+                buf.push_str(tail);
+                if measure(&buf) <= max_width {
+                    let head_chars: Vec<(usize, char)> = head_part.char_indices().collect();
+                    let root_char_count = root_prefix.chars().count();
+                    let mut lo = root_char_count;
+                    let mut hi = head_chars.len();
                     while lo < hi {
                         let mid = lo + (hi - lo).div_ceil(2);
-                        let candidate =
-                            format!("{}{ELLIPSIS}{ext}", byte_prefix(stem, &stem_chars, mid));
-                        if measure(&candidate) <= max_width {
+                        let prefix = byte_prefix(head_part, &head_chars, mid);
+                        buf.clear();
+                        buf.push_str(prefix);
+                        buf.push_str(ELLIPSIS);
+                        buf.push_str(tail);
+                        if measure(&buf) <= max_width {
                             lo = mid;
                         } else {
                             hi = mid - 1;
                         }
                     }
-                    return format!("{}{ELLIPSIS}{ext}", byte_prefix(stem, &stem_chars, lo));
+                    let prefix = byte_prefix(head_part, &head_chars, lo);
+                    buf.clear();
+                    buf.push_str(prefix);
+                    buf.push_str(ELLIPSIS);
+                    buf.push_str(tail);
+                    return buf;
+                }
+            }
+            buf.clear();
+            buf.push_str(ELLIPSIS);
+            buf.push_str(tail);
+            if measure(&buf) <= max_width {
+                return buf;
+            }
+            // 文件名本身超宽时，尽量保留完整扩展名（如 `.rdc` / `.png`）避免切碎。
+            if let Some(dot_pos) = tail.rfind('.') {
+                let ext = &tail[dot_pos..];
+                if dot_pos > sep_len {
+                    buf.clear();
+                    buf.push_str(ELLIPSIS);
+                    buf.push_str(ext);
+                    if measure(&buf) <= max_width {
+                        let stem = &tail[sep_len..dot_pos];
+                        let stem_chars: Vec<(usize, char)> = stem.char_indices().collect();
+                        let mut lo = 0usize;
+                        let mut hi = stem_chars.len();
+                        while lo < hi {
+                            let mid = lo + (hi - lo).div_ceil(2);
+                            buf.clear();
+                            buf.push_str(byte_prefix(stem, &stem_chars, mid));
+                            buf.push_str(ELLIPSIS);
+                            buf.push_str(ext);
+                            if measure(&buf) <= max_width {
+                                lo = mid;
+                            } else {
+                                hi = mid - 1;
+                            }
+                        }
+                        buf.clear();
+                        buf.push_str(byte_prefix(stem, &stem_chars, lo));
+                        buf.push_str(ELLIPSIS);
+                        buf.push_str(ext);
+                        return buf;
+                    }
                 }
             }
         }
@@ -222,12 +264,11 @@ where
         let mid = lo + (hi - lo).div_ceil(2);
         let right = mid.div_ceil(2);
         let left = mid - right;
-        let candidate = format!(
-            "{}{ELLIPSIS}{}",
-            byte_prefix(text, chars, left),
-            byte_suffix(text, chars, right)
-        );
-        if measure(&candidate) <= max_width {
+        buf.clear();
+        buf.push_str(byte_prefix(text, chars, left));
+        buf.push_str(ELLIPSIS);
+        buf.push_str(byte_suffix(text, chars, right));
+        if measure(&buf) <= max_width {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -235,11 +276,11 @@ where
     }
     let right = lo.div_ceil(2);
     let left = lo - right;
-    format!(
-        "{}{ELLIPSIS}{}",
-        byte_prefix(text, chars, left),
-        byte_suffix(text, chars, right)
-    )
+    buf.clear();
+    buf.push_str(byte_prefix(text, chars, left));
+    buf.push_str(ELLIPSIS);
+    buf.push_str(byte_suffix(text, chars, right));
+    buf
 }
 
 /// 提取路径前导盘符或根前缀（如 `"C:\\"`、`"C:/"` 或 `"/"`）。

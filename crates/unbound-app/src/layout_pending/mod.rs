@@ -109,8 +109,9 @@ fn measure_text_node(
     match item {
         MeasurableText::Plain(text, style) => {
             let scaled = scale_text_style(style, font_scale);
-            let wrapped = text_engine.wrap(text, &scaled, width);
-            Vec2::new(wrapped.width, wrapped.height)
+            let (_, measured_w, _, measured_h) =
+                text::wrap_plain_text_with_hard_break(text_engine, text, &scaled, width);
+            Vec2::new(measured_w, measured_h)
         }
         MeasurableText::Rich(desc) => {
             let scaled_base = scale_text_style(&desc.effective_base_style(), font_scale);
@@ -314,7 +315,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::OpacityScopeEnd
                     | WidgetSpec::ClipScopeBegin { .. }
                     | WidgetSpec::ClipScopeEnd
-                    | WidgetSpec::ScrollScopeBegin { .. }
+                    | WidgetSpec::ScrollScopeBegin(_)
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::VirtualViewportScopeBegin { .. }
                     | WidgetSpec::VirtualViewportScopeEnd
@@ -352,7 +353,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::OpacityScopeEnd
                     | WidgetSpec::ClipScopeBegin { .. }
                     | WidgetSpec::ClipScopeEnd
-                    | WidgetSpec::ScrollScopeBegin { .. }
+                    | WidgetSpec::ScrollScopeBegin(_)
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::VirtualViewportScopeBegin { .. }
                     | WidgetSpec::VirtualViewportScopeEnd
@@ -422,22 +423,22 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::VideoSurface(..) => self.emit_video_surface(entry, ctx),
                 WidgetSpec::SettingsPreviewCard(..) => self.emit_settings_preview_card(entry, ctx),
-                WidgetSpec::CustomViewport { .. } => self.emit_custom_viewport(entry, ctx),
+                WidgetSpec::CustomViewport(..) => self.emit_custom_viewport(entry, ctx),
                 WidgetSpec::CustomLayoutWidget { .. } => self.emit_custom_layout_widget(entry, ctx),
-                WidgetSpec::TreeView { .. } => self.emit_tree_view(entry, ctx),
+                WidgetSpec::TreeView(..) => self.emit_tree_view(entry, ctx),
                 WidgetSpec::AddressBar { .. } => self.emit_address_bar(entry, ctx),
-                WidgetSpec::ColumnHeaderBar { .. } => self.emit_column_header_bar(entry, ctx),
+                WidgetSpec::ColumnHeaderBar(..) => self.emit_column_header_bar(entry, ctx),
                 WidgetSpec::Dock { .. } => self.emit_dock(entry, ctx),
                 WidgetSpec::Minimap { .. } => self.emit_minimap(entry, ctx),
                 WidgetSpec::TooltipShell { .. } => self.emit_tooltip_shell(entry, ctx),
-                WidgetSpec::ContextMenu { .. } => self.emit_context_menu(entry, ctx),
-                WidgetSpec::CommandPalette { .. } => self.emit_command_palette(entry, ctx),
+                WidgetSpec::ContextMenu(..) => self.emit_context_menu(entry, ctx),
+                WidgetSpec::CommandPalette(..) => self.emit_command_palette(entry, ctx),
                 WidgetSpec::BoxSurface { .. } => self.emit_box_surface(entry, ctx),
                 WidgetSpec::BoxOutline { .. } => self.emit_box_outline(entry, ctx),
                 WidgetSpec::InteractiveHit { .. } => self.emit_interactive_hit(entry, ctx),
                 WidgetSpec::CanvasDrawList { .. } => self.emit_canvas_draw_list(entry, ctx),
                 WidgetSpec::CanvasTileLayer { .. } => self.emit_canvas_tile_layer(entry, ctx),
-                WidgetSpec::ScrollScopeBegin { .. } => self.emit_scroll_scope_begin(entry, ctx),
+                WidgetSpec::ScrollScopeBegin(..) => self.emit_scroll_scope_begin(entry, ctx),
                 WidgetSpec::VirtualViewportScopeBegin { .. } => {
                     self.emit_virtual_viewport_scope_begin(entry, ctx)
                 }

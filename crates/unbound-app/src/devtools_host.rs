@@ -197,6 +197,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 可变访问检查器，供外壳侧接线使用（例如菜单项）。
     pub fn inspector_mut(&mut self) -> &mut Inspector {
+        self.mark(DirtyFlags::PAINT);
         &mut self.inspector
     }
 
@@ -358,6 +359,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 可变访问 UI DevTools 状态机。
     pub fn devtools_state_mut(&mut self) -> &mut unbound_devtools::DevToolsState {
+        self.mark(DirtyFlags::PAINT);
         &mut *self.inspector.devtools_mut()
     }
 
