@@ -831,7 +831,7 @@ pub fn assign_non_overlapping_flyout_tiers(
                 .map_or((ZBand::POPUP_BASE, 0usize), |p| (p.batched_z, p.tier_rank));
             let next_rank = parent_rank.saturating_add(1);
             let max_z = match item.kind {
-                OverlayKind::Tooltip => TOPMOST_SUBBAND_MAX,
+                OverlayKind::Tooltip | OverlayKind::Toast => TOPMOST_SUBBAND_MAX,
                 OverlayKind::Modal => MODAL_SUBBAND_MAX,
                 OverlayKind::Popover | OverlayKind::Menu => POPUP_SUBBAND_MAX,
                 OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
@@ -1087,7 +1087,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                 self.ui.pending.push(PendingWidget {
                     key: effective_scroll_key,
                     node: scroll_node,
-                    spec: WidgetSpec::ScrollScopeBegin {
+                    spec: WidgetSpec::ScrollScopeBegin(Box::new(crate::ScrollScopeBeginSpec {
                         scroll_key: effective_scroll_key,
                         content_node,
                         axis: *axis,
@@ -1097,7 +1097,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                         viewport_depth_z,
                         scrollbar_host_rect: None,
                         scrollbar_host_node: Some(self.flyout_node),
-                    },
+                    })),
                     z_base: self.flyout_z,
                 });
 
@@ -1320,7 +1320,7 @@ impl<'a> ViewBuilder<'a> {
             | OverlayKind::Menu
             | OverlayKind::Popover
             | OverlayKind::WindowOverlay => Some(unbound_input::ScopeId::from_raw(effective_key)),
-            OverlayKind::Tooltip => None,
+            OverlayKind::Tooltip | OverlayKind::Toast => None,
         };
 
         let mut entry = match desc.kind {
@@ -1330,6 +1330,7 @@ impl<'a> ViewBuilder<'a> {
             OverlayKind::Tooltip => {
                 OverlayEntry::tooltip(effective_key, geometry_anchor.unwrap_or(0), initial_bounds)
             }
+            OverlayKind::Toast => OverlayEntry::toast(effective_key, initial_bounds),
             OverlayKind::WindowOverlay => {
                 OverlayEntry::window_overlay(effective_key, initial_bounds)
             }

@@ -8066,7 +8066,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 }
                                 if splash_ctrl.is_active() {
                                     splash_keep_animating = true;
-                                    let is_dark = active_theme == ThemeKind::Dark;
+                                    let is_dark =
+                                        crate::window_host_core::is_dark_window_icon_theme(
+                                            active_theme,
+                                        );
                                     let icon_slot = if is_dark {
                                         ctx.splash_icon_dark_slot.or(ctx.splash_icon_light_slot)
                                     } else {
@@ -8464,7 +8467,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let pointer_local = ctx.pointer;
         let keep_animating = !hid_deferred_window
             && (ctx.runtime.has_active_animations()
-                || report.dirty.needs_rebuild()
+                || ctx.runtime.has_pending_dirty()
                 || before_render_dirty != DirtyFlags::NONE
                 || splash_keep_animating);
         ctx.pacer.set_animating(keep_animating);
@@ -8523,7 +8526,15 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         self.sync_devtools_coordination();
         if let Some(surf) = self.devtools_windows.get_mut(&id) {
-            surf.mark_dirty();
+            let is_perf_panel = self.registry.get(id).is_some_and(|ctx| {
+                ctx.runtime.inspector().devtools().active_panel
+                    == unbound_devtools::DevToolsPanel::Performance
+            });
+            let host_changed =
+                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+            if is_perf_panel || host_changed {
+                surf.mark_dirty_throttled(Instant::now());
+            }
         }
         if !self.drain_deferred_window_closes().is_empty() && self.registry.is_empty() {
             return Flow::Exit;
@@ -9299,6 +9310,119 @@ mod tests {
         assert!(!win_suspended.theme_driver.is_active());
         assert_eq!(win_suspended.theme_driver.target_kind(), ThemeKind::Light);
         assert_eq!(win_suspended.theme_driver.progress(), 1.0);
+    }
+
+    #[test]
+    fn multi_window_high_contrast_transition_with_backdrop_flip_stays_synchronized_and_snaps_suspended()
+     {
+        struct DummyApp;
+        impl Application for DummyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut crate::AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: crate::AppEvent,
+                _ctx: &mut crate::AppContext,
+            ) -> crate::EventOutcome {
+                crate::EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _view: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let cfg = WindowConfig::default();
+        let mut win_a = WindowContext::new(DummyApp, &cfg);
+        let mut win_b = WindowContext::new(DummyApp, &cfg);
+        let mut win_suspended = WindowContext::new(DummyApp, &cfg);
+
+        win_a.theme_driver.set_transparent_backdrop(true);
+        win_b.theme_driver.set_transparent_backdrop(true);
+        win_suspended.theme_driver.set_transparent_backdrop(true);
+
+        // 首帧全部瞬切至 Dark (transparent=true)。
+        assert!(win_a.sync_theme_state_at(0.0, 0.0, false));
+        assert!(win_b.sync_theme_state_at(0.0, 0.0, false));
+        assert!(win_suspended.sync_theme_state_at(0.0, 0.0, false));
+
+        // 第三个窗口进入 Suspended 停绘态。
+        win_suspended.pacer.set_minimized(true);
+        assert!(win_suspended.should_skip_frame_for_throttle());
+
+        // 全局切入 HighContrast，共享触发时钟 1.0。
+        win_a.runtime.set_theme(ThemeKind::HighContrast);
+        win_b.runtime.set_theme(ThemeKind::HighContrast);
+        win_suspended.runtime.set_theme(ThemeKind::HighContrast);
+
+        let _ = win_a.runtime.frame(0.0);
+        assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
+
+        // 第 N 帧起跑并模拟同帧 sync_appearance 关闭透明后景。
+        assert!(win_a.sync_theme_state_at(1.0, 1.0, false));
+        assert!(win_b.sync_theme_state_at(1.0, 1.0, false));
+        win_a.theme_driver.set_transparent_backdrop(false);
+        win_b.theme_driver.set_transparent_backdrop(false);
+
+        // 次帧与中段：所有可见窗口保持平滑过渡且进度与表面色完全一致，零布局重排。
+        assert!(win_a.sync_theme_state_at(1.12, 1.0, false));
+        assert!(win_b.sync_theme_state_at(1.12, 1.0, false));
+        assert_eq!(win_a.runtime.dirty(), crate::DirtyFlags::NONE);
+        assert!(win_a.theme_driver.is_active());
+        assert!(win_b.theme_driver.is_active());
+        assert!((win_a.theme_driver.progress() - win_b.theme_driver.progress()).abs() < 1e-6);
+        assert_eq!(
+            win_a
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            win_b
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE)
+        );
+
+        // Suspended 窗口不唤醒。
+        assert!(!win_suspended.sync_theme_state_at(1.12, 1.0, false));
+        assert!(!win_suspended.theme_driver.is_active());
+
+        // 恢复可见时直接吸附终态 HighContrast。
+        win_suspended.theme_driver.set_transparent_backdrop(false);
+        win_suspended.pacer.set_minimized(false);
+        assert!(!win_suspended.should_skip_frame_for_throttle());
+        assert!(!win_suspended.theme_driver.is_active());
+        assert_eq!(
+            win_suspended.theme_driver.target_kind(),
+            ThemeKind::HighContrast
+        );
+        assert_eq!(win_suspended.theme_driver.progress(), 1.0);
+
+        // 终态收敛后再切回 Dark 并翻转 transparent_backdrop=true，两可见窗依然同步过渡。
+        assert!(win_a.sync_theme_state_at(1.24, 1.0, false));
+        assert!(win_b.sync_theme_state_at(1.24, 1.0, false));
+        assert!(!win_a.theme_driver.is_active());
+        assert!(!win_b.theme_driver.is_active());
+
+        win_a.runtime.set_theme(ThemeKind::Dark);
+        win_b.runtime.set_theme(ThemeKind::Dark);
+        assert!(win_a.sync_theme_state_at(2.0, 2.0, false));
+        assert!(win_b.sync_theme_state_at(2.0, 2.0, false));
+        win_a.theme_driver.set_transparent_backdrop(true);
+        win_b.theme_driver.set_transparent_backdrop(true);
+
+        assert!(win_a.sync_theme_state_at(2.12, 2.0, false));
+        assert!(win_b.sync_theme_state_at(2.12, 2.0, false));
+        assert!(win_a.theme_driver.is_active());
+        assert!(win_b.theme_driver.is_active());
+        assert!((win_a.theme_driver.progress() - win_b.theme_driver.progress()).abs() < 1e-6);
+        assert_eq!(
+            win_a
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE),
+            win_b
+                .theme_driver
+                .lut()
+                .color(unbound_theme::Token::SURFACE)
+        );
     }
 
     #[test]

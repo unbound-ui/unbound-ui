@@ -28,7 +28,7 @@
 
 ## 透明性翻转
 
-实际生效来源在“原生”与“非原生”之间切换、从而需要改变清屏透明度的现象。透明性翻转只允许改变清屏与材质请求，不得改变表面合成方式或重建交换链。
+实际生效来源在“原生”与“非原生”之间切换、从而需要改变清屏透明度的现象（例如切入或切出高对比度主题时挂起或恢复系统后景材质）。透明性翻转只允许在过渡起点 `t = 0` 立即改变清屏透明度与材质请求，不得改变表面合成方式、重建交换链或对清屏透明度做逐帧插值；伴随主题切换时，全量颜色由 240ms Oklab LUT 主题过渡平滑收敛，且后景透明态翻转不得打断进行中的过渡。
 
 ## 构图对齐
 
@@ -334,7 +334,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 ## 主题过渡
 
 **主题过渡（Theme Transition）**：
-在运行期切换深浅色、产品预设或品牌强调色时，通过按帧在 Oklab 空间插值 4 KiB 语义颜色 LUT 并协同双路径后景完成的框架级平滑配色切换，全程不触发布局重算、不重传图元实例，且在首帧、减弱动画与差分采集下强制瞬切。它不是控件局部几何微动画，也不是依赖离屏快照的整帧转场。
+在运行期切换全部主题种类（`Light` / `Dark` / `HighContrast`）、产品预设或品牌强调色时，通过按帧在 Oklab 空间插值 4 KiB 语义颜色 LUT 并协同双路径后景完成的框架级平滑配色切换（默认 240ms）；伴随透明性翻转的高对比度互切在 `t = 0` 立即翻转系统后景偏好与清屏透明度，随后由全量 512 语义令牌 LUT 渐变平滑收敛，且后景透明态校准仅原地更新目标色板而不重置过渡时钟或打断过渡。全程不触发布局重算、不重传图元实例、不新增离屏合成 Pass，且在首帧初始化、设备丢失重建、开启减弱动画与差分采集下强制瞬切。它不是控件局部几何微动画，也不是依赖离屏快照的整帧转场。
 *避免使用*：换肤动画、全屏淡入淡出、主题转场特效
 
 ## 自定义 GPU 离屏渲染与通用视口容器
@@ -1342,8 +1342,8 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 *避免使用*：关闭模态框后立刻裸调隐藏窗口、用固定睡眠延时掩盖交换链残影
 
 **非阻塞 WebView 宿主内核（`WebViewLifecycleState::Creating`）**：
-`unbound-webview` 的纯异步事件驱动宿主状态机：创建宿主立即返回 `Creating` 态句柄并彻底移除生产路径中的嵌套 Win32 消息泵（`pump_messages_until`），期间收到的导航、虚拟主机映射、缩放与可见性命令入队暂存并在 `HostReady` 后按序幂等冲刷，同时通过零耦合 `on_wake` 回调唤醒主循环。
-*避免使用*：在主 UI 线程内用嵌套 `PeekMessageW` 循环同步等待 WebView2 COM 回调、让 `unbound-webview` 反向依赖 `unbound-app`
+`unbound-webview` 的纯异步事件驱动宿主状态机：创建宿主立即返回 `Creating` 态句柄并彻底移除生产路径中的嵌套 Win32 消息泵（`pump_messages_until`），期间收到的状态类与导航类命令经有界尾覆盖队列合并（保留前序 `SetVirtualHostMapping` 顺序）并在 `HostReady` 后按序冲刷，同时通过零耦合 `on_wake` 回调唤醒主循环。其中 `EmbeddedTexture` 模式固定由内部独立托管的专用隐藏宿主 `HWND` 承载 `ICoreWebView2CompositionController` 与视觉树，外部 `parent_hwnd` 仅用于 `ChildWindow` 挂载及模式热切（追加 `WS_CLIPCHILDREN` 后同步触发 `SWP_FRAMECHANGED`）；WGC 回读保留源纹理真实 alpha 通道并在入箱前丢弃全零透明未合成空帧（正常纯黑且 `alpha > 0` 的页面照常输出）；`WebViewViewport` 的 `width` / `height` 统一采用物理像素，由 `scale_factor` 经 `SetRasterizationScale` 控制 CSS 逻辑缩放（`logical = physical / scale_factor`）。
+*避免使用*：在主 UI 线程内用嵌套 `PeekMessageW` 循环同步等待 WebView2 COM 回调、让 `EmbeddedTexture` 直接挂载于外部 Vulkan/DWM 顶层 `parent_hwnd`、在 WGC 回读时强覆写 alpha 为 `0xFF`、让 `unbound-webview` 反向依赖 `unbound-app`
 
 **离屏捕获回读策略（`CaptureReadbackPolicy`）**：
 控制 WGC 离屏捕获在 L1 共享纹理激活时是否仍同步产出 CPU 可消费 RGBA8 帧的显式策略；默认 `AlwaysRgba8` 确保 `take_latest_frame()` 稳定输出有效帧而不会因 L1 激活导致静默白屏，仅在调用方完整接入 Vulkan 外部显存导入时按需切至 `L1ZeroCopyPreferred`。

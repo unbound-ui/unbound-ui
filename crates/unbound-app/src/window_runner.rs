@@ -3848,10 +3848,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
         self.sync_devtools_window_lifecycle();
         if let Some(surf) = self.devtools_window.as_mut() {
-            surf.mark_dirty();
+            let is_perf_panel = self.runtime.inspector().devtools().active_panel
+                == unbound_devtools::DevToolsPanel::Performance;
+            let host_changed =
+                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+            if is_perf_panel || host_changed {
+                surf.mark_dirty_throttled(Instant::now());
+            }
         }
         let keep_animating = !hid_deferred_window
-            && (self.runtime.has_active_animations() || report.dirty.needs_rebuild());
+            && (self.runtime.has_active_animations() || self.runtime.has_pending_dirty());
         state.pacer.set_animating(keep_animating);
 
         // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。

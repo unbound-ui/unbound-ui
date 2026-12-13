@@ -29,10 +29,11 @@ pub mod runtime;
 pub mod signature;
 
 pub use engine::{
-    ActiveJobHandle, ArtifactFetcher, CoordinatorPhase, FullPackageFallback,
-    IncrementalUpdateRequest, JobTerminalState, MirrorArtifactFetcher, StagedUpdateReport,
-    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics, UpdateDownloadLinks,
-    derive_github_release_page_url, version_downloads_dir, version_staging_dir,
+    ActiveJobHandle, ArtifactFetcher, CoordinatorPhase, DEFAULT_MAX_CONCURRENT_FILES,
+    FullPackageFallback, IncrementalUpdateRequest, JobTerminalState, MAX_CONCURRENT_FILES,
+    MirrorArtifactFetcher, StagedUpdateReport, UpdateCheckSummary, UpdateCoordinator,
+    UpdateDeltaMetrics, UpdateDownloadLinks, derive_github_release_page_url, version_downloads_dir,
+    version_staging_dir,
 };
 pub use error::{UpdaterError, UpdaterResult};
 pub use handoff::{
@@ -50,22 +51,23 @@ pub use local_package::{
 };
 pub use network::{
     BUILTIN_GITHUB_MATCH_HOSTS, BUILTIN_GITHUB_MIRROR_ID_PREFIX, BackoffSleeper,
-    DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_MAX_REDIRECTS, DEFAULT_MIRROR_COOLDOWN_SECS,
-    DEFAULT_MIRROR_FAILURE_THRESHOLD, DEFAULT_NETWORK_NAMESPACE, DEFAULT_RETRY_BASE_DELAY_MS,
-    DEFAULT_RETRY_MAX_DELAY_MS, DEFAULT_TIMEOUT_SECS, DetectedSystemProxy, DownloadChunkCallback,
-    ENV_NETWORK_NAMESPACE, ENV_NETWORK_PROFILE_PATH, FORCED_LOOPBACK_NO_PROXY,
-    FileDownloadResponse, HttpDownloadResponse, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS,
-    ManualProxyEndpoint, MirrorHealthRecord, MirrorHealthTier, MirrorHealthTracker,
-    MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult, MirrorRequestOptions, MirrorRuleMode,
-    NETWORK_PROFILE_FILE_NAME, NETWORK_PROFILE_SCHEMA_VERSION, NETWORK_PROFILE_SCHEMA_VERSION_V1,
+    DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_DOWNLOAD_CONNECTIONS, DEFAULT_MAX_REDIRECTS,
+    DEFAULT_MIN_CHUNKED_BYTES, DEFAULT_MIRROR_COOLDOWN_SECS, DEFAULT_MIRROR_FAILURE_THRESHOLD,
+    DEFAULT_NETWORK_NAMESPACE, DEFAULT_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_MAX_DELAY_MS,
+    DEFAULT_TIMEOUT_SECS, DetectedSystemProxy, DownloadChunkCallback, ENV_NETWORK_NAMESPACE,
+    ENV_NETWORK_PROFILE_PATH, FORCED_LOOPBACK_NO_PROXY, FileDownloadResponse, HttpDownloadResponse,
+    MAX_DOWNLOAD_CONNECTIONS, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS, ManualProxyEndpoint,
+    MirrorHealthRecord, MirrorHealthTier, MirrorHealthTracker, MirrorHttpClient, MirrorLatencyBand,
+    MirrorProbeResult, MirrorRequestOptions, MirrorRuleMode, NETWORK_PROFILE_FILE_NAME,
+    NETWORK_PROFILE_SCHEMA_VERSION, NETWORK_PROFILE_SCHEMA_VERSION_V1,
     NETWORK_PROFILE_SCHEMA_VERSION_V2, NetworkProfileMode, NetworkProfileStore, NetworkProxyConfig,
-    ParsedContentRange, ProxyAuth, ProxyMode, ProxyProtocol, ResumableDownloadRequest,
-    ResumablePartMeta, RetryPolicy, RewrittenCandidate, SharedNetworkProfile, UrlMirrorRule,
-    WinInetProxySettings, build_reqwest_client, build_rewrite_candidates,
-    build_rewrite_candidates_with_health, build_rewrite_candidates_with_health_at,
-    detect_system_proxy, is_loopback_host, is_same_origin, parse_content_range,
-    parse_retry_after_header, parse_wininet_proxy_settings, part_file_path, part_meta_path,
-    redact_proxy_url, resolve_shared_profile_path, sort_rules_by_latency,
+    ParsedContentRange, ProxyAuth, ProxyMode, ProxyProtocol, ResumableChunkMeta,
+    ResumableDownloadRequest, ResumablePartMeta, RetryPolicy, RewrittenCandidate,
+    SharedNetworkProfile, UrlMirrorRule, WinInetProxySettings, build_reqwest_client,
+    build_rewrite_candidates, build_rewrite_candidates_with_health,
+    build_rewrite_candidates_with_health_at, detect_system_proxy, is_loopback_host, is_same_origin,
+    parse_content_range, parse_retry_after_header, parse_wininet_proxy_settings, part_file_path,
+    part_meta_path, redact_proxy_url, resolve_shared_profile_path, sort_rules_by_latency,
     strip_sensitive_auth_headers, write_file_atomic_private,
 };
 pub use progress::{

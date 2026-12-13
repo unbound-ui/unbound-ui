@@ -123,7 +123,7 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 发射由文本引擎测量的自动换行段落。
+    /// 发射由文本引擎测量的自动换行段落（含超长无空格串硬断行兜底）。
     #[inline(never)]
     pub(super) fn emit_text(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::Text { text, style, color } = &entry.spec else {
@@ -140,43 +140,40 @@ impl<A: Application> AppRuntime<A> {
         };
         if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
             let scaled_style = scale_text_style(style, self.ctx.font_scale());
-            let wrapped = text_ctx
-                .engine
-                .wrap(text, &scaled_style, rect.width().max(1.0));
-            let line_h = wrapped.line_height.max(scaled_style.font_size * 1.3);
+            let (lines, _, line_h, _) = wrap_plain_text_with_hard_break(
+                text_ctx.engine,
+                text,
+                &scaled_style,
+                rect.width().max(1.0),
+            );
             let mut primitives = Vec::new();
             let mut payloads = Vec::new();
             let z = entry.z_base.saturating_add(705);
-            for (idx, line) in wrapped.lines.iter().enumerate() {
-                let start = (line.start as usize).min(text.len());
-                let end = (line.end as usize).min(text.len()).max(start);
-                if let Some(slice) = text.get(start..end) {
-                    let trimmed = slice.trim_end_matches(['\r', '\n']);
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let line_r = Rect::new(
-                        rect.origin.x,
-                        rect.origin.y + idx as f32 * line_h,
-                        rect.width(),
-                        line_h,
-                    );
-                    let quads = text_ctx.shape_line(
-                        trimmed,
-                        line_r,
-                        scaled_style.font_size,
-                        scaled_style.weight,
-                        unbound_widgets::AlignX::Left,
-                        unbound_widgets::AlignY::Middle,
-                    );
-                    unbound_widgets::primitive::glyphs(
-                        &quads,
-                        *color,
-                        z,
-                        &mut primitives,
-                        &mut payloads,
-                    );
+            for (idx, line) in lines.iter().enumerate() {
+                if line.is_empty() {
+                    continue;
                 }
+                let line_r = Rect::new(
+                    rect.origin.x,
+                    rect.origin.y + idx as f32 * line_h,
+                    rect.width(),
+                    line_h,
+                );
+                let quads = text_ctx.shape_line(
+                    line,
+                    line_r,
+                    scaled_style.font_size,
+                    scaled_style.weight,
+                    unbound_widgets::AlignX::Left,
+                    unbound_widgets::AlignY::Middle,
+                );
+                unbound_widgets::primitive::glyphs(
+                    &quads,
+                    *color,
+                    z,
+                    &mut primitives,
+                    &mut payloads,
+                );
             }
             push_resolved_widget_output(
                 &mut self.collector,
@@ -193,6 +190,173 @@ impl<A: Application> AppRuntime<A> {
                 &mut text_ctx,
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+            );
+        }
+    }
+}
+
+/// 使用 `TextEngine` 测量单行文本的逻辑像素宽度（取 `shape` 与 `shape_laid_out` 较大值）。
+fn measure_engine_line_width(
+    text_engine: &mut unbound_text::TextEngine,
+    text: &str,
+    style: &unbound_text::TextStyle,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let shape_w = text_engine.shape(text, style).width;
+    let laid_out_w = text_engine
+        .shape_laid_out(text, style)
+        .map_or(0.0, |shaped| shaped.width);
+    shape_w.max(laid_out_w)
+}
+
+/// 对超出 `max_width` 的单个无空格超长片段执行 UTF-8 字符边界二分硬断行。
+///
+/// 与 `dialogs::hard_break_segment` 保持一致：确保每个产出子行逻辑宽度不超过 `max_width`
+/// （当 `max_width` 小于单个字形宽度时至少前进 1 个 `char`，避免死循环）。
+fn hard_break_segment_with_engine(
+    text_engine: &mut unbound_text::TextEngine,
+    segment: &str,
+    style: &unbound_text::TextStyle,
+    max_width: f32,
+    out: &mut Vec<String>,
+) {
+    let mut rest = segment;
+    while !rest.is_empty() {
+        if measure_engine_line_width(text_engine, rest, style) <= max_width {
+            out.push(rest.to_owned());
+            break;
+        }
+        let mut boundaries: Vec<usize> = rest
+            .char_indices()
+            .skip(1)
+            .map(|(byte_idx, _)| byte_idx)
+            .collect();
+        boundaries.push(rest.len());
+
+        let mut low = 0usize;
+        let mut high = boundaries.len();
+        let mut best = 1usize;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let count = mid + 1;
+            let end_byte = boundaries[mid];
+            let candidate = &rest[..end_byte];
+            if measure_engine_line_width(text_engine, candidate, style) <= max_width {
+                best = count;
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let cut_byte = boundaries[best - 1];
+        out.push(rest[..cut_byte].to_owned());
+        rest = &rest[cut_byte..];
+    }
+}
+
+/// 对 `WidgetSpec::Text` 多行段落执行自然折行与超长无空格串硬断行兜底。
+///
+/// 返回 `(折行文本列表, 测量宽度, 行高, 总高度)`，由布局测量与图元发射共用，
+/// 确保超长 URL/路径在两阶段均严格约束在容器宽度之内；常规未超宽段落直接保留
+/// `TextEngine::wrap` 原始宽高，避免影响既有布局基线。
+pub(super) fn wrap_plain_text_with_hard_break(
+    text_engine: &mut unbound_text::TextEngine,
+    text: &str,
+    style: &unbound_text::TextStyle,
+    max_width: f32,
+) -> (Vec<String>, f32, f32, f32) {
+    let limit = if max_width.is_finite() && max_width > 1.0 {
+        max_width
+    } else {
+        1.0
+    };
+    let wrapped = text_engine.wrap(text, style, limit);
+    let line_h = wrapped.line_height.max(style.font_size * 1.3);
+    if text.is_empty() {
+        return (Vec::new(), 0.0, line_h, wrapped.height);
+    }
+
+    let mut lines = Vec::with_capacity(wrapped.lines.len().max(1));
+    let mut needs_hard_break = false;
+    if wrapped.lines.is_empty() {
+        needs_hard_break = true;
+        hard_break_segment_with_engine(text_engine, text, style, limit, &mut lines);
+    } else {
+        for line in &wrapped.lines {
+            let start = (line.start as usize).min(text.len());
+            let end = (line.end as usize).min(text.len()).max(start);
+            let Some(slice) = text.get(start..end) else {
+                continue;
+            };
+            let trimmed = slice.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                lines.push(String::new());
+                continue;
+            }
+            if line.width > limit || measure_engine_line_width(text_engine, trimmed, style) > limit
+            {
+                needs_hard_break = true;
+                hard_break_segment_with_engine(text_engine, trimmed, style, limit, &mut lines);
+            } else {
+                lines.push(trimmed.to_owned());
+            }
+        }
+    }
+
+    if !needs_hard_break {
+        return (lines, wrapped.width, line_h, wrapped.height);
+    }
+
+    let mut max_line_w = 0.0_f32;
+    for line in &lines {
+        if !line.is_empty() {
+            let w = measure_engine_line_width(text_engine, line, style);
+            if w > max_line_w {
+                max_line_w = w;
+            }
+        }
+    }
+    let total_h = (lines.len().max(1) as f32) * line_h;
+    (lines, max_line_w.min(limit), line_h, total_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{measure_engine_line_width, wrap_plain_text_with_hard_break};
+    use unbound_text::{TextEngine, TextStyle};
+
+    #[test]
+    fn wrap_plain_text_hard_breaks_long_spaceless_url_within_limit() {
+        let mut engine = TextEngine::new();
+        let style = TextStyle::sized(14.0);
+        let url = "https://example.com/very/long/unbroken/path/segment/with/query?token=abcdef0123456789abcdef0123456789";
+        let limit = 160.0;
+
+        let (lines, measured_w, line_h, measured_h) =
+            wrap_plain_text_with_hard_break(&mut engine, url, &style, limit);
+
+        assert!(
+            lines.len() >= 2,
+            "long spaceless URL must hard-break into multiple lines, got {lines:?}"
+        );
+        assert!(
+            measured_w <= limit + 0.5,
+            "measured width {measured_w} must not exceed limit {limit}"
+        );
+        assert!(
+            (measured_h - lines.len() as f32 * line_h).abs() < 1e-3,
+            "measured height {measured_h} must match {} * {line_h}",
+            lines.len()
+        );
+        let rejoined: String = lines.concat();
+        assert_eq!(rejoined, url, "hard break must preserve all characters");
+        for line in &lines {
+            let w = measure_engine_line_width(&mut engine, line, &style);
+            assert!(
+                w <= limit + 0.5 || line.chars().count() == 1,
+                "line {line:?} width {w} exceeds limit {limit}"
             );
         }
     }

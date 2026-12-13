@@ -215,6 +215,15 @@ enum ClusterResolution {
     Fallback { force_cosmic: bool },
 }
 
+/// 批量解析字形前按 `shaped.faces` 一次性预解析的字体面元数据。
+#[derive(Copy, Clone)]
+struct ResolvedFaceMeta {
+    face: fontdb::ID,
+    face_id: u32,
+    is_color: bool,
+    effective_weight: u16,
+}
+
 /// 光栅化并缓存字形，维护其在图集中的驻留状态。
 pub struct GlyphCache {
     settings: TextRenderSettings,
@@ -263,6 +272,12 @@ pub struct GlyphCache {
     /// 在 DirectWrite 光栅化与图集缓存键中必须锁定 `fontdb` 选中的字重，防止切换到
     /// 另一个静态字体文件引发跨文件 `glyph_id` 错配。
     face_is_variable: FxHashMap<fontdb::ID, bool>,
+    /// 按 `fontdb::ID` 懒缓存该字体面是否为彩色字体，避免非彩色字体每字形重复查询 DirectWrite 与克隆族名。
+    face_is_color: FxHashMap<fontdb::ID, bool>,
+    /// 按 `(fontdb::ID, requested_weight)` 懒缓存有效光栅化字重，消除每字形 `fontdb` 查询。
+    face_effective_weight: FxHashMap<(fontdb::ID, u16), u16>,
+    /// 最近一次同步的 `TextEngine` 字体库代际号，代际变化时自动失效字体面属性缓存。
+    cached_font_epoch: Option<u64>,
     /// 自上次排空以来被图集淘汰的键。
     ///
     /// 图集会回收被淘汰字形的矩形区域，仍指向该区域的缓存条目将采样到
@@ -376,6 +391,9 @@ impl GlyphCache {
             faces: Vec::new(),
             face_index: FxHashMap::default(),
             face_is_variable: FxHashMap::default(),
+            face_is_color: FxHashMap::default(),
+            face_effective_weight: FxHashMap::default(),
+            cached_font_epoch: None,
             evicted: Vec::new(),
             misses: 0,
             hits: 0,
@@ -534,6 +552,7 @@ impl GlyphCache {
         }
         self.backend = backend;
         self.settings.raster_backend = backend;
+        self.face_is_color.clear();
     }
 
     /// 应用新设置，执行字段级差异比对并按三档执行失效。
@@ -597,20 +616,75 @@ impl GlyphCache {
         is_var
     }
 
-    /// 计算指定字体面在 DirectWrite 与图集缓存中应使用的有效字重。
+    /// 同步 `TextEngine` 字体库代际；当字体库发生全量合并或内存注入时清理字体面属性缓存。
+    #[inline]
+    fn sync_font_epoch(&mut self, engine: &TextEngine) {
+        let epoch = engine.font_epoch();
+        if self.cached_font_epoch != Some(epoch) {
+            self.face_is_variable.clear();
+            self.face_is_color.clear();
+            self.face_effective_weight.clear();
+            self.cached_font_epoch = Some(epoch);
+        }
+    }
+
+    /// 懒检测指定字体面是否为彩色字体，按 `fontdb::ID` 缓存结果。
+    fn is_color_face(
+        &mut self,
+        engine: &mut TextEngine,
+        face: fontdb::ID,
+        effective_weight: u16,
+        italic: bool,
+    ) -> bool {
+        if let Some(&cached) = self.face_is_color.get(&face) {
+            return cached;
+        }
+        #[cfg(all(windows, feature = "backend-directwrite"))]
+        let is_color = {
+            let face_key = engine.font_system_mut().db().face(face).and_then(|info| {
+                let family = info.families.first()?;
+                Some(crate::directwrite::FaceKey {
+                    family: family.0.clone(),
+                    weight: effective_weight,
+                    italic: italic
+                        || matches!(info.style, fontdb::Style::Italic | fontdb::Style::Oblique),
+                })
+            });
+            face_key.is_some_and(|key| {
+                self.directwrite
+                    .as_mut()
+                    .is_some_and(|dw| dw.is_color_face(&key))
+            })
+        };
+        #[cfg(not(all(windows, feature = "backend-directwrite")))]
+        let is_color = {
+            let _ = (engine, effective_weight, italic);
+            false
+        };
+        self.face_is_color.insert(face, is_color);
+        is_color
+    }
+
+    /// 计算指定字体面在 DirectWrite 与图集缓存中应使用的有效字重，按 `(fontdb::ID, requested_weight)` 缓存。
     fn effective_face_weight(
         &mut self,
         engine: &mut TextEngine,
         face: fontdb::ID,
         requested_weight: u16,
     ) -> u16 {
+        if let Some(&cached) = self.face_effective_weight.get(&(face, requested_weight)) {
+            return cached;
+        }
         let is_variable = self.is_variable_face(engine, face);
         let face_weight = engine
             .font_system_mut()
             .db()
             .face(face)
             .map_or(0, |info| info.weight.0);
-        resolve_directwrite_face_weight(face_weight, requested_weight, is_variable)
+        let effective = resolve_directwrite_face_weight(face_weight, requested_weight, is_variable);
+        self.face_effective_weight
+            .insert((face, requested_weight), effective);
+        effective
     }
 
     /// 推进图集淘汰时钟。
@@ -733,11 +807,33 @@ impl GlyphCache {
         weight: u16,
         italic: bool,
     ) -> Option<ResolvedGlyph> {
+        self.sync_font_epoch(engine);
+        let face_id = self.face_id(face);
+        let effective_weight = self.effective_face_weight(engine, face, weight);
+        let face_meta = ResolvedFaceMeta {
+            face,
+            face_id,
+            is_color: false,
+            effective_weight,
+        };
+        self.resolve_with_face_meta(engine, glyph, face_meta, pen, italic)
+    }
+
+    /// 使用预解析的字体面元数据解析单个字形，消除热循环内重复哈希与 `fontdb` 查询。
+    fn resolve_with_face_meta(
+        &mut self,
+        engine: &mut TextEngine,
+        glyph: &PositionedGlyph,
+        face_meta: ResolvedFaceMeta,
+        pen: Vec2,
+        italic: bool,
+    ) -> Option<ResolvedGlyph> {
+        let face = face_meta.face;
         let mode = self.settings.phase_mode;
         let phase = mode.quantize_x(pen.x).1;
         let sdf_mode = self.use_sdf;
-        let face_index = u64::from(self.face_id(face));
-        let effective_weight = self.effective_face_weight(engine, face, weight);
+        let face_index = u64::from(face_meta.face_id);
+        let effective_weight = face_meta.effective_weight;
         // 光栅化字重必须与文本段塑形时使用的字重一致。此前在此叠加“光学”
         // 补偿导致小号标签比其排版步进更粗，且 18 px 处的阶跃造成字号变化时
         // 字重突变。
@@ -820,7 +916,17 @@ impl GlyphCache {
 
         #[cfg(not(feature = "backend-swash"))]
         {
-            let _ = (face, glyph, phase, mode, italic, weight, key, sdf_mode);
+            let _ = (
+                engine,
+                face,
+                glyph,
+                phase,
+                mode,
+                italic,
+                effective_weight,
+                key,
+                sdf_mode,
+            );
             self.record_fallback("Swash backend is not compiled in");
             None
         }
@@ -995,6 +1101,7 @@ impl GlyphCache {
         italic: bool,
         weight: u16,
     ) -> Option<crate::directwrite::RasterizedGlyph> {
+        self.sync_font_epoch(engine);
         self.directwrite.as_ref()?;
         let effective_weight = self.effective_face_weight(engine, face, weight);
         let key = {
@@ -1190,8 +1297,7 @@ impl GlyphCache {
         &mut self,
         engine: &mut TextEngine,
         glyphs: &[PositionedGlyph],
-        face: fontdb::ID,
-        weight: u16,
+        face_meta: ResolvedFaceMeta,
         italic: bool,
     ) -> ClusterResolution {
         use crate::composite::{ColorLayer, CompositeOutcome, LayerColor, cluster_hash};
@@ -1201,9 +1307,27 @@ impl GlyphCache {
         let Some(first) = glyphs.first().copied() else {
             return ClusterResolution::NotColor;
         };
-        let effective_weight = self.effective_face_weight(engine, face, weight);
+        let ids: Vec<u16> = glyphs.iter().map(|g| g.glyph_id).collect();
+        let atlas_key = GlyphKey::styled_with_mode(
+            first.glyph_id,
+            first.font_size,
+            0,
+            false,
+            u64::from(face_meta.face_id),
+            face_meta.effective_weight,
+            italic,
+            PhaseMode::One,
+            crate::settings::EmojiPresentation::Color as u8,
+            self.settings.palette_index,
+        )
+        .with_cluster(cluster_hash(&ids));
+
+        if let Some(hit) = self.cached(&atlas_key) {
+            return ClusterResolution::Rendered(hit);
+        }
+
         let face_key = {
-            let Some(info) = engine.font_system_mut().db().face(face) else {
+            let Some(info) = engine.font_system_mut().db().face(face_meta.face) else {
                 return ClusterResolution::NotColor;
             };
             let Some(family) = info.families.first() else {
@@ -1211,7 +1335,7 @@ impl GlyphCache {
             };
             crate::directwrite::FaceKey {
                 family: family.0.clone(),
-                weight: effective_weight,
+                weight: face_meta.effective_weight,
                 italic: italic
                     || matches!(info.style, fontdb::Style::Italic | fontdb::Style::Oblique),
             }
@@ -1222,26 +1346,6 @@ impl GlyphCache {
             .is_some_and(|dw| dw.is_color_face(&face_key))
         {
             return ClusterResolution::NotColor;
-        }
-
-        let face_index = self.face_id(face);
-        let ids: Vec<u16> = glyphs.iter().map(|g| g.glyph_id).collect();
-        let atlas_key = GlyphKey::styled_with_mode(
-            first.glyph_id,
-            first.font_size,
-            0,
-            false,
-            u64::from(face_index),
-            effective_weight,
-            italic,
-            PhaseMode::One,
-            crate::settings::EmojiPresentation::Color as u8,
-            self.settings.palette_index,
-        )
-        .with_cluster(cluster_hash(&ids));
-
-        if let Some(hit) = self.cached(&atlas_key) {
-            return ClusterResolution::Rendered(hit);
         }
 
         // DWrite 的 run 用「步进 + 偏移」定位，这里把塑形结果的绝对坐标
@@ -1360,8 +1464,7 @@ impl GlyphCache {
         &mut self,
         _engine: &mut TextEngine,
         _glyphs: &[PositionedGlyph],
-        _face: fontdb::ID,
-        _weight: u16,
+        _face_meta: ResolvedFaceMeta,
         _italic: bool,
     ) -> ClusterResolution {
         ClusterResolution::NotColor
@@ -1379,23 +1482,74 @@ impl GlyphCache {
         weight: u16,
         italic: bool,
     ) -> Vec<GlyphQuad> {
+        self.sync_font_epoch(engine);
         let mut out = Vec::with_capacity(shaped.glyphs.len());
+        if shaped.glyphs.is_empty() {
+            return out;
+        }
         let mode = self.settings.phase_mode;
+        let color_enabled = self.color_cluster_enabled();
+        let mut resolved_faces: Vec<ResolvedFaceMeta> = Vec::with_capacity(shaped.faces.len());
+        let mut any_color_face = false;
+        for &face in &shaped.faces {
+            let face_id = self.face_id(face);
+            let effective_weight = self.effective_face_weight(engine, face, weight);
+            let is_color =
+                color_enabled && self.is_color_face(engine, face, effective_weight, italic);
+            any_color_face |= is_color;
+            resolved_faces.push(ResolvedFaceMeta {
+                face,
+                face_id,
+                is_color,
+                effective_weight,
+            });
+        }
+
+        // 无彩色字体面时走单层线性快路径：跳过簇切分与彩色合成检查，彻底零堆分配。
+        if !any_color_face {
+            for g in &shaped.glyphs {
+                let Some(meta) = resolved_faces.get(g.face_index as usize).copied() else {
+                    continue;
+                };
+                let pen = origin + Vec2::new(g.x, g.y);
+                if let Some(resolved) = self.resolve_with_face_meta(engine, g, meta, pen, italic) {
+                    if resolved.size.x <= 0.0 || resolved.size.y <= 0.0 {
+                        continue;
+                    }
+                    let (base_x, phase) = mode.quantize_x(pen.x);
+                    out.push(GlyphQuad {
+                        rect: Rect::new(
+                            base_x + resolved.bearing.x,
+                            pen.y.round() + resolved.bearing.y,
+                            resolved.size.x,
+                            resolved.size.y,
+                        ),
+                        uv: resolved.slot.uv,
+                        layer: resolved.slot.layer.saturating_add(self.atlas.base_layer()),
+                        color: resolved.color,
+                        msdf: resolved.msdf,
+                        phase,
+                    });
+                }
+            }
+            return out;
+        }
+
         for range in cluster_ranges(&shaped.glyphs) {
             let group = &shaped.glyphs[range];
             let Some(first) = group.first() else {
                 continue;
             };
-            let Some(face) = shaped.faces.get(first.face_index as usize).copied() else {
+            let Some(first_meta) = resolved_faces.get(first.face_index as usize).copied() else {
                 continue;
             };
             let pen = origin + Vec2::new(first.x, first.y);
             let backend_before_fallback = self.settings.emoji_backend;
             let mut force_cosmic = false;
 
-            // 彩色簇先试一次层合成：成功则整簇只发一个四边形。
-            if self.color_cluster_enabled() {
-                match self.resolve_color_cluster(engine, group, face, weight, italic) {
+            // 仅彩色字体面触发彩色簇层合成：成功则整簇只发一个四边形。
+            if first_meta.is_color {
+                match self.resolve_color_cluster(engine, group, first_meta, italic) {
                     ClusterResolution::Rendered(resolved) => {
                         if resolved.size.x > 0.0 && resolved.size.y > 0.0 {
                             out.push(GlyphQuad {
@@ -1426,11 +1580,11 @@ impl GlyphCache {
                 self.settings.emoji_backend = crate::settings::EmojiBackend::Cosmic;
             }
             for g in group {
-                let Some(face) = shaped.faces.get(g.face_index as usize).copied() else {
+                let Some(meta) = resolved_faces.get(g.face_index as usize).copied() else {
                     continue;
                 };
                 let pen = origin + Vec2::new(g.x, g.y);
-                if let Some(resolved) = self.resolve(engine, g, face, pen, weight, italic) {
+                if let Some(resolved) = self.resolve_with_face_meta(engine, g, meta, pen, italic) {
                     if resolved.size.x <= 0.0 || resolved.size.y <= 0.0 {
                         continue;
                     }
@@ -1456,8 +1610,8 @@ impl GlyphCache {
         out
     }
 
-    /// Rasterize a rich shaped line and return `(cluster_byte_offset, GlyphQuad)` pairs,
-    /// resolving per-span `weight` and `italic` attributes for each glyph cluster.
+    /// 光栅化富文本塑形结果并返回 `(cluster_byte_offset, GlyphQuad)` 列表，
+    /// 按每个字形簇解析所属片段的字重与斜体属性。
     pub fn quads_for_spans(
         &mut self,
         engine: &mut TextEngine,
@@ -1467,14 +1621,33 @@ impl GlyphCache {
         base_weight: u16,
         base_italic: bool,
     ) -> Vec<(u32, GlyphQuad)> {
+        self.sync_font_epoch(engine);
         let mut out = Vec::with_capacity(shaped.glyphs.len());
+        if shaped.glyphs.is_empty() {
+            return out;
+        }
         let mode = self.settings.phase_mode;
+        let color_enabled = self.color_cluster_enabled();
+        let mut resolved_faces: Vec<ResolvedFaceMeta> = Vec::with_capacity(shaped.faces.len());
+        for &face in &shaped.faces {
+            let face_id = self.face_id(face);
+            let effective_weight = self.effective_face_weight(engine, face, base_weight);
+            let is_color =
+                color_enabled && self.is_color_face(engine, face, effective_weight, base_italic);
+            resolved_faces.push(ResolvedFaceMeta {
+                face,
+                face_id,
+                is_color,
+                effective_weight,
+            });
+        }
+
         for range in cluster_ranges(&shaped.glyphs) {
             let group = &shaped.glyphs[range];
             let Some(first) = group.first() else {
                 continue;
             };
-            let Some(face) = shaped.faces.get(first.face_index as usize).copied() else {
+            let Some(first_meta) = resolved_faces.get(first.face_index as usize).copied() else {
                 continue;
             };
             let cluster = first.cluster;
@@ -1488,8 +1661,20 @@ impl GlyphCache {
             let backend_before_fallback = self.settings.emoji_backend;
             let mut force_cosmic = false;
 
-            if self.color_cluster_enabled() {
-                match self.resolve_color_cluster(engine, group, face, weight, italic) {
+            if first_meta.is_color {
+                let cluster_meta = if weight == base_weight {
+                    first_meta
+                } else {
+                    ResolvedFaceMeta {
+                        effective_weight: self.effective_face_weight(
+                            engine,
+                            first_meta.face,
+                            weight,
+                        ),
+                        ..first_meta
+                    }
+                };
+                match self.resolve_color_cluster(engine, group, cluster_meta, italic) {
                     ClusterResolution::Rendered(resolved) => {
                         if resolved.size.x > 0.0 && resolved.size.y > 0.0 {
                             out.push((
@@ -1525,11 +1710,21 @@ impl GlyphCache {
                 self.settings.emoji_backend = crate::settings::EmojiBackend::Cosmic;
             }
             for g in group {
-                let Some(face) = shaped.faces.get(g.face_index as usize).copied() else {
+                let Some(meta) = resolved_faces.get(g.face_index as usize).copied() else {
                     continue;
                 };
+                let glyph_meta = if weight == base_weight {
+                    meta
+                } else {
+                    ResolvedFaceMeta {
+                        effective_weight: self.effective_face_weight(engine, meta.face, weight),
+                        ..meta
+                    }
+                };
                 let pen = origin + Vec2::new(g.x, g.y);
-                if let Some(resolved) = self.resolve(engine, g, face, pen, weight, italic) {
+                if let Some(resolved) =
+                    self.resolve_with_face_meta(engine, g, glyph_meta, pen, italic)
+                {
                     if resolved.size.x <= 0.0 || resolved.size.y <= 0.0 {
                         continue;
                     }
@@ -1576,6 +1771,10 @@ impl GlyphCache {
         self.resolved.clear();
         self.atlas.clear();
         self.updates.clear();
+        self.face_is_variable.clear();
+        self.face_is_color.clear();
+        self.face_effective_weight.clear();
+        self.cached_font_epoch = None;
         // 字体索引保持有效：图集仅清除了纹素数据。
     }
 
@@ -2270,9 +2469,13 @@ mod tests {
         let shaped = e.shape("abc", &TextStyle::sized(16.0));
         cache.quads_for(&mut e, &shaped, Vec2::ZERO, 400, false);
         assert!(cache.resident_glyphs() > 0);
+        assert!(!cache.face_effective_weight.is_empty());
         cache.clear();
         assert_eq!(cache.resident_glyphs(), 0);
         assert_eq!(cache.atlas_memory_bytes(), 0);
+        assert!(cache.face_effective_weight.is_empty());
+        assert!(cache.face_is_color.is_empty());
+        assert!(cache.face_is_variable.is_empty());
     }
 
     #[test]

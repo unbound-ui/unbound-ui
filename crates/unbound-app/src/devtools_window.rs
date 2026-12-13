@@ -28,6 +28,8 @@ pub const DEVTOOLS_WINDOW_DEFAULT_HEIGHT: u32 = 640;
 pub const DEVTOOLS_WINDOW_MIN_WIDTH: u32 = 480;
 /// 独立 DevTools 窗口最小逻辑高度。
 pub const DEVTOOLS_WINDOW_MIN_HEIGHT: u32 = 360;
+/// 独立 DevTools 窗口宿主帧同步最小节流间隔（约 30Hz，避免宿主每帧强迫同主线程双交换链渲染）。
+const DEVTOOLS_HOST_SYNC_THROTTLE: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// 构造 Chrome 风格独立 DevTools 原生窗口的标准配置（启用系统原生标题栏装饰与自由缩放）。
 #[must_use]
@@ -81,6 +83,8 @@ pub struct DevToolsWindowSurface {
     focus: unbound_input::FocusManager,
     /// 最近一次同步至独立 DevTools 窗口的平台 IME 开关状态。
     ime_allowed: Option<bool>,
+    /// 最近一次被动宿主帧同步标脏或呈现完成的时间戳（用于 30Hz 节流）。
+    last_host_sync_at: Option<std::time::Instant>,
     /// 是否需要重绘独立 DevTools 窗口。
     pub dirty: bool,
 }
@@ -179,6 +183,7 @@ impl DevToolsWindowSurface {
             },
             focus: unbound_input::FocusManager::default(),
             ime_allowed: None,
+            last_host_sync_at: None,
             dirty: true,
         })
     }
@@ -240,6 +245,25 @@ impl DevToolsWindowSurface {
     /// 标记独立 DevTools 窗口需要重绘。
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    /// 按最小节流间隔（`33ms` / ~30Hz）标记独立 DevTools 窗口需要重绘。
+    ///
+    /// 用于宿主窗口每帧渲染后的被动同步，避免宿主高刷每帧强迫同主线程双交换链渲染；
+    /// 独立窗口自身交互仍直接调用无节流的 [`Self::mark_dirty`]。
+    pub fn mark_dirty_throttled(&mut self, now: std::time::Instant) -> bool {
+        if self.dirty {
+            return false;
+        }
+        if self
+            .last_host_sync_at
+            .is_some_and(|last| now.duration_since(last) < DEVTOOLS_HOST_SYNC_THROTTLE)
+        {
+            return false;
+        }
+        self.last_host_sync_at = Some(now);
+        self.dirty = true;
+        true
     }
 
     /// 同步独立 DevTools 窗口的激活态（保留逻辑焦点，绝不 `blur()`）。
@@ -409,11 +433,13 @@ impl DevToolsWindowSurface {
                 ) {
                     Ok(unbound_gpu::surface::PresentOutcome::Optimal) => {
                         self.dirty = false;
+                        self.last_host_sync_at = Some(std::time::Instant::now());
                         Ok(())
                     }
                     Ok(unbound_gpu::surface::PresentOutcome::Recreate) => {
                         self.swapchain_dirty = true;
                         self.dirty = false;
+                        self.last_host_sync_at = Some(std::time::Instant::now());
                         Ok(())
                     }
                     Err(err) => {
