@@ -1,4 +1,4 @@
-# ADR-0069：多窗 GPU 设备丢失恢复熔断与非 Panic 运行期故障报告
+# ADR-0102：多窗 GPU 设备丢失恢复熔断与非 Panic 运行期故障报告
 
 - **Status**: accepted
 - **Relates to**: ADR-0068（Opt-in 崩溃诊断报告与框架边界）

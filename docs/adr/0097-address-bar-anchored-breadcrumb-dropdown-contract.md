@@ -1,4 +1,4 @@
-# ADR-0056：AddressBar 内置锚定式面包屑下拉浮层契约
+# ADR-0097：AddressBar 内置锚定式面包屑下拉浮层契约
 
 - **状态**：已采纳
 - **关联**：ADR-0024（双模 `AddressBar` 契约）
