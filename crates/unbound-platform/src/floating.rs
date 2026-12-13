@@ -19,6 +19,8 @@ pub struct FloatingLiveSync {
     pub outer_rect: Option<ScreenRect>,
     /// 可选系统级真全屏切换目标。
     pub fullscreen: Option<bool>,
+    /// 同步后立即唤醒目标窗口重绘（即使显隐与外框均未变化，如已打开托盘菜单的外观/主题热更新）。
+    pub request_redraw: bool,
 }
 
 /// 窗口在平台层的语义角色。

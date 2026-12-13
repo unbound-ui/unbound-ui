@@ -306,6 +306,28 @@ pub const fn resolve_tray_surface_context(
     }
 }
 
+/// 同步已打开自绘托盘菜单的主题与表面上下文，返回是否需要标记脏并唤醒预热窗重绘。
+pub(crate) fn sync_open_tray_menu_appearance_state(
+    tray_menu_host: &mut TrayCustomMenuHost,
+    last_surface_ctx: Option<SurfaceContext>,
+    surface_ctx: SurfaceContext,
+    theme_changed: bool,
+) -> bool {
+    if !tray_menu_host.is_open() {
+        return false;
+    }
+    let theme_updated =
+        theme_changed || last_surface_ctx.is_some_and(|prev| prev.theme != surface_ctx.theme);
+    let mut dirty = theme_updated || last_surface_ctx != Some(surface_ctx);
+    if theme_updated {
+        let tray_mode = crate::tray::tray_theme_mode_from_kind(surface_ctx.theme);
+        if tray_menu_host.sync_theme(tray_mode) {
+            dirty = true;
+        }
+    }
+    dirty
+}
+
 /// 归一化显示器 DPI 缩放因子（非有限或小于等于 `0.25` 时回退至 `1.0`）。
 #[inline]
 fn normalize_scale(scale_factor: f32) -> f32 {
@@ -1789,5 +1811,76 @@ mod tests {
         tray_host.sync_theme(ThemeKind::Dark);
         let snap_dark = backend.snapshot(tray_id).expect("tray snapshot dark");
         assert_eq!(snap_dark.theme, TrayThemeMode::Dark);
+    }
+
+    #[test]
+    fn tray_menu_icon_atlas_advances_clock_without_reuploading_across_frames() {
+        let backend = MockTrayBackend::new();
+        let mut tray_host = ManagedTrayHost::with_backend(Arc::new(backend.clone()));
+        let menu = TrayMenuModel::new(vec![
+            TrayMenuNode::action(1, "Settings").with_icon(FluentIcon::Settings),
+            TrayMenuNode::check_item(2, "Auto Start", true).with_icon(FluentIcon::Palette),
+        ]);
+        let tray_id = tray_host
+            .mount(TrayConfig::new("Icon Clock Test").with_menu(menu))
+            .expect("mount tray");
+        assert!(
+            backend
+                .simulate_context_menu(tray_id, TrayMenuAnchor::new((320, 320)))
+                .is_some()
+        );
+        let requests = tray_host.drain_custom_menu_requests();
+        let mut custom_host = TrayCustomMenuHost::new();
+        assert!(matches!(
+            custom_host.present_request(&tray_host, requests[0].clone(), |_, _, _| Ok(())),
+            TrayCustomMenuPresentResult::PresentedCustom { .. }
+        ));
+
+        let mut text_engine = unbound_text::TextEngine::new();
+        let mut glyph_cache = unbound_text::GlyphCache::new();
+        let mut icon_atlas = unbound_icons::IconAtlas::new();
+
+        let frame1 = custom_host
+            .build_render_frame(
+                unbound_widgets::SurfaceContext::default(),
+                &mut text_engine,
+                &mut glyph_cache,
+                &mut icon_atlas,
+                1,
+            )
+            .expect("frame 1");
+        assert!(
+            frame1.atlas_uploads.iter().any(|u| u.layer >= 40),
+            "first frame must upload icon atlas tiles"
+        );
+
+        let frame2 = custom_host
+            .build_render_frame(
+                unbound_widgets::SurfaceContext::default(),
+                &mut text_engine,
+                &mut glyph_cache,
+                &mut icon_atlas,
+                2,
+            )
+            .expect("frame 2");
+        assert!(
+            frame2.atlas_uploads.iter().all(|u| u.layer < 40),
+            "subsequent frame with advancing clock must hit IconAtlas cache without re-uploading"
+        );
+        assert_eq!(frame2.primitives.len(), frame1.primitives.len());
+
+        let frame3 = custom_host
+            .build_render_frame(
+                unbound_widgets::SurfaceContext::default(),
+                &mut text_engine,
+                &mut glyph_cache,
+                &mut icon_atlas,
+                3,
+            )
+            .expect("frame 3");
+        assert!(
+            frame3.atlas_uploads.iter().all(|u| u.layer < 40),
+            "third frame with advancing clock must remain zero icon uploads"
+        );
     }
 }

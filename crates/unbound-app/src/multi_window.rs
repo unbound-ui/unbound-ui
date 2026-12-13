@@ -772,6 +772,20 @@ impl<A: Application> WindowContext<A> {
         self.runtime.context_mut().theme_transition_remaining_secs = 0.0;
     }
 
+    /// 无渲染器依赖地刷新本窗口 `theme_driver` 内部状态（供主窗隐藏态下托盘菜单等独立表面读取最新主题与强调色）。
+    pub(crate) fn sync_theme_driver_without_renderer(&mut self) -> bool {
+        let (key, sys_accent) = {
+            let ctx = self.runtime.context();
+            let sys_accent = ctx.resolved_system_accent();
+            (
+                make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
+                sys_accent,
+            )
+        };
+        self.theme_driver
+            .sync_preset_without_renderer(key, sys_accent)
+    }
+
     /// 以协调器共享时钟同步本窗口主题过渡状态（无头测试与运行器共用接缝）。
     ///
     /// 返回 `true` 表示需要继续请求重绘；`Suspended` 窗口不唤醒，直接返回 `false`。
@@ -5973,25 +5987,23 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if !self.tray_menu_host.is_open() || self.tray_menu_owner != Some(owner_id) {
             return;
         }
-        let Some(ctx) = self.registry.get(owner_id) else {
+        let Some(ctx) = self.registry.get_mut(owner_id) else {
             return;
         };
+        let driver_updated = ctx.sync_theme_driver_without_renderer();
         let surface_ctx = ctx.runtime.context().surface_context();
-        let theme_updated = theme_changed
-            || self
-                .tray_menu_last_surface_ctx
-                .is_some_and(|prev| prev.theme != surface_ctx.theme);
-        let mut dirty = theme_updated || self.tray_menu_last_surface_ctx != Some(surface_ctx);
-        if theme_updated {
-            let tray_mode = crate::tray::tray_theme_mode_from_kind(surface_ctx.theme);
-            if self.tray_menu_host.sync_theme(tray_mode) {
-                dirty = true;
-            }
-        }
-        if dirty {
+        if crate::tray_menu_host::sync_open_tray_menu_appearance_state(
+            &mut self.tray_menu_host,
+            self.tray_menu_last_surface_ctx,
+            surface_ctx,
+            theme_changed || driver_updated,
+        ) {
             self.tray_menu_dirty = true;
             if let Some(win_id) = self.tray_menu_host.prewarmed_window_id() {
-                let _ = self.pending_floating_live_syncs.entry(win_id).or_default();
+                self.pending_floating_live_syncs
+                    .entry(win_id)
+                    .or_default()
+                    .request_redraw = true;
             }
         }
     }
@@ -6021,6 +6033,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let Some(surface) = self.tray_menu_surface.as_mut() else {
             return Err("tray menu surface unavailable".to_owned());
         };
+        let _ = ctx.sync_theme_driver_without_renderer();
         let surface_ctx = ctx.runtime.context().surface_context();
         let text_engine = ctx.runtime.text_engine_mut();
         let (glyph_cache, icon_atlas, clock) = surface.caches_and_clock_mut();
@@ -6057,6 +6070,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let Some(ctx) = self.registry.get_mut(id) else {
                     break;
                 };
+                let _ = ctx.sync_theme_driver_without_renderer();
                 let host_rc = ctx.runtime.tray_host_handle();
                 let host = host_rc.borrow();
                 let surface_ctx = ctx.runtime.context().surface_context();
@@ -6105,6 +6119,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             click_through: Some(false),
                             outer_rect: Some(popup_rect),
                             fullscreen: None,
+                            request_redraw: true,
                         },
                     );
                 }
@@ -12833,5 +12848,130 @@ mod tests {
                 ctx.destroy_vulkan();
             }
         }
+    }
+
+    #[test]
+    fn multi_window_open_tray_menu_appearance_sync_sets_request_redraw_and_refreshes_hidden_theme()
+    {
+        use std::sync::Arc;
+        use unbound_platform::{
+            MockTrayBackend, TrayConfig, TrayMenuAnchor, TrayMenuModel, TrayMenuNode, TrayThemeMode,
+        };
+        use unbound_theme::{AccentBrand, ProductPreset};
+
+        struct TrayTestApp;
+        impl Application for TrayTestApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |_: WindowId, _: &WindowConfig| TrayTestApp,
+        );
+        let owner_id = WindowId(501);
+        let prewarmed_id = WindowId(502);
+        let backend = MockTrayBackend::new();
+
+        let mut owner_ctx = WindowContext::new(TrayTestApp, &WindowConfig::default());
+        owner_ctx
+            .runtime
+            .set_tray_backend(Arc::new(backend.clone()));
+        owner_ctx.runtime.set_theme(ThemeKind::Light);
+        owner_ctx.runtime.context_mut().preset = ProductPreset::Win11;
+        owner_ctx.runtime.context_mut().accent = AccentBrand::Blue;
+        owner_ctx.runtime.context_mut().follow_system_accent = true;
+        let _ = owner_ctx
+            .runtime
+            .notify_system_accent_changed(unbound_math::Color::from_srgb8(0, 120, 212, 255));
+        let _ = owner_ctx.sync_theme_driver_without_renderer();
+        owner_ctx.pacer.set_visible(false);
+        let (before_lut, before_dark) = owner_ctx
+            .theme_driver
+            .lut_for_tray_theme(TrayThemeMode::System);
+        assert!(!before_dark);
+
+        let tray_id = {
+            let host_rc = owner_ctx.runtime.tray_host_handle();
+            let mut host = host_rc.borrow_mut();
+            host.mount(
+                TrayConfig::new("MW Hidden Tray Test")
+                    .with_menu(TrayMenuModel::new(vec![TrayMenuNode::action(1, "Show")])),
+            )
+            .expect("mount tray")
+        };
+        coord.registry_mut().insert(owner_id, owner_ctx);
+        coord.tray_menu_host.bind_prewarmed_window(prewarmed_id);
+        coord.tray_menu_owner = Some(owner_id);
+
+        assert!(
+            backend
+                .simulate_context_menu(tray_id, TrayMenuAnchor::new((260, 260)))
+                .is_some()
+        );
+        let reqs = coord
+            .registry()
+            .get(owner_id)
+            .unwrap()
+            .runtime
+            .drain_custom_menu_requests();
+        {
+            let host_rc = coord
+                .registry()
+                .get(owner_id)
+                .unwrap()
+                .runtime
+                .tray_host_handle();
+            let host = host_rc.borrow();
+            assert!(matches!(
+                coord
+                    .tray_menu_host
+                    .present_request(&host, reqs[0].clone(), |_, _, _| Ok(())),
+                crate::tray_menu_host::TrayCustomMenuPresentResult::PresentedCustom { .. }
+            ));
+        }
+
+        // 预设已有排队中的 visible/outer_rect，确保外观同步只置 request_redraw 而不覆写既有字段。
+        let rect = ScreenRect::new(40, 50, 200, 140);
+        coord.pending_floating_live_syncs.insert(
+            prewarmed_id,
+            FloatingLiveSync {
+                visible: Some(true),
+                topmost: Some(true),
+                click_through: Some(false),
+                outer_rect: Some(rect),
+                fullscreen: None,
+                request_redraw: false,
+            },
+        );
+        {
+            let ctx = coord.registry_mut().get_mut(owner_id).unwrap();
+            let _ = ctx
+                .runtime
+                .notify_system_accent_changed(unbound_math::Color::from_srgb8(232, 17, 35, 255));
+            ctx.runtime.set_theme(ThemeKind::Dark);
+        }
+
+        coord.sync_open_tray_menu_appearance(owner_id, true);
+
+        let syncs = coord.take_pending_floating_syncs();
+        assert_eq!(syncs.len(), 1);
+        assert_eq!(syncs[0].0, prewarmed_id);
+        assert_eq!(syncs[0].1.visible, Some(true));
+        assert_eq!(syncs[0].1.outer_rect, Some(rect));
+        assert!(syncs[0].1.request_redraw);
+
+        let (after_lut, after_dark) = coord
+            .registry()
+            .get(owner_id)
+            .unwrap()
+            .theme_driver
+            .lut_for_tray_theme(TrayThemeMode::System);
+        assert!(after_dark);
+        assert_ne!(after_lut, before_lut);
     }
 }
