@@ -685,21 +685,14 @@ fn secondary_window_hover_500ms_arms_dock_and_recycles_empty_secondary() {
         )
         .expect("begin secondary window drag");
 
-    // 悬停 400ms（< 500ms）：确定性虚拟时钟推进，不武装回靠。
-    let _ = coord.update_window_drag(Point2D::new(400.0, 300.0), 0);
+    // 已移除旧 500ms 驻留门控：进入主窗即刻武装整窗回靠，确定性虚拟时钟仍可正常推进。
     let r400 = harness.advance_ms(400);
     assert_eq!(r400.requested_ms, 400);
-    let u400 = coord
+    let u_armed = coord
         .update_window_drag(Point2D::new(404.0, 302.0), 400)
-        .expect("400ms update");
-    assert!(!u400.secondary_dock_armed);
-
-    // 再悬停 100ms（累计 500ms）：武装整窗回靠。
+        .expect("immediate arm update");
+    assert!(u_armed.secondary_dock_armed);
     let _ = harness.advance_ms(100);
-    let u500 = coord
-        .update_window_drag(Point2D::new(406.0, 303.0), 100)
-        .expect("500ms update");
-    assert!(u500.secondary_dock_armed);
     assert_eq!(harness.clock().now_ms(), 500);
 
     // 武装后微调并提交回靠，随后回收空副窗。

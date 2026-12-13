@@ -515,9 +515,10 @@ pub use workspace_delegate::{
 pub use workspace_drag::{
     AnimatedPanePreview, DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP,
     DEFAULT_SECONDARY_DRAG_OPACITY, DEFAULT_TEAR_OUT_PREVIEW_SIZE, DEFAULT_WATCHDOG_INTERVAL_MS,
-    DragCancelReason, DragCoordinatorUpdate, DragUpgradeMode, DragWatchdog, FocusSwitchTarget,
-    GhostWindowDirective, LivePreviewRenderMode, MAX_TEAR_OUT_WORK_AREA_RATIO,
-    MIN_TEAR_OUT_PREVIEW_SIZE, SecondaryDockPackaging, SlotTransferRequest, TabDragPhase,
+    DragCancelReason, DragCoordinatorUpdate, DragDpiConverter, DragUpgradeMode, DragWatchdog,
+    FocusSwitchTarget, GhostWindowDirective, LivePreviewRenderMode, MAX_TEAR_OUT_WORK_AREA_RATIO,
+    MIN_TEAR_OUT_PREVIEW_SIZE, MonitorDpiMapping, SecondaryDockPackaging, SlotTransferRequest,
+    TabDragPhase,
     TabDragStartParams, TearOutFrameSnapshot, TitleBarDragAction, WatchdogTickInput,
     WatchdogVerdict, WindowDragStartParams, WorkspaceDragCommit, WorkspaceDragCoordinator,
     WorkspaceDragModifiers, WorkspaceDragStartError, WorkspaceWindowDescriptor,
@@ -21868,23 +21869,26 @@ impl<A: Application> AppRuntime<A> {
                 || (content.preview_size.x > 0.5 && content.preview_size.y > 0.5);
 
             if !has_preview && content.total_count <= 1 && content.layout.is_none() {
-                let hud_layout = unbound_widgets::build_drag_hud_layout(&content.hud_spec);
-                let hud_w = hud_layout.preferred_size.x.min(vp_w).max(1.0);
-                let hud_h = hud_layout.preferred_size.y.min(vp_h).max(1.0);
-                let hud_x = ((vp_w - hud_w) * 0.5).max(0.0);
-                let hud_y = ((vp_h - hud_h) * 0.5).max(0.0);
-                let desc = RawNodeDesc::container()
+                // 使用视口上限约束与控件真实 CJK 固有高度协同布局，消除静态 preferred_size.y 硬钳制，
+                // 在高度受限时由 DragFeedbackHudWidget 内逐级折叠次要行避免 CJK 底部裁切。
+                let mut hud_desc = RawNodeDesc::container().z_index(i32::from(DRAG_PROXY_Z_BASE));
+                hud_desc.max_width = unbound_abi::Dim::px(vp_w);
+                hud_desc.max_height = unbound_abi::Dim::px(vp_h);
+                let root_desc = RawNodeDesc::container()
                     .absolute()
-                    .bounds(hud_x, hud_y, hud_w, hud_h)
-                    .z_index(i32::from(DRAG_PROXY_Z_BASE));
-                ui.add_with_layout(
-                    DRAG_PROXY_WIDGET_KEY,
-                    desc,
-                    unbound_widgets::DragFeedbackHudWidget::new(
-                        content.hud_spec,
-                        DRAG_PROXY_Z_BASE,
-                    ),
-                );
+                    .bounds(0.0, 0.0, vp_w, vp_h)
+                    .align(unbound_abi::Align::Center)
+                    .justify(unbound_abi::Justify::Center);
+                ui.container(DRAG_PROXY_ROOT_KEY ^ 0x1, root_desc, |inner| {
+                    inner.add_with_layout(
+                        DRAG_PROXY_WIDGET_KEY,
+                        hud_desc,
+                        unbound_widgets::DragFeedbackHudWidget::new(
+                            content.hud_spec,
+                            DRAG_PROXY_Z_BASE,
+                        ),
+                    );
+                });
                 return;
             }
 
@@ -21921,8 +21925,22 @@ impl<A: Application> AppRuntime<A> {
                 )
             });
 
+            let mut layout = layout;
             let target_w = layout.window_bounds.size.x.max(1.0).min(vp_w);
             let target_h = layout.window_bounds.size.y.max(1.0).min(vp_h);
+            // 当外层视口高度小于复合布局总高时，同步收缩 HUD 区域高度以触发控件层逐级折叠，防止 CJK 底部裁切。
+            let win_top = layout.window_bounds.origin.y;
+            let max_hud_bottom = win_top + target_h;
+            if layout.hud_rect.max().y > max_hud_bottom {
+                let avail_h = (max_hud_bottom - layout.hud_rect.origin.y).max(1.0);
+                layout.hud_rect.size.y = avail_h.min(layout.hud_rect.size.y);
+            }
+            let win_left = layout.window_bounds.origin.x;
+            let max_hud_right = win_left + target_w;
+            if layout.hud_rect.max().x > max_hud_right {
+                let avail_w = (max_hud_right - layout.hud_rect.origin.x).max(1.0);
+                layout.hud_rect.size.x = avail_w.min(layout.hud_rect.size.x);
+            }
             let desc = RawNodeDesc::container()
                 .absolute()
                 .bounds(0.0, 0.0, target_w, target_h)

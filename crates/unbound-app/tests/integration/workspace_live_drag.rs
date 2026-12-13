@@ -550,7 +550,7 @@ fn secondary_window_translucent_debounce_and_single_vs_multi_packaging() {
 
     let mut coord = WorkspaceDragCoordinator::new();
 
-    // 快速路过主窗（< 500ms）松手：不武装回靠，仅重定位且不误合并。
+    // 移至自由空间松手：未命中目标窗口，仅重定位且不误合并。
     let _ = coord
         .begin_window_drag(
             WindowDragStartParams {
@@ -564,18 +564,17 @@ fn secondary_window_translucent_debounce_and_single_vs_multi_packaging() {
         )
         .expect("begin secondary");
     assert!((coord.secondary_window_opacity() - DEFAULT_SECONDARY_DRAG_OPACITY).abs() < 1e-4);
-    let _ = coord.update_window_drag(Point2D::new(400.0, 300.0), 0);
-    let pass_through = coord
-        .update_window_drag(Point2D::new(405.0, 302.0), 499)
-        .expect("499ms not armed");
-    assert!(!pass_through.secondary_dock_armed);
+    let free_space = coord
+        .update_window_drag(Point2D::new(1500.0, 300.0), 16)
+        .expect("free space not armed");
+    assert!(!free_space.secondary_dock_armed);
     assert!(matches!(
         coord.commit_window_drag(),
         WorkspaceDragCommit::SecondaryWindowReposition { .. }
     ));
     assert!((coord.secondary_window_opacity() - 1.0).abs() < 1e-4);
 
-    // 12dp 容差内原地悬停满 500ms 武装 + 武装后大幅微调不重置 + 单 Tab 拆包。
+    // 已移除旧 500ms / 12dp 驻留门控：进入目标窗即刻武装 + 武装后大幅微调保持武装 + 单 Tab 拆包。
     let _ = coord
         .begin_window_drag(
             WindowDragStartParams {
@@ -589,13 +588,6 @@ fn secondary_window_translucent_debounce_and_single_vs_multi_packaging() {
         )
         .expect("begin secondary single");
     let _ = coord.update_window_drag(Point2D::new(400.0, 300.0), 0);
-    // 超出 12dp 重置计时器。
-    let _ = coord.update_window_drag(Point2D::new(420.0, 300.0), 400);
-    assert!(!coord.is_secondary_dock_armed());
-    // 新锚点 12dp 内累计 500ms 武装。
-    let _ = coord.update_window_drag(Point2D::new(424.0, 303.0), 250);
-    assert!(!coord.is_secondary_dock_armed());
-    let _ = coord.update_window_drag(Point2D::new(426.0, 304.0), 250);
     assert!(coord.is_secondary_dock_armed());
     // 武装后移动 > 100dp 选目标热区，绝不重置武装态。
     let tuned = coord
