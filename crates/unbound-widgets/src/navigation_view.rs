@@ -1569,7 +1569,7 @@ pub struct NavigationViewDesc {
     pub label: String,
     /// 基础绘制深度。
     pub z: u16,
-    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    /// 可选局部表面材质覆写逃生舱（ADR-0085；作用于 Overlay 浮层，亦可用于常驻侧栏显式覆写）。
     pub surface_override: Option<SurfaceOverride>,
 }
 
@@ -2507,16 +2507,21 @@ pub fn emit_navigation_view(
     let disabled = control.disabled;
     let z = desc.z;
 
-    // 1. 窗格背景：保留占位图元以兼容既有图元索引契约，同时经 SurfaceChrome::panel 统一声明侧栏表面材质（ADR-0085）。
+    // 1. 窗格背景：保留占位图元以兼容既有图元索引契约；
+    //    按 ADR-0026 与 WinUI 3 规范，非 Overlay 常驻侧栏（`!layout.is_overlay`）默认保持透明
+    //    以透出窗口级原生 Mica / MicaAlt，不发射 `SurfaceChrome::panel`；仅当调用方显式指定
+    //    `desc.surface_override` 时按覆写语义绘制常驻侧栏底板。
     out.primitives
         .push(surface(layout.pane_rect, 0.0, Token::NONE, z));
-    if !layout.is_overlay && layout.pane_rect.width() > 0.0 && layout.pane_rect.height() > 0.0 {
+    if let Some(surface_override) = desc.surface_override.filter(|_| {
+        !layout.is_overlay && layout.pane_rect.width() > 0.0 && layout.pane_rect.height() > 0.0
+    }) {
         out.surfaces.push(
             SurfaceChrome::panel(layout.pane_rect, z)
                 .with_node(node)
                 .with_radius(0.0)
                 .with_border_width(0.0)
-                .with_override_opt(desc.surface_override),
+                .with_override(surface_override),
         );
     }
 
@@ -4529,7 +4534,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_view_pane_and_overlay_emit_panel_surface_chrome() {
+    fn navigation_view_docked_pane_stays_transparent_and_overlay_emits_panel_surface_chrome() {
         let items = vec![
             NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
             NavigationViewMenuItem::item(NavigationViewItem::new(2, "Settings")),
@@ -4544,26 +4549,67 @@ mod tests {
             caret_blink_visible: true,
         };
 
-        // 1. Left 常驻侧栏：声明 SurfaceRole::Panel 并在 Acrylic 下产出 Pane 模糊
+        // 1. Left 常驻侧栏（默认）：保持透明以透出窗口级 Mica / MicaAlt，不发射 SurfaceChrome::panel
         let left_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1200.0, 720.0), items.clone())
             .pane_display_mode(NavigationViewPaneDisplayMode::Left);
         let mut left_state = NavigationViewState::from_desc(&left_desc);
         left_state.set_animations_enabled(false, &left_desc);
         let left_out =
             emit_navigation_view(90, &left_desc, ControlState::default(), &left_state, &mut ctx);
-        assert_eq!(left_out.output.surfaces.len(), 1);
-        assert_eq!(left_out.output.surfaces[0].role, crate::SurfaceRole::Panel);
+        assert!(left_out.backdrop.is_none());
+        assert!(left_out.output.surfaces.is_empty());
 
         let mut left_col = crate::SceneCollector::new(0);
         left_col.set_surface_context(crate::SurfaceContext::default());
         left_col.push(90, left_out.output);
-        assert_eq!(left_col.backdrops.len(), 1);
+        assert!(left_col.backdrops.is_empty());
+
+        // 2. LeftCompact 常驻折叠态（未展开 Overlay）：同样保持透明，不发射 SurfaceChrome::panel
+        let compact_closed_desc =
+            NavigationViewDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), items.clone())
+                .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
+                .is_pane_open(false);
+        let mut compact_closed_state = NavigationViewState::from_desc(&compact_closed_desc);
+        compact_closed_state.set_animations_enabled(false, &compact_closed_desc);
+        let compact_closed_out = emit_navigation_view(
+            92,
+            &compact_closed_desc,
+            ControlState::default(),
+            &compact_closed_state,
+            &mut ctx,
+        );
+        assert!(compact_closed_out.backdrop.is_none());
+        assert!(compact_closed_out.output.surfaces.is_empty());
+
+        let mut compact_closed_col = crate::SceneCollector::new(0);
+        compact_closed_col.set_surface_context(crate::SurfaceContext::default());
+        compact_closed_col.push(92, compact_closed_out.output);
+        assert!(compact_closed_col.backdrops.is_empty());
+
+        // 3. Left 常驻侧栏显式传入 surface_override：按调用方覆写发射 SurfaceRole::Panel
+        let override_desc = left_desc
+            .clone()
+            .with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
+        let override_out = emit_navigation_view(
+            93,
+            &override_desc,
+            ControlState::default(),
+            &left_state,
+            &mut ctx,
+        );
+        assert_eq!(override_out.output.surfaces.len(), 1);
         assert_eq!(
-            left_col.backdrops[0].preset,
-            unbound_theme::AcrylicPreset::Pane
+            override_out.output.surfaces[0].role,
+            crate::SurfaceRole::Panel
         );
 
-        // 2. LeftCompact 展开 Overlay 浮层面板：在 Flat 风格下阴影归零且 0 模糊
+        let mut override_col = crate::SceneCollector::new(0);
+        override_col.set_surface_context(crate::SurfaceContext::default());
+        override_col.push(93, override_out.output);
+        assert!(override_col.backdrops.is_empty());
+        assert_eq!(override_col.primitives[0].opacity(), 1.0);
+
+        // 4. LeftCompact 展开 Overlay 浮层面板：在 Acrylic 下发射 Pane 模糊与 SurfaceRole::Panel，在 Flat 下阴影归零且 0 模糊
         let compact_desc =
             NavigationViewDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), items)
                 .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
@@ -4577,10 +4623,23 @@ mod tests {
             &compact_state,
             &mut ctx,
         );
+        assert_eq!(
+            compact_out.backdrop.as_ref().map(|b| b.preset),
+            Some(unbound_theme::AcrylicPreset::Pane)
+        );
         assert_eq!(compact_out.output.surfaces.len(), 1);
         assert_eq!(
             compact_out.output.surfaces[0].role,
             crate::SurfaceRole::Panel
+        );
+
+        let mut acrylic_col = crate::SceneCollector::new(0);
+        acrylic_col.set_surface_context(crate::SurfaceContext::default());
+        acrylic_col.push(91, compact_out.output.clone());
+        assert_eq!(acrylic_col.backdrops.len(), 1);
+        assert_eq!(
+            acrylic_col.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Pane
         );
 
         let mut flat_col = crate::SceneCollector::new(0);

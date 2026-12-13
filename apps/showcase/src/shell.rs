@@ -6974,6 +6974,7 @@ fn draw_navigation_view_pane(
         focus_emits: remapped_focus.into(),
         scroll_areas: Default::default(),
         overlays: nav_output.overlays.clone(),
+        surfaces: nav_output.surfaces.clone(),
         icons: nav_output.icons.clone(),
         focus_visual: nav_output.focus_visual,
         ..Default::default()
@@ -6989,6 +6990,10 @@ fn draw_navigation_view_pane(
     } else {
         canvas.widget_output(WidgetCatalogId::NavigationView, 0, &pane_out);
     }
+    // `SurfaceChrome` 解析后的底板图元会被前置到 `pane_out.primitives` 之前，
+    // 记录按行精确跨度时须跳过前置表面图元偏移，避免 Overlay 态行跨度错位。
+    let prim_offset = (canvas.span_start() - base_prim).saturating_sub(pane_out.primitives.len());
+    let prim_base = base_prim + prim_offset;
     // 按行记录精确的图元跨度 `[start, end)`，确保悬停单行导航项时的脏切片归因于该行自身。
     // 焦点环已迁移至声明式 Focus Adorner，各行跨度由相邻导航行起始图元界定。
     let mut cursor = 0usize;
@@ -7014,7 +7019,7 @@ fn draw_navigation_view_pane(
         let end_idx = row_starts
             .get(idx + 1)
             .map_or(prims.len(), |&(_, next_start)| next_start);
-        canvas.record_exact_span(item_id, base_prim + start_idx, base_prim + end_idx);
+        canvas.record_exact_span(item_id, prim_base + start_idx, prim_base + end_idx);
     }
 }
 
