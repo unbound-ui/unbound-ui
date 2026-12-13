@@ -16,8 +16,9 @@ use unbound_math::{Color, Rect};
 use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
     BackdropPreferenceKind, BuiltinSettingsModule, LocalizedText, SettingsActionDecoder,
-    SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsRenderHooks, SettingsState, SettingsViewBuilderExt, SettingsViewConfig, apply_event,
+    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsState, SettingsViewBuilderExt,
+    SettingsViewConfig, apply_event,
 };
 use unbound_theme::{
     CornerRole, ReducedMotionMode, ThemeKind, ThemePreference, Token,
@@ -219,8 +220,8 @@ impl ShowcaseSettingsHooks {
 }
 
 impl SettingsRenderHooks for ShowcaseSettingsHooks {
-    fn render_module_extra(&mut self, view: &mut ViewBuilder<'_>, module: BuiltinSettingsModule) {
-        if module != BuiltinSettingsModule::Appearance {
+    fn render_slot(&mut self, view: &mut ViewBuilder<'_>, slot: SettingsExtensionSlot<'_>) {
+        if slot != SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Appearance) {
             return;
         }
         let section_title = self.locale.pick(
@@ -699,7 +700,11 @@ pub fn handle_settings_click(
     }
 
     // 先拉取最新滑块与文本输入瞬态缓冲，确保点击或拖拽滑块时解码读到当前帧数值。
-    SettingsActionDecoder::sync_text_inputs(ctx, &mut state.settings_view_state, &state.settings_registry);
+    SettingsActionDecoder::sync_text_inputs(
+        ctx,
+        &mut state.settings_view_state,
+        &state.settings_registry,
+    );
 
     let decoded = if state.locale == Locale::EnUs {
         SettingsActionDecoder::decode(

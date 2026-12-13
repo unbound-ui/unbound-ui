@@ -34,8 +34,9 @@ use unbound_widgets::{
     AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant,
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, ColorFormat, ColorPickerDesc, ColorPickerState,
     ControlState, CornerPreviewDesc, FocusVisualSpec, NavigationViewPaneDisplayMode,
-    PathPickerDesc, PointerPhase, PreviewBackdropVisual, PreviewThemeMode, ProgressDesc,
-    SelectDesc, SettingsPreviewCardDesc, Severity, ShellIconDesc, SliderDesc, SwitchDesc, TextCtx,
+    PathPickerDesc, PersistKey, PointerPhase, PreviewBackdropVisual, PreviewThemeMode,
+    ProgressDesc, ScrollPersistence, SelectDesc, SettingsPreviewCardDesc, Severity, ShellIconDesc,
+    SliderDesc, SwitchDesc, TextCtx,
     TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon, WidgetInputEvent, WidgetOutput,
     WidgetReduceCtx, WidgetReduceOutcome,
 };
@@ -46,13 +47,19 @@ use unbound_app::prompt_decisions::{
 };
 use unbound_app::settings::{SettingsIconSlot, SettingsUpdateHero, select_option_key};
 use unbound_app::{
-    AppContext, ContentPageSpec, ContentTransitionHostDesc, DevToolsPolicy, ViewBuilder, mix_key,
+    AppContext, ContentPageSpec, ContentTransitionHostDesc, DevToolsPolicy, ViewBuilder,
+    const_fnv1a_hash, mix_key,
 };
 use unbound_world::NodeId;
 
-use super::event::{SettingsEvent, SettingsViewState};
+use super::event::{
+    CONTENT_SCROLL_PERSIST_KEY, NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsViewState,
+};
 use super::i18n::SettingsStrings;
-use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
+use super::module::{
+    BuiltinSettingsModule, SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind,
+    SettingsModulePlacement, SettingsRegistry,
+};
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
 use super::state::{
@@ -300,8 +307,12 @@ pub fn mirror_rule_section_key(rule_id: &str, idx: usize) -> String {
 /// 常用网络请求超时预设（秒）。
 pub const NETWORK_TIMEOUT_PRESETS: [u16; 5] = [10, 30, 60, 120, 300];
 
-/// 默认侧边导航栏宽度（逻辑像素）。
-pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 248.0;
+/// 宽屏默认侧边导航栏宽度（逻辑像素）。
+pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 260.0;
+/// 窄视口（`< 760px`）自动收敛后的侧边导航栏宽度（逻辑像素）。
+pub const NARROW_SETTINGS_SIDEBAR_WIDTH: f32 = 240.0;
+/// 侧边导航栏宽度从 `260px` 自动收敛至 `240px` 的视口宽度断点（逻辑像素）。
+pub const SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT: f32 = 760.0;
 /// 默认最大搜索联想结果数量。
 pub const DEFAULT_SETTINGS_MAX_SEARCH_RESULTS: usize = 8;
 
@@ -399,11 +410,32 @@ pub fn format_hex_rgb(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0x00FF_FFFF)
 }
 
+/// 设置视图左侧导航栏背景材质模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SettingsSidebarSurface {
+    /// 透明侧栏（默认，对齐 Win11 Mica 透明侧栏语义；窄屏抽屉由抽屉自身承载浮层底板）。
+    #[default]
+    Transparent,
+    /// 显式导航底板填充（`Token::NAV_BG`，适合需要与主画布区分层次的宿主）。
+    NavBg,
+}
+
+/// 设置侧栏模块尾部徽标（红点提示或数字计数徽标）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsBadge {
+    /// 紧凑提示红点（例如待处理提醒或可用更新提示）。
+    Dot,
+    /// 数字计数徽标（`0` 时自动隐藏，超过 `99` 显示 `"99+"`）。
+    Count(usize),
+}
+
 /// Win11 设置视图渲染配置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsViewConfig<'a> {
     /// 是否渲染内置左侧导航栏（默认 `true`；若宿主已自带 `NavigationView` 可设为 `false`）。
     pub show_sidebar: bool,
+    /// 左侧导航栏背景材质模式（默认 [`SettingsSidebarSurface::Transparent`]）。
+    pub sidebar_surface: SettingsSidebarSurface,
     /// 是否在外观与背景模块顶部渲染紧凑实时预览卡（默认 `true`）。
     pub show_preview_card: bool,
     /// 是否在完整设置视图中将外观/背景页顶部预览卡固定常驻于滚动区上方（默认 `true`）。
@@ -422,7 +454,7 @@ pub struct SettingsViewConfig<'a> {
     pub system_transparency_enabled: bool,
     /// 右侧居中阅读列最大宽度（默认 `1000.0`）。
     pub max_content_width: f32,
-    /// 左侧导航栏宽度（默认 `248.0`）。
+    /// 宽屏左侧导航栏宽度（默认 `260.0`；视口 `< 760px` 自动收敛至不超过 `240.0`）。
     pub sidebar_width: f32,
     /// 搜索联想结果最大展示条数（默认 `8`）。
     pub max_search_results: usize,
@@ -430,6 +462,10 @@ pub struct SettingsViewConfig<'a> {
     pub title_override: Option<&'a str>,
     /// 宿主是否支持托盘/主窗口关闭行为策略（默认 `false`；仅声明支持时展示「关闭主窗口行为」行）。
     pub supports_window_close_policy: bool,
+    /// 可选滚动持久化命名空间前缀（ADR-0062；`None` 时兼容既有持久化键）。
+    pub scroll_persist_prefix: Option<&'a str>,
+    /// 是否在内置模块底部渲染「重置本页默认设置」按钮（默认 `true`）。
+    pub show_reset_button: bool,
     /// 可选自定义设置文案表覆写（用于注入额外 BCP-47 语种或业务定制文案；`None` 时按 `locale` 使用内置表）。
     pub strings_override: Option<&'a SettingsStrings>,
 }
@@ -438,6 +474,7 @@ impl Default for SettingsViewConfig<'_> {
     fn default() -> Self {
         Self {
             show_sidebar: true,
+            sidebar_surface: SettingsSidebarSurface::Transparent,
             show_preview_card: true,
             sticky_preview_card: true,
             preview_backdrop_visual: PreviewBackdropVisual::None,
@@ -451,6 +488,8 @@ impl Default for SettingsViewConfig<'_> {
             max_search_results: DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
             title_override: None,
             supports_window_close_policy: false,
+            scroll_persist_prefix: None,
+            show_reset_button: true,
             strings_override: None,
         }
     }
@@ -470,6 +509,13 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_sidebar(mut self, show_sidebar: bool) -> Self {
         self.show_sidebar = show_sidebar;
+        self
+    }
+
+    /// 配置左侧导航栏背景材质模式（`Transparent` 或 `NavBg`）。
+    #[must_use]
+    pub const fn with_sidebar_surface(mut self, surface: SettingsSidebarSurface) -> Self {
+        self.sidebar_surface = surface;
         self
     }
 
@@ -533,7 +579,7 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 设置左侧导航栏宽度。
+    /// 设置宽屏左侧导航栏宽度。
     #[must_use]
     pub fn with_sidebar_width(mut self, width: f32) -> Self {
         self.sidebar_width = if width.is_finite() && width > 0.0 {
@@ -542,6 +588,22 @@ impl<'a> SettingsViewConfig<'a> {
             DEFAULT_SETTINGS_SIDEBAR_WIDTH
         };
         self
+    }
+
+    /// 根据当前视口宽度解析响应式侧边栏宽度：
+    /// 宽屏保持 [`Self::sidebar_width`]（默认 `260px`），`< 760px` 自动收敛至不超过 `240px`。
+    #[must_use]
+    pub fn resolved_sidebar_width(&self, viewport_width: f32) -> f32 {
+        let base = if self.sidebar_width.is_finite() && self.sidebar_width > 0.0 {
+            self.sidebar_width
+        } else {
+            DEFAULT_SETTINGS_SIDEBAR_WIDTH
+        };
+        if viewport_width.is_finite() && viewport_width < SETTINGS_SIDEBAR_NARROW_WIDTH_BREAKPOINT {
+            base.min(NARROW_SETTINGS_SIDEBAR_WIDTH)
+        } else {
+            base
+        }
     }
 
     /// 设置全局搜索联想最大结果条数。
@@ -565,6 +627,62 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
+    /// 配置滚动持久化命名空间前缀（ADR-0062；`None` 或空白时保持默认兼容键）。
+    #[must_use]
+    pub const fn with_scroll_persist_prefix(mut self, prefix: Option<&'a str>) -> Self {
+        self.scroll_persist_prefix = prefix;
+        self
+    }
+
+    /// 控制内置设置模块底部是否渲染「重置本页默认设置」按钮（默认 `true`）。
+    #[must_use]
+    pub const fn with_reset_button(mut self, show_reset_button: bool) -> Self {
+        self.show_reset_button = show_reset_button;
+        self
+    }
+
+    /// 返回当前生效的左侧导航滚动区持久化策略（支持可选命名空间前缀，默认兼容既有键）。
+    #[must_use]
+    pub fn nav_scroll_persistence(&self) -> ScrollPersistence {
+        ScrollPersistence::Persist(PersistKey::new(
+            self.prefixed_scroll_key(NAV_SCROLL_PERSIST_KEY),
+        ))
+    }
+
+    /// 返回当前生效的主内容滚动区持久化策略（支持可选命名空间前缀，默认兼容既有键）。
+    #[must_use]
+    pub fn content_scroll_persistence(&self) -> ScrollPersistence {
+        ScrollPersistence::Persist(PersistKey::new(
+            self.prefixed_scroll_key(CONTENT_SCROLL_PERSIST_KEY),
+        ))
+    }
+
+    /// 解析带可选命名空间前缀的滚动持久化键名。
+    fn prefixed_scroll_key(&self, base_key: &str) -> String {
+        match self.scroll_persist_prefix.map(str::trim) {
+            Some(prefix) if !prefix.is_empty() => format!("{prefix}.{base_key}"),
+            _ => base_key.to_owned(),
+        }
+    }
+
+    /// 解析当前渲染使用的滚动区节点 ID 与持久化策略：
+    /// 未配置前缀时沿用 `view_state` 中的原始 ID 与策略，配置非空前缀时生成隔离命名空间键与稳定 ID。
+    fn resolve_scroll_target(
+        &self,
+        fallback_id: u64,
+        fallback_persistence: &ScrollPersistence,
+        base_key: &str,
+    ) -> (u64, ScrollPersistence) {
+        match self.scroll_persist_prefix.map(str::trim) {
+            Some(prefix) if !prefix.is_empty() => {
+                let namespaced = format!("{prefix}.{base_key}");
+                let id = const_fnv1a_hash(&namespaced, 0, 0);
+                (id, ScrollPersistence::Persist(PersistKey::new(namespaced)))
+            }
+            _ => (fallback_id, fallback_persistence.clone()),
+        }
+    }
+
     /// 覆写设置中心界面文案表（支持任意额外 BCP-47 语种或业务文案定制）。
     #[must_use]
     pub const fn with_strings_override(mut self, strings: &'a SettingsStrings) -> Self {
@@ -582,29 +700,23 @@ impl<'a> SettingsViewConfig<'a> {
     }
 }
 
-/// 宿主向内置设置页挂载专属选项或区块的语义扩展插槽。
+/// 宿主向设置视图顶栏、内置模块或复合模块挂载专属控件或区块的对称结构化语义扩展插槽。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum SettingsExtensionSlot {
-    /// 「更新」模块选项区扩展插槽（紧随内置通道与自动检查选项之后）。
-    UpdatesExtraOptions,
-    /// 「更新」模块底部扩展区块插槽。
-    UpdatesFooterSections,
-    /// 「网络」模块底部扩展区块插槽。
-    NetworkFooterSections,
-    /// 「提示与行为」模块扩展行插槽（紧随「窗口与调试行为」内置项之后）。
-    PromptsAndBehaviorExtraOptions,
-    /// 「提示与行为」模块底部扩展区块插槽。
-    PromptsAndBehaviorFooterSections,
+pub enum SettingsExtensionSlot<'a> {
+    /// 固定于内容区顶部、滚动区之外的全局横幅或暂存提交栏位点。
+    ContentTopBanner,
+    /// 紧随指定内置模块主选项区之后的扩展选项位点。
+    ModuleExtraOptions(BuiltinSettingsModule),
+    /// 指定内置模块底部的扩展区块位点。
+    ModuleFooterSections(BuiltinSettingsModule),
+    /// 复合模块整体末尾的扩展区块位点（附带复合模块稳定字符串 ID）。
+    CompositeFooterSections(&'a str),
 }
 
-/// 宿主自定义模块与内置模块扩展插槽渲染钩子契约。
+/// 宿主自定义模块、结构化插槽、顶层浮层、子页接管与侧栏徽标渲染钩子契约。
 pub trait SettingsRenderHooks {
-    /// 向内置模块指定语义扩展插槽注入宿主专属选项或区块。
-    fn render_slot(&mut self, _view: &mut ViewBuilder<'_>, _slot: SettingsExtensionSlot) {}
-
-    /// 向指定内置设置模块末尾注入宿主自定义设置行或分组卡片（向后兼容兜底）。
-    fn render_module_extra(&mut self, _view: &mut ViewBuilder<'_>, _module: BuiltinSettingsModule) {
-    }
+    /// 向设置视图顶栏、内置模块或复合模块指定语义扩展插槽注入宿主专属控件或区块。
+    fn render_slot(&mut self, _view: &mut ViewBuilder<'_>, _slot: SettingsExtensionSlot<'_>) {}
 
     /// 渲染宿主通过 [`SettingsRegistry::register_module`] 注册的自定义业务模块。
     fn render_custom_module(
@@ -613,6 +725,42 @@ pub trait SettingsRenderHooks {
         _custom_id: &str,
         _subpage: Option<&str>,
     ) {
+    }
+
+    /// 渲染于 `settings_page_scaffold` 之外的顶层非裁切模态弹窗或浮层。
+    fn render_overlays(
+        &mut self,
+        _view: &mut ViewBuilder<'_>,
+        _state: &SettingsState,
+        _view_state: &SettingsViewState,
+    ) {
+    }
+
+    /// 解析含动态参数的子页面本地化面包屑标题；返回 `None` 时回退显示原始 `subpage_id`。
+    fn subpage_title(
+        &self,
+        _module_id: &SettingsModuleId,
+        _subpage_id: &str,
+        _locale: Locale,
+    ) -> Option<String> {
+        None
+    }
+
+    /// 接管任意内置、复合或自定义模块的子页面内容渲染。
+    ///
+    /// 返回 `true` 表示宿主已接管并完成该子页面渲染；返回 `false` 时回退至默认模块渲染流程。
+    fn render_subpage(
+        &mut self,
+        _view: &mut ViewBuilder<'_>,
+        _module_id: &SettingsModuleId,
+        _subpage_id: &str,
+    ) -> bool {
+        false
+    }
+
+    /// 返回指定侧栏模块尾部展示的徽标（红点或数字计数）；返回 `None` 表示无徽标。
+    fn module_badge(&self, _module_id: &SettingsModuleId) -> Option<SettingsBadge> {
+        None
     }
 }
 
@@ -1804,7 +1952,7 @@ const fn builtin_module_index(module: BuiltinSettingsModule) -> u32 {
     }
 }
 
-/// 渲染完整的 Win11 声明式设置视图（可选左侧栏 + 右侧居中限宽阅读列）。
+/// 渲染完整的 Win11 声明式设置视图（可选响应式左侧栏 + 右侧居中限宽阅读列 + 脚手架外顶层浮层）。
 pub fn render_settings_view(
     view: &mut ViewBuilder<'_>,
     key: u64,
@@ -1818,16 +1966,33 @@ pub fn render_settings_view(
     if view.overlays().is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
         view_state.nav_drawer_open = false;
     }
-    if config.show_sidebar {
+
+    let root_node = if config.show_sidebar {
         let drawer_open = view_state.nav_drawer_open;
         let view_state_ref: &SettingsViewState = view_state;
-        return view.settings_page_scaffold(
+        let effective_sidebar_width = config.resolved_sidebar_width(view.viewport_rect().size.x);
+        let module_badges: Vec<Option<SettingsBadge>> = registry
+            .modules()
+            .iter()
+            .map(|module| hooks.module_badge(&module.id))
+            .collect();
+        view.settings_page_scaffold(
             key,
-            config.sidebar_width,
+            effective_sidebar_width,
             drawer_open,
             SETTINGS_NAV_DRAWER_TOGGLE_KEY,
             SETTINGS_NAV_DRAWER_SCRIM_KEY,
-            |sb| render_sidebar(sb, key, config, view_state_ref, registry, &strings),
+            |sb| {
+                render_sidebar(
+                    sb,
+                    key,
+                    config,
+                    view_state_ref,
+                    registry,
+                    &strings,
+                    &module_badges,
+                );
+            },
             |content| {
                 render_content_pane(
                     content,
@@ -1840,25 +2005,121 @@ pub fn render_settings_view(
                     hooks,
                 );
             },
-        );
-    }
+        )
+    } else {
+        let mut root_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .gap(0.0);
+        root_desc.min_width = Dim::px(0.0);
+        root_desc.min_height = Dim::px(0.0);
 
-    let mut root_desc = RawNodeDesc::container()
-        .row()
-        .width(Dim::percent(100.0))
-        .height(Dim::percent(100.0))
-        .gap(0.0);
-    root_desc.min_width = Dim::px(0.0);
-    root_desc.min_height = Dim::px(0.0);
+        let view_state_ref: &SettingsViewState = view_state;
+        view.container(key, root_desc, |root| {
+            render_content_pane(
+                root,
+                key,
+                config,
+                state,
+                view_state_ref,
+                registry,
+                &strings,
+                hooks,
+            );
+        })
+    };
 
-    view.container(key, root_desc, |root| {
-        render_content_pane(
-            root, key, config, state, view_state, registry, &strings, hooks,
-        );
-    })
+    // 在 `settings_page_scaffold` 容器之外渲染宿主顶层非裁切模态弹窗/浮层。
+    hooks.render_overlays(view, state, view_state);
+    root_node
 }
 
-/// 渲染左侧模块导航栏与实时全局设置搜索框。
+/// 渲染侧栏导航模块项尾部徽标（红点提示或数字计数徽标）。
+fn render_sidebar_module_badge(ui: &mut ViewBuilder<'_>, item_key: u64, badge: SettingsBadge) {
+    match badge {
+        SettingsBadge::Dot => {
+            let mut dot_desc = RawNodeDesc::container()
+                .width(Dim::px(8.0))
+                .height(Dim::px(8.0))
+                .radius(4.0)
+                .fill_token(u32::from(Token::ERROR.raw()));
+            dot_desc.flex_shrink = 0.0;
+            ui.container(mix_key(item_key, 0xbad9_0001), dot_desc, |_| {});
+        }
+        SettingsBadge::Count(count) if count > 0 => {
+            let text = if count > 99 {
+                "99+".to_owned()
+            } else {
+                count.to_string()
+            };
+            ui.badge(
+                mix_key(item_key, 0xbad9_0002),
+                BadgeDesc::new(Rect::ZERO, text).variant(BadgeVariant::Primary),
+            );
+        }
+        SettingsBadge::Count(_) => {}
+    }
+}
+
+/// 渲染侧栏模块列表（支持可选轻量分组头与尾部徽标，保持 `registry.modules()` 原始下标映射）。
+fn render_sidebar_module_entries(
+    list: &mut ViewBuilder<'_>,
+    sidebar_key: u64,
+    group_salt: u64,
+    config: &SettingsViewConfig<'_>,
+    view_state: &SettingsViewState,
+    entries: &[(usize, &SettingsModuleDescriptor)],
+    module_badges: &[Option<SettingsBadge>],
+) {
+    let mut last_group_header: Option<&str> = None;
+    for (render_pos, &(idx, module)) in entries.iter().enumerate() {
+        if let Some(group_header) = module.group_header_for(config.locale) {
+            let trimmed = group_header.trim();
+            if !trimmed.is_empty() && last_group_header != Some(trimmed) {
+                let top_pad = if render_pos == 0 { 2.0 } else { 10.0 };
+                let mut hdr_desc = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .padding(Edges::ltrb(12.0, top_pad, 12.0, 2.0));
+                hdr_desc.flex_shrink = 0.0;
+                let hdr_key = mix_key(sidebar_key, group_salt ^ ((idx as u64) << 8) ^ 0x9100);
+                list.container(hdr_key, hdr_desc, |hdr| {
+                    hdr.text_muted(
+                        mix_key(hdr_key, 0x1),
+                        trimmed,
+                        typography::font_size::CAPTION,
+                    );
+                });
+                last_group_header = Some(trimmed);
+            }
+        }
+
+        let selected = view_state.active_module == module.id;
+        let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
+        let nav_ev = SettingsEvent::ModuleNavigated {
+            module_id: module.id.clone(),
+            subpage_id: None,
+        };
+        let badge = module_badges.get(idx).copied().flatten();
+        list.unscoped(|ui| {
+            ui.bind_action(item_key, nav_ev);
+            ui.win11_nav_sidebar_item_with_trailing(
+                item_key,
+                module.icon.clone(),
+                module.title_for(config.locale),
+                selected,
+                |trailing| {
+                    if let Some(badge) = badge {
+                        render_sidebar_module_badge(trailing, item_key, badge);
+                    }
+                },
+            );
+        });
+    }
+}
+
+/// 渲染左侧模块导航栏、实时全局设置搜索框、轻量分组头、置底固定区与模块徽标。
 fn render_sidebar(
     root: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1866,6 +2127,7 @@ fn render_sidebar(
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
+    module_badges: &[Option<SettingsBadge>],
 ) {
     let sidebar_key = mix_key(root_key, 0x51de_ba20);
     let sidebar_pad_x = typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
@@ -1874,10 +2136,27 @@ fn render_sidebar(
         .width(Dim::percent(100.0))
         .height(Dim::percent(100.0))
         .padding(Edges::ltrb(sidebar_pad_x, 16.0, sidebar_pad_x, 16.0))
-        .gap(10.0)
-        .fill_token(u32::from(Token::NAV_BG.raw()));
+        .gap(10.0);
+    if config.sidebar_surface == SettingsSidebarSurface::NavBg {
+        sidebar_desc = sidebar_desc.fill_token(u32::from(Token::NAV_BG.raw()));
+    }
     sidebar_desc.flex_shrink = 0.0;
     sidebar_desc.min_height = Dim::px(0.0);
+
+    let mut primary_entries: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
+    let mut pinned_bottom_entries: Vec<(usize, &SettingsModuleDescriptor)> = Vec::new();
+    for (idx, module) in registry.modules().iter().enumerate() {
+        match module.placement {
+            SettingsModulePlacement::Primary => primary_entries.push((idx, module)),
+            SettingsModulePlacement::PinnedBottom => pinned_bottom_entries.push((idx, module)),
+        }
+    }
+
+    let (nav_scroll_id, nav_scroll_persistence) = config.resolve_scroll_target(
+        view_state.nav_scroll.id,
+        &view_state.nav_scroll.persistence,
+        NAV_SCROLL_PERSIST_KEY,
+    );
 
     root.container(sidebar_key, sidebar_desc, |sb| {
         // 侧栏统一消费 `SETTINGS_SIDEBAR_PADDING_X`（12px 左右对称内边距），标题与搜索框额外水平内缩归零。
@@ -1964,10 +2243,10 @@ fn render_sidebar(
         nav_scroll_desc.min_height = Dim::px(0.0);
 
         sb.scroll_view_with_persistence(
-            view_state.nav_scroll.id,
+            nav_scroll_id,
             nav_scroll_desc,
             true,
-            view_state.nav_scroll.persistence.clone(),
+            nav_scroll_persistence,
             |nav| {
                 // scroll_view 内部内容容器默认 12px 间距，这里显式套一层 4px 间距列以严格锁定 36px+4px=40px 节距。
                 let mut nav_list_desc = RawNodeDesc::container()
@@ -1981,32 +2260,56 @@ fn render_sidebar(
                     .with_landmark(true);
                 nav.focus_scope(nav_scope, |nav| {
                     nav.container(mix_key(sidebar_key, 0x20), nav_list_desc, |list| {
-                        for (idx, module) in registry.modules().iter().enumerate() {
-                            let selected = view_state.active_module == module.id;
-                            let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
-                            let nav_ev = SettingsEvent::ModuleNavigated {
-                                module_id: module.id.clone(),
-                                subpage_id: None,
-                            };
-                            list.unscoped(|ui| {
-                                ui.bind_action(item_key, nav_ev);
-                                ui.win11_nav_sidebar_item(
-                                    item_key,
-                                    module.icon.clone(),
-                                    module.title_for(config.locale),
-                                    selected,
-                                );
-                            });
-                        }
+                        render_sidebar_module_entries(
+                            list,
+                            sidebar_key,
+                            0x1000,
+                            config,
+                            view_state,
+                            &primary_entries,
+                            module_badges,
+                        );
                     });
                 });
             },
         );
+
+        // 固定置底模块区（位于主导航滚动区之外，视觉分隔且不随主列表滚出视野）。
+        if !pinned_bottom_entries.is_empty() {
+            let mut divider_desc = RawNodeDesc::container()
+                .width(Dim::percent(100.0))
+                .height(Dim::px(1.0))
+                .fill_token(u32::from(Token::DIVIDER.raw()));
+            divider_desc.flex_shrink = 0.0;
+            sb.container(mix_key(sidebar_key, 0x30), divider_desc, |_| {});
+
+            let mut pinned_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .gap(4.0);
+            pinned_desc.flex_shrink = 0.0;
+            let pinned_scope = FocusScope::new(ScopeId::from_raw(mix_key(sidebar_key, 0x30f6)))
+                .with_navigation(TabNavigationMode::Once)
+                .with_roving(RovingPolicy::linear(RovingOrientation::Vertical, true));
+            sb.focus_scope(pinned_scope, |sb| {
+                sb.container(mix_key(sidebar_key, 0x31), pinned_desc, |list| {
+                    render_sidebar_module_entries(
+                        list,
+                        sidebar_key,
+                        0x2000,
+                        config,
+                        view_state,
+                        &pinned_bottom_entries,
+                        module_badges,
+                    );
+                });
+            });
+        }
     });
 }
 
-/// 渲染右侧居中限宽设置内容面板。
-#[allow(clippy::too_many_arguments)]
+/// 渲染右侧居中限宽设置内容面板（含固定顶栏插槽、吸顶预览、复合模块聚合与子页接管）。
+#[expect(clippy::too_many_arguments)]
 fn render_content_pane(
     root: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -2036,6 +2339,12 @@ fn render_content_pane(
         inline_config.show_preview_card = false;
     }
 
+    let (content_scroll_id, content_scroll_persistence) = config.resolve_scroll_target(
+        view_state.content_scroll.id,
+        &view_state.content_scroll.persistence,
+        CONTENT_SCROLL_PERSIST_KEY,
+    );
+
     let mut pane_desc = RawNodeDesc::container()
         .column()
         .height(Dim::percent(100.0));
@@ -2063,6 +2372,24 @@ fn render_content_pane(
 
     root.landmark_scope(ScopeId::from_raw(mix_key(root_key, 0xc017_f600)), |root| {
         root.container(mix_key(root_key, 0xc017_a000), pane_desc, |pane| {
+            // 固定于内容区顶部、滚动区之外的全局横幅或暂存提交栏插槽（无内容时零高度）。
+            let mut banner_wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .align(Align::Center)
+                .padding(Edges::ltrb(page_pad_x, 0.0, page_pad_x, 0.0));
+            banner_wrap.flex_shrink = 0.0;
+            pane.container(mix_key(root_key, 0xc017_ba11), banner_wrap, |center| {
+                center.readable_column_with_max_width(
+                    mix_key(root_key, 0xc017_ba12),
+                    config.max_content_width,
+                    0.0,
+                    |banner_col| {
+                        hooks.render_slot(banner_col, SettingsExtensionSlot::ContentTopBanner);
+                    },
+                );
+            });
+
             // 统一将模块标题头外提至转场宿主与滚动容器外部顶部，复用居中限宽列实现像素级左缘对齐。
             let mut header_wrap = RawNodeDesc::container()
                 .column()
@@ -2077,7 +2404,9 @@ fn render_content_pane(
                     config.max_content_width,
                     typography::geometry::SETTINGS_SECTION_GAP,
                     |col| {
-                        render_module_header(col, root_key, config, view_state, registry, strings);
+                        render_module_header(
+                            col, root_key, config, view_state, registry, strings, hooks,
+                        );
                         if use_sticky_preview {
                             render_settings_preview_card(
                                 col,
@@ -2103,142 +2432,123 @@ fn render_content_pane(
                         scroll_desc.min_width = Dim::px(0.0);
                         scroll_desc.min_height = Dim::px(0.0);
 
-                        body_ui.scroll_view_with_persistence(
-                            view_state.content_scroll.id,
-                            scroll_desc,
-                            true,
-                            view_state.content_scroll.persistence.clone(),
-                            |scroll| {
-                                let mut center_desc = RawNodeDesc::container()
-                                    .column()
-                                    .width(Dim::percent(100.0))
-                                    .align(Align::Center);
-                                center_desc.flex_shrink = 0.0;
+            body_ui.scroll_view_with_persistence(
+                content_scroll_id,
+                scroll_desc,
+                true,
+                content_scroll_persistence,
+                |scroll| {
+                    let mut center_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .align(Align::Center);
+                    center_desc.flex_shrink = 0.0;
 
-                                scroll.container(
-                                    mix_key(root_key, 0xc017_ee11),
-                                    center_desc,
-                                    |center| {
-                                        center.readable_column_with_max_width(
-                                            mix_key(root_key, 0xc017_c010),
-                                            config.max_content_width,
-                                            typography::geometry::SETTINGS_SECTION_GAP,
-                                            |col| {
-                                                match &view_state.active_module {
-                                                    SettingsModuleId::Builtin(builtin) => {
-                                                        match builtin {
-                                                            BuiltinSettingsModule::Appearance => {
-                                                                render_appearance_module(
-                                                                    col,
-                                                                    root_key,
-                                                                    &inline_config,
-                                                                    state,
-                                                                    view_state,
-                                                                    strings,
-                                                                );
-                                                            }
-                                                            BuiltinSettingsModule::Background => {
-                                                                render_background_module(
-                                                                    col,
-                                                                    root_key,
-                                                                    &inline_config,
-                                                                    state,
-                                                                    view_state,
-                                                                    strings,
-                                                                );
-                                                            }
-                                                            BuiltinSettingsModule::Display => {
-                                                                render_display_module(
-                                                                    col, root_key, state,
-                                                                    view_state, strings,
-                                                                );
-                                                            }
-                                                            BuiltinSettingsModule::Language => {
-                                                                render_language_module(
-                                                                    col, root_key, state,
-                                                                    view_state, registry, strings,
-                                                                );
-                                                            }
-                                                            BuiltinSettingsModule::Motion => {
-                                                                render_motion_module(
-                                                                    col, root_key, state,
-                                                                    view_state, strings,
-                                                                );
-                                                            }
-                                                            BuiltinSettingsModule::Network => {
-                                                                render_network_module(
-                                                                    col, root_key, state,
-                                                                    view_state, strings, hooks,
-                                                                );
-                                                            }
-                                                            BuiltinSettingsModule::Updates => {
-                                                                render_updates_module(
-                                                                    col, root_key, state,
-                                                                    view_state, strings, hooks,
-                                                                );
-                                                            }
-                                                            BuiltinSettingsModule::PromptsAndBehavior => {
-                                                                render_prompts_and_behavior_module(
-                                                                    col,
-                                                                    root_key,
-                                                                    &inline_config,
-                                                                    state,
-                                                                    view_state,
-                                                                    registry,
-                                                                    strings,
-                                                                    hooks,
-                                                                );
-                                                            }
-                                                        }
+                    scroll.container(mix_key(root_key, 0xc017_ee11), center_desc, |center| {
+                        center.readable_column_with_max_width(
+                            mix_key(root_key, 0xc017_c010),
+                            config.max_content_width,
+                            typography::geometry::SETTINGS_SECTION_GAP,
+                            |col| {
 
-                                                        hooks.render_module_extra(col, *builtin);
 
-                                                        // 模块底部重置本页默认设置按钮。
-                                                        let reset_key = encode_action_key(
-                                                            KIND_RESET_MODULE,
-                                                            builtin_module_index(*builtin),
-                                                        );
-                                                        let reset_ev =
-                                                            SettingsEvent::ResetRequested(Some(
-                                                                *builtin,
-                                                            ));
-                                                        col.row_start(
-                                                            mix_key(root_key, 0x2e5e_7001),
-                                                            8.0,
-                                                            |row| {
-                                                                row.unscoped(|ui| {
-                                                                    ui.button_action(
-                                                                        reset_key,
-                                                                        ButtonDesc::label(
-                                                                            strings.reset_module,
-                                                                        )
-                                                                        .variant(
-                                                                            ButtonVariant::Subtle,
-                                                                        )
-                                                                        .size(ButtonSize::Sm)
-                                                                        .shell_icon(
-                                                                            FluentIcon::Refresh,
-                                                                        ),
-                                                                        reset_ev,
-                                                                    );
-                                                                });
-                                                            },
-                                                        );
-                                                    }
-                                                    SettingsModuleId::Custom(custom_id) => {
-                                                        hooks.render_custom_module(
-                                                            col,
-                                                            custom_id,
-                                                            view_state.current_subpage(),
-                                                        );
-                                                    }
-                                                }
-                                            },
+                                // 优先允许宿主接管任意模块的子页面渲染；返回 `false` 时回退默认渲染。
+                                if let Some(subpage_id) = view_state.current_subpage() {
+                                    if hooks.render_subpage(
+                                        col,
+                                        &view_state.active_module,
+                                        subpage_id,
+                                    ) {
+                                        return;
+                                    }
+                                }
+
+                                let active_desc = registry.find_module(&view_state.active_module);
+                                match active_desc.map(|desc| &desc.kind) {
+                                    Some(SettingsModuleKind::Composite { builtins }) => {
+                                        let mut composite_config = inline_config.clone();
+                                        for &builtin in builtins {
+                                            render_builtin_module_cards_with_hooks(
+                                                col,
+                                                root_key,
+                                                builtin,
+                                                &composite_config,
+                                                state,
+                                                view_state,
+                                                registry,
+                                                hooks,
+                                            );
+                                            if matches!(
+                                                builtin,
+                                                BuiltinSettingsModule::Appearance
+                                                    | BuiltinSettingsModule::Background
+                                            ) {
+                                                composite_config.show_preview_card = false;
+                                            }
+                                        }
+                                        hooks.render_slot(
+                                            col,
+                                            SettingsExtensionSlot::CompositeFooterSections(
+                                                view_state.active_module.id_str(),
+                                            ),
                                         );
+                                    }
+                                    Some(SettingsModuleKind::Builtin(builtin)) => {
+                                        render_builtin_module_cards_with_hooks(
+                                            col,
+                                            root_key,
+                                            *builtin,
+                                            &inline_config,
+                                            state,
+                                            view_state,
+                                            registry,
+                                            hooks,
+                                        );
+                                        if config.show_reset_button {
+                                            render_builtin_reset_button(
+                                                col, root_key, *builtin, strings,
+                                            );
+                                        }
+                                    }
+                                    Some(SettingsModuleKind::Custom) => {
+                                        hooks.render_custom_module(
+                                            col,
+                                            view_state.active_module.id_str(),
+                                            view_state.current_subpage(),
+                                        );
+                                    }
+                                    None => match &view_state.active_module {
+                                        SettingsModuleId::Builtin(builtin) => {
+                                            render_builtin_module_cards_with_hooks(
+                                                col,
+                                                root_key,
+                                                *builtin,
+                                                &inline_config,
+                                                state,
+                                                view_state,
+                                                registry,
+                                                hooks,
+                                            );
+                                            if config.show_reset_button {
+                                                render_builtin_reset_button(
+                                                    col, root_key, *builtin, strings,
+                                                );
+                                            }
+                                        }
+                                        SettingsModuleId::Custom(custom_id) => {
+                                            hooks.render_custom_module(
+                                                col,
+                                                custom_id,
+                                                view_state.current_subpage(),
+                                            );
+                                        }
                                     },
-                                );
+                                }
                             },
                         );
+                    });
+                },
+            );
                     });
                 },
             );
@@ -2261,7 +2571,31 @@ fn settings_module_page_id(module_id: &SettingsModuleId) -> u64 {
     }
 }
 
-/// 渲染页面标题与面包屑返回头。
+
+/// 渲染单个内置模块底部的「重置本页默认设置」按钮。
+fn render_builtin_reset_button(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    builtin: BuiltinSettingsModule,
+    strings: &SettingsStrings,
+) {
+    let reset_key = encode_action_key(KIND_RESET_MODULE, builtin_module_index(builtin));
+    let reset_ev = SettingsEvent::ResetRequested(Some(builtin));
+    col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
+        row.unscoped(|ui| {
+            ui.button_action(
+                reset_key,
+                ButtonDesc::label(strings.reset_module)
+                    .variant(ButtonVariant::Subtle)
+                    .size(ButtonSize::Sm)
+                    .shell_icon(FluentIcon::Refresh),
+                reset_ev,
+            );
+        });
+    });
+}
+
+/// 渲染页面标题与面包屑返回头（支持经 [`SettingsRenderHooks::subpage_title`] 解析本地化子页标题）。
 fn render_module_header(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -2269,6 +2603,7 @@ fn render_module_header(
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
+    hooks: &dyn SettingsRenderHooks,
 ) {
     let active_desc = registry.find_module(&view_state.active_module);
     let module_title = active_desc
@@ -2316,11 +2651,16 @@ fn render_module_header(
                         back_ev,
                     );
                 });
-                let crumb = format!(
-                    "{} > {}",
-                    module_title,
-                    view_state.subpage_stack.join(" > ")
-                );
+                let resolved_segments: Vec<String> = view_state
+                    .subpage_stack
+                    .iter()
+                    .map(|seg| {
+                        hooks
+                            .subpage_title(&view_state.active_module, seg, config.locale)
+                            .unwrap_or_else(|| seg.clone())
+                    })
+                    .collect();
+                let crumb = format!("{} > {}", module_title, resolved_segments.join(" > "));
                 row.text_primary(
                     mix_key(header_key, 0x4),
                     crumb,
@@ -2426,19 +2766,19 @@ pub fn render_builtin_module_cards_with_hooks(
     let strings = config.resolved_strings();
     match module {
         BuiltinSettingsModule::Appearance => {
-            render_appearance_module(col, root_key, config, state, view_state, &strings);
+            render_appearance_module(col, root_key, config, state, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Background => {
-            render_background_module(col, root_key, config, state, view_state, &strings);
+            render_background_module(col, root_key, config, state, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Display => {
-            render_display_module(col, root_key, state, view_state, &strings);
+            render_display_module(col, root_key, state, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Language => {
-            render_language_module(col, root_key, state, view_state, registry, &strings);
+            render_language_module(col, root_key, state, view_state, registry, &strings, hooks);
         }
         BuiltinSettingsModule::Motion => {
-            render_motion_module(col, root_key, state, view_state, &strings);
+            render_motion_module(col, root_key, state, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Network => {
             render_network_module(col, root_key, state, view_state, &strings, hooks);
@@ -2641,6 +2981,7 @@ fn render_appearance_module(
     state: &SettingsState,
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
@@ -3135,6 +3476,15 @@ fn render_appearance_module(
             },
         );
     });
+
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Appearance),
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Appearance),
+    );
 }
 
 /// 渲染「背景与材质（Background）」内置模块。
@@ -3145,6 +3495,7 @@ fn render_background_module(
     state: &SettingsState,
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0xbac4_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
@@ -3545,6 +3896,15 @@ fn render_background_module(
             }
         }
     });
+
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Background),
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Background),
+    );
 }
 
 /// 渲染自定义背景（图片 / 幻灯片文件夹 / 视频）路径选择器设置行。
@@ -3744,6 +4104,7 @@ fn render_display_module(
     state: &SettingsState,
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0xd159_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
@@ -3873,6 +4234,15 @@ fn render_display_module(
             },
         );
     });
+
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Display),
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Display),
+    );
 }
 
 /// 渲染「语言与区域（Language）」内置模块（Win11 下拉选择框）。
@@ -3883,6 +4253,7 @@ fn render_language_module(
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0x1a19_0000);
     let hl_locale = view_state.highlighted_item_id.as_deref() == Some("language.locale");
@@ -3918,6 +4289,15 @@ fn render_language_module(
             },
         );
     });
+
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Language),
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Language),
+    );
 }
 
 /// 渲染「动效与辅助（Motion）」内置模块（Win11 下拉菜单 + 开关）。
@@ -3927,6 +4307,7 @@ fn render_motion_module(
     state: &SettingsState,
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0x0010_7100);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
@@ -4022,6 +4403,15 @@ fn render_motion_module(
             },
         );
     });
+
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Motion),
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Motion),
+    );
 }
 
 /// 格式化字节数为人类可读字符串（如 `12.4 MB`、`840 KB`）。
@@ -4782,8 +5172,15 @@ fn render_network_module(
         }
     });
 
-    // 4. 宿主底部扩展区块插槽。
-    hooks.render_slot(col, SettingsExtensionSlot::NetworkFooterSections);
+    // 4. 宿主选项扩展与底部扩展区块插槽。
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Network),
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Network),
+    );
 }
 
 /// 渲染独立的下载/暂停进度状态卡（结构化 `ProgressDesc` + 字节/速率/ETA + 镜像与增量节省徽章）。
@@ -5047,7 +5444,10 @@ fn render_updates_more_options_section(
                 },
             );
 
-            hooks.render_slot(sec, SettingsExtensionSlot::UpdatesExtraOptions);
+            hooks.render_slot(
+                sec,
+                SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::Updates),
+            );
         },
     );
 }
@@ -5829,7 +6229,10 @@ fn render_updates_module(
             });
 
             // 区块 4：宿主底部扩展插槽。
-            hooks.render_slot(root, SettingsExtensionSlot::UpdatesFooterSections);
+            hooks.render_slot(
+                root,
+                SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Updates),
+            );
         },
     );
 }
@@ -6186,8 +6589,14 @@ fn render_prompts_and_behavior_module(
     );
 
     // 3. 宿主扩展插槽（额外行为行与底部扩展区块）。
-    hooks.render_slot(col, SettingsExtensionSlot::PromptsAndBehaviorExtraOptions);
-    hooks.render_slot(col, SettingsExtensionSlot::PromptsAndBehaviorFooterSections);
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleExtraOptions(BuiltinSettingsModule::PromptsAndBehavior),
+    );
+    hooks.render_slot(
+        col,
+        SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::PromptsAndBehavior),
+    );
 }
 
 /// 为 [`ViewBuilder`] 提供模块化设置视图与三态明暗切换按钮的扩展声明方法。

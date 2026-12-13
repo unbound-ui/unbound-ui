@@ -12745,6 +12745,18 @@ impl<'a> ViewBuilder<'a> {
         label: &str,
         selected: bool,
     ) -> NodeId {
+        self.win11_nav_sidebar_item_with_trailing(key, icon, label, selected, |_| {})
+    }
+
+    /// 声明支持尾部自定义内容（如红点或数字徽标）的 Win11 设置页左侧无边框透明侧栏项。
+    pub fn win11_nav_sidebar_item_with_trailing(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon: impl Into<unbound_widgets::WidgetIcon>,
+        label: &str,
+        selected: bool,
+        build_trailing: impl FnOnce(&mut Self),
+    ) -> NodeId {
         let icon = icon.into();
         let raw_key = key.into_u64();
         let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
@@ -12844,6 +12856,8 @@ impl<'a> ViewBuilder<'a> {
                     );
                 });
             });
+
+            build_trailing(ui);
         })
     }
 

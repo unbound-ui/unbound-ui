@@ -2291,13 +2291,17 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
         fn render_slot(
             &mut self,
             view: &mut unbound_app::ViewBuilder<'_>,
-            slot: SettingsExtensionSlot,
+            slot: SettingsExtensionSlot<'_>,
         ) {
             match slot {
-                SettingsExtensionSlot::PromptsAndBehaviorExtraOptions => {
+                SettingsExtensionSlot::ModuleExtraOptions(
+                    BuiltinSettingsModule::PromptsAndBehavior,
+                ) => {
                     view.text_muted(EXTRA_SLOT_KEY, "Host extra option", 12.0);
                 }
-                SettingsExtensionSlot::PromptsAndBehaviorFooterSections => {
+                SettingsExtensionSlot::ModuleFooterSections(
+                    BuiltinSettingsModule::PromptsAndBehavior,
+                ) => {
                     view.text_muted(FOOTER_SLOT_KEY, "Host footer section", 12.0);
                 }
                 _ => {}
@@ -2368,11 +2372,11 @@ fn prompts_and_behavior_section2_controls_conditional_visibility_and_extension_s
     );
     assert!(
         rt_hidden.widget_rect(EXTRA_SLOT_KEY).is_some(),
-        "PromptsAndBehaviorExtraOptions extension slot must render"
+        "ModuleExtraOptions(PromptsAndBehavior) extension slot must render"
     );
     assert!(
         rt_hidden.widget_rect(FOOTER_SLOT_KEY).is_some(),
-        "PromptsAndBehaviorFooterSections extension slot must render"
+        "ModuleFooterSections(PromptsAndBehavior) extension slot must render"
     );
 
     // 2. 宿主声明支持关窗策略且 DevTools 为 Disabled：展示关窗 Select，隐藏「打开 (F12)」按钮。
@@ -4182,4 +4186,589 @@ fn sync_text_inputs_works_when_composite_module_is_active() {
     assert_eq!(view_state.proxy_host_input, "127.0.0.1");
     assert_eq!(view_state.local_package_path_input, "/tmp/release.tar.gz");
     assert_eq!(view_state.local_package_sha256_input, "deadbeef");
+}
+
+#[test]
+fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+
+    use super::{
+        SETTINGS_THEME_CARD_DARK_KEY, SettingsExtensionSlot, SettingsRenderHooks,
+        SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_A100;
+    const TOP_BANNER_KEY: u64 = 0x5E77_A101;
+    const APPEARANCE_EXTRA_KEY: u64 = 0x5E77_A102;
+    const APPEARANCE_FOOTER_KEY: u64 = 0x5E77_A103;
+    const DISPLAY_EXTRA_KEY: u64 = 0x5E77_A104;
+    const DISPLAY_FOOTER_KEY: u64 = 0x5E77_A105;
+    const COMPOSITE_FOOTER_KEY: u64 = 0x5E77_A106;
+
+    let recorded_slots: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+
+    struct CompositeSlotHooks {
+        recorded: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl SettingsRenderHooks for CompositeSlotHooks {
+        fn render_slot(
+            &mut self,
+            view: &mut unbound_app::ViewBuilder<'_>,
+            slot: SettingsExtensionSlot<'_>,
+        ) {
+            let tag = match slot {
+                SettingsExtensionSlot::ContentTopBanner => {
+                    view.text_muted(TOP_BANNER_KEY, "Pending changes banner", 12.0);
+                    "banner".to_owned()
+                }
+                SettingsExtensionSlot::ModuleExtraOptions(m) => {
+                    if m == BuiltinSettingsModule::Appearance {
+                        view.text_muted(APPEARANCE_EXTRA_KEY, "Appearance extra", 12.0);
+                    } else if m == BuiltinSettingsModule::Display {
+                        view.text_muted(DISPLAY_EXTRA_KEY, "Display extra", 12.0);
+                    }
+                    format!("extra:{}", m.id())
+                }
+                SettingsExtensionSlot::ModuleFooterSections(m) => {
+                    if m == BuiltinSettingsModule::Appearance {
+                        view.text_muted(APPEARANCE_FOOTER_KEY, "Appearance footer", 12.0);
+                    } else if m == BuiltinSettingsModule::Display {
+                        view.text_muted(DISPLAY_FOOTER_KEY, "Display footer", 12.0);
+                    }
+                    format!("footer:{}", m.id())
+                }
+                SettingsExtensionSlot::CompositeFooterSections(id) => {
+                    view.text_muted(COMPOSITE_FOOTER_KEY, "Composite footer", 12.0);
+                    format!("composite:{id}")
+                }
+            };
+            self.recorded.borrow_mut().push(tag);
+        }
+    }
+
+    struct CompositeApp {
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+        recorded: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Application for CompositeApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                self.view_state.clone(),
+                self.registry.clone(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs).with_sticky_preview_card(true);
+            let mut vs = state.1.clone();
+            let mut hooks = CompositeSlotHooks {
+                recorded: Rc::clone(&self.recorded),
+            };
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut registry = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("visual_bundle".to_owned());
+    registry.register_module(SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Display,
+        ],
+        LocalizedText::new("Visual Bundle"),
+        LocalizedText::new("Combined appearance and display settings"),
+        FluentIcon::Palette,
+    ));
+
+    let mut vs = SettingsViewState::new();
+    vs.navigate_to(composite_id, None);
+
+    let mut rt = AppRuntime::new(
+        CompositeApp {
+            registry,
+            view_state: vs,
+            recorded: Rc::clone(&recorded_slots),
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 验证复合模块按声明顺序触发全部 4 类结构化插槽。
+    assert_eq!(
+        *recorded_slots.borrow(),
+        vec![
+            "banner",
+            "extra:appearance",
+            "footer:appearance",
+            "extra:display",
+            "footer:display",
+            "composite:visual_bundle",
+        ]
+    );
+
+    // 验证内容顶栏、吸顶预览卡、内置模块控件与复合页脚均实际渲染并保持纵向顺序。
+    let banner_rect = rt
+        .widget_rect(TOP_BANNER_KEY)
+        .expect("ContentTopBanner must render");
+    let sticky_preview_rect = rt
+        .widget_rect(unbound_app::mix_key(
+            unbound_app::mix_key(ROOT_KEY, 0xc017_a003),
+            0x1,
+        ))
+        .expect("Composite module containing Appearance must render sticky preview card");
+    let theme_card_rect = rt
+        .widget_rect(SETTINGS_THEME_CARD_DARK_KEY)
+        .expect("Appearance cards must render inside composite page");
+    let display_extra_rect = rt
+        .widget_rect(DISPLAY_EXTRA_KEY)
+        .expect("Display extra slot must render inside composite page");
+    let composite_footer_rect = rt
+        .widget_rect(COMPOSITE_FOOTER_KEY)
+        .expect("CompositeFooterSections must render at end of composite page");
+
+    assert!(banner_rect.origin.y < sticky_preview_rect.origin.y);
+    assert!(sticky_preview_rect.origin.y < theme_card_rect.origin.y);
+    assert!(theme_card_rect.origin.y < display_extra_rect.origin.y);
+    assert!(display_extra_rect.origin.y < composite_footer_rect.origin.y);
+}
+
+#[test]
+fn render_overlays_subpage_title_and_render_subpage_hooks_form_complete_loop() {
+    use unbound_abi::{Dim, Position, RawNodeDesc};
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+
+    use super::{
+        SETTINGS_THEME_CARD_DARK_KEY, SettingsRenderHooks, SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_A200;
+    const OVERLAY_KEY: u64 = 0x5E77_A201;
+    const SUBPAGE_BODY_KEY: u64 = 0x5E77_A202;
+
+    struct SubpageOverlayHooks {
+        take_over: bool,
+    }
+
+    impl SettingsRenderHooks for SubpageOverlayHooks {
+        fn render_overlays(
+            &mut self,
+            view: &mut unbound_app::ViewBuilder<'_>,
+            _state: &SettingsState,
+            _view_state: &SettingsViewState,
+        ) {
+            let mut overlay_desc = RawNodeDesc::container()
+                .width(Dim::px(240.0))
+                .height(Dim::px(120.0));
+            overlay_desc.position = Position::Absolute as u8;
+            view.container(OVERLAY_KEY, overlay_desc, |_| {});
+        }
+
+        fn subpage_title(
+            &self,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+            _locale: Locale,
+        ) -> Option<String> {
+            (subpage_id == "accent_editor").then(|| "Accent Editor".to_owned())
+        }
+
+        fn render_subpage(
+            &mut self,
+            view: &mut unbound_app::ViewBuilder<'_>,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+        ) -> bool {
+            if self.take_over && subpage_id == "accent_editor" {
+                view.text_muted(SUBPAGE_BODY_KEY, "Custom subpage body", 14.0);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    struct SubpageApp {
+        view_state: SettingsViewState,
+        take_over: bool,
+    }
+
+    impl Application for SubpageApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                self.view_state.clone(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = SubpageOverlayHooks {
+                take_over: self.take_over,
+            };
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut vs = SettingsViewState::new();
+    vs.navigate_to(
+        BuiltinSettingsModule::Appearance,
+        Some("accent_editor".to_owned()),
+    );
+
+    // 1. 宿主接管子页（返回 true）：渲染自定义子页体与脚手架外浮层，跳过默认外观卡片。
+    let mut rt_taken = AppRuntime::new(
+        SubpageApp {
+            view_state: vs.clone(),
+            take_over: true,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_taken.frame(0.0);
+    assert!(
+        rt_taken.widget_rect(OVERLAY_KEY).is_some(),
+        "render_overlays must render outside scaffold"
+    );
+    assert!(
+        rt_taken.widget_rect(SUBPAGE_BODY_KEY).is_some(),
+        "render_subpage returning true must render host subpage body"
+    );
+    assert!(
+        rt_taken.widget_rect(SETTINGS_THEME_CARD_DARK_KEY).is_none(),
+        "Default builtin cards must be skipped when render_subpage takes over"
+    );
+
+    // 2. 宿主不接管子页（返回 false）：回退至默认外观模块渲染，但仍保留顶层浮层。
+    let mut rt_fallback = AppRuntime::new(
+        SubpageApp {
+            view_state: vs,
+            take_over: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_fallback.frame(0.0);
+    assert!(rt_fallback.widget_rect(OVERLAY_KEY).is_some());
+    assert!(rt_fallback.widget_rect(SUBPAGE_BODY_KEY).is_none());
+    assert!(
+        rt_fallback
+            .widget_rect(SETTINGS_THEME_CARD_DARK_KEY)
+            .is_some(),
+        "Default builtin cards must render when render_subpage returns false"
+    );
+
+    // 3. 验证 subpage_title 解析与未知子页回退语义。
+    let hooks = SubpageOverlayHooks { take_over: true };
+    let appearance = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
+    assert_eq!(
+        hooks.subpage_title(&appearance, "accent_editor", Locale::EnUs),
+        Some("Accent Editor".to_owned())
+    );
+    assert_eq!(
+        hooks.subpage_title(&appearance, "unknown", Locale::EnUs),
+        None
+    );
+}
+
+#[test]
+fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+
+    use super::{
+        DEFAULT_SETTINGS_SIDEBAR_WIDTH, NARROW_SETTINGS_SIDEBAR_WIDTH, SettingsBadge,
+        SettingsModulePlacement, SettingsRenderHooks, SettingsSidebarSurface, SettingsViewConfig,
+        encode_action_key, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_A300;
+    const KIND_NAV_MODULE: u16 = 0x0001;
+
+    // 1. 验证默认材质为 Transparent 及响应式宽度断点（宽屏 260px、< 760px 缩至 240px）。
+    let default_cfg = SettingsViewConfig::default();
+    assert_eq!(
+        default_cfg.sidebar_surface,
+        SettingsSidebarSurface::Transparent
+    );
+    assert!((default_cfg.sidebar_width - DEFAULT_SETTINGS_SIDEBAR_WIDTH).abs() < 1e-4);
+    assert!((DEFAULT_SETTINGS_SIDEBAR_WIDTH - 260.0).abs() < 1e-4);
+    assert!((NARROW_SETTINGS_SIDEBAR_WIDTH - 240.0).abs() < 1e-4);
+    assert!((default_cfg.resolved_sidebar_width(1280.0) - 260.0).abs() < 1e-4);
+    assert!((default_cfg.resolved_sidebar_width(820.0) - 260.0).abs() < 1e-4);
+    assert!((default_cfg.resolved_sidebar_width(720.0) - 240.0).abs() < 1e-4);
+
+    struct BadgeHooks;
+    impl SettingsRenderHooks for BadgeHooks {
+        fn module_badge(&self, module_id: &SettingsModuleId) -> Option<SettingsBadge> {
+            match module_id {
+                SettingsModuleId::Builtin(BuiltinSettingsModule::Updates) => {
+                    Some(SettingsBadge::Dot)
+                }
+                SettingsModuleId::Builtin(BuiltinSettingsModule::Network) => {
+                    Some(SettingsBadge::Count(3))
+                }
+                SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance) => {
+                    Some(SettingsBadge::Count(0))
+                }
+                _ => None,
+            }
+        }
+    }
+
+    struct SidebarShellApp {
+        registry: SettingsRegistry,
+        surface: SettingsSidebarSurface,
+        drawer_open: bool,
+    }
+
+    impl Application for SidebarShellApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.nav_drawer_open = self.drawer_open;
+            (SettingsState::default(), vs, self.registry.clone())
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs).with_sidebar_surface(self.surface);
+            let mut vs = state.1.clone();
+            let mut hooks = BadgeHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut registry = SettingsRegistry::empty();
+    registry.register_module(
+        SettingsModuleDescriptor::new(
+            BuiltinSettingsModule::Appearance,
+            LocalizedText::new("Appearance"),
+            LocalizedText::new("Theme and colors"),
+            FluentIcon::Palette,
+        )
+        .with_group_header(LocalizedText::new("Personalization")),
+    );
+    registry.register_module(SettingsModuleDescriptor::new(
+        BuiltinSettingsModule::Network,
+        LocalizedText::new("Network"),
+        LocalizedText::new("Proxy and mirrors"),
+        FluentIcon::Cloud,
+    ));
+    registry.register_module(
+        SettingsModuleDescriptor::new(
+            BuiltinSettingsModule::Updates,
+            LocalizedText::new("Updates"),
+            LocalizedText::new("App updates"),
+            FluentIcon::Sync,
+        )
+        .with_placement(SettingsModulePlacement::PinnedBottom),
+    );
+
+    // 2. 宽屏（1280px）下渲染固定侧栏（260px）、分组头、置底区与红点/数字徽标。
+    let mut rt_wide = AppRuntime::new(
+        SidebarShellApp {
+            registry: registry.clone(),
+            surface: SettingsSidebarSurface::NavBg,
+            drawer_open: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_wide.frame(0.0);
+
+    let sidebar_key = unbound_app::mix_key(ROOT_KEY, 0x51de_ba20);
+    let sidebar_rect = rt_wide
+        .widget_rect(sidebar_key)
+        .expect("Wide viewport must render fixed sidebar");
+    assert!(
+        (sidebar_rect.size.x - 260.0).abs() < 1.0,
+        "Wide sidebar must be 260px, got {}",
+        sidebar_rect.size.x
+    );
+
+    let appearance_key = encode_action_key(KIND_NAV_MODULE, 0);
+    let network_key = encode_action_key(KIND_NAV_MODULE, 1);
+    let updates_key = encode_action_key(KIND_NAV_MODULE, 2);
+
+    let appearance_rect = rt_wide.widget_rect(appearance_key).unwrap();
+    let updates_rect = rt_wide.widget_rect(updates_key).unwrap();
+    assert!(
+        updates_rect.origin.y > appearance_rect.origin.y + 400.0,
+        "PinnedBottom module must be anchored at bottom of sidebar"
+    );
+
+    // 红点徽标、数字徽标与 Count(0) 隐藏校验。
+    assert!(
+        rt_wide
+            .widget_rect(unbound_app::mix_key(updates_key, 0xbad9_0001))
+            .is_some(),
+        "Dot badge must render on Updates"
+    );
+    assert!(
+        rt_wide
+            .widget_rect(unbound_app::mix_key(network_key, 0xbad9_0002))
+            .is_some(),
+        "Numeric badge must render on Network"
+    );
+    assert!(
+        rt_wide
+            .widget_rect(unbound_app::mix_key(appearance_key, 0xbad9_0002))
+            .is_none(),
+        "Zero count badge must stay hidden"
+    );
+
+    // 3. 窄屏（< 760px）关闭抽屉时侧栏折叠隐藏；打开抽屉时宽度收敛至 240px。
+    let mut rt_narrow_closed = AppRuntime::new(
+        SidebarShellApp {
+            registry: registry.clone(),
+            surface: SettingsSidebarSurface::Transparent,
+            drawer_open: false,
+        },
+        Vec2::new(720.0, 900.0),
+    );
+    let _ = rt_narrow_closed.frame(0.0);
+    assert!(
+        rt_narrow_closed.widget_rect(sidebar_key).is_none(),
+        "Sidebar must collapse below 900px when drawer is closed"
+    );
+
+    let mut rt_narrow_open = AppRuntime::new(
+        SidebarShellApp {
+            registry,
+            surface: SettingsSidebarSurface::Transparent,
+            drawer_open: true,
+        },
+        Vec2::new(720.0, 900.0),
+    );
+    let _ = rt_narrow_open.frame(0.0);
+    let drawer_key = unbound_app::mix_key(ROOT_KEY, 0xd2a3_0001);
+    let drawer_rect = rt_narrow_open
+        .widget_rect(drawer_key)
+        .expect("Drawer must render when drawer_open is true");
+    assert!(
+        (drawer_rect.size.x - 240.0).abs() < 0.5,
+        "Drawer width below 760px must shrink to 240px, got {}",
+        drawer_rect.size.x
+    );
+    assert!(
+        rt_narrow_open.widget_rect(sidebar_key).is_some(),
+        "Sidebar must render inside drawer when drawer_open is true"
+    );
+}
+
+#[test]
+fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+    use unbound_widgets::{PersistKey, ScrollPersistence};
+
+    use super::{
+        CONTENT_SCROLL_PERSIST_KEY, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SettingsViewConfig,
+        encode_action_key, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_A400;
+    const KIND_RESET_MODULE: u16 = 0x0060;
+
+    // 1. 默认无前缀兼容既有键；配置前缀时带命名空间隔离。
+    let default_cfg = SettingsViewConfig::default();
+    assert_eq!(
+        default_cfg.nav_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(NAV_SCROLL_PERSIST_KEY))
+    );
+    assert_eq!(
+        default_cfg.content_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(CONTENT_SCROLL_PERSIST_KEY))
+    );
+
+    let prefixed_cfg = SettingsViewConfig::default().with_scroll_persist_prefix(Some("host_app"));
+    assert_eq!(
+        prefixed_cfg.nav_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(format!(
+            "host_app.{NAV_SCROLL_PERSIST_KEY}"
+        )))
+    );
+    assert_eq!(
+        prefixed_cfg.content_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(format!(
+            "host_app.{CONTENT_SCROLL_PERSIST_KEY}"
+        )))
+    );
+
+    // 2. 验证内置重置按钮显隐开关。
+    struct ResetToggleApp {
+        show_reset: bool,
+    }
+
+    impl Application for ResetToggleApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs)
+                .with_scroll_persist_prefix(Some("host_app"))
+                .with_reset_button(self.show_reset);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let reset_key = encode_action_key(KIND_RESET_MODULE, 0);
+
+    let mut rt_shown = AppRuntime::new(
+        ResetToggleApp { show_reset: true },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_shown.frame(0.0);
+    assert!(
+        rt_shown.widget_rect(reset_key).is_some(),
+        "Reset button must render when show_reset_button is true"
+    );
+
+    let mut rt_hidden = AppRuntime::new(
+        ResetToggleApp { show_reset: false },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_hidden.frame(0.0);
+    assert!(
+        rt_hidden.widget_rect(reset_key).is_none(),
+        "Reset button must be hidden when show_reset_button is false"
+    );
 }
