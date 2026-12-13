@@ -606,7 +606,9 @@ fn title_bar_close_requires_press_and_release_on_the_same_button() {
     let _ = rt.drain_window_commands();
     rt.pointer_up(close_point, PointerButton::Left);
     assert!(
-        !rt.drain_window_commands().contains(&WindowCommand::Close),
+        !rt.drain_window_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, WindowCommand::RequestClose | WindowCommand::Close)),
         "pressing on blank title bar space and releasing on the close button must never close the window"
     );
 
@@ -615,7 +617,9 @@ fn title_bar_close_requires_press_and_release_on_the_same_button() {
     let _ = rt.drain_window_commands();
     rt.pointer_up(blank, PointerButton::Left);
     assert!(
-        !rt.drain_window_commands().contains(&WindowCommand::Close),
+        !rt.drain_window_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, WindowCommand::RequestClose | WindowCommand::Close)),
         "pressing the close button and releasing outside it must cancel the close"
     );
 }
@@ -638,8 +642,10 @@ fn app_can_block_close_while_minimize_still_passes_through() {
         "the app must receive the close button Click inside reduce"
     );
     assert!(
-        !rt.drain_window_commands().contains(&WindowCommand::Close),
-        "after the app returns Propagation::Stop no WindowCommand::Close may be queued"
+        !rt.drain_window_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, WindowCommand::RequestClose | WindowCommand::Close)),
+        "after the app returns Propagation::Stop no close window command may be queued"
     );
 
     let minimize_point = rt
@@ -707,7 +713,10 @@ fn multiple_title_bars_hit_independently_and_route_custom_close_keys() {
         .center();
     rt.pointer_down(first_close_point, PointerButton::Left);
     rt.pointer_up(first_close_point, PointerButton::Left);
-    assert_eq!(rt.drain_window_commands(), vec![WindowCommand::Close]);
+    assert_eq!(
+        rt.drain_window_commands(),
+        vec![WindowCommand::RequestClose]
+    );
 
     // 第二个标题栏的空白区同样冒泡出 StartDrag，不受第一个标题栏绑定影响。
     let second_bar_y = rt
@@ -843,5 +852,8 @@ fn custom_title_bar_software_drag_emits_drag_start_on_root_key() {
         .center();
     rt.pointer_down(close_point, PointerButton::Left);
     rt.pointer_up(close_point, PointerButton::Left);
-    assert_eq!(rt.drain_window_commands(), vec![WindowCommand::Close]);
+    assert_eq!(
+        rt.drain_window_commands(),
+        vec![WindowCommand::RequestClose]
+    );
 }

@@ -13736,7 +13736,11 @@ pub enum WindowCommand {
     Minimize,
     /// 切换最大化与还原状态。
     ToggleMaximize,
-    /// 请求关闭窗口。
+    /// 请求关闭窗口并经由 [`WindowClosePolicy`] 策略仲裁（标题栏关闭按钮默认走此路径）；
+    /// 与 [`Self::Close`] 的区分在于本命令先走策略状态机与 [`AppEvent::CloseRequested`] 协商，
+    /// 而 [`Self::Close`] 表示已裁决的强制硬关窗。
+    RequestClose,
+    /// 已裁决的强制硬关窗命令（跳过 [`WindowClosePolicy`] 策略仲裁，直接关闭当前窗口）。
     Close,
     /// 在指定逻辑坐标处弹出系统原生窗口菜单（Win32 系统菜单，供标题栏空白区右键使用）。
     ShowSystemMenu {
@@ -14377,7 +14381,7 @@ struct ActiveVramEncodeTask {
 
 pub struct AppRuntime<A: Application> {
     app: A,
-    state: A::State,
+    state: Box<A::State>,
     ctx: AppContext,
     router: Router,
     focus: FocusManager,
@@ -14700,7 +14704,7 @@ impl<A: Application> AppRuntime<A> {
         ctx.share_tray_host(Rc::clone(&tray_host));
         ctx.share_timer_tokens(timers.tokens());
         ctx.install_async(async_tx.clone(), waker.clone());
-        let state = app.init(&mut ctx);
+        let state = Box::new(app.init(&mut ctx));
         let initial_backdrop = ctx.pending_backdrop.take().unwrap_or(None);
         let mut runtime = Self {
             app,
@@ -21700,9 +21704,15 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.set_search_box_value(key, text);
     }
 
+    /// 向应用层派发 [`AppEvent::CloseRequested`] 并返回完整归约结果（含 [`Propagation`]），
+    /// 供运行器与多窗口协调器判定应用是否拦截了默认关窗行为。
+    pub fn request_close_outcome(&mut self) -> EventOutcome {
+        self.dispatch_outcome(AppEvent::CloseRequested)
+    }
+
     /// 向应用层派发 [`AppEvent::CloseRequested`]，由应用决定拦截或显式下发关闭命令。
     pub fn request_close(&mut self) -> DirtyFlags {
-        self.dispatch(AppEvent::CloseRequested)
+        self.request_close_outcome().dirty
     }
 
     /// 同步窗口外框位置并去重派发 [`AppEvent::Moved`]；若坐标与上次相同则直接跳过。
@@ -24213,7 +24223,7 @@ impl<A: Application> AppRuntime<A> {
                             } else if target == binding.maximize_id {
                                 self.window_commands.push(WindowCommand::ToggleMaximize);
                             } else if target == binding.close_id {
-                                self.window_commands.push(WindowCommand::Close);
+                                self.window_commands.push(WindowCommand::RequestClose);
                             }
                         }
                         _ => {}
@@ -24247,7 +24257,7 @@ impl<A: Application> AppRuntime<A> {
         };
         if let Some(val) = maybe_val {
             self.form_bindings
-                .apply(key, &mut self.state as &mut dyn Any, &val)
+                .apply(key, &mut *self.state as &mut dyn Any, &val)
         } else {
             false
         }
@@ -24328,10 +24338,11 @@ impl<A: Application> AppRuntime<A> {
             };
             if should_commit {
                 let val = WidgetValue::Text(normalized);
-                if self
-                    .form_bindings
-                    .apply_commit(input_key, &mut self.state as &mut dyn Any, &val)
-                {
+                if self.form_bindings.apply_commit(
+                    input_key,
+                    &mut *self.state as &mut dyn Any,
+                    &val,
+                ) {
                     mutated = true;
                 }
             }
@@ -24352,7 +24363,7 @@ impl<A: Application> AppRuntime<A> {
             .insert(input_key, current.clone());
         self.form_bindings.apply_commit(
             input_key,
-            &mut self.state as &mut dyn Any,
+            &mut *self.state as &mut dyn Any,
             &WidgetValue::Text(current),
         )
     }
@@ -25176,7 +25187,7 @@ impl<A: Application> AppRuntime<A> {
                     let _ = self.sync_form_binding(input_key);
                     let _ = self.form_bindings.apply_commit(
                         input_key,
-                        &mut self.state as &mut dyn Any,
+                        &mut *self.state as &mut dyn Any,
                         &WidgetValue::Text(final_path),
                     );
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);

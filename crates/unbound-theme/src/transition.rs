@@ -153,12 +153,35 @@ fn pack_lut(colors: &[Color; MAX_TOKENS]) -> ThemeLut {
     ThemeLut::from_raw(entries, bytes)
 }
 
-fn palette_to_array(palette: &Palette) -> [Color; MAX_TOKENS] {
-    let mut arr = [Color::TRANSPARENT; MAX_TOKENS];
-    for (dst, src) in arr.iter_mut().zip(palette.entries().iter()) {
-        *dst = *src;
+/// 在堆上分配并零初始化完整颜色表，避免在调用栈上构造 8 KiB 临时数组。
+fn alloc_color_table() -> Box<[Color; MAX_TOKENS]> {
+    let boxed_slice: Box<[Color]> = vec![Color::TRANSPARENT; MAX_TOKENS].into_boxed_slice();
+    match boxed_slice.try_into() {
+        Ok(arr) => arr,
+        Err(_) => unreachable!("vec initialized with exact MAX_TOKENS length"),
     }
-    arr[Token::NONE.index()] = Color::TRANSPARENT;
+}
+
+/// 在堆上克隆颜色表，避免调试构建在栈上临时组装 8 KiB 数组。
+fn clone_color_table(src: &[Color; MAX_TOKENS]) -> Box<[Color; MAX_TOKENS]> {
+    let mut dst = alloc_color_table();
+    dst.copy_from_slice(src.as_slice());
+    dst
+}
+
+/// 将调色板颜色直接写入已分配的堆颜色表，并强制固定 `Token::NONE` 为全透明。
+fn write_palette_to_table(dst: &mut [Color; MAX_TOKENS], palette: &Palette) {
+    dst.fill(Color::TRANSPARENT);
+    for (slot, src) in dst.iter_mut().zip(palette.entries().iter()) {
+        *slot = *src;
+    }
+    dst[Token::NONE.index()] = Color::TRANSPARENT;
+}
+
+/// 在堆上构造与调色板对应的颜色表，避免在栈上生成 8 KiB 临时数组。
+fn palette_to_boxed_array(palette: &Palette) -> Box<[Color; MAX_TOKENS]> {
+    let mut arr = alloc_color_table();
+    write_palette_to_table(&mut arr, palette);
     arr
 }
 
@@ -174,10 +197,10 @@ fn colors_approx_eq(a: &[Color; MAX_TOKENS], b: &[Color; MAX_TOKENS]) -> bool {
 
 #[derive(Clone, Debug)]
 struct ActiveTransition {
-    from_colors: [Color; MAX_TOKENS],
+    from_colors: Box<[Color; MAX_TOKENS]>,
     from_kind: ThemeKind,
     /// 本次过渡启动前的原始起点，用于识别连续反向折返。
-    origin_colors: [Color; MAX_TOKENS],
+    origin_colors: Box<[Color; MAX_TOKENS]>,
     start_time_secs: f64,
     duration_secs: f32,
     raw_progress: f32,
@@ -186,13 +209,13 @@ struct ActiveTransition {
 /// 框架级主题过渡状态机。
 ///
 /// 维护起止调色板快照与当前已打包的 4 KiB [`ThemeLut`]，支持多窗口共享时间戳推进、
-/// 中途平滑折返以及原生后景中点翻转判定。
+/// 中途平滑折返以及原生后景中点翻转判定。内部颜色表与过渡态均驻留堆上，以保持结构体栈尺寸精简。
 #[derive(Clone, Debug)]
 pub struct ThemeTransition {
-    current_colors: [Color; MAX_TOKENS],
-    target_colors: [Color; MAX_TOKENS],
+    current_colors: Box<[Color; MAX_TOKENS]>,
+    target_colors: Box<[Color; MAX_TOKENS]>,
     target_kind: ThemeKind,
-    active: Option<ActiveTransition>,
+    active: Option<Box<ActiveTransition>>,
     lut: ThemeLut,
 }
 
@@ -200,11 +223,12 @@ impl ThemeTransition {
     /// 以初始调色板构建静止态过渡器（首帧无动画）。
     #[must_use]
     pub fn new(initial: &Palette) -> Self {
-        let colors = palette_to_array(initial);
-        let lut = pack_lut(&colors);
+        let current_colors = palette_to_boxed_array(initial);
+        let target_colors = clone_color_table(&current_colors);
+        let lut = pack_lut(&current_colors);
         Self {
-            current_colors: colors,
-            target_colors: colors,
+            current_colors,
+            target_colors,
             target_kind: initial.kind(),
             active: None,
             lut,
@@ -213,12 +237,12 @@ impl ThemeTransition {
 
     /// 强制瞬切到目标调色板并清空进行中的过渡（用于首帧、减弱动画、无头/差分模式与 `Suspended` 恢复）。
     pub fn snap_to(&mut self, target: &Palette) {
-        let colors = palette_to_array(target);
-        self.current_colors = colors;
-        self.target_colors = colors;
+        write_palette_to_table(&mut self.current_colors, target);
+        self.target_colors
+            .copy_from_slice(self.current_colors.as_slice());
         self.target_kind = target.kind();
         self.active = None;
-        self.lut = pack_lut(&colors);
+        self.lut = pack_lut(&self.current_colors);
     }
 
     /// 启动一次向 `target` 的主题过渡。
@@ -226,7 +250,7 @@ impl ThemeTransition {
     /// 返回 `true` 表示目标色板发生了有效变更（需要至少上传一帧 LUT）；
     /// 返回 `false` 表示目标与当前完全一致（无操作，不唤醒帧调度器）。
     pub fn begin(&mut self, target: &Palette, now_secs: f64, duration_secs: f32) -> bool {
-        let next_colors = palette_to_array(target);
+        let next_colors = palette_to_boxed_array(target);
         let next_kind = target.kind();
 
         // 目标与当前终态一致且未处于过渡中：无操作。
@@ -268,15 +292,16 @@ impl ThemeTransition {
             (self.target_kind, duration_secs)
         };
 
-        let origin_colors = self.current_colors;
-        self.active = Some(ActiveTransition {
-            from_colors: self.current_colors,
+        let origin_colors = clone_color_table(&self.current_colors);
+        let from_colors = clone_color_table(&self.current_colors);
+        self.active = Some(Box::new(ActiveTransition {
+            from_colors,
             from_kind,
             origin_colors,
             start_time_secs: now_secs,
             duration_secs: scaled_duration,
             raw_progress: 0.0,
-        });
+        }));
         self.target_colors = next_colors;
         self.target_kind = next_kind;
         true
@@ -287,7 +312,7 @@ impl ThemeTransition {
     /// 返回 `true` 表示过渡仍在进行中（需要继续请求下一帧）；
     /// 返回 `false` 表示已收敛到达终态（调度器可回落 0% 占用）。
     pub fn advance(&mut self, now_secs: f64) -> bool {
-        let Some(active) = &mut self.active else {
+        let Some(active) = self.active.as_mut() else {
             return false;
         };
         let elapsed = (now_secs - active.start_time_secs).max(0.0) as f32;
@@ -299,21 +324,20 @@ impl ThemeTransition {
         active.raw_progress = raw;
 
         if raw >= 1.0 {
-            self.current_colors = self.target_colors;
+            self.current_colors
+                .copy_from_slice(self.target_colors.as_slice());
             self.active = None;
             self.lut = pack_lut(&self.current_colors);
             return false;
         }
 
         let eased = ease_out_cubic_bezier(raw);
-        let from_colors = active.from_colors;
-        let mut blended = [Color::TRANSPARENT; MAX_TOKENS];
+        self.current_colors[Token::NONE.index()] = Color::TRANSPARENT;
         for i in 1..MAX_TOKENS {
-            blended[i] = interpolate_color_oklab(from_colors[i], self.target_colors[i], eased);
+            self.current_colors[i] =
+                interpolate_color_oklab(active.from_colors[i], self.target_colors[i], eased);
         }
-        blended[Token::NONE.index()] = Color::TRANSPARENT;
-        self.current_colors = blended;
-        self.lut = pack_lut(&blended);
+        self.lut = pack_lut(&self.current_colors);
         true
     }
 
@@ -488,5 +512,89 @@ mod tests {
         let end = tr.lut().color(Token::SURFACE);
         let expected = dark.color(Token::SURFACE);
         assert!((end.r - expected.r).abs() < 1e-2);
+    }
+    #[test]
+    fn theme_transition_stack_footprint_stays_compact() {
+        let size = std::mem::size_of::<ThemeTransition>();
+        assert!(
+            size <= 256,
+            "ThemeTransition must keep its color tables on the heap (expected <= 256 bytes, got {size} bytes)"
+        );
+    }
+
+    #[test]
+    fn boxed_theme_transition_midpoint_endpoint_snap_and_clone_isolation() {
+        let set = ThemeSet::default_set();
+        let light = set.palette(ThemeKind::Light);
+        let dark = set.palette(ThemeKind::Dark);
+        let light_surface = light.color(Token::SURFACE);
+        let dark_surface = dark.color(Token::SURFACE);
+
+        let mut tr = ThemeTransition::new(light);
+        assert!(!tr.is_active());
+        assert_eq!(tr.target_kind(), ThemeKind::Light);
+        assert_eq!(tr.lut().color(Token::NONE), Color::TRANSPARENT);
+        let init_surface = tr.lut().color(Token::SURFACE);
+        assert!((init_surface.r - light_surface.r).abs() < 1e-2);
+        assert!((init_surface.g - light_surface.g).abs() < 1e-2);
+        assert!((init_surface.b - light_surface.b).abs() < 1e-2);
+        assert!((init_surface.a - light_surface.a).abs() < 1e-2);
+
+        // 启动 Light -> Dark 过渡并推进至中点（t = 0.50）。
+        assert!(tr.begin(dark, 2.0, 0.24));
+        assert!(tr.is_active());
+        assert!(tr.advance(2.12));
+        assert!(tr.is_active());
+        assert_eq!(tr.lut().color(Token::NONE), Color::TRANSPARENT);
+
+        let expected_mid =
+            interpolate_color_oklab(light_surface, dark_surface, ease_out_cubic_bezier(0.5));
+        let mid_surface = tr.lut().color(Token::SURFACE);
+        assert!((mid_surface.r - expected_mid.r).abs() < 1e-2);
+        assert!((mid_surface.g - expected_mid.g).abs() < 1e-2);
+        assert!((mid_surface.b - expected_mid.b).abs() < 1e-2);
+        assert!((mid_surface.a - expected_mid.a).abs() < 1e-2);
+
+        // 在中点克隆：验证堆上颜色表与活动过渡态深拷贝后互不干扰。
+        let mut cloned = tr.clone();
+        cloned.snap_to(light);
+        assert!(!cloned.is_active());
+        assert_eq!(cloned.target_kind(), ThemeKind::Light);
+        let cloned_snapped = cloned.lut().color(Token::SURFACE);
+        assert!((cloned_snapped.r - light_surface.r).abs() < 1e-2);
+        assert!((cloned_snapped.g - light_surface.g).abs() < 1e-2);
+        assert!((cloned_snapped.b - light_surface.b).abs() < 1e-2);
+
+        // 原实例必须保持中点过渡态与中点色值不受克隆体影响。
+        assert!(tr.is_active());
+        assert_eq!(tr.target_kind(), ThemeKind::Dark);
+        let orig_still_mid = tr.lut().color(Token::SURFACE);
+        assert!((orig_still_mid.r - mid_surface.r).abs() < 1e-5);
+        assert!((orig_still_mid.g - mid_surface.g).abs() < 1e-5);
+        assert!((orig_still_mid.b - mid_surface.b).abs() < 1e-5);
+
+        // 原实例推进至终点收敛到 Dark，同时克隆体仍保持 Light。
+        assert!(!tr.advance(2.24));
+        assert!(!tr.is_active());
+        assert!((tr.progress() - 1.0).abs() < 1e-6);
+        let end_surface = tr.lut().color(Token::SURFACE);
+        assert!((end_surface.r - dark_surface.r).abs() < 1e-2);
+        assert!((end_surface.g - dark_surface.g).abs() < 1e-2);
+        assert!((end_surface.b - dark_surface.b).abs() < 1e-2);
+        assert!((end_surface.a - dark_surface.a).abs() < 1e-2);
+        let cloned_after_orig_end = cloned.lut().color(Token::SURFACE);
+        assert!((cloned_after_orig_end.r - light_surface.r).abs() < 1e-2);
+
+        // 从进行中的过渡态执行 snap_to，应立即清空过渡态并精确收敛到目标色板。
+        assert!(tr.begin(light, 5.0, 0.24));
+        assert!(tr.advance(5.06));
+        assert!(tr.is_active());
+        tr.snap_to(dark);
+        assert!(!tr.is_active());
+        assert_eq!(tr.target_kind(), ThemeKind::Dark);
+        let snapped_dark = tr.lut().color(Token::SURFACE);
+        assert!((snapped_dark.r - dark_surface.r).abs() < 1e-2);
+        assert!((snapped_dark.g - dark_surface.g).abs() < 1e-2);
+        assert!((snapped_dark.b - dark_surface.b).abs() < 1e-2);
     }
 }

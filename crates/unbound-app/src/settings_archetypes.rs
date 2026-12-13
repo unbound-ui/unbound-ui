@@ -1072,7 +1072,7 @@ mod tests {
         let idle_btn_rect = rt.widget_rect(BTN_KEY).unwrap();
 
         // 2. 切换至检查中态：隐藏副文案、显示 293×3px 进度条、按钮与 Hero 外框零布局跳动
-        rt.state = true;
+        *rt.state_mut() = true;
         rt.request_full_rebuild();
         let _ = rt.frame(0.016);
 
