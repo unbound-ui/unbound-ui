@@ -8828,11 +8828,7 @@ impl<'a> ViewBuilder<'a> {
 
     /// 声明式动态矢量图标快捷方式（持续循环预设自动向框架注册动画保活，ADR-0107）。
     #[track_caller]
-    pub fn animated_icon(
-        &mut self,
-        key: u64,
-        desc: unbound_widgets::AnimatedIconDesc,
-    ) -> NodeId {
+    pub fn animated_icon(&mut self, key: u64, desc: unbound_widgets::AnimatedIconDesc) -> NodeId {
         self.add(key, desc)
     }
 
@@ -21795,8 +21791,9 @@ impl<A: Application> AppRuntime<A> {
         for slot in &slots {
             self.previous_primitives[slot.prim_range.0..slot.prim_range.1]
                 .copy_from_slice(&self.collector.primitives[slot.prim_range.0..slot.prim_range.1]);
-            self.previous_payloads[slot.payload_range.0..slot.payload_range.1]
-                .copy_from_slice(&self.collector.payloads[slot.payload_range.0..slot.payload_range.1]);
+            self.previous_payloads[slot.payload_range.0..slot.payload_range.1].copy_from_slice(
+                &self.collector.payloads[slot.payload_range.0..slot.payload_range.1],
+            );
         }
 
         let upload_prep_ms = upload_prep_started.elapsed().as_secs_f32() * 1000.0;

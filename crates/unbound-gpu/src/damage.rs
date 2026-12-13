@@ -188,10 +188,8 @@ impl DamageRect {
         let y0 = u16::try_from(self.y0).ok()?;
         let x1 = u16::try_from(self.x1).ok()?;
         let y1 = u16::try_from(self.y1).ok()?;
-        let packed = u64::from(x0)
-            | (u64::from(y0) << 16)
-            | (u64::from(x1) << 32)
-            | (u64::from(y1) << 48);
+        let packed =
+            u64::from(x0) | (u64::from(y0) << 16) | (u64::from(x1) << 32) | (u64::from(y1) << 48);
         (packed != 0).then_some(packed)
     }
 

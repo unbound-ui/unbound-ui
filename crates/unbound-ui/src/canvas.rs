@@ -921,7 +921,9 @@ impl<'a> UiCanvas<'a> {
             let auto_phase = ((self.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32;
             resolved.progress = (resolved.progress + auto_phase).rem_euclid(1.0);
         }
-        self.widget(unbound_widgets::emit_animated_icon(node_id, &resolved, control));
+        self.widget(unbound_widgets::emit_animated_icon(
+            node_id, &resolved, control,
+        ));
     }
 
     /// 便捷发射高性能终端日志视图（自动裁剪至 `desc.rect` 并完成文本塑形与图元提交）。
@@ -1280,7 +1282,10 @@ mod animation_keepalive_tests {
         let mut c4 = UiCanvas::new(&mut text, &mut atlas, 1.0).with_animation_context(0.3, false);
         c4.icon(
             rect,
-            &IconSource::Animated(AnimatedIconSource::new(AnimatedIconPreset::RefreshSpin, 0.0)),
+            &IconSource::Animated(AnimatedIconSource::new(
+                AnimatedIconPreset::RefreshSpin,
+                0.0,
+            )),
             Token::PRIMARY,
         );
         assert!(c4.animation_requested());

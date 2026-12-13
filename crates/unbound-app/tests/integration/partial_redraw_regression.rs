@@ -116,7 +116,10 @@ fn tier1_paint_only_skips_layout_and_hit_router_and_derives_damage_rect() {
         let dmg = report
             .damage_rect
             .expect("Tier 1 frame must derive a localized physical DamageRect");
-        assert!(!dmg.is_empty(), "moving primitive must produce non-empty damage");
+        assert!(
+            !dmg.is_empty(),
+            "moving primitive must produce non-empty damage"
+        );
         assert!(
             dmg.area() < (800 * 600) / 10,
             "derived damage rect must remain localized, got {:?} (area={})",
@@ -196,7 +199,10 @@ fn tier2_builtin_animations_skip_app_view_and_resume_after_external_dirty() {
         let dmg = report
             .damage_rect
             .expect("Tier 2 direct patch must derive a localized physical DamageRect");
-        assert!(!dmg.is_empty(), "Tier 2 animation frame must have non-empty damage");
+        assert!(
+            !dmg.is_empty(),
+            "Tier 2 animation frame must have non-empty damage"
+        );
         assert!(
             !dmg.exceeds_area_ratio(800, 600, 0.40),
             "Tier 2 built-in animation damage must stay under 40% viewport area, got {:?}",

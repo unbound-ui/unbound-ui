@@ -1415,7 +1415,9 @@ pub use soft_wrap::{
     VisualCursorPos, VisualSubLine, compute_soft_wrap_max_cols, grapheme_display_cols,
     subline_visual_cols_up_to, wrap_line_bytes, wrap_line_str,
 };
-pub use spinner::{LoadingOverlayDesc, SpinnerDesc, SpinnerState, emit_loading_overlay, emit_spinner};
+pub use spinner::{
+    LoadingOverlayDesc, SpinnerDesc, SpinnerState, emit_loading_overlay, emit_spinner,
+};
 pub use split_button::{
     DROPDOWN_WIDTH, SplitButtonDesc, SplitButtonState, emit_split_button,
     emit_split_button_with_glyphs,

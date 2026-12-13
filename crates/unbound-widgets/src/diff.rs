@@ -547,18 +547,8 @@ mod tests {
     fn whole_scene_diff_returns_none_damage_for_full_redraw_fallback() {
         let prev = frame(10);
         let curr = frame(11);
-        let res = diff_primitives_with_damage(
-            &prev,
-            &curr,
-            &[],
-            &[],
-            &[],
-            &[],
-            false,
-            1.0,
-            800,
-            600,
-        );
+        let res =
+            diff_primitives_with_damage(&prev, &curr, &[], &[], &[], &[], false, 1.0, 800, 600);
         assert_eq!(res.diff, SceneDiff::Whole);
         assert_eq!(res.damage, None);
     }

@@ -83,7 +83,8 @@ fn partial_redraw_matches_full_redraw_pixel_for_pixel_and_culls_static_primitive
     let width = 256u32;
     let height = 256u32;
     let gpu = Arc::new(gpu);
-    let mut full_renderer = Renderer::new_shared(Arc::clone(&gpu), width, height).expect("full renderer");
+    let mut full_renderer =
+        Renderer::new_shared(Arc::clone(&gpu), width, height).expect("full renderer");
     let mut partial_renderer = Renderer::new_shared(gpu, width, height).expect("partial renderer");
 
     let theme = make_theme();
@@ -94,46 +95,40 @@ fn partial_redraw_matches_full_redraw_pixel_for_pixel_and_culls_static_primitive
 
     // 多个散布在视口四周的静态图元（位于局部动画脏区之外，用于验证 `cull.comp` 脏区剔除）。
     let mut prims = vec![
-        make_rect(8.0, 8.0, 48.0, 32.0, [6.0; 4], 0.0, 0, CLIP_NONE, 5, 10, 1.0),
-        make_rect(196.0, 8.0, 48.0, 32.0, [6.0; 4], 0.0, 0, CLIP_NONE, 7, 10, 1.0),
-        make_rect(8.0, 200.0, 48.0, 40.0, [8.0; 4], 0.0, 0, CLIP_NONE, 8, 10, 1.0),
-        make_rect(196.0, 200.0, 48.0, 40.0, [8.0; 4], 0.0, 0, CLIP_NONE, 9, 10, 1.0),
-        make_rect(100.0, 8.0, 40.0, 24.0, [4.0; 4], 0.0, 0, CLIP_NONE, 5, 10, 1.0),
-        make_rect(100.0, 212.0, 40.0, 24.0, [4.0; 4], 0.0, 0, CLIP_NONE, 7, 10, 1.0),
+        make_rect(
+            8.0, 8.0, 48.0, 32.0, [6.0; 4], 0.0, 0, CLIP_NONE, 5, 10, 1.0,
+        ),
+        make_rect(
+            196.0, 8.0, 48.0, 32.0, [6.0; 4], 0.0, 0, CLIP_NONE, 7, 10, 1.0,
+        ),
+        make_rect(
+            8.0, 200.0, 48.0, 40.0, [8.0; 4], 0.0, 0, CLIP_NONE, 8, 10, 1.0,
+        ),
+        make_rect(
+            196.0, 200.0, 48.0, 40.0, [8.0; 4], 0.0, 0, CLIP_NONE, 9, 10, 1.0,
+        ),
+        make_rect(
+            100.0, 8.0, 40.0, 24.0, [4.0; 4], 0.0, 0, CLIP_NONE, 5, 10, 1.0,
+        ),
+        make_rect(
+            100.0, 212.0, 40.0, 24.0, [4.0; 4], 0.0, 0, CLIP_NONE, 7, 10, 1.0,
+        ),
         // 位于动画区下方的半透明底板（与动画脏区重叠，用于验证局部重绘正确重绘底板且无重影）。
-        make_rect(72.0, 72.0, 112.0, 112.0, [10.0; 4], 0.0, 0, CLIP_NONE, 5, 15, 0.55),
+        make_rect(
+            72.0, 72.0, 112.0, 112.0, [10.0; 4], 0.0, 0, CLIP_NONE, 5, 15, 0.55,
+        ),
     ];
 
     // 动画图元 1（索引 7）：半透明圆角 + 阴影，随帧平移。
     let anim_shadow_idx = prims.len() as u32;
     prims.push(make_rect(
-        96.0,
-        96.0,
-        28.0,
-        28.0,
-        [8.0; 4],
-        4.0,
-        0,
-        CLIP_NONE,
-        6,
-        30,
-        0.75,
+        96.0, 96.0, 28.0, 28.0, [8.0; 4], 4.0, 0, CLIP_NONE, 6, 30, 0.75,
     ));
 
     // 动画图元 2（索引 8）：带旋转 Transform 与 ClipNode 裁剪。
     let anim_rot_idx = prims.len() as u32;
     prims.push(make_rect(
-        118.0,
-        112.0,
-        24.0,
-        24.0,
-        [4.0; 4],
-        0.0,
-        1,
-        0,
-        8,
-        35,
-        0.80,
+        118.0, 112.0, 24.0, 24.0, [4.0; 4], 0.0, 1, 0, 8, 35, 0.80,
     ));
 
     let clips = [GpuClipNode::from_aabb([80.0, 80.0, 176.0, 176.0])];
@@ -169,9 +164,7 @@ fn partial_redraw_matches_full_redraw_pixel_for_pixel_and_culls_static_primitive
     );
 
     let full_px0 = full_renderer.read_pixels().expect("readback full 0");
-    let partial_px0 = partial_renderer
-        .read_pixels()
-        .expect("readback partial 0");
+    let partial_px0 = partial_renderer.read_pixels().expect("readback partial 0");
     assert_eq!(diff_pixel_count(&full_px0, &partial_px0), 0);
 
     // 脏区严格覆盖动画图元旧/新位置及阴影 3σ 外扩（96x96 = 14% 视口面积 <= 40%）。
@@ -221,9 +214,7 @@ fn partial_redraw_matches_full_redraw_pixel_for_pixel_and_culls_static_primitive
         assert_eq!(partial_renderer.last_frame_render_damage(), Some(damage));
 
         let full_px = full_renderer.read_pixels().expect("readback full");
-        let partial_px = partial_renderer
-            .read_pixels()
-            .expect("readback partial");
+        let partial_px = partial_renderer.read_pixels().expect("readback partial");
 
         assert_eq!(
             diff_pixel_count(&full_px, &partial_px),
@@ -252,7 +243,8 @@ fn partial_redraw_transparent_surface_eliminates_premultiplied_alpha_ghosting() 
     let width = 160u32;
     let height = 160u32;
     let gpu = Arc::new(gpu);
-    let mut full_renderer = Renderer::new_shared(Arc::clone(&gpu), width, height).expect("full renderer");
+    let mut full_renderer =
+        Renderer::new_shared(Arc::clone(&gpu), width, height).expect("full renderer");
     let mut partial_renderer = Renderer::new_shared(gpu, width, height).expect("partial renderer");
     full_renderer.set_clear_alpha(0.0);
     partial_renderer.set_clear_alpha(0.0);
@@ -266,8 +258,12 @@ fn partial_redraw_transparent_surface_eliminates_premultiplied_alpha_ghosting() 
     let transforms = [GpuTransform::IDENTITY];
     let camera = Camera::ui((width as f32, height as f32), 1.0);
     let mut prims = vec![
-        make_rect(8.0, 8.0, 32.0, 32.0, [4.0; 4], 0.0, 0, CLIP_NONE, 5, 10, 0.7),
-        make_rect(60.0, 60.0, 24.0, 24.0, [6.0; 4], 3.0, 0, CLIP_NONE, 6, 20, 0.5),
+        make_rect(
+            8.0, 8.0, 32.0, 32.0, [4.0; 4], 0.0, 0, CLIP_NONE, 5, 10, 0.7,
+        ),
+        make_rect(
+            60.0, 60.0, 24.0, 24.0, [6.0; 4], 3.0, 0, CLIP_NONE, 6, 20, 0.5,
+        ),
     ];
 
     let init = SceneUpload {
@@ -314,9 +310,7 @@ fn partial_redraw_transparent_surface_eliminates_premultiplied_alpha_ghosting() 
     assert!(partial_renderer.last_frame_partial_redraw());
 
     let full_px = full_renderer.read_pixels().expect("readback full");
-    let partial_px = partial_renderer
-        .read_pixels()
-        .expect("readback partial");
+    let partial_px = partial_renderer.read_pixels().expect("readback partial");
     assert_eq!(diff_pixel_count(&full_px, &partial_px), 0);
 }
 
@@ -336,17 +330,7 @@ fn gpu_full_redraw_guards_fall_back_deterministically_and_recover() {
 
     let transforms = [GpuTransform::IDENTITY];
     let prims = [make_rect(
-        40.0,
-        40.0,
-        32.0,
-        32.0,
-        [4.0; 4],
-        0.0,
-        0,
-        CLIP_NONE,
-        5,
-        10,
-        1.0,
+        40.0, 40.0, 32.0, 32.0, [4.0; 4], 0.0, 0, CLIP_NONE, 5, 10, 1.0,
     )];
     let camera = Camera::ui((width as f32, height as f32), 1.0);
     let small_damage = Some(DamageRect::new(36, 36, 76, 76));

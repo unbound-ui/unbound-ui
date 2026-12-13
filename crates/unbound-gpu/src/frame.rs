@@ -5388,10 +5388,11 @@ impl Renderer {
             alpha_erase_active: self.external_alpha_erase,
             wsi_preserves_contents: swapchain.preserves_contents(),
         };
-        let planned_damage = match swapchain.plan_image_damage(acquired.index, frame_damage, pre_guards) {
-            crate::damage::PartialRedrawPlan::Partial { damage, .. } => Some(damage),
-            crate::damage::PartialRedrawPlan::Full { .. } => None,
-        };
+        let planned_damage =
+            match swapchain.plan_image_damage(acquired.index, frame_damage, pre_guards) {
+                crate::damage::PartialRedrawPlan::Partial { damage, .. } => Some(damage),
+                crate::damage::PartialRedrawPlan::Full { .. } => None,
+            };
         let stats = self.render_into_swapchain_with_damage(
             scene,
             acquired,
@@ -6018,8 +6019,7 @@ impl Renderer {
                         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                         vk::PipelineStageFlags2::ALL_TRANSFER
                             | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::TRANSFER_READ
-                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
                         vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                         vk::AccessFlags2::COLOR_ATTACHMENT_READ
                             | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
