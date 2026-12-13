@@ -1087,7 +1087,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                 self.ui.pending.push(PendingWidget {
                     key: effective_scroll_key,
                     node: scroll_node,
-                    spec: WidgetSpec::ScrollScopeBegin {
+                    spec: WidgetSpec::ScrollScopeBegin(Box::new(crate::ScrollScopeBeginSpec {
                         scroll_key: effective_scroll_key,
                         content_node,
                         axis: *axis,
@@ -1097,7 +1097,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                         viewport_depth_z,
                         scrollbar_host_rect: None,
                         scrollbar_host_node: Some(self.flyout_node),
-                    },
+                    })),
                     z_base: self.flyout_z,
                 });
 

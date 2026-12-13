@@ -12,14 +12,14 @@ use unbound_gpu::data::{
     PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_icons::{
-    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FluentIcon, FontIconSource,
-    IconAtlas, IconCacheKey, IconFilterMode, IconImageData, IconLayerColor, IconLayerSource,
-    IconObjectFit, IconRasterMode, IconRenderOptions, IconSource, IconVariant, ImageIconSource,
-    LayeredIconSource, PathIconSource, SvgColorMode, SvgIconSource, SymbolIconSource,
-    SystemIconKind, SystemIconSource, decode_png_rgba8, hash_bytes_fnv1a64, hash_extend_fnv1a64,
-    pack_rgba_alpha_mask_padded, pack_rgba_straight_padded_bleed, physical_icon_size,
-    rasterize_path_r8, rasterize_svg_r8, rasterize_svg_rgba8, resize_rgba8_bilinear,
-    split_semantic_svg_layers,
+    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FillRule, FluentColorIcon,
+    FluentIcon, FontIconSource, IconAtlas, IconCacheKey, IconFilterMode, IconImageData,
+    IconLayerColor, IconLayerSource, IconObjectFit, IconRasterMode, IconRenderOptions, IconSource,
+    IconVariant, ImageIconSource, LayeredIconSource, LineCap, LineJoin, PathIconSource, PathPaint,
+    SvgColorMode, SvgIconSource, SymbolIconSource, SystemIconKind, SystemIconSource,
+    decode_png_rgba8, hash_bytes_fnv1a64, hash_extend_fnv1a64, pack_rgba_alpha_mask_padded,
+    pack_rgba_straight_padded_bleed, physical_icon_size, rasterize_path_r8, rasterize_svg_r8,
+    rasterize_svg_rgba8, resize_rgba8_bilinear, split_semantic_svg_layers,
 };
 use unbound_math::color::{Color, linear_to_srgb};
 use unbound_math::{Rect, Vec2};
@@ -211,10 +211,15 @@ impl<'a> IconEmitContext<'a> {
                     );
                     apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
                 } else {
-                    let svg = SvgIconSource::multicolor_static(color_icon.svg());
-                    emit_svg_icon(
-                        &svg, target, options, self.scale, self.atlas, false, filter, None,
-                        primitives, payloads,
+                    emit_fluent_color_icon(
+                        *color_icon,
+                        target,
+                        options,
+                        self.scale,
+                        self.atlas,
+                        filter,
+                        primitives,
+                        payloads,
                     );
                 }
             }
@@ -573,6 +578,26 @@ fn push_rgba_slot_prim(
     primitives.push(prim);
 }
 
+/// 固定域前缀常量，确保内置 Fluent / FluentColor 数值哈希与外部 SVG/Path/System 源隔离。
+const FLUENT_ICON_HASH_DOMAIN: u64 = 0x464C_5545_4E54_0001;
+const FLUENT_COLOR_HASH_DOMAIN: u64 = 0x464C_5545_4E54_0002;
+const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01B3;
+
+#[inline]
+const fn hash_fluent_icon(icon: FluentIcon, variant: IconVariant) -> u64 {
+    let variant_bits = match variant {
+        IconVariant::Regular => 0u64,
+        IconVariant::Filled => 1u64,
+    };
+    let packed = ((icon as u64) << 1) | variant_bits;
+    (FLUENT_ICON_HASH_DOMAIN ^ packed).wrapping_mul(FNV1A64_PRIME)
+}
+
+#[inline]
+const fn hash_fluent_color_icon(icon: FluentColorIcon) -> u64 {
+    (FLUENT_COLOR_HASH_DOMAIN ^ (icon as u64)).wrapping_mul(FNV1A64_PRIME)
+}
+
 #[expect(clippy::too_many_arguments)]
 fn emit_fluent_icon(
     icon: FluentIcon,
@@ -586,17 +611,9 @@ fn emit_fluent_icon(
 ) {
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
     let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
-    let mut h = hash_bytes_fnv1a64(b"fluent:v1:");
-    h = hash_extend_fnv1a64(h, icon.name().as_bytes());
-    h = hash_extend_fnv1a64(
-        h,
-        match variant {
-            IconVariant::Regular => b":reg",
-            IconVariant::Filled => b":fill",
-        },
-    );
+    // 使用枚举判别值轻量数值哈希，避免每帧扫描图标名称字符串。
     let key = IconCacheKey {
-        source_hash: h,
+        source_hash: hash_fluent_icon(icon, variant),
         phys_w: phys as u16,
         phys_h: phys as u16,
         mode: IconRasterMode::Monochrome,
@@ -611,6 +628,43 @@ fn emit_fluent_icon(
             slot.uv_rect,
             options.effective_color(),
             options.opacity,
+            options.z,
+            primitives,
+            payloads,
+        );
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn emit_fluent_color_icon(
+    color_icon: FluentColorIcon,
+    rect: Rect,
+    options: IconRenderOptions,
+    scale: f32,
+    atlas: &mut IconAtlas,
+    filter: ExternalTextureFilter,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let phys = physical_icon_size(rect.width().min(rect.height()), scale);
+    let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
+    // 直接使用枚举判别值轻量数值哈希，避免每帧扫描整段内置多色 SVG 字符串。
+    let key = IconCacheKey {
+        source_hash: hash_fluent_color_icon(color_icon),
+        phys_w: phys as u16,
+        phys_h: phys as u16,
+        mode: IconRasterMode::Multicolor,
+    };
+    if let Some(slot) =
+        atlas.get_or_insert_rgba8(key, || rasterize_svg_rgba8(color_icon.svg(), phys, phys))
+    {
+        push_rgba_slot_prim(
+            snapped,
+            slot.layer,
+            slot.uv_rect,
+            Token::NONE,
+            effective_color_opacity(options),
+            filter,
             options.z,
             primitives,
             payloads,
@@ -710,7 +764,6 @@ fn emit_svg_icon(
             }
         }
         SvgColorMode::SemanticTokens { primary, accent } => {
-            let layers = split_semantic_svg_layers(raw);
             let primary_tok = if options.disabled {
                 Token::TEXT_DISABLED
             } else if primary == Token::NONE {
@@ -731,15 +784,20 @@ fn emit_svg_icon(
                 Token::ICON_SECONDARY
             };
 
+            // 先查图集缓存，仅在发生未命中时才延迟调用 `split_semantic_svg_layers(raw)`，
+            // 彻底消除热路径缓存命中时的 3 遍 XML 拆层与堆分配。
+            let mut parsed_layers = None;
+
             let key0 = IconCacheKey {
                 source_hash: base_hash,
                 phys_w: phys as u16,
                 phys_h: phys as u16,
                 mode: IconRasterMode::DuotoneLayer(0),
             };
-            if let Some(slot0) =
-                atlas.get_or_insert_r8(key0, || rasterize_svg_r8(&layers.primary, phys, phys))
-            {
+            if let Some(slot0) = atlas.get_or_insert_r8(key0, || {
+                let layers = parsed_layers.get_or_insert_with(|| split_semantic_svg_layers(raw));
+                rasterize_svg_r8(&layers.primary, phys, phys)
+            }) {
                 let start0 = primitives.len();
                 push_r8_slot_prim(
                     snapped,
@@ -760,9 +818,10 @@ fn emit_svg_icon(
                 phys_h: phys as u16,
                 mode: IconRasterMode::DuotoneLayer(1),
             };
-            if let Some(slot1) =
-                atlas.get_or_insert_r8(key1, || rasterize_svg_r8(&layers.accent, phys, phys))
-            {
+            if let Some(slot1) = atlas.get_or_insert_r8(key1, || {
+                let layers = parsed_layers.get_or_insert_with(|| split_semantic_svg_layers(raw));
+                rasterize_svg_r8(&layers.accent, phys, phys)
+            }) {
                 push_r8_slot_prim(
                     snapped,
                     slot1.layer,
@@ -775,29 +834,60 @@ fn emit_svg_icon(
                 );
             }
 
-            if let Some(layer2_svg) = layers.secondary {
-                let key2 = IconCacheKey {
-                    source_hash: base_hash,
-                    phys_w: phys as u16,
-                    phys_h: phys as u16,
-                    mode: IconRasterMode::DuotoneLayer(2),
-                };
-                if let Some(slot2) =
-                    atlas.get_or_insert_r8(key2, || rasterize_svg_r8(&layer2_svg, phys, phys))
-                {
-                    push_r8_slot_prim(
-                        snapped,
-                        slot2.layer,
-                        slot2.uv_rect,
-                        secondary_tok,
-                        options.opacity,
-                        options.z.saturating_add(2),
-                        primitives,
-                        payloads,
-                    );
-                }
+            let key2 = IconCacheKey {
+                source_hash: base_hash,
+                phys_w: phys as u16,
+                phys_h: phys as u16,
+                mode: IconRasterMode::DuotoneLayer(2),
+            };
+            // 若前两层均命中，则直接以无光栅化回调试探第三层缓存（存在即命中，缺失则零解析跳过）；
+            // 若前面发生未命中，则复用已拆层结果按需光栅化可选第三层。
+            let slot2 = if let Some(layers) = parsed_layers.as_ref() {
+                layers.secondary.as_deref().and_then(|layer2_svg| {
+                    atlas.get_or_insert_r8(key2, || rasterize_svg_r8(layer2_svg, phys, phys))
+                })
+            } else {
+                atlas.get_or_insert_r8(key2, || None)
+            };
+            if let Some(slot2) = slot2 {
+                push_r8_slot_prim(
+                    snapped,
+                    slot2.layer,
+                    slot2.uv_rect,
+                    secondary_tok,
+                    options.opacity,
+                    options.z.saturating_add(2),
+                    primitives,
+                    payloads,
+                );
             }
         }
+    }
+}
+
+#[inline]
+const fn fill_rule_code(rule: FillRule) -> u8 {
+    match rule {
+        FillRule::NonZero => 0,
+        FillRule::EvenOdd => 1,
+    }
+}
+
+#[inline]
+const fn line_cap_code(cap: LineCap) -> u8 {
+    match cap {
+        LineCap::Butt => 0,
+        LineCap::Round => 1,
+        LineCap::Square => 2,
+    }
+}
+
+#[inline]
+const fn line_join_code(join: LineJoin) -> u8 {
+    match join {
+        LineJoin::Miter => 0,
+        LineJoin::Round => 1,
+        LineJoin::Bevel => 2,
     }
 }
 
@@ -808,8 +898,35 @@ fn hash_path_source(path: &PathIconSource) -> u64 {
     h = hash_extend_fnv1a64(h, &path.view_box.origin.y.to_bits().to_le_bytes());
     h = hash_extend_fnv1a64(h, &path.view_box.size.x.to_bits().to_le_bytes());
     h = hash_extend_fnv1a64(h, &path.view_box.size.y.to_bits().to_le_bytes());
-    let paint_tag = format!("{:?}", path.paint);
-    hash_extend_fnv1a64(h, paint_tag.as_bytes())
+    // 直接按字段位编码 PathPaint，避免热路径 format!("{:?}") 堆分配。
+    match path.paint {
+        PathPaint::Fill { fill_rule } => {
+            let tag = [0u8, fill_rule_code(fill_rule)];
+            hash_extend_fnv1a64(h, &tag)
+        }
+        PathPaint::Stroke { width, cap, join } => {
+            let mut buf = [0u8; 7];
+            buf[0] = 1;
+            buf[1..5].copy_from_slice(&width.to_bits().to_le_bytes());
+            buf[5] = line_cap_code(cap);
+            buf[6] = line_join_code(join);
+            hash_extend_fnv1a64(h, &buf)
+        }
+        PathPaint::FillAndStroke {
+            fill_rule,
+            stroke_width,
+            cap,
+            join,
+        } => {
+            let mut buf = [0u8; 8];
+            buf[0] = 2;
+            buf[1] = fill_rule_code(fill_rule);
+            buf[2..6].copy_from_slice(&stroke_width.to_bits().to_le_bytes());
+            buf[6] = line_cap_code(cap);
+            buf[7] = line_join_code(join);
+            hash_extend_fnv1a64(h, &buf)
+        }
+    }
 }
 
 fn emit_path_icon_source(
@@ -1285,8 +1402,9 @@ fn hash_system_kind(kind: &SystemIconKind) -> u64 {
     let mut h = hash_bytes_fnv1a64(b"sys:v1:");
     match kind {
         SystemIconKind::Stock(id) => {
+            // 直接按枚举判别值位编码，避免 format!("{id:?}") 堆分配。
             h = hash_extend_fnv1a64(h, b"stock:");
-            hash_extend_fnv1a64(h, format!("{id:?}").as_bytes())
+            hash_extend_fnv1a64(h, &(*id as u32).to_le_bytes())
         }
         SystemIconKind::FileExtension(ext) => {
             h = hash_extend_fnv1a64(h, b"ext:");
@@ -1294,7 +1412,7 @@ fn hash_system_kind(kind: &SystemIconKind) -> u64 {
         }
         SystemIconKind::FilePath(path) => {
             h = hash_extend_fnv1a64(h, b"path:");
-            hash_extend_fnv1a64(h, path.to_string_lossy().as_bytes())
+            hash_extend_fnv1a64(h, path.as_os_str().as_encoded_bytes())
         }
     }
 }

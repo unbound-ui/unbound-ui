@@ -1,7 +1,9 @@
 //! SVG Path（`M/L/H/V/C/S/Q/T/A/Z`）解析器与二次贝塞尔降阶（S5.6）。
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::hash::{Hash, Hasher};
 
 use unbound_math::Vec2;
 
@@ -72,21 +74,80 @@ impl SvgPath {
     }
 }
 
+/// 供 [`SvgPathCache`] 借用查询的复合键 trait，避免缓存命中时分配 `String`。
+trait SvgPathCacheKey {
+    fn key_parts(&self) -> (&str, u32);
+}
+
+/// [`SvgPathCache`] 内部持有的所有权缓存键。
+#[derive(Debug, PartialEq, Eq)]
+struct OwnedSvgPathKey(String, u32);
+
+impl SvgPathCacheKey for OwnedSvgPathKey {
+    fn key_parts(&self) -> (&str, u32) {
+        (self.0.as_str(), self.1)
+    }
+}
+
+impl SvgPathCacheKey for (&str, u32) {
+    fn key_parts(&self) -> (&str, u32) {
+        *self
+    }
+}
+
+impl Hash for dyn SvgPathCacheKey + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (d, q_tol) = self.key_parts();
+        d.hash(state);
+        q_tol.hash(state);
+    }
+}
+
+impl PartialEq for dyn SvgPathCacheKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+impl Eq for dyn SvgPathCacheKey + '_ {}
+
+impl Hash for OwnedSvgPathKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self as &dyn SvgPathCacheKey).hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn SvgPathCacheKey + 'a> for OwnedSvgPathKey {
+    fn borrow(&self) -> &(dyn SvgPathCacheKey + 'a) {
+        self
+    }
+}
+
 /// 以 `(d_string, quantised_tolerance)` 为键的简易 [`SvgPath`] 解析缓存。
 #[derive(Debug, Default)]
 pub struct SvgPathCache {
-    entries: HashMap<(String, u32), SvgPath>,
+    /// 键到 [`Self::paths`] 槽位索引的映射，支持 `&str` 借用单次查询且命中零分配。
+    index: HashMap<OwnedSvgPathKey, usize>,
+    /// 已解析路径的紧凑存储表。
+    paths: Vec<SvgPath>,
 }
 
 impl SvgPathCache {
     /// 解析 `d` 或返回此前缓存的 [`SvgPath`]。
     pub fn get_or_parse(&mut self, d: &str, tolerance: f32) -> Result<&SvgPath, SvgPathError> {
-        let key = (d.to_owned(), (tolerance.max(1e-4) * 1000.0).round() as u32);
-        if let std::collections::hash_map::Entry::Vacant(e) = self.entries.entry(key.clone()) {
+        let q_tol = (tolerance.max(1e-4) * 1000.0).round() as u32;
+        let lookup: &dyn SvgPathCacheKey = &(d, q_tol);
+        let idx = if let Some(&existing) = self.index.get(lookup) {
+            existing
+        } else {
             let parsed = parse_svg_path(d, tolerance)?;
-            e.insert(parsed);
-        }
-        Ok(&self.entries[&key])
+            let new_idx = self.paths.len();
+            self.paths.push(parsed);
+            self.index
+                .insert(OwnedSvgPathKey(d.to_owned(), q_tol), new_idx);
+            new_idx
+        };
+        Ok(&self.paths[idx])
     }
 }
 

@@ -3828,10 +3828,17 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
 
         self.sync_devtools_window_lifecycle();
         if let Some(surf) = self.devtools_window.as_mut() {
-            surf.mark_dirty();
+            let is_perf_panel = self.runtime.inspector().devtools().active_panel
+                == unbound_devtools::DevToolsPanel::Performance;
+            let host_changed =
+                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+            if is_perf_panel || host_changed {
+                surf.mark_dirty_throttled(Instant::now());
+            }
         }
         let keep_animating = !hid_deferred_window
-            && (self.runtime.context().is_scale_osd_animating() || report.dirty.needs_rebuild());
+            && (self.runtime.context().is_scale_osd_animating()
+                || self.runtime.has_pending_dirty());
         state.pacer.set_animating(keep_animating);
         if keep_animating {
             window.request_redraw();

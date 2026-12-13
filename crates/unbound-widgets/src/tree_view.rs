@@ -419,6 +419,8 @@ pub struct TreeViewState {
     row_labels: FxHashMap<u64, String>,
     /// 需要在行顶部上方绘制水平分区分隔线的出现键集合。
     row_dividers_before: FxHashSet<u64>,
+    /// 扁平化行前置分隔线前缀和表（`divider_prefix_sums[i]` 为 `0..=i` 范围内分隔线数，供 O(1) 计数与 O(log N) 定位）。
+    divider_prefix_sums: Vec<u32>,
     /// 已发射过 `ExpandRequested` 且尚未完成加载的出现键集合（用于防重入）。
     requested_loads: FxHashSet<u64>,
     /// 所有扁平化行（用于键盘导航）。
@@ -462,6 +464,7 @@ impl TreeViewState {
             row_hidden_chevrons: FxHashSet::default(),
             row_labels: FxHashMap::default(),
             row_dividers_before: FxHashSet::default(),
+            divider_prefix_sums: Vec::new(),
             requested_loads: FxHashSet::default(),
             order: Vec::new(),
             parent: FxHashMap::default(),
@@ -711,12 +714,31 @@ impl TreeViewState {
         self.row_labels.clear();
     }
 
+    /// 重建扁平化行的前置分隔线前缀和表，使分隔线计数与首行定位维持 O(1) / O(log N)。
+    fn rebuild_divider_prefix_sums(&mut self) {
+        self.divider_prefix_sums.clear();
+        if self.row_dividers_before.is_empty() || self.order.is_empty() {
+            return;
+        }
+        self.divider_prefix_sums.reserve(self.order.len());
+        let mut acc = 0u32;
+        for row in &self.order {
+            if self.row_dividers_before.contains(&row.id) {
+                acc = acc.saturating_add(1);
+            }
+            self.divider_prefix_sums.push(acc);
+        }
+    }
+
     /// 配置是否在指定行顶部上方绘制柔和水平分区分隔线。
     pub fn set_row_divider_before(&mut self, id: u64, enabled: bool) {
-        if enabled {
-            self.row_dividers_before.insert(id);
+        let changed = if enabled {
+            self.row_dividers_before.insert(id)
         } else {
-            self.row_dividers_before.remove(&id);
+            self.row_dividers_before.remove(&id)
+        };
+        if changed {
+            self.rebuild_divider_prefix_sums();
         }
     }
 
@@ -729,6 +751,7 @@ impl TreeViewState {
     /// 清空全部行前置分隔线标记。
     pub fn clear_row_dividers(&mut self) {
         self.row_dividers_before.clear();
+        self.divider_prefix_sums.clear();
     }
 
     /// 返回当前指针悬停的单行出现键。
@@ -898,6 +921,9 @@ impl TreeViewState {
     {
         self.order.clear();
         self.parent.clear();
+        self.divider_prefix_sums.clear();
+        let track_dividers = !self.row_dividers_before.is_empty();
+        let mut divider_acc = 0u32;
         // 扁平化一次以记录 ArrowLeft 所需的父节点链接；虚拟树使用相同展开集合执行相同遍历。
         let mut stack: Vec<(TreeRow, Option<u64>)> =
             roots.iter().rev().map(|row| (*row, None)).collect();
@@ -905,6 +931,12 @@ impl TreeViewState {
             row.expanded = self.tree.is_expanded(row.id);
             if row.is_loaded {
                 self.requested_loads.remove(&row.id);
+            }
+            if track_dividers {
+                if self.row_dividers_before.contains(&row.id) {
+                    divider_acc = divider_acc.saturating_add(1);
+                }
+                self.divider_prefix_sums.push(divider_acc);
             }
             self.order.push(row);
             if let Some(parent) = parent {
@@ -1187,29 +1219,20 @@ impl TreeViewState {
         self.renaming = None;
     }
 
-    /// 统计扁平化列表中 `0..=item` 范围内带前置分区分隔线的行数。
+    /// 统计扁平化列表中 `0..=item` 范围内带前置分区分隔线的行数（O(1) 前缀和查询）。
     #[must_use]
     pub fn divider_count_up_to(&self, item: usize) -> usize {
-        if self.row_dividers_before.is_empty() || self.order.is_empty() {
+        if self.divider_prefix_sums.is_empty() {
             return 0;
         }
-        let end = item.min(self.order.len().saturating_sub(1));
-        self.order[..=end]
-            .iter()
-            .filter(|row| self.row_dividers_before.contains(&row.id))
-            .count()
+        let end = item.min(self.divider_prefix_sums.len() - 1);
+        self.divider_prefix_sums[end] as usize
     }
 
-    /// 统计当前扁平化可见行中已激活的分区分隔线总数。
+    /// 统计当前扁平化可见行中已激活的分区分隔线总数（O(1) 前缀和查询）。
     #[must_use]
     pub fn total_divider_count(&self) -> usize {
-        if self.row_dividers_before.is_empty() || self.order.is_empty() {
-            return 0;
-        }
-        self.order
-            .iter()
-            .filter(|row| self.row_dividers_before.contains(&row.id))
-            .count()
+        self.divider_prefix_sums.last().copied().unwrap_or(0) as usize
     }
 
     /// 计算第 `item` 行在内容空间中的精确纵向起始坐标（已累加上方所有 `14px` 独立分区分隔行）。
@@ -1281,7 +1304,7 @@ impl TreeViewState {
         let scroll_desc = self.effective_scroll_desc(desc);
         let clamped_scroll_y = scroll_desc.clamp_offset(self.scroll.offset()).y;
         self.last_window = self.tree.update(clamped_scroll_y, desc.rect.size.y);
-        if self.row_dividers_before.is_empty() {
+        if self.row_dividers_before.is_empty() || self.divider_prefix_sums.is_empty() {
             let mut out = Vec::with_capacity(self.tree.slot_count());
             for slot in 0..self.tree.slot_count() {
                 let (Some(row), Some(item)) = (self.tree.row_at(slot), self.tree.slot_item(slot))
@@ -1298,22 +1321,42 @@ impl TreeViewState {
             return out;
         }
 
-        let mut out = Vec::with_capacity(desc.visible_capacity() + 4);
-        let mut cursor_y = 0.0f32;
-        for (item, &row) in self.order.iter().enumerate() {
-            if self.row_dividers_before.contains(&row.id) {
-                cursor_y += TREE_DIVIDER_HEIGHT;
+        // 利用单调递增的 `divider_prefix_sums` 以 O(log N) 二分定位视口首行，
+        // 随后仅顺序发射 O(V) 个可见行，消除每帧全量线性遍历与 HashSet 查询。
+        let origin_y = desc.rect.origin.y;
+        let max_y = desc.rect.max().y;
+        let row_height = desc.row_height;
+        let mut lo = 0usize;
+        let mut hi = self.order.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let row_top =
+                mid as f32 * row_height + self.divider_prefix_sums[mid] as f32 * TREE_DIVIDER_HEIGHT;
+            let y = origin_y + row_top - clamped_scroll_y;
+            if y + row_height < origin_y {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
-            let y = desc.rect.origin.y + cursor_y - clamped_scroll_y;
-            let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, desc.row_height);
-            cursor_y += desc.row_height;
-            if rect.max().y < desc.rect.origin.y {
+        }
+
+        let mut out = Vec::with_capacity(desc.visible_capacity() + 4);
+        for item in lo..self.order.len() {
+            let row_top = item as f32 * row_height
+                + self.divider_prefix_sums[item] as f32 * TREE_DIVIDER_HEIGHT;
+            let y = origin_y + row_top - clamped_scroll_y;
+            let rect = Rect::new(desc.rect.origin.x, y, desc.rect.size.x, row_height);
+            if rect.max().y < origin_y {
                 continue;
             }
-            if rect.origin.y > desc.rect.max().y {
+            if rect.origin.y > max_y {
                 break;
             }
-            out.push(TreeViewRow { row, item, rect });
+            out.push(TreeViewRow {
+                row: self.order[item],
+                item,
+                rect,
+            });
         }
         out
     }

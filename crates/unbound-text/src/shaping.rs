@@ -643,12 +643,18 @@ pub struct TextEngine {
     shared_db: Option<Arc<SharedFontDb>>,
     /// 当前引擎已同步到的共享字体库代际号。
     synced_font_epoch: u64,
+    /// 引擎本地字体库修订号（共享字体同步或内存字体注入后递增，供字形缓存感知失效）。
+    font_revision: u64,
+    /// 当前字体库中已登记的所有字体族名称集合（按字体库代际同步维护，提供 `O(1)` 可用性查询）。
+    available_families: FxHashSet<String>,
     /// 通过 [`Self::load_font_bytes`] 注入本引擎的自定义内存字体（全量合并时需重放）。
     custom_font_bytes: Vec<Arc<dyn AsRef<[u8]> + Send + Sync>>,
     /// 核心字体冷启阶段触发过缺字或字体族缺失回退的塑形缓存键（全量补全后精准标脏）。
     fallback_shape_keys: FxHashSet<(u64, u64)>,
     /// 核心字体冷启阶段触发过缺字或字体族缺失回退的折行缓存键（全量补全后精准标脏）。
     fallback_wrap_keys: FxHashSet<(u64, u64, u32)>,
+    /// 核心字体冷启阶段触发过缺字或字体族缺失回退的省略截断缓存键（全量补全后精准标脏）。
+    fallback_elide_keys: FxHashSet<(u64, u64, u32)>,
     /// 跨调用复用，避免每个标签都分配一个 `Buffer`。
     buffer: Option<Buffer>,
     buffer_metrics: Option<(f32, f32)>,
@@ -656,6 +662,8 @@ pub struct TextEngine {
     /// 经 DirectWrite 布局校正后的塑形结果（键与 `shape_cache` 相同）。
     layout_cache: GenerationalCache<(u64, u64), Arc<ShapedText>>,
     wrap_cache: GenerationalCache<(u64, u64, u32), Arc<WrappedText>>,
+    /// 单行省略截断结果缓存，键为 `(text_hash, style_hash, width_key)`，避免稳态帧重复截断并防止污染 `shape_cache`。
+    elide_cache: GenerationalCache<(u64, u64, u32), Arc<ShapedText>>,
     stats: TextCacheStats,
     max_cache_entries: usize,
     /// 运行期文本渲染设置快照。
@@ -904,22 +912,38 @@ impl TextEngine {
         Self::with_shared_font_db(SharedFontDb::global())
     }
 
+    /// 从字体库收集所有已登记的字体族名称，用于 `O(1)` 可用性查询。
+    fn collect_available_families(db: &fontdb::Database) -> FxHashSet<String> {
+        let mut families = FxHashSet::default();
+        for face in db.faces() {
+            for (name, _) in &face.families {
+                families.insert(name.clone());
+            }
+        }
+        families
+    }
+
     /// 基于指定的 [`SharedFontDb`] 构建文本塑形引擎（支持独立隔离测试与共享观测）。
     #[must_use]
     pub fn with_shared_font_db(shared_db: Arc<SharedFontDb>) -> Self {
         let (font_system, synced_font_epoch) = shared_db.clone_font_system();
+        let available_families = Self::collect_available_families(font_system.db());
         Self {
             font_system,
             shared_db: Some(shared_db),
             synced_font_epoch,
+            font_revision: synced_font_epoch,
+            available_families,
             custom_font_bytes: Vec::new(),
             fallback_shape_keys: FxHashSet::default(),
             fallback_wrap_keys: FxHashSet::default(),
+            fallback_elide_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
             shape_cache: GenerationalCache::new(),
             layout_cache: GenerationalCache::new(),
             wrap_cache: GenerationalCache::new(),
+            elide_cache: GenerationalCache::new(),
             stats: TextCacheStats::default(),
             max_cache_entries: 4096,
             settings: TextRenderSettings::default(),
@@ -937,14 +961,18 @@ impl TextEngine {
             font_system,
             shared_db: None,
             synced_font_epoch: 0,
+            font_revision: 0,
+            available_families: FxHashSet::default(),
             custom_font_bytes: Vec::new(),
             fallback_shape_keys: FxHashSet::default(),
             fallback_wrap_keys: FxHashSet::default(),
+            fallback_elide_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
             shape_cache: GenerationalCache::new(),
             layout_cache: GenerationalCache::new(),
             wrap_cache: GenerationalCache::new(),
+            elide_cache: GenerationalCache::new(),
             stats: TextCacheStats::default(),
             max_cache_entries: 4096,
             settings: TextRenderSettings::default(),
@@ -996,18 +1024,23 @@ impl TextEngine {
             }
         }
         configure_default_families(font_system.db_mut());
+        let available_families = Self::collect_available_families(font_system.db());
         Self {
             font_system,
             shared_db: None,
             synced_font_epoch: 0,
+            font_revision: 0,
+            available_families,
             custom_font_bytes: Vec::new(),
             fallback_shape_keys: FxHashSet::default(),
             fallback_wrap_keys: FxHashSet::default(),
+            fallback_elide_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
             shape_cache: GenerationalCache::new(),
             layout_cache: GenerationalCache::new(),
             wrap_cache: GenerationalCache::new(),
+            elide_cache: GenerationalCache::new(),
             stats: TextCacheStats::default(),
             max_cache_entries: 4096,
             settings: TextRenderSettings::default(),
@@ -1038,7 +1071,15 @@ impl TextEngine {
     /// 当前引擎已追踪的、在核心字体冷启阶段触发过缺字回退的段落缓存键数量。
     #[must_use]
     pub fn fallback_paragraph_count(&self) -> usize {
-        self.fallback_shape_keys.len() + self.fallback_wrap_keys.len()
+        self.fallback_shape_keys.len()
+            + self.fallback_wrap_keys.len()
+            + self.fallback_elide_keys.len()
+    }
+
+    /// 返回当前引擎的字体库代际修订号，供字形缓存感知字体库同步或内存字体注入。
+    #[inline]
+    pub(crate) fn font_epoch(&self) -> u64 {
+        self.font_revision
     }
 
     /// 检查并同步共享字体库的最新代际。
@@ -1065,7 +1106,11 @@ impl TextEngine {
             }
             self.font_system = new_font_system;
             self.synced_font_epoch = new_epoch;
-            let invalidated = self.fallback_shape_keys.len() + self.fallback_wrap_keys.len();
+            self.font_revision = self.font_revision.wrapping_add(1);
+            self.available_families = Self::collect_available_families(self.font_system.db());
+            let invalidated = self.fallback_shape_keys.len()
+                + self.fallback_wrap_keys.len()
+                + self.fallback_elide_keys.len();
             self.clear_caches();
             return FontSyncOutcome {
                 synced: true,
@@ -1077,6 +1122,8 @@ impl TextEngine {
 
         self.font_system = new_font_system;
         self.synced_font_epoch = new_epoch;
+        self.font_revision = self.font_revision.wrapping_add(1);
+        self.available_families = Self::collect_available_families(self.font_system.db());
         self.buffer = None;
         self.buffer_metrics = None;
 
@@ -1094,7 +1141,13 @@ impl TextEngine {
                 invalidated += 1;
             }
         }
-        self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
+        for key in self.fallback_elide_keys.drain() {
+            if self.elide_cache.remove(&key) {
+                invalidated += 1;
+            }
+        }
+        self.stats.entries =
+            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
 
         FontSyncOutcome {
             synced: true,
@@ -1237,12 +1290,10 @@ impl TextEngine {
         self.symbol_font_family().is_some()
     }
 
-    /// 系统上是否存在指定字体族。
+    /// 系统上是否存在指定字体族（基于 `available_families` 的 `O(1)` 查询）。
+    #[inline]
     fn font_family_available(&self, family: &str) -> bool {
-        self.font_system
-            .db()
-            .faces()
-            .any(|face| face.families.iter().any(|(actual, _)| actual == family))
+        self.available_families.contains(family)
     }
 
     /// 提供可变访问以供字形光栅化（`SwashCache` 需要）。
@@ -1263,7 +1314,16 @@ impl TextEngine {
             .db_mut()
             .load_font_source(fontdb::Source::Binary(Arc::clone(&shared)));
         if !faces.is_empty() {
+            let db = self.font_system.db();
+            for &id in &faces {
+                if let Some(info) = db.face(id) {
+                    for (name, _) in &info.families {
+                        self.available_families.insert(name.clone());
+                    }
+                }
+            }
             self.custom_font_bytes.push(shared);
+            self.font_revision = self.font_revision.wrapping_add(1);
         }
         self.clear_caches();
         faces.len()
@@ -1274,13 +1334,15 @@ impl TextEngine {
         self.stats
     }
 
-    /// 清空两级缓存（主题/字体重载或收到内存压力信号时调用）。
+    /// 清空全部文本缓存（主题/字体重载或收到内存压力信号时调用）。
     pub fn clear_caches(&mut self) {
         self.shape_cache.clear();
         self.layout_cache.clear();
         self.wrap_cache.clear();
+        self.elide_cache.clear();
         self.fallback_shape_keys.clear();
         self.fallback_wrap_keys.clear();
+        self.fallback_elide_keys.clear();
         self.buffer = None;
         self.buffer_metrics = None;
     }
@@ -1376,13 +1438,18 @@ impl TextEngine {
         attrs
     }
 
-    fn prepare_buffer(&mut self, text: &str, style: &TextStyle) {
-        let metrics = self.effective_metrics(style);
+    /// 确保复用的 `Buffer` 与目标排版度量一致，避免重复分配。
+    fn ensure_buffer(&mut self, metrics: Metrics) {
         let key = (metrics.font_size, metrics.line_height);
         if self.buffer_metrics != Some(key) {
             self.buffer = Some(Buffer::new(&mut self.font_system, metrics));
             self.buffer_metrics = Some(key);
         }
+    }
+
+    fn prepare_buffer(&mut self, text: &str, style: &TextStyle) {
+        let metrics = self.effective_metrics(style);
+        self.ensure_buffer(metrics);
         // 先构建 `Attrs`：它只借用 `style` 而非 `self`，因此下方对缓冲区的可变借用无歧义。
         //
         let attrs = self.attrs(style);
@@ -1403,6 +1470,9 @@ impl TextEngine {
             }
         };
         let buffer = self.buffer.as_mut().expect("buffer just created");
+        // 复用缓冲区可能由折行路径设置过宽度限制，此处显式复位为无宽度限制的默认状态。
+        buffer.set_wrap(cosmic_text::Wrap::Word);
+        buffer.set_size(None, None);
         match east_asian {
             Some(family) => {
                 // 按「东亚 / 非东亚」把文本切成连续片段，每段单独给出字体族。
@@ -1446,7 +1516,8 @@ impl TextEngine {
         }
         self.shape_cache
             .insert(key, Arc::clone(&shaped), self.max_cache_entries);
-        self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
+        self.stats.entries =
+            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
         shaped
     }
 
@@ -1683,7 +1754,8 @@ impl TextEngine {
         }
         self.shape_cache
             .insert(key, Arc::clone(&shaped), self.max_cache_entries);
-        self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
+        self.stats.entries =
+            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
         shaped
     }
 
@@ -1697,26 +1769,22 @@ impl TextEngine {
             return ShapedText::default();
         }
         let metrics = self.effective_metrics(style);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        self.ensure_buffer(metrics);
         let wrap = match self.settings.line_break {
             LineBreakMode::Word => cosmic_text::Wrap::Word,
             LineBreakMode::Anywhere => cosmic_text::Wrap::Glyph,
             LineBreakMode::None => cosmic_text::Wrap::None,
         };
-        buffer.set_wrap(wrap);
-        if self.settings.line_break != LineBreakMode::None {
-            buffer.set_size(Some(max_width.max(1.0)), None);
-        }
+        let width_limit =
+            (self.settings.line_break != LineBreakMode::None).then(|| max_width.max(1.0));
+        let bidi_enabled = self.settings.bidi;
         let attrs = self.attrs(style);
+        let buffer = self.buffer.as_mut().expect("buffer just created");
+        buffer.set_wrap(wrap);
+        buffer.set_size(width_limit, None);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
-        Self::extract(
-            &buffer,
-            text,
-            style,
-            self.settings.bidi,
-            metrics.line_height,
-        )
+        Self::extract(buffer, text, style, bidi_enabled, metrics.line_height)
     }
 
     /// 将 `text` 按 `max_width` 折行（带缓存）。宽度量化为 ¼ px，
@@ -1744,7 +1812,8 @@ impl TextEngine {
         let wrapped = Arc::new(wrapped);
         self.wrap_cache
             .insert(key, Arc::clone(&wrapped), self.max_cache_entries);
-        self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
+        self.stats.entries =
+            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
         wrapped
     }
 
@@ -1760,17 +1829,18 @@ impl TextEngine {
         max_width: f32,
     ) -> (WrappedText, bool) {
         let metrics = self.effective_metrics(style);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        self.ensure_buffer(metrics);
         let wrap = match self.settings.line_break {
             LineBreakMode::Word => cosmic_text::Wrap::Word,
             LineBreakMode::Anywhere => cosmic_text::Wrap::Glyph,
             LineBreakMode::None => cosmic_text::Wrap::None,
         };
-        buffer.set_wrap(wrap);
-        if self.settings.line_break != LineBreakMode::None {
-            buffer.set_size(Some(max_width.max(1.0)), None);
-        }
+        let width_limit =
+            (self.settings.line_break != LineBreakMode::None).then(|| max_width.max(1.0));
         let attrs = self.attrs(style);
+        let buffer = self.buffer.as_mut().expect("buffer just created");
+        buffer.set_wrap(wrap);
+        buffer.set_size(width_limit, None);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
@@ -1814,29 +1884,72 @@ impl TextEngine {
 
     /// 对 `text` 进行塑形，并在超出 `max_width` 时以 `…` 省略截断。
     ///
-    /// 先对省略号塑形，再依据**合并后**的总宽度选取可见前缀，确保宽字形
-    /// 绝不会把省略号挤出边界。前缀搜索在字符边界上二分查找；每次试探前缀
-    /// 都会经过塑形缓存。
-    ///
+    /// 结果按 `(text_hash, style_hash, width_key)` 缓存在 `elide_cache` 中，确保稳态帧 100% 命中；
+    /// 截断位置优先基于已塑形字形步进线性前向计算，且中间试探绝不写入主 `shape_cache`。
     pub fn shape_elided(
         &mut self,
         text: &str,
         style: &TextStyle,
         max_width: f32,
     ) -> Arc<ShapedText> {
+        let _ = self.sync_shared_fonts();
+        let mut style_hash = 0u64;
+        style.hash_into(&mut style_hash);
+        let width_key = (max_width.max(0.0) * 4.0).round() as u32;
+        let elide_key = (Self::hash_text(text), style_hash, width_key);
+        if let Some(cached) = self.elide_cache.get(&elide_key) {
+            self.stats.shape_hits += 1;
+            return cached;
+        }
+
         let shaped = self.shape(text, style);
-        if shaped.width <= max_width || shaped.glyphs.is_empty() {
-            return shaped;
+        let result = if shaped.width <= max_width || shaped.glyphs.is_empty() {
+            shaped
+        } else {
+            let dots = self.measure("\u{2026}", style).x;
+            let (cut, _) =
+                self.elision_cut_with_shaped(text, style, max_width, dots, Some(&shaped));
+            if cut == 0 {
+                self.shape("\u{2026}", style)
+            } else if cut >= text.len() {
+                shaped
+            } else {
+                // 使用无缓存塑形避免将临时截断文本写入主 `shape_cache`，
+                // 并在罕见字偶距导致总宽微超时逐字符回退确保不越界。
+                let mut current_cut = cut;
+                loop {
+                    if current_cut == 0 {
+                        break self.shape("\u{2026}", style);
+                    }
+                    let elided = format!("{}\u{2026}", &text[..current_cut]);
+                    let candidate = self.shape_uncached(&elided, style);
+                    if candidate.width <= max_width {
+                        break Arc::new(candidate);
+                    }
+                    let prev = text[..current_cut]
+                        .char_indices()
+                        .next_back()
+                        .map_or(0, |(idx, _)| idx);
+                    if prev == current_cut {
+                        break Arc::new(candidate);
+                    }
+                    current_cut = prev;
+                }
+            }
+        };
+
+        if self.is_core_only()
+            && (result.has_missing_glyphs()
+                || self.style_requests_unavailable_family(style)
+                || self.east_asian_fallback_missing(text, style))
+        {
+            self.fallback_elide_keys.insert(elide_key);
         }
-        let cut = self.elision_cut(text, style, max_width);
-        if cut == 0 {
-            return self.shape("\u{2026}", style);
-        }
-        if cut >= text.len() {
-            return shaped;
-        }
-        let elided = format!("{}\u{2026}", &text[..cut]);
-        self.shape(&elided, style)
+        self.elide_cache
+            .insert(elide_key, Arc::clone(&result), self.max_cache_entries);
+        self.stats.entries =
+            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        result
     }
 
     /// 对 `text` 折行并限制在 `max_lines` 行以内，超出时在末行执行省略截断。
@@ -1847,8 +1960,35 @@ impl TextEngine {
         max_width: f32,
         max_lines: usize,
     ) -> Arc<WrappedText> {
+        if max_lines == 0 {
+            return self.wrap(text, style, max_width);
+        }
+        let _ = self.sync_shared_fonts();
+        let mut style_hash = 0u64;
+        style.hash_into(&mut style_hash);
+        let width_key = (max_width.max(0.0) * 4.0).round() as u32;
+        let clamped_style_hash =
+            style_hash ^ (max_lines as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let text_hash = Self::hash_text(text);
+        let clamped_key = (text_hash, clamped_style_hash, width_key);
+        if let Some(cached) = self.wrap_cache.get(&clamped_key) {
+            self.stats.wrap_hits += 1;
+            return cached;
+        }
+
         let wrapped = self.wrap(text, style, max_width);
-        if max_lines == 0 || wrapped.lines.len() <= max_lines {
+        if wrapped.lines.len() <= max_lines {
+            if self.is_core_only()
+                && self
+                    .fallback_wrap_keys
+                    .contains(&(text_hash, style_hash, width_key))
+            {
+                self.fallback_wrap_keys.insert(clamped_key);
+            }
+            self.wrap_cache
+                .insert(clamped_key, Arc::clone(&wrapped), self.max_cache_entries);
+            self.stats.entries =
+                self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
             return wrapped;
         }
         let mut out = (*wrapped).clone();
@@ -1858,14 +1998,25 @@ impl TextEngine {
         };
         let start = usize::try_from(last.start).unwrap_or(0);
         let tail = text.get(start..).unwrap_or("");
-        let cut = self.elision_cut(tail, style, max_width);
         let dots = self.measure("\u{2026}", style).x;
-        let visible = &tail[..cut];
+        let (cut, visible_width) = self.elision_cut_with_shaped(tail, style, max_width, dots, None);
         last.end = u32::try_from(start + cut).unwrap_or(u32::MAX);
-        last.width = self.measure(visible, style).x + dots;
+        last.width = visible_width + dots;
         out.width = out.lines.iter().map(|line| line.width).fold(0.0, f32::max);
         out.height = out.lines.len() as f32 * out.line_height;
-        Arc::new(out)
+        let out = Arc::new(out);
+        if self.is_core_only()
+            && self
+                .fallback_wrap_keys
+                .contains(&(text_hash, style_hash, width_key))
+        {
+            self.fallback_wrap_keys.insert(clamped_key);
+        }
+        self.wrap_cache
+            .insert(clamped_key, Arc::clone(&out), self.max_cache_entries);
+        self.stats.entries =
+            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        out
     }
 
     /// 在同一缓冲区中以分段样式排版 `text`。
@@ -1969,38 +2120,108 @@ impl TextEngine {
         }
         self.shape_cache
             .insert(key, Arc::clone(&shaped), self.max_cache_entries);
-        self.stats.entries = self.shape_cache.len() + self.wrap_cache.len();
+        self.stats.entries =
+            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
         shaped
     }
 
-    /// 计算使 `prefix + …` 恰好容纳于 `max_width` 内所需截断的 `text` 前缀字节位置。
-    fn elision_cut(&mut self, text: &str, style: &TextStyle, max_width: f32) -> usize {
-        let dots = self.measure("\u{2026}", style).x;
-        if max_width <= 0.0 {
-            return 0;
+    /// 基于已塑形单行 LTR 字形步进执行线性前向截断，返回 `(cut_byte, prefix_width)`；
+    /// 遇到多行、RTL 或非单调簇顺序时返回 `None`，由调用方回退至无污染二分查找。
+    fn linear_elision_cut(text: &str, shaped: &ShapedText, budget: f32) -> Option<(usize, f32)> {
+        if text.is_empty() || budget <= 0.0 {
+            return Some((0, 0.0));
         }
-        if dots > max_width {
-            return 0;
+        if shaped.line_count > 1
+            || shaped.glyphs.iter().any(PositionedGlyph::is_rtl)
+            || shaped
+                .glyphs
+                .windows(2)
+                .any(|w| w[1].cluster < w[0].cluster)
+        {
+            return None;
         }
+        let mut best_cut = 0usize;
+        let mut best_width = 0.0f32;
+        let mut acc = 0.0f32;
+        let mut idx = 0usize;
+        let glyphs = &shaped.glyphs;
+        while idx < glyphs.len() {
+            let cluster = glyphs[idx].cluster;
+            let mut cluster_advance = 0.0f32;
+            while idx < glyphs.len() && glyphs[idx].cluster == cluster {
+                cluster_advance += glyphs[idx].w;
+                idx += 1;
+            }
+            acc += cluster_advance;
+            if acc > budget {
+                break;
+            }
+            let next_byte = if idx < glyphs.len() {
+                (glyphs[idx].cluster as usize).min(text.len())
+            } else {
+                text.len()
+            };
+            if next_byte >= best_cut && text.is_char_boundary(next_byte) {
+                best_cut = next_byte;
+                best_width = acc;
+            }
+        }
+        Some((best_cut, best_width))
+    }
+
+    /// 计算使 `prefix + …` 恰好容纳于 `max_width` 内所需截断的 `(cut_byte, prefix_width)`。
+    ///
+    /// 优先利用已有（或单次无缓存）塑形结果的字形步进执行线性前向截断；
+    /// 复杂多行/RTL 回退分支改用 `shape_uncached` 二分试探，彻底避免试探前缀污染 `shape_cache`。
+    fn elision_cut_with_shaped(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: f32,
+        dots: f32,
+        shaped: Option<&ShapedText>,
+    ) -> (usize, f32) {
+        if text.is_empty() || max_width <= 0.0 || dots > max_width {
+            return (0, 0.0);
+        }
+        let budget = max_width - dots;
+        if let Some(existing) = shaped {
+            if let Some(linear) = Self::linear_elision_cut(text, existing, budget) {
+                return linear;
+            }
+        } else {
+            let single = self.shape_uncached(text, style);
+            if let Some(linear) = Self::linear_elision_cut(text, &single, budget) {
+                return linear;
+            }
+        }
+
         let mut boundaries: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
         boundaries.push(text.len());
         let chars = boundaries.len() - 1;
         let (mut low, mut high) = (0usize, chars + 1);
+        let mut best_width = 0.0f32;
         while low < high {
             let mid = (low + high) / 2;
             let width = if mid == 0 {
                 0.0
             } else {
-                self.measure(&text[..boundaries[mid]], style).x
+                self.shape_uncached(&text[..boundaries[mid]], style).width
             };
             if width + dots <= max_width {
+                best_width = width;
                 low = mid + 1;
             } else {
                 high = mid;
             }
         }
         let best = low.saturating_sub(1).min(chars);
-        boundaries.get(best).copied().unwrap_or(0)
+        let cut = boundaries.get(best).copied().unwrap_or(0);
+        if cut == 0 {
+            (0, 0.0)
+        } else {
+            (cut, best_width)
+        }
     }
 
     /// 仅测量尺寸而不保留已塑形的字形（仍走缓存）。
@@ -2733,5 +2954,69 @@ mod tests {
             handle.join().expect("worker thread must not panic");
         }
         assert!(shared.wait_for_full_load(Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn shape_elided_hits_elide_cache_without_polluting_shape_cache() {
+        let mut e = engine();
+        let style = TextStyle::sized(16.0);
+        let text = "M M M M M M M M M M M M";
+        let full = e.shape(text, &style);
+        let limit = full.width * 0.5;
+        let shape_entries_before = e.shape_cache.len();
+
+        let first = e.shape_elided(text, &style, limit);
+        assert!(first.width <= limit + 0.5, "width = {}", first.width);
+        // 仅允许最多新增省略号本身（"…"）一条主缓存，绝不写入任何试探或截断前缀。
+        assert!(
+            e.shape_cache.len() <= shape_entries_before + 1,
+            "elision must not pollute shape_cache: before={shape_entries_before}, after={}",
+            e.shape_cache.len()
+        );
+
+        let hits_before = e.stats().shape_hits;
+        let second = e.shape_elided(text, &style, limit);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "steady-state shape_elided call must hit elide_cache"
+        );
+        assert_eq!(e.stats().shape_hits, hits_before + 1);
+    }
+
+    #[test]
+    fn wrap_clamped_hits_cache_on_steady_state_without_polluting_shape_cache() {
+        let mut e = engine();
+        let style = TextStyle::sized(16.0);
+        let text = "one two three four five six seven eight nine ten";
+        let first = e.wrap_clamped(text, &style, 60.0, 2);
+        assert_eq!(first.lines.len(), 2);
+        assert!(first.lines[1].width <= 60.5);
+        // 仅允许省略号本身写入 shape_cache，不写入末行可见前缀。
+        assert!(e.shape_cache.len() <= 1);
+
+        let hits_before = e.stats().wrap_hits;
+        let second = e.wrap_clamped(text, &style, 60.0, 2);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "steady-state wrap_clamped call must hit wrap_cache"
+        );
+        assert_eq!(e.stats().wrap_hits, hits_before + 1);
+    }
+
+    #[test]
+    fn reused_buffer_does_not_leak_wrap_width_into_unwrapped_shape() {
+        let mut e = engine();
+        let style = TextStyle::sized(14.0);
+        let wrapped = e.shape_wrapped(
+            "alpha beta gamma delta epsilon zeta eta theta",
+            &style,
+            50.0,
+        );
+        assert!(wrapped.line_count >= 2);
+        let single = e.shape("alpha beta gamma delta epsilon zeta eta theta", &style);
+        assert_eq!(
+            single.line_count, 1,
+            "unwrapped shape must reset buffer width and remain single-line"
+        );
     }
 }

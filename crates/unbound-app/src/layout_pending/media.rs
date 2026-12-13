@@ -630,7 +630,10 @@ impl<A: Application> AppRuntime<A> {
     /// 发射领域无关的通用外部 GPU 视口控件并登记本帧视口同步元数据与输入仲裁策略。
     #[inline(never)]
     pub(super) fn emit_custom_viewport(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::CustomViewport {
+        let WidgetSpec::CustomViewport(spec) = &entry.spec else {
+            return;
+        };
+        let crate::CustomViewportSpec {
             viewport_id,
             size,
             radius,
@@ -648,10 +651,7 @@ impl<A: Application> AppRuntime<A> {
             cursor,
             alt,
             z,
-        } = &entry.spec
-        else {
-            return;
-        };
+        } = spec.as_ref();
         let rect = ctx.rect;
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;

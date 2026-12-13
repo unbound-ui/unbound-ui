@@ -8453,7 +8453,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let pointer_local = ctx.pointer;
         let keep_animating = !hid_deferred_window
             && (ctx.runtime.context().is_scale_osd_animating()
-                || report.dirty.needs_rebuild()
+                || ctx.runtime.has_pending_dirty()
                 || before_render_dirty != DirtyFlags::NONE
                 || splash_keep_animating);
         ctx.pacer.set_animating(keep_animating);
@@ -8515,7 +8515,15 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         self.sync_devtools_coordination();
         if let Some(surf) = self.devtools_windows.get_mut(&id) {
-            surf.mark_dirty();
+            let is_perf_panel = self.registry.get(id).is_some_and(|ctx| {
+                ctx.runtime.inspector().devtools().active_panel
+                    == unbound_devtools::DevToolsPanel::Performance
+            });
+            let host_changed =
+                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+            if is_perf_panel || host_changed {
+                surf.mark_dirty_throttled(Instant::now());
+            }
         }
         if !self.drain_deferred_window_closes().is_empty() && self.registry.is_empty() {
             return Flow::Exit;
