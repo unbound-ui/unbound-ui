@@ -772,6 +772,20 @@ impl<A: Application> WindowContext<A> {
         self.runtime.context_mut().theme_transition_remaining_secs = 0.0;
     }
 
+    /// 无渲染器依赖地刷新本窗口 `theme_driver` 内部状态（供主窗隐藏态下托盘菜单等独立表面读取最新主题与强调色）。
+    pub(crate) fn sync_theme_driver_without_renderer(&mut self) -> bool {
+        let (key, sys_accent) = {
+            let ctx = self.runtime.context();
+            let sys_accent = ctx.resolved_system_accent();
+            (
+                make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
+                sys_accent,
+            )
+        };
+        self.theme_driver
+            .sync_preset_without_renderer(key, sys_accent)
+    }
+
     /// 以协调器共享时钟同步本窗口主题过渡状态（无头测试与运行器共用接缝）。
     ///
     /// 返回 `true` 表示需要继续请求重绘；`Suspended` 窗口不唤醒，直接返回 `false`。
@@ -805,16 +819,21 @@ impl<A: Application> WindowContext<A> {
         outcome.lut_updated
     }
 
-    fn sync_theme_at(&mut self, window: &NativeWindow, now_secs: f64, shared_trigger_secs: f64) {
+    fn sync_theme_at(
+        &mut self,
+        window: &NativeWindow,
+        now_secs: f64,
+        shared_trigger_secs: f64,
+    ) -> bool {
         let reduced_motion = self.runtime.motion_policy().reduced_motion;
         let needs_upload = self.sync_theme_state_at(now_secs, shared_trigger_secs, reduced_motion);
         if !needs_upload {
-            return;
+            return false;
         }
         let Some(renderer) = &mut self.renderer else {
             // 渲染器尚未挂载（如设备丢失后的惰性重绑窗口），回滚已上传快照以便重绑后补传 4 KiB LUT。
             self.theme_driver.invalidate_uploaded();
-            return;
+            return false;
         };
         match renderer.write_theme_lut(self.theme_driver.lut()) {
             Ok(()) => {
@@ -825,6 +844,7 @@ impl<A: Application> WindowContext<A> {
                 eprintln!("[unbound-app] Could not upload the theme LUT: {error:?}");
             }
         }
+        true
     }
 
     /// 在共享 GPU 设备丢失时失效本窗口全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
@@ -1434,6 +1454,8 @@ pub struct MultiWindowCoordinator<A: Application> {
     tray_menu_shown: bool,
     /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
+    /// 最近一次渲染托盘菜单时使用的主程序表面材质上下文，用于感知外观切换并触发重绘。
+    tray_menu_last_surface_ctx: Option<unbound_widgets::SurfaceContext>,
     /// 按目标宿主 `WindowId` 1-to-1 索引的 Chrome 风格独立原生 DevTools 窗口表面表。
     devtools_windows: FxHashMap<WindowId, crate::devtools_window::DevToolsWindowSurface>,
     /// 独立 DevTools 原生窗口 ID 到目标宿主 `WindowId` 的反向索引表。
@@ -1558,6 +1580,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             tray_menu_dirty: false,
             tray_menu_shown: false,
             tray_menu_last_rect: None,
+            tray_menu_last_surface_ctx: None,
             devtools_windows: FxHashMap::default(),
             devtools_window_to_target: FxHashMap::default(),
             pending_devtools_creations: VecDeque::new(),
@@ -5424,7 +5447,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
             }
         };
-        ctx.sync_theme_at(window, now_secs, trigger_secs);
+        let _ = ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
         ctx.last_frame = Instant::now();
         let (native_hwnd, monitor_id) = crate::extract_platform_window_handles(window);
@@ -5959,6 +5982,32 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
+    /// 若自绘托盘菜单当前处于打开态且归属指定窗口，且主程序主题或表面材质上下文发生变化，则同步主题并触发重绘。
+    fn sync_open_tray_menu_appearance(&mut self, owner_id: WindowId, theme_changed: bool) {
+        if !self.tray_menu_host.is_open() || self.tray_menu_owner != Some(owner_id) {
+            return;
+        }
+        let Some(ctx) = self.registry.get_mut(owner_id) else {
+            return;
+        };
+        let driver_updated = ctx.sync_theme_driver_without_renderer();
+        let surface_ctx = ctx.runtime.context().surface_context();
+        if crate::tray_menu_host::sync_open_tray_menu_appearance_state(
+            &mut self.tray_menu_host,
+            self.tray_menu_last_surface_ctx,
+            surface_ctx,
+            theme_changed || driver_updated,
+        ) {
+            self.tray_menu_dirty = true;
+            if let Some(win_id) = self.tray_menu_host.prewarmed_window_id() {
+                self.pending_floating_live_syncs
+                    .entry(win_id)
+                    .or_default()
+                    .request_redraw = true;
+            }
+        }
+    }
+
     /// 隐藏预热托盘菜单窗并同步平台可见性与帧节拍器，确保事件循环彻底回归 0 FPS 休眠。
     fn hide_tray_menu_window(&mut self, state: &mut PlatformState, window: &NativeWindow) {
         window.set_visible(false);
@@ -5966,6 +6015,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         state.pacer.set_visible(false);
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
+        self.tray_menu_last_surface_ctx = None;
         self.tray_menu_dirty = false;
     }
 
@@ -5983,16 +6033,22 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let Some(surface) = self.tray_menu_surface.as_mut() else {
             return Err("tray menu surface unavailable".to_owned());
         };
+        let _ = ctx.sync_theme_driver_without_renderer();
+        let surface_ctx = ctx.runtime.context().surface_context();
         let text_engine = ctx.runtime.text_engine_mut();
-        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
-        let Some(frame) = self
-            .tray_menu_host
-            .build_render_frame(text_engine, glyph_cache, clock)
-        else {
+        let (glyph_cache, icon_atlas, clock) = surface.caches_and_clock_mut();
+        let Some(frame) = self.tray_menu_host.build_render_frame(
+            surface_ctx,
+            text_engine,
+            glyph_cache,
+            icon_atlas,
+            clock,
+        ) else {
             return Ok(false);
         };
         let (theme_lut, is_dark) = ctx.theme_driver.lut_for_tray_theme(frame.theme);
         surface.render_frame(&frame, &theme_lut, popup_rect)?;
+        self.tray_menu_last_surface_ctx = Some(surface_ctx);
         Ok(is_dark)
     }
 
@@ -6014,8 +6070,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let Some(ctx) = self.registry.get_mut(id) else {
                     break;
                 };
+                let _ = ctx.sync_theme_driver_without_renderer();
                 let host_rc = ctx.runtime.tray_host_handle();
                 let host = host_rc.borrow();
+                let surface_ctx = ctx.runtime.context().surface_context();
                 let text_engine = ctx.runtime.text_engine_mut();
                 let theme_driver = &ctx.theme_driver;
                 let tray_menu_surface = &mut self.tray_menu_surface;
@@ -6029,14 +6087,16 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             return Err("prewarmed tray menu surface not ready".to_owned());
                         };
                         let initial_state = ContextMenuState::new();
-                        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
+                        let (glyph_cache, icon_atlas, clock) = surface.caches_and_clock_mut();
                         let frame = TrayCustomMenuHost::build_render_frame_for(
                             menu_desc,
                             &initial_state,
                             theme,
+                            surface_ctx,
                             scale_factor,
                             text_engine,
                             glyph_cache,
+                            icon_atlas,
                             clock,
                         );
                         let (theme_lut, _) = theme_driver.lut_for_tray_theme(theme);
@@ -6059,6 +6119,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             click_through: Some(false),
                             outer_rect: Some(popup_rect),
                             fullscreen: None,
+                            request_redraw: true,
                         },
                     );
                 }
@@ -6800,6 +6861,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut geometry_changed = false;
         let mut visibility_changed: Option<bool> = None;
         let mut force_close_self = false;
+        let mut tray_appearance_sync: Option<bool> = None;
         match event {
             PlatformEvent::Resized(_) => {
                 if window.is_minimized() {
@@ -6966,6 +7028,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     });
                 }
                 ctx.sync_appearance(window);
+                tray_appearance_sync = Some(true);
             }
             PlatformEvent::SystemAccentChanged { color } => {
                 let accent =
@@ -6973,11 +7036,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let _ = ctx.runtime.notify_system_accent_changed(accent);
                 ctx.sync_appearance(window);
                 window.request_redraw();
+                tray_appearance_sync = Some(true);
             }
             PlatformEvent::TransparencyChanged { enabled } => {
                 let _ = ctx.runtime.notify_system_transparency_changed(enabled);
                 ctx.sync_appearance(window);
                 window.request_redraw();
+                tray_appearance_sync = Some(false);
             }
             PlatformEvent::WallpaperChanged => {
                 let _ = ctx.runtime.notify_system_wallpaper_changed();
@@ -6999,6 +7064,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let _ = ctx.runtime.notify_high_contrast_changed(enabled);
                 ctx.sync_appearance(window);
                 window.request_redraw();
+                tray_appearance_sync = Some(true);
             }
             PlatformEvent::FileHover(ev) => {
                 if self.drag_arbitrator.allows_file_drop_zone() {
@@ -7144,6 +7210,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
         }
         let mut dirty = ctx.runtime.dirty() != crate::DirtyFlags::NONE;
+        if let Some(theme_changed) = tray_appearance_sync {
+            self.sync_open_tray_menu_appearance(id, theme_changed);
+        }
         if let Some(focused) = focused_event {
             if !self.is_window_no_activate(id) {
                 if focused {
@@ -7533,8 +7602,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
         };
-        ctx.sync_theme_at(window, now_secs, trigger_secs);
+        let theme_changed = ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
+        self.sync_open_tray_menu_appearance(id, theme_changed);
+        let Some(ctx) = self.registry.get_mut(id) else {
+            return Flow::Continue;
+        };
 
         let mut device_lost = false;
         let mut wait_failed = false;
@@ -12775,5 +12848,130 @@ mod tests {
                 ctx.destroy_vulkan();
             }
         }
+    }
+
+    #[test]
+    fn multi_window_open_tray_menu_appearance_sync_sets_request_redraw_and_refreshes_hidden_theme()
+    {
+        use std::sync::Arc;
+        use unbound_platform::{
+            MockTrayBackend, TrayConfig, TrayMenuAnchor, TrayMenuModel, TrayMenuNode, TrayThemeMode,
+        };
+        use unbound_theme::{AccentBrand, ProductPreset};
+
+        struct TrayTestApp;
+        impl Application for TrayTestApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |_: WindowId, _: &WindowConfig| TrayTestApp,
+        );
+        let owner_id = WindowId(501);
+        let prewarmed_id = WindowId(502);
+        let backend = MockTrayBackend::new();
+
+        let mut owner_ctx = WindowContext::new(TrayTestApp, &WindowConfig::default());
+        owner_ctx
+            .runtime
+            .set_tray_backend(Arc::new(backend.clone()));
+        owner_ctx.runtime.set_theme(ThemeKind::Light);
+        owner_ctx.runtime.context_mut().preset = ProductPreset::Win11;
+        owner_ctx.runtime.context_mut().accent = AccentBrand::Blue;
+        owner_ctx.runtime.context_mut().follow_system_accent = true;
+        let _ = owner_ctx
+            .runtime
+            .notify_system_accent_changed(unbound_math::Color::from_srgb8(0, 120, 212, 255));
+        let _ = owner_ctx.sync_theme_driver_without_renderer();
+        owner_ctx.pacer.set_visible(false);
+        let (before_lut, before_dark) = owner_ctx
+            .theme_driver
+            .lut_for_tray_theme(TrayThemeMode::System);
+        assert!(!before_dark);
+
+        let tray_id = {
+            let host_rc = owner_ctx.runtime.tray_host_handle();
+            let mut host = host_rc.borrow_mut();
+            host.mount(
+                TrayConfig::new("MW Hidden Tray Test")
+                    .with_menu(TrayMenuModel::new(vec![TrayMenuNode::action(1, "Show")])),
+            )
+            .expect("mount tray")
+        };
+        coord.registry_mut().insert(owner_id, owner_ctx);
+        coord.tray_menu_host.bind_prewarmed_window(prewarmed_id);
+        coord.tray_menu_owner = Some(owner_id);
+
+        assert!(
+            backend
+                .simulate_context_menu(tray_id, TrayMenuAnchor::new((260, 260)))
+                .is_some()
+        );
+        let reqs = coord
+            .registry()
+            .get(owner_id)
+            .unwrap()
+            .runtime
+            .drain_custom_menu_requests();
+        {
+            let host_rc = coord
+                .registry()
+                .get(owner_id)
+                .unwrap()
+                .runtime
+                .tray_host_handle();
+            let host = host_rc.borrow();
+            assert!(matches!(
+                coord
+                    .tray_menu_host
+                    .present_request(&host, reqs[0].clone(), |_, _, _| Ok(())),
+                crate::tray_menu_host::TrayCustomMenuPresentResult::PresentedCustom { .. }
+            ));
+        }
+
+        // 预设已有排队中的 visible/outer_rect，确保外观同步只置 request_redraw 而不覆写既有字段。
+        let rect = ScreenRect::new(40, 50, 200, 140);
+        coord.pending_floating_live_syncs.insert(
+            prewarmed_id,
+            FloatingLiveSync {
+                visible: Some(true),
+                topmost: Some(true),
+                click_through: Some(false),
+                outer_rect: Some(rect),
+                fullscreen: None,
+                request_redraw: false,
+            },
+        );
+        {
+            let ctx = coord.registry_mut().get_mut(owner_id).unwrap();
+            let _ = ctx
+                .runtime
+                .notify_system_accent_changed(unbound_math::Color::from_srgb8(232, 17, 35, 255));
+            ctx.runtime.set_theme(ThemeKind::Dark);
+        }
+
+        coord.sync_open_tray_menu_appearance(owner_id, true);
+
+        let syncs = coord.take_pending_floating_syncs();
+        assert_eq!(syncs.len(), 1);
+        assert_eq!(syncs[0].0, prewarmed_id);
+        assert_eq!(syncs[0].1.visible, Some(true));
+        assert_eq!(syncs[0].1.outer_rect, Some(rect));
+        assert!(syncs[0].1.request_redraw);
+
+        let (after_lut, after_dark) = coord
+            .registry()
+            .get(owner_id)
+            .unwrap()
+            .theme_driver
+            .lut_for_tray_theme(TrayThemeMode::System);
+        assert!(after_dark);
+        assert_ne!(after_lut, before_lut);
     }
 }

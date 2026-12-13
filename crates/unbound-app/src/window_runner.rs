@@ -287,6 +287,8 @@ pub(crate) struct TrayMenuWindowSurface {
     atlases: Arc<AtlasSet>,
     /// 与 `atlases` 严格 1:1 配对的独立字形缓存，绝不与主窗口 `GlyphCache` 混用。
     glyph_cache: unbound_text::GlyphCache,
+    /// 与 `atlases` 严格 1:1 配对的独立图标图集，绝不与主窗口 `IconAtlas` 混用。
+    icon_atlas: unbound_icons::IconAtlas,
     atlas_clock: u64,
     scene_generation: u64,
     pub(crate) pointer: Vec2,
@@ -321,7 +323,8 @@ impl TrayMenuWindowSurface {
                 return Err(format!("tray menu renderer creation failed: {err:?}"));
             }
         };
-        let atlases = match AtlasSet::new(&renderer.gpu, 16) {
+        // `ICON_RGBA8_BASE_LAYER = 40`、`ICON_R8_BASE_LAYER = 56`，需 64 层以容纳字形与图标图集。
+        let atlases = match AtlasSet::new(&renderer.gpu, 64) {
             Ok(a) => Arc::new(a),
             Err(err) => {
                 swapchain.destroy(&renderer.gpu);
@@ -343,6 +346,7 @@ impl TrayMenuWindowSurface {
             renderer,
             atlases,
             glyph_cache: unbound_text::GlyphCache::new(),
+            icon_atlas: unbound_icons::IconAtlas::new(),
             atlas_clock: 0,
             scene_generation: 0,
             pointer: Vec2::ZERO,
@@ -350,9 +354,19 @@ impl TrayMenuWindowSurface {
         })
     }
 
-    pub(crate) fn glyph_cache_and_clock_mut(&mut self) -> (&mut unbound_text::GlyphCache, u64) {
+    pub(crate) fn caches_and_clock_mut(
+        &mut self,
+    ) -> (
+        &mut unbound_text::GlyphCache,
+        &mut unbound_icons::IconAtlas,
+        u64,
+    ) {
         self.atlas_clock = self.atlas_clock.wrapping_add(1);
-        (&mut self.glyph_cache, self.atlas_clock)
+        (
+            &mut self.glyph_cache,
+            &mut self.icon_atlas,
+            self.atlas_clock,
+        )
     }
 
     pub(crate) fn render_frame(
@@ -572,6 +586,8 @@ pub struct WindowedRunner<A: Application> {
     tray_menu_shown: bool,
     /// 最近一次同步到预热托盘菜单窗的物理弹窗矩形，用于去重定位与尺寸下发。
     tray_menu_last_rect: Option<ScreenRect>,
+    /// 最近一次渲染托盘菜单时使用的主程序表面材质上下文，用于感知外观切换并触发重绘。
+    tray_menu_last_surface_ctx: Option<unbound_widgets::SurfaceContext>,
     /// Chrome 风格独立原生 DevTools 窗口表面（仅在 `Undocked` 模式按需创建）。
     devtools_window: Option<crate::devtools_window::DevToolsWindowSurface>,
     /// 是否已向平台循环提交独立 DevTools 窗口创建请求、等待 `window_created` 回调。
@@ -705,6 +721,7 @@ impl<A: Application> WindowedRunner<A> {
             tray_menu_dirty: false,
             tray_menu_shown: false,
             tray_menu_last_rect: None,
+            tray_menu_last_surface_ctx: None,
             devtools_window: None,
             devtools_window_pending: false,
             pending_devtools_close: None,
@@ -1036,6 +1053,39 @@ impl<A: Application> WindowedRunner<A> {
             // 过渡期间逐帧请求重绘，收敛后自动停止请求并回落 0% 占用。
             window.request_redraw();
         }
+        self.sync_open_tray_menu_appearance(outcome.lut_updated);
+    }
+
+    /// 无渲染器依赖地刷新内部 `theme_driver` 状态（供主窗隐藏态下自绘托盘菜单读取最新主题与强调色）。
+    fn refresh_theme_driver_for_tray(&mut self) -> bool {
+        let (key, sys_accent) = {
+            let ctx = self.runtime.context();
+            let sys_accent = ctx.resolved_system_accent();
+            (
+                make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
+                sys_accent,
+            )
+        };
+        self.theme_driver
+            .sync_preset_without_renderer(key, sys_accent)
+    }
+
+    /// 若自绘托盘菜单当前处于打开态且主程序主题或表面材质上下文发生变化，则同步主题并触发重绘。
+    fn sync_open_tray_menu_appearance(&mut self, theme_changed: bool) {
+        if !self.tray_menu_host.is_open() {
+            return;
+        }
+        let driver_updated = self.refresh_theme_driver_for_tray();
+        let surface_ctx = self.runtime.context().surface_context();
+        if crate::tray_menu_host::sync_open_tray_menu_appearance_state(
+            &mut self.tray_menu_host,
+            self.tray_menu_last_surface_ctx,
+            surface_ctx,
+            theme_changed || driver_updated,
+        ) {
+            self.tray_menu_dirty = true;
+            self.queue_tray_menu_sync(None, None, true);
+        }
     }
 
     /// 将外观意图账本同步至窗口与渲染器，并同步当前后景激活态至 `AppContext`。
@@ -1057,6 +1107,7 @@ impl<A: Application> WindowedRunner<A> {
         }
         self.theme_driver
             .set_transparent_backdrop(transparent_backdrop);
+        self.sync_open_tray_menu_appearance(false);
     }
 
     /// 判断给定平台窗口是否为原生弹出窗并返回其业务浮层 ID。
@@ -1466,19 +1517,41 @@ impl<A: Application> WindowedRunner<A> {
         (Flow::Continue, explicit_visible)
     }
 
-    /// 排队将自绘托盘菜单弹窗的定位与显隐状态同步至预热原生窗。
-    fn queue_tray_menu_sync(&mut self, visible: Option<bool>, outer_rect: Option<ScreenRect>) {
-        if let Some(win_id) = self.tray_menu_host.prewarmed_window_id() {
-            self.pending_tray_menu_sync = Some((
-                win_id,
-                FloatingLiveSync {
-                    visible,
-                    topmost: Some(true),
-                    click_through: Some(false),
-                    outer_rect,
-                    fullscreen: None,
-                },
-            ));
+    /// 排队将自绘托盘菜单弹窗的定位、显隐与重绘请求合并同步至预热原生窗（避免 `None` 覆写已排队的字段）。
+    fn queue_tray_menu_sync(
+        &mut self,
+        visible: Option<bool>,
+        outer_rect: Option<ScreenRect>,
+        request_redraw: bool,
+    ) {
+        let Some(win_id) = self.tray_menu_host.prewarmed_window_id() else {
+            return;
+        };
+        match &mut self.pending_tray_menu_sync {
+            Some((existing_id, sync)) if *existing_id == win_id => {
+                if visible.is_some() {
+                    sync.visible = visible;
+                }
+                if outer_rect.is_some() {
+                    sync.outer_rect = outer_rect;
+                }
+                sync.topmost = Some(true);
+                sync.click_through = Some(false);
+                sync.request_redraw |= request_redraw;
+            }
+            slot => {
+                *slot = Some((
+                    win_id,
+                    FloatingLiveSync {
+                        visible,
+                        topmost: Some(true),
+                        click_through: Some(false),
+                        outer_rect,
+                        fullscreen: None,
+                        request_redraw,
+                    },
+                ));
+            }
         }
     }
 
@@ -1489,6 +1562,7 @@ impl<A: Application> WindowedRunner<A> {
         state.pacer.set_visible(false);
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
+        self.tray_menu_last_surface_ctx = None;
         self.tray_menu_dirty = false;
     }
 
@@ -1500,9 +1574,11 @@ impl<A: Application> WindowedRunner<A> {
         }
         for request in requests {
             let scale_factor = request.anchor.scale_factor;
+            let _ = self.refresh_theme_driver_for_tray();
             let result = {
                 let host_rc = self.runtime.tray_host_handle();
                 let host = host_rc.borrow();
+                let surface_ctx = self.runtime.context().surface_context();
                 let text_engine = self.runtime.text_engine_mut();
                 let theme_driver = &self.theme_driver;
                 let tray_menu_surface = &mut self.tray_menu_surface;
@@ -1516,14 +1592,16 @@ impl<A: Application> WindowedRunner<A> {
                             return Err("prewarmed tray menu surface not ready".to_owned());
                         };
                         let initial_state = ContextMenuState::new();
-                        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
+                        let (glyph_cache, icon_atlas, clock) = surface.caches_and_clock_mut();
                         let frame = TrayCustomMenuHost::build_render_frame_for(
                             menu_desc,
                             &initial_state,
                             theme,
+                            surface_ctx,
                             scale_factor,
                             text_engine,
                             glyph_cache,
+                            icon_atlas,
                             clock,
                         );
                         let (theme_lut, _) = theme_driver.lut_for_tray_theme(theme);
@@ -1536,7 +1614,7 @@ impl<A: Application> WindowedRunner<A> {
                 self.tray_menu_shown = false;
                 self.tray_menu_last_rect = None;
                 // 先在隐藏态调整外框并唤醒重绘，待 `frame()` 以精确尺寸完成渲染后再显式显示与激活，杜绝首帧拉伸闪烁。
-                self.queue_tray_menu_sync(None, Some(popup_rect));
+                self.queue_tray_menu_sync(None, Some(popup_rect), true);
             }
         }
     }
@@ -1546,19 +1624,25 @@ impl<A: Application> WindowedRunner<A> {
         let Some(popup_rect) = self.tray_menu_host.active_popup_rect() else {
             return Ok(false);
         };
+        let _ = self.refresh_theme_driver_for_tray();
         let Some(surface) = self.tray_menu_surface.as_mut() else {
             return Err("tray menu surface unavailable".to_owned());
         };
+        let surface_ctx = self.runtime.context().surface_context();
         let text_engine = self.runtime.text_engine_mut();
-        let (glyph_cache, clock) = surface.glyph_cache_and_clock_mut();
-        let Some(frame) = self
-            .tray_menu_host
-            .build_render_frame(text_engine, glyph_cache, clock)
-        else {
+        let (glyph_cache, icon_atlas, clock) = surface.caches_and_clock_mut();
+        let Some(frame) = self.tray_menu_host.build_render_frame(
+            surface_ctx,
+            text_engine,
+            glyph_cache,
+            icon_atlas,
+            clock,
+        ) else {
             return Ok(false);
         };
         let (theme_lut, is_dark) = self.theme_driver.lut_for_tray_theme(frame.theme);
         surface.render_frame(&frame, &theme_lut, popup_rect)?;
+        self.tray_menu_last_surface_ctx = Some(surface_ctx);
         Ok(is_dark)
     }
 
@@ -2821,6 +2905,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     });
                 }
                 self.sync_appearance(window);
+                self.sync_open_tray_menu_appearance(true);
             }
             PlatformEvent::SystemAccentChanged { color } => {
                 let accent =
@@ -2828,6 +2913,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 let _ = self.runtime.notify_system_accent_changed(accent);
                 self.sync_appearance(window);
                 window.request_redraw();
+                self.sync_open_tray_menu_appearance(true);
             }
             PlatformEvent::TransparencyChanged { enabled } => {
                 let _ = self.runtime.notify_system_transparency_changed(enabled);
@@ -2854,6 +2940,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 let _ = self.runtime.notify_high_contrast_changed(enabled);
                 self.sync_appearance(window);
                 window.request_redraw();
+                self.sync_open_tray_menu_appearance(true);
             }
             PlatformEvent::FileHover(ev) => {
                 let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));
@@ -4469,5 +4556,150 @@ mod tests {
         assert!(runner.is_internal_drag_active());
         assert!(runner.runtime_mut().finish_marquee_select(1));
         assert!(!runner.is_internal_drag_active());
+    }
+
+    #[test]
+    fn open_tray_menu_appearance_sync_sets_request_redraw_and_preserves_queued_fields() {
+        use std::sync::Arc;
+        use unbound_platform::{
+            MockTrayBackend, ScreenRect, TrayConfig, TrayMenuAnchor, TrayMenuModel, TrayMenuNode,
+        };
+
+        let backend = MockTrayBackend::new();
+        let mut runner = WindowedRunner::new(DummyApp, &WindowConfig::default());
+        runner
+            .runtime_mut()
+            .set_tray_backend(Arc::new(backend.clone()));
+
+        let tray_id = {
+            let host_rc = runner.runtime().tray_host_handle();
+            let mut host = host_rc.borrow_mut();
+            host.mount(
+                TrayConfig::new("Tray Sync Test")
+                    .with_menu(TrayMenuModel::new(vec![TrayMenuNode::action(1, "Open")])),
+            )
+            .expect("mount tray")
+        };
+        let prewarmed_id = WindowId(777);
+        runner.tray_menu_host.bind_prewarmed_window(prewarmed_id);
+        assert!(
+            backend
+                .simulate_context_menu(tray_id, TrayMenuAnchor::new((200, 200)))
+                .is_some()
+        );
+        let reqs = runner.runtime().drain_custom_menu_requests();
+        {
+            let host_rc = runner.runtime().tray_host_handle();
+            let host = host_rc.borrow();
+            assert!(matches!(
+                runner
+                    .tray_menu_host
+                    .present_request(&host, reqs[0].clone(), |_, _, _| Ok(())),
+                crate::tray_menu_host::TrayCustomMenuPresentResult::PresentedCustom { .. }
+            ));
+        }
+
+        let rect = ScreenRect::new(100, 120, 220, 160);
+        runner.queue_tray_menu_sync(Some(true), Some(rect), false);
+        runner.sync_open_tray_menu_appearance(true);
+
+        let syncs = PlatformApp::take_pending_floating_syncs(&mut runner);
+        assert_eq!(syncs.len(), 1);
+        assert_eq!(syncs[0].0, prewarmed_id);
+        assert_eq!(syncs[0].1.visible, Some(true));
+        assert_eq!(syncs[0].1.outer_rect, Some(rect));
+        assert!(
+            syncs[0].1.request_redraw,
+            "appearance sync must set request_redraw without clobbering queued visible/outer_rect"
+        );
+    }
+
+    #[test]
+    fn hidden_main_window_theme_and_accent_events_refresh_theme_driver_and_tray_lut() {
+        use std::sync::Arc;
+        use unbound_platform::{
+            MockTrayBackend, TrayConfig, TrayMenuAnchor, TrayMenuModel, TrayMenuNode, TrayThemeMode,
+        };
+        use unbound_theme::{AccentBrand, ProductPreset};
+
+        let backend = MockTrayBackend::new();
+        let mut runner = WindowedRunner::new(DummyApp, &WindowConfig::default());
+        runner
+            .runtime_mut()
+            .set_tray_backend(Arc::new(backend.clone()));
+        runner.runtime_mut().set_theme(ThemeKind::Light);
+        runner.runtime_mut().context_mut().preset = ProductPreset::Win11;
+        runner.runtime_mut().context_mut().accent = AccentBrand::Blue;
+        runner.runtime_mut().context_mut().follow_system_accent = true;
+        let _ = runner
+            .runtime_mut()
+            .notify_system_accent_changed(unbound_math::Color::from_srgb8(0, 120, 212, 255));
+        let _ = runner.refresh_theme_driver_for_tray();
+        let (initial_lut, initial_dark) = runner
+            .theme_driver
+            .lut_for_tray_theme(TrayThemeMode::System);
+        assert!(!initial_dark);
+
+        let tray_id = {
+            let host_rc = runner.runtime().tray_host_handle();
+            let mut host = host_rc.borrow_mut();
+            host.mount(
+                TrayConfig::new("Hidden Accent Test")
+                    .with_menu(TrayMenuModel::new(vec![TrayMenuNode::action(1, "Show")])),
+            )
+            .expect("mount tray")
+        };
+        let prewarmed_id = WindowId(888);
+        runner.tray_menu_host.bind_prewarmed_window(prewarmed_id);
+        assert!(
+            backend
+                .simulate_context_menu(tray_id, TrayMenuAnchor::new((240, 240)))
+                .is_some()
+        );
+        let reqs = runner.runtime().drain_custom_menu_requests();
+        {
+            let host_rc = runner.runtime().tray_host_handle();
+            let host = host_rc.borrow();
+            assert!(matches!(
+                runner
+                    .tray_menu_host
+                    .present_request(&host, reqs[0].clone(), |_, _, _| Ok(())),
+                crate::tray_menu_host::TrayCustomMenuPresentResult::PresentedCustom { .. }
+            ));
+        }
+        runner.tray_menu_last_surface_ctx = Some(runner.runtime().context().surface_context());
+        let _ = PlatformApp::take_pending_floating_syncs(&mut runner);
+
+        // 主窗处于隐藏态（无渲染器且不走主窗 frame()），仅收到系统强调色变更事件。
+        assert!(runner.renderer.is_none());
+        let red_accent = unbound_math::Color::from_srgb8(232, 17, 35, 255);
+        let _ = runner
+            .runtime_mut()
+            .notify_system_accent_changed(red_accent);
+        runner.sync_open_tray_menu_appearance(true);
+
+        let (accent_lut, accent_dark) = runner
+            .theme_driver
+            .lut_for_tray_theme(TrayThemeMode::System);
+        assert!(!accent_dark);
+        assert_ne!(
+            accent_lut, initial_lut,
+            "system accent update while main window is hidden must refresh tray LUT"
+        );
+        let syncs = PlatformApp::take_pending_floating_syncs(&mut runner);
+        assert_eq!(syncs.len(), 1);
+        assert!(syncs[0].1.request_redraw);
+
+        // 继续切换至深色主题，验证 theme_driver 与托盘 LUT 同步切至深色。
+        runner.runtime_mut().set_theme(ThemeKind::Dark);
+        runner.sync_open_tray_menu_appearance(true);
+        let (dark_lut, is_dark) = runner
+            .theme_driver
+            .lut_for_tray_theme(TrayThemeMode::System);
+        assert!(is_dark);
+        assert_ne!(dark_lut, accent_lut);
+        let syncs_dark = PlatformApp::take_pending_floating_syncs(&mut runner);
+        assert_eq!(syncs_dark.len(), 1);
+        assert!(syncs_dark[0].1.request_redraw);
     }
 }

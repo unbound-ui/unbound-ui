@@ -19,7 +19,18 @@ use unbound_theme::ThemeKind;
 pub use crate::tray_menu_host::{
     TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMappedMenu, TrayMenuPresentationOutcome,
     TrayMenuRenderFrame, build_tray_menu_tree, compute_tray_menu_popup_rect,
+    resolve_tray_surface_context, resolve_tray_theme_kind,
 };
+
+/// 将应用主题种类 [`ThemeKind`] 映射为托盘外观主题模式 [`TrayThemeMode`]。
+#[must_use]
+pub const fn tray_theme_mode_from_kind(kind: ThemeKind) -> TrayThemeMode {
+    match kind {
+        ThemeKind::Dark => TrayThemeMode::Dark,
+        ThemeKind::Light => TrayThemeMode::Light,
+        ThemeKind::HighContrast => TrayThemeMode::HighContrast,
+    }
+}
 
 /// 应用层托管系统托盘宿主：按 [`TrayId`] 索引管理多个存活的 [`TrayHandle`]，
 /// 并在宿主销毁或显式卸载时通过 RAII `Drop` 自动注销全部系统托盘实例。
@@ -270,10 +281,7 @@ impl ManagedTrayHost {
 
     /// 将应用明暗主题同步下发至全部存活托管托盘实例。
     pub fn sync_theme(&self, kind: ThemeKind) {
-        let mode = match kind {
-            ThemeKind::Dark | ThemeKind::HighContrast => TrayThemeMode::Dark,
-            ThemeKind::Light => TrayThemeMode::Light,
-        };
+        let mode = tray_theme_mode_from_kind(kind);
         for handle in self.handles.values() {
             let _ = handle.set_theme(mode);
         }

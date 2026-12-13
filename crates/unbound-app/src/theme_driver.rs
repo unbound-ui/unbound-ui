@@ -86,6 +86,8 @@ pub struct ThemeTransitionDriver {
     clock_epoch: Instant,
     /// 最近一次已同步的通用预设快照键；`None` 表示尚未完成首帧同步（首帧强制瞬切）。
     uploaded_preset: Option<ThemeSnapshotKey>,
+    /// 最近一次已刷新至内部 `ThemeState`/`ThemeTransition` 的通用预设快照键（含无渲染器刷新）。
+    state_preset: Option<ThemeSnapshotKey>,
     /// 最近一次已同步的自定义调色板标识；`None` 表示尚未完成首帧同步（首帧强制瞬切）。
     uploaded_custom_id: Option<u64>,
     /// 当前窗口是否处于透明 DWM（Mica/Tabbed）后景态；开启时对深色调色板应用 `mica_veil` 校准。
@@ -103,6 +105,7 @@ impl ThemeTransitionDriver {
             transition,
             clock_epoch: Instant::now(),
             uploaded_preset: None,
+            state_preset: None,
             uploaded_custom_id: None,
             transparent_backdrop: false,
         }
@@ -113,6 +116,7 @@ impl ThemeTransitionDriver {
         if self.transparent_backdrop != transparent {
             self.transparent_backdrop = transparent;
             self.uploaded_preset = None;
+            self.state_preset = None;
             self.uploaded_custom_id = None;
         }
     }
@@ -161,7 +165,7 @@ impl ThemeTransitionDriver {
 
     /// 依据托盘外观主题模式解析对应的 4 KiB 主题 LUT 与深色窗口标志。
     ///
-    /// - `TrayThemeMode::Light` / `Dark` 使用当前产品预设与强调色的对应明暗调色板；
+    /// - `TrayThemeMode::Light` / `Dark` / `HighContrast` 使用当前产品预设与强调色的对应调色板；
     /// - `TrayThemeMode::System` 复用当前主窗口生效的主题 LUT。
     #[must_use]
     pub fn lut_for_tray_theme(&self, mode: unbound_platform::TrayThemeMode) -> (ThemeLut, bool) {
@@ -172,6 +176,10 @@ impl ThemeTransitionDriver {
             ),
             unbound_platform::TrayThemeMode::Dark => (
                 ThemeLut::from_palette(self.theme.palette(ThemeKind::Dark)),
+                true,
+            ),
+            unbound_platform::TrayThemeMode::HighContrast => (
+                ThemeLut::from_palette(self.theme.palette(ThemeKind::HighContrast)),
                 true,
             ),
             unbound_platform::TrayThemeMode::System => (
@@ -199,9 +207,38 @@ impl ThemeTransitionDriver {
         self.theme = ThemeState::new(set, key.0);
         self.transition.snap_to(self.theme.active_palette());
         self.uploaded_preset = Some(key);
+        self.state_preset = Some(key);
         if let Some(renderer) = renderer {
             let _ = renderer.write_theme_lut(self.transition.lut());
         }
+    }
+
+    /// 无渲染器依赖地刷新内部主题调色板与瞬态 LUT（供主窗隐藏/休眠期间自绘托盘菜单等独立表面使用）。
+    ///
+    /// 仅更新内部 `ThemeState` 与 `ThemeTransition` 快照，不覆写主窗 GPU 上传账本 `uploaded_preset`，
+    /// 确保主窗恢复出帧时仍能按需向主窗渲染器补传最新 4 KiB LUT。返回 `true` 表示状态确有更新。
+    pub fn sync_preset_without_renderer(
+        &mut self,
+        key: ThemeSnapshotKey,
+        system_accent: Option<Color>,
+    ) -> bool {
+        if self.state_preset == Some(key) {
+            return false;
+        }
+        let prev_preset_accent = self
+            .state_preset
+            .or(self.uploaded_preset)
+            .map(|(_, p, a, sa)| (p, a, sa));
+        if prev_preset_accent != Some((key.1, key.2, key.3)) {
+            let set = build_theme_set(key.1, key.2, system_accent)
+                .with_transparent_mica_calibration(self.transparent_backdrop);
+            self.theme = ThemeState::new(set, key.0);
+        } else {
+            let _ = self.theme.switch(key.0);
+        }
+        self.transition.snap_to(self.theme.active_palette());
+        self.state_preset = Some(key);
+        true
     }
 
     /// 同步通用预设主题并在需要时推进过渡（不绑定真实渲染器，便于无头单测与多窗复用）。
@@ -225,7 +262,10 @@ impl ThemeTransitionDriver {
         }
 
         if key_changed {
-            let prev_preset_accent = self.uploaded_preset.map(|(_, p, a, sa)| (p, a, sa));
+            let prev_preset_accent = self
+                .state_preset
+                .or(self.uploaded_preset)
+                .map(|(_, p, a, sa)| (p, a, sa));
             if prev_preset_accent != Some((key.1, key.2, key.3)) {
                 let set = build_theme_set(key.1, key.2, system_accent)
                     .with_transparent_mica_calibration(self.transparent_backdrop);
@@ -245,6 +285,7 @@ impl ThemeTransitionDriver {
 
         let still_active = self.transition.advance(now_secs);
         self.uploaded_preset = Some(key);
+        self.state_preset = Some(key);
         ThemeSyncOutcome {
             lut_updated: still_active || key_changed,
             animating: still_active,
@@ -479,5 +520,82 @@ mod tests {
 
         let steady_after = driver.sync_palette_at(42, dark, cfg, 1.1, false, false);
         assert!(!steady_after.lut_updated);
+    }
+
+    #[test]
+    fn lut_for_tray_theme_returns_exact_high_contrast_lut() {
+        let set = ThemeSet::default_set();
+        let expected_hc = ThemeLut::from_palette(set.palette(ThemeKind::HighContrast));
+        let expected_light = ThemeLut::from_palette(set.palette(ThemeKind::Light));
+        let expected_dark = ThemeLut::from_palette(set.palette(ThemeKind::Dark));
+
+        let driver = ThemeTransitionDriver::new(set, ThemeKind::Light);
+        let (hc_lut, hc_dark) =
+            driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::HighContrast);
+        assert_eq!(hc_lut, expected_hc);
+        assert!(hc_dark);
+
+        let (light_lut, light_dark) =
+            driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::Light);
+        assert_eq!(light_lut, expected_light);
+        assert!(!light_dark);
+
+        let (dark_lut, dark_dark) =
+            driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::Dark);
+        assert_eq!(dark_lut, expected_dark);
+        assert!(dark_dark);
+    }
+
+    #[test]
+    fn sync_preset_without_renderer_updates_tray_lut_without_masking_main_renderer_upload() {
+        let cfg = ThemeTransitionConfig::default();
+        let initial_accent = Some(Color::from_srgb8(0, 120, 212, 255));
+        let updated_accent = Some(Color::from_srgb8(232, 17, 35, 255));
+        let key_light = make_theme_snapshot_key(
+            ThemeKind::Light,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            initial_accent,
+        );
+        let key_dark_red = make_theme_snapshot_key(
+            ThemeKind::Dark,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            updated_accent,
+        );
+
+        let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Light);
+        let first = driver.sync_preset_at(key_light, initial_accent, cfg, 0.0, 0.0, false);
+        assert!(first.lut_updated);
+
+        let (before_lut, before_dark) =
+            driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::System);
+        assert!(!before_dark);
+
+        assert!(driver.sync_preset_without_renderer(key_dark_red, updated_accent));
+        assert!(
+            !driver.sync_preset_without_renderer(key_dark_red, updated_accent),
+            "identical snapshot key should be a no-op on repeated headless refresh"
+        );
+
+        let (after_lut, after_dark) =
+            driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::System);
+        assert!(after_dark);
+        assert_ne!(after_lut, before_lut);
+
+        let expected_dark_red = ThemeLut::from_palette(
+            build_theme_set(ProductPreset::Win11, AccentBrand::Blue, updated_accent)
+                .palette(ThemeKind::Dark),
+        );
+        let (dark_tray_lut, _) = driver.lut_for_tray_theme(unbound_platform::TrayThemeMode::Dark);
+        assert_eq!(dark_tray_lut, expected_dark_red);
+        assert_eq!(after_lut, expected_dark_red);
+
+        // 主窗恢复后仍须感知到 LUT 相对主窗渲染器已变化，不得漏传 GPU。
+        let resumed = driver.sync_preset_at(key_dark_red, updated_accent, cfg, 1.0, 1.0, false);
+        assert!(
+            resumed.lut_updated,
+            "headless refresh must not mask pending main-renderer LUT upload"
+        );
     }
 }
