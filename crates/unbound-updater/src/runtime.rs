@@ -2233,6 +2233,11 @@ pub fn format_detected_system_proxy(detected: &DetectedSystemProxy) -> String {
         return String::from("Direct (no system proxy detected)");
     }
     parts.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn app_updater_config_ed25519_builder_handles_valid_zero_and_clear() {
