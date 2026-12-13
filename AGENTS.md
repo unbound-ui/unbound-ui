@@ -56,3 +56,8 @@ issue 与 spec 存放在本仓库的 GitHub Issues 中，使用 `gh` CLI 操作�
 
 - 绘制圆弧或圆环必须使用单图元解析原语 `primitive::arc_stroke`（`PRIM_ARC`），绘制二/三次贝塞尔曲线使用 `quad_bezier_stroke` / `cubic_bezier_stroke`；严禁在三角函数或参数循环中通过 `surface()` 贴点或 `curve_stroke()` 折线逼近圆弧/曲线（由 `scripts/check_no_dot_stamping.py` 静态门禁强制拦截）。
 - 通用矢量与动画图标的描边线宽必须随光学尺寸比例缩放（覆盖 `16px` 控件图标至 `72px+` Hero 大图标），禁止写死小尺寸像素上限导致大图标笔触失真。
+
+## 图标色彩与分层风格红线（ADR-0078）
+
+- **默认单色、受控分层**：工具栏/菜单/HUD/普通设置卡等 Chrome 操作图标一律使用单色（`FluentIcon` / `SvgColorMode::Monochrome`）或仅消费主题令牌的双色预设（`DuotonePreset`）；严禁在普通操作控件中引入硬编码多色图标。
+- **彩色白名单**：`FluentColorIcon` 与 `SvgColorMode::Multicolor` 仅限用于文件/媒体/磁盘/标签等实体对象（`FilesAndWorkspace`）、设置中心顶层 `NavigationView` 分类轨（`Settings`）及 `72px+` Hero/品牌空状态；完整分层矩阵与下游应用约束按需查阅 `docs/icon-style-guide.md`。
