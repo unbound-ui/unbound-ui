@@ -126,6 +126,7 @@ pub mod mcp_settings;
 pub mod memo;
 pub use memo::{MemoContextStamp, MemoEntry, MemoInteractionStamp, MemoStats, ViewMemoCache};
 pub mod multi_window;
+pub mod multi_window_workspace_host;
 pub mod overlay_manager;
 pub mod path_picker_dialog;
 pub use i18n::path_picker_labels;
@@ -178,6 +179,7 @@ pub mod window_runner;
 pub mod workspace_delegate;
 pub mod workspace_drag;
 pub mod workspace_shell;
+pub use multi_window_workspace_host::MultiWindowWorkspaceHost;
 
 pub use content_transition::{
     ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
@@ -300,10 +302,10 @@ pub use mcp_settings::{
     mask_token_preview,
 };
 pub use multi_window::{
-    BeforeGpuRecoveryHook, BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState,
-    DragProxyCompositePayload, GhostPurpose, MultiWindowConfig, MultiWindowCoordinator,
-    MultiWindowFactory, WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry,
-    WindowLaunchToken, run_multi_window, run_multi_window_with_config,
+    BeforeGpuRecoveryHook, BeforeRenderHook, DragProxyCompositePayload, GhostPurpose,
+    MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory, WindowAcquireStrategy,
+    WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken, run_multi_window,
+    run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use performance::{
@@ -556,21 +558,16 @@ pub use workspace_delegate::{
     WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta,
 };
 pub use workspace_drag::{
-    AnimatedPanePreview, DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP,
-    DEFAULT_SECONDARY_DRAG_OPACITY, DEFAULT_TEAR_OUT_PREVIEW_SIZE, DEFAULT_WATCHDOG_INTERVAL_MS,
-    DragCancelReason, DragCoordinatorUpdate, DragDpiConverter, DragUpgradeMode, DragWatchdog,
-    FocusSwitchTarget, GhostWindowDirective, LivePreviewRenderMode, MAX_TEAR_OUT_WORK_AREA_RATIO,
-    MIN_TEAR_OUT_PREVIEW_SIZE, MonitorDpiMapping, SecondaryDockPackaging, SlotTransferRequest,
-    TabDragPhase, TabDragStartParams, TearOutFrameSnapshot, TitleBarDragAction, WatchdogTickInput,
-    WatchdogVerdict, WindowDragStartParams, WorkspaceDragCommit, WorkspaceDragCoordinator,
+    DEFAULT_WATCHDOG_INTERVAL_MS, DragCancelReason, DragDpiConverter, DragWatchdog,
+    FocusSwitchTarget, GhostWindowDirective, MonitorDpiMapping, TearOutFrameSnapshot,
+    TitleBarDragAction, WatchdogTickInput, WatchdogVerdict, WorkspaceDragCoordinator,
     WorkspaceDragModifiers, WorkspaceDragStartError, WorkspaceWindowDescriptor,
 };
 pub use workspace_shell::{
     MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP, MaximizedDragRestoreBounds, MultiWindowTitleBarDragMode,
-    ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
-    WholeWindowDockRequest, WorkspaceShellConfig, WorkspaceShellDragBridgeMode,
-    WorkspaceShellDragCommand, WorkspaceShellEventOutcome, WorkspaceWindowShell,
-    compute_maximized_drag_restore, resolve_title_bar_drag_mode,
+    NewWindowMenuRequest, ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY,
+    WORKSPACE_SHELL_BASE_KEY, WorkspaceShellConfig, WorkspaceShellEventOutcome,
+    WorkspaceWindowShell, compute_maximized_drag_restore, resolve_title_bar_drag_mode,
 };
 
 /// [`ui_key!`] 使用的编译期 64 位 FNV-1a 哈希。
@@ -2263,12 +2260,6 @@ pub struct AppContext {
     ime_preedit_active: bool,
     /// Snapshot of physical screen geometries for all registered windows in this process.
     all_window_geometries: Arc<Vec<WindowGeometry>>,
-    /// Live cross-window drag hover state routed to this window when it is the active drop target.
-    cross_window_drag_target: Option<CrossWindowDragTargetState>,
-    /// Authoritative cross-window drag route committed on drop, ready for host consumption.
-    committed_cross_window_drag: Option<CrossWindowDragRoute>,
-    /// Candidate dock panes registered by this window for live cross-window drag routing.
-    dock_candidate_panes: Vec<unbound_widgets::DockCandidatePane>,
     /// 待由运行时统一执行的程序化滚动指令队列（ADR-0056）。
     scroll_commands: Vec<ScrollCommand>,
     /// 与运行时共享的托管系统托盘宿主（供 `init` / `reduce` 直接挂载与更新托盘）。
@@ -2477,9 +2468,6 @@ impl AppContext {
             monitor_id: None,
             ime_preedit_active: false,
             all_window_geometries: Arc::new(Vec::new()),
-            cross_window_drag_target: None,
-            committed_cross_window_drag: None,
-            dock_candidate_panes: Vec::new(),
             scroll_commands: Vec::new(),
             tray_host: Rc::new(RefCell::new(ManagedTrayHost::new())),
             window_close_policy: WindowClosePolicy::default(),
@@ -4788,57 +4776,6 @@ impl AppContext {
         }
     }
 
-    /// Returns the active cross-window drag hover state routed to this window, if any.
-    #[must_use]
-    pub fn cross_window_drag_target(&self) -> Option<&CrossWindowDragTargetState> {
-        self.cross_window_drag_target.as_ref()
-    }
-
-    /// Returns the authoritative committed cross-window drag route synced to this window, if any.
-    #[must_use]
-    pub fn committed_cross_window_drag(&self) -> Option<&CrossWindowDragRoute> {
-        self.committed_cross_window_drag.as_ref()
-    }
-
-    /// Takes and clears the authoritative committed cross-window drag route synced to this window.
-    pub fn take_committed_cross_window_drag(&mut self) -> Option<CrossWindowDragRoute> {
-        self.committed_cross_window_drag.take()
-    }
-
-    /// Updates candidate dock panes exposed by this window for live cross-window drag routing.
-    pub fn set_dock_candidate_panes(&mut self, panes: Vec<unbound_widgets::DockCandidatePane>) {
-        self.dock_candidate_panes = panes;
-    }
-
-    /// Returns candidate dock panes currently registered by this window.
-    #[must_use]
-    pub fn dock_candidate_panes(&self) -> &[unbound_widgets::DockCandidatePane] {
-        &self.dock_candidate_panes
-    }
-
-    /// Requests the multi-window coordinator to start live cross-window drag routing from this window.
-    pub fn begin_cross_window_drag(
-        &mut self,
-        source: unbound_widgets::DockDragSource,
-        title: impl Into<String>,
-        pointer_local: Vec2,
-        proxy_size: (u32, u32),
-    ) {
-        self.pending_window_commands
-            .push(WindowCommand::BeginCrossWindowDrag {
-                source,
-                title: title.into(),
-                pointer_local,
-                proxy_size,
-            });
-    }
-
-    /// Requests the multi-window coordinator to finish or cancel the active cross-window drag session.
-    pub fn end_cross_window_drag(&mut self, cancelled: bool) {
-        self.pending_window_commands
-            .push(WindowCommand::EndCrossWindowDrag { cancelled });
-    }
-
     /// Requests the coordinator to show, move, or hide the cross-screen drag proxy ghost window.
     pub fn sync_drag_proxy_ghost(
         &mut self,
@@ -6281,11 +6218,6 @@ pub enum WidgetSpec {
     TreeView(Box<TreeViewSpec>),
     /// 通用可拖拽调宽与列尾过滤表头控件（装箱以压缩 `PendingWidget` 体积）。
     ColumnHeaderBar(Box<ColumnHeaderBarSpec>),
-    /// 停靠面板树。
-    Dock {
-        /// 停靠区状态快照（装箱以压缩 `PendingWidget` 体积）。
-        state: Box<unbound_widgets::DockState>,
-    },
     /// 缩略导航小地图。
     Minimap {
         /// 小地图描述符。
@@ -7013,60 +6945,6 @@ impl<'a> ViewBuilder<'a> {
             area.id = self.key_scope.key(area.id);
         }
         self.collector.register_scroll_area(area);
-    }
-
-    /// 挂载非交互停靠预览叠加层（ADR 0037）：
-    ///
-    /// 处于顶层视觉反馈层（`PORTAL_Z_BASE + 400`），严格不参与焦点环、
-    /// 不注册命中区域、不触发轻关闭也不拦截拖拽指针流。
-    pub fn docking_overlay(
-        &mut self,
-        key: u64,
-        state: &unbound_widgets::DockOverlayState,
-        tokens: unbound_widgets::DockOverlayTokens,
-    ) {
-        self.docking_overlay_with_glyphs(key, state, tokens, &[]);
-    }
-
-    /// 挂载带预设字形串的非交互停靠预览叠加层。
-    pub fn docking_overlay_with_glyphs(
-        &mut self,
-        key: u64,
-        state: &unbound_widgets::DockOverlayState,
-        tokens: unbound_widgets::DockOverlayTokens,
-        pill_glyphs: &[unbound_text::GlyphQuad],
-    ) {
-        let effective_key = if !self.key_scope.is_root() && key != 0 {
-            self.key_scope.key(key)
-        } else {
-            key
-        };
-        let overlay_z = (PORTAL_Z_BASE as u16).saturating_add(400);
-        let bounds = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: self.text_engine,
-            cache: self.glyph_cache,
-            atlas_clock: self.atlas_clock,
-            raster_scale: self.ctx.effective_scale,
-            caret_blink_visible: true,
-        };
-        let mut output = unbound_widgets::emit_docking_overlay_with_text(
-            state,
-            bounds,
-            tokens,
-            pill_glyphs,
-            Some(&mut text_ctx),
-            overlay_z,
-        );
-        // 强制保证纯视觉穿透：零命中、零焦点、零语义抢占。
-        output.hit = None;
-        output.sub_hits.clear();
-        output.focusable = false;
-        output.a11y = None;
-        self.resolve_output_icons(&mut output);
-        if !output.primitives.is_empty() {
-            self.collector.push(effective_key, output);
-        }
     }
 
     /// 挂载非交互外部拖拽代理卡片（用于 `TearOut` 或跨窗拖拽跟随反馈）。
@@ -8410,8 +8288,7 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::CommandPalette(spec) => {
                 Some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height()))
             }
-            WidgetSpec::Dock { .. }
-            | WidgetSpec::Text { .. }
+            WidgetSpec::Text { .. }
             | WidgetSpec::TextInline { .. }
             | WidgetSpec::TitleBarSlotShield
             | WidgetSpec::RichTextLine(_)
@@ -10215,21 +10092,6 @@ impl<'a> ViewBuilder<'a> {
                 desc,
                 state: state.clone(),
             })),
-        )
-    }
-
-    /// 声明式停靠面板树控件。
-    #[track_caller]
-    pub fn dock(&mut self, key: u64, state: &unbound_widgets::DockState) -> NodeId {
-        let node_desc = RawNodeDesc::container()
-            .width(Dim::percent(100.0))
-            .height(Dim::percent(100.0));
-        self.widget(
-            key,
-            node_desc,
-            WidgetSpec::Dock {
-                state: Box::new(state.clone()),
-            },
         )
     }
 
@@ -15194,22 +15056,6 @@ pub enum WindowCommand {
     },
     /// 关闭指定标识的幽灵窗或悬浮浮岛。
     CloseFloatingWindow(unbound_platform::WindowId),
-    /// Starts live cross-window drag routing from the issuing source window.
-    BeginCrossWindowDrag {
-        /// Drag source descriptor (tab or shell).
-        source: unbound_widgets::DockDragSource,
-        /// Visible title for the cross-screen drag proxy.
-        title: String,
-        /// Initial pointer position in source-window logical coordinates.
-        pointer_local: Vec2,
-        /// Physical size of the cross-screen drag proxy ghost window.
-        proxy_size: (u32, u32),
-    },
-    /// Finishes or cancels the active cross-window drag routing session and cleans up proxies.
-    EndCrossWindowDrag {
-        /// Whether the drag session was cancelled rather than dropped.
-        cancelled: bool,
-    },
     /// Synchronizes position and visibility of the cross-screen drag proxy ghost window.
     SyncDragProxyGhost {
         /// Visible title for the drag proxy ghost window.
@@ -19089,7 +18935,6 @@ impl<A: Application> AppRuntime<A> {
             || self.outbound_drag_active
             || self.external_drag_hover_active
             || self.drag_arbitrator.active() != unbound_workspace::ActiveDragKind::None
-            || self.ctx.cross_window_drag_target.is_some()
             || self.drag_proxy_content.is_some()
     }
 
@@ -23842,73 +23687,6 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.window_at_screen_pos(screen_x, screen_y)
     }
 
-    /// Updates the live cross-window drag hover state routed to this window and invalidates on change.
-    pub fn set_cross_window_drag_target(&mut self, target: Option<CrossWindowDragTargetState>) {
-        if self.ctx.cross_window_drag_target != target {
-            self.ctx.cross_window_drag_target = target;
-            self.invalidate();
-        }
-    }
-
-    /// Returns the active cross-window drag hover state routed to this window, if any.
-    #[must_use]
-    pub fn cross_window_drag_target(&self) -> Option<&CrossWindowDragTargetState> {
-        self.ctx.cross_window_drag_target()
-    }
-
-    /// Updates the authoritative committed cross-window drag route synced to this window.
-    pub fn set_committed_cross_window_drag(&mut self, route: Option<CrossWindowDragRoute>) {
-        if self.ctx.committed_cross_window_drag != route {
-            self.ctx.committed_cross_window_drag = route;
-            self.invalidate();
-        }
-    }
-
-    /// Returns the authoritative committed cross-window drag route synced to this window, if any.
-    #[must_use]
-    pub fn committed_cross_window_drag(&self) -> Option<&CrossWindowDragRoute> {
-        self.ctx.committed_cross_window_drag()
-    }
-
-    /// Takes and clears the authoritative committed cross-window drag route synced to this window.
-    pub fn take_committed_cross_window_drag(&mut self) -> Option<CrossWindowDragRoute> {
-        self.ctx.take_committed_cross_window_drag()
-    }
-
-    /// Updates candidate dock panes exposed by this window for live cross-window drag routing.
-    pub fn set_dock_candidate_panes(&mut self, panes: Vec<unbound_widgets::DockCandidatePane>) {
-        self.ctx.set_dock_candidate_panes(panes);
-    }
-
-    /// Returns candidate dock panes currently registered by this window.
-    #[must_use]
-    pub fn dock_candidate_panes(&self) -> &[unbound_widgets::DockCandidatePane] {
-        self.ctx.dock_candidate_panes()
-    }
-
-    /// Queues a command to start live cross-window drag routing from this window.
-    pub fn begin_cross_window_drag(
-        &mut self,
-        source: unbound_widgets::DockDragSource,
-        title: impl Into<String>,
-        pointer_local: Vec2,
-        proxy_size: (u32, u32),
-    ) {
-        self.window_commands
-            .push(WindowCommand::BeginCrossWindowDrag {
-                source,
-                title: title.into(),
-                pointer_local,
-                proxy_size,
-            });
-    }
-
-    /// Queues a command to finish or cancel the active cross-window drag session.
-    pub fn end_cross_window_drag(&mut self, cancelled: bool) {
-        self.window_commands
-            .push(WindowCommand::EndCrossWindowDrag { cancelled });
-    }
-
     /// Queues a command to show, move, or hide the cross-screen drag proxy ghost window.
     pub fn sync_drag_proxy_ghost(
         &mut self,
@@ -25198,8 +24976,7 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::CommandPalette(spec) => {
                         Some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height()))
                     }
-                    WidgetSpec::Dock { .. }
-                    | WidgetSpec::Text { .. }
+                    WidgetSpec::Text { .. }
                     | WidgetSpec::BoxSurface { .. }
                     | WidgetSpec::BoxOutline { .. }
                     | WidgetSpec::InteractiveHit { .. }
@@ -29443,8 +29220,8 @@ mod tests {
     fn desktop_widgets_emit_primitives_and_semantics() {
         use unbound_widgets::{
             AddressBarDesc, AddressBarState, Command, CommandPaletteDesc, CommandPaletteState,
-            ContextMenuState, DockState, DockTab, DockTree, ImageDesc, MenuDesc, MenuItem,
-            MinimapDesc, MinimapItem, ObjectFit, TreeViewDesc, TreeViewState,
+            ContextMenuState, ImageDesc, MenuDesc, MenuItem, MinimapDesc, MinimapItem, ObjectFit,
+            TreeViewDesc, TreeViewState,
         };
         use unbound_world::TreeRow;
 
@@ -29452,7 +29229,6 @@ mod tests {
             ext_handle: Option<ExternalTextureHandle>,
             tree_state: RefCell<TreeViewState>,
             address_state: AddressBarState,
-            dock_state: DockState,
             menu_state: ContextMenuState,
             palette_state: CommandPaletteState,
         }
@@ -29484,7 +29260,6 @@ mod tests {
                         ),
                         &self.address_state,
                     );
-                    col.dock(14, &self.dock_state);
                     col.minimap(
                         15,
                         MinimapDesc::new(
@@ -29530,7 +29305,6 @@ mod tests {
         let roots = vec![TreeRow::new(1001, 0, false)];
         tree.rebuild(&roots, |_| Vec::new());
 
-        let dock = DockState::new(DockTree::new(vec![DockTab::new(2001, "Main")]));
         let mut menu_state = ContextMenuState::new();
         menu_state.open_at(Vec2::new(120.0, 120.0), 16, None);
         let mut palette_state =
@@ -29541,7 +29315,6 @@ mod tests {
             ext_handle: None,
             tree_state: RefCell::new(tree),
             address_state: AddressBarState::new(),
-            dock_state: dock,
             menu_state,
             palette_state,
         };

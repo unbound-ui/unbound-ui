@@ -1422,15 +1422,13 @@ mod tests {
     #[test]
     fn ghost_purpose_policy_constructors_preserve_isolation_identity() {
         let drag = FloatingWindowPolicy::drag_proxy_default();
-        let tear = FloatingWindowPolicy::ghost_with_purpose(GhostPurpose::TearOutPreview);
         let custom_a = FloatingWindowPolicy::ghost_with_purpose(GhostPurpose::Custom(101));
         let custom_b = FloatingWindowPolicy::ghost_with_purpose(GhostPurpose::Custom(202));
 
         assert_eq!(drag.ghost_purpose, Some(GhostPurpose::DragProxy));
-        assert_eq!(tear.ghost_purpose, Some(GhostPurpose::TearOutPreview));
         assert_eq!(custom_a.ghost_purpose, Some(GhostPurpose::Custom(101)));
         assert_eq!(custom_b.ghost_purpose, Some(GhostPurpose::Custom(202)));
-        assert_ne!(drag.ghost_purpose, tear.ghost_purpose);
+        assert_ne!(drag.ghost_purpose, custom_a.ghost_purpose);
         assert_ne!(custom_a.ghost_purpose, custom_b.ghost_purpose);
         assert!(drag.click_through);
         assert_ne!(drag.win32_ex_style_bits() & WIN32_WS_EX_LAYERED, 0);

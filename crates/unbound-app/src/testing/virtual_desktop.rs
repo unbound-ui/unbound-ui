@@ -22,8 +22,10 @@ use unbound_platform::{
     SurfaceAlpha, VirtualPlatformDnD, WindowConfig, WindowId, WindowLaunchToken, WindowPosition,
     WindowRole, ZOrderHitTarget, ZOrderProbeFilter,
 };
-use unbound_widgets::{DockDropKind, DockDropSemantic, DockEdge, build_drag_hud_layout};
-use unbound_workspace::{ActiveDragKind, DockCandidate, DockEdge as WorkspaceDockEdge};
+use unbound_widgets::build_drag_hud_layout;
+use unbound_workspace::{
+    ActiveDragKind, DockCandidate, DockEdge as WorkspaceDockEdge, LiveTabDragPhase,
+};
 
 use crate::clock::{ClockAdvanceReport, TestClock};
 use crate::gesture::{
@@ -35,8 +37,7 @@ use crate::gesture_session::{
 };
 use crate::multi_window::{MultiWindowCoordinator, MultiWindowFactory, WindowGeometry};
 use crate::{
-    AppKey, AppRuntime, Application, DirtyFlags, DragCoordinatorUpdate, DragProxyGhostState,
-    FrameReport, Modifiers, TabDragPhase,
+    AppKey, AppRuntime, Application, DirtyFlags, DragProxyGhostState, FrameReport, Modifiers,
 };
 
 #[cfg(feature = "offscreen")]
@@ -353,7 +354,7 @@ fn sanitize_stage_label(label: &str) -> String {
     }
 }
 
-/// 按真实桌面合成 Z 序为窗口分级：`Standard` → `FloatingIsland` → `Ghost(Custom)` → `Ghost(TearOutPreview)` → `Ghost(DragProxy)`。
+/// 按真实桌面合成 Z 序为窗口分级：`Standard` → `FloatingIsland` → `Ghost(Custom)` → `Ghost(DragProxy)`。
 const fn window_z_tier(role: WindowRole, purpose: Option<GhostPurpose>, focused: bool) -> u8 {
     match role {
         WindowRole::Standard => {
@@ -366,7 +367,6 @@ const fn window_z_tier(role: WindowRole, purpose: Option<GhostPurpose>, focused:
         WindowRole::FloatingIsland => 2,
         WindowRole::Ghost => match purpose {
             Some(GhostPurpose::DragProxy) => 5,
-            Some(GhostPurpose::TearOutPreview) => 4,
             Some(GhostPurpose::Custom(_)) | None => 3,
         },
     }
@@ -398,7 +398,6 @@ const fn purpose_name(
         }
         WindowRole::FloatingIsland => "floatingIsland",
         WindowRole::Ghost => match ghost_purpose {
-            Some(GhostPurpose::TearOutPreview) => "tearOutPreview",
             Some(GhostPurpose::DragProxy) => "dragProxy",
             Some(GhostPurpose::Custom(_)) | None => "custom",
         },
@@ -422,24 +421,6 @@ const fn from_platform_modifiers(m: PlatformModifiers) -> DragModifiersSnapshot 
         ctrl: m.control,
         shift: m.shift,
         meta: m.meta,
-    }
-}
-
-/// 将控件层停靠热区类型格式化为稳定英文名称。
-const fn widget_dock_zone_name(kind: DockDropKind) -> &'static str {
-    match kind {
-        DockDropKind::Edge(DockEdge::Left) => "left",
-        DockDropKind::Edge(DockEdge::Right) => "right",
-        DockDropKind::Edge(DockEdge::Top) => "top",
-        DockDropKind::Edge(DockEdge::Bottom) => "bottom",
-        DockDropKind::RootEdge(DockEdge::Left) => "rootLeft",
-        DockDropKind::RootEdge(DockEdge::Right) => "rootRight",
-        DockDropKind::RootEdge(DockEdge::Top) => "rootTop",
-        DockDropKind::RootEdge(DockEdge::Bottom) => "rootBottom",
-        DockDropKind::Center => "center",
-        DockDropKind::Reorder { .. } => "tabBar",
-        DockDropKind::Nest => "nest",
-        DockDropKind::TearOut => "tearOut",
     }
 }
 
@@ -1237,15 +1218,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
                 .move_to(&mapped_target, steps, &mut ctx.runtime, &mut self.clock)?
         };
 
-        if self.coordinator.active_cross_window_drag_route().is_some() {
-            let dt = (outcome.advanced_ms as f32) / 1000.0;
-            let _ = self.coordinator.process_cross_window_drag_move(
-                session_window,
-                outcome.pointer,
-                dt,
-            );
-        }
-
         self.sync_dnd_pointer_from_local(session_window, outcome.pointer);
         let _ = self.pump_pending_windows();
         outcome.snapshot = self.drag_snapshot();
@@ -1275,14 +1247,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
                 let _ = self.coordinator.step_headless_frame(*id, frame_dt);
             }
         }
-        if self.coordinator.active_cross_window_drag_route().is_some() {
-            let _ = self.coordinator.process_cross_window_drag_move(
-                session_window,
-                outcome.pointer,
-                (ms as f32) / 1000.0,
-            );
-        }
-
         let _ = self.pump_pending_windows();
         outcome.snapshot = self.drag_snapshot();
         Ok(outcome)
@@ -1390,9 +1354,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
         };
         self.virtual_dnd.set_left_button_down(false);
         self.virtual_dnd.set_modifiers(PlatformModifiers::default());
-        if self.coordinator.active_cross_window_drag_route().is_some() {
-            let _ = self.coordinator.finish_cross_window_drag(false);
-        }
         let _ = self.pump_pending_windows();
         outcome.snapshot = self.drag_snapshot();
         Ok(outcome)
@@ -1491,21 +1452,27 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.hud_position_override = None;
     }
 
-    /// 将 [`crate::WorkspaceDragCoordinator`] 的单步更新同步到虚拟桌面诊断快照与幽灵窗。
-    pub fn sync_workspace_drag_update(&mut self, update: &DragCoordinatorUpdate) {
-        self.nesting_breadcrumb = update
-            .breadcrumb
-            .as_ref()
-            .map(|bc| bc.segments.clone())
-            .unwrap_or_default();
-
-        self.dock_candidate_override = match &update.tab_phase {
-            Some(TabDragPhase::LiveDockPreview {
-                target_window_id,
-                hit,
+    /// 将实时停靠状态机（`LiveTabDragPhase`）的当前阶段同步到虚拟桌面诊断快照。
+    pub fn sync_live_tab_drag_phase(&mut self, phase: Option<&LiveTabDragPhase>) {
+        self.nesting_breadcrumb.clear();
+        self.hud_text_override = None;
+        self.hud_position_override = None;
+        self.dock_candidate_override = match phase {
+            Some(LiveTabDragPhase::AttachedInTabStrip {
+                window_id,
+                group_id,
+                ..
+            }) => Some(DockCandidateSnapshot {
+                target_window: Some(window_id.raw()),
+                target_node: Some(group_id.raw()),
+                zone: "tabBar".to_owned(),
+                preview_bounds: None,
+            }),
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                hover_indicator: Some(ind),
                 ..
             }) => {
-                let (zone, target_node) = match hit.candidate {
+                let (zone, target_node) = match ind.candidate {
                     DockCandidate::TabBarInsert {
                         target_group_id, ..
                     } => ("tabBar".to_owned(), Some(target_group_id.raw())),
@@ -1533,61 +1500,30 @@ impl<A: Application> VirtualDesktopHarness<A> {
                     }
                 };
                 Some(DockCandidateSnapshot {
-                    target_window: Some(target_window_id.raw()),
+                    target_window: Some(ind.target_window_id.raw()),
                     target_node,
                     zone,
                     preview_bounds: None,
                 })
             }
-            Some(TabDragPhase::TearOutPreview { outline_rect }) => Some(DockCandidateSnapshot {
-                target_window: None,
-                target_node: None,
-                zone: "tearOut".to_owned(),
-                preview_bounds: Some([
-                    outline_rect.x as f32,
-                    outline_rect.y as f32,
-                    (outline_rect.x + outline_rect.width) as f32,
-                    (outline_rect.y + outline_rect.height) as f32,
-                ]),
-            }),
-            Some(TabDragPhase::SameGroupReorder {
-                window_id,
-                group_id,
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                live_window_id,
+                window_bounds,
+                hover_indicator: None,
                 ..
             }) => Some(DockCandidateSnapshot {
-                target_window: Some(window_id.raw()),
-                target_node: Some(group_id.raw()),
-                zone: "tabBar".to_owned(),
-                preview_bounds: None,
+                target_window: Some(live_window_id.raw()),
+                target_node: None,
+                zone: "detachedLiveWindow".to_owned(),
+                preview_bounds: Some([
+                    window_bounds.x as f32,
+                    window_bounds.y as f32,
+                    (window_bounds.x + window_bounds.width) as f32,
+                    (window_bounds.y + window_bounds.height) as f32,
+                ]),
             }),
-            Some(TabDragPhase::UpgradedToWindowMove { window_id, .. }) => {
-                Some(DockCandidateSnapshot {
-                    target_window: Some(window_id.raw()),
-                    target_node: None,
-                    zone: "upgradeToWindowMove".to_owned(),
-                    preview_bounds: None,
-                })
-            }
             None => None,
         };
-
-        if let Some(ref directive) = update.ghost_directive {
-            self.hud_text_override = directive
-                .hud_layout
-                .as_ref()
-                .map(|hud| {
-                    if let Some(ref sec) = hud.secondary_label {
-                        format!("{} | {}", hud.primary_label, sec)
-                    } else {
-                        hud.primary_label.clone()
-                    }
-                })
-                .or_else(|| Some(directive.title.clone()));
-            self.hud_position_override = Some([directive.rect.x as f32, directive.rect.y as f32]);
-        } else {
-            self.hud_text_override = None;
-            self.hud_position_override = None;
-        }
     }
 
     /// 采集完整多窗只读 [`DragDiagnosticsSnapshot`]，绝不结束活跃手势或抹掉瞬态预览。
@@ -1600,8 +1536,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
             self.coordinator
                 .local_to_screen_physical(WindowId(session.window_id()), session.pointer())
                 .unwrap_or(session.pointer())
-        } else if let Some(route) = self.coordinator.active_cross_window_drag_route() {
-            route.screen_physical
         } else {
             let (cx, cy) = self.virtual_dnd.cursor_screen();
             if cx != 0 || cy != 0 {
@@ -1660,37 +1594,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
             .map(|s| DragModifiersSnapshot::from(s.modifiers()))
             .unwrap_or_else(|| from_platform_modifiers(self.virtual_dnd.modifiers()));
 
-        let dock_candidate = self.dock_candidate_override.clone().or_else(|| {
-            let route = self.coordinator.active_cross_window_drag_route()?;
-            if let Some(ref target) = route.target {
-                let rect = target.preview_rect;
-                let preview_bounds = if rect.is_empty() {
-                    None
-                } else {
-                    Some([
-                        rect.origin.x,
-                        rect.origin.y,
-                        rect.origin.x + rect.size.x,
-                        rect.origin.y + rect.size.y,
-                    ])
-                };
-                Some(DockCandidateSnapshot {
-                    target_window: target.window_id,
-                    target_node: target.pane_id,
-                    zone: widget_dock_zone_name(target.kind).to_owned(),
-                    preview_bounds,
-                })
-            } else if route.tear_out {
-                Some(DockCandidateSnapshot {
-                    target_window: None,
-                    target_node: None,
-                    zone: "tearOut".to_owned(),
-                    preview_bounds: None,
-                })
-            } else {
-                None
-            }
-        });
+        let dock_candidate = self.dock_candidate_override.clone();
 
         let drop_negotiation = self.drop_negotiation_override.clone().or_else(|| {
             if occluded_by_external {
@@ -1713,22 +1617,6 @@ impl<A: Application> VirtualDesktopHarness<A> {
                     decision,
                     effect: Some("none".to_owned()),
                     reason,
-                })
-            } else if let Some(route) = self.coordinator.active_cross_window_drag_route() {
-                route.target.as_ref().map(|target| {
-                    let decision = match target.semantic {
-                        DockDropSemantic::Allowed | DockDropSemantic::NestArmed => "accept",
-                        DockDropSemantic::Blocked => "reject",
-                    };
-                    DropNegotiationSnapshot {
-                        decision: decision.to_owned(),
-                        effect: Some("move".to_owned()),
-                        reason: if target.hint.is_empty() {
-                            None
-                        } else {
-                            Some(target.hint.clone())
-                        },
-                    }
                 })
             } else {
                 None

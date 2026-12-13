@@ -1434,22 +1434,6 @@ where
                 12.5,
             );
             push_glyphs(&mut out, &body_g, Token::TEXT_SECONDARY, 12);
-            let preview_zone = Rect::new(
-                rect.origin.x + rect.size.x * 0.58,
-                rect.origin.y + 34.0,
-                (rect.size.x * 0.42 - 6.0).max(24.0),
-                (rect.size.y - 40.0).max(16.0),
-            );
-            let preview = crate::dock::emit_dock_preview(
-                crate::dock::DockHover {
-                    target: 0,
-                    zone: crate::dock::DockZone::Right,
-                    preview: preview_zone,
-                },
-                DockTokens::standard(),
-                12,
-            );
-            merge_output(&mut out, preview);
             out
         }
         WidgetCatalogId::SplitView => {

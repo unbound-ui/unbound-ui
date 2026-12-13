@@ -21,8 +21,8 @@ use unbound_app::testing::VirtualDesktopHarness;
 use unbound_app::{
     AppContext, AppEvent, Application, DirtyFlags, DragCancelReason, DropEffect, EventOutcome,
     LiveDockIndicator, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams,
-    LiveWindowEntry, ViewBuilder, WatchdogTickInput, WatchdogVerdict, WorkspaceDragCoordinator,
-    WorkspaceDragModifiers,
+    LiveWindowEntry, TitleBarDragAction, ViewBuilder, WatchdogTickInput, WatchdogVerdict,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers,
 };
 use unbound_platform::{
     GhostPurpose, PlatformApp, WindowConfig, WindowId as PlatformWindowId, WindowRole,
@@ -207,7 +207,7 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
     assert_eq!(harness.window_ids().len(), 2);
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(
@@ -234,7 +234,7 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
     assert_eq!(harness.ghost_purpose(live_plat_id), None);
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(
@@ -370,15 +370,11 @@ fn titlebar_blank_area_drag_always_uses_os_native_move_and_nested_inner_tab_deta
     // 标题栏空白区拖拽分流对齐 resolve_title_bar_drag_mode 唯一真源：单窗 OS 原生移动，多窗整窗停靠。
     assert_eq!(
         coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(1), 1),
-        unbound_app::MultiWindowTitleBarDragMode::OsNativeMove
+        TitleBarDragAction::OsNativeMove
     );
     assert_eq!(
         coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(2), 2),
-        unbound_app::MultiWindowTitleBarDragMode::WholeWindowDockDrag
-    );
-    assert_eq!(
-        coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(1), 2),
-        unbound_app::resolve_title_bar_drag_mode(2)
+        TitleBarDragAction::LiveWholeWindowDock
     );
 
     // 内层嵌套标签栏拆出 -> 变独立真窗 -> 吸回外层标签栏
@@ -607,7 +603,7 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
     );
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(

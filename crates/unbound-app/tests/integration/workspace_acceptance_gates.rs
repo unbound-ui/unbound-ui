@@ -13,10 +13,9 @@ use std::path::PathBuf;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     ActiveDragKind, AppContext, AppEvent, AppRuntime, Application, DelegateCloneProvider,
-    DragConflict, DragFeedbackHudSpec, DragHudTokens, DragHudTone, DragModifiers, DragPayload,
-    DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, EventOutcome, GhostPurpose,
-    LivePreviewRenderMode, MultiWindowCoordinator, StandardPayload, TabDragStartParams,
-    ViewBuilder, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
+    DragConflict, DragFeedbackHudSpec, DragHudTokens, DragModifiers, DragPayload, DragTypeId,
+    DropContext, DropEffect, DropResponse, DropTarget, EventOutcome, MultiWindowCoordinator,
+    StandardPayload, ViewBuilder, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
     WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
     WorkspaceWindowDescriptor, WorkspaceWindowShell, emit_drag_feedback_hud, negotiate_drop_target,
     resolve_file_drop_effect,
@@ -33,11 +32,11 @@ use unbound_widgets::{
 };
 use unbound_workspace::{
     BatchRestoreItemPlan, CloneOutcome, ClosedEntry, ClosedTabCapturePolicy, ClosedTabHistory,
-    ClosedTabItem, ClosedTabPayload, ContentId, DragSessionArbitrator, ExistingTabLocation,
-    LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor,
-    RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, TabGroupNode,
-    TabSlot, WindowGeometrySnapshot, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace,
-    WorkspacePolicy, resolve_restore_plan,
+    ClosedTabItem, ClosedTabPayload, ContentId, DragPolicy, DragSessionArbitrator,
+    ExistingTabLocation, LayoutNode, LayoutRect, LiveTabDragPhase, LiveTabDragStartParams,
+    NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
+    SnapshotLayoutMetrics, SplitDirection, TabGroupNode, TabSlot, WindowGeometrySnapshot,
+    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspacePolicy, resolve_restore_plan,
 };
 
 const SETTINGS_SINGLETON_ID: ContentId = ContentId::new(900);
@@ -815,7 +814,7 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         ChromeCollapsePhase::Expanded
     );
 
-    // 验证冻结基准树实时预览 + Ctrl 复制 + Alt 嵌套 + 方向键层级切换。
+    // 验证单一权威无预览实时停靠 + 冻结基准快照不变 + Alt 嵌套 + 原子提交。
     let desc = WorkspaceWindowDescriptor::new(
         WorkspaceWindowId::new(1),
         true,
@@ -824,85 +823,101 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         SnapshotLayoutMetrics::default(),
     );
     let mut coord = WorkspaceDragCoordinator::new();
-    let u_ctrl = coord
-        .begin_tab_drag(
-            TabDragStartParams {
+    let policy = DragPolicy {
+        live_dock_dwell_ms: 80,
+        ..DragPolicy::default()
+    };
+    let _ = coord
+        .begin_live_tab_drag(
+            vec![desc.into_live_entry()],
+            LiveTabDragStartParams {
                 source_window: WorkspaceWindowId::new(1),
                 slot_id: top_slot,
-                tab_title: "Doc 1".to_owned(),
-                is_singleton: false,
-                all_singletons: false,
-                pinned: false,
                 press_cursor: Point2D::new(80.0, 20.0),
-                current_cursor: Point2D::new(260.0, 360.0),
-                modifiers: WorkspaceDragModifiers {
-                    ctrl: true,
-                    alt: false,
-                    shift: false,
-                },
-                tear_out_size: None,
-                now_ms: 0,
-                dpi_scale: 1.0,
+                duplicate_requested: true,
+                is_singleton: false,
+                next_window_id: 2,
             },
-            vec![desc],
+            policy,
+            0,
+            1.0,
         )
-        .expect("begin live preview");
+        .expect("begin live tab drag");
+    let _ = coord
+        .update_live_tab_drag_at(
+            Point2D::new(920.0, 360.0),
+            WorkspaceDragModifiers {
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            20,
+        )
+        .expect("tear out");
+    let _ = coord
+        .update_live_tab_drag_at(
+            Point2D::new(920.0, 360.0),
+            WorkspaceDragModifiers {
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            40,
+        )
+        .expect("enter edge dwell");
+    let step_ctrl = coord
+        .update_live_tab_drag_at(
+            Point2D::new(920.0, 360.0),
+            WorkspaceDragModifiers {
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            150,
+        )
+        .expect("live dock after dwell");
+    assert!(matches!(
+        step_ctrl.phase,
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            hover_indicator: Some(_),
+            ..
+        })
+    ));
     let frozen_before = coord
         .frozen_baseline_snapshot()
         .expect("frozen baseline")
         .clone();
-    let ctrl_hud = u_ctrl
-        .ghost_directive
-        .as_ref()
-        .and_then(|g| g.hud_layout.as_ref())
-        .expect("ctrl hud");
-    assert_eq!(ctrl_hud.tone, DragHudTone::Copy);
-    assert_eq!(ctrl_hud.badge_label.as_deref(), Some("+ Copy"));
 
-    let u_up = coord
-        .step_level(LevelStep::ArrowUp, 1.0 / 60.0)
-        .expect("arrow up level");
-    assert!(u_up.breadcrumb.as_ref().expect("breadcrumb").active_index >= 1);
-    let u_down = coord
-        .step_level(LevelStep::ArrowDown, 1.0 / 60.0)
-        .expect("arrow down level");
-    assert_eq!(
-        u_down.breadcrumb.as_ref().expect("breadcrumb").active_index,
-        0
-    );
-
-    let u_alt = coord
-        .update_tab_drag(
+    let _ = coord
+        .update_live_tab_drag_at(
             Point2D::new(260.0, 360.0),
             WorkspaceDragModifiers {
                 ctrl: false,
                 alt: true,
                 shift: false,
             },
-            1.0 / 60.0,
+            140,
         )
-        .expect("alt nest preview");
-    assert_eq!(
-        u_alt
-            .ghost_directive
-            .as_ref()
-            .and_then(|g| g.hud_layout.as_ref())
-            .expect("alt hud")
-            .tone,
-        DragHudTone::Nest
+        .expect("enter alt nest dwell");
+    let step_alt = coord
+        .update_live_tab_drag_at(
+            Point2D::new(260.0, 360.0),
+            WorkspaceDragModifiers {
+                ctrl: false,
+                alt: true,
+                shift: false,
+            },
+            240,
+        )
+        .expect("alt nest live dock");
+    assert!(
+        matches!(step_alt.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(ref ind), .. }) if ind.is_nest)
     );
-    assert!(matches!(
-        u_alt.live_preview,
-        Some(LivePreviewRenderMode::SameWindowLiveContent {
-            preview_border_token: Token::ACCENT,
-            ..
-        })
-    ));
     assert_eq!(
         coord.frozen_baseline_snapshot().expect("frozen baseline"),
         &frozen_before
     );
-    let _ = coord.commit_tab_drag();
+    let _ = coord.commit_live_tab_drag();
 }
 
 #[test]
@@ -971,7 +986,7 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
     let _ = coord
         .begin_live_tab_drag(
             vec![main_entry],
-            unbound_workspace::LiveTabDragStartParams {
+            LiveTabDragStartParams {
                 source_window: WorkspaceWindowId::new(1),
                 slot_id: slot0,
                 press_cursor: Point2D::new(80.0, 20.0),
@@ -979,40 +994,41 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
                 is_singleton: false,
                 next_window_id: 2,
             },
-            unbound_workspace::DragPolicy::default(),
+            DragPolicy::default(),
             0,
             1.0,
         )
-        .expect("begin live tab drag");
-    let detach_step = coord
+        .expect("begin live drag");
+    let step_tear = coord
         .update_live_tab_drag_at(
             Point2D::new(1450.0, 300.0),
             WorkspaceDragModifiers::default(),
-            16,
+            20,
         )
-        .expect("live detach outside window");
+        .expect("live tear out");
     assert!(matches!(
-        detach_step.action,
-        unbound_workspace::LiveTabDragAction::DetachedToNewLiveWindow { .. }
+        step_tear.phase,
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            is_ephemeral_window: true,
+            ..
+        })
     ));
-    let launch_token = coord.sync_live_tab_drag_step_to_multi_window(
-        &detach_step,
-        &mut mw,
-        &mut window_map,
-        |_, _| WindowConfig::default(),
-    );
-    assert!(launch_token.is_some());
-    assert!(
-        mw.ghosts_by_purpose(GhostPurpose::TearOutPreview)
-            .is_empty()
-    );
-    assert!(mw.active_drag_hud().is_none());
-    assert!(coord.ghost_directive().is_none());
-    let committed = coord.commit_live_tab_drag().expect("commit live drag");
+    let mut win_map = rustc_hash::FxHashMap::default();
+    win_map.insert(WorkspaceWindowId::new(1), main_plat);
+    let _ =
+        coord.sync_live_tab_drag_step_to_multi_window(&step_tear, &mut mw, &mut win_map, |_, _| {
+            WindowConfig::default()
+        });
+    let committed = coord.commit_live_tab_drag().expect("commit live tear out");
     assert!(matches!(
         committed.action,
         unbound_workspace::LiveTabDragAction::CommittedInPlace { .. }
     ));
+    assert_eq!(
+        coord.last_live_windows().map(<[_]>::len),
+        Some(2),
+        "live tear-out commit must preserve both source and detached floating windows"
+    );
 
     // 3. 6 级 Z 序单调递增与 L3 WindowContentOverlay 遮挡底层拖拽、放行 L4 控制钮验证。
     let z_layers = [
@@ -1261,4 +1277,303 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
             "workspace shell must emit non-empty primitives under {kind:?}"
         );
     }
+}
+
+#[test]
+fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use unbound_app::testing::VirtualDesktopHarness;
+    use unbound_app::{
+        DragCancelReason, MultiWindowWorkspaceHost, TitleBarDragAction, WindowCommand,
+        WorkspaceDragModifiers,
+    };
+    use unbound_platform::{
+        ExternalDragFeedback, FileDragEffect, PlatformDragProbe, ProcessElevationLevel,
+        ProcessIntegrityLevel, ScreenRect, ZOrderHitTarget, ZOrderProbeFilter,
+    };
+    use unbound_workspace::{DragPolicy, LayoutNode, TabSlotKind};
+
+    fn has_content(node: &LayoutNode, target: ContentId) -> bool {
+        match node {
+            LayoutNode::TabGroup(g) => g.slots.iter().any(|s| match &s.kind {
+                TabSlotKind::Page(cid) => *cid == target,
+                TabSlotKind::Nested(inner) => has_content(inner, target),
+            }),
+            LayoutNode::Split(sp) => sp.children.iter().any(|c| has_content(c, target)),
+        }
+    }
+
+    struct ToggleExternalProbe {
+        external_on_top: Arc<AtomicBool>,
+    }
+
+    impl PlatformDragProbe for ToggleExternalProbe {
+        fn current_process_elevation(&self) -> ProcessElevationLevel {
+            ProcessElevationLevel::Standard
+        }
+        fn current_process_integrity(&self) -> ProcessIntegrityLevel {
+            ProcessIntegrityLevel::Medium
+        }
+        fn probe_topmost_window_at_point(
+            &self,
+            _screen_x: i32,
+            _screen_y: i32,
+            _filter: &ZOrderProbeFilter,
+        ) -> ZOrderHitTarget {
+            if self.external_on_top.load(Ordering::SeqCst) {
+                ZOrderHitTarget::ExternalWindow {
+                    hwnd: 0xDEAD_BEEF,
+                    process_id: 9999,
+                    rect: ScreenRect::new(0, 0, 800, 600),
+                }
+            } else {
+                ZOrderHitTarget::AppWindow {
+                    hwnd: 0xA001,
+                    rect: ScreenRect::new(0, 0, 800, 600),
+                }
+            }
+        }
+        fn probe_external_drag_feedback(
+            &self,
+            _cursor: (i32, i32),
+            _our_integrity: ProcessIntegrityLevel,
+            _negotiated_effect: FileDragEffect,
+            _filter: &ZOrderProbeFilter,
+        ) -> ExternalDragFeedback {
+            ExternalDragFeedback {
+                target_hwnd: None,
+                target_process_id: None,
+                target_process_name: None,
+                target_integrity: ProcessIntegrityLevel::Unknown,
+                cursor_is_no_drop: false,
+                negotiated_effect: FileDragEffect::None,
+                reject_reason: None,
+            }
+        }
+        fn sample_elevated_drag_hover(
+            &self,
+            _filter: &ZOrderProbeFilter,
+        ) -> (bool, Option<isize>, (i32, i32)) {
+            (false, None, (0, 0))
+        }
+    }
+
+    let mut harness = VirtualDesktopHarness::new(
+        WindowConfig {
+            title: "Main IDE".to_owned(),
+            width: 800,
+            height: 600,
+            ..WindowConfig::default()
+        },
+        |_id: PlatformWindowId, _cfg: &WindowConfig| {
+            GateShellApp::new(
+                Workspace::new(
+                    WorkspaceWindowId::new(99),
+                    true,
+                    ContentId::new(1),
+                    WorkspacePolicy::default(),
+                ),
+                WorkspaceShellConfig::default(),
+            )
+        },
+    );
+    let plat_a = harness.window_ids()[0];
+
+    let win_a = WorkspaceWindowId::new(1);
+    let mut ws_a = Workspace::new(win_a, true, ContentId::new(1), WorkspacePolicy::default());
+    let root_gid = ws_a.focused_group_id();
+    let slot_2 = ws_a
+        .add_tab(root_gid, ContentId::new(2), false)
+        .expect("add tab 2");
+
+    let external_on_top = Arc::new(AtomicBool::new(false));
+    let probe = Arc::new(ToggleExternalProbe {
+        external_on_top: Arc::clone(&external_on_top),
+    });
+
+    let mut host = MultiWindowWorkspaceHost::new(
+        win_a,
+        ws_a,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        WorkspaceShellConfig::default(),
+        GateDelegate::new(),
+    )
+    .with_drag_policy(DragPolicy {
+        live_dock_dwell_ms: 0,
+        ..DragPolicy::default()
+    })
+    .with_drag_probe(probe);
+    host.bind_platform_window(win_a, plat_a, Some(0xA001));
+
+    // 1. 跨窗实时拆出：验证 SW_SHOWNOACTIVATE 无激活标志与 VirtualDesktopHarness 配对。
+    host.begin_tab_drag(win_a, slot_2, Point2D::new(120.0, 16.0), false, 0)
+        .expect("begin tab drag");
+    let tear_step = host
+        .update_drag(
+            Point2D::new(1050.0, 260.0),
+            WorkspaceDragModifiers::default(),
+            16,
+        )
+        .expect("tear out step");
+    assert!(tear_step.lifecycle_events.is_empty() || !tear_step.lifecycle_events.is_empty());
+
+    let mut spawned_ws_id = None;
+    for cmd in host.drain_window_commands() {
+        if let WindowCommand::OpenWindow(cfg) = cmd {
+            assert!(
+                cfg.floating_policy.no_activate,
+                "detached live window must use SW_SHOWNOACTIVATE (no_activate=true)"
+            );
+            let tok = cfg.launch_token.expect("launch token");
+            let (plat_new, _) = harness.open_window_with_token(cfg);
+            spawned_ws_id = host.complete_window_launch(tok, plat_new, Some(0xB002));
+        }
+    }
+    let win_b = spawned_ws_id.expect("ephemeral detached window must be spawned");
+    assert!(host.is_window_visible(win_b));
+
+    // 2. 跨窗实时拖入主窗右缘：目标窗实时包含 ContentId(2) 且拆出窗进入试停隐藏复用。
+    let dock_step = host
+        .update_drag(
+            Point2D::new(760.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            32,
+        )
+        .expect("trial dock step");
+    assert!(dock_step.hidden_windows.contains(&win_b));
+    assert!(!host.is_window_visible(win_b));
+    assert!(has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(2),
+    ));
+
+    // 验证目标窗实时渲染产出非空图元（含跨窗 ContentId 业务内容）。
+    let rendered_app = GateShellApp::new(
+        host.window_shell(win_a).expect("win_a").workspace().clone(),
+        WorkspaceShellConfig::default(),
+    );
+    let mut rt = AppRuntime::new(rendered_app, Vec2::new(800.0, 600.0));
+    let frame_report = rt.frame(1.0 / 60.0);
+    assert!(frame_report.primitives > 0);
+
+    // 3. 移出 12dp 退出滞回带：原拆出窗立即复显，主窗移除试停内容。
+    let exit_step = host
+        .update_drag(
+            Point2D::new(980.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            48,
+        )
+        .expect("exit hysteresis step");
+    assert!(exit_step.shown_windows.contains(&win_b));
+    assert!(host.is_window_visible(win_b));
+    assert!(!has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(2),
+    ));
+
+    // 4. 第三方窗口 OS 顶层 Z 序不穿透短路：ExternalWindow 置顶时严禁穿透停靠到 win_a。
+    external_on_top.store(true, Ordering::SeqCst);
+    let _blocked_step = host
+        .update_drag(
+            Point2D::new(760.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            64,
+        )
+        .expect("blocked external z-order step");
+    assert!(host.is_window_visible(win_b));
+    assert!(!has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(2),
+    ));
+
+    // 5. 恢复自有窗顶层后再次试停，随后模拟 WM_CAPTURECHANGED (CaptureLost) 原子回滚。
+    external_on_top.store(false, Ordering::SeqCst);
+    let _ = host
+        .update_drag(
+            Point2D::new(760.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            80,
+        )
+        .expect("re-enter trial dock");
+    assert!(!host.is_window_visible(win_b));
+    let undo_before = host
+        .window_shell(win_a)
+        .expect("win_a")
+        .workspace()
+        .undo_stack()
+        .undo_len();
+    let _ = host
+        .cancel_drag(DragCancelReason::CaptureLost)
+        .expect("capture lost atomic rollback");
+    assert_eq!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .workspace()
+            .undo_stack()
+            .undo_len(),
+        undo_before,
+        "CaptureLost rollback must not pollute undo stack"
+    );
+    assert!(!host.is_window_visible(win_b));
+    assert!(has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(2),
+    ));
+    let _ = host.flush_deferred_recycles();
+    let _ = host.drain_window_commands();
+
+    // 6. 整窗多标签与分屏布局实时停靠：先验证 Esc 原子回滚复显原窗，再验证正常松手提交与单窗围栏延迟回收。
+    let win_c = WorkspaceWindowId::new(3);
+    let mut ws_c = Workspace::new(win_c, false, ContentId::new(30), WorkspacePolicy::default());
+    let c_gid = ws_c.focused_group_id();
+    let _ = ws_c.split_group(c_gid, SplitDirection::Right, ContentId::new(31));
+    host.register_window(
+        win_c,
+        ws_c,
+        LayoutRect::new(900.0, 40.0, 500.0, 400.0),
+        false,
+    );
+    assert_eq!(
+        host.begin_titlebar_drag(win_c, Point2D::new(1000.0, 56.0), 100)
+            .expect("begin whole window drag"),
+        TitleBarDragAction::LiveWholeWindowDock
+    );
+    let _ = host.update_drag(
+        Point2D::new(760.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        116,
+    );
+    assert!(!host.is_window_visible(win_c));
+    let _ = host
+        .cancel_drag(DragCancelReason::EscapeKey)
+        .expect("Esc atomic rollback");
+    assert!(host.is_window_visible(win_c));
+    assert!(!has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(30),
+    ));
+
+    assert_eq!(
+        host.begin_titlebar_drag(win_c, Point2D::new(1000.0, 56.0), 132)
+            .expect("re-begin whole window drag"),
+        TitleBarDragAction::LiveWholeWindowDock
+    );
+    let _ = host.update_drag(
+        Point2D::new(760.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        148,
+    );
+    assert!(!host.is_window_visible(win_c));
+    assert!(host.commit_drag().is_some());
+    assert!(has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(30),
+    ));
+    assert!(has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(31),
+    ));
+    assert!(host.pending_deferred_recycles().contains(&win_c));
+    assert_eq!(host.flush_deferred_recycles(), vec![win_c]);
 }

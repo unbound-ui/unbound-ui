@@ -444,7 +444,6 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::CustomLayoutWidget { .. } => self.emit_custom_layout_widget(entry, ctx),
                 WidgetSpec::TreeView(..) => self.emit_tree_view(entry, ctx),
                 WidgetSpec::ColumnHeaderBar(..) => self.emit_column_header_bar(entry, ctx),
-                WidgetSpec::Dock { .. } => self.emit_dock(entry, ctx),
                 WidgetSpec::Minimap { .. } => self.emit_minimap(entry, ctx),
                 WidgetSpec::TooltipShell { .. } => self.emit_tooltip_shell(entry, ctx),
                 WidgetSpec::ContextMenu(..) => self.emit_context_menu(entry, ctx),

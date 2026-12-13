@@ -6,7 +6,6 @@ use crate::Application;
 use crate::PendingWidget;
 use crate::TreeViewScrollSync;
 use crate::WidgetSpec;
-use crate::mix_key;
 use crate::push_resolved_widget_output;
 use crate::push_resolved_widget_output_with_owner;
 use crate::resolve_widget_icon;
@@ -16,7 +15,6 @@ use unbound_gpu::data::GpuClipNode;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;
-use unbound_widgets::WidgetOutput;
 
 impl<A: Application> AppRuntime<A> {
     /// 发射虚拟树形视图及其可见行与内置滚动条。
@@ -412,108 +410,5 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
         self.collector.pop_clip();
-    }
-
-    /// 发射停靠面板树及其标签栏与拖拽预览。
-    #[inline(never)]
-    pub(super) fn emit_dock(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Dock { state: dock_state } = &entry.spec else {
-            return;
-        };
-        let rect = ctx.rect;
-        let state = ctx.state;
-        let raster_scale = ctx.raster_scale;
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: &mut self.text_engine,
-            cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            raster_scale,
-            caret_blink_visible: true,
-        };
-        let dock_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
-            rect
-        } else {
-            Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
-        };
-        let tokens = unbound_widgets::DockTokens::standard();
-        let z = entry.z_base.saturating_add(300);
-        let panes = dock_state.tree.layout(dock_rect);
-        let mut root_a11y_pushed = false;
-        for pane in &panes {
-            let mut pane_out = unbound_widgets::emit_dock_pane(pane, tokens, z);
-            if !root_a11y_pushed {
-                pane_out.a11y = Some(A11yNode::new(Role::Region, "Dock", dock_rect));
-                root_a11y_pushed = true;
-            }
-            push_resolved_widget_output(
-                &mut self.collector,
-                entry.key,
-                pane_out,
-                &mut self.icon_atlas,
-                &mut text_ctx,
-                raster_scale,
-                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-            );
-            let tab_count = pane.tabs.len().max(1);
-            let tab_w = (pane.tab_bar().width() / tab_count as f32).clamp(64.0, 180.0);
-            for (idx, tab) in pane.tabs.iter().enumerate() {
-                let tab_rect = pane.tab_rect(idx, tab_w);
-                let quads = text_ctx.shape_line(
-                    &tab.title,
-                    tab_rect,
-                    unbound_theme::typography::font_size::BODY,
-                    500,
-                    unbound_widgets::AlignX::Left,
-                    unbound_widgets::AlignY::Middle,
-                );
-                let tab_out = unbound_widgets::emit_dock_tab(
-                    pane,
-                    idx,
-                    tab_w,
-                    state,
-                    &quads,
-                    tokens,
-                    z.saturating_add(2),
-                );
-                push_resolved_widget_output_with_owner(
-                    &mut self.collector,
-                    tab.id,
-                    entry.key,
-                    tab_out,
-                    &mut self.icon_atlas,
-                    &mut text_ctx,
-                    raster_scale,
-                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-                );
-            }
-        }
-        if !root_a11y_pushed {
-            let out = WidgetOutput {
-                a11y: Some(A11yNode::new(Role::Region, "Dock", dock_rect)),
-                ..WidgetOutput::default()
-            };
-            push_resolved_widget_output(
-                &mut self.collector,
-                entry.key,
-                out,
-                &mut self.icon_atlas,
-                &mut text_ctx,
-                raster_scale,
-                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-            );
-        }
-        if let Some(hover) = dock_state.hover {
-            let preview = unbound_widgets::emit_dock_preview(hover, tokens, z.saturating_add(20));
-            push_resolved_widget_output_with_owner(
-                &mut self.collector,
-                mix_key(entry.key, 0x444F_434B),
-                entry.key,
-                preview,
-                &mut self.icon_atlas,
-                &mut text_ctx,
-                raster_scale,
-                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-            );
-        }
     }
 }

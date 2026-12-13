@@ -1,13 +1,14 @@
-//! 04_docking_ide_workspace：内置工作区引擎与强类型拖拽端到端交互展台。
+//! 04_docking_ide_workspace：受管多窗工作区宿主（[`MultiWindowWorkspaceHost`]）与实时停靠端到端交互展台。
 //!
-//! 仅通过最小 [`WorkspaceDelegate`] 接入框架内置的 [`WorkspaceWindowShell`]、
-//! [`WorkspaceDragCoordinator`] 与 [`ClosedTabHistory`]，不在应用层重复维护任何工作区树或停靠覆盖状态。
+//! 仅通过最小 [`WorkspaceDelegate`] 接入框架一等宿主门面 [`MultiWindowWorkspaceHost`] 与
+//! [`ClosedTabHistory`]，零胶水驱动单窗/多窗无预览实时停靠、跨窗 `ContentId` 实时渲染与单窗围栏异步回收。
 //!
 //! 演示特性：
 //! - N 路同向展平分屏拖动、等分磁吸与双击复位；
 //! - 单窗格壳层融合与 `allow_chrome_collapse` 沉浸顶栏折叠切换；
-//! - 多层嵌套工作台与滚轮 / 四方向键层级切换；
-//! - `LiveTabDragSession` 浏览器式实时拆窗、无预览实时分屏与标签栏即时吸回；
+//! - 多层嵌套工作台与多窗实时试停靠（`0ms` 标签栏合入 / `80ms` 四边分屏）；
+//! - 跨窗标签无激活拆出、整窗标题栏智能分流实时停靠与 `12dp` 退出滞回复显；
+//! - `Esc` / 第三方遮挡原子回滚（零撤销栈污染）与单窗围栏延迟回收；
 //! - `Ctrl` 复制与 `Settings` 全局单例标签保护；
 //! - 4 态关闭历史恢复（`Ctrl+Shift+T` / 恢复按钮）；
 //! - 内置 `Files` / `Text` / `Url` 与 `Custom` 多形态拖拽及 `DragFeedbackHud` 实时胶囊提示；
@@ -20,16 +21,15 @@ use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_app::prelude::*;
 use unbound_app::{
     DragFeedbackHudLayout, DragFeedbackHudSpec, DragModifiers, DragPayload, DragTypeId,
-    DropContext, DropEffect, DropResponse, DropTarget, StandardPayload, build_drag_hud_layout,
-    negotiate_drop_target,
+    DropContext, DropEffect, DropResponse, DropTarget, MultiWindowWorkspaceHost, StandardPayload,
+    build_drag_hud_layout, negotiate_drop_target,
 };
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_workspace::{
     AllowAllCloseHook, CloneOutcome, CloseTabOutcome, ClosedTabHistory, ClosedTabPayload,
-    ContentId, DragPolicy, ExistingTabLocation, LayoutRect, LiveTabDragStartParams,
-    LiveWindowEntry, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext,
-    RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, TabSlotKind,
+    ContentId, ExistingTabLocation, LayoutRect, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor,
+    RestoreContext, RestorePlan, SlotId, SplitDirection, TabSlotKind,
     WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
     WorkspacePolicy, resolve_restore_plan,
 };
@@ -45,7 +45,6 @@ const BTN_TYPED_DRAG: u64 = 40_008;
 const BTN_THEME_CYCLE: u64 = 40_009;
 
 const MAIN_WINDOW_ID: WorkspaceWindowId = WorkspaceWindowId::new(1);
-const SECONDARY_WINDOW_ID: WorkspaceWindowId = WorkspaceWindowId::new(2);
 const SETTINGS_CONTENT_ID: ContentId = ContentId::new(3);
 
 /// 展台自定义多形态拖拽载荷示例，与内置 `Files` / `Text` / `Url` 同会话混装。
@@ -228,9 +227,9 @@ impl IdeWorkspaceDelegate {
             "Chrome Collapse: Off"
         };
         let preview_label = if self.status_snapshot.live_preview_active {
-            "Stop Live Preview"
+            "Cancel Live Dock"
         } else {
-            "Live Preview"
+            "Live Dock Trial"
         };
         let tear_label = if self.status_snapshot.has_secondary_window {
             "Dock Secondary Back"
@@ -476,13 +475,10 @@ impl WorkspaceDelegate for IdeWorkspaceDelegate {
     }
 }
 
-/// 端到端工作区展台应用宿主。
+/// 端到端工作区展台应用宿主（直接消费 [`MultiWindowWorkspaceHost`]，零手工跨窗胶水）。
 pub struct IdeWorkspaceApp {
-    shell: WorkspaceWindowShell,
-    delegate: IdeWorkspaceDelegate,
-    coordinator: WorkspaceDragCoordinator,
+    host: MultiWindowWorkspaceHost<IdeWorkspaceDelegate>,
     closed_history: ClosedTabHistory,
-    secondary_workspace: Option<Workspace>,
     drop_target: IdeDropZoneTarget,
     clock_ms: u64,
 }
@@ -525,30 +521,34 @@ impl IdeWorkspaceApp {
             active_hud: None,
         };
 
-        let mut coordinator = WorkspaceDragCoordinator::new();
-        coordinator.set_monitor_bounds(vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)]);
+        let host = MultiWindowWorkspaceHost::new(
+            MAIN_WINDOW_ID,
+            workspace,
+            LayoutRect::new(0.0, 0.0, 1280.0, 800.0),
+            WorkspaceShellConfig::default(),
+            IdeWorkspaceDelegate::new(initial_state),
+        );
 
         Self {
-            shell: WorkspaceWindowShell::new(workspace, WorkspaceShellConfig::default()),
-            delegate: IdeWorkspaceDelegate::new(initial_state),
-            coordinator,
+            host,
             closed_history: ClosedTabHistory::default(),
-            secondary_workspace: None,
             drop_target: IdeDropZoneTarget::new(),
             clock_ms: 1_000,
         }
     }
 
-    /// 获取内置工作区窗口外壳只读引用（供无头验证断言）。
+    /// 获取受管多窗工作区宿主只读引用（供无头验证断言）。
     #[must_use]
-    pub const fn shell(&self) -> &WorkspaceWindowShell {
-        &self.shell
+    const fn host(&self) -> &MultiWindowWorkspaceHost<IdeWorkspaceDelegate> {
+        &self.host
     }
 
-    /// 获取统一拖拽协调器只读引用（供无头验证断言）。
+    /// 获取主工作区窗口外壳只读引用（供无头验证断言）。
     #[must_use]
-    pub const fn coordinator(&self) -> &WorkspaceDragCoordinator {
-        &self.coordinator
+    pub fn shell(&self) -> &WorkspaceWindowShell {
+        self.host
+            .window_shell(MAIN_WINDOW_ID)
+            .expect("main workspace window must exist")
     }
 
     /// 获取进程级 4 态关闭历史只读引用（供无头验证断言）。
@@ -557,12 +557,20 @@ impl IdeWorkspaceApp {
         &self.closed_history
     }
 
+    fn is_live_dock_active(&self) -> bool {
+        self.host
+            .drag_coordinator()
+            .lock()
+            .is_ok_and(|coord| coord.live_tab_drag_session().is_some())
+    }
+
     fn record_delegate_closed_tabs(&mut self, state: &mut IdeShowcaseState) {
-        for (group_id, content_ids) in self.delegate.take_pending_closed() {
+        let pending = self.host.delegate_mut().take_pending_closed();
+        for (group_id, content_ids) in pending {
             for cid in content_ids {
                 self.clock_ms += 100;
-                let meta = self.delegate.tab_meta(cid);
-                let snap = self.delegate.snapshot_state(cid).unwrap_or_default();
+                let meta = self.host.delegate().tab_meta(cid);
+                let snap = self.host.delegate().snapshot_state(cid).unwrap_or_default();
                 let payload = ClosedTabPayload {
                     content_id: cid,
                     title: meta.title,
@@ -586,27 +594,10 @@ impl IdeWorkspaceApp {
         state.closed_history_len = self.closed_history.len();
     }
 
-    fn sync_live_drag_workspace(&mut self, state: &mut IdeShowcaseState) {
-        let synced = self
-            .coordinator
-            .live_tab_drag_session()
-            .and_then(|session| session.window(MAIN_WINDOW_ID))
-            .map(|entry| entry.workspace.clone());
-        let insert_ind = self.coordinator.live_insert_indicator();
-        if let Some(ws) = synced {
-            self.shell
-                .sync_workspace_from_live_drag(ws, insert_ind, false);
-        }
-        let active = self.coordinator.is_browser_live_tab_drag_active();
-        self.shell.set_hover_preview_suppressed(active);
-        state.live_preview_active = active;
-        // 工作区实时拖拽严格零 HUD（ADR-0067）。
-        state.active_hud = None;
-    }
-
     fn active_slot_and_content(&self) -> Option<(WorkspaceNodeId, SlotId, Option<ContentId>)> {
-        let group_id = self.shell.workspace().focused_group_id();
-        let group = self.shell.workspace().root().find_group(group_id)?;
+        let ws = self.shell().workspace();
+        let group_id = ws.focused_group_id();
+        let group = ws.root().find_group(group_id)?;
         let slot_id = group
             .active_slot
             .or_else(|| group.slots.first().map(|slot| slot.id))?;
@@ -616,11 +607,12 @@ impl IdeWorkspaceApp {
     }
 
     fn find_existing_singleton(&self, content_id: ContentId) -> Option<ExistingTabLocation> {
-        if !self.delegate.is_singleton(content_id) {
+        if !self.host.delegate().is_singleton(content_id) {
             return None;
         }
-        for group_id in self.shell.workspace().root().collect_group_ids() {
-            if let Some(group) = self.shell.workspace().root().find_group(group_id) {
+        let ws = self.shell().workspace();
+        for group_id in ws.root().collect_group_ids() {
+            if let Some(group) = ws.root().find_group(group_id) {
                 for slot in &group.slots {
                     if let TabSlotKind::Page(cid) = slot.kind {
                         if cid == content_id {
@@ -638,49 +630,51 @@ impl IdeWorkspaceApp {
     }
 
     fn handle_split_right(&mut self, state: &mut IdeShowcaseState) {
-        let group_id = self.shell.workspace().focused_group_id();
-        let next_idx = self.delegate.next_content_id;
-        let new_cid = self.delegate.alloc_doc(
+        let group_id = self.shell().workspace().focused_group_id();
+        let next_idx = self.host.delegate().next_content_id;
+        let new_cid = self.host.delegate_mut().alloc_doc(
             format!("pane_{next_idx}.rs"),
             "N-way split pane driven by controlled SplitPane weights".to_owned(),
         );
-        if self
-            .shell
-            .workspace_mut()
-            .split_group(group_id, SplitDirection::Right, new_cid)
-            .is_ok()
-        {
-            state.last_status = "Split right committed (N-way flattened)".to_owned();
+        if let Some(shell) = self.host.window_shell_mut(MAIN_WINDOW_ID) {
+            if shell
+                .workspace_mut()
+                .split_group(group_id, SplitDirection::Right, new_cid)
+                .is_ok()
+            {
+                state.last_status = "Split right committed (N-way flattened)".to_owned();
+            }
         }
     }
 
     fn handle_nest_workbench(&mut self, state: &mut IdeShowcaseState) {
-        let group_id = self.shell.workspace().focused_group_id();
-        let c1 = self.delegate.alloc_doc(
+        let group_id = self.shell().workspace().focused_group_id();
+        let c1 = self.host.delegate_mut().alloc_doc(
             "nested_scene.rs".to_owned(),
             "Nested workbench inner pane A".to_owned(),
         );
-        let c2 = self.delegate.alloc_doc(
+        let c2 = self.host.delegate_mut().alloc_doc(
             "nested_inspector.rs".to_owned(),
             "Nested workbench inner pane B".to_owned(),
         );
-        if let Ok((nested_slot, inner_gid)) = self.shell.workspace_mut().create_nested_workbench(
-            group_id,
-            vec![c1, c2],
-            Some("Workbench".to_owned()),
-        ) {
-            let _ = self
-                .shell
-                .workspace_mut()
-                .activate_tab(group_id, nested_slot);
-            let _ = self.shell.workspace_mut().focus_group(inner_gid);
-            state.last_status = "Created nested workbench (wheel/arrows switch levels)".to_owned();
+        if let Some(shell) = self.host.window_shell_mut(MAIN_WINDOW_ID) {
+            if let Ok((nested_slot, inner_gid)) = shell.workspace_mut().create_nested_workbench(
+                group_id,
+                vec![c1, c2],
+                Some("Workbench".to_owned()),
+            ) {
+                let _ = shell.workspace_mut().activate_tab(group_id, nested_slot);
+                let _ = shell.workspace_mut().focus_group(inner_gid);
+                state.last_status = "Created nested workbench (live dock ready)".to_owned();
+            }
         }
     }
 
     fn handle_toggle_chrome_collapse(&mut self, state: &mut IdeShowcaseState) {
         state.allow_chrome_collapse = !state.allow_chrome_collapse;
-        self.shell.config_mut().allow_chrome_collapse = state.allow_chrome_collapse;
+        if let Some(shell) = self.host.window_shell_mut(MAIN_WINDOW_ID) {
+            shell.config_mut().allow_chrome_collapse = state.allow_chrome_collapse;
+        }
         state.last_status = if state.allow_chrome_collapse {
             "Chrome collapse enabled for fused single pane".to_owned()
         } else {
@@ -689,64 +683,45 @@ impl IdeWorkspaceApp {
     }
 
     fn handle_toggle_live_preview(&mut self, state: &mut IdeShowcaseState) {
-        if self.coordinator.is_browser_live_tab_drag_active()
-            || self.coordinator.active_drag_kind().is_active()
-        {
-            let _ = self
-                .coordinator
-                .cancel_live_tab_drag(DragCancelReason::EscapeKey);
-            if let Some(restored) = self
-                .coordinator
-                .take_last_live_windows()
-                .into_iter()
-                .find(|w| w.window_id == MAIN_WINDOW_ID)
-            {
-                self.shell
-                    .sync_workspace_from_live_drag(restored.workspace, None, false);
-            }
-            self.shell.set_hover_preview_suppressed(false);
+        if self.is_live_dock_active() {
+            let _ = self.host.cancel_drag(DragCancelReason::EscapeKey);
+            let _ = self.host.drain_window_commands();
             state.live_preview_active = false;
             state.active_hud = None;
-            state.last_status = "Live tab drag cancelled and rolled back".to_owned();
+            state.last_status = "Live dock trial cancelled (atomic rollback)".to_owned();
             return;
         }
-        let Some((_group_id, slot_id, content_id)) = self.active_slot_and_content() else {
+        let Some((_group_id, slot_id, _content_id)) = self.active_slot_and_content() else {
             return;
         };
-        let is_singleton = content_id.is_some_and(|cid| self.delegate.is_singleton(cid));
-        let main_bounds = LayoutRect::new(0.0, 0.0, 1280.0, 800.0);
-        let main_entry = self
-            .shell
-            .build_live_window_entry(main_bounds, main_bounds, None);
-        let scale_factor = self.shell.window_scale_factor();
         self.clock_ms += 16;
         if self
-            .coordinator
-            .begin_live_tab_drag(
-                vec![main_entry],
-                LiveTabDragStartParams {
-                    source_window: MAIN_WINDOW_ID,
-                    slot_id,
-                    press_cursor: Point2D::new(120.0, 20.0),
-                    duplicate_requested: false,
-                    is_singleton,
-                    next_window_id: SECONDARY_WINDOW_ID.raw(),
-                },
-                DragPolicy::default(),
+            .host
+            .begin_tab_drag(
+                MAIN_WINDOW_ID,
+                slot_id,
+                Point2D::new(120.0, 20.0),
+                false,
                 self.clock_ms,
-                scale_factor,
             )
             .is_ok()
         {
-            self.clock_ms += 100;
-            let _ = self.coordinator.update_live_tab_drag_at(
-                Point2D::new(1180.0, 400.0),
+            self.clock_ms += 16;
+            let _ = self.host.update_drag(
+                Point2D::new(1240.0, 400.0),
                 WorkspaceDragModifiers::default(),
                 self.clock_ms,
             );
-            self.sync_live_drag_workspace(state);
+            self.clock_ms += 100;
+            let _ = self.host.update_drag(
+                Point2D::new(1240.0, 400.0),
+                WorkspaceDragModifiers::default(),
+                self.clock_ms,
+            );
+            let _ = self.host.drain_window_commands();
+            state.live_preview_active = self.is_live_dock_active();
             state.last_status =
-                "Live tab drag session active (zero preview box, zero HUD)".to_owned();
+                "Live dock trial active via MultiWindowWorkspaceHost (Esc to rollback)".to_owned();
         }
     }
 
@@ -754,14 +729,20 @@ impl IdeWorkspaceApp {
         let Some((group_id, slot_id, content_id)) = self.active_slot_and_content() else {
             return;
         };
-        let fallback_seed = self.delegate.next_content_id + 100;
+        let fallback_seed = self.host.delegate().next_content_id + 100;
         let result = {
-            let mut provider = DelegateCloneProvider::new(&mut self.delegate, fallback_seed);
-            self.shell
-                .workspace_mut()
-                .clone_tab(group_id, slot_id, None, &mut provider)
+            let mut tmp_ws = self.shell().workspace().clone();
+            let mut provider = DelegateCloneProvider::new(self.host.delegate_mut(), fallback_seed);
+            let res = tmp_ws.clone_tab(group_id, slot_id, None, &mut provider);
+            (res, tmp_ws)
         };
-        match result {
+        let (res, updated_ws) = result;
+        if res.is_ok() {
+            if let Some(shell) = self.host.window_shell_mut(MAIN_WINDOW_ID) {
+                *shell.workspace_mut() = updated_ws;
+            }
+        }
+        match res {
             Ok((CloneOutcome::Cloned { .. }, _)) => {
                 let hud = build_drag_hud_layout(&DragFeedbackHudSpec::TabDrag {
                     intent_label: "Clone Tab".to_owned(),
@@ -779,7 +760,7 @@ impl IdeWorkspaceApp {
             }
             Ok((CloneOutcome::FallbackToMoveSingleton { .. }, _)) => {
                 let title = content_id
-                    .map(|cid| self.delegate.tab_meta(cid).title)
+                    .map(|cid| self.host.delegate().tab_meta(cid).title)
                     .unwrap_or_else(|| "Singleton".to_owned());
                 let hud = build_drag_hud_layout(&DragFeedbackHudSpec::TabDrag {
                     intent_label: format!("Move {title} (Singleton)"),
@@ -804,135 +785,83 @@ impl IdeWorkspaceApp {
     }
 
     fn handle_tear_out_or_dock_back(&mut self, state: &mut IdeShowcaseState) {
-        let main_bounds = LayoutRect::new(0.0, 0.0, 1280.0, 800.0);
-        let scale_factor = self.shell.window_scale_factor();
-
-        // 若已有副窗，演示单标签副窗拖入主窗标签栏 0ms 即时吸回与权威回收（ADR-0067）。
-        if let Some(sec_ws) = self.secondary_workspace.clone() {
-            let main_entry = self
-                .shell
-                .build_live_window_entry(main_bounds, main_bounds, None);
-            let sec_bounds = LayoutRect::new(1320.0, 60.0, 640.0, 480.0);
-            let sec_slot_id = sec_ws
-                .root()
-                .find_group(sec_ws.focused_group_id())
-                .and_then(|g| g.slots.first().map(|s| s.id));
-            let Some(sec_slot_id) = sec_slot_id else {
-                return;
-            };
-            let sec_entry = LiveWindowEntry::new(
-                SECONDARY_WINDOW_ID,
-                false,
-                sec_bounds,
-                sec_ws,
-                SnapshotLayoutMetrics::default(),
-            );
+        // 若已有受管副窗，直接通过 MultiWindowWorkspaceHost 整窗标题栏实时停靠回主窗并延迟回收。
+        let secondary_id = self
+            .host
+            .window_ids()
+            .into_iter()
+            .find(|&id| id != MAIN_WINDOW_ID && self.host.is_window_visible(id));
+        if let Some(sec_id) = secondary_id {
+            let sec_bounds = self
+                .host
+                .window_bounds(sec_id)
+                .unwrap_or(LayoutRect::new(1320.0, 60.0, 640.0, 480.0));
             self.clock_ms += 100;
             if self
-                .coordinator
-                .begin_live_tab_drag(
-                    vec![main_entry, sec_entry],
-                    LiveTabDragStartParams {
-                        source_window: SECONDARY_WINDOW_ID,
-                        slot_id: sec_slot_id,
-                        press_cursor: Point2D::new(1360.0, 80.0),
-                        duplicate_requested: false,
-                        is_singleton: false,
-                        next_window_id: SECONDARY_WINDOW_ID.raw() + 10,
-                    },
-                    DragPolicy::default(),
+                .host
+                .begin_titlebar_drag(
+                    sec_id,
+                    Point2D::new(sec_bounds.x + 80.0, sec_bounds.y + 16.0),
                     self.clock_ms,
-                    scale_factor,
                 )
                 .is_ok()
             {
-                // 拖入主窗标签栏磁吸带中心（兼容融合单窗格与分屏内嵌标签栏，0ms 即时吸回）。
-                let target_tab_bar_y = if self.shell.is_shell_fused() {
-                    f64::from(self.shell.config().fused_title_bar_height * 0.5)
-                } else {
-                    f64::from(
-                        self.shell.config().split_title_bar_height
-                            + self.shell.config().embedded_tab_bar_height * 0.5,
-                    )
-                };
                 self.clock_ms += 16;
-                let _ = self.coordinator.update_live_tab_drag_at(
-                    Point2D::new(220.0, target_tab_bar_y),
+                let _ = self.host.update_drag(
+                    Point2D::new(640.0, 400.0),
                     WorkspaceDragModifiers::default(),
                     self.clock_ms,
                 );
-                if let Some((_step, windows)) = self.coordinator.commit_live_tab_drag_with_windows()
-                {
-                    if let Some(updated_main) =
-                        windows.into_iter().find(|w| w.window_id == MAIN_WINDOW_ID)
-                    {
-                        self.shell.sync_workspace_from_live_drag(
-                            updated_main.workspace,
-                            None,
-                            false,
-                        );
-                        self.secondary_workspace = None;
-                        state.has_secondary_window = false;
-                        state.last_status =
-                            "Secondary window re-attached live into main tab strip".to_owned();
-                    }
-                }
+                self.clock_ms += 100;
+                let _ = self.host.update_drag(
+                    Point2D::new(640.0, 400.0),
+                    WorkspaceDragModifiers::default(),
+                    self.clock_ms,
+                );
+                let _ = self.host.commit_drag();
+                let _ = self.host.flush_deferred_recycles();
+                let _ = self.host.drain_window_commands();
+                state.has_secondary_window = self.host.visible_window_count() > 1;
+                state.last_status =
+                    "Secondary window docked back via MultiWindowWorkspaceHost".to_owned();
             }
             return;
         }
 
-        // 否则演示浏览器式实时拆窗拖出（超 36dp 立即拆出 100% 不透明独立真窗口）。
-        let Some((_group_id, slot_id, content_id)) = self.active_slot_and_content() else {
+        // 否则通过 MultiWindowWorkspaceHost 将当前活动标签实时拆出为无激活独立副窗。
+        let Some((_group_id, slot_id, _content_id)) = self.active_slot_and_content() else {
             return;
         };
-        let main_entry = self
-            .shell
-            .build_live_window_entry(main_bounds, main_bounds, None);
         self.clock_ms += 100;
         if self
-            .coordinator
-            .begin_live_tab_drag(
-                vec![main_entry],
-                LiveTabDragStartParams {
-                    source_window: MAIN_WINDOW_ID,
-                    slot_id,
-                    press_cursor: Point2D::new(120.0, 20.0),
-                    duplicate_requested: false,
-                    is_singleton: content_id.is_some_and(|cid| self.delegate.is_singleton(cid)),
-                    next_window_id: SECONDARY_WINDOW_ID.raw(),
-                },
-                DragPolicy::default(),
+            .host
+            .begin_tab_drag(
+                MAIN_WINDOW_ID,
+                slot_id,
+                Point2D::new(120.0, 20.0),
+                false,
                 self.clock_ms,
-                scale_factor,
             )
             .is_ok()
         {
-            self.clock_ms += 16;
-            let _ = self.coordinator.update_live_tab_drag_at(
-                Point2D::new(1600.0, 320.0),
+            self.clock_ms += 100;
+            let _ = self.host.update_drag(
+                Point2D::new(1460.0, 320.0),
                 WorkspaceDragModifiers::default(),
                 self.clock_ms,
             );
-            if let Some((_step, windows)) = self.coordinator.commit_live_tab_drag_with_windows() {
-                if let Some(updated_main) = windows.iter().find(|w| w.window_id == MAIN_WINDOW_ID) {
-                    self.shell.sync_workspace_from_live_drag(
-                        updated_main.workspace.clone(),
-                        None,
-                        false,
-                    );
-                }
-                if let Some(detached) = windows
-                    .into_iter()
-                    .find(|w| w.window_id == SECONDARY_WINDOW_ID)
-                {
-                    let leaf_count = detached.workspace.total_leaf_tab_count();
-                    self.secondary_workspace = Some(detached.workspace);
-                    state.has_secondary_window = true;
-                    state.last_status = format!(
-                        "Slot detached live into independent window ({leaf_count} leaf tabs)"
-                    );
-                }
-            }
+            let _ = self.host.commit_drag();
+            let _ = self.host.drain_window_commands();
+            state.has_secondary_window = self.host.visible_window_count() > 1;
+            let sec_tabs = self
+                .host
+                .window_ids()
+                .into_iter()
+                .find(|&id| id != MAIN_WINDOW_ID)
+                .and_then(|id| self.host.window_shell(id))
+                .map_or(0, |s| s.workspace().total_leaf_tab_count());
+            state.last_status =
+                format!("Slot torn out into live secondary window ({sec_tabs} leaf tabs)");
         }
     }
 
@@ -943,7 +872,7 @@ impl IdeWorkspaceApp {
         };
         let monitors = [WorkAreaRect::new(0, 0, 1920, 1080)];
         let plan = {
-            let live_windows = [self.shell.workspace()];
+            let live_windows = [self.shell().workspace()];
             let ctx = RestoreContext {
                 live_windows: &live_windows,
                 focused_window_id: Some(MAIN_WINDOW_ID),
@@ -956,15 +885,18 @@ impl IdeWorkspaceApp {
             RestorePlan::ActivateExistingSingleton {
                 group_id, slot_id, ..
             } => {
-                let _ = self.shell.workspace_mut().activate_tab(group_id, slot_id);
+                if let Some(shell) = self.host.window_shell_mut(MAIN_WINDOW_ID) {
+                    let _ = shell.workspace_mut().activate_tab(group_id, slot_id);
+                }
                 state.last_status = "Restored singleton by activating existing tab".to_owned();
             }
             RestorePlan::RestoreSingleTab { payload, target } => {
-                if let Some(cid) = self.delegate.restore_from_snapshot(&payload) {
-                    let _ =
-                        self.shell
+                if let Some(cid) = self.host.delegate_mut().restore_from_snapshot(&payload) {
+                    if let Some(shell) = self.host.window_shell_mut(MAIN_WINDOW_ID) {
+                        let _ = shell
                             .workspace_mut()
                             .add_tab(target.group_id, cid, payload.pinned);
+                    }
                     state.last_status = format!("Restored closed tab: {}", payload.title);
                 }
             }
@@ -974,12 +906,15 @@ impl IdeWorkspaceApp {
                     if let unbound_workspace::BatchRestoreItemPlan::RestoreTab { payload, target } =
                         item
                     {
-                        if let Some(cid) = self.delegate.restore_from_snapshot(&payload) {
-                            let _ = self.shell.workspace_mut().add_tab(
-                                target.group_id,
-                                cid,
-                                payload.pinned,
-                            );
+                        if let Some(cid) = self.host.delegate_mut().restore_from_snapshot(&payload)
+                        {
+                            if let Some(shell) = self.host.window_shell_mut(MAIN_WINDOW_ID) {
+                                let _ = shell.workspace_mut().add_tab(
+                                    target.group_id,
+                                    cid,
+                                    payload.pinned,
+                                );
+                            }
                             restored += 1;
                         }
                     }
@@ -992,10 +927,11 @@ impl IdeWorkspaceApp {
                 target,
                 ..
             } => {
-                let _ =
-                    self.shell
+                if let Some(shell) = self.host.window_shell_mut(MAIN_WINDOW_ID) {
+                    let _ = shell
                         .workspace_mut()
                         .add_nested_tab(target.group_id, body_tree, title);
+                }
                 state.last_status = "Restored closed nested workbench".to_owned();
             }
             RestorePlan::RecreateWindow { payloads, .. } => {
@@ -1092,20 +1028,25 @@ impl IdeWorkspaceApp {
         };
         let mut hook = AllowAllCloseHook;
         let mut seed = 9000u64;
-        if let Ok(CloseTabOutcome::Closed { events, .. }) =
-            self.shell
-                .workspace_mut()
-                .close_tab(group_id, slot_id, &mut hook, || {
-                    seed += 1;
-                    ContentId::new(seed)
-                })
-        {
+        let closed_events = self
+            .host
+            .window_shell_mut(MAIN_WINDOW_ID)
+            .and_then(|shell| {
+                shell
+                    .workspace_mut()
+                    .close_tab(group_id, slot_id, &mut hook, || {
+                        seed += 1;
+                        ContentId::new(seed)
+                    })
+                    .ok()
+            });
+        if let Some(CloseTabOutcome::Closed { events, .. }) = closed_events {
             for ev in &events {
-                self.delegate.on_lifecycle_event(ev);
+                self.host.delegate_mut().on_lifecycle_event(ev);
             }
             self.record_delegate_closed_tabs(state);
             let label = content_id
-                .map(|cid| self.delegate.tab_meta(cid).title)
+                .map(|cid| self.host.delegate().tab_meta(cid).title)
                 .unwrap_or_else(|| "Tab".to_owned());
             state.last_status = format!("Closed {label} into ClosedTabHistory");
         }
@@ -1117,7 +1058,7 @@ impl Application for IdeWorkspaceApp {
 
     fn init(&mut self, ctx: &mut AppContext) -> Self::State {
         ctx.theme = ThemeKind::Light;
-        self.delegate.status_snapshot.clone()
+        self.host.delegate().status_snapshot.clone()
     }
 
     fn reduce(
@@ -1135,39 +1076,24 @@ impl Application for IdeWorkspaceApp {
         {
             if modifiers.ctrl && modifiers.shift && ch.eq_ignore_ascii_case(&'t') {
                 self.handle_restore_closed(state);
-                self.delegate.sync_status(state);
+                self.host.delegate_mut().sync_status(state);
                 return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
         }
 
-        // 2. 实时标签拖拽激活时，方向键驱动目标落点微调并保持零 HUD。
-        if self.coordinator.is_browser_live_tab_drag_active() {
+        // 2. 实时停靠试停期按 Esc 原子取消并回滚。
+        if self.is_live_dock_active() {
             if let AppEvent::Key {
-                key: AppKey::Up | AppKey::Down | AppKey::Left | AppKey::Right,
+                key: AppKey::Escape,
                 pressed: true,
                 ..
             } = &event
             {
-                let target = match event {
-                    AppEvent::Key {
-                        key: AppKey::Up, ..
-                    } => Point2D::new(640.0, 22.0),
-                    AppEvent::Key {
-                        key: AppKey::Down, ..
-                    } => Point2D::new(640.0, 740.0),
-                    AppEvent::Key {
-                        key: AppKey::Left, ..
-                    } => Point2D::new(60.0, 400.0),
-                    _ => Point2D::new(1220.0, 400.0),
-                };
-                self.clock_ms += 100;
-                let _ = self.coordinator.update_live_tab_drag_at(
-                    target,
-                    WorkspaceDragModifiers::default(),
-                    self.clock_ms,
-                );
-                self.sync_live_drag_workspace(state);
-                self.delegate.sync_status(state);
+                let _ = self.host.cancel_drag(DragCancelReason::EscapeKey);
+                let _ = self.host.drain_window_commands();
+                state.live_preview_active = false;
+                state.last_status = "Live dock trial cancelled by Esc".to_owned();
+                self.host.delegate_mut().sync_status(state);
                 return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
         }
@@ -1220,21 +1146,21 @@ impl Application for IdeWorkspaceApp {
                 _ => false,
             };
             if handled {
-                self.delegate.sync_status(state);
+                self.host.delegate_mut().sync_status(state);
                 return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
         }
 
-        // 4. 其余指针、滚轮、关闭钮与 Esc 取消链全部交由框架内置 WorkspaceWindowShell 处理。
-        let shell_out = self.shell.handle_event(&event, ctx, &mut self.delegate);
+        // 4. 其余指针、滚轮、关闭钮与 Esc 取消链全部交由 MultiWindowWorkspaceHost 分发至外壳处理。
+        let shell_out = self.host.handle_window_event(MAIN_WINDOW_ID, &event, ctx);
         self.record_delegate_closed_tabs(state);
-        self.delegate.sync_status(state);
+        self.host.delegate_mut().sync_status(state);
         shell_out.into_event_outcome()
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-        self.delegate.sync_status(state);
-        self.shell.render(view, &mut self.delegate);
+        self.host.delegate_mut().sync_status(state);
+        let _ = self.host.render_window(MAIN_WINDOW_ID, view);
     }
 }
 
@@ -1281,15 +1207,13 @@ pub fn run_headless_check() {
     assert!(runtime.app().shell().is_split());
     assert!(!runtime.app().shell().is_shell_fused());
 
-    // 4. 在聚焦窗格内创建嵌套工作台，并开启实时布局预览验证方向键层级切换。
+    // 4. 在聚焦窗格内创建嵌套工作台，并经由 MultiWindowWorkspaceHost 开启无预览实时试停与 Esc 原子回滚。
     click_button(&mut runtime, BTN_NEST_WORKBENCH);
     assert!(runtime.app().shell().workspace().root().max_nesting_depth() >= 1);
     click_button(&mut runtime, BTN_LIVE_PREVIEW);
     assert!(runtime.state().live_preview_active);
-    let _ = runtime.key(AppKey::Up, true, Modifiers::default());
+    let _ = runtime.key(AppKey::Escape, true, Modifiers::default());
     let _ = runtime.frame(1.0 / 60.0);
-    assert!(runtime.app().coordinator().active_drag_kind().is_active());
-    click_button(&mut runtime, BTN_LIVE_PREVIEW);
     assert!(!runtime.state().live_preview_active);
 
     // 5. 多形态拖拽协商（Files / Text / Url / Custom）与 DragFeedbackHud 胶囊更新。
@@ -1298,11 +1222,13 @@ pub fn run_headless_check() {
         assert!(runtime.state().active_hud.is_some());
     }
 
-    // 6. 浏览器式实时拆窗拖出独立真窗口与标签栏 0ms 即时吸回。
+    // 6. Tab 经由 MultiWindowWorkspaceHost 实时拆出独立副窗与整窗标题栏实时回靠（含单窗围栏延迟回收）。
     click_button(&mut runtime, BTN_TEAR_OUT_DOCK);
     assert!(runtime.state().has_secondary_window);
+    assert_eq!(runtime.app().host().visible_window_count(), 2);
     click_button(&mut runtime, BTN_TEAR_OUT_DOCK);
     assert!(!runtime.state().has_secondary_window);
+    assert_eq!(runtime.app().host().visible_window_count(), 1);
 
     // 7. 克隆当前页。
     click_button(&mut runtime, BTN_CLONE_TAB);

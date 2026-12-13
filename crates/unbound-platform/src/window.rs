@@ -264,8 +264,6 @@ impl WindowCornerPreference {
 pub enum GhostPurpose {
     /// 跨窗拖拽跟随光标的代理幽灵窗。
     DragProxy,
-    /// 拖出窗口独立成窗前的预览幽灵窗。
-    TearOutPreview,
     /// 业务侧自定义幽灵窗用途标识。
     Custom(u64),
 }

@@ -18,7 +18,8 @@ use crate::policy::{CloseActivationOrder, LastTabPolicy, WorkspacePolicy};
 use crate::transaction::WorkspaceTransaction;
 use crate::tree::{
     LayoutNode, NormalizedRect, SplitDirection, SplitNode, TabColorGroup, TabGroupColor,
-    TabGroupNode, TabSlot, TabSlotKind, normalize_tree, remap_slot_subtree_ids, validate_tree,
+    TabGroupNode, TabSlot, TabSlotKind, normalize_tree, remap_slot_subtree_ids, remap_subtree_ids,
+    validate_tree,
 };
 use crate::undo::{TopologyChangeKind, TopologySnapshot, TopologyUndoStack};
 
@@ -1630,6 +1631,173 @@ impl WindowLayout {
         }
         let commit = tx.commit()?;
         Ok((new_group_id, first_slot_id, commit.events))
+    }
+
+    /// 跨窗整组多标签按序展平合入目标标签组（ADR-0067）。
+    ///
+    /// 自动递归重映射冲突的 `SlotId`、色彩组 `ColorGroupId` 与嵌套子树 `NodeId`/`SlotId`，
+    /// 保持所有业务 `ContentId` 不变；不写入 `TopologyUndoStack`。
+    pub fn attach_tab_group_flattened_from_transfer(
+        &mut self,
+        mut source_group: TabGroupNode,
+        target_group_id: NodeId,
+        target_index: Option<usize>,
+    ) -> Result<(SlotId, Vec<WorkspaceLifecycleEvent>), WorkspaceError> {
+        if source_group.slots.is_empty() {
+            return Err(WorkspaceError::EmptyRoot);
+        }
+        let to_window = self.window_id;
+        let mut tx = self.begin_transaction();
+        tx.mutate(|root, ids| ids.sync_from_tree(root));
+
+        let mut color_group_map: std::collections::HashMap<ColorGroupId, ColorGroupId> =
+            std::collections::HashMap::new();
+        for cg in &mut source_group.color_groups {
+            let new_cg_id = tx.ids_mut().next_color_group_id();
+            color_group_map.insert(cg.id, new_cg_id);
+            cg.id = new_cg_id;
+        }
+
+        let old_active = source_group.active_slot;
+        let mut new_active = None;
+        let mut events = Vec::with_capacity(source_group.slots.len());
+        let mut reserved_slot_ids: std::collections::HashSet<SlotId> =
+            std::collections::HashSet::new();
+
+        for slot in &mut source_group.slots {
+            let old_sid = slot.id;
+            let unpinned_by_drag = slot.pinned;
+            if unpinned_by_drag {
+                slot.pinned = false;
+            }
+            if let Some(old_cg_id) = slot.color_group_id {
+                slot.color_group_id = color_group_map.get(&old_cg_id).copied();
+            }
+            if tx.draft_root().contains_slot(slot.id) || reserved_slot_ids.contains(&slot.id) {
+                slot.id = tx.ids_mut().next_slot_id();
+            } else {
+                tx.ids_mut().observe_slot_id(slot.id);
+            }
+            reserved_slot_ids.insert(slot.id);
+            remap_slot_subtree_ids(slot, tx.ids_mut());
+            if old_active == Some(old_sid) {
+                new_active = Some(slot.id);
+            }
+            let content_ids = slot.leaf_content_ids();
+            if unpinned_by_drag {
+                events.push(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                    slot_id: slot.id,
+                    content_ids: content_ids.clone(),
+                    window_id: to_window,
+                    group_id: target_group_id,
+                });
+            }
+            events.push(WorkspaceLifecycleEvent::AttachedFromTransfer {
+                slot_id: slot.id,
+                content_ids,
+                to_window,
+                to_group: target_group_id,
+            });
+        }
+
+        let active_slot_id = new_active
+            .or_else(|| source_group.slots.last().map(|s| s.id))
+            .ok_or(WorkspaceError::EmptyRoot)?;
+
+        let target_group = tx
+            .draft_root_mut()
+            .find_group_mut(target_group_id)
+            .ok_or(WorkspaceError::GroupNotFound(target_group_id))?;
+        let pinned_count = target_group.pinned_count();
+        let insert_at = target_index
+            .unwrap_or(target_group.slots.len())
+            .clamp(pinned_count, target_group.slots.len());
+        target_group.color_groups.extend(source_group.color_groups);
+        for (offset, slot) in source_group.slots.into_iter().enumerate() {
+            target_group.slots.insert(insert_at + offset, slot);
+        }
+        target_group.active_slot = Some(active_slot_id);
+
+        tx.mutate(|root, ids| ids.sync_from_tree(root));
+        tx.set_focused_group(target_group_id);
+        tx.mark_exit_zoom();
+        for ev in events {
+            tx.push_event(ev);
+        }
+        let commit = tx.commit()?;
+        Ok((active_slot_id, commit.events))
+    }
+
+    /// 跨窗迁入整棵布局子树（单组多标签或含分屏子树）并在目标标签组指定方向创建分屏（ADR-0067）。
+    ///
+    /// 自动递归重映射子树内全部 `NodeId`、`SlotId` 与 `ColorGroupId`，保持所有业务 `ContentId` 不变；
+    /// 经事务归一化与校验，不写入 `TopologyUndoStack`。
+    pub fn attach_subtree_as_split(
+        &mut self,
+        mut subtree: LayoutNode,
+        target_group_id: NodeId,
+        direction: SplitDirection,
+    ) -> Result<(NodeId, SlotId, Vec<WorkspaceLifecycleEvent>), WorkspaceError> {
+        let to_window = self.window_id;
+        let mut tx = self.begin_transaction();
+        tx.mutate(|root, ids| ids.sync_from_tree(root));
+        remap_subtree_ids(&mut subtree, tx.ids_mut());
+
+        // 跨窗迁入整棵子树时取消外层固定标记，并收集全部迁入生命周期事件。
+        let mut events = Vec::new();
+        let mut collect_and_unpin = |node: &mut LayoutNode| {
+            let group_ids = node.collect_group_ids();
+            for gid in group_ids {
+                if let Some(group) = node.find_group_mut(gid) {
+                    for slot in &mut group.slots {
+                        let content_ids = slot.leaf_content_ids();
+                        if slot.pinned {
+                            slot.pinned = false;
+                            events.push(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                                slot_id: slot.id,
+                                content_ids: content_ids.clone(),
+                                window_id: to_window,
+                                group_id: gid,
+                            });
+                        }
+                        events.push(WorkspaceLifecycleEvent::AttachedFromTransfer {
+                            slot_id: slot.id,
+                            content_ids,
+                            to_window,
+                            to_group: gid,
+                        });
+                    }
+                }
+            }
+        };
+        collect_and_unpin(&mut subtree);
+
+        let focused_group_id = subtree.first_group_id().ok_or(WorkspaceError::EmptyRoot)?;
+        let active_slot_id = subtree
+            .find_group(focused_group_id)
+            .and_then(|g| g.active_slot.or_else(|| g.slots.first().map(|s| s.id)))
+            .ok_or(WorkspaceError::EmptyRoot)?;
+
+        let new_split_id = tx.ids_mut().next_node_id();
+        let replaced = replace_group_with_split(
+            tx.draft_root_mut(),
+            target_group_id,
+            new_split_id,
+            direction,
+            subtree,
+        );
+        if !replaced {
+            return Err(WorkspaceError::GroupNotFound(target_group_id));
+        }
+
+        tx.mutate(|root, ids| ids.sync_from_tree(root));
+        tx.set_focused_group(focused_group_id);
+        tx.mark_exit_zoom();
+        for ev in events {
+            tx.push_event(ev);
+        }
+        let commit = tx.commit()?;
+        Ok((focused_group_id, active_slot_id, commit.events))
     }
 
     /// 跨窗 `Alt` 嵌套迁入：将外部槽位与目标标签组内锚点槽位合并为嵌套工作台（或并入已有嵌套工作台）。

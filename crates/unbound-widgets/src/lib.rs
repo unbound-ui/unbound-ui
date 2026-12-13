@@ -1203,17 +1203,13 @@ pub use descriptions::{
 };
 pub use divider::{DividerDesc, DividerOrientation, DividerTokens, emit_divider};
 pub use dock::{
-    DockDrag, DockHover, DockNode, DockPane, DockState, DockTab, DockTokens, DockTree, DockZone,
-    emit_dock_pane, emit_dock_preview, emit_dock_tab,
+    DockNode, DockPane, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane, emit_dock_tab,
 };
 pub use docking_overlay::{
-    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DRAG_PROXY_DEFAULT_HEIGHT, DockCandidatePane,
-    DockCandidateWindow, DockDragProxy, DockDragSource, DockDropKind, DockDropSemantic,
-    DockDropTarget, DockEdge, DockOverlayState, DockOverlayTokens, HINT_PILL_HEIGHT,
-    HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET, NEST_FILL_ALPHA, PREVIEW_BORDER_WIDTH,
-    REORDER_INDICATOR_WIDTH, ROOT_EDGE_BAND_PX, clamp_rect_to_bounds, elide_hint_label,
-    emit_docking_overlay, emit_docking_overlay_with_text, emit_drag_proxy,
-    emit_drag_proxy_with_text, layout_hint_pill, resolve_candidates,
+    ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DRAG_PROXY_DEFAULT_HEIGHT, DockDragProxy, DockDropKind,
+    DockDropSemantic, DockOverlayTokens, HINT_PILL_HEIGHT, HINT_PILL_MAX_WIDTH, HINT_PILL_OFFSET,
+    NEST_FILL_ALPHA, PREVIEW_BORDER_WIDTH, clamp_rect_to_bounds, elide_hint_label, emit_drag_proxy,
+    emit_drag_proxy_with_text, layout_hint_pill,
 };
 pub use drawer::{
     DRAWER_BLUR, DRAWER_RADIUS, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, drawer_rect,
