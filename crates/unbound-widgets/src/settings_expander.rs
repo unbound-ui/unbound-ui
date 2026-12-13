@@ -1049,9 +1049,9 @@ impl UiWidget for SettingsExpanderDesc {
             }
             WidgetInputEvent::KeyDown(chord) => {
                 if ctx.is_key_repeat
-                    || chord.modifiers.ctrl
-                    || chord.modifiers.alt
-                    || chord.modifiers.meta
+                    || chord.ctrl
+                    || chord.alt
+                    || chord.meta
                 {
                     return WidgetReduceOutcome::ignored();
                 }

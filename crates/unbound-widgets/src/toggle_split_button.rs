@@ -774,7 +774,7 @@ impl UiWidget for ToggleSplitButtonDesc {
                 }
             }
             WidgetInputEvent::KeyDown(chord) => {
-                if ctx.is_key_repeat || chord.modifiers.ctrl || chord.modifiers.alt || chord.modifiers.meta {
+                if ctx.is_key_repeat || chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
                 let key = match chord.key {
@@ -788,7 +788,7 @@ impl UiWidget for ToggleSplitButtonDesc {
                     return WidgetReduceOutcome::ignored();
                 };
                 let part = if ctx.active_sub_key == Some(toggle_split_dropdown_node(ctx.host_key)) {
-                    ToggleSplitPart::Dropdown
+                    ToggleSplitPart::Secondary
                 } else {
                     ToggleSplitPart::Primary
                 };

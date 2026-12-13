@@ -347,9 +347,9 @@ impl UiWidget for PivotDesc {
             }
             WidgetInputEvent::KeyDown(chord) => {
                 if self.items.is_empty()
-                    || chord.modifiers.ctrl
-                    || chord.modifiers.alt
-                    || chord.modifiers.meta
+                    || chord.ctrl
+                    || chord.alt
+                    || chord.meta
                 {
                     return WidgetReduceOutcome::ignored();
                 }

@@ -42,7 +42,7 @@ impl CollapsibleState {
         &mut self,
         chord: &unbound_input::KeyChord,
     ) -> crate::ergonomics::WidgetReduceOutcome {
-        if chord.modifiers.ctrl || chord.modifiers.alt || chord.modifiers.meta {
+        if chord.ctrl || chord.alt || chord.meta {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
         match chord.key {

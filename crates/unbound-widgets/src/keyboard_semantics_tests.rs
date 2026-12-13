@@ -49,24 +49,27 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
     // Home / End / 首字母 Typeahead 跳转
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::End),
-        ContextMenuKeyAction::Navigated
+        ContextMenuKeyAction::Moved(Some(2))
     );
     assert_eq!(state.menu.highlighted, Some(2));
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::Home),
-        ContextMenuKeyAction::Navigated
+        ContextMenuKeyAction::Moved(Some(0))
     );
     assert_eq!(state.menu.highlighted, Some(0));
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::Char('m')),
-        ContextMenuKeyAction::Navigated
+        ContextMenuKeyAction::Moved(Some(1))
     );
     assert_eq!(state.menu.highlighted, Some(1));
 
     // Right 展开子菜单并高亮首子项
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::Right),
-        ContextMenuKeyAction::SubmenuOpened(vec![1])
+        ContextMenuKeyAction::SubmenuOpened {
+            open_path: vec![1],
+            highlighted: Some(0),
+        }
     );
     assert_eq!(state.menu.open_path.as_slice(), &[1]);
     assert_eq!(state.menu.highlighted, Some(0));
@@ -74,7 +77,7 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
     // Down 移动到子菜单第二项，Enter 激活返回完整路径与子项索引
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::Down),
-        ContextMenuKeyAction::Navigated
+        ContextMenuKeyAction::Moved(Some(1))
     );
     assert_eq!(state.key_with_path(&menu, ContextKey::Enter), Some((vec![1], 1)));
     assert!(!state.is_open());
@@ -86,11 +89,17 @@ fn context_menu_keyboard_session_submenu_navigation_typeahead_and_compat() {
     assert_eq!(state.menu.highlighted, Some(1));
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::Right),
-        ContextMenuKeyAction::SubmenuOpened(vec![1])
+        ContextMenuKeyAction::SubmenuOpened {
+            open_path: vec![1],
+            highlighted: Some(0),
+        }
     );
     assert_eq!(
         state.handle_keyboard_session(&menu, ContextKey::Left),
-        ContextMenuKeyAction::SubmenuClosed(vec![])
+        ContextMenuKeyAction::SubmenuClosed {
+            open_path: vec![],
+            highlighted: Some(1),
+        }
     );
     assert_eq!(state.menu.open_path.as_slice(), &[] as &[usize]);
     assert_eq!(state.menu.highlighted, Some(1));
@@ -162,8 +171,8 @@ fn radio_buttons_follow_focus_and_key_navigation_emits_select_index() {
     let has_follow_focus_scope = out.focus_emits.iter().any(|emit| {
         matches!(
             emit,
-            FocusEmit::Scope(scope)
-                if scope.roving.is_some_and(|r| r.activation == RovingActivation::FollowFocus)
+            FocusEmit::BeginScope(scope)
+                if scope.roving.is_some_and(|r| r.activation() == RovingActivation::FollowFocus)
         )
     });
     assert!(has_follow_focus_scope);
@@ -183,9 +192,9 @@ fn tabs_manual_activate_and_sub_key_enter_emits_select_index() {
     let host_key = 9001u64;
     let rect = Rect::new(0.0, 0.0, 360.0, 36.0);
     let desc = TabsDesc::new(rect, &["General", "Network", "About"]);
-    let scope = tabs_focus_scope(host_key, &desc, 0);
+    let scope = tabs_focus_scope(host_key);
     assert_eq!(
-        scope.roving.map(|r| r.activation),
+        scope.roving.map(|r| r.activation()),
         Some(RovingActivation::ManualActivate)
     );
 
@@ -354,7 +363,7 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
         &ctx,
     );
     assert!(combo_end.consumed);
-    assert_eq!(combo_state.menu.highlighted, Some(2));
+    assert_eq!(combo_state.highlighted(), Some(2));
     let combo_commit = combo_desc.reduce(
         &mut combo_state,
         rect,

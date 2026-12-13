@@ -782,7 +782,7 @@ mod tests {
             if self.consume_enter
                 && matches!(
                     event,
-                    WidgetInputEvent::KeyDown(chord) if chord.key == unbound_input::KeyName::Enter
+                    WidgetInputEvent::KeyDown(chord) if chord.key == unbound_input::KeyName::Named("Enter")
                 )
             {
                 return WidgetReduceOutcome::consumed();
@@ -798,8 +798,10 @@ mod tests {
             _state: &Self::State,
             _text_ctx: &mut TextCtx<'_>,
         ) -> WidgetOutput {
-            let mut out = WidgetOutput::default();
-            out.hit = Some(unbound_input::HitRegion::ui(node, 0, rect));
+            let mut out = WidgetOutput {
+                hit: Some(unbound_input::HitRegion::ui(node, 0, rect)),
+                ..Default::default()
+            };
             out.focus_emits.push(FocusEmit::Node(
                 FocusNode::new(FocusId::new(node))
                     .with_activation(self.policy)
@@ -1067,7 +1069,7 @@ mod tests {
                                 sub: ctx.active_sub_key,
                                 repeat: ctx.is_key_repeat,
                             });
-                            if chord.key == unbound_input::KeyName::Enter {
+                            if chord.key == unbound_input::KeyName::Named("Enter") {
                                 return WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
                                     sub_key: ctx.active_sub_key,
                                 });
@@ -1118,8 +1120,10 @@ mod tests {
                 _state: &Self::State,
                 _text_ctx: &mut TextCtx<'_>,
             ) -> WidgetOutput {
-                let mut out = WidgetOutput::default();
-                out.hit = Some(unbound_input::HitRegion::ui(node, 0, rect));
+                let mut out = WidgetOutput {
+                    hit: Some(unbound_input::HitRegion::ui(node, 0, rect)),
+                    ..Default::default()
+                };
                 out.sub_hits.push(unbound_input::HitRegion::ui(
                     SUB_A,
                     1,
@@ -1155,7 +1159,9 @@ mod tests {
                 event: AppEvent,
                 ctx: &mut AppContext,
             ) -> EventOutcome {
-                if let Some(action) = event.action::<DemoAction>(ctx) {
+                if matches!(event, AppEvent::Click { .. })
+                    && let Some(action) = event.action::<DemoAction>(ctx)
+                {
                     state.push(action);
                     return EventOutcome::stopping(DirtyFlags::PAINT);
                 }

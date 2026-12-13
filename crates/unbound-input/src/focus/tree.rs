@@ -562,7 +562,7 @@ impl FocusTree {
 
     /// 查找包含 `id` 且距离最近的带 [`RovingPolicy`] 的祖先作用域（不越过 `modal_root`）。
     #[must_use]
-    pub(crate) fn nearest_roving_scope(
+    pub fn nearest_roving_scope(
         &self,
         id: FocusId,
         modal_root: Option<ScopeId>,
@@ -586,7 +586,7 @@ impl FocusTree {
 
     /// 收集漫游作用域内有序的可聚焦条目列表。
     #[must_use]
-    pub(crate) fn roving_items(&self, scope: ScopeId) -> SmallVec<[FocusId; 16]> {
+    pub fn roving_items(&self, scope: ScopeId) -> SmallVec<[FocusId; 16]> {
         let mut items = SmallVec::new();
         let Some(&scope_idx) = self.scope_map.get(&scope) else {
             return items;

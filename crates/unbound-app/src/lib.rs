@@ -8249,7 +8249,22 @@ impl<'a> ViewBuilder<'a> {
                 .then_some(Vec2::new(rect.width(), rect.height()))
         };
         let intrinsic = match &spec {
-            WidgetSpec::UiWidget(_) => None,
+            WidgetSpec::UiWidget(widget) => {
+                let any = widget.as_any();
+                if let Some(btn) = any.downcast_ref::<unbound_widgets::ButtonDesc>() {
+                    explicit_rect_size(btn.rect)
+                } else if let Some(cb) = any.downcast_ref::<unbound_widgets::CheckboxDesc>() {
+                    explicit_rect_size(cb.rect)
+                } else if let Some(sw) = any.downcast_ref::<unbound_widgets::SwitchDesc>() {
+                    explicit_rect_size(sw.rect)
+                } else if let Some(rd) = any.downcast_ref::<unbound_widgets::RadioDesc>() {
+                    explicit_rect_size(rd.rect)
+                } else if let Some(lk) = any.downcast_ref::<unbound_widgets::HyperlinkButtonDesc>() {
+                    explicit_rect_size(lk.rect)
+                } else {
+                    None
+                }
+            }
             WidgetSpec::Progress { desc: pr, .. } => explicit_rect_size(pr.rect),
             WidgetSpec::Badge(badge) => explicit_rect_size(badge.rect),
             WidgetSpec::Divider(div) => explicit_rect_size(div.rect),
@@ -26232,9 +26247,6 @@ impl<A: Application> AppRuntime<A> {
                                     &mut store,
                                 );
                                 let changed = reduce_outcome.consumed;
-                                if let Some(intent) = reduce_outcome.intent {
-                                    pending_widget_intent = Some((owner_key, sub_key, intent));
-                                }
                                 let pending_copy = Self::take_widget_pending_clipboard_copy(
                                     widget.as_ref(),
                                     owner_key,
@@ -26369,9 +26381,6 @@ impl<A: Application> AppRuntime<A> {
                             &mut store,
                         );
                         let changed = reduce_outcome.consumed;
-                        if let Some(intent) = reduce_outcome.intent {
-                            pending_widget_intent = Some((owner_key, sub_key, intent));
-                        }
                         drop(store);
                         if changed {
                             let is_split_pane = self
@@ -27051,7 +27060,6 @@ impl<A: Application> AppRuntime<A> {
     fn sync_focus_context(&mut self) {
         let prev_focused = self.ctx.focused_id;
         let _ = self.sync_modal_stack_press_guard();
-        let tree = self.collector.focus_tree();
         let focused = self.focus.focused();
         if self
             .pressed_key_session
@@ -27059,6 +27067,7 @@ impl<A: Application> AppRuntime<A> {
         {
             let _ = self.clear_pressed_key_session();
         }
+        let tree = self.collector.focus_tree();
         self.ctx.focused_id = focused;
         self.ctx.focus_visual_active = self.focus.visual_active();
         self.ctx.focus_visual_policy = self.focus.visual_policy();

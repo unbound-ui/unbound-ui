@@ -380,7 +380,7 @@ impl UiWidget for ThemeModeToggleDesc {
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
             }
             WidgetInputEvent::KeyDown(chord) => {
-                if ctx.is_key_repeat || chord.modifiers.ctrl || chord.modifiers.alt || chord.modifiers.meta {
+                if ctx.is_key_repeat || chord.ctrl || chord.alt || chord.meta {
                     return WidgetReduceOutcome::ignored();
                 }
                 match chord.key {

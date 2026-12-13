@@ -5,7 +5,7 @@
 //! 1. [`KeyArbitrationDecision::EngineDebugAndTransient`]（引擎调试热键、拖拽/框选/AutoScroll `Esc` 取消、快捷键录制态）
 //! 2. [`KeyArbitrationDecision::ImeComposition`]（IME 组合预编辑态，独占 `Esc`/`Enter`/方向键/字符键）
 //! 3. [`KeyArbitrationDecision::TextEditAndFocusedBubble`]（文本编辑保护态与聚焦节点 → 祖先 `FocusScope` 冒泡）
-//! 3.5. [`KeyArbitrationDecision::ScopeKeyCapture`]（祖先 `FocusScope` `KeyCapturePolicy` 作用域按键让渡）
+//!    - Step 3.5：[`KeyArbitrationDecision::ScopeKeyCapture`]（祖先 `FocusScope` `KeyCapturePolicy` 作用域按键让渡）
 //! 4. [`KeyArbitrationDecision::FrameworkNavAndOverlayEscape`]（L1 框架托管导航：`Tab`/`F6`/`Roving`/`ContextMenu` 与 3 段浮层 `Esc`）
 //! 5. [`KeyArbitrationDecision::ScopedAndGlobalShortcuts`]（沿 `FocusScope` 祖先链由内向外匹配局部快捷键 → 全局快捷键）
 //! 6. [`KeyArbitrationDecision::UnfocusedFallbackBroadcast`]（无焦点兜底广播，受模态/浮层阻断约束）
@@ -235,7 +235,7 @@ impl InputArbiter {
         {
             return false;
         }
-        matches!(key, AppKey::Character(ch) if !ch.is_control())
+        matches!(key, AppKey::Character(ch) if !matches!(ch, '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}'))
     }
 
     /// 依据 6 级确定性全序规则判定本次键盘事件的首个命中阶段。

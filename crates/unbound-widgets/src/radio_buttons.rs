@@ -326,10 +326,10 @@ pub fn reduce_radio_buttons_key(
     selected: &mut usize,
     chord: &KeyChord,
 ) -> crate::ergonomics::WidgetReduceOutcome {
-    if desc.disabled || desc.items.is_empty() {
+    if desc.items.is_empty() {
         return crate::ergonomics::WidgetReduceOutcome::ignored();
     }
-    if chord.modifiers.ctrl || chord.modifiers.alt || chord.modifiers.meta {
+    if chord.ctrl || chord.alt || chord.meta {
         return crate::ergonomics::WidgetReduceOutcome::ignored();
     }
     let count = desc.items.len();

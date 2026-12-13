@@ -307,9 +307,9 @@ impl BreadcrumbState {
         chord: &unbound_input::KeyChord,
     ) -> crate::ergonomics::WidgetReduceOutcome {
         if desc.crumbs.is_empty()
-            || chord.modifiers.ctrl
-            || chord.modifiers.alt
-            || chord.modifiers.meta
+            || chord.ctrl
+            || chord.alt
+            || chord.meta
         {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
