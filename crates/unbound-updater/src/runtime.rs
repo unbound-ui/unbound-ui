@@ -2233,4 +2233,21 @@ pub fn format_detected_system_proxy(detected: &DetectedSystemProxy) -> String {
         return String::from("Direct (no system proxy detected)");
     }
     parts.join(", ")
+
+    #[test]
+    fn app_updater_config_ed25519_builder_handles_valid_zero_and_clear() {
+        let valid_pub_hex = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+        let zero_pub_hex = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+
+        let cfg_valid = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
+            .with_ed25519_public_key_hex(Some(valid_pub_hex));
+        assert!(cfg_valid.signature_verifier.is_some());
+
+        let cfg_cleared = cfg_valid.without_signature_verifier();
+        assert!(cfg_cleared.signature_verifier.is_none());
+
+        let cfg_zero = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
+            .with_ed25519_public_key_hex(Some(zero_pub_hex));
+        assert!(cfg_zero.signature_verifier.is_none());
+    }
 }
