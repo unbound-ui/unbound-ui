@@ -15,9 +15,10 @@ use unbound_widgets::{
     AlertDialogDesc, CalloutDesc, CalloutState, GrowlDesc, GrowlSeverity, HoverCardDesc, ModalDesc,
     NotificationCenterDesc, NotificationItem, Placement, PopconfirmDesc, PopoverDesc, PopupDesc,
     Severity, SplashScreenDesc, StackedNotificationsBehaviorDesc, TeachingTipDesc, TeachingTipTail,
-    ToastEntry, TooltipDesc, TourDesc, TransitionHelperDesc, WidgetCatalogId, WidgetOutput,
-    emit_alert_dialog, emit_callout_with_glyphs, emit_growl_with_shaper, emit_hover_card,
-    emit_modal, emit_notification_center, emit_popconfirm, emit_popover, emit_popup_with_shaper,
+    ToastAnchor, ToastControlStates, ToastEntry, ToastLayout, TooltipDesc, TourDesc,
+    TransitionHelperDesc, WidgetCatalogId, WidgetOutput, emit_alert_dialog,
+    emit_callout_with_glyphs, emit_growl_with_shaper, emit_hover_card, emit_modal,
+    emit_notification_center, emit_popconfirm, emit_popover, emit_popup_with_shaper,
     emit_splash_screen_with_shaper, emit_stacked_notifications_behavior_with_shaper,
     emit_teaching_tip, emit_toast, emit_tour, emit_transition_helper_with_shaper,
 };
@@ -94,6 +95,8 @@ const KNOBS_POPCONFIRM: &[KnobSpec] = &[
 
 const KNOBS_TOAST: &[KnobSpec] = &[
     KnobSpec::segmented("Severity", &["Info", "Success", "Warning", "Error"], 1),
+    KnobSpec::segmented("Layout", &["Stacked (3)", "Single-Line", "Dual-Line"], 0),
+    KnobSpec::toggle("Copyable", false),
     KnobSpec::toggle("Action Button", true),
     KnobSpec::slider("Opacity", 0.2, 1.0, 0.1, 1.0, ""),
     KnobSpec::toggle("Disabled", false),
@@ -196,7 +199,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             "let mut desc = PopconfirmDesc::new(rect, \"Delete shader preset?\");\ndesc.confirm_label = \"Delete\".to_owned();\nlet output = emit_popconfirm(node, &desc, state, &glyphs);",
         ),
         WidgetCatalogId::Toast => Some(
-            "let mut entry = ToastEntry::new(1, \"Workspace saved\", Severity::Success)\n    .with_message(\"All 14 layout files written to disk.\")\n    .with_action(\"Undo\");\nentry.y_spring.value = 0.0;\nentry.opacity_spring.value = 1.0;\nlet toast = emit_toast(node, &entry, toast_rect, &glyphs, state);",
+            "let layout = ToastLayout::new(viewport, 360.0).with_anchor(ToastAnchor::BottomEnd);\nlet slots = layout.slots_for_entries(&entries);\nlet toast = emit_toast(node, &entry, slots[0], &glyphs, ToastControlStates::card_only(state));",
         ),
         WidgetCatalogId::Tour => Some(
             "let mut desc = TourDesc::new(viewport, target_rect, \"1/3 • Create a workspace\");\ndesc.step = 1;\ndesc.total_steps = 3;\nlet output = emit_tour(node, &desc, state, &glyphs);",
@@ -1308,9 +1311,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         }
         WidgetCatalogId::Toast => {
             let sev = severity_from_idx(knob_index(ctx, 0));
-            let show_action = ctx.knob_on(1);
-            let opacity = ctx.knob(2).clamp(0.2, 1.0);
-            let disabled = ctx.knob_on(3);
+            let layout_mode = knob_index(ctx, 1);
+            let copyable = ctx.knob_on(2);
+            let show_action = ctx.knob_on(3);
+            let opacity = ctx.knob(4).clamp(0.2, 1.0);
+            let disabled = ctx.knob_on(5);
             let visible = ctx.state.sandbox.toast_visible;
             let count = ctx.state.sandbox.toast_count;
             let last_action = ctx.state.sandbox.toast_last_action;
@@ -1342,58 +1347,177 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     "Retry",
                 ),
             };
-            let header = format!("{sev_label} · #{count} ({last_action})");
+            let mode_label = match layout_mode {
+                0 => "Stacked",
+                1 => "Compact",
+                _ => "Standard",
+            };
+            let header = format!("{sev_label} · {mode_label} · #{count} ({last_action})");
             draw_stage_header(ctx, id, Some(&header));
 
-            let toast_w = stage.size.x.min(392.0);
-            let mut preview_entry =
-                ToastEntry::new(u64::from(count), title, sev).with_message(message);
-            if show_action {
-                preview_entry = preview_entry.with_action(action_label);
-            }
-            let toast_h = preview_entry
-                .estimated_height(toast_w)
-                .min((stage.size.y - 44.0).max(48.0));
-            let toast_r = Rect::new(
-                o.x + (stage.size.x - toast_w) * 0.5,
-                o.y + ((stage.size.y - 40.0 - toast_h) * 0.5).max(0.0),
-                toast_w,
-                toast_h,
+            // 彩色纹理衬底：铺设高饱和语义色块与背景文本，直观凸显顶层 Toast 亚克力实时毛玻璃透底效果。
+            let backdrop_area = Rect::new(
+                o.x + 4.0,
+                o.y + 24.0,
+                (stage.size.x - 8.0).max(120.0),
+                (stage.size.y - 64.0).max(80.0),
             );
-            if visible {
-                let mut entry = preview_entry;
-                entry.y_spring.value = 0.0;
-                entry.opacity_spring.value = opacity;
-
-                let content = entry.content_rect(toast_r);
-                let mut glyphs = ctx.canvas.shape(
-                    &entry.title,
-                    Vec2::new(content.origin.x, content.origin.y),
-                    13.0,
+            let mut substrate_out = WidgetOutput::default();
+            substrate_out
+                .primitives
+                .push(surface(backdrop_area, 8.0, Token::SURFACE_SUNKEN, 0));
+            let swatch_tokens = [Token::PRIMARY, Token::SUCCESS, Token::WARNING, Token::ERROR];
+            let swatch_w = (backdrop_area.size.x / 4.0).max(24.0);
+            for (idx, tok) in swatch_tokens.into_iter().enumerate() {
+                let band_r = Rect::new(
+                    backdrop_area.origin.x + idx as f32 * swatch_w + 8.0,
+                    backdrop_area.origin.y + 10.0 + (idx % 2) as f32 * 18.0,
+                    (swatch_w - 16.0).max(12.0),
+                    (backdrop_area.size.y - 38.0).max(24.0),
                 );
-                glyphs.extend(ctx.canvas.shape(
-                    &entry.message,
-                    Vec2::new(content.origin.x, content.origin.y + 22.0),
-                    12.0,
-                ));
-                let act_rect = entry.action_rect(toast_r);
-                if let (Some(act_r), Some(act_text)) = (act_rect, entry.action_label.as_deref()) {
-                    glyphs.extend(shape_centered(ctx.canvas, act_text, act_r, 12.0));
+                substrate_out.primitives.push(surface(band_r, 8.0, tok, 1));
+            }
+            ctx.canvas.widget_output(id, 0, &substrate_out);
+            let palette = *ctx.canvas.palette;
+            ctx.canvas.text(
+                "ACRYLIC SUBSTRATE · FLUENT 2 BACKDROP BLUR",
+                Rect::new(
+                    backdrop_area.origin.x + 12.0,
+                    backdrop_area.origin.y + 8.0,
+                    backdrop_area.size.x - 24.0,
+                    20.0,
+                ),
+                11.0,
+                palette.text,
+                AlignX::Start,
+                AlignY::Center,
+            );
+
+            let toast_w = (backdrop_area.size.x - 24.0).clamp(240.0, 388.0);
+            if visible {
+                let mut entries: Vec<ToastEntry> = match layout_mode {
+                    0 => {
+                        let mut primary = ToastEntry::new(u64::from(count), title, sev)
+                            .with_message(message)
+                            .copyable(copyable);
+                        if show_action {
+                            primary = primary.with_action(action_label);
+                        }
+                        let compact = ToastEntry::new(
+                            u64::from(count) + 1,
+                            "Theme synced: Dark",
+                            Severity::Info,
+                        )
+                        .copyable(copyable);
+                        let third_sev = if sev == Severity::Warning {
+                            Severity::Error
+                        } else {
+                            Severity::Warning
+                        };
+                        let third =
+                            ToastEntry::new(u64::from(count) + 2, "Shader cache warmed", third_sev)
+                                .with_message("12 pipelines compiled in 42 ms.")
+                                .copyable(copyable);
+                        vec![primary, compact, third]
+                    }
+                    1 => {
+                        let mut single =
+                            ToastEntry::new(u64::from(count), title, sev).copyable(copyable);
+                        if show_action {
+                            single = single.with_action(action_label);
+                        }
+                        vec![single]
+                    }
+                    _ => {
+                        let mut dual = ToastEntry::new(u64::from(count), title, sev)
+                            .with_message(message)
+                            .copyable(copyable);
+                        if show_action {
+                            dual = dual.with_action(action_label);
+                        }
+                        vec![dual]
+                    }
+                };
+
+                let layout = ToastLayout::new(backdrop_area, toast_w)
+                    .with_anchor(ToastAnchor::BottomEnd)
+                    .with_gap(8.0)
+                    .with_margin(10.0);
+                let mut slots = layout.slots_for_entries(&entries);
+                // 窄舞台下若 3 张卡片超出可用高度，保留紧贴底角的可见切片。
+                let visible_pairs: Vec<(usize, Rect)> = slots
+                    .drain(..)
+                    .enumerate()
+                    .filter(|(_, r)| r.origin.y >= backdrop_area.origin.y + 4.0)
+                    .collect();
+                let mut merged = WidgetOutput::default();
+                let mut primary_action_r = None;
+                let mut primary_close_r = None;
+
+                for (idx, slot_r) in visible_pairs {
+                    let entry = &mut entries[idx];
+                    entry.y_spring.value = 0.0;
+                    entry.opacity_spring.value = opacity;
+
+                    let content = entry.content_rect(slot_r);
+                    let mut glyphs = Vec::new();
+                    if entry.message.is_empty() {
+                        glyphs.extend(ctx.canvas.shape(
+                            &entry.display_title(),
+                            Vec2::new(
+                                content.origin.x,
+                                slot_r.origin.y + (slot_r.height() - 18.0) * 0.5,
+                            ),
+                            13.5,
+                        ));
+                    } else {
+                        glyphs.extend(ctx.canvas.shape(
+                            &entry.display_title(),
+                            Vec2::new(content.origin.x, content.origin.y),
+                            13.5,
+                        ));
+                        glyphs.extend(ctx.canvas.shape(
+                            &entry.message,
+                            Vec2::new(content.origin.x, content.origin.y + 20.0),
+                            12.0,
+                        ));
+                    }
+                    let act_rect = entry.action_rect(slot_r);
+                    if let (Some(act_r), Some(act_text)) = (act_rect, entry.action_label.as_deref())
+                    {
+                        glyphs.extend(shape_centered(ctx.canvas, act_text, act_r, 12.0));
+                    }
+                    if idx == 0 {
+                        primary_action_r = act_rect;
+                        primary_close_r = Some(entry.close_rect(slot_r));
+                    }
+                    let card_node = node.wrapping_add(idx as u64);
+                    let card_out = emit_toast(
+                        card_node,
+                        entry,
+                        slot_r,
+                        &glyphs,
+                        ToastControlStates::card_only(state),
+                    )
+                    .output;
+                    merged.overlays.extend(card_out.overlays);
+                    if merged.a11y.is_none() {
+                        merged.a11y = card_out.a11y;
+                    }
                 }
-                let out = emit_toast(node, &entry, toast_r, &glyphs, state).output;
-                ctx.canvas.widget_output(id, node, &out);
-                if let Some(act_r) = act_rect {
+                ctx.canvas.widget_output(id, node, &merged);
+                if let Some(act_r) = primary_action_r {
                     ctx.control(87, act_r, Role::Button, "Toast Action", false);
                 }
-                let close_r = entry.close_rect(toast_r);
-                ctx.control(88, close_r, Role::Button, "Dismiss Toast", false);
+                if let Some(close_r) = primary_close_r {
+                    ctx.control(88, close_r, Role::Button, "Dismiss Toast", false);
+                }
             } else {
                 let empty_out = WidgetOutput::default();
                 ctx.canvas.widget_output(id, node, &empty_out);
-                let palette = *ctx.canvas.palette;
                 ctx.canvas.text(
                     &format!("Toast dismissed ({last_action})"),
-                    toast_r,
+                    backdrop_area,
                     12.0,
                     palette.text_muted,
                     AlignX::Center,

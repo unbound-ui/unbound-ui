@@ -23,7 +23,8 @@
 **数学不变量**：
 - 圆角内部（`cov == 1.0`）：100% 抹除未模糊 `SHARP_DST`，同时保真输出预乘 `(final_linear * effective_alpha, effective_alpha)`，实底上 `effective_alpha == 1.0`，透明 DWM 穿透区保留半透明通透感；
 - 圆角边缘（`0 < cov < 1`）：严格满足几何抗锯齿（AA）线性插值守恒；
-- 同分段多背板重叠时按「单请求先擦除后合成」顺序录制，保持画家算法正确叠加。
+- 同分段多背板重叠时按「单请求先擦除后合成」顺序录制，保持画家算法正确叠加；
+- **渐隐不透明度预乘调制（`BackdropCompositePush.fade_opacity`）**：80 字节 `BackdropCompositePush` 携带 `fade_opacity: f32`（由 `SurfaceChrome::with_opacity` 传入），在 Pass 1（`backdrop_erase`）与 Pass 2（`backdrop`）同步调制覆盖率 `cov *= push.fade_opacity`，确保亚克力浮层（如 `Toast` 退场弹簧）在淡出过渡帧内与未模糊 `SHARP_DST` 平滑混合且无黑边。
 
 ## Considered Options
 

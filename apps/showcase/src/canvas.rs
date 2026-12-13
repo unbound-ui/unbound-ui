@@ -968,6 +968,111 @@ impl<'a> Canvas<'a> {
             self.glyphs_emitted += icon_payloads.len();
             self.scene.payloads.extend(icon_payloads);
         }
+        if !output.overlays.is_empty() {
+            let mut toast_split_z: Option<u16> = None;
+            for ov in &output.overlays {
+                let ov_clip = outer_clip_idx;
+                if let Some(mut chrome) = ov.surface_chrome {
+                    if chrome.node == 0 {
+                        chrome.node = node;
+                    }
+                    let resolved = chrome.resolve(self.surface_context);
+                    let mut first_surface_z = None;
+                    for mut primitive in resolved.primitives {
+                        let prim_z = self.next_z();
+                        if first_surface_z.is_none() {
+                            first_surface_z = Some(prim_z);
+                        }
+                        primitive.z_and_opacity =
+                            GpuPrimitiveInstance::pack_z_opacity(prim_z, primitive.opacity());
+                        if primitive.clip_idx == CLIP_NONE {
+                            primitive.clip_idx = ov_clip;
+                        }
+                        self.scene.primitives.push(primitive);
+                    }
+                    if let Some(mut backdrop) = resolved.backdrop {
+                        let z = if ov.kind == unbound_widgets::overlay::OverlayKind::Toast {
+                            *toast_split_z.get_or_insert_with(|| first_surface_z.unwrap_or(self.z))
+                        } else {
+                            first_surface_z.unwrap_or(self.z)
+                        };
+                        backdrop.z = z;
+                        self.scene.backdrops.push(backdrop);
+                    }
+                }
+                let ov_payload_base = self.scene.payloads.len() as u32;
+                for mut primitive in ov.primitives.iter().copied() {
+                    primitive.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(self.next_z(), primitive.opacity());
+                    if ov_payload_base != 0 && WidgetOutput::primitive_uses_payload(&primitive) {
+                        primitive.extra_payload_idx =
+                            primitive.extra_payload_idx.saturating_add(ov_payload_base);
+                    }
+                    if primitive.clip_idx == CLIP_NONE {
+                        primitive.clip_idx = ov_clip;
+                    }
+                    self.scene.primitives.push(primitive);
+                }
+                self.scene.payloads.extend(ov.payloads.iter().copied());
+                self.glyphs_emitted += ov.payloads.len();
+                if !ov.icons.is_empty() {
+                    let mut icon_cmds = ov.icons.clone();
+                    let mut icon_prims = Vec::new();
+                    let mut icon_payloads = Vec::new();
+                    let scale = self.labels.raster_scale();
+                    let labels = &mut *self.labels;
+                    let mut text_ctx = unbound_widgets::TextCtx {
+                        engine: &mut labels.engine,
+                        cache: &mut labels.cache,
+                        atlas_clock: 0,
+                        raster_scale: scale,
+                        caret_blink_visible: true,
+                    };
+                    let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
+                        unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
+                    };
+                    let mut shaper = |glyph: &str, target: Rect, size: f32| {
+                        text_ctx.shape_symbol_glyph(glyph, target, size)
+                    };
+                    let icon_atlas = self
+                        .shared_icon_atlas
+                        .as_deref_mut()
+                        .unwrap_or(&mut labels.icon_atlas);
+                    let mut icon_ctx = unbound_widgets::IconEmitContext::new(icon_atlas, scale)
+                        .with_high_contrast(self.high_contrast)
+                        .with_system_extractor(&extractor)
+                        .with_symbol_shaper(&mut shaper);
+                    icon_ctx.resolve_commands(&mut icon_cmds, &mut icon_prims, &mut icon_payloads);
+                    let icon_payload_base = self.scene.payloads.len() as u32;
+                    for mut primitive in icon_prims {
+                        primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+                            self.next_z(),
+                            primitive.opacity(),
+                        );
+                        if icon_payload_base != 0
+                            && WidgetOutput::primitive_uses_payload(&primitive)
+                        {
+                            primitive.extra_payload_idx = primitive
+                                .extra_payload_idx
+                                .saturating_add(icon_payload_base);
+                        }
+                        if primitive.clip_idx == CLIP_NONE {
+                            primitive.clip_idx = ov_clip;
+                        }
+                        self.scene.primitives.push(primitive);
+                    }
+                    self.glyphs_emitted += icon_payloads.len();
+                    self.scene.payloads.extend(icon_payloads);
+                }
+                for (sub_key, sub_a11y) in ov.a11y.iter().cloned() {
+                    self.semantics.upsert(sub_key, sub_a11y);
+                    if node != 0 {
+                        self.semantics.reparent(sub_key, node);
+                    }
+                    self.a11y_nodes.push(sub_key);
+                }
+            }
+        }
         if node != 0 {
             self.record_span(node, start);
         }

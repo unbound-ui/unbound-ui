@@ -50,7 +50,7 @@
 ### 4. 三层多浮层亚克力合批与降级护栏
 
 1. **GPU 层（`unbound-gpu`，`#1102`）**：同 `tier_z` 内按 `(levels, offset)` 复用全屏 Dual-Kawase 模糊金字塔，将全屏 Compute Dispatch 从 $O(M \cdot 2L)$ 降至 $O(2L)$。
-2. **运行时编排层（`unbound-app`）**：在 `resolve_adaptive_flyouts_and_batch_split_z` 中，对无 `parent_overlay` 嵌套且屏幕 AABB 互不相交的同级 `Flyout` 通过贪心着色共享同一 `split_z`，将多同级浮层收敛至 1 段场景切分 + 1 轮全屏模糊，并暴露 `last_frame_split_z_tiers()` 确定性计数器。
+2. **运行时编排层（`unbound-app`）**：在 `resolve_adaptive_flyouts_and_batch_split_z` 中，对无 `parent_overlay` 嵌套且屏幕 AABB 互不相交的同级 `Flyout` 通过贪心着色共享同一 `split_z`，将多同级浮层收敛至 1 段场景切分 + 1 轮全屏模糊，并暴露 `last_frame_split_z_tiers()` 确定性计数器；`ZBand::TopMost` 中的多张互不重叠 `OverlayKind::Toast` 卡片同样共享同一 `toast_split_z`，使多卡 Toast 堆叠仅产生 1 段切分与 1 轮全屏模糊。
 3. **控件材质层（`SurfaceChrome::overlay`）**：`Flyout` 与 `dialogs.rs`（`alert_dialog` / `modal`）底板统一接入 `SurfaceChrome::overlay(...)`；对超 `MAX_BACKDROP_TIERS (4)` 的深层嵌套、切入 `prefer_native_popup` 或处于拖拽/缩放过渡帧的浮层，自动经 `SurfaceOverride::Style(SurfaceStyle::Translucent)` 降级跳过模糊 Pass。
 
 ## 影响与迁移策略
