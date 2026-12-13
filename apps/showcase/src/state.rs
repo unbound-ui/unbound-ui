@@ -13,8 +13,8 @@ use unbound_app::{AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome, set
 use unbound_asset::{AssetId, StagingRing};
 use unbound_backdrop::{
     BackdropCapabilities, BackdropCombination, BackdropPlan, BackdropSelection, BackdropSource,
-    DEFAULT_ACRYLIC_TINT_ARGB, MaterialKind, is_illegal_combination, native_available,
-    resolve_combination, selectable,
+    DEFAULT_ACRYLIC_TINT_ARGB, DEFAULT_BACKDROP_STRENGTH, MaterialKind, is_illegal_combination,
+    native_available, resolve_combination, sanitize_backdrop_strength, selectable,
 };
 use unbound_canvas::{TransactionKind, UndoStack};
 use unbound_icons::FluentIcon;
@@ -1024,6 +1024,8 @@ pub struct GalleryState {
     pub accent_policy_export: bool,
     /// 亚克力自定义色调（ABGR）。
     pub backdrop_accent_tint: u32,
+    /// 窗口后景效果混合强度（`0.0..=1.0`，默认 `1.0`）。
+    pub backdrop_strength: f32,
     /// Windows 构建号；`None` 表示非 Windows 环境或探测失败。
     pub windows_build: Option<u32>,
     /// 客户区在屏幕坐标系中的物理矩形（后景锚点）。
@@ -1137,6 +1139,7 @@ impl Default for GalleryState {
             premultiplied_alpha_supported: false,
             accent_policy_export: false,
             backdrop_accent_tint: DEFAULT_ACRYLIC_TINT_ARGB,
+            backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             windows_build: None,
             window_screen_rect: None,
             active_component: None,
@@ -1505,6 +1508,23 @@ impl GalleryState {
         self.backdrop_accent_tint = argb;
         self.bump();
         true
+    }
+
+    /// 写入窗口后景效果混合强度（`0.0..=1.0`，非有限值回退 `1.0`）；返回是否发生变化。
+    pub fn set_backdrop_strength(&mut self, strength: f32) -> bool {
+        let sanitized = sanitize_backdrop_strength(strength);
+        let changed = (self.backdrop_strength - sanitized).abs() > f32::EPSILON;
+        self.backdrop_strength = sanitized;
+        self.settings_state.appearance.backdrop_strength = sanitized;
+        self.settings_view_state.backdrop_strength_input = sanitized;
+        self.knobs.insert(
+            Self::knob_key(PageId::Backdrop, 0, 0),
+            (sanitized * 100.0).round(),
+        );
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     /// 某个材质在当前来源与平台能力下是否能被选中。

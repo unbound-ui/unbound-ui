@@ -20,7 +20,7 @@ use unbound_backdrop::{
 };
 use unbound_math::Rect;
 
-use super::{DemoCtx, DemoKind, ExampleDef, PageInfo};
+use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
 
 /// 材质行的起始部件编号。
@@ -56,7 +56,7 @@ pub const BACKDROP_INFO: PageInfo = PageInfo {
         "unbound-platform",
         "unbound-gpu",
     ],
-    keywords: "backdrop mica dwm native self-drawn wallpaper blur transparency swapchain material source auto windows build",
+    keywords: "backdrop mica dwm native self-drawn wallpaper blur transparency swapchain material source strength opacity clear_alpha auto windows build",
 };
 
 pub const BACKDROP_EXAMPLES: &[ExampleDef] = &[ExampleDef::new(
@@ -68,8 +68,15 @@ if combination != state.effective {
     state.effective = combination;
     request_rebuild();
 }"#,
-    "Every material and source button publishes the Button role, an accessible name and the selected state; the two rows are told apart by their accessible names.",
-    &[],
+    "Every material and source button publishes the Button role, an accessible name and the selected state; the two rows are told apart by their accessible names, and the Backdrop Strength slider adjusts clear_alpha and self_drawn_opacity in real time.",
+    &[KnobSpec::slider(
+        "Backdrop Strength",
+        0.0,
+        100.0,
+        1.0,
+        100.0,
+        "%",
+    )],
     DemoKind::Backdrop,
 )
 .with_height(380.0)];
@@ -87,13 +94,22 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
     // 前者允许选中，只在按钮上做可见标记，不禁用。
     let illegal_combination = ctx.state.backdrop_combination_illegal();
 
+    let strength = ctx.state.backdrop_strength;
+    let clear_alpha = ctx.state.backdrop_plan.clear_alpha;
+    let self_drawn_opacity = ctx.state.backdrop_plan.self_drawn_opacity;
+
     draw_readout(
         ctx,
-        selection,
-        combination,
-        windows_build,
-        native_available,
-        accent_tint,
+        BackdropReadout {
+            selection,
+            combination,
+            windows_build,
+            native_available,
+            accent_tint,
+            strength,
+            clear_alpha,
+            self_drawn_opacity,
+        },
     );
 
     // ---------- 两行选项组（复用 `unbound-widgets` 分段控件） ----------
@@ -300,17 +316,32 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 绘制读出面板：五组事实加两行原因。
-///
-/// 下半部两行整宽，几十个字的原因说明才读得清。
-fn draw_readout(
-    ctx: &mut DemoCtx<'_, '_>,
+/// 后景读出面板快照。
+struct BackdropReadout {
     selection: BackdropSelection,
     combination: BackdropCombination,
     windows_build: Option<u32>,
     native_available: bool,
     accent_tint: u32,
-) {
+    strength: f32,
+    clear_alpha: f32,
+    self_drawn_opacity: f32,
+}
+
+/// 绘制读出面板：六组事实加两行原因。
+///
+/// 下半部两行整宽，几十个字的原因说明才读得清。
+fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
+    let BackdropReadout {
+        selection,
+        combination,
+        windows_build,
+        native_available,
+        accent_tint,
+        strength,
+        clear_alpha,
+        self_drawn_opacity,
+    } = readout;
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
     let info = Rect::new(
@@ -364,6 +395,14 @@ fn draw_readout(
         (
             locale.pick("ACCENT TINT", "亚克力强调色调"),
             format!("#{accent_tint:08X}"),
+            false,
+        ),
+        (
+            locale.pick("STRENGTH", "后景强度"),
+            format!(
+                "{}% · α={clear_alpha:.2} / op={self_drawn_opacity:.2}",
+                (strength * 100.0).round() as u32
+            ),
             false,
         ),
     ];

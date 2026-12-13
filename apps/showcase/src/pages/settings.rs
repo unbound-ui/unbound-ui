@@ -441,15 +441,18 @@ pub fn resolve_showcase_effective_backdrop(
     )
 }
 
-/// 将当前设置态的生效后景同步至 Showcase 材质选择与 [`AppContext`]。
+/// 将当前设置态的生效后景与后景强度同步至 Showcase 材质选择与 [`AppContext`]。
 pub fn sync_effective_backdrop_to_showcase(state: &mut GalleryState, ctx: &mut AppContext) {
     let (material, window_backdrop) = resolve_showcase_effective_backdrop(
         &state.settings_state,
         ctx.theme,
         state.system_transparency_enabled,
     );
+    let strength = state.settings_state.effective_backdrop_strength();
     state.backdrop_selection.material = material;
+    state.set_backdrop_strength(strength);
     ctx.set_backdrop(Some(window_backdrop));
+    ctx.set_backdrop_strength(strength);
 }
 
 /// 将 `SettingsState` 的全部核心偏好一次性同步至 Showcase 状态与 [`AppContext`]（用于重置后回写）。
@@ -523,7 +526,9 @@ pub fn apply_settings_event_to_showcase(
                 .resolve_accent_color(state.system_accent);
             state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
         }
-        SettingsEvent::BackdropChanged(_) | SettingsEvent::BackgroundChanged(_) => {
+        SettingsEvent::BackdropChanged(_)
+        | SettingsEvent::BackdropStrengthChanged(_)
+        | SettingsEvent::BackgroundChanged(_) => {
             sync_effective_backdrop_to_showcase(state, ctx);
         }
         SettingsEvent::UiScaleChanged(_) => {
@@ -667,6 +672,9 @@ pub fn handle_settings_click(
         _ => {}
     }
 
+    // 先拉取最新滑块与文本输入瞬态缓冲，确保点击或拖拽滑块时解码读到当前帧数值。
+    SettingsActionDecoder::sync_text_inputs(ctx, &mut state.settings_view_state);
+
     let decoded = if state.locale == Locale::EnUs {
         SettingsActionDecoder::decode(
             node,
@@ -796,5 +804,25 @@ mod tests {
             resolve_showcase_effective_backdrop(&state.settings_state, ThemeKind::Dark, false);
         assert_eq!(mat_off, MaterialKind::None);
         assert_eq!(win_off, WindowBackdropMaterial::None);
+    }
+
+    #[test]
+    fn showcase_backdrop_strength_event_syncs_state_and_context() {
+        let mut state = GalleryState::default();
+        let mut ctx = AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        ctx.theme = ThemeKind::Dark;
+
+        let ev = SettingsEvent::BackdropStrengthChanged(0.42);
+        apply_event(&mut state.settings_state, &ev);
+        apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
+        assert!((state.backdrop_strength - 0.42).abs() < 1e-6);
+        assert!((ctx.backdrop_strength() - 0.42).abs() < 1e-6);
+
+        // 非有限与越界值应经统一入口规范化。
+        let nan_ev = SettingsEvent::BackdropStrengthChanged(f32::NAN);
+        apply_event(&mut state.settings_state, &nan_ev);
+        apply_settings_event_to_showcase(&mut state, &nan_ev, &mut ctx);
+        assert!((state.backdrop_strength - 1.0).abs() < 1e-6);
+        assert!((ctx.backdrop_strength() - 1.0).abs() < 1e-6);
     }
 }

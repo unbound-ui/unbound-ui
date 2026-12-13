@@ -1630,6 +1630,7 @@ impl GalleryApp {
             primary_screen_scale: unbound_backdrop::primary_screen_scale(),
             dark: self.state.theme.is_dark(),
             self_drawn_ready: self.mica.visible(),
+            strength: self.state.backdrop_strength,
         });
         let plan_changed = plan != self.state.backdrop_plan;
         self.state.backdrop_combination = BackdropCombination {
@@ -5324,6 +5325,10 @@ impl GalleryApp {
                 let page_id = PageId::from_index(page as usize);
                 self.state
                     .set_knob(page_id, card as usize, knob as usize, value);
+                if page_id == PageId::Backdrop && card == 0 && knob == 0 {
+                    self.state.set_backdrop_strength(value / 100.0);
+                    self.sync_backdrop_plan();
+                }
                 if page_id == PageId::Corners && card == 0 && knob == 1 {
                     self.state.set_knob(PageId::Corners, 0, 0, 5.0);
                 }

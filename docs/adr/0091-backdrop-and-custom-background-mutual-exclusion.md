@@ -33,5 +33,5 @@
 
 ## Consequences
 
-- **与 ADR-0079 / ADR-0085 的演进关系**：本 ADR 更新了 ADR-0079 与 ADR-0085 中外观设置页的控件归属，将「后景材质」收纳至背景模块的「跟随桌面」子项下（`appearance.backdrop` 持久化路径不变），同时完整保留 ADR-0085 的 `surface_style` 正交轴与只读系统透明策略闸门。
+- **与 ADR-0079 / ADR-0085 / ADR-0107 的演进关系**：本 ADR 更新了 ADR-0079 与 ADR-0085 中外观设置页的控件归属，将「后景材质」收纳至背景模块的「跟随桌面」子项下（`appearance.backdrop` 持久化路径不变），同时完整保留 ADR-0085 的 `surface_style` 正交轴与只读系统透明策略闸门；后续 ADR-0107 在本 ADR 确立的 `FollowDesktop` 子项下引入连续「后景强度（`backdrop_strength`）」控制轴，继续严守本 ADR 的二选一挂起与零篡改持久化契约。
 - **下游级联适配**：下游应用（如 `dunting`）需在级联升级中移除对 `resolve_custom_backdrop_fusion` / `CustomBackdropFusionParams` 的引用，改用 `BackgroundSettings::blur_strength`、`background_blur_radius` 与 `SettingsState::effective_window_backdrop()`。
