@@ -654,6 +654,9 @@ pub struct Semantics {
     removed: FxHashSet<u64>,
     structural: FxHashSet<u64>,
     published: FxHashSet<u64>,
+    frame_seen: FxHashSet<u64>,
+    frame_tracking: bool,
+    sweep_scratch: Vec<u64>,
     initialized: bool,
     updates: u64,
 }
@@ -686,9 +689,17 @@ impl Semantics {
             removed: FxHashSet::default(),
             structural: FxHashSet::default(),
             published: FxHashSet::default(),
+            frame_seen: FxHashSet::default(),
+            frame_tracking: false,
+            sweep_scratch: Vec::new(),
             initialized: false,
             updates: 0,
         }
+    }
+
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.initialized
     }
 
     #[must_use]
@@ -721,13 +732,18 @@ impl Semantics {
         self.children.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    /// 插入或更新节点。将其标记为脏；若为新建节点则返回 `true`。
+    /// 插入或更新节点。内容未变化时提前返回且不标脏；若为新建节点则返回 `true`。
     pub fn upsert(&mut self, id: u64, node: A11yNode) -> bool {
+        if self.frame_tracking {
+            self.frame_seen.insert(id);
+        }
+        if self.nodes.get(&id) == Some(&node) {
+            return false;
+        }
         let is_new = self.nodes.insert(id, node).is_none();
         self.dirty.insert(id);
         if is_new && id != self.root {
             // 没有父节点的新节点会违反协议；将其挂载到根节点下，以保持树结构合法。
-            //
             self.children.entry(self.root).or_default().push(id);
             self.parents.insert(id, self.root);
             self.structural.insert(self.root);
@@ -739,7 +755,6 @@ impl Semantics {
     ///
     /// 根节点保持不变；下一次更新将再次为完整快照。
     /// 复用内部映射表可确保稳态帧不会每帧分配新的语义树。
-    ///
     pub fn reset(&mut self, root: u64) {
         self.nodes.clear();
         self.children.clear();
@@ -748,9 +763,69 @@ impl Semantics {
         self.removed.clear();
         self.structural.clear();
         self.published.clear();
+        self.frame_seen.clear();
+        self.frame_tracking = false;
+        self.sweep_scratch.clear();
         self.root = root;
         self.focus = root;
         self.initialized = false;
+    }
+
+    /// 开启新一帧增量追踪，保留已有节点、层级与 `initialized` 状态而不触发全量重置。
+    ///
+    /// 若 `root` 发生变化则退回完整 [`Self::reset`]；否则清空本帧存活集合并确保根节点存在且已标记存活。
+    pub fn begin_frame(&mut self, root: u64) {
+        if self.root != root {
+            self.reset(root);
+        }
+        if !self.nodes.contains_key(&root) {
+            self.nodes.insert(
+                root,
+                A11yNode::new(Role::Window, String::new(), Rect::ZERO),
+            );
+            self.dirty.insert(root);
+        }
+        self.frame_seen.clear();
+        self.frame_seen.insert(root);
+        self.frame_tracking = true;
+    }
+
+    /// 将已存在的节点标记为本帧存活，避免跳过重建的子树在 [`Self::end_frame`] 被误清扫。
+    pub fn retain_frame_key(&mut self, id: u64) {
+        if self.frame_tracking && self.nodes.contains_key(&id) {
+            self.frame_seen.insert(id);
+        }
+    }
+
+    /// 结束当前增量帧并清扫本帧未再出现的语义节点。
+    ///
+    /// 若清扫了任何消失节点，返回 `true`（受影响的父节点已自动标记为结构脏）；
+    /// 若所有节点均存活，走 O(1) 快速路径返回 `false`。
+    pub fn end_frame(&mut self) -> bool {
+        if !self.frame_tracking {
+            return false;
+        }
+        self.frame_tracking = false;
+        // `frame_seen` 始终为 `nodes` 键集的子集，长度相等即代表零节点消失。
+        if self.frame_seen.len() == self.nodes.len() {
+            return false;
+        }
+        let mut to_remove = std::mem::take(&mut self.sweep_scratch);
+        to_remove.clear();
+        for &id in self.nodes.keys() {
+            if id != self.root && !self.frame_seen.contains(&id) {
+                to_remove.push(id);
+            }
+        }
+        let mut removed_any = false;
+        for id in to_remove.drain(..) {
+            if self.nodes.contains_key(&id) {
+                self.remove(id);
+                removed_any = true;
+            }
+        }
+        self.sweep_scratch = to_remove;
+        removed_any
     }
 
     /// 替换 `parent` 的子节点列表，并按需重新挂载子节点。
@@ -759,6 +834,13 @@ impl Semantics {
     /// 违反其一都会让树变成环，任何遍历都只会在环上打转——对一个后台运行的
     /// Agent 框架而言，那是把整个宿主拖死的缺陷。因此这里直接拒绝成环的挂载。
     pub fn set_children(&mut self, parent: u64, children: &[u64]) {
+        if self.children_of(parent) == children
+            && children
+                .iter()
+                .all(|child| self.parents.get(child) == Some(&parent))
+        {
+            return;
+        }
         let mut accepted: Vec<u64> = Vec::with_capacity(children.len());
         for child in children {
             if accepted.contains(child) {
@@ -769,14 +851,20 @@ impl Semantics {
             }
             accepted.push(*child);
         }
-        let children = &accepted[..];
+        if self.children_of(parent) == accepted.as_slice()
+            && accepted
+                .iter()
+                .all(|child| self.parents.get(child) == Some(&parent))
+        {
+            return;
+        }
         let previous = self.children.get(&parent).cloned().unwrap_or_default();
         for old in &previous {
-            if !children.contains(old) {
+            if !accepted.contains(old) {
                 self.parents.remove(old);
             }
         }
-        for child in children {
+        for child in &accepted {
             // 在父节点间移动节点时必须将其从旧列表中移除：
             // 否则 AccessKit 读取方会看到重复的子节点。
             if let Some(old) = self.parents.get(child).copied() {
@@ -790,7 +878,7 @@ impl Semantics {
             }
             self.parents.insert(*child, parent);
         }
-        self.children.insert(parent, children.to_vec());
+        self.children.insert(parent, accepted);
         self.dirty.insert(parent);
         self.structural.insert(parent);
     }
@@ -799,6 +887,14 @@ impl Semantics {
     ///
     /// 与 [`Self::set_children`] 同样拒绝成环的挂载。
     pub fn reparent(&mut self, child: u64, parent: u64) {
+        if self.parents.get(&child) == Some(&parent)
+            && self
+                .children
+                .get(&parent)
+                .is_some_and(|list| list.contains(&child))
+        {
+            return;
+        }
         if self.would_create_cycle(child, parent) {
             return;
         }
@@ -888,6 +984,7 @@ impl Semantics {
                 stack.extend(children);
             }
             self.nodes.remove(&current);
+            self.frame_seen.remove(&current);
             self.dirty.remove(&current);
             self.structural.remove(&current);
             self.removed.insert(current);
@@ -1031,6 +1128,7 @@ impl Semantics {
     /// “静止态 0% CPU”要求即由此起步。
     pub fn take_update(&mut self) -> Option<TreeUpdate> {
         if self.initialized && self.dirty.is_empty() && self.structural.is_empty() {
+            self.removed.clear();
             return None;
         }
         if self.nodes.is_empty() {
@@ -1038,6 +1136,53 @@ impl Semantics {
             self.structural.clear();
             self.removed.clear();
             return None;
+        }
+
+        // O(|dirty|) 快速路径：已初始化且无结构变更或节点移除时，可达集与 `published` 严格一致，
+        // 跳过全树 BFS 直接仅编码本次变脏的可达节点。
+        if self.initialized && self.structural.is_empty() && self.removed.is_empty() {
+            if !self.published.contains(&self.focus) {
+                self.focus = self.root;
+            }
+            let fallback_root = A11yNode::new(Role::Window, String::new(), Rect::ZERO);
+            let mut nodes = Vec::with_capacity(self.dirty.len());
+            let mut valid_children: Vec<u64> = Vec::new();
+            for id in self.dirty.drain() {
+                if !self.published.contains(&id) {
+                    continue;
+                }
+                let node = self
+                    .nodes
+                    .get(&id)
+                    .or_else(|| (id == self.root).then_some(&fallback_root));
+                let Some(node) = node else {
+                    continue;
+                };
+                let raw_children = self.children.get(&id).map_or(&[][..], Vec::as_slice);
+                let all_valid = raw_children
+                    .iter()
+                    .all(|c| self.published.contains(c) && self.parents.get(c) == Some(&id));
+                let ak_node = if all_valid {
+                    node.to_accesskit(raw_children)
+                } else {
+                    valid_children.clear();
+                    valid_children.extend(raw_children.iter().copied().filter(|c| {
+                        self.published.contains(c) && self.parents.get(c) == Some(&id)
+                    }));
+                    node.to_accesskit(&valid_children)
+                };
+                nodes.push((NodeId(id), ak_node));
+            }
+            if nodes.is_empty() {
+                return None;
+            }
+            self.updates += 1;
+            return Some(TreeUpdate {
+                nodes,
+                tree: None,
+                tree_id: TreeId::ROOT,
+                focus: NodeId(self.focus),
+            });
         }
 
         let ReachableSnapshot {
@@ -1684,5 +1829,168 @@ mod tests {
             .expect("children without explicit root must emit valid snapshot");
         let consumer = accesskit_consumer::Tree::new(update, true);
         assert_eq!(consumer.state().root().children().count(), 1);
+    }
+
+    #[test]
+    fn incremental_frame_steady_state_emits_no_update() {
+        let mut s = Semantics::new(1);
+        s.begin_frame(1);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Save", rect(10.0, 10.0, 80.0, 30.0)),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Cancel", rect(100.0, 10.0, 80.0, 30.0)),
+        );
+        s.set_children(1, &[2, 3]);
+        assert!(!s.end_frame());
+
+        let initial = s.take_update().expect("initial frame must emit full snapshot");
+        assert!(initial.tree.is_some());
+        assert_eq!(initial.nodes.len(), 3);
+        assert!(s.is_initialized());
+        assert_eq!(s.updates(), 1);
+
+        // 稳态帧：完全相同的节点与层级不得产生任何冗余 TreeUpdate。
+        s.begin_frame(1);
+        assert!(!s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Save", rect(10.0, 10.0, 80.0, 30.0)),
+        ));
+        assert!(!s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Cancel", rect(100.0, 10.0, 80.0, 30.0)),
+        ));
+        s.set_children(1, &[2, 3]);
+        assert!(!s.end_frame());
+        assert!(s.take_update().is_none());
+        assert_eq!(s.updates(), 1);
+    }
+
+    #[test]
+    fn incremental_frame_single_node_mutation_emits_only_dirty_node() {
+        let mut s = Semantics::new(1);
+        s.begin_frame(1);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Save", rect(10.0, 10.0, 80.0, 30.0)),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Cancel", rect(100.0, 10.0, 80.0, 30.0)),
+        );
+        s.set_children(1, &[2, 3]);
+        assert!(!s.end_frame());
+
+        let initial = s.take_update().expect("initial snapshot");
+        let mut consumer = accesskit_consumer::Tree::new(initial, true);
+
+        // 仅修改节点 2 的标签，节点 3 保持不变：快速路径应只下发 1 个脏节点。
+        s.begin_frame(1);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Saved", rect(10.0, 10.0, 80.0, 30.0)),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Cancel", rect(100.0, 10.0, 80.0, 30.0)),
+        );
+        s.set_children(1, &[2, 3]);
+        assert!(!s.end_frame());
+
+        let delta = s
+            .take_update()
+            .expect("single property change must emit incremental delta");
+        assert!(delta.tree.is_none());
+        assert_eq!(delta.nodes.len(), 1);
+        assert_eq!(delta.nodes[0].0, NodeId(2));
+        assert_eq!(delta.nodes[0].1.label(), Some("Saved"));
+
+        let mut handler = NoopTreeChangeHandler;
+        consumer.update_and_process_changes(delta, &mut handler);
+        assert_eq!(consumer.state().root().children().count(), 2);
+    }
+
+    #[test]
+    fn incremental_frame_vanished_node_swept_by_end_frame() {
+        let mut s = Semantics::new(1);
+        s.begin_frame(1);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Keep", rect(10.0, 10.0, 80.0, 30.0)),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Transient", rect(100.0, 10.0, 80.0, 30.0)),
+        );
+        s.set_children(1, &[2, 3]);
+        assert!(!s.end_frame());
+
+        let initial = s.take_update().expect("initial snapshot");
+        let mut consumer = accesskit_consumer::Tree::new(initial, true);
+        assert_eq!(consumer.state().root().children().count(), 2);
+
+        // 下一帧不再提交节点 3：end_frame 应清扫该节点并标记父节点结构脏。
+        s.begin_frame(1);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Keep", rect(10.0, 10.0, 80.0, 30.0)),
+        );
+        assert!(s.end_frame());
+        assert!(s.get(3).is_none());
+        assert_eq!(s.children_of(1), &[2]);
+
+        let delta = s
+            .take_update()
+            .expect("vanished node must emit structural parent update");
+        assert!(delta.tree.is_none());
+        let mut handler = NoopTreeChangeHandler;
+        consumer.update_and_process_changes(delta, &mut handler);
+        assert_eq!(consumer.state().root().children().count(), 1);
+    }
+
+    #[test]
+    fn incremental_frame_retain_frame_key_prevents_sweep() {
+        let mut s = Semantics::new(1);
+        s.begin_frame(1);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Memoized", rect(10.0, 10.0, 80.0, 30.0)),
+        );
+        s.set_children(1, &[2]);
+        assert!(!s.end_frame());
+        let _ = s.take_update().expect("initial snapshot");
+
+        // 通过 retain_frame_key 续命而不重新 upsert：既不被清扫也不标脏。
+        s.begin_frame(1);
+        s.retain_frame_key(2);
+        assert!(!s.end_frame());
+        assert!(s.get(2).is_some());
+        assert!(s.take_update().is_none());
+    }
+
+    #[test]
+    fn set_children_and_reparent_unchanged_are_noops() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(Role::Group, "Container", rect(0.0, 0.0, 100.0, 50.0)),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Action", rect(10.0, 10.0, 80.0, 30.0)),
+        );
+        s.set_children(1, &[2]);
+        s.set_children(2, &[3]);
+        let _ = s.take_update().expect("initial snapshot");
+
+        s.set_children(1, &[2]);
+        s.set_children(2, &[3]);
+        s.reparent(3, 2);
+        assert!(
+            s.take_update().is_none(),
+            "unchanged set_children and reparent must not dirty the tree"
+        );
     }
 }

@@ -20907,12 +20907,13 @@ impl<A: Application> AppRuntime<A> {
         let mut view_elapsed_ms = 0.0_f32;
         let mut layout_elapsed_ms = 0.0_f32;
         let mut custom_scale_osd_drawn = false;
+        let mut frame_topology_changed = false;
         for convergence_pass in 0..2u8 {
             let scale_osd_frame_snapshot = self.ctx.scale_osd_frame();
             let view_started = Instant::now();
             self.scope_shortcut_contexts.clear();
             self.asset_hub.begin_bc7_view_pass();
-            self.collector.reset(ROOT);
+            self.collector.begin_frame(ROOT);
             self.collector
                 .set_surface_context(self.ctx.surface_context());
             self.pending.clear();
@@ -21111,6 +21112,7 @@ impl<A: Application> AppRuntime<A> {
             );
             // 帧级声明式排除区统一在 `layout_pending` 首趟 Taffy 求解后实时解析并无条件刷新。
             // `seen_keys` 恒为 `node_keys` 键集的子集；稳态帧键数量一致时直接跳过扫描与分配。
+            let mut vanished_any = false;
             if self.seen_keys.len() < self.node_keys.len() {
                 self.vanished_nodes_scratch.clear();
                 self.vanished_nodes_scratch.extend(
@@ -21123,6 +21125,7 @@ impl<A: Application> AppRuntime<A> {
                     self.node_keys.remove(&k);
                     if self.world.get(node).is_some() {
                         self.world.remove(node);
+                        vanished_any = true;
                     }
                 }
             }
@@ -21132,6 +21135,8 @@ impl<A: Application> AppRuntime<A> {
                     reordered_any = true;
                 }
             }
+            // 必须在 `layout_pending` 调用 `world.clear_dirty()` 之前捕获本帧拓扑脏位。
+            frame_topology_changed |= self.world.topology_dirty() || reordered_any || vanished_any;
             view_elapsed_ms += view_started.elapsed().as_secs_f32() * 1000.0;
             crate::crash::record_breadcrumb(
                 self.frame_count,
@@ -21185,8 +21190,10 @@ impl<A: Application> AppRuntime<A> {
             .set_last_frame_workspace_primitives(workspace_primitives);
         // 语义标注在布局求解之后应用：控件的最终矩形此时已确定。
         self.apply_semantic_intents();
-        // 语义层级依据世界树重建，使 Agent 看到的嵌套与界面视觉一致。
-        self.collector.rebuild_semantic_hierarchy(&self.world);
+        // 语义层级仅在拓扑或语义键集变化时重建，使稳态帧跳过 O(N) 遍历。
+        let _ = self
+            .collector
+            .rebuild_semantic_hierarchy_if_needed(&self.world, frame_topology_changed);
         if !custom_scale_osd_drawn && self.ctx.is_scale_osd_visible() {
             let desc = self.ctx.build_scale_osd_desc();
             let pct_text = self.ctx.scale_osd_state().formatted_percentage();
@@ -21223,6 +21230,8 @@ impl<A: Application> AppRuntime<A> {
             );
         }
         self.apply_semantic_regions();
+        // 在所有语义来源（控件、语义标注、ScaleOsd、自绘子区）齐备后清扫本帧消失节点。
+        let _ = self.collector.semantics.end_frame();
         self.dispatch_lifecycle();
 
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
