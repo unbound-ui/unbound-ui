@@ -1109,7 +1109,13 @@ impl TrayCustomMenuHost {
         icon_atlas: &mut IconAtlas,
         atlas_clock: u64,
     ) -> Option<TrayMenuRenderFrame> {
-        self.build_render_frame(surface_ctx, text_engine, glyph_cache, icon_atlas, atlas_clock)
+        self.build_render_frame(
+            surface_ctx,
+            text_engine,
+            glyph_cache,
+            icon_atlas,
+            atlas_clock,
+        )
     }
 }
 

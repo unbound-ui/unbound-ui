@@ -362,7 +362,11 @@ impl TrayMenuWindowSurface {
         u64,
     ) {
         self.atlas_clock = self.atlas_clock.wrapping_add(1);
-        (&mut self.glyph_cache, &mut self.icon_atlas, self.atlas_clock)
+        (
+            &mut self.glyph_cache,
+            &mut self.icon_atlas,
+            self.atlas_clock,
+        )
     }
 
     pub(crate) fn render_frame(

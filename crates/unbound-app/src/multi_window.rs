@@ -7555,8 +7555,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.sync_appearance(window);
         if self.tray_menu_host.is_open() && self.tray_menu_owner == Some(id) {
             let surface_ctx = ctx.runtime.context().surface_context();
-            let mut dirty =
-                theme_changed || self.tray_menu_last_surface_ctx != Some(surface_ctx);
+            let mut dirty = theme_changed || self.tray_menu_last_surface_ctx != Some(surface_ctx);
             if theme_changed {
                 let tray_mode = crate::tray::tray_theme_mode_from_kind(surface_ctx.theme);
                 if self.tray_menu_host.sync_theme(tray_mode) {
