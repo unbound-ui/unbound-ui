@@ -18,8 +18,10 @@
 
 use unbound_math::Vec2;
 
+pub mod collapsible_pane;
 pub mod tokens;
 
+pub use collapsible_pane::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 pub use tokens::{
     DurationToken, EasingToken, MAX_SPEED_SCALE, MIN_SPEED_SCALE, MotionPolicy, MotionToken, Tween,
 };

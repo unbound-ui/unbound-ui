@@ -703,6 +703,12 @@ pub struct DemoState {
     /// 分段胶囊控件的动画槽位位置。
     pub pill_spring: Spring,
     pub spring_high: bool,
+    /// 可折叠分栏演示动效状态机。
+    pub collapsible_pane: unbound_anim::CollapsiblePaneAnimator,
+    /// 可折叠分栏左侧树视图演示状态（含箭头平滑旋转）。
+    pub collapsible_tree: unbound_widgets::TreeViewState,
+    /// 可折叠分栏目标展开比例。
+    pub collapsible_ratio: f32,
     pub a11y_focus: usize,
     pub frame_ms: f32,
     pub fps: f32,
@@ -786,6 +792,26 @@ impl Default for DemoState {
             spring,
             pill_spring,
             spring_high: false,
+            collapsible_pane: unbound_anim::CollapsiblePaneAnimator::settled(1.0),
+            collapsible_tree: {
+                let mut tree = unbound_widgets::TreeViewState::new(28.0);
+                let roots = collapsible_demo_tree_roots();
+                tree.rebuild(&roots, collapsible_demo_tree_children);
+                tree.set_row_label(1, "Core Crates");
+                tree.set_row_label(2, "unbound-anim");
+                tree.set_row_label(3, "unbound-widgets");
+                tree.set_row_label(4, "unbound-app");
+                tree.set_row_label(5, "Rendering");
+                tree.set_row_label(6, "Vulkan SDF");
+                tree.set_row_label(7, "Glyph Atlas");
+                tree.set_row_label(8, "Showcase");
+                tree.set_row_label(9, "Motion Lab");
+                tree.set_row_label(10, "Parity Diff");
+                tree.set_expanded(1, true, &roots, collapsible_demo_tree_children);
+                tree.snap_chevron_animations();
+                tree
+            },
+            collapsible_ratio: 0.36,
             a11y_focus: 0,
             frame_ms: 4.2,
             fps: 120.0,
@@ -1944,6 +1970,21 @@ impl GalleryState {
         }
         self.demo.pill_spring.step(dt);
         if !self.demo.pill_spring.is_settled() {
+            moving = true;
+        }
+        let collapsible_example = &crate::pages::motion::SPRING_EXAMPLES[2];
+        let collapsible_knobs = self.knob_values(PageId::Springs, 2, collapsible_example);
+        let speed_scale = collapsible_knobs.first().copied().unwrap_or(1.0);
+        let reduced_motion = collapsible_knobs.get(1).copied().unwrap_or(0.0) > 0.5;
+        let collapsible_policy = unbound_anim::MotionPolicy::new(reduced_motion, speed_scale);
+        if self.demo.collapsible_pane.step(dt, collapsible_policy) {
+            moving = true;
+        }
+        if self
+            .demo
+            .collapsible_tree
+            .step_chevron_animations(dt, collapsible_policy)
+        {
             moving = true;
         }
         // 以约 30 Hz 重新塑形并重绘动画页面。静态页面永不重建，
@@ -3959,6 +4000,31 @@ pub fn reduce_showcase_component(
             sandbox.focus_text_widget(id, default);
             true
         }
+    }
+}
+
+/// 可折叠分栏演示树视图的顶层分支节点。
+pub fn collapsible_demo_tree_roots() -> Vec<unbound_world::virtualize::TreeRow> {
+    use unbound_world::virtualize::TreeRow;
+    vec![
+        TreeRow::new(1, 0, true),
+        TreeRow::new(5, 0, true),
+        TreeRow::new(8, 0, true),
+    ]
+}
+
+/// 可折叠分栏演示树视图的子节点查询函数。
+pub fn collapsible_demo_tree_children(id: u64) -> Vec<unbound_world::virtualize::TreeRow> {
+    use unbound_world::virtualize::TreeRow;
+    match id {
+        1 => vec![
+            TreeRow::new(2, 1, false),
+            TreeRow::new(3, 1, false),
+            TreeRow::new(4, 1, false),
+        ],
+        5 => vec![TreeRow::new(6, 1, false), TreeRow::new(7, 1, false)],
+        8 => vec![TreeRow::new(9, 1, false), TreeRow::new(10, 1, false)],
+        _ => Vec::new(),
     }
 }
 

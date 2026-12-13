@@ -4699,6 +4699,42 @@ impl GalleryApp {
                 }
                 _ => {}
             },
+            PageId::Springs if card == 2 => match part {
+                1 => {
+                    let expanded = self.state.demo.collapsible_pane.is_expanded_target();
+                    self.state.demo.collapsible_pane.set_expanded(!expanded);
+                    self.state.bump();
+                }
+                2 => {
+                    self.state.demo.collapsible_pane.snap_to(0.0);
+                    self.state.demo.collapsible_pane.appear();
+                    self.state.bump();
+                }
+                3 => {
+                    self.state.demo.collapsible_pane.expand();
+                    self.state.bump();
+                }
+                4 => {
+                    self.state.demo.collapsible_pane.collapse();
+                    self.state.bump();
+                }
+                5 => {
+                    self.state.demo.collapsible_pane.snap_to(1.0);
+                    self.state.bump();
+                }
+                100..=199 => {
+                    let id = u64::from(part - 100);
+                    let roots = crate::state::collapsible_demo_tree_roots();
+                    if self.state.demo.collapsible_tree.toggle_expanded(
+                        id,
+                        &roots,
+                        crate::state::collapsible_demo_tree_children,
+                    ) {
+                        self.state.bump();
+                    }
+                }
+                _ => {}
+            },
             PageId::DragDrop if card == 1 => {
                 use pages::layout::{
                     WS_PART_ADD_TAB, WS_PART_LAUNCH_WORKBENCH, WS_PART_SPACE_BASE,

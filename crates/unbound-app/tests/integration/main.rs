@@ -13,6 +13,7 @@ mod bc7_atlas_pipeline;
 mod browser_live_tab_drag;
 mod canvas_primitives_offscreen;
 mod caret_blink_system;
+mod collapsible_split_pane;
 mod console_capture_and_devtools;
 mod content_transition_host;
 mod context_menu_system;

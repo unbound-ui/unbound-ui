@@ -657,6 +657,19 @@ pub fn emit_split_pane(
 
 /// 输出分隔条：轨道、抓手与调整尺寸命中区域，可选传入布局求解后的真实分隔条矩形。
 #[must_use]
+pub fn emit_split_pane_with_gutter(
+    node: u64,
+    desc: &SplitPaneDesc,
+    state: &SplitPaneState,
+    control: ControlState,
+    tokens: SplitPaneTokens,
+    gutter_override: Option<Rect>,
+) -> WidgetOutput {
+    draw_split_pane_with_gutter(node, desc, state, control, tokens, gutter_override)
+}
+
+/// 输出分隔条内部实现。
+#[must_use]
 fn draw_split_pane_with_gutter(
     node: u64,
     desc: &SplitPaneDesc,
@@ -877,6 +890,8 @@ pub struct SplitPane {
     on_ratio_change: Option<Arc<dyn Fn(f32) + Send + Sync>>,
     /// 单次提交回调（拖拽松手、双击复位与键盘微调时触发）。
     on_ratio_commit: Option<Arc<dyn Fn(f32) + Send + Sync>>,
+    /// 分隔条开始拖拽回调（左键按下命中分隔条并进入拖拽态时触发，适合用于过渡动画抢占吸附）。
+    on_drag_start: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl fmt::Debug for SplitPane {
@@ -889,6 +904,7 @@ impl fmt::Debug for SplitPane {
             .field("keyboard_resize", &self.keyboard_resize)
             .field("has_on_ratio_change", &self.on_ratio_change.is_some())
             .field("has_on_ratio_commit", &self.on_ratio_commit.is_some())
+            .field("has_on_drag_start", &self.on_drag_start.is_some())
             .finish()
     }
 }
@@ -914,6 +930,7 @@ impl SplitPane {
             keyboard_resize: true,
             on_ratio_change: None,
             on_ratio_commit: None,
+            on_drag_start: None,
         }
     }
 
@@ -1051,6 +1068,13 @@ impl SplitPane {
         self
     }
 
+    /// 注册分隔条拖拽启动回调（按下分隔条并进入拖拽态时触发，适合用于可折叠面板过渡动画抢占吸附）。
+    #[must_use]
+    pub fn on_drag_start(mut self, cb: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_drag_start = Some(Arc::new(cb));
+        self
+    }
+
     /// 计算给定状态在目标矩形下的三段布局。
     #[must_use]
     pub fn layout_in(&self, state: &SplitPaneState, rect: Rect) -> SplitLayout {
@@ -1110,9 +1134,11 @@ impl UiWidget for SplitPane {
                 WidgetInputEvent::PointerDown {
                     pos, click_count, ..
                 } => {
-                    // 直接以当前帧布局容器 `rect` 与当前生效比例计算分隔条位置，
-                    // 避免 `view()` 阶段采集的上一帧 `gutter_rect` 在比例刚变更后滞后一帧导致连续拖动未命中。
-                    let base_gutter = state.layout(&desc).gutter;
+                    // 优先采用显式覆写的分隔条槽位（如可折叠分栏过渡期紧贴外层槽位边缘的动态分隔条），
+                    // 否则直接以当前帧布局容器 `rect` 与当前生效比例计算分隔条位置。
+                    let base_gutter = self
+                        .gutter_rect
+                        .unwrap_or_else(|| state.layout(&desc).gutter);
                     let hit_gutter = desc.interactive_gutter(base_gutter);
                     if hit_gutter.contains_point(*pos) {
                         if *click_count >= 2 {
@@ -1122,6 +1148,12 @@ impl UiWidget for SplitPane {
                             }
                         } else {
                             state.begin_drag(&desc, *pos);
+                            if !prev_dragging
+                                && state.dragging
+                                && let Some(cb) = &self.on_drag_start
+                            {
+                                cb();
+                            }
                         }
                     }
                 }
