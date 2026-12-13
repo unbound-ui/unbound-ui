@@ -628,3 +628,88 @@ fn properties_panel_header_copy_button_is_unclipped_and_overflow_emits_vertical_
         scroll_hit.bounds
     );
 }
+
+#[test]
+fn console_follow_tail_positions_vertical_scrollbar_thumb_at_bottom() {
+    use std::sync::Arc;
+    use unbound_devtools::{
+        ConsoleLevel, ConsoleSource, DevToolsConsoleEntry, compute_console_content_height,
+        devtools_console_scroll_key, emit_console_panel_standalone,
+    };
+
+    let make_entry = |seq: u64, text: String| {
+        Arc::new(DevToolsConsoleEntry {
+            seq,
+            timestamp_ms: seq * 10,
+            source: ConsoleSource::Tracing,
+            level: ConsoleLevel::Info,
+            target: "app".to_string(),
+            raw_text: text.clone(),
+            plain_text: text,
+            spans: Vec::new(),
+        })
+    };
+
+    let mut snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        ..DevToolsSnapshot::default()
+    };
+    snapshot.console_entries = (0..60)
+        .map(|i| make_entry(i as u64 + 1, format!("console log entry line #{i}")))
+        .collect();
+
+    let mut state = DevToolsState::new();
+    state.open = true;
+    state.active_panel = DevToolsPanel::Console;
+    state.dock = DevToolsDockSide::Undocked;
+    state.console_follow_tail = true;
+    // 刻意保持 console_scroll.offset().y == 0.0，验证 follow_tail 时滚动条滑块依然锚在底部。
+    assert!((state.console_scroll.offset().y - 0.0).abs() < 1e-4);
+
+    let thumb_node = scrollbar_thumb_node(devtools_console_scroll_key(), ScrollbarAxis::Vertical);
+
+    // 1. 嵌入式 DevTools Console 面板
+    let embedded = emit_devtools_panel(&snapshot, &state);
+    let embedded_thumb = embedded
+        .output
+        .sub_hits
+        .iter()
+        .find(|h| h.node == thumb_node)
+        .expect("embedded console must emit vertical scrollbar thumb");
+    assert!(
+        embedded_thumb.bounds.max().y >= embedded.layout.detail_rect.max().y - 12.0,
+        "embedded follow_tail thumb ({:?}) must sit at bottom of detail_rect ({:?})",
+        embedded_thumb.bounds,
+        embedded.layout.detail_rect
+    );
+
+    // 2. 独立 Console 抽屉面板
+    let panel_rect = Rect::new(0.0, 480.0, 960.0, 320.0);
+    let standalone =
+        emit_console_panel_standalone(panel_rect, &snapshot, &state, |_, _, _, _, _, _| Vec::new());
+    let standalone_thumb = standalone
+        .output
+        .sub_hits
+        .iter()
+        .find(|h| h.node == thumb_node)
+        .expect("standalone console must emit vertical scrollbar thumb");
+    assert!(
+        standalone_thumb.bounds.max().y >= standalone.layout.detail_rect.max().y - 12.0,
+        "standalone follow_tail thumb ({:?}) must sit at bottom of detail_rect ({:?})",
+        standalone_thumb.bounds,
+        standalone.layout.detail_rect
+    );
+
+    // P2-3：验证 Console 折行高度估算具备 CJK 双宽感知（同字符数下 CJK 折行数多于 ASCII）。
+    let mut wrap_state = DevToolsState::new();
+    wrap_state.console_wrap_lines = true;
+    wrap_state.console_show_timestamps = false;
+    let ascii_entry = vec![make_entry(1, "a".repeat(20))];
+    let cjk_entry = vec![make_entry(2, "\u{4E2D}".repeat(20))];
+    let ascii_h = compute_console_content_height(&ascii_entry, &wrap_state, 240.0);
+    let cjk_h = compute_console_content_height(&cjk_entry, &wrap_state, 240.0);
+    assert!(
+        cjk_h > ascii_h,
+        "CJK wrapped height ({cjk_h}) must exceed equal-length ASCII height ({ascii_h})"
+    );
+}

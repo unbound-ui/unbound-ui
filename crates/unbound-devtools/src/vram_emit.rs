@@ -1295,39 +1295,40 @@ pub(super) fn emit_vram_panel(
         ));
     }
 
-    let tree_start = out.primitives.len();
-    let (tree_content_height, list_viewport) = if let Some(inv) = snapshot.vram_inventory.as_ref() {
-        let ctx = VramRowsContext {
-            snapshot: inv,
-            sub_items_map: &snapshot.vram_sub_items,
+    let (tree_content_height, list_viewport, tree_start) =
+        if let Some(inv) = snapshot.vram_inventory.as_ref() {
+            let ctx = VramRowsContext {
+                snapshot: inv,
+                sub_items_map: &snapshot.vram_sub_items,
+            };
+            let rows = build_visible_rows_with_subs(&ctx, state, strings);
+            emit_vram_list_pane(
+                layout.tree_rect,
+                &rows,
+                inv,
+                snapshot,
+                state,
+                strings,
+                z_content,
+                z_content_text,
+                &mut out,
+                &mut emitter,
+            )
+        } else {
+            let start = out.primitives.len();
+            emitter.push_plain(
+                &mut out,
+                strings.vram_no_snapshot,
+                layout.tree_rect,
+                11.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+                Token::TEXT_SECONDARY,
+                z_content_text,
+            );
+            (0.0, layout.tree_rect, start)
         };
-        let rows = build_visible_rows_with_subs(&ctx, state, strings);
-        emit_vram_list_pane(
-            layout.tree_rect,
-            &rows,
-            inv,
-            snapshot,
-            state,
-            strings,
-            z_content,
-            z_content_text,
-            &mut out,
-            &mut emitter,
-        )
-    } else {
-        emitter.push_plain(
-            &mut out,
-            strings.vram_no_snapshot,
-            layout.tree_rect,
-            11.0,
-            500,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_SECONDARY,
-            z_content_text,
-        );
-        (0.0, layout.tree_rect)
-    };
     let tree_end = out.primitives.len();
 
     // 显式声明 ScrollPersistence::Ephemeral（ADR-0062）并发射原生叠加滚动条。
@@ -2237,9 +2238,9 @@ fn emit_vram_list_pane(
     z_text: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
-) -> (f32, Rect) {
+) -> (f32, Rect, usize) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
-        return (0.0, rect);
+        return (0.0, rect, out.primitives.len());
     }
 
     let is_list = state.vram.view_mode == VramViewMode::List;
@@ -2265,6 +2266,9 @@ fn emit_vram_list_pane(
         rect
     };
 
+    // 表头在裁剪区之外发射，仅列表正文图元纳入 tree_primitive_range，避免表头被 list_viewport 裁掉。
+    let body_start = out.primitives.len();
+
     if rows.is_empty() {
         let msg = if state.vram.search_query.trim().is_empty() {
             strings.vram_no_allocated_resources
@@ -2282,7 +2286,7 @@ fn emit_vram_list_pane(
             Token::TEXT_SECONDARY,
             z_text,
         );
-        return (0.0, list_viewport);
+        return (0.0, list_viewport, body_start);
     }
 
     let content_height = (rows.len() as f32) * VRAM_ROW_HEIGHT;
@@ -2674,7 +2678,7 @@ fn emit_vram_list_pane(
         }
     }
 
-    (content_height, list_viewport)
+    (content_height, list_viewport, body_start)
 }
 
 /// 按可用宽度自适应分配 VRAM 列表视图 4 列（名称 / 分类 / 格式与尺寸 / 显存占用），保证任意宽度下零重叠。
@@ -2750,7 +2754,8 @@ fn emit_vram_list_header(
         let active = sort_by == state.vram.sort_by;
         let weight = if active { 700 } else { 600 };
         let sort_icon_reserve = if active && cw >= 32.0 { 14.0 } else { 0.0 };
-        let text_w = (cw - 4.0 - sort_icon_reserve).max(0.0);
+        let right_pad = if idx == 0 { 10.0 } else { 2.0 };
+        let text_w = (cw - 2.0 - right_pad - sort_icon_reserve).max(0.0);
         let display = ellipsize_text_line(emitter.text_ctx_mut(), title, 9.5, weight, text_w);
         let text_x = cx + 2.0;
         emitter.push_plain(
@@ -2832,11 +2837,15 @@ fn emit_vram_list_cells(
         (fmt_size.as_str(), AlignX::Left, 400, Token::TEXT_SECONDARY),
         (bytes_s.as_str(), AlignX::Right, 500, Token::TEXT_PRIMARY),
     ];
-    for ((val, align_x, weight, token), (cx, cw)) in vals.into_iter().zip(col_bounds) {
+    for (idx, ((val, align_x, weight, token), (cx, cw))) in
+        vals.into_iter().zip(col_bounds).enumerate()
+    {
         if cw <= 2.0 {
             continue;
         }
-        let text_w = (cw - 4.0).max(0.0);
+        // 第 1 列（名称）右侧保留 >= 10px 截断安全留白，防止长名称紧贴第 2 列。
+        let right_pad = if idx == 0 { 10.0 } else { 2.0 };
+        let text_w = (cw - 2.0 - right_pad).max(0.0);
         let display = ellipsize_text_line(emitter.text_ctx_mut(), val, 9.5, weight, text_w);
         emitter.push_plain(
             out,
@@ -4226,7 +4235,7 @@ fn emit_vram_toast(
     if text.is_empty() || max_w < 64.0 || max_h < 22.0 {
         return;
     }
-    let w = (emitter.measure_width(text, 10.5, 500) + 52.0)
+    let w = (emitter.measure_width(text, 10.5, 500) + 60.0)
         .ceil()
         .clamp(64.0_f32.min(max_w), max_w);
     let h = 28.0_f32.min(max_h);
@@ -4236,12 +4245,13 @@ fn emit_vram_toast(
         w,
         h,
     );
+    // 与 emit_native_toast 保持一致：预留 12px 左内边距 + 32px 关闭按钮区 + 12px 安全留白（>= 10px）。
     let display = ellipsize_text_line(
         emitter.text_ctx_mut(),
         text,
         10.5,
         500,
-        (rect.size.x - 40.0).max(0.0),
+        (rect.size.x - 56.0).max(0.0),
     );
     let mut entry = ToastEntry::new(devtools_vram_toast_key(), &display, severity);
     entry.copyable = false;
@@ -4663,6 +4673,160 @@ mod tests {
         assert!(
             !zh_texts.iter().any(|t| t.contains("(12)")),
             "zh category filter must never show hardcoded (12), got: {zh_texts:?}"
+        );
+    }
+    #[test]
+    fn list_view_header_glyphs_are_emitted_outside_tree_clip_range_and_col0_has_10px_gap() {
+        let mut snapshot = make_mock_snapshot(2);
+        let inv = snapshot.vram_inventory.as_mut().expect("vram inventory");
+        inv.resources[0].debug_label =
+            Some("VeryLongResourceNameThatWouldCrowdSecondColumnWithoutMargin".to_string());
+
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.active_panel = crate::DevToolsPanel::Vram;
+        state.dock = crate::DevToolsDockSide::Undocked;
+        state.locale = DevToolsLocale::ZhCn;
+        state.vram.view_mode = VramViewMode::List;
+
+        let strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let mut shaped_calls: Vec<(String, Rect)> = Vec::new();
+        let emitted = crate::emit::emit_devtools_panel_with_shaper(
+            &snapshot,
+            &state,
+            |text, rect, _fs, _w, _ax, _ay| {
+                shaped_calls.push((text.to_string(), rect));
+                if text.is_empty() {
+                    return Vec::new();
+                }
+                vec![unbound_text::GlyphQuad {
+                    rect: Rect::new(
+                        rect.origin.x,
+                        rect.origin.y,
+                        rect.size.x.max(1.0),
+                        rect.size.y.max(1.0),
+                    ),
+                    uv: [0.0; 4],
+                    layer: 0,
+                    color: false,
+                    msdf: false,
+                    phase: 0,
+                }]
+            },
+        );
+
+        let header_bottom = emitted.tree_clip_rect.origin.y;
+        assert!(
+            header_bottom > emitted.layout.tree_rect.origin.y + 18.0,
+            "list view tree_clip_rect ({:?}) must start below 22px header in tree_rect ({:?})",
+            emitted.tree_clip_rect,
+            emitted.layout.tree_rect
+        );
+
+        // QA-1：全部 4 个列表列标题均已塑形并发射在 tree_primitive_range 之前，绝不被 tree_clip_rect 裁掉。
+        for expected_col in [
+            strings.vram_col_name,
+            strings.vram_col_category,
+            strings.vram_col_format,
+            strings.vram_col_bytes,
+        ] {
+            assert!(
+                shaped_calls.iter().any(|(t, r)| t == expected_col
+                    && r.origin.y >= emitted.layout.tree_rect.origin.y - 0.5
+                    && r.max().y <= header_bottom + 0.5),
+                "list header title `{expected_col}` must be shaped inside header band"
+            );
+        }
+
+        let header_glyphs_unclipped = emitted.output.primitives
+            [..emitted.tree_primitive_range.start]
+            .iter()
+            .filter(|p| {
+                p.prim_type() == unbound_gpu::PrimType::Glyph
+                    && p.local_pos[1] >= emitted.layout.tree_rect.origin.y - 0.5
+                    && p.local_pos[1] < header_bottom - 0.5
+            })
+            .count();
+        assert!(
+            header_glyphs_unclipped >= 4,
+            "all 4 list header title glyphs must sit before tree_primitive_range.start (got {header_glyphs_unclipped})"
+        );
+        let header_glyphs_inside_clip_range = emitted.output.primitives
+            [emitted.tree_primitive_range.clone()]
+        .iter()
+        .filter(|p| {
+            p.prim_type() == unbound_gpu::PrimType::Glyph
+                && p.local_pos[1] >= emitted.layout.tree_rect.origin.y - 0.5
+                && p.local_pos[1] < header_bottom - 0.5
+        })
+        .count();
+        assert_eq!(
+            header_glyphs_inside_clip_range, 0,
+            "no list header glyph may be placed inside clipped tree_primitive_range"
+        );
+
+        // QA-2：第 1 列（名称）单元格文本右侧至少保留 10px 截断安全留白，防止紧贴第 2 列。
+        let cols = compute_vram_list_columns(emitted.layout.tree_rect);
+        let col0_right = cols[0].0 + cols[0].1;
+        let name_cell_rect = shaped_calls
+            .iter()
+            .find(|(t, r)| t.starts_with("VeryLongResource") && r.origin.y >= header_bottom - 0.5)
+            .map(|(_, r)| *r)
+            .expect("expected shaped name cell rect in list body");
+        assert!(
+            col0_right - name_cell_rect.max().x >= 10.0 - 0.1,
+            "column 0 name cell ({name_cell_rect:?}) must reserve >= 10px before col0 right {col0_right}"
+        );
+    }
+
+    #[test]
+    fn export_png_toast_reserves_at_least_10px_gap_before_close_button() {
+        let snapshot = make_mock_snapshot(2);
+        let first_id = snapshot
+            .vram_inventory
+            .as_ref()
+            .expect("vram inventory")
+            .resources[0]
+            .id;
+
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.active_panel = crate::DevToolsPanel::Vram;
+        state.dock = crate::DevToolsDockSide::Undocked;
+        state.vram.selection = Some(VramSelection::Resource(first_id));
+        state.vram.export_state = crate::VramExportState::Completed {
+            message: "Exported PNG to C:/Users/dev/AppData/Local/Temp/unbound_vram_export_very_long_filename_2026.png".to_string(),
+            frames_remaining: 60,
+        };
+
+        let mut toast_text_rect: Option<Rect> = None;
+        let emitted = crate::emit::emit_devtools_panel_with_shaper(
+            &snapshot,
+            &state,
+            |text, rect, _fs, _w, _ax, _ay| {
+                if text.starts_with("Exported PNG to") {
+                    toast_text_rect = Some(rect);
+                }
+                Vec::new()
+            },
+        );
+
+        let toast_bg = emitted
+            .output
+            .primitives
+            .iter()
+            .find(|p| {
+                p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+                    && p.size[0] >= 80.0
+                    && p.size[1] >= 24.0
+            })
+            .expect("expected native Toast background");
+        let toast_right = toast_bg.local_pos[0] + toast_bg.size[0];
+        let close_btn_left = toast_right - 32.0; // TOAST_CLOSE_SIZE(24) + 8px right inset
+        let text_rect = toast_text_rect.expect("expected shaped toast text rect");
+        assert!(
+            close_btn_left - text_rect.max().x >= 10.0 - 0.1,
+            "toast text rect ({text_rect:?}) must leave >= 10px before close button x={close_btn_left}"
         );
     }
 }

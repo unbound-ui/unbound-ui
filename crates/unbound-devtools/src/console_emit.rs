@@ -30,7 +30,6 @@ use unbound_widgets::{
 use super::emit::{
     SpanTextEmitter, emit_native_button, emit_native_button_with_tokens, emit_native_text_input,
     emit_native_toggle_button, soft_danger_button_tokens, soft_primary_button_tokens,
-    truncate_ascii_or_chars,
 };
 use super::{
     ConsoleLevel, ConsoleSourceFilter, DEVTOOLS_PANEL_Z_BASE, DevToolsConsoleEntry,
@@ -52,7 +51,6 @@ pub(super) const CONSOLE_SUB_TOOLBAR_WIDE_THRESHOLD: f32 = 560.0;
 pub const CONSOLE_ROW_HEIGHT: f32 = TERMINAL_LINE_HEIGHT;
 
 const CONSOLE_FONT_SIZE: f32 = 12.0;
-const CONSOLE_CHAR_ADVANCE_EST: f32 = 7.2;
 const CONSOLE_VPAD: f32 = 6.0;
 const CONSOLE_HPAD: f32 = 8.0;
 
@@ -66,22 +64,51 @@ pub(super) fn console_sub_toolbar_height(panel_width: f32) -> f32 {
     }
 }
 
-/// 计算单条日志在给定视口宽度与折行配置下的逻辑行数。
+/// 按 CJK 双宽感知估算将单条日志正文折分为若干视觉行字节区间 `(byte_start, byte_end)`。
 #[must_use]
-fn entry_visual_line_count(
-    entry: &DevToolsConsoleEntry,
-    max_chars_per_line: usize,
-    wrap: bool,
-) -> usize {
-    if !wrap || max_chars_per_line == 0 {
+fn wrap_console_text_ranges(text: &str, max_width: f32) -> Vec<(usize, usize)> {
+    if text.is_empty() {
+        return vec![(0, 0)];
+    }
+    let budget = max_width.max(CONSOLE_FONT_SIZE * 4.0);
+    let mut ranges = Vec::new();
+    let mut line_start = 0usize;
+    let mut acc_w = 0.0_f32;
+    for (byte_idx, ch) in text.char_indices() {
+        let ch_w = super::widget_adapter::estimate_headless_char_width(ch, CONSOLE_FONT_SIZE);
+        if byte_idx > line_start && acc_w + ch_w > budget {
+            ranges.push((line_start, byte_idx));
+            line_start = byte_idx;
+            acc_w = ch_w;
+        } else {
+            acc_w += ch_w;
+        }
+    }
+    ranges.push((line_start, text.len()));
+    ranges
+}
+
+/// 计算单条日志在给定视口宽度与折行配置下的逻辑行数（CJK 双宽感知）。
+#[must_use]
+fn entry_visual_line_count(entry: &DevToolsConsoleEntry, max_width: f32, wrap: bool) -> usize {
+    if !wrap || entry.plain_text.is_empty() {
         return 1;
     }
-    let chars = entry.plain_text.chars().count();
-    if chars == 0 {
-        1
-    } else {
-        chars.div_ceil(max_chars_per_line)
+    let budget = max_width.max(CONSOLE_FONT_SIZE * 4.0);
+    let mut lines = 1usize;
+    let mut line_start = 0usize;
+    let mut acc_w = 0.0_f32;
+    for (byte_idx, ch) in entry.plain_text.char_indices() {
+        let ch_w = super::widget_adapter::estimate_headless_char_width(ch, CONSOLE_FONT_SIZE);
+        if byte_idx > line_start && acc_w + ch_w > budget {
+            lines = lines.saturating_add(1);
+            line_start = byte_idx;
+            acc_w = ch_w;
+        } else {
+            acc_w += ch_w;
+        }
     }
+    lines
 }
 
 /// 计算当前过滤后日志列表的总内容高度（逻辑像素）。
@@ -97,7 +124,6 @@ pub fn compute_console_content_height(
         54.0
     };
     let text_w = (viewport_width - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
-    let max_chars = ((text_w / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(16);
     let query_lower = state.console_search_query_lower();
 
     let mut total_lines = 0usize;
@@ -105,7 +131,7 @@ pub fn compute_console_content_height(
         if state.console_matches_entry_with_query(entry.as_ref(), query_lower.as_deref()) {
             total_lines = total_lines.saturating_add(entry_visual_line_count(
                 entry.as_ref(),
-                max_chars,
+                text_w,
                 state.console_wrap_lines,
             ));
         }
@@ -524,7 +550,6 @@ pub(super) fn emit_console_workspace(
         54.0
     };
     let text_w = (viewport_rect.size.x - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
-    let max_chars = ((text_w / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(16);
 
     // 2. O(visible_rows) 虚拟化切片：非折行模式 O(1) 定位，折行模式按行高累计前缀。
     let selected_range = state.console_selected_seq_range();
@@ -580,7 +605,7 @@ pub(super) fn emit_console_workspace(
     let mut row_heights: Vec<f32> = Vec::with_capacity(filtered.len());
     let mut total_h = CONSOLE_VPAD * 2.0;
     for entry in &filtered {
-        let lines = entry_visual_line_count(entry, max_chars, true);
+        let lines = entry_visual_line_count(entry, text_w, true);
         let h = lines as f32 * CONSOLE_ROW_HEIGHT;
         row_heights.push(h);
         total_h += h;
@@ -610,7 +635,7 @@ pub(super) fn emit_console_workspace(
             entry,
             row_rect,
             prefix_w,
-            max_chars,
+            text_w,
             state.console_show_timestamps,
             is_selected,
             state.hovered_key == Some(devtools_console_row_key(filtered_idx)),
@@ -678,7 +703,7 @@ fn emit_console_row_wrapped(
     entry: &DevToolsConsoleEntry,
     row_rect: Rect,
     prefix_w: f32,
-    max_chars: usize,
+    wrap_width: f32,
     show_timestamps: bool,
     is_selected: bool,
     is_hovered: bool,
@@ -707,8 +732,8 @@ fn emit_console_row_wrapped(
     }
 
     let default_fg = level_default_fg(entry.level);
-    let char_indices: Vec<(usize, char)> = entry.plain_text.char_indices().collect();
-    if char_indices.len() <= max_chars {
+    let line_ranges = wrap_console_text_ranges(&entry.plain_text, wrap_width);
+    if line_ranges.len() <= 1 {
         emit_ansi_spans_single_line(
             &entry.plain_text,
             &entry.spans,
@@ -723,13 +748,7 @@ fn emit_console_row_wrapped(
     }
 
     let mut chunk_spans: Vec<AnsiSpan> = Vec::new();
-    for (line_idx, chunk) in char_indices.chunks(max_chars).enumerate() {
-        let Some(&(byte_start, _)) = chunk.first() else {
-            continue;
-        };
-        let byte_end = chunk
-            .last()
-            .map_or(byte_start, |&(idx, ch)| idx + ch.len_utf8());
+    for (line_idx, (byte_start, byte_end)) in line_ranges.into_iter().enumerate() {
         let sub_text = &entry.plain_text[byte_start..byte_end];
         chunk_spans.clear();
         for span in &entry.spans {
@@ -901,8 +920,13 @@ fn emit_ansi_spans_single_line(
         return;
     }
     if spans.is_empty() {
-        let max_chars = ((line_rect.size.x / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(8);
-        let display = truncate_ascii_or_chars(plain, max_chars);
+        let display = super::widget_adapter::ellipsize_text_line(
+            emitter.text_ctx_mut(),
+            plain,
+            CONSOLE_FONT_SIZE,
+            400,
+            line_rect.size.x,
+        );
         emitter.push_colored(
             out,
             &display,
@@ -1276,12 +1300,17 @@ where
         detail_rect,
         content_height,
     ));
+    let effective_scroll_y = if state.console_follow_tail {
+        (content_height - detail_rect.size.y).max(0.0)
+    } else {
+        state.console_scroll.offset().y
+    };
     super::emit::emit_devtools_vertical_scrollbar(
         &mut out,
         devtools_console_scroll_key(),
         detail_rect,
         content_height,
-        state.console_scroll.offset().y,
+        effective_scroll_y,
         state.hovered_key,
         z_content_text + 6,
     );

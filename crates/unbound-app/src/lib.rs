@@ -16096,11 +16096,9 @@ impl<A: Application> AppRuntime<A> {
         renderer: &unbound_gpu::Renderer,
         resource_id: u64,
     ) -> Result<(unbound_gpu::vram_inventory::TextureReadbackRequest, String), String> {
-        use unbound_gpu::vram_inventory::{
-            ReadbackTextureSource, TextureReadbackRequest, VramResourceKind,
-        };
         let frozen = self.inspector.devtools().vram.frozen;
-        let (source, expected_gen, width, height, linear_source) = {
+        let channel = self.inspector.devtools().vram.channel;
+        let (mut req, expected_gen) = {
             let inv = self
                 .inspector
                 .vram_inventory()
@@ -16110,29 +16108,9 @@ impl<A: Application> AppRuntime<A> {
                 .iter()
                 .find(|r| r.id == resource_id)
                 .ok_or_else(|| format!("VRAM resource {resource_id:#x} not found"))?;
-            if !res.previewable {
-                return Err("Selected VRAM resource is not sampleable".to_string());
-            }
-            let source = match res.kind {
-                VramResourceKind::GlyphAtlasPage => ReadbackTextureSource::AtlasR8Layer(
-                    res.layer_index.ok_or("Missing R8 layer index")?,
-                ),
-                VramResourceKind::ImageAtlasPage => ReadbackTextureSource::AtlasRgba8Layer(
-                    res.layer_index.ok_or("Missing RGBA8 layer index")?,
-                ),
-                _ => ReadbackTextureSource::ExternalSlot(
-                    res.bindless_slot.ok_or("Missing Bindless slot")?,
-                ),
-            };
-            (
-                source,
-                res.generation,
-                res.width.max(1),
-                res.height.max(1),
-                !res.format.contains("SRGB"),
-            )
+            build_vram_readback_request_for_resource(res, channel)?
         };
-        match renderer.vram_resource_generation(source) {
+        match renderer.vram_resource_generation(req.source) {
             Some(live_gen) if !frozen || live_gen == expected_gen => {}
             _ => {
                 if frozen {
@@ -16145,13 +16123,7 @@ impl<A: Application> AppRuntime<A> {
                 });
             }
         }
-        let mut req = TextureReadbackRequest::full(source, width, height);
         let vram_state = &self.inspector.devtools().vram;
-        let (mask, enable_alpha) = vram_state.channel.to_shader_params();
-        let disable_alpha = !enable_alpha;
-        req.channel_mask = mask;
-        req.disable_alpha = disable_alpha;
-        req.linear_source = linear_source;
         let mut suffix = String::from("full");
         if let Some(unbound_devtools::VramSelection::SubItem {
             resource_id: sel_res,
@@ -26540,6 +26512,39 @@ pub fn rasterize_drag_snapshot_composite(
     )
 }
 
+/// 从单条显存资源摘要与当前通道过滤构建只读纹理回读请求与代际号。
+///
+/// 统一复用 `unbound_gpu::vram_format_needs_linear_source` 判定线性采样标志，
+/// 确保 `R8G8B8A8_UNORM` / `BC7_UNORM_BLOCK` 不跳过软件 `srgb_to_linear`，
+/// 而 `*_SRGB` / HDR 浮点 / 单通道 `R8_*` 正确置位 `linear_source = true`。
+fn build_vram_readback_request_for_resource(
+    res: &unbound_gpu::vram_inventory::VramResourceSummary,
+    channel: unbound_devtools::VramChannelFilter,
+) -> Result<(unbound_gpu::vram_inventory::TextureReadbackRequest, u64), String> {
+    use unbound_gpu::vram_inventory::{
+        ReadbackTextureSource, TextureReadbackRequest, VramResourceKind,
+    };
+
+    if !res.previewable {
+        return Err("Selected VRAM resource is not sampleable".to_string());
+    }
+    let source = match res.kind {
+        VramResourceKind::GlyphAtlasPage => {
+            ReadbackTextureSource::AtlasR8Layer(res.layer_index.ok_or("Missing R8 layer index")?)
+        }
+        VramResourceKind::ImageAtlasPage => ReadbackTextureSource::AtlasRgba8Layer(
+            res.layer_index.ok_or("Missing RGBA8 layer index")?,
+        ),
+        _ => ReadbackTextureSource::ExternalSlot(res.bindless_slot.ok_or("Missing Bindless slot")?),
+    };
+    let mut req = TextureReadbackRequest::full(source, res.width.max(1), res.height.max(1));
+    let (mask, enable_alpha) = channel.to_shader_params();
+    req.channel_mask = mask;
+    req.disable_alpha = !enable_alpha;
+    req.linear_source = unbound_gpu::vram_format_needs_linear_source(&res.format);
+    Ok((req, res.generation))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36321,5 +36326,68 @@ mod tests {
             }),
             "local preview_texture_slot must take precedence over raw preview_snapshot"
         );
+    }
+    #[test]
+    fn vram_readback_request_linear_source_matches_gpu_format_rules() {
+        use unbound_devtools::VramChannelFilter;
+        use unbound_gpu::vram_inventory::{VramCategory, VramResourceKind, VramResourceSummary};
+
+        let make_res = |format: &str, kind: VramResourceKind| VramResourceSummary {
+            id: 1,
+            kind,
+            category: VramCategory::ImageAtlas,
+            debug_label: Some("test".to_string()),
+            format: format.to_string(),
+            width: 256,
+            height: 256,
+            allocation_bytes: 256 * 256 * 4,
+            estimated_bytes: 256 * 256 * 4,
+            is_estimated_only: false,
+            bindless_slot: Some(3),
+            layer_index: Some(0),
+            occupancy_ratio: None,
+            sub_item_count: 0,
+            previewable: true,
+            unsampleable_reason: None,
+            generation: 7,
+        };
+
+        // UNORM 8-bit / BC7 彩色纹理：保持 sRGB 软件解码（linear_source = false），避免导出发灰。
+        let (unorm_req, gen_unorm) = build_vram_readback_request_for_resource(
+            &make_res("R8G8B8A8_UNORM", VramResourceKind::ImageAtlasPage),
+            VramChannelFilter::Rgba,
+        )
+        .expect("R8G8B8A8_UNORM readback request");
+        assert!(!unorm_req.linear_source);
+        assert_eq!(gen_unorm, 7);
+
+        let (bc7_req, _) = build_vram_readback_request_for_resource(
+            &make_res("BC7_UNORM_BLOCK", VramResourceKind::ExternalTexture),
+            VramChannelFilter::Rgba,
+        )
+        .expect("BC7_UNORM_BLOCK readback request");
+        assert!(!bc7_req.linear_source);
+
+        // SRGB / HDR 浮点 / 单通道 R8：硬件已线性采样或本身为线性数据，置位 linear_source = true。
+        let (srgb_req, _) = build_vram_readback_request_for_resource(
+            &make_res("R8G8B8A8_SRGB", VramResourceKind::ExternalTexture),
+            VramChannelFilter::Rgba,
+        )
+        .expect("R8G8B8A8_SRGB readback request");
+        assert!(srgb_req.linear_source);
+
+        let (hdr_req, _) = build_vram_readback_request_for_resource(
+            &make_res("R16G16B16A16_SFLOAT", VramResourceKind::ExternalTexture),
+            VramChannelFilter::Rgba,
+        )
+        .expect("R16G16B16A16_SFLOAT readback request");
+        assert!(hdr_req.linear_source);
+
+        let (r8_req, _) = build_vram_readback_request_for_resource(
+            &make_res("R8_UNORM", VramResourceKind::GlyphAtlasPage),
+            VramChannelFilter::Red,
+        )
+        .expect("R8_UNORM readback request");
+        assert!(r8_req.linear_source);
     }
 }

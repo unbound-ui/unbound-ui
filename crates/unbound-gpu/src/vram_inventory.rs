@@ -435,7 +435,8 @@ pub struct TextureReadbackResult {
 #[inline]
 fn normalize_vram_format_token(fmt: &str) -> &str {
     let token = fmt.split_whitespace().next().unwrap_or("");
-    if token.len() >= 10 && token[..10].eq_ignore_ascii_case("VK_FORMAT_") {
+    let bytes = token.as_bytes();
+    if bytes.len() >= 10 && bytes[..10].eq_ignore_ascii_case(b"VK_FORMAT_") {
         &token[10..]
     } else {
         token
@@ -460,7 +461,9 @@ fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
 #[must_use]
 pub fn vram_format_is_single_channel_r8(fmt: &str) -> bool {
     let token = normalize_vram_format_token(fmt);
-    token.eq_ignore_ascii_case("R8") || (token.len() > 3 && token[..3].eq_ignore_ascii_case("R8_"))
+    let bytes = token.as_bytes();
+    bytes.eq_ignore_ascii_case(b"R8")
+        || (bytes.len() > 3 && bytes[..3].eq_ignore_ascii_case(b"R8_"))
 }
 
 /// 判定显存资源在零拷贝预览或离屏读回时是否需要开启 `IMAGE_FLAG_LINEAR_SOURCE`（单一真源）。
@@ -486,7 +489,8 @@ pub fn vram_format_needs_linear_source(fmt: &str) -> bool {
     {
         return true;
     }
-    let ends_with_srgb = token.len() > 5 && token[token.len() - 5..].eq_ignore_ascii_case("_SRGB");
+    let bytes = token.as_bytes();
+    let ends_with_srgb = bytes.len() > 5 && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b"_SRGB");
     ends_with_srgb || contains_ascii_case_insensitive(token, "_SRGB_")
 }
 
@@ -632,5 +636,34 @@ mod tests {
                 "expected linear_source=false for {srgb_encoded_unorm_or_non_texture:?}"
             );
         }
+    }
+
+    #[test]
+    fn vram_format_helpers_handle_multibyte_utf8_without_panic() {
+        let zh_fmt = "\u{4E2D}\u{6587}\u{683C}\u{5F0F}\u{7EB9}\u{7406}";
+        let emoji_fmt = "\u{1F3A8}\u{1F680}\u{7EB9}\u{7406}";
+        let vk_zh = "VK_FORMAT_\u{4E2D}\u{6587}";
+        let zh_srgb = "\u{4E2D}_SRGB";
+        let emoji_r8 = "\u{1F680}R8_UNORM";
+        let r8_zh = "R8_\u{4E2D}\u{6587}";
+        let zh_srgb_block = "\u{7EB9}\u{7406}_SRGB_BLOCK";
+        for fmt in [
+            zh_fmt,
+            emoji_fmt,
+            vk_zh,
+            zh_srgb,
+            emoji_r8,
+            r8_zh,
+            zh_srgb_block,
+        ] {
+            let _ = vram_format_is_single_channel_r8(fmt);
+            let _ = vram_format_needs_linear_source(fmt);
+        }
+        assert!(vram_format_is_single_channel_r8(r8_zh));
+        assert!(vram_format_needs_linear_source(r8_zh));
+        assert!(vram_format_needs_linear_source(zh_srgb));
+        assert!(vram_format_needs_linear_source(zh_srgb_block));
+        assert!(!vram_format_is_single_channel_r8(zh_fmt));
+        assert!(!vram_format_needs_linear_source(emoji_fmt));
     }
 }

@@ -591,6 +591,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             for prim in &mut ov.primitives {
                 let mapped_z = map_devtools_panel_z(overlay_z_base, prim.depth_u16(), ov_min_z);
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(mapped_z, prim.opacity());
+                if clip_base != 0 && prim.clip_idx != CLIP_NONE {
+                    prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
+                }
             }
             if let Some(mut sc) = ov_surface {
                 if sc.role == SurfaceRole::Overlay && sc.fill_override.is_none() {
@@ -611,6 +614,9 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
             }
             for cmd in &mut ov.icons {
                 cmd.options.z = map_devtools_panel_z(overlay_z_base, cmd.options.z, ov_min_z);
+                if clip_base != 0 && cmd.clip_idx != CLIP_NONE {
+                    cmd.clip_idx = cmd.clip_idx.saturating_add(clip_base);
+                }
             }
             let ov_hit_min_z = ov.hits.iter().map(|r| r.z).min().unwrap_or(0);
             for hit in &mut ov.hits {
@@ -1149,12 +1155,21 @@ mod tests {
             ScrollPersistence::Ephemeral,
         ));
         let mut ov = OverlaySurface::default();
-        ov.primitives.push(surface(
-            Rect::new(0.0, 0.0, 40.0, 20.0),
-            4.0,
-            Token::SURFACE,
-            2,
-        ));
+        let mut ov_prim = surface(Rect::new(0.0, 0.0, 40.0, 20.0), 4.0, Token::SURFACE, 2);
+        ov_prim.clip_idx = child_clip;
+        ov.primitives.push(ov_prim);
+        let mut ov_icon = unbound_widgets::IconDrawCommand::new(
+            unbound_widgets::IconSource::fluent(unbound_widgets::FluentIcon::Close),
+            Rect::new(4.0, 4.0, 12.0, 12.0),
+            unbound_widgets::IconRenderOptions {
+                size: Some(12.0),
+                color: Token::TEXT_PRIMARY,
+                z: 4,
+                ..unbound_widgets::IconRenderOptions::default()
+            },
+        );
+        ov_icon.clip_idx = child_clip;
+        ov.icons.push(ov_icon);
         ov.hits
             .push(HitRegion::ui(9004, 2, Rect::new(0.0, 0.0, 40.0, 20.0)));
         child.overlays.push(ov);
@@ -1188,6 +1203,8 @@ mod tests {
         assert_eq!(target.overlays.len(), 1);
         assert_eq!(target.overlays[0].hits[0].layer, DEBUG_LAYER);
         assert!(target.overlays[0].primitives[0].depth_u16() >= DEVTOOLS_PANEL_Z_BASE);
+        assert_eq!(target.overlays[0].primitives[0].clip_idx, 1);
+        assert_eq!(target.overlays[0].icons[0].clip_idx, 1);
         // 滚动区合流且强制 Ephemeral 与 DEBUG_LAYER。
         assert_eq!(target.scroll_areas.len(), 1);
         assert_eq!(target.scroll_areas[0].layer, DEBUG_LAYER);

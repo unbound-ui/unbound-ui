@@ -727,12 +727,17 @@ fn emit_devtools_panel_inner(
             layout.detail_rect,
             console_content_height,
         ));
+        let console_scroll_y = if state.console_follow_tail {
+            (console_content_height - layout.detail_rect.size.y).max(0.0)
+        } else {
+            state.console_scroll.offset().y
+        };
         emit_devtools_vertical_scrollbar(
             &mut out,
             devtools_console_scroll_key(),
             layout.detail_rect,
             console_content_height,
-            state.console_scroll.offset().y,
+            console_scroll_y,
             state.hovered_key,
             z_content_text + 6,
         );
@@ -1857,10 +1862,11 @@ pub(super) fn emit_native_toast(
     weight: u16,
     z_base: u16,
 ) {
+    // 右侧预留关闭按钮区（8px 边距 + 24px 按钮）+ 12px 文本安全间距（>= 10px），杜绝省略号紧贴关闭按钮。
     let text_rect = Rect::new(
         rect.origin.x + 12.0,
         rect.origin.y,
-        (rect.size.x - 40.0).max(0.0),
+        (rect.size.x - 56.0).max(0.0),
         rect.size.y,
     );
     let glyphs = if text.is_empty() {
@@ -4658,35 +4664,31 @@ fn emit_events_and_health_tab(
                     let jump_w = (emitter.measure_width(strings.inspect_target, 10.0, 600) + 16.0)
                         .clamp(78.0, (w - 16.0).max(78.0));
                     let jump_rect = Rect::new(x + 8.0, y + 53.0, jump_w, 20.0);
-                    out.primitives.push(outlined(
-                        jump_rect,
-                        3.0,
-                        Token::PRIMARY_SOFT,
-                        Token::PRIMARY,
-                        1.0,
-                        0.0,
-                        z_base + 1,
-                    ));
-                    emitter.push_plain(
+                    let jump_key = devtools_event_jump_key(orig_idx);
+                    let jump_desc = ButtonDesc::new(jump_rect, strings.inspect_target)
+                        .with_variant(ButtonVariant::Secondary)
+                        .with_radius(3.0);
+                    let mut jump_tokens = soft_primary_button_tokens();
+                    jump_tokens.border = Token::PRIMARY;
+                    emit_native_button_with_tokens(
                         out,
+                        emitter,
+                        jump_key,
+                        &jump_desc,
+                        ControlState {
+                            phase: if state.hovered_key == Some(jump_key) {
+                                PointerPhase::Hovered
+                            } else {
+                                PointerPhase::Idle
+                            },
+                            ..ControlState::default()
+                        },
+                        jump_tokens,
                         strings.inspect_target,
-                        jump_rect,
                         10.0,
                         600,
-                        AlignX::Center,
-                        AlignY::Middle,
-                        Token::PRIMARY,
-                        z_text + 1,
-                    );
-                    out.sub_hits.push(
-                        HitRegion::new(
-                            devtools_event_jump_key(orig_idx),
-                            DEBUG_LAYER,
-                            u32::from(z_text + 2),
-                            jump_rect,
-                        )
-                        .with_cursor(CursorKind::Pointer)
-                        .with_clip(clip),
+                        z_base + 1,
+                        Some(clip),
                     );
                 }
             }
