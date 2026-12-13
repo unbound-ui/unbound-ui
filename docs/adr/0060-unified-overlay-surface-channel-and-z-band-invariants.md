@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-**Related**: 修订 [ADR-0056（AddressBar 内置锚定式面包屑下拉浮层契约）](0057-address-bar-anchored-breadcrumb-dropdown-contract.md)；关联 [ADR-0042（WidgetOutput 局部裁剪表）](0042-widget-output-local-clip-table.md)、[ADR-0044（控件命中路由契约）](0044-widget-hit-routing-and-showcase-interaction-contract.md)、[ADR-0045（四级测试与离屏 Harness）](0045-four-tier-testing-and-offscreen-harness.md)、[ADR-0087（桌面级焦点树、输入仲裁与 Focus Adorner 分层不变量）](0087-desktop-focus-and-input-arbitration-architecture.md)、[#489](https://github.com/unbound-ui/unbound-ui/issues/489)
+**Related**: 修订 [ADR-0056（AddressBar 内置锚定式面包屑下拉浮层契约）](0097-address-bar-anchored-breadcrumb-dropdown-contract.md)；关联 [ADR-0042（WidgetOutput 局部裁剪表）](0042-widget-output-local-clip-table.md)、[ADR-0044（控件命中路由契约）](0044-widget-hit-routing-and-showcase-interaction-contract.md)、[ADR-0045（四级测试与离屏 Harness）](0045-four-tier-testing-and-offscreen-harness.md)、[ADR-0087（桌面级焦点树、输入仲裁与 Focus Adorner 分层不变量）](0087-desktop-focus-and-input-arbitration-architecture.md)、[#489](https://github.com/unbound-ui/unbound-ui/issues/489)
 
 ## Context
 
