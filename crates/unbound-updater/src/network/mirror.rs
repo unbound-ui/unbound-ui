@@ -18,7 +18,7 @@ use url::Url;
 /// 内置 GitHub 公开镜像规则 ID 统一前缀。
 pub const BUILTIN_GITHUB_MIRROR_ID_PREFIX: &str = "builtin-github-";
 
-/// 内置 GitHub 公开镜像严格允许匹配的主机白名单。
+/// 内置 GitHub 公开镜像严格允许匹配的主机白名单（全量：含 Releases 与 Raw）。
 pub const BUILTIN_GITHUB_MATCH_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
@@ -26,9 +26,288 @@ pub const BUILTIN_GITHUB_MATCH_HOSTS: &[&str] = &[
     "raw.githubusercontent.com",
 ];
 
+/// 内置 GitHub Release/Archive 专用镜像白名单（不含 `raw.githubusercontent.com`，用于如腾讯云 EdgeOne 等不反代 raw 域名的节点）。
+pub const BUILTIN_GITHUB_RELEASE_MATCH_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
 /// GitHub 镜像规则默认只读回退探针 URL（避免探测被反代拦截的裸根路径 `https://github.com/`）。
 pub const DEFAULT_GITHUB_PROBE_ORIGIN_URL: &str =
     "https://raw.githubusercontent.com/github/gitignore/main/README.md";
+
+/// 仅匹配 Release/Archive 主机（不匹配 `raw.githubusercontent.com`）的 GitHub 镜像默认只读探针 URL。
+pub const DEFAULT_GITHUB_RELEASE_PROBE_ORIGIN_URL: &str =
+    "https://github.com/octocat/Hello-World/archive/refs/heads/master.zip";
+
+/// 环境变量：显式覆写本地零隐私区域启发结果（`"cn"` / `"global"`）。
+pub const ENV_REGION_HINT: &str = "UNBOUND_UI_REGION_HINT";
+
+/// 按需并发竞速测速结果缓存默认有效期（6 小时，单位：秒）。
+pub const DEFAULT_MIRROR_RACE_TTL_SECS: u64 = 6 * 3600;
+
+/// 竞速阶段判定直连原站“足够快”的默认首字节延迟阈值（毫秒）。
+pub const DEFAULT_ORIGIN_FAST_THRESHOLD_MS: u64 = 400;
+
+/// 镜像路由策略模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorRoutingMode {
+    /// 自动模式（默认）：结合本地代理状态、零隐私区域启发与按需并发竞速动态决策直连或镜像优先。
+    #[default]
+    Auto,
+    /// 始终仅直连原站，不应用镜像重写。
+    DirectOnly,
+    /// 始终优先尝试已启用的镜像，失败后再回退原站。
+    MirrorFirst,
+}
+
+/// 零隐私本地网络区域启发结论（仅依据本地环境变量、系统 Locale 与时区名推导，绝不发起外网 IP 定位请求）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalRegionHint {
+    /// 中国大陆网络环境（无活动代理时自动启用镜像加速池优先，直连原站参与竞速与兜底）。
+    ChinaMainland,
+    /// 全球/非大陆网络环境（默认直连原站优先，仅当直连失败时回退镜像）。
+    Global,
+}
+
+/// 纯函数：根据显式覆写、Locale 列表与时区字符串推导本地网络区域启发（便于离线确定性单测）。
+#[must_use]
+pub fn classify_region_from_signals(
+    env_override: Option<&str>,
+    locales: &[&str],
+    tz_hint: Option<&str>,
+) -> LocalRegionHint {
+    if let Some(raw) = env_override {
+        let norm = raw.trim().to_ascii_lowercase();
+        if matches!(
+            norm.as_str(),
+            "cn" | "china" | "zh-cn" | "zh_cn" | "mainland"
+        ) {
+            return LocalRegionHint::ChinaMainland;
+        }
+        if matches!(norm.as_str(), "global" | "overseas" | "direct" | "intl") {
+            return LocalRegionHint::Global;
+        }
+    }
+
+    for raw_locale in locales {
+        let norm = raw_locale.trim().to_ascii_lowercase().replace('-', "_");
+        if norm.is_empty() || norm == "c" || norm == "posix" || norm.starts_with("c.") {
+            continue;
+        }
+        // 剥离 `.utf8` / `@euro` 等编码后缀
+        let base = norm.split(['.', '@']).next().unwrap_or("");
+        if base.is_empty() {
+            continue;
+        }
+        if base == "zh_cn" || base == "zh_hans_cn" || base.starts_with("zh_cn_") {
+            return LocalRegionHint::ChinaMainland;
+        }
+        // 明确的非大陆区域 Locale（如 zh_tw / zh_hk / en_us / ja_jp）直接判定为 Global
+        if base.contains('_') && base != "zh_hans" {
+            return LocalRegionHint::Global;
+        }
+    }
+
+    if let Some(raw_tz) = tz_hint {
+        let norm = raw_tz.trim().to_ascii_lowercase();
+        if norm.contains("asia/shanghai")
+            || norm.contains("asia/chongqing")
+            || norm.contains("asia/urumqi")
+            || norm.contains("asia/harbin")
+            || norm == "prc"
+            || norm == "cst-8"
+            || norm.contains("china standard time")
+        {
+            return LocalRegionHint::ChinaMainland;
+        }
+    }
+
+    LocalRegionHint::Global
+}
+
+/// 零隐私检测本机所处网络区域启发（仅读取本地环境变量、Locale 与系统时区名，不发起任何网络请求）。
+#[must_use]
+pub fn detect_local_region_hint() -> LocalRegionHint {
+    let env_override = std::env::var(ENV_REGION_HINT).ok();
+    let locale_vars: Vec<String> = ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect();
+    let locale_refs: Vec<&str> = locale_vars.iter().map(String::as_str).collect();
+    let tz_hint = detect_local_timezone_name();
+    classify_region_from_signals(env_override.as_deref(), &locale_refs, tz_hint.as_deref())
+}
+
+fn detect_local_timezone_name() -> Option<String> {
+    if let Ok(tz) = std::env::var("TZ") {
+        let trimmed = tz.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(link) = std::fs::read_link("/etc/localtime") {
+            let s = link.to_string_lossy();
+            if !s.is_empty() {
+                return Some(s.into_owned());
+            }
+        }
+        if let Ok(content) = std::fs::read_to_string("/etc/timezone") {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 单条候选在按需并发竞速中的实测指标（`rule_id == None` 代表直连原站）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorRaceMeasurement {
+    /// 候选镜像规则 ID（`None` 表示直连原站）。
+    pub rule_id: Option<String>,
+    /// 竞速探针是否可达。
+    pub reachable: bool,
+    /// 首字节响应延迟（毫秒）。
+    pub ttfb_ms: Option<u64>,
+    /// 实测吞吐速率（字节/秒）。
+    pub throughput_bps: u64,
+    /// 是否支持 HTTP 206 `Range` 分片。
+    pub supports_range: bool,
+    /// HTTP 状态码（若有）。
+    pub status_code: Option<u16>,
+}
+
+/// 单一主机桶的按需竞速缓存条目。
+#[derive(Debug, Clone)]
+pub struct MirrorRaceCacheEntry {
+    /// 竞速胜出排序（`None` 表示直连原站，`Some(id)` 表示镜像规则 ID）。
+    pub ranked_ids: Vec<Option<String>>,
+    /// 竞速中直连原站是否足够快（`< DEFAULT_ORIGIN_FAST_THRESHOLD_MS` 且可达）。
+    pub origin_fast: bool,
+    /// 测速完成时刻。
+    pub measured_at: Instant,
+    /// 各候选完整实测明细。
+    pub outcomes: Vec<MirrorRaceMeasurement>,
+}
+
+/// 进程内按需并发竞速缓存（默认 TTL 6 小时，仅内存存活，零后台轮询）。
+#[derive(Debug, Clone)]
+pub struct MirrorRaceCache {
+    entries: HashMap<String, MirrorRaceCacheEntry>,
+    ttl: Duration,
+}
+
+impl Default for MirrorRaceCache {
+    fn default() -> Self {
+        Self::new(Duration::from_secs(DEFAULT_MIRROR_RACE_TTL_SECS))
+    }
+}
+
+impl MirrorRaceCache {
+    /// 构造指定 TTL 的按需竞速缓存。
+    #[must_use]
+    pub fn new(ttl: Duration) -> Self {
+        Self {
+            entries: HashMap::new(),
+            ttl,
+        }
+    }
+
+    /// 获取缓存 TTL。
+    #[must_use]
+    pub const fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    /// 查询当前未过期的竞速缓存条目。
+    #[must_use]
+    pub fn get(&self, bucket: &str) -> Option<&MirrorRaceCacheEntry> {
+        self.get_at(bucket, Instant::now())
+    }
+
+    /// 在指定时刻查询未过期的竞速缓存条目（便于确定性单测）。
+    #[must_use]
+    pub fn get_at(&self, bucket: &str, now: Instant) -> Option<&MirrorRaceCacheEntry> {
+        let entry = self.entries.get(bucket)?;
+        if now.saturating_duration_since(entry.measured_at) < self.ttl {
+            Some(entry)
+        } else {
+            None
+        }
+    }
+
+    /// 写入某主机桶的竞速测速结果并计算排序。
+    pub fn insert(&mut self, bucket: impl Into<String>, outcomes: Vec<MirrorRaceMeasurement>) {
+        self.insert_at(bucket, outcomes, Instant::now());
+    }
+
+    /// 在指定时刻写入某主机桶的竞速测速结果并计算排序。
+    pub fn insert_at(
+        &mut self,
+        bucket: impl Into<String>,
+        outcomes: Vec<MirrorRaceMeasurement>,
+        now: Instant,
+    ) {
+        let (ranked_ids, origin_fast) = rank_race_measurements(&outcomes);
+        self.entries.insert(
+            bucket.into(),
+            MirrorRaceCacheEntry {
+                ranked_ids,
+                origin_fast,
+                measured_at: now,
+                outcomes,
+            },
+        );
+    }
+
+    /// 清空全部竞速缓存。
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// 根据按需并发竞速实测指标对可达候选排序，返回 `(排序后 ID 列表, 直连原站是否足够快)`。
+///
+/// 排序原则：
+/// 1. 若直连原站可达且首字节延迟 `< DEFAULT_ORIGIN_FAST_THRESHOLD_MS`（400ms），直连原站排第一；
+/// 2. 支持 HTTP 206 `Range` 的候选优先于不支持的候选；
+/// 3. 按实测吞吐速率降序，再按首字节延迟升序与规则 ID 升序稳定排序。
+#[must_use]
+pub fn rank_race_measurements(outcomes: &[MirrorRaceMeasurement]) -> (Vec<Option<String>>, bool) {
+    let origin_fast = outcomes.iter().any(|m| {
+        m.rule_id.is_none()
+            && m.reachable
+            && m.ttfb_ms
+                .is_some_and(|ms| ms < DEFAULT_ORIGIN_FAST_THRESHOLD_MS)
+    });
+
+    let mut reachable: Vec<&MirrorRaceMeasurement> =
+        outcomes.iter().filter(|m| m.reachable).collect();
+
+    reachable.sort_by(|a, b| {
+        let a_fast_origin = origin_fast && a.rule_id.is_none();
+        let b_fast_origin = origin_fast && b.rule_id.is_none();
+        b_fast_origin
+            .cmp(&a_fast_origin)
+            .then_with(|| b.supports_range.cmp(&a.supports_range))
+            .then_with(|| b.throughput_bps.cmp(&a.throughput_bps))
+            .then_with(|| {
+                a.ttfb_ms
+                    .unwrap_or(u64::MAX)
+                    .cmp(&b.ttfb_ms.unwrap_or(u64::MAX))
+            })
+            .then_with(|| a.rule_id.cmp(&b.rule_id))
+    });
+
+    let ranked = reachable.into_iter().map(|m| m.rule_id.clone()).collect();
+    (ranked, origin_fast)
+}
 
 /// 会话内触发临时熔断的默认连续失败阈值。
 pub const DEFAULT_MIRROR_FAILURE_THRESHOLD: u32 = 2;
@@ -100,27 +379,63 @@ fn is_github_probe_host(host: &str) -> bool {
 }
 
 impl UrlMirrorRule {
-    /// 生成内置的 2 条通用公开 HTTPS GitHub 镜像预设。
+    /// 生成内置的分级公开 HTTPS GitHub 镜像预设池（5 条多运营商/多 CDN 节点）。
+    ///
+    /// 分级顺序：
+    /// 1. `hk.gh-proxy.org`（三网直连香港节点，priority 10）
+    /// 2. `edgeone.gh-proxy.org`（腾讯云 EdgeOne，仅匹配 Releases/Archive 主机以避开 raw 502，priority 20）
+    /// 3. `cdn.gh-proxy.org`（Fastly CDN，亚太/全球加速，priority 30）
+    /// 4. `ghfast.top`（独立第三方运营冗余，priority 40）
+    /// 5. `gh-proxy.org`（Cloudflare 兜底节点，priority 50）
     ///
     /// 所有内置规则均固定为 `PrefixWrap`、`enabled = true`、`bypass_proxy = true`、
-    /// `fallback_to_origin = true`、`builtin = true`，并严格限定匹配
-    /// [`BUILTIN_GITHUB_MATCH_HOSTS`] 与 HTTPS-only。
+    /// `fallback_to_origin = true`、`builtin = true`，并严格限定 HTTPS-only 与主机白名单。
     #[must_use]
     pub fn builtin_github_mirrors() -> Vec<Self> {
-        let match_patterns: Vec<String> = BUILTIN_GITHUB_MATCH_HOSTS
+        let full_patterns: Vec<String> = BUILTIN_GITHUB_MATCH_HOSTS
+            .iter()
+            .map(|host| String::from(*host))
+            .collect();
+        let release_patterns: Vec<String> = BUILTIN_GITHUB_RELEASE_MATCH_HOSTS
             .iter()
             .map(|host| String::from(*host))
             .collect();
 
         vec![
             Self {
-                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}gh-proxy"),
-                name: String::from("GitHub Mirror (gh-proxy.com)"),
+                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}gh-proxy-hk"),
+                name: String::from("GitHub Mirror (HK Direct · gh-proxy.org)"),
                 enabled: true,
                 mode: MirrorRuleMode::PrefixWrap,
-                match_patterns: match_patterns.clone(),
-                target: String::from("https://gh-proxy.com/"),
+                match_patterns: full_patterns.clone(),
+                target: String::from("https://hk.gh-proxy.org/"),
                 priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: true,
+            },
+            Self {
+                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}gh-proxy-edgeone"),
+                name: String::from("GitHub Mirror (EdgeOne · gh-proxy.org)"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: release_patterns,
+                target: String::from("https://edgeone.gh-proxy.org/"),
+                priority: 20,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: true,
+            },
+            Self {
+                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}gh-proxy-cdn"),
+                name: String::from("GitHub Mirror (Fastly · gh-proxy.org)"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: full_patterns.clone(),
+                target: String::from("https://cdn.gh-proxy.org/"),
+                priority: 30,
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: None,
@@ -131,9 +446,22 @@ impl UrlMirrorRule {
                 name: String::from("GitHub Mirror (ghfast.top)"),
                 enabled: true,
                 mode: MirrorRuleMode::PrefixWrap,
-                match_patterns,
+                match_patterns: full_patterns.clone(),
                 target: String::from("https://ghfast.top/"),
-                priority: 20,
+                priority: 40,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: true,
+            },
+            Self {
+                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}gh-proxy"),
+                name: String::from("GitHub Mirror (Cloudflare · gh-proxy.org)"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: full_patterns,
+                target: String::from("https://gh-proxy.org/"),
+                priority: 50,
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: None,
@@ -325,6 +653,17 @@ impl UrlMirrorRule {
     /// 非 GitHub 自定义规则保持 `https://{host}/`。
     #[must_use]
     pub fn default_probe_origin_url(&self) -> Option<Url> {
+        let github_probe = || {
+            // 若为内置镜像且显式排除了 raw.githubusercontent.com（如 EdgeOne），改用 github.com 轻量归档探针
+            if self.is_builtin_github_mirror()
+                && let Ok(raw_probe) = Url::parse(DEFAULT_GITHUB_PROBE_ORIGIN_URL)
+                && !self.matches_url(&raw_probe)
+            {
+                return Url::parse(DEFAULT_GITHUB_RELEASE_PROBE_ORIGIN_URL).ok();
+            }
+            Url::parse(DEFAULT_GITHUB_PROBE_ORIGIN_URL).ok()
+        };
+
         for raw in &self.match_patterns {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -335,7 +674,7 @@ impl UrlMirrorRule {
                     && let Some(host) = url.host_str()
                 {
                     if is_github_probe_host(host) && (url.path().is_empty() || url.path() == "/") {
-                        return Url::parse(DEFAULT_GITHUB_PROBE_ORIGIN_URL).ok();
+                        return github_probe();
                     }
                     return Some(url);
                 }
@@ -343,7 +682,7 @@ impl UrlMirrorRule {
                 let host = trimmed.trim_start_matches("*.");
                 if !host.is_empty() {
                     if is_github_probe_host(host) {
-                        return Url::parse(DEFAULT_GITHUB_PROBE_ORIGIN_URL).ok();
+                        return github_probe();
                     }
                     if let Ok(url) = Url::parse(&format!("https://{host}/")) {
                         return Some(url);
@@ -368,6 +707,8 @@ pub struct RewrittenCandidate {
     pub bypass_proxy: bool,
     /// 失败后是否允许继续回退下一候选或原站。
     pub fallback_to_origin: bool,
+    /// 是否为内置 GitHub 镜像规则（用于在 `Auto` 区域感知路由下区分内置镜像与用户自定义镜像）。
+    pub is_builtin: bool,
 }
 
 /// 镜像探针延迟等级（对应 UI 红/黄/绿徽标）。
@@ -666,6 +1007,7 @@ pub fn build_rewrite_candidates_with_health_at(
                 rewritten_url,
                 bypass_proxy: rule.bypass_proxy,
                 fallback_to_origin: rule.fallback_to_origin,
+                is_builtin: rule.is_builtin_github_mirror(),
             });
         }
     }
@@ -702,10 +1044,19 @@ mod tests {
     #[test]
     fn builtin_github_mirrors_are_https_only_and_strictly_host_whitelisted() {
         let builtins = UrlMirrorRule::builtin_github_mirrors();
-        assert_eq!(builtins.len(), 2);
+        assert_eq!(builtins.len(), 5);
 
-        let expected_targets = ["https://gh-proxy.com/", "https://ghfast.top/"];
-        for (rule, expected_target) in builtins.iter().zip(expected_targets) {
+        let expected_targets = [
+            ("https://hk.gh-proxy.org/", BUILTIN_GITHUB_MATCH_HOSTS),
+            (
+                "https://edgeone.gh-proxy.org/",
+                BUILTIN_GITHUB_RELEASE_MATCH_HOSTS,
+            ),
+            ("https://cdn.gh-proxy.org/", BUILTIN_GITHUB_MATCH_HOSTS),
+            ("https://ghfast.top/", BUILTIN_GITHUB_MATCH_HOSTS),
+            ("https://gh-proxy.org/", BUILTIN_GITHUB_MATCH_HOSTS),
+        ];
+        for (rule, (expected_target, expected_hosts)) in builtins.iter().zip(expected_targets) {
             assert!(rule.builtin);
             assert!(rule.is_builtin_github_mirror());
             assert!(rule.id.starts_with(BUILTIN_GITHUB_MIRROR_ID_PREFIX));
@@ -717,30 +1068,40 @@ mod tests {
             assert_eq!(rule.target, expected_target);
             assert_eq!(
                 rule.match_patterns,
-                BUILTIN_GITHUB_MATCH_HOSTS
+                expected_hosts
                     .iter()
                     .map(|h| String::from(*h))
                     .collect::<Vec<_>>()
             );
         }
 
-        // 所有白名单主机在 HTTPS 下均应命中并完整保留 path 与 query
-        let allowed_urls = [
+        // Release/Archive 主机应命中全部 5 条内置镜像，raw.githubusercontent.com 应排除 EdgeOne（命中 4 条）
+        let release_urls = [
             "https://github.com/org/repo/releases/download/v1.0.0/app.zip?sig=1",
             "https://objects.githubusercontent.com/github-production-release-asset/123?X-Amz-Signature=abc",
             "https://release-assets.githubusercontent.com/assets/456?token=xyz",
-            "https://raw.githubusercontent.com/org/repo/main/manifest.json",
         ];
         let attempted = HashSet::new();
-        for raw in allowed_urls {
+        for raw in release_urls {
             let origin = Url::parse(raw).unwrap();
             let candidates = build_rewrite_candidates(&builtins, &origin, &attempted);
-            assert_eq!(candidates.len(), 2, "expected 2 candidates for {raw}");
+            assert_eq!(candidates.len(), 5, "expected 5 candidates for {raw}");
             assert_eq!(
                 candidates[0].rewritten_url.as_str(),
-                format!("https://gh-proxy.com/{raw}")
+                format!("https://hk.gh-proxy.org/{raw}")
             );
+            assert!(candidates.iter().all(|c| c.is_builtin));
         }
+
+        let raw_url =
+            Url::parse("https://raw.githubusercontent.com/org/repo/main/manifest.json").unwrap();
+        let raw_candidates = build_rewrite_candidates(&builtins, &raw_url, &attempted);
+        assert_eq!(raw_candidates.len(), 4);
+        assert!(
+            raw_candidates
+                .iter()
+                .all(|c| c.rule_id != "builtin-github-gh-proxy-edgeone")
+        );
 
         // 非白名单域名与非 HTTPS 原始链接严禁命中内置镜像
         let rejected_urls = [
@@ -1042,12 +1403,14 @@ mod tests {
         let expected_github_probe =
             "https://raw.githubusercontent.com/github/gitignore/main/README.md";
 
-        // 1. 内置 GitHub 镜像预设全部回退到稳定公开只读静态资源
+        // 1. 内置 GitHub 镜像预设按是否匹配 raw 域选择对应只读探针（EdgeOne 避开 raw 502）
         for rule in UrlMirrorRule::builtin_github_mirrors() {
-            assert_eq!(
-                rule.default_probe_origin_url().unwrap().as_str(),
+            let expected = if rule.id == "builtin-github-gh-proxy-edgeone" {
+                DEFAULT_GITHUB_RELEASE_PROBE_ORIGIN_URL
+            } else {
                 expected_github_probe
-            );
+            };
+            assert_eq!(rule.default_probe_origin_url().unwrap().as_str(), expected);
         }
 
         // 2. 任意匹配 GitHub 主机的自定义规则均回退到稳定公开只读静态资源
@@ -1096,6 +1459,133 @@ mod tests {
         assert_eq!(
             custom_rule.default_probe_origin_url().unwrap().as_str(),
             "https://assets.example.org/"
+        );
+    }
+
+    #[test]
+    fn region_classification_respects_override_locale_and_timezone_without_network() {
+        assert_eq!(
+            classify_region_from_signals(Some("cn"), &["en_US.UTF-8"], Some("America/New_York")),
+            LocalRegionHint::ChinaMainland
+        );
+        assert_eq!(
+            classify_region_from_signals(Some("global"), &["zh_CN.UTF-8"], Some("Asia/Shanghai")),
+            LocalRegionHint::Global
+        );
+        assert_eq!(
+            classify_region_from_signals(None, &["zh_CN.UTF-8"], None),
+            LocalRegionHint::ChinaMainland
+        );
+        assert_eq!(
+            classify_region_from_signals(None, &["zh_TW.UTF-8"], Some("Asia/Taipei")),
+            LocalRegionHint::Global
+        );
+        assert_eq!(
+            classify_region_from_signals(None, &["zh_HK.UTF-8"], Some("Asia/Hong_Kong")),
+            LocalRegionHint::Global
+        );
+        assert_eq!(
+            classify_region_from_signals(None, &["C.UTF-8"], Some("Asia/Shanghai")),
+            LocalRegionHint::ChinaMainland
+        );
+        assert_eq!(
+            classify_region_from_signals(None, &["C.UTF-8"], Some("Asia/Taipei")),
+            LocalRegionHint::Global
+        );
+        assert_eq!(
+            classify_region_from_signals(None, &[], None),
+            LocalRegionHint::Global
+        );
+    }
+
+    #[test]
+    fn race_cache_ranks_fast_origin_first_and_expires_after_ttl() {
+        let t0 = Instant::now();
+        let mut cache = MirrorRaceCache::new(Duration::from_secs(60));
+
+        // 直连原站 < 400ms 且可达：原站置顶
+        cache.insert_at(
+            "github-release",
+            vec![
+                MirrorRaceMeasurement {
+                    rule_id: Some(String::from("m-fast")),
+                    reachable: true,
+                    ttfb_ms: Some(120),
+                    throughput_bps: 8_000_000,
+                    supports_range: true,
+                    status_code: Some(206),
+                },
+                MirrorRaceMeasurement {
+                    rule_id: None,
+                    reachable: true,
+                    ttfb_ms: Some(250),
+                    throughput_bps: 4_000_000,
+                    supports_range: true,
+                    status_code: Some(206),
+                },
+            ],
+            t0,
+        );
+        let entry = cache.get_at("github-release", t0).unwrap();
+        assert!(entry.origin_fast);
+        assert_eq!(entry.ranked_ids, vec![None, Some(String::from("m-fast"))]);
+
+        // 超过 TTL 后自动失效
+        assert!(
+            cache
+                .get_at("github-release", t0 + Duration::from_secs(61))
+                .is_none()
+        );
+
+        // 直连原站慢（>= 400ms）时，支持 Range 且吞吐更高的镜像排第一
+        cache.insert_at(
+            "github-release",
+            vec![
+                MirrorRaceMeasurement {
+                    rule_id: None,
+                    reachable: true,
+                    ttfb_ms: Some(1200),
+                    throughput_bps: 150_000,
+                    supports_range: true,
+                    status_code: Some(206),
+                },
+                MirrorRaceMeasurement {
+                    rule_id: Some(String::from("m-no-range")),
+                    reachable: true,
+                    ttfb_ms: Some(50),
+                    throughput_bps: 9_000_000,
+                    supports_range: false,
+                    status_code: Some(200),
+                },
+                MirrorRaceMeasurement {
+                    rule_id: Some(String::from("m-hk")),
+                    reachable: true,
+                    ttfb_ms: Some(90),
+                    throughput_bps: 6_000_000,
+                    supports_range: true,
+                    status_code: Some(206),
+                },
+                MirrorRaceMeasurement {
+                    rule_id: Some(String::from("m-cf")),
+                    reachable: true,
+                    ttfb_ms: Some(180),
+                    throughput_bps: 1_200_000,
+                    supports_range: true,
+                    status_code: Some(206),
+                },
+            ],
+            t0,
+        );
+        let entry2 = cache.get_at("github-release", t0).unwrap();
+        assert!(!entry2.origin_fast);
+        assert_eq!(
+            entry2.ranked_ids,
+            vec![
+                Some(String::from("m-hk")),
+                Some(String::from("m-cf")),
+                None,
+                Some(String::from("m-no-range")),
+            ]
         );
     }
 }

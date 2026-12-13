@@ -16,7 +16,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use pengj_updater::{UpdateError, sha256_hex};
@@ -32,11 +32,12 @@ use url::Url;
 
 use crate::error::{UpdaterError, UpdaterResult};
 use crate::network::mirror::{
-    MirrorHealthTracker, MirrorLatencyBand, MirrorProbeResult, UrlMirrorRule,
-    build_rewrite_candidates_with_health, is_same_origin,
+    LocalRegionHint, MirrorHealthTracker, MirrorLatencyBand, MirrorProbeResult, MirrorRaceCache,
+    MirrorRaceMeasurement, MirrorRoutingMode, UrlMirrorRule, build_rewrite_candidates_with_health,
+    detect_local_region_hint, is_same_origin,
 };
 use crate::network::profile::{SharedNetworkProfile, write_file_atomic_private};
-use crate::network::proxy::{NetworkProxyConfig, ProxyMode};
+use crate::network::proxy::{NetworkProxyConfig, ProxyMode, detect_system_proxy, is_loopback_host};
 
 /// 默认最大 HTTP 重定向跳数。
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
@@ -49,6 +50,28 @@ pub const MAX_DOWNLOAD_CONNECTIONS: usize = 8;
 
 /// 触发单文件多线程分片下载的最小体积阈值（默认 2 MiB；更小文件直接单流下载避免探测开销）。
 pub const DEFAULT_MIN_CHUNKED_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 按需并发竞速测速单候选拉取字节数（64 KiB：同时验证 206 Range 支持、TTFB 与真实回源吞吐）。
+pub const DEFAULT_RACE_PROBE_BYTES: u64 = 64 * 1024;
+
+/// 按需并发竞速测速单候选超时上限（秒）。
+pub const DEFAULT_RACE_TIMEOUT_SECS: u64 = 4;
+
+/// 运行时低速熔断默认最低吞吐阈值（200 KiB/s；持续低于该速率且存在备选时自动切换下一候选）。
+pub const DEFAULT_LOW_SPEED_LIMIT_BPS: u64 = 200 * 1024;
+
+/// 运行时低速熔断默认观察窗口时长（秒）。
+pub const DEFAULT_LOW_SPEED_WINDOW_SECS: u64 = 5;
+
+/// 单次按需并发竞速最多参与的候选总数（含直连原站）。
+const MAX_RACE_CANDIDATES: usize = 6;
+
+/// 获取进程级共享按需竞速缓存（供 `DefaultUpdaterBackend` 在检查更新与下载阶段复用 6 小时测速结果）。
+#[must_use]
+pub fn shared_mirror_race_cache() -> Arc<Mutex<MirrorRaceCache>> {
+    static CACHE: OnceLock<Arc<Mutex<MirrorRaceCache>>> = OnceLock::new();
+    Arc::clone(CACHE.get_or_init(|| Arc::new(Mutex::new(MirrorRaceCache::default()))))
+}
 
 /// 分片下载元信息落盘步长（每写入 256 KiB 持久化一次进度，兼顾断点精度与 I/O 开销）。
 const CHUNK_META_PERSIST_STEP_BYTES: u64 = 256 * 1024;
@@ -402,6 +425,12 @@ pub struct MirrorHttpClient {
     proxied_client: Client,
     direct_client: Client,
     health_tracker: Arc<Mutex<MirrorHealthTracker>>,
+    race_cache: Arc<Mutex<MirrorRaceCache>>,
+    region_hint_override: Option<LocalRegionHint>,
+    system_proxy_active_override: Option<bool>,
+    auto_race_enabled: bool,
+    low_speed_limit_bps: u64,
+    low_speed_window: Duration,
     backoff_sleeper: Option<BackoffSleeper>,
 }
 
@@ -431,6 +460,12 @@ impl MirrorHttpClient {
             proxied_client,
             direct_client,
             health_tracker: Arc::new(Mutex::new(MirrorHealthTracker::default())),
+            race_cache: Arc::new(Mutex::new(MirrorRaceCache::default())),
+            region_hint_override: None,
+            system_proxy_active_override: None,
+            auto_race_enabled: true,
+            low_speed_limit_bps: DEFAULT_LOW_SPEED_LIMIT_BPS,
+            low_speed_window: Duration::from_secs(DEFAULT_LOW_SPEED_WINDOW_SECS),
             backoff_sleeper: None,
         })
     }
@@ -449,10 +484,67 @@ impl MirrorHttpClient {
         self
     }
 
+    /// 注入自定义按需并发竞速缓存（便于在运行时跨检查/下载共享 6 小时测速结果或单测隔离）。
+    #[must_use]
+    pub fn with_race_cache(mut self, cache: Arc<Mutex<MirrorRaceCache>>) -> Self {
+        self.race_cache = cache;
+        self
+    }
+
+    /// 显式覆写本地区域启发结果（便于离线确定性单测）。
+    #[must_use]
+    pub const fn with_region_hint(mut self, hint: LocalRegionHint) -> Self {
+        self.region_hint_override = Some(hint);
+        self
+    }
+
+    /// 显式覆写系统代理活跃判定（便于离线确定性单测）。
+    #[must_use]
+    pub const fn with_system_proxy_active(mut self, active: bool) -> Self {
+        self.system_proxy_active_override = Some(active);
+        self
+    }
+
+    /// 控制下载前是否自动触发按需并发竞速（默认 `true`，对本地回环地址默认跳过以免干扰测试桩）。
+    #[must_use]
+    pub const fn with_auto_race(mut self, enabled: bool) -> Self {
+        self.auto_race_enabled = enabled;
+        self
+    }
+
+    /// 配置运行时低速熔断阈值与观察窗口（`limit_bps == 0` 或 `window.is_zero()` 表示关闭）。
+    #[must_use]
+    pub const fn with_low_speed_breaker(mut self, limit_bps: u64, window: Duration) -> Self {
+        self.low_speed_limit_bps = limit_bps;
+        self.low_speed_window = window;
+        self
+    }
+
     /// 获取会话内镜像健康度追踪器句柄。
     #[must_use]
     pub fn health_tracker(&self) -> Arc<Mutex<MirrorHealthTracker>> {
         Arc::clone(&self.health_tracker)
+    }
+
+    /// 获取按需并发竞速缓存句柄。
+    #[must_use]
+    pub fn race_cache(&self) -> Arc<Mutex<MirrorRaceCache>> {
+        Arc::clone(&self.race_cache)
+    }
+
+    fn effective_region_hint(&self) -> LocalRegionHint {
+        self.region_hint_override
+            .unwrap_or_else(detect_local_region_hint)
+    }
+
+    fn has_active_proxy(&self) -> bool {
+        match self.profile.proxy.mode {
+            ProxyMode::Direct => false,
+            ProxyMode::Manual => !self.profile.proxy.manual.host.trim().is_empty(),
+            ProxyMode::Auto => self
+                .system_proxy_active_override
+                .unwrap_or_else(|| detect_system_proxy().has_any_proxy()),
+        }
     }
 
     /// 导出底层遵循代理配置的 `reqwest::blocking::Client`（供宿主资产下载器复用）。
@@ -575,6 +667,9 @@ impl MirrorHttpClient {
                 retry_count: 0,
             });
         }
+
+        // 若满足按需竞速条件且 6 小时缓存未命中，先做一次并发 64 KiB Range 竞速选出真实最快线路
+        self.maybe_auto_race_for_download(&parsed_origin, req.options.allow_mirror);
 
         let mut total_retries: u32 = 0;
 
@@ -1046,7 +1141,7 @@ impl MirrorHttpClient {
                         failure_traces.push(format_candidate_failure_trace(
                             &candidate, hop, &endpoint, &err,
                         ));
-                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                        if candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
@@ -1058,7 +1153,7 @@ impl MirrorHttpClient {
                         failure_traces.push(format_candidate_failure_trace(
                             &candidate, hop, &endpoint, &err,
                         ));
-                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                        if candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
@@ -1071,7 +1166,7 @@ impl MirrorHttpClient {
                         failure_traces.push(format_candidate_failure_trace(
                             &candidate, 0, &endpoint, &err,
                         ));
-                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                        if candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
@@ -1315,6 +1410,12 @@ impl MirrorHttpClient {
 
             let mut buf = [0u8; 32 * 1024];
             let mut since_persist: u64 = 0;
+            let low_speed_active = candidate.rule_id.is_some()
+                && candidate.allow_fallback
+                && self.low_speed_limit_bps > 0
+                && !self.low_speed_window.is_zero();
+            let mut speed_window_start = Instant::now();
+            let mut speed_window_bytes: u64 = 0;
 
             loop {
                 check_control_flags(cancel_flag, pause_flag)
@@ -1369,6 +1470,37 @@ impl MirrorHttpClient {
                             }
                         }
                         let _ = progress_tx.send((agg, candidate.mirror_name.clone()));
+                        if low_speed_active {
+                            speed_window_bytes = speed_window_bytes.saturating_add(n_u64);
+                            let elapsed = speed_window_start.elapsed();
+                            if elapsed >= self.low_speed_window {
+                                let elapsed_ms = elapsed.as_millis().max(1) as u64;
+                                let bps = speed_window_bytes.saturating_mul(1000) / elapsed_ms;
+                                if bps < self.low_speed_limit_bps {
+                                    let _ = file.flush();
+                                    {
+                                        let mut guard = meta_lock
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        guard.chunks[chunk_idx].downloaded = chunk_done;
+                                        let _ = persist_part_meta(meta_path, &guard);
+                                    }
+                                    return Err(CandidateAttemptError::Fatal {
+                                        err: Box::new(UpdaterError::network(
+                                            format!(
+                                                "mirror throughput too low ({bps} B/s < {} B/s), switching candidate",
+                                                self.low_speed_limit_bps
+                                            ),
+                                            None,
+                                        )),
+                                        hop,
+                                        endpoint: sanitize_url_for_diag(&current_url),
+                                    });
+                                }
+                                speed_window_start = Instant::now();
+                                speed_window_bytes = 0;
+                            }
+                        }
                     }
                     Err(io_err) => {
                         let _ = file.flush();
@@ -1492,7 +1624,7 @@ impl MirrorHttpClient {
                         failure_traces.push(format_candidate_failure_trace(
                             &candidate, hop, &endpoint, &err,
                         ));
-                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                        if candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
@@ -1504,7 +1636,7 @@ impl MirrorHttpClient {
                         failure_traces.push(format_candidate_failure_trace(
                             &candidate, hop, &endpoint, &err,
                         ));
-                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                        if candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
@@ -1517,7 +1649,7 @@ impl MirrorHttpClient {
                         failure_traces.push(format_candidate_failure_trace(
                             &candidate, 0, &endpoint, &err,
                         ));
-                        if candidate.rule_id.is_some() && candidate.allow_fallback {
+                        if candidate.allow_fallback {
                             last_err = Some(err);
                             break;
                         }
@@ -1769,6 +1901,11 @@ impl MirrorHttpClient {
                 if current_offset > 0 {
                     *resumed_from_part = true;
                 }
+                let low_speed_cfg = (candidate.rule_id.is_some()
+                    && candidate.allow_fallback
+                    && self.low_speed_limit_bps > 0
+                    && !self.low_speed_window.is_zero())
+                .then_some((self.low_speed_limit_bps, self.low_speed_window));
                 stream_response_to_file(
                     &mut resp,
                     &mut file,
@@ -1780,6 +1917,7 @@ impl MirrorHttpClient {
                     on_chunk,
                     hop,
                     &current_url,
+                    low_speed_cfg,
                 )?;
 
                 return Ok(CompletedPartTransfer {
@@ -1809,6 +1947,11 @@ impl MirrorHttpClient {
                     .open(part_path)
                     .map_err(|e| CandidateAttemptError::Control(Box::new(UpdaterError::Io(e))))?;
 
+                let low_speed_cfg = (candidate.rule_id.is_some()
+                    && candidate.allow_fallback
+                    && self.low_speed_limit_bps > 0
+                    && !self.low_speed_window.is_zero())
+                .then_some((self.low_speed_limit_bps, self.low_speed_window));
                 stream_response_to_file(
                     &mut resp,
                     &mut file,
@@ -1820,6 +1963,7 @@ impl MirrorHttpClient {
                     on_chunk,
                     hop,
                     &current_url,
+                    low_speed_cfg,
                 )?;
 
                 return Ok(CompletedPartTransfer {
@@ -1852,40 +1996,338 @@ impl MirrorHttpClient {
         })
     }
 
-    fn build_ordered_candidates(
+    /// 按需并发竞速测速：并发对所有匹配的健康镜像与直连原站发起 64 KiB `Range` 请求，
+    /// 同时验证 206 支持、首字节延迟与真实吞吐，并将排序结果写入 6 小时竞速缓存。
+    #[must_use]
+    pub fn race_candidates_for_url(
         &self,
         origin_url: &Url,
         allow_mirror: bool,
-    ) -> Vec<TransportCandidate> {
-        let mut candidates = Vec::new();
-        if allow_mirror {
-            let attempted = HashSet::new();
+    ) -> Vec<MirrorRaceMeasurement> {
+        if !allow_mirror || self.profile.mirror_routing_mode == MirrorRoutingMode::DirectOnly {
+            return Vec::new();
+        }
+
+        let attempted = HashSet::new();
+        let mirror_cands = {
             let tracker = self
                 .health_tracker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for cand in build_rewrite_candidates_with_health(
+            build_rewrite_candidates_with_health(
                 &self.profile.mirror_rules,
                 origin_url,
                 &attempted,
                 Some(&tracker),
-            ) {
-                candidates.push(TransportCandidate {
-                    target_url: cand.rewritten_url,
-                    rule_id: Some(cand.rule_id),
-                    mirror_name: Some(cand.rule_name),
-                    bypass_proxy: cand.bypass_proxy,
-                    allow_fallback: cand.fallback_to_origin,
-                });
-            }
+            )
+        };
+        if mirror_cands.is_empty() {
+            return Vec::new();
         }
-        candidates.push(TransportCandidate {
+
+        let mut pool: Vec<TransportCandidate> = mirror_cands
+            .into_iter()
+            .take(MAX_RACE_CANDIDATES.saturating_sub(1))
+            .map(|cand| TransportCandidate {
+                target_url: cand.rewritten_url,
+                rule_id: Some(cand.rule_id),
+                mirror_name: Some(cand.rule_name),
+                bypass_proxy: cand.bypass_proxy,
+                allow_fallback: cand.fallback_to_origin,
+            })
+            .collect();
+        pool.push(TransportCandidate {
             target_url: origin_url.clone(),
             rule_id: None,
             mirror_name: None,
             bypass_proxy: false,
             allow_fallback: false,
         });
+
+        let outcomes = Mutex::new(Vec::with_capacity(pool.len()));
+        std::thread::scope(|scope| {
+            for cand in &pool {
+                let outcomes_ref = &outcomes;
+                scope.spawn(move || {
+                    let measurement = self.race_single_candidate(origin_url, cand);
+                    outcomes_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(measurement);
+                });
+            }
+        });
+
+        let results = outcomes
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bucket = race_bucket_for_url(origin_url);
+        self.race_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(bucket, results.clone());
+        results
+    }
+
+    fn race_single_candidate(
+        &self,
+        origin_url: &Url,
+        candidate: &TransportCandidate,
+    ) -> MirrorRaceMeasurement {
+        let started = Instant::now();
+        let mirror_origin = candidate
+            .rule_id
+            .as_ref()
+            .map(|_| candidate.target_url.clone());
+        let mut current_url = candidate.target_url.clone();
+        let mut visited_urls: HashSet<String> = HashSet::new();
+        visited_urls.insert(current_url.as_str().to_string());
+        let range_header = format!("bytes=0-{}", DEFAULT_RACE_PROBE_BYTES.saturating_sub(1));
+        let race_timeout = Duration::from_secs(DEFAULT_RACE_TIMEOUT_SECS);
+
+        for _hop in 0..=MAX_PROBE_REDIRECTS {
+            let effective_bypass =
+                effective_bypass_proxy(candidate, mirror_origin.as_ref(), &current_url);
+            let client = self.select_client(&current_url, effective_bypass);
+            let mut req_builder = client
+                .request(Method::GET, current_url.clone())
+                .timeout(race_timeout);
+            if let Ok(val) = HeaderValue::from_str(&range_header) {
+                req_builder = req_builder.header(RANGE, val);
+            }
+            let Ok(mut resp) = req_builder.send() else {
+                return MirrorRaceMeasurement {
+                    rule_id: candidate.rule_id.clone(),
+                    reachable: false,
+                    ttfb_ms: None,
+                    throughput_bps: 0,
+                    supports_range: false,
+                    status_code: None,
+                };
+            };
+
+            let status = resp.status();
+            let status_u16 = status.as_u16();
+            if status.is_redirection() {
+                let Ok(resolved) = resolve_redirect_url(
+                    &current_url,
+                    status_u16,
+                    resp.headers(),
+                    &mut visited_urls,
+                ) else {
+                    break;
+                };
+                current_url = resolved;
+                continue;
+            }
+
+            let ttfb_ms = started.elapsed().as_millis() as u64;
+            if !status.is_success() {
+                return MirrorRaceMeasurement {
+                    rule_id: candidate.rule_id.clone(),
+                    reachable: false,
+                    ttfb_ms: Some(ttfb_ms),
+                    throughput_bps: 0,
+                    supports_range: false,
+                    status_code: Some(status_u16),
+                };
+            }
+
+            let mut bytes_read: u64 = 0;
+            let mut buf = [0u8; 16 * 1024];
+            while bytes_read < DEFAULT_RACE_PROBE_BYTES {
+                let remaining = (DEFAULT_RACE_PROBE_BYTES - bytes_read) as usize;
+                let to_read = buf.len().min(remaining);
+                match resp.read(&mut buf[..to_read]) {
+                    Ok(0) => break,
+                    Ok(n) => bytes_read = bytes_read.saturating_add(n as u64),
+                    Err(_) => {
+                        return MirrorRaceMeasurement {
+                            rule_id: candidate.rule_id.clone(),
+                            reachable: false,
+                            ttfb_ms: Some(ttfb_ms),
+                            throughput_bps: 0,
+                            supports_range: false,
+                            status_code: Some(status_u16),
+                        };
+                    }
+                }
+            }
+            let total_ms = started.elapsed().as_millis().max(1) as u64;
+            let throughput_bps = bytes_read.saturating_mul(1000) / total_ms;
+            let supports_range = status_u16 == 206;
+            let _ = origin_url;
+            return MirrorRaceMeasurement {
+                rule_id: candidate.rule_id.clone(),
+                reachable: true,
+                ttfb_ms: Some(ttfb_ms),
+                throughput_bps,
+                supports_range,
+                status_code: Some(status_u16),
+            };
+        }
+
+        MirrorRaceMeasurement {
+            rule_id: candidate.rule_id.clone(),
+            reachable: false,
+            ttfb_ms: None,
+            throughput_bps: 0,
+            supports_range: false,
+            status_code: None,
+        }
+    }
+
+    fn maybe_auto_race_for_download(&self, origin_url: &Url, allow_mirror: bool) {
+        if !allow_mirror
+            || !self.auto_race_enabled
+            || self.profile.mirror_routing_mode == MirrorRoutingMode::DirectOnly
+        {
+            return;
+        }
+        // 仅对公网 HTTPS 源触发自动按需竞速；明文 HTTP、本地回环及 `.invalid` 测试保留域不触发额外请求
+        if !origin_url.scheme().eq_ignore_ascii_case("https")
+            || origin_url.host_str().is_some_and(|h| {
+                is_loopback_host(h) || h.to_ascii_lowercase().ends_with(".invalid")
+            })
+        {
+            return;
+        }
+        let bucket = race_bucket_for_url(origin_url);
+        let has_fresh = self
+            .race_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&bucket)
+            .is_some();
+        if !has_fresh {
+            let _ = self.race_candidates_for_url(origin_url, allow_mirror);
+        }
+    }
+
+    fn build_ordered_candidates(
+        &self,
+        origin_url: &Url,
+        allow_mirror: bool,
+    ) -> Vec<TransportCandidate> {
+        let routing_mode = self.profile.mirror_routing_mode;
+        if !allow_mirror || routing_mode == MirrorRoutingMode::DirectOnly {
+            return vec![TransportCandidate {
+                target_url: origin_url.clone(),
+                rule_id: None,
+                mirror_name: None,
+                bypass_proxy: false,
+                allow_fallback: false,
+            }];
+        }
+
+        let attempted = HashSet::new();
+        let rewritten = {
+            let tracker = self
+                .health_tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            build_rewrite_candidates_with_health(
+                &self.profile.mirror_rules,
+                origin_url,
+                &attempted,
+                Some(&tracker),
+            )
+        };
+
+        let mut custom_mirrors: Vec<TransportCandidate> = Vec::new();
+        let mut builtin_mirrors: Vec<TransportCandidate> = Vec::new();
+        for cand in rewritten {
+            let tc = TransportCandidate {
+                target_url: cand.rewritten_url,
+                rule_id: Some(cand.rule_id),
+                mirror_name: Some(cand.rule_name),
+                bypass_proxy: cand.bypass_proxy,
+                allow_fallback: cand.fallback_to_origin,
+            };
+            if cand.is_builtin {
+                builtin_mirrors.push(tc);
+            } else {
+                custom_mirrors.push(tc);
+            }
+        }
+
+        // 检查是否存在未过期的按需竞速结果，优先按实测吞吐/延迟排序
+        let bucket = race_bucket_for_url(origin_url);
+        let cached_race = self
+            .race_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&bucket)
+            .map(|entry| (entry.ranked_ids.clone(), entry.origin_fast));
+
+        if let Some((ranked_ids, origin_fast)) = cached_race
+            && !ranked_ids.is_empty()
+        {
+            let mut all_pool: Vec<TransportCandidate> = Vec::new();
+            all_pool.extend(custom_mirrors);
+            all_pool.extend(builtin_mirrors);
+            all_pool.push(TransportCandidate {
+                target_url: origin_url.clone(),
+                rule_id: None,
+                mirror_name: None,
+                bypass_proxy: false,
+                allow_fallback: true,
+            });
+
+            let mut ordered: Vec<TransportCandidate> = Vec::with_capacity(all_pool.len());
+            for ranked_id in &ranked_ids {
+                if routing_mode == MirrorRoutingMode::MirrorFirst
+                    && ranked_id.is_none()
+                    && !origin_fast
+                {
+                    continue;
+                }
+                if let Some(pos) = all_pool.iter().position(|c| &c.rule_id == ranked_id) {
+                    ordered.push(all_pool.remove(pos));
+                }
+            }
+            // 将未参与竞速或降权候选按既有优先级追加在后，直连原站兜底
+            ordered.extend(all_pool);
+            // 最后一个候选不可继续回退
+            if let Some(last) = ordered.last_mut()
+                && last.rule_id.is_none()
+            {
+                last.allow_fallback = false;
+            }
+            return ordered;
+        }
+
+        // 无竞速缓存时：在 Auto 模式下依据代理活跃度与本地零隐私区域启发决定内置镜像与原站先后；
+        // 用户显式配置的自定义镜像始终保留在原站之前
+        let origin_first_for_builtins = match routing_mode {
+            MirrorRoutingMode::MirrorFirst => false,
+            MirrorRoutingMode::DirectOnly => true,
+            MirrorRoutingMode::Auto => {
+                self.has_active_proxy() || self.effective_region_hint() == LocalRegionHint::Global
+            }
+        };
+
+        let mut candidates = Vec::with_capacity(custom_mirrors.len() + builtin_mirrors.len() + 1);
+        candidates.extend(custom_mirrors);
+        if origin_first_for_builtins {
+            candidates.push(TransportCandidate {
+                target_url: origin_url.clone(),
+                rule_id: None,
+                mirror_name: None,
+                bypass_proxy: false,
+                allow_fallback: !builtin_mirrors.is_empty(),
+            });
+            candidates.extend(builtin_mirrors);
+        } else {
+            candidates.extend(builtin_mirrors);
+            candidates.push(TransportCandidate {
+                target_url: origin_url.clone(),
+                rule_id: None,
+                mirror_name: None,
+                bypass_proxy: false,
+                allow_fallback: false,
+            });
+        }
         candidates
     }
 
@@ -1926,7 +2368,7 @@ impl MirrorHttpClient {
                     failure_traces.push(format_candidate_failure_trace(
                         &candidate, hop, &endpoint, &err,
                     ));
-                    if candidate.rule_id.is_some() && candidate.allow_fallback {
+                    if candidate.allow_fallback {
                         last_err = Some(err);
                         continue;
                     }
@@ -2312,6 +2754,20 @@ enum CandidateAttemptError {
     Control(Box<UpdaterError>),
 }
 
+fn race_bucket_for_url(origin: &Url) -> String {
+    let host = origin.host_str().unwrap_or_default().to_ascii_lowercase();
+    if matches!(
+        host.as_str(),
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    ) {
+        String::from("github-release")
+    } else if host == "raw.githubusercontent.com" {
+        String::from("github-raw")
+    } else {
+        host
+    }
+}
+
 fn effective_bypass_proxy(
     candidate: &TransportCandidate,
     mirror_origin: Option<&Url>,
@@ -2463,9 +2919,12 @@ fn stream_response_to_file(
     on_chunk: &mut Option<DownloadChunkCallback<'_>>,
     hop: usize,
     current_url: &Url,
+    low_speed_breaker: Option<(u64, Duration)>,
 ) -> Result<(), CandidateAttemptError> {
     let mut buf = [0u8; 32 * 1024];
     let mut downloaded = initial_offset;
+    let mut speed_window_start = Instant::now();
+    let mut speed_window_bytes: u64 = 0;
     loop {
         check_control_flags(cancel_flag, pause_flag)
             .map_err(|e| CandidateAttemptError::Control(Box::new(e)))?;
@@ -2478,9 +2937,33 @@ fn stream_response_to_file(
             Ok(n) => {
                 file.write_all(&buf[..n])
                     .map_err(|e| CandidateAttemptError::Control(Box::new(UpdaterError::Io(e))))?;
-                downloaded = downloaded.saturating_add(n as u64);
+                let n_u64 = n as u64;
+                downloaded = downloaded.saturating_add(n_u64);
                 if let Some(cb) = on_chunk.as_mut() {
                     cb(downloaded, total_bytes, mirror_name);
+                }
+                if let Some((limit_bps, window)) = low_speed_breaker {
+                    speed_window_bytes = speed_window_bytes.saturating_add(n_u64);
+                    let elapsed = speed_window_start.elapsed();
+                    if elapsed >= window {
+                        let elapsed_ms = elapsed.as_millis().max(1) as u64;
+                        let bps = speed_window_bytes.saturating_mul(1000) / elapsed_ms;
+                        if bps < limit_bps {
+                            let _ = file.flush();
+                            return Err(CandidateAttemptError::Fatal {
+                                err: Box::new(UpdaterError::network(
+                                    format!(
+                                        "mirror throughput too low ({bps} B/s < {limit_bps} B/s), switching candidate"
+                                    ),
+                                    None,
+                                )),
+                                hop,
+                                endpoint: sanitize_url_for_diag(current_url),
+                            });
+                        }
+                        speed_window_start = Instant::now();
+                        speed_window_bytes = 0;
+                    }
                 }
             }
             Err(io_err) => {
@@ -4357,6 +4840,285 @@ Connection: close
         assert_eq!(resp.sha256, expected_sha);
         assert_eq!(fs::read(&dest).unwrap(), payload);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn region_and_proxy_routing_orders_origin_vs_builtin_mirrors_and_respects_modes() {
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        let origin =
+            Url::parse("https://github.com/org/repo/releases/download/v1.0.0/app.zip").unwrap();
+
+        // 1. Auto + Global + 无代理 -> 原站优先，失败时允许回退内置镜像
+        let global_client = MirrorHttpClient::new(profile.clone(), "unbound-updater-test/0.1")
+            .unwrap()
+            .with_region_hint(LocalRegionHint::Global)
+            .with_system_proxy_active(false);
+        let global_cands = global_client.build_ordered_candidates(&origin, true);
+        assert!(global_cands[0].rule_id.is_none());
+        assert!(global_cands[0].allow_fallback);
+        assert_eq!(global_cands.len(), 6); // origin + 5 builtins
+
+        // 2. Auto + ChinaMainland + 无代理 -> 内置镜像优先（HK Direct 第一），原站兜底
+        let cn_client = MirrorHttpClient::new(profile.clone(), "unbound-updater-test/0.1")
+            .unwrap()
+            .with_region_hint(LocalRegionHint::ChinaMainland)
+            .with_system_proxy_active(false);
+        let cn_cands = cn_client.build_ordered_candidates(&origin, true);
+        assert_eq!(
+            cn_cands[0].rule_id.as_deref(),
+            Some("builtin-github-gh-proxy-hk")
+        );
+        assert!(cn_cands.last().unwrap().rule_id.is_none());
+
+        // 3. Auto + ChinaMainland + 系统代理活跃 -> 原站优先（走代理），内置镜像兜底
+        let mut auto_proxy_profile = profile.clone();
+        auto_proxy_profile.proxy.mode = ProxyMode::Auto;
+        let cn_proxy_client = MirrorHttpClient::new(auto_proxy_profile, "unbound-updater-test/0.1")
+            .unwrap()
+            .with_region_hint(LocalRegionHint::ChinaMainland)
+            .with_system_proxy_active(true);
+        let cn_proxy_cands = cn_proxy_client.build_ordered_candidates(&origin, true);
+        assert!(cn_proxy_cands[0].rule_id.is_none());
+        assert!(cn_proxy_cands[0].allow_fallback);
+
+        // 4. DirectOnly -> 仅原站，不走任何镜像
+        let mut direct_profile = profile.clone();
+        direct_profile.mirror_routing_mode = MirrorRoutingMode::DirectOnly;
+        let direct_client = MirrorHttpClient::new(direct_profile, "unbound-updater-test/0.1")
+            .unwrap()
+            .with_region_hint(LocalRegionHint::ChinaMainland)
+            .with_system_proxy_active(false);
+        let direct_cands = direct_client.build_ordered_candidates(&origin, true);
+        assert_eq!(direct_cands.len(), 1);
+        assert!(direct_cands[0].rule_id.is_none());
+
+        // 5. MirrorFirst + Global -> 仍然镜像优先
+        let mut mf_profile = profile;
+        mf_profile.mirror_routing_mode = MirrorRoutingMode::MirrorFirst;
+        let mf_client = MirrorHttpClient::new(mf_profile, "unbound-updater-test/0.1")
+            .unwrap()
+            .with_region_hint(LocalRegionHint::Global)
+            .with_system_proxy_active(false);
+        let mf_cands = mf_client.build_ordered_candidates(&origin, true);
+        assert_eq!(
+            mf_cands[0].rule_id.as_deref(),
+            Some("builtin-github-gh-proxy-hk")
+        );
+    }
+
+    fn spawn_test_range_server(
+        expected_reqs: usize,
+        delay: Duration,
+        payload: Vec<u8>,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            for _ in 0..expected_reqs {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&req_buf[..n]);
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
+                let range_line = req_text
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"));
+                if let Some(rl) = range_line
+                    && let Some((_, val)) = rl.split_once(':')
+                    && let Some(bytes_spec) = val.trim().strip_prefix("bytes=")
+                {
+                    let total = payload.len();
+                    let (start_s, end_s) = bytes_spec.split_once('-').unwrap_or(("0", ""));
+                    let start = start_s.trim().parse::<usize>().unwrap_or(0).min(total);
+                    let end = if end_s.trim().is_empty() {
+                        total.saturating_sub(1)
+                    } else {
+                        end_s
+                            .trim()
+                            .parse::<usize>()
+                            .unwrap_or(total.saturating_sub(1))
+                            .min(total.saturating_sub(1))
+                    };
+                    let slice = &payload[start..=end];
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        slice.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(slice);
+                } else {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&payload);
+                }
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn concurrent_race_probe_selects_faster_range_mirror_and_caches_order() {
+        let payload = vec![b'R'; 128 * 1024];
+
+        // 原站延迟 450ms（超过 400ms 直连快速阈值）
+        let (origin_base, origin_handle) =
+            spawn_test_range_server(1, Duration::from_millis(450), payload.clone());
+        // 慢镜像延迟 300ms
+        let (slow_base, slow_handle) =
+            spawn_test_range_server(1, Duration::from_millis(300), payload.clone());
+        // 快镜像无延迟（1 次竞速 + 1 次实际下载）
+        let (fast_base, fast_handle) = spawn_test_range_server(2, Duration::ZERO, payload.clone());
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        profile.mirror_rules = vec![
+            UrlMirrorRule {
+                id: String::from("slow-mirror"),
+                name: String::from("Slow Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![String::from("127.0.0.1")],
+                target: slow_base,
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+            UrlMirrorRule {
+                id: String::from("fast-mirror"),
+                name: String::from("Fast Mirror"),
+                enabled: true,
+                mode: MirrorRuleMode::HostReplace,
+                match_patterns: vec![String::from("127.0.0.1")],
+                target: fast_base,
+                priority: 20,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: false,
+            },
+        ];
+
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1").unwrap();
+        let origin_url = Url::parse(&format!("{origin_base}/release.bin")).unwrap();
+
+        let measurements = client.race_candidates_for_url(&origin_url, true);
+        assert_eq!(measurements.len(), 3);
+        assert!(measurements.iter().all(|m| m.reachable && m.supports_range));
+
+        // 竞速后，原本 priority=20 的 fast-mirror 应自动升至第 1 位
+        let ordered = client.build_ordered_candidates(&origin_url, true);
+        assert_eq!(ordered[0].rule_id.as_deref(), Some("fast-mirror"));
+
+        // 发起实际 GET 请求应直接命中 fast-mirror
+        let resp = client
+            .get_bytes(
+                origin_url.as_str(),
+                &MirrorRequestOptions::public_read_only(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(resp.active_mirror_name.as_deref(), Some("Fast Mirror"));
+        assert_eq!(resp.bytes.len(), payload.len());
+
+        let _ = fast_handle.join();
+        let _ = slow_handle.join();
+        let _ = origin_handle.join();
+    }
+
+    #[test]
+    fn low_speed_circuit_breaker_fails_over_to_fast_fallback_without_corrupting_file() {
+        let payload: Vec<u8> = (0..(128 * 1024))
+            .map(|i| ((i * 29 + 11) % 251) as u8)
+            .collect();
+        let expected_sha = sha256_hex(&payload);
+
+        // 极慢主镜像：每次只发 1 KiB 后休眠 120ms（~8 KB/s），触发低速熔断
+        let slow_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow_addr = slow_listener.local_addr().unwrap();
+        let slow_payload = payload.clone();
+        let slow_handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = slow_listener.accept() {
+                let mut req_buf = [0u8; 2048];
+                let _ = stream.read(&mut req_buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    slow_payload.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                for chunk in slow_payload.chunks(1024) {
+                    if stream.write_all(chunk).is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    thread::sleep(Duration::from_millis(120));
+                }
+            }
+        });
+
+        // 快速原站：支持 206 Range 断点续传
+        let (origin_base, origin_handle) =
+            spawn_test_range_server(1, Duration::ZERO, payload.clone());
+
+        let mut profile = SharedNetworkProfile::default();
+        profile.proxy.mode = ProxyMode::Direct;
+        profile.mirror_rules = vec![UrlMirrorRule {
+            id: String::from("throttled-mirror"),
+            name: String::from("Throttled Mirror"),
+            enabled: true,
+            mode: MirrorRuleMode::HostReplace,
+            match_patterns: vec![String::from("127.0.0.1")],
+            target: format!("http://{slow_addr}"),
+            priority: 10,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        }];
+
+        // 设置低速熔断：低于 500 KiB/s 持续 150ms 即切走
+        let client = MirrorHttpClient::new(profile, "unbound-updater-test/0.1")
+            .unwrap()
+            .with_low_speed_breaker(500 * 1024, Duration::from_millis(150));
+
+        let dir = unique_temp_dir("low-speed-failover");
+        let dest = dir.join("artifact.bin");
+        let mut req = ResumableDownloadRequest::public_read_only(dest).with_max_connections(1);
+        req.expected_sha256 = Some(expected_sha.clone());
+        req.retry_policy.max_retries = 0;
+
+        let resp = client
+            .download_to_file_resumable(&format!("{origin_base}/artifact.bin"), &req, None)
+            .unwrap();
+        assert_eq!(resp.sha256, expected_sha);
+        assert_eq!(resp.total_bytes, payload.len() as u64);
+        assert!(
+            resp.active_mirror_name.is_none(),
+            "should have failed over to fast origin"
+        );
+        // 慢镜像应已被健康追踪器降权
+        assert_eq!(
+            client
+                .health_tracker()
+                .lock()
+                .unwrap()
+                .health_tier("throttled-mirror"),
+            crate::network::mirror::MirrorHealthTier::Demoted
+        );
+
+        let _ = origin_handle.join();
+        let _ = slow_handle.join();
         let _ = fs::remove_dir_all(&dir);
     }
 }

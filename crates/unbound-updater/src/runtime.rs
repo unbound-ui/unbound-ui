@@ -44,6 +44,7 @@ use crate::network::{
     ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
     MirrorRequestOptions, MirrorRuleMode, NetworkProfileMode, NetworkProfileStore, ProxyAuth,
     ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule, detect_system_proxy,
+    shared_mirror_race_cache,
 };
 use crate::progress::{ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot};
 
@@ -807,7 +808,8 @@ impl UpdaterBackend for DefaultUpdaterBackend {
         profile: &SharedNetworkProfile,
         user_agent: &str,
     ) -> UpdaterResult<Arc<dyn ArtifactFetcher>> {
-        let client = MirrorHttpClient::new(profile.clone(), user_agent)?;
+        let client = MirrorHttpClient::new(profile.clone(), user_agent)?
+            .with_race_cache(shared_mirror_race_cache());
         Ok(Arc::new(MirrorArtifactFetcher::new(client)))
     }
 
