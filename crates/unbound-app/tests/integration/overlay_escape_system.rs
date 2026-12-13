@@ -25,14 +25,14 @@ use unbound_widgets::address_bar::{
     BreadcrumbDropdownItem, address_bar_breadcrumb_dropdown_overlay_key,
     address_bar_dropdown_overlay_key, address_bar_sub_node, compute_layout,
 };
-use unbound_widgets::{
-    InputDropdownFooter, InputDropdownShortcutItem, TextInputEvent,
-    input_dropdown_shortcut_popover_key,
-};
 use unbound_widgets::context_menu::ContextClose;
 use unbound_widgets::overlay::OverlayLayerKind;
 use unbound_widgets::{
     ButtonDesc, ContextMenuState, MenuDesc, MenuItem, Placement, SelectDesc, TextInputDesc,
+};
+use unbound_widgets::{
+    InputDropdownFooter, InputDropdownShortcutItem, TextInputEvent,
+    input_dropdown_shortcut_popover_key,
 };
 
 #[test]

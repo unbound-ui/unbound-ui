@@ -124,7 +124,8 @@ fn settings_search_multi_term_and_positive_negative_and_truncation() {
         Some("appearance.surface_style")
     );
 
-    let shuangpin_and = SettingsSearchIndex::search(&registry, "waiguan anqrcelt", Locale::ZhCn, 10);
+    let shuangpin_and =
+        SettingsSearchIndex::search(&registry, "waiguan anqrcelt", Locale::ZhCn, 10);
     assert_eq!(
         shuangpin_and.first().map(|h| h.item_id.as_str()),
         Some("appearance.security_policy")

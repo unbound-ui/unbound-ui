@@ -168,7 +168,10 @@ fn breadcrumb_dropdown_ime_empty_preedit_and_cancel_paths() {
     );
     assert!(pre.changed);
     assert!(state.is_breadcrumb_dropdown_search_open());
-    assert_eq!(state.breadcrumb_dropdown_search_core.preedit(), Some((0, 3)));
+    assert_eq!(
+        state.breadcrumb_dropdown_search_core.preedit(),
+        Some((0, 3))
+    );
 
     let cancel = state.handle_text_event(&desc, &TextInputEvent::ImeCancel);
     assert!(cancel.changed);
@@ -450,8 +453,8 @@ fn breadcrumb_dropdown_footer_and_edit_footer_bidirectional_isolation() {
 
     // 2. 同时配置两个 Footer，但将 breadcrumb_dropdown_footer 设为 visible=false：
     //    仅隐藏面包屑 Footer，编辑态 Footer 仍保持有效。
-    let desc_bdd_hidden = sample_desc()
-        .with_breadcrumb_dropdown_footer(sample_bdd_footer().with_visible(false));
+    let desc_bdd_hidden =
+        sample_desc().with_breadcrumb_dropdown_footer(sample_bdd_footer().with_visible(false));
     let mut state2 = AddressBarState::new();
     state2.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Segment(2));
     let bdd_hidden = layout
@@ -560,13 +563,21 @@ fn menu_typeahead_polyphone_cycling_across_all_six_shuangpin_schemes() {
         assert_eq!(state.typeahead(&desc, zh_key), Some(0), "{scheme:?} zh #1");
         assert_eq!(state.typeahead(&desc, zh_key), Some(1), "{scheme:?} zh #2");
         assert_eq!(state.typeahead(&desc, zh_key), Some(3), "{scheme:?} zh #3");
-        assert_eq!(state.typeahead(&desc, zh_key), Some(0), "{scheme:?} zh wrap");
+        assert_eq!(
+            state.typeahead(&desc, zh_key),
+            Some(0),
+            "{scheme:?} zh wrap"
+        );
 
         // ch 声母键应在 "重命名"(1, chong) <-> "长按提示"(3, chang) 间循环回绕。
         state.highlighted = None;
         assert_eq!(state.typeahead(&desc, ch_key), Some(1), "{scheme:?} ch #1");
         assert_eq!(state.typeahead(&desc, ch_key), Some(3), "{scheme:?} ch #2");
-        assert_eq!(state.typeahead(&desc, ch_key), Some(1), "{scheme:?} ch wrap");
+        assert_eq!(
+            state.typeahead(&desc, ch_key),
+            Some(1),
+            "{scheme:?} ch wrap"
+        );
 
         // sh 声母键命中 "设置项"(2)。
         state.highlighted = None;
@@ -617,12 +628,16 @@ fn shortcut_bar_global_all_six_shuangpin_multi_term_and_symbol_boundaries() {
         prev_epoch = cur_epoch;
 
         assert_eq!(
-            mgr.filter(surface_code).first().map(|e| e.action_id.as_str()),
+            mgr.filter(surface_code)
+                .first()
+                .map(|e| e.action_id.as_str()),
             Some("surface.material"),
             "scheme {scheme:?} should immediately match surface.material via {surface_code}"
         );
         assert_eq!(
-            mgr.filter(policy_code).first().map(|e| e.action_id.as_str()),
+            mgr.filter(policy_code)
+                .first()
+                .map(|e| e.action_id.as_str()),
             Some("security.policy"),
             "scheme {scheme:?} should immediately match security.policy via {policy_code}"
         );

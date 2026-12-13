@@ -782,7 +782,11 @@ fn shortcut_bar_filter_supports_pinyin_all_shuangpin_separators_fuzzy_and_global
     // 空查询与纯空白查询应按原顺序返回全部条目，且明细为 None
     let all_with_outcomes = mgr.filter_with_outcomes("   ", SearchConfig::new());
     assert_eq!(all_with_outcomes.len(), 4);
-    assert!(all_with_outcomes.iter().all(|(_, outcome)| outcome.is_none()));
+    assert!(
+        all_with_outcomes
+            .iter()
+            .all(|(_, outcome)| outcome.is_none())
+    );
 
     // 英文组合键与上下文子串匹配
     let chord_hits = mgr.filter("ctrl+s");

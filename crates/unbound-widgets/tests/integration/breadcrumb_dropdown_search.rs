@@ -94,10 +94,15 @@ fn breadcrumb_dropdown_search_is_hidden_by_default_and_footer_is_decoupled_from_
     assert!(state.update_dropdown_hover(&desc, kb_rect.center(), 1010));
     assert!(state.breadcrumb_dropdown_shortcut_popover.open);
     assert!(!state.dropdown_shortcut_popover.open);
-    assert!(state.owns_popup_point(
-        &desc,
-        state.breadcrumb_dropdown_shortcut_popover.popover_rect.center()
-    ));
+    assert!(
+        state.owns_popup_point(
+            &desc,
+            state
+                .breadcrumb_dropdown_shortcut_popover
+                .popover_rect
+                .center()
+        )
+    );
 
     let out = emit_address_bar_chrome(77, &desc, &state, ControlState::default());
     assert_eq!(out.overlays.len(), 2);
@@ -189,7 +194,10 @@ fn typing_char_ime_preedit_and_ctrl_f_open_search_box_with_active_text_input_mod
     );
     assert!(preedit_out.changed);
     assert!(state.is_breadcrumb_dropdown_search_open());
-    assert_eq!(state.breadcrumb_dropdown_search_core.preedit(), Some((0, 3)));
+    assert_eq!(
+        state.breadcrumb_dropdown_search_core.preedit(),
+        Some((0, 3))
+    );
     // IME 组合态下按 Enter 绝不提交条目。
     assert!(!state.handle_key(&desc, KeyChord::named("Enter")));
     assert!(state.is_breadcrumb_dropdown_open());

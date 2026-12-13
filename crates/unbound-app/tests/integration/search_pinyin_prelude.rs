@@ -55,7 +55,10 @@ fn prelude_reexports_search_engine_and_highlight_spans() {
     );
     assert_eq!(spans.len(), 2);
     assert_eq!(spans[0].color, SpanColor::Token(Token::ACCENT));
-    assert_eq!(spans[0].background, Some(SpanColor::Token(Token::PRIMARY_SOFT)));
+    assert_eq!(
+        spans[0].background,
+        Some(SpanColor::Token(Token::PRIMARY_SOFT))
+    );
     assert_eq!(&"微软雅黑"[spans[0].range.clone()], "微软");
     assert_eq!(spans[1].color, SpanColor::Token(Token::ON_SURFACE));
     assert_eq!(&"微软雅黑"[spans[1].range.clone()], "雅黑");
@@ -82,7 +85,10 @@ fn prelude_global_pinyin_switch_bumps_epoch_and_invalidates_search_cache() {
 
     // 1. 以默认小鹤双拼初始化并填充 SearchCache。
     set_global_pinyin_config(PinyinConfig::new());
-    assert_eq!(global_pinyin_config().shuangpin_scheme, ShuangpinScheme::Xiaohe);
+    assert_eq!(
+        global_pinyin_config().shuangpin_scheme,
+        ShuangpinScheme::Xiaohe
+    );
     assert_eq!(global_shuangpin_scheme(), ShuangpinScheme::Xiaohe);
 
     let cfg = SearchConfig::new();
@@ -102,7 +108,10 @@ fn prelude_global_pinyin_switch_bumps_epoch_and_invalidates_search_cache() {
     let epoch_after = global_pinyin_epoch();
 
     assert!(epoch_after > epoch_before);
-    assert_eq!(global_pinyin_config().shuangpin_scheme, ShuangpinScheme::Microsoft);
+    assert_eq!(
+        global_pinyin_config().shuangpin_scheme,
+        ShuangpinScheme::Microsoft
+    );
     assert!(!cache.is_valid("wwrr", &cfg));
     assert!(cache.get("wwrr", &cfg).is_none());
 

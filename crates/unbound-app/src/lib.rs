@@ -19738,8 +19738,7 @@ impl<A: Application> AppRuntime<A> {
         }
         // 同步关闭对应运行时托管 `AddressBar` 二级快捷气泡或下拉关联的悬停状态。
         for bar in &mut self.active_address_bars {
-            let bdd_key =
-                unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key);
+            let bdd_key = unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key);
             if unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key) == node
                 || unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key) == node
             {

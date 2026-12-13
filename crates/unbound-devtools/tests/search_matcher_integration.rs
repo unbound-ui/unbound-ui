@@ -252,14 +252,7 @@ fn dom_tree_search_supports_english_pinyin_shuangpin_initials_and_empty_query() 
             Some("材质球_PBR"),
             Some("shader.pipeline"),
         ),
-        make_dom_node(
-            3,
-            Some(1),
-            "Label",
-            "FrameCounter",
-            None,
-            Some("perf.fps"),
-        ),
+        make_dom_node(3, Some(1), "Label", "FrameCounter", None, Some("perf.fps")),
     ];
 
     let mut state = DevToolsState::new();
@@ -272,7 +265,11 @@ fn dom_tree_search_supports_english_pinyin_shuangpin_initials_and_empty_query() 
     // 英文关键词、语义 ID 与 `#key` 均正常命中并保留祖先链。
     for query in ["FrameCounter", "perf.fps", "#3"] {
         state.search_query = query.to_owned();
-        assert_eq!(state.matching_node_indices(&nodes), vec![2], "query={query}");
+        assert_eq!(
+            state.matching_node_indices(&nodes),
+            vec![2],
+            "query={query}"
+        );
         assert_eq!(
             state.visible_tree_row_indices(&nodes),
             vec![0, 2],
@@ -283,7 +280,11 @@ fn dom_tree_search_supports_english_pinyin_shuangpin_initials_and_empty_query() 
     // 中文全拼、简拼首字母与小鹤双拼命中节点 2（同时保留根节点 0 作为祖先）。
     for query in ["zhuoseqi", "zsqgx", "voseqi", "cdviqq"] {
         state.search_query = query.to_owned();
-        assert_eq!(state.matching_node_indices(&nodes), vec![1], "query={query}");
+        assert_eq!(
+            state.matching_node_indices(&nodes),
+            vec![1],
+            "query={query}"
+        );
         assert_eq!(
             state.visible_tree_row_indices(&nodes),
             vec![0, 1],
@@ -343,9 +344,7 @@ fn style_filter_supports_english_pinyin_shuangpin_initials_and_empty_query() {
     state.style_filter.clear();
     let full_height = compute_detail_content_height(&snapshot, &state);
     state.style_filter = "   ".to_owned();
-    assert!(
-        (compute_detail_content_height(&snapshot, &state) - full_height).abs() < f32::EPSILON
-    );
+    assert!((compute_detail_content_height(&snapshot, &state) - full_height).abs() < f32::EPSILON);
 
     // 无关查询过滤掉全部 3 个分组，仅剩基础高度。
     state.style_filter = "zzz_unmatched_999".to_owned();
@@ -356,7 +355,14 @@ fn style_filter_supports_english_pinyin_shuangpin_initials_and_empty_query() {
     );
 
     // 英文属性名、中文分组全拼、首字母、小鹤双拼及属性值全拼均精确命中 1 个分组。
-    for query in ["background", "zhuoseqi", "zsqgx", "cdviqq", "gaoguang", "ismkmk"] {
+    for query in [
+        "background",
+        "zhuoseqi",
+        "zsqgx",
+        "cdviqq",
+        "gaoguang",
+        "ismkmk",
+    ] {
         state.style_filter = query.to_owned();
         let h = compute_detail_content_height(&snapshot, &state);
         assert!(

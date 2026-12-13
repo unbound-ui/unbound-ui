@@ -56,7 +56,10 @@ fn facade_reexports_search_engine_and_highlight_spans() {
     );
     assert_eq!(spans.len(), 2);
     assert_eq!(spans[0].color, SpanColor::Token(Token::ACCENT));
-    assert_eq!(spans[0].background, Some(SpanColor::Token(Token::PRIMARY_SOFT)));
+    assert_eq!(
+        spans[0].background,
+        Some(SpanColor::Token(Token::PRIMARY_SOFT))
+    );
     assert_eq!(&"材质球渲染"[spans[0].range.clone()], "材质");
     assert_eq!(spans[1].color, SpanColor::Token(Token::ON_SURFACE));
     assert_eq!(&"材质球渲染"[spans[1].range.clone()], "球渲染");
@@ -83,7 +86,10 @@ fn facade_global_pinyin_switch_bumps_epoch_and_invalidates_search_cache() {
 
     // 1. 显式初始化为小鹤双拼默认配置并写入跟随全局配置的 SearchCache。
     set_global_pinyin_config(PinyinConfig::new());
-    assert_eq!(global_pinyin_config().shuangpin_scheme, ShuangpinScheme::Xiaohe);
+    assert_eq!(
+        global_pinyin_config().shuangpin_scheme,
+        ShuangpinScheme::Xiaohe
+    );
     assert_eq!(global_shuangpin_scheme(), ShuangpinScheme::Xiaohe);
 
     let cfg = SearchConfig::new();
@@ -104,7 +110,10 @@ fn facade_global_pinyin_switch_bumps_epoch_and_invalidates_search_cache() {
     let epoch_after = global_pinyin_epoch();
 
     assert!(epoch_after > epoch_before);
-    assert_eq!(global_pinyin_config().shuangpin_scheme, ShuangpinScheme::Ziguang);
+    assert_eq!(
+        global_pinyin_config().shuangpin_scheme,
+        ShuangpinScheme::Ziguang
+    );
     assert!(!cache.is_valid("cdvi", &cfg));
     assert!(cache.get("cdvi", &cfg).is_none());
 

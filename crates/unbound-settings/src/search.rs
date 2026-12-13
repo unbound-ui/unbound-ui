@@ -378,15 +378,11 @@ mod tests {
             (ShuangpinScheme::SmartAbc, "bzmwclai"),
         ] {
             let cfg = SearchConfig::new().with_shuangpin_scheme(scheme);
-            let hits = SettingsSearchIndex::search_with_config(
-                &registry,
-                code,
-                Locale::ZhCn,
-                10,
-                cfg,
-            );
+            let hits =
+                SettingsSearchIndex::search_with_config(&registry, code, Locale::ZhCn, 10, cfg);
             assert!(
-                hits.first().is_some_and(|h| h.item_id == "appearance.surface_style"),
+                hits.first()
+                    .is_some_and(|h| h.item_id == "appearance.surface_style"),
                 "scheme {scheme:?} code `{code}` must rank appearance.surface_style first, got: {hits:?}"
             );
         }
@@ -401,15 +397,11 @@ mod tests {
             (ShuangpinScheme::SmartAbc, "ojqpcelt"),
         ] {
             let cfg = SearchConfig::new().with_shuangpin_scheme(scheme);
-            let hits = SettingsSearchIndex::search_with_config(
-                &registry,
-                code,
-                Locale::ZhCn,
-                10,
-                cfg,
-            );
+            let hits =
+                SettingsSearchIndex::search_with_config(&registry, code, Locale::ZhCn, 10, cfg);
             assert!(
-                hits.first().is_some_and(|h| h.item_id == "appearance.security_policy"),
+                hits.first()
+                    .is_some_and(|h| h.item_id == "appearance.security_policy"),
                 "scheme {scheme:?} code `{code}` must rank appearance.security_policy first, got: {hits:?}"
             );
         }

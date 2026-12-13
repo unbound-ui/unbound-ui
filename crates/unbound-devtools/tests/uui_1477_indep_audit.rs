@@ -262,20 +262,43 @@ fn devtools_four_panels_all_six_shuangpin_schemes_switch_immediately() {
 
         // 1. DOM 树：新方案立即命中对应节点并拒绝旧方案。
         state.search_query = surface_code.to_owned();
-        assert_eq!(state.matching_node_indices(&nodes), vec![1], "{scheme:?} DOM surface");
+        assert_eq!(
+            state.matching_node_indices(&nodes),
+            vec![1],
+            "{scheme:?} DOM surface"
+        );
         state.search_query = policy_code.to_owned();
-        assert_eq!(state.matching_node_indices(&nodes), vec![2], "{scheme:?} DOM policy");
+        assert_eq!(
+            state.matching_node_indices(&nodes),
+            vec![2],
+            "{scheme:?} DOM policy"
+        );
         state.search_query = stale_code.to_owned();
-        assert!(state.matching_node_indices(&nodes).is_empty(), "{scheme:?} DOM stale");
+        assert!(
+            state.matching_node_indices(&nodes).is_empty(),
+            "{scheme:?} DOM stale"
+        );
 
         // 2. 控制台：新方案立即命中并拒绝旧方案。
         state.console_search_query = surface_code.to_owned();
-        assert!(state.console_matches_entry(&entry_surface), "{scheme:?} console surface");
-        assert!(!state.console_matches_entry(&entry_policy), "{scheme:?} console surface excl");
+        assert!(
+            state.console_matches_entry(&entry_surface),
+            "{scheme:?} console surface"
+        );
+        assert!(
+            !state.console_matches_entry(&entry_policy),
+            "{scheme:?} console surface excl"
+        );
         state.console_search_query = policy_code.to_owned();
-        assert!(state.console_matches_entry(&entry_policy), "{scheme:?} console policy");
+        assert!(
+            state.console_matches_entry(&entry_policy),
+            "{scheme:?} console policy"
+        );
         state.console_search_query = stale_code.to_owned();
-        assert!(!state.console_matches_entry(&entry_surface), "{scheme:?} console stale");
+        assert!(
+            !state.console_matches_entry(&entry_surface),
+            "{scheme:?} console stale"
+        );
 
         // 3. 样式检查器：新方案高度高于空态，旧方案回落至空态高度。
         state.active_panel = DevToolsPanel::Elements;
@@ -301,13 +324,25 @@ fn devtools_four_panels_all_six_shuangpin_schemes_switch_immediately() {
         state.active_panel = DevToolsPanel::Vram;
         state.vram.search_query = surface_code.to_owned();
         let rows_surface = resolve_vram_visible_rows(&vram_snapshot, &state);
-        assert!(rows_surface.contains(&VramVisibleRowKind::Resource(301)), "{scheme:?} vram 301");
-        assert!(!rows_surface.contains(&VramVisibleRowKind::Resource(302)), "{scheme:?} vram !302");
+        assert!(
+            rows_surface.contains(&VramVisibleRowKind::Resource(301)),
+            "{scheme:?} vram 301"
+        );
+        assert!(
+            !rows_surface.contains(&VramVisibleRowKind::Resource(302)),
+            "{scheme:?} vram !302"
+        );
 
         state.vram.search_query = policy_code.to_owned();
         let rows_policy = resolve_vram_visible_rows(&vram_snapshot, &state);
-        assert!(rows_policy.contains(&VramVisibleRowKind::Resource(302)), "{scheme:?} vram 302");
-        assert!(!rows_policy.contains(&VramVisibleRowKind::Resource(301)), "{scheme:?} vram !301");
+        assert!(
+            rows_policy.contains(&VramVisibleRowKind::Resource(302)),
+            "{scheme:?} vram 302"
+        );
+        assert!(
+            !rows_policy.contains(&VramVisibleRowKind::Resource(301)),
+            "{scheme:?} vram !301"
+        );
 
         state.vram.search_query = stale_code.to_owned();
         let rows_stale = resolve_vram_visible_rows(&vram_snapshot, &state);
@@ -355,7 +390,9 @@ fn devtools_four_panels_multi_term_and_positive_and_negative() {
     assert!(single_h > empty_h && single_h < full_h);
 
     state.style_filter = "bmcz strict-mode".to_owned();
-    assert!((compute_detail_content_height(&style_snapshot, &state) - empty_h).abs() < f32::EPSILON);
+    assert!(
+        (compute_detail_content_height(&style_snapshot, &state) - empty_h).abs() < f32::EPSILON
+    );
 
     // 4. VRAM 面板多词 AND：中文首字母 + 格式正向命中 301；跨资源组合词不命中。
     state.active_panel = DevToolsPanel::Vram;
@@ -399,7 +436,10 @@ fn devtools_four_panels_special_symbols_and_whitespace_boundaries() {
         assert!(state.console_matches_entry(&entry));
 
         state.style_filter = ws.to_owned();
-        assert!((compute_detail_content_height(&style_snapshot, &state) - full_style_h).abs() < f32::EPSILON);
+        assert!(
+            (compute_detail_content_height(&style_snapshot, &state) - full_style_h).abs()
+                < f32::EPSILON
+        );
 
         state.vram.search_query = ws.to_owned();
         let rows = resolve_vram_visible_rows(&vram_snapshot, &state);
@@ -416,7 +456,10 @@ fn devtools_four_panels_special_symbols_and_whitespace_boundaries() {
         assert!(!state.console_matches_entry(&entry));
 
         state.style_filter = sym.to_owned();
-        assert!((compute_detail_content_height(&style_snapshot, &state) - empty_style_h).abs() < f32::EPSILON);
+        assert!(
+            (compute_detail_content_height(&style_snapshot, &state) - empty_style_h).abs()
+                < f32::EPSILON
+        );
 
         state.vram.search_query = sym.to_owned();
         let rows = resolve_vram_visible_rows(&vram_snapshot, &state);
