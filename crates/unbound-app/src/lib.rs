@@ -1152,6 +1152,22 @@ impl AnimationDemandTracker {
     const fn discrete_wake_in(&self) -> Option<Duration> {
         self.discrete_after
     }
+
+    const fn has_any(&self) -> bool {
+        self.continuous || self.target_fps.is_some() || self.discrete_after.is_some()
+    }
+
+    fn merge_from(&mut self, other: &Self) {
+        if other.continuous {
+            self.continuous = true;
+        }
+        if let Some(fps) = other.target_fps {
+            self.target_fps = Some(self.target_fps.map_or(fps, |prev| prev.max(fps)));
+        }
+        if let Some(delay) = other.discrete_after {
+            self.discrete_after = Some(self.discrete_after.map_or(delay, |prev| prev.min(delay)));
+        }
+    }
 }
 
 /// 应用词汇表中的键盘按键。
@@ -7914,8 +7930,7 @@ impl<'a> ViewBuilder<'a> {
         }
 
         let impure_before = self.capture_impure_snapshot();
-        let saved_has_icon_anim = self.has_active_icon_animations.get();
-        self.has_active_icon_animations.set(false);
+        let saved_animation_demand = std::mem::take(&mut *self.animation_demand.borrow_mut());
         let saved_camera_override = self.canvas_camera_override.take();
         let saved_devtools_inset = self.devtools_top_inset_hint.take();
 
@@ -7935,9 +7950,16 @@ impl<'a> ViewBuilder<'a> {
             .widget_state
             .borrow_mut()
             .end_touch_capture(state_touch_start);
-        let subtree_has_icon_anim = self.has_active_icon_animations.get();
-        self.has_active_icon_animations
-            .set(saved_has_icon_anim || subtree_has_icon_anim);
+        let subtree_animation_demand = std::mem::replace(
+            &mut *self.animation_demand.borrow_mut(),
+            saved_animation_demand,
+        );
+        let subtree_has_animation_demand = subtree_animation_demand.has_any();
+        if subtree_has_animation_demand {
+            self.animation_demand
+                .borrow_mut()
+                .merge_from(&subtree_animation_demand);
+        }
         let camera_mutated = self.canvas_camera_override.is_some();
         if !camera_mutated {
             self.canvas_camera_override = saved_camera_override;
@@ -7949,7 +7971,7 @@ impl<'a> ViewBuilder<'a> {
 
         let impure_after = self.capture_impure_snapshot();
         let is_impure = impure_before != impure_after
-            || subtree_has_icon_anim
+            || subtree_has_animation_demand
             || camera_mutated
             || devtools_inset_mutated
             || self.parent != saved_parent;
