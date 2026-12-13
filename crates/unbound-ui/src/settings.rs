@@ -457,10 +457,10 @@ impl SettingsCanvasView {
             Token::DIVIDER,
         );
 
-        // 对齐 Win11 设置侧栏：导航区左右内边距 4px，标题与搜索框额外左右内缩 12px（距左 16px，与图标左缘对齐）。
-        let nav_pad = 4.0;
+        // 侧栏统一消费 `SETTINGS_SIDEBAR_PADDING_X`（12px 左右对称内边距），标题与搜索框零额外水平内缩。
+        let nav_pad = typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
         let nav_w = (rect.size.x - nav_pad * 2.0).max(0.0);
-        let header_pad = nav_pad + 12.0;
+        let header_pad = nav_pad;
         let header_w = (rect.size.x - header_pad * 2.0).max(0.0);
         let mut y = rect.origin.y + 16.0;
 

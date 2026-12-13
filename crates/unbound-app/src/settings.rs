@@ -3,7 +3,7 @@
 //!
 //! 提供符合 Windows 11 设计语言的自包含设置卡片，内置：
 //! 1. 恒定 57px 文本左内边距（无图标）或 16px 图标槽 + 22px 间距（带图标）；
-//! 2. 连续添加多行时自动插入 1px 细线分隔线（`DividerDesc::rule()`），
+//! 2. 连续添加多行时自动插入 1px 细线分隔线（`DividerDesc::settings_card_rule()`），
 //!    彻底消除调用方手工计算键值或追加分隔线的样板代码；
 //! 3. 下拉选择框弹出浮层（ComboBox Popup Overlay）与行尾溢出菜单（Overflow Menu）的确定性键派生及组合基元。
 
@@ -257,18 +257,10 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         }
     }
 
-    /// 发射单条 1px 水平分隔线（折叠展开体内使用深色 `Token::CARD_BORDER`，常规卡片使用 `DividerDesc::rule()`）。
+    /// 发射单条 1px 水平分隔线（常规多行设置卡与折叠展开体统一使用 `SETTINGS_CARD_DIVIDER` + `Line` + `NO_AA`）。
     fn emit_row_divider(&mut self, div_key: u64) -> NodeId {
-        if self.in_expander {
-            let mut sep_desc = RawNodeDesc::container()
-                .width(Dim::percent(100.0))
-                .height(Dim::px(1.0))
-                .fill_token(u32::from(unbound_theme::Token::CARD_BORDER.raw()));
-            sep_desc.flex_shrink = 0.0;
-            self.view.container(div_key, sep_desc, |_| {})
-        } else {
-            self.view.divider(div_key, DividerDesc::rule())
-        }
+        self.view
+            .divider(div_key, DividerDesc::settings_card_rule())
     }
 
     /// 若此前已添加过行，则自动插入一条 1px 分隔线并递增计数。
@@ -764,7 +756,7 @@ impl<'a, 'b> core::ops::DerefMut for SettingsCard<'a, 'b> {
 /// `SettingsExpander` 展开体内部子行声明式构建器。
 ///
 /// 由框架封闭管理全部 Win11 24H2 展开体几何契约：
-/// - 头部下方与相邻子行之间自动插入全宽 `1px` 水平分隔线（`DividerDesc::rule()`）；
+/// - 头部下方与相邻子行之间自动插入全宽 `1px` 水平分隔线（`DividerDesc::settings_card_rule()`）；
 /// - 全部子行统一左缩进 **`59px`**（`SETTINGS_ROW_TEXT_INSET`）与头卡标题严格齐平；
 /// - 右侧子控件统一对齐 **`45px`** 双基线（`SETTINGS_TRAILING_EXPANDER_INSET`，较独立卡左移 `28px`）；
 /// - 标准子行最小高度 **`50px`**（`SETTINGS_EXPANDER_ITEM_HEIGHT`），支持任意声明式子控件（开关、下拉框、滑块、按钮、属性表等）。
@@ -1529,11 +1521,12 @@ impl<'a> ViewBuilder<'a> {
         build_nav_items: impl FnOnce(&mut Self),
     ) -> NodeId {
         let title_str = title.into();
+        let pad_x = unbound_theme::typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
         let mut pane_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
             .height(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::ltrb(4.0, 16.0, 4.0, 16.0))
+            .padding(unbound_abi::Edges::ltrb(pad_x, 16.0, pad_x, 16.0))
             .gap(10.0);
         pane_desc.min_width = Dim::px(0.0);
         pane_desc.min_height = Dim::px(0.0);
@@ -1819,12 +1812,17 @@ impl<'a> ViewBuilder<'a> {
         } else {
             unbound_theme::Token::CARD_BORDER
         };
-        // 外层仅作透明纵列容器并保持 1px 独立间隙，彻底消除头/体双层背景叠加与白色分隔线。
+        // 外层单一容器仅承载 1px 描边（无填充，走 `border_only` / `PrimType::Stroke` 路径）与 `[4,4,4,4]` 圆角，
+        // 开启 `NodeFlags::CLIP` 裁切头/体背景；布局层自动按 `border_width = 1.0` 将子容器内缩至外框内缘，
+        // 避免与子容器半透明薄纱发生双层叠加失真并消除头/体双边框 3px 暗带。
         let mut card_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(0.0))
-            .gap(1.0);
+            .gap(0.0)
+            .border(u32::from(card_border_token.raw()), 1.0)
+            .flags(NodeFlags::CLIP);
+        card_desc.radius = [card_radius; 4];
         card_desc.flex_shrink = 0.0;
         let body_inner_key = mix_key(key, 0xe49a_b0d7);
         let body_clip_key = mix_key(key, 0xe49a_c119);
@@ -1903,10 +1901,11 @@ impl<'a> ViewBuilder<'a> {
             header_desc.min_width = Dim::px(0.0);
             header_desc.min_height = Dim::px(min_height);
             header_desc.flex_shrink = 0.0;
+            let inner_radius = (card_radius - 1.0).max(0.0);
             header_desc.radius = if show_body {
-                [card_radius, card_radius, 0.0, 0.0]
+                [inner_radius, inner_radius, 0.0, 0.0]
             } else {
-                [card_radius, card_radius, card_radius, card_radius]
+                [inner_radius; 4]
             };
             let header_bg_token = if is_pressed {
                 unbound_theme::Token::PRESSED
@@ -1915,9 +1914,7 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 unbound_theme::Token::CARD_BG
             };
-            header_desc = header_desc
-                .fill_token(u32::from(header_bg_token.raw()))
-                .border(u32::from(card_border_token.raw()), 1.0);
+            header_desc = header_desc.fill_token(u32::from(header_bg_token.raw()));
 
             let mut icon_layout = RawNodeDesc::container();
             icon_layout.width = Dim::px(geo::SETTINGS_ROW_ICON_SLOT_WIDTH);
@@ -2016,15 +2013,17 @@ impl<'a> ViewBuilder<'a> {
             });
 
             if show_body {
+                let header_divider_key = mix_key(key, 0xe49a_d170);
+                ui.divider(header_divider_key, DividerDesc::settings_card_rule());
+
                 let mut clip_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
                     .padding(unbound_abi::Edges::all(0.0))
                     .gap(0.0)
                     .fill_token(u32::from(unbound_theme::Token::EXPANDER_CONTENT_BG.raw()))
-                    .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0)
                     .flags(NodeFlags::CLIP);
-                clip_desc.radius = [0.0, 0.0, card_radius, card_radius];
+                clip_desc.radius = [0.0, 0.0, inner_radius, inner_radius];
                 clip_desc.flex_shrink = 0.0;
                 if anim_progress < 0.999 && measured_height > 1.0 {
                     clip_desc.height = Dim::px((measured_height * anim_progress).max(1.0));
@@ -2749,13 +2748,46 @@ mod tests {
             0
         );
 
-        // 6. SettingsExpander：68px 头卡 + 展开体子行统一 59px 左缩进 / 45px 右双基线 / 50px 最小高 + 自动全宽 1px 分隔线
+        // 6. SettingsExpander：单一外框 [4,4,4,4] + 1px 描边 + CLIP + 唯一 1px 头体分隔线 + 68px 头卡 + 50px 子行
+        let exp_outer = rt
+            .world
+            .get(
+                rt.world
+                    .find_key(mix_key(EXPANDER_KEY, 0xe49a_ca2d))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(exp_outer.desc.fill, 0);
+        assert_eq!(exp_outer.desc.radius, [4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(exp_outer.desc.border_width, 1.0);
+        assert_eq!(exp_outer.desc.gap_row, 0.0);
+        assert_ne!(exp_outer.desc.flags & NodeFlags::CLIP.bits(), 0);
+
         let exp_header = rt
             .world
             .get(rt.world.find_key(EXPANDER_KEY).unwrap())
             .unwrap();
         assert_eq!(exp_header.desc.min_height, Dim::px(68.0));
-        assert_eq!(exp_header.desc.radius, [4.0, 4.0, 0.0, 0.0]);
+        assert_eq!(exp_header.desc.border_width, 0.0);
+        assert_eq!(exp_header.desc.radius, [3.0, 3.0, 0.0, 0.0]);
+
+        let exp_body_clip = rt
+            .world
+            .get(
+                rt.world
+                    .find_key(mix_key(EXPANDER_KEY, 0xe49a_c119))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(exp_body_clip.desc.border_width, 0.0);
+        assert_eq!(exp_body_clip.desc.radius, [0.0, 0.0, 3.0, 3.0]);
+
+        assert!(
+            rt.world
+                .find_key(mix_key(EXPANDER_KEY, 0xe49a_d170))
+                .is_some(),
+            "expander must insert a single 1px header-body divider"
+        );
 
         let exp_row1 = rt.world.get(rt.world.find_key(EXP_ROW_1).unwrap()).unwrap();
         assert_eq!(exp_row1.desc.padding.left, 59.0);
@@ -2878,6 +2910,261 @@ mod tests {
         assert_eq!(
             rt.app().actions,
             vec![TestAction::Source, TestAction::Probe, TestAction::Target]
+        );
+    }
+
+    #[test]
+    fn settings_card_divider_sidebar_padding_and_compact_expander_single_frame() {
+        const SIDEBAR_KEY: u64 = 500;
+        const MULTI_CARD_KEY: u64 = 510;
+        const ROW_A_KEY: u64 = 511;
+        const ROW_B_KEY: u64 = 512;
+        const COMPACT_EXP_KEY: u64 = 520;
+        const COMPACT_ROW_1: u64 = 521;
+        const COMPACT_ROW_2: u64 = 522;
+
+        struct TestApp;
+        impl Application for TestApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.row_start(1, 0.0, |root| {
+                    root.settings_sidebar_pane(SIDEBAR_KEY, "Settings", |_| {}, |_| {});
+                    root.settings_page(2, |page| {
+                        page.section(3, "General", |sec| {
+                            sec.card_surface(MULTI_CARD_KEY, |card| {
+                                card.row(ROW_A_KEY, "Row A", "", |_, _| {});
+                                card.row(ROW_B_KEY, "Row B", "", |_, _| {});
+                            });
+                        });
+                        page.view.settings_expander_compact(
+                            COMPACT_EXP_KEY,
+                            None,
+                            "Compact Expander",
+                            "Subtitle",
+                            true,
+                            |card| {
+                                card.row(COMPACT_ROW_1, "Sub 1", "", |_, _| {});
+                                card.row(COMPACT_ROW_2, "Sub 2", "", |_, _| {});
+                            },
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(TestApp, Vec2::new(1000.0, 700.0));
+        rt.frame(0.0);
+
+        // 1. 侧栏对称消费 SETTINGS_SIDEBAR_PADDING_X = 12.0px
+        let sb = rt
+            .world
+            .get(rt.world.find_key(SIDEBAR_KEY).unwrap())
+            .unwrap();
+        let expected_pad = unbound_theme::typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
+        assert_eq!(sb.desc.padding.left, expected_pad);
+        assert_eq!(sb.desc.padding.right, expected_pad);
+
+        // 2. 常规多行 SettingsCard 与 Compact Expander 均发射 SETTINGS_CARD_DIVIDER + Line + NO_AA
+        for (label, div_key) in [
+            ("multi-row card", mix_key(ROW_B_KEY, 0xd171de)),
+            (
+                "compact expander header seam",
+                mix_key(COMPACT_EXP_KEY, 0xe49a_d170),
+            ),
+            (
+                "compact expander child seam",
+                mix_key(COMPACT_ROW_2, 0xd171de),
+            ),
+        ] {
+            assert!(
+                rt.world.find_key(div_key).is_some(),
+                "{label} divider node missing"
+            );
+        }
+        let settings_lines: Vec<_> = rt
+            .host_primitives()
+            .iter()
+            .filter(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::Line
+                    && p.fill_token_or_uv
+                        == u32::from(unbound_theme::Token::SETTINGS_CARD_DIVIDER.raw())
+            })
+            .collect();
+        assert_eq!(
+            settings_lines.len(),
+            3,
+            "expected 3 SETTINGS_CARD_DIVIDER Line primitives (multi-row + header seam + child seam)"
+        );
+        for line in settings_lines {
+            assert_ne!(
+                ((line.prim_type_and_flags >> 16) as u16)
+                    & unbound_gpu::data::PrimFlags::NO_AA.bits(),
+                0,
+                "SETTINGS_CARD_DIVIDER line must carry PrimFlags::NO_AA"
+            );
+        }
+
+        // 3. 通用 DividerDesc::rule() 仍保持 Token::DIVIDER 且不设 NO_AA
+        let generic = DividerDesc::rule();
+        assert_eq!(generic.rule_token, None);
+        assert!(!generic.no_aa);
+
+        // 4. Compact Expander 同样收口为单外框
+        let outer = rt
+            .world
+            .get(
+                rt.world
+                    .find_key(mix_key(COMPACT_EXP_KEY, 0xe49a_ca2d))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(outer.desc.fill, 0);
+        assert_eq!(outer.desc.radius, [4.0, 4.0, 4.0, 4.0]);
+        assert_eq!(outer.desc.border_width, 1.0);
+        assert_eq!(outer.desc.gap_row, 0.0);
+        assert_ne!(outer.desc.flags & NodeFlags::CLIP.bits(), 0);
+        let header = rt
+            .world
+            .get(rt.world.find_key(COMPACT_EXP_KEY).unwrap())
+            .unwrap();
+        assert_eq!(header.desc.border_width, 0.0);
+        let body_clip = rt
+            .world
+            .get(
+                rt.world
+                    .find_key(mix_key(COMPACT_EXP_KEY, 0xe49a_c119))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(body_clip.desc.border_width, 0.0);
+    }
+
+    #[test]
+    fn settings_expander_hover_zero_size_delta_border_only_outer_and_hover_border() {
+        const EXP_KEY: u64 = 0x9020_0001;
+        const SUB_ROW_KEY: u64 = 0x9020_0002;
+
+        struct HoverExpanderApp;
+        impl Application for HoverExpanderApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_expander(
+                    EXP_KEY,
+                    Some(FluentIcon::Settings),
+                    "Display",
+                    "Brightness and night light",
+                    true,
+                    |card| {
+                        card.row(SUB_ROW_KEY, "Night light", "", |_, _| {});
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(HoverExpanderApp, Vec2::new(640.0, 360.0));
+        let _ = rt.frame(0.0);
+
+        let outer_key = mix_key(EXP_KEY, 0xe49a_ca2d);
+        let body_clip_key = mix_key(EXP_KEY, 0xe49a_c119);
+
+        let idle_outer_rect = rt.widget_rect(outer_key).expect("outer rect");
+        let idle_header_rect = rt.widget_rect(EXP_KEY).expect("header rect");
+        let idle_body_rect = rt.widget_rect(body_clip_key).expect("body rect");
+
+        // 1. 静态态外框无填充仅 1px 描边（走 PrimType::Stroke），避免与子容器半透明薄纱双层叠加。
+        let outer_idle = rt.world.get(rt.world.find_key(outer_key).unwrap()).unwrap();
+        assert_eq!(outer_idle.desc.fill, 0);
+        assert_eq!(
+            outer_idle.desc.border_color,
+            u32::from(unbound_theme::Token::CARD_BORDER.raw())
+        );
+        assert_eq!(outer_idle.desc.border_width, 1.0);
+        assert_eq!(outer_idle.desc.radius, [4.0, 4.0, 4.0, 4.0]);
+        assert_ne!(outer_idle.desc.flags & NodeFlags::CLIP.bits(), 0);
+
+        let idle_outer_stroke = rt
+            .host_primitives()
+            .iter()
+            .find(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::Stroke
+                    && (p.size[0] - idle_outer_rect.size.x).abs() < 0.5
+                    && (p.size[1] - idle_outer_rect.size.y).abs() < 0.5
+            })
+            .expect("outer expander frame must emit border-only PrimType::Stroke");
+        assert_eq!(idle_outer_stroke.fill_token_or_uv, 0);
+        assert_eq!(
+            idle_outer_stroke.border_token_or_tex,
+            u32::from(unbound_theme::Token::CARD_BORDER.raw())
+        );
+
+        // 子容器内缩于 1px 外框内缘，且头/体采用同心内圆角避免覆盖 1px 描边。
+        assert!((idle_header_rect.origin.x - (idle_outer_rect.origin.x + 1.0)).abs() < 0.5);
+        assert!((idle_header_rect.origin.y - (idle_outer_rect.origin.y + 1.0)).abs() < 0.5);
+        assert!((idle_header_rect.size.x - (idle_outer_rect.size.x - 2.0)).abs() < 0.5);
+        assert!((idle_body_rect.origin.x - (idle_outer_rect.origin.x + 1.0)).abs() < 0.5);
+        assert!((idle_body_rect.size.x - (idle_outer_rect.size.x - 2.0)).abs() < 0.5);
+
+        // 2. 悬停在头部卡片：物理尺寸严格 0x0px 零扩缩，外框仍无填充且描边切换为 CARD_BORDER_HOVER，
+        //    展开体底色保持 EXPANDER_CONTENT_BG 不受头卡悬停染亮。
+        let _ = rt.pointer_move(idle_header_rect.center());
+        let _ = rt.frame(0.016);
+
+        let hover_outer_rect = rt.widget_rect(outer_key).expect("hovered outer rect");
+        let hover_header_rect = rt.widget_rect(EXP_KEY).expect("hovered header rect");
+        assert_eq!(idle_outer_rect.size, hover_outer_rect.size);
+        assert_eq!(idle_header_rect.size, hover_header_rect.size);
+
+        let outer_hover = rt.world.get(rt.world.find_key(outer_key).unwrap()).unwrap();
+        assert_eq!(outer_hover.desc.fill, 0);
+        assert_eq!(
+            outer_hover.desc.border_color,
+            u32::from(unbound_theme::Token::CARD_BORDER_HOVER.raw())
+        );
+        let header_hover = rt.world.get(rt.world.find_key(EXP_KEY).unwrap()).unwrap();
+        assert_eq!(
+            header_hover.desc.fill,
+            u32::from(unbound_theme::Token::HOVER.raw())
+        );
+        let body_hover = rt
+            .world
+            .get(rt.world.find_key(body_clip_key).unwrap())
+            .unwrap();
+        assert_eq!(
+            body_hover.desc.fill,
+            u32::from(unbound_theme::Token::EXPANDER_CONTENT_BG.raw())
+        );
+
+        let hover_outer_stroke = rt
+            .host_primitives()
+            .iter()
+            .find(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::Stroke
+                    && (p.size[0] - hover_outer_rect.size.x).abs() < 0.5
+                    && (p.size[1] - hover_outer_rect.size.y).abs() < 0.5
+            })
+            .expect("hovered outer expander frame must emit border-only PrimType::Stroke");
+        assert_eq!(hover_outer_stroke.fill_token_or_uv, 0);
+        assert_eq!(
+            hover_outer_stroke.border_token_or_tex,
+            u32::from(unbound_theme::Token::CARD_BORDER_HOVER.raw())
         );
     }
 }

@@ -299,14 +299,17 @@ fn semantic_settings_containers_produce_exact_phase1_coordinates_and_dividers() 
         divider_rect.size.y,
         geo::SETTINGS_EXPANDER_DIVIDER_THICKNESS
     );
-    let divider_node = rt
-        .world()
-        .get(rt.world().find_key(divider_key).unwrap())
-        .unwrap();
-    assert_eq!(
-        divider_node.desc.fill,
-        u32::from(unbound_theme::Token::CARD_BORDER.raw()),
-        "expander child row divider must use dark CARD_BORDER rather than white DIVIDER"
+    let has_crisp_settings_divider = rt.host_primitives().iter().any(|prim| {
+        prim.prim_type() == unbound_gpu::data::PrimType::Line
+            && prim.fill_token_or_uv == u32::from(unbound_theme::Token::SETTINGS_CARD_DIVIDER.raw())
+            && (((prim.prim_type_and_flags >> 16) as u16)
+                & unbound_gpu::data::PrimFlags::NO_AA.bits())
+                != 0
+            && (prim.local_pos[1] - divider_rect.origin.y).abs() <= 1.0
+    });
+    assert!(
+        has_crisp_settings_divider,
+        "expander child row divider must emit PrimType::Line + PrimFlags::NO_AA + Token::SETTINGS_CARD_DIVIDER"
     );
     assert!(
         (row2_rect.origin.y - row1_rect.max().y - geo::SETTINGS_EXPANDER_DIVIDER_THICKNESS).abs()
