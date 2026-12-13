@@ -586,9 +586,8 @@ impl ViewMemoCache {
 
         let title_bar_slot_shields =
             if mark.title_bar_slot_shields_len < self.capture.title_bar_slot_shields.len() {
-                let mut shields = self.capture.title_bar_slot_shields
-                    [mark.title_bar_slot_shields_len..]
-                    .to_vec();
+                let mut shields =
+                    self.capture.title_bar_slot_shields[mark.title_bar_slot_shields_len..].to_vec();
                 shields.sort_unstable();
                 shields.dedup();
                 shields

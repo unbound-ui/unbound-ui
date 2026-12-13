@@ -778,11 +778,8 @@ impl Semantics {
         if self.root != root {
             self.reset(root);
         }
-        if !self.nodes.contains_key(&root) {
-            self.nodes.insert(
-                root,
-                A11yNode::new(Role::Window, String::new(), Rect::ZERO),
-            );
+        if let std::collections::hash_map::Entry::Vacant(e) = self.nodes.entry(root) {
+            e.insert(A11yNode::new(Role::Window, String::new(), Rect::ZERO));
             self.dirty.insert(root);
         }
         self.frame_seen.clear();
@@ -1846,7 +1843,9 @@ mod tests {
         s.set_children(1, &[2, 3]);
         assert!(!s.end_frame());
 
-        let initial = s.take_update().expect("initial frame must emit full snapshot");
+        let initial = s
+            .take_update()
+            .expect("initial frame must emit full snapshot");
         assert!(initial.tree.is_some());
         assert_eq!(initial.nodes.len(), 3);
         assert!(s.is_initialized());

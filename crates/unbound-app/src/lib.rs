@@ -7841,12 +7841,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// `memo` 的非泛型类型擦除内核，避免多处闭包调用点触发单态化膨胀。
-    fn memo_dyn(
-        &mut self,
-        key: u64,
-        generation: u64,
-        build: &mut dyn FnMut(&mut Self),
-    ) -> bool {
+    fn memo_dyn(&mut self, key: u64, generation: u64, build: &mut dyn FnMut(&mut Self)) -> bool {
         let mut effective_memo_key = self.scoped_key(key);
         if effective_memo_key == 0 || effective_memo_key == ROOT {
             effective_memo_key = mix_key(
@@ -7965,13 +7960,13 @@ impl<'a> ViewBuilder<'a> {
             return false;
         }
 
-        let root_nodes = self
-            .declared_children
-            .get(&saved_parent)
-            .map_or_else(Vec::new, |children| {
-                let start = saved_root_children_len.min(children.len());
-                children[start..].to_vec()
-            });
+        let root_nodes =
+            self.declared_children
+                .get(&saved_parent)
+                .map_or_else(Vec::new, |children| {
+                    let start = saved_root_children_len.min(children.len());
+                    children[start..].to_vec()
+                });
         let pending_start = saved_pending_len.min(self.pending.len());
         let pending_widgets = self.pending[pending_start..].to_vec();
         let regions_start = saved_semantic_regions_len.min(self.semantic_regions.len());
