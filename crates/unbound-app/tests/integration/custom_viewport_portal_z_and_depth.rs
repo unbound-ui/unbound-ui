@@ -26,7 +26,9 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayKind;
 use unbound_widgets::primitive::surface;
-use unbound_widgets::{ButtonDesc, CONTROL_LAYER, CustomViewportDesc, IconDrawCommand, WidgetOutput};
+use unbound_widgets::{
+    ButtonDesc, CONTROL_LAYER, CustomViewportDesc, IconDrawCommand, WidgetOutput,
+};
 
 /// 读取指定节点键在当前帧场景中的全部图元最小/最大绘制深度与图元数量。
 fn node_prim_z_range<A: Application>(rt: &AppRuntime<A>, key: u64) -> (u16, u16, usize) {
@@ -41,8 +43,16 @@ fn node_prim_z_range<A: Application>(rt: &AppRuntime<A>, key: u64) -> (u16, u16,
         !prims.is_empty(),
         "node {key:#x} must emit at least one primitive"
     );
-    let min_z = prims.iter().map(|p| p.depth_u16()).min().expect("non-empty");
-    let max_z = prims.iter().map(|p| p.depth_u16()).max().expect("non-empty");
+    let min_z = prims
+        .iter()
+        .map(|p| p.depth_u16())
+        .min()
+        .expect("non-empty");
+    let max_z = prims
+        .iter()
+        .map(|p| p.depth_u16())
+        .max()
+        .expect("non-empty");
     (min_z, max_z, prims.len())
 }
 
@@ -198,14 +208,9 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
                                         IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(1),
                                     )],
                                     hit: Some(
-                                        HitRegion::new(
-                                            emit_ctx.key,
-                                            CONTROL_LAYER,
-                                            1,
-                                            main_rect,
-                                        )
-                                        .with_shape(Shape::Rect)
-                                        .with_cursor(CursorKind::Pointer),
+                                        HitRegion::new(emit_ctx.key, CONTROL_LAYER, 1, main_rect)
+                                            .with_shape(Shape::Rect)
+                                            .with_cursor(CursorKind::Pointer),
                                     ),
                                     sub_hits: vec![
                                         HitRegion::new(
@@ -216,7 +221,8 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
                                         )
                                         .with_shape(Shape::Rect)
                                         .with_cursor(CursorKind::Pointer),
-                                    ],
+                                    ]
+                                    .into(),
                                     ..Default::default()
                                 }
                             },
@@ -242,7 +248,8 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
                                     PORTAL_LAYER,
                                     2,
                                     raw_sub_rect,
-                                )],
+                                )]
+                                .into(),
                                 ..Default::default()
                             },
                         );
@@ -318,7 +325,10 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
     let raw_left = Vec2::new(raw_bounds.origin.x + 24.0, raw_bounds.center().y);
     let vp_blank = Vec2::new(450.0, 320.0);
 
-    assert_eq!(rt.router().pick(btn_center).map(|r| r.node), Some(HUD_BTN_KEY));
+    assert_eq!(
+        rt.router().pick(btn_center).map(|r| r.node),
+        Some(HUD_BTN_KEY)
+    );
     assert_eq!(
         rt.router().pick(custom_left).map(|r| r.node),
         Some(HUD_CUSTOM_KEY)
@@ -327,7 +337,10 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
         rt.router().pick(custom_sub_center).map(|r| r.node),
         Some(HUD_CUSTOM_SUB_HIT_KEY)
     );
-    assert_eq!(rt.router().pick(raw_left).map(|r| r.node), Some(HUD_RAW_KEY));
+    assert_eq!(
+        rt.router().pick(raw_left).map(|r| r.node),
+        Some(HUD_RAW_KEY)
+    );
     assert_eq!(
         rt.router().pick(vp_blank).map(|r| r.node),
         Some(VIEWPORT_KEY)
