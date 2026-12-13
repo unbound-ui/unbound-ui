@@ -1097,6 +1097,24 @@ impl TreeViewState {
         true
     }
 
+    /// 由外部状态模型同步单个节点的展开/折叠态，并在节点已可见时启动箭头旋转过渡。
+    ///
+    /// - 若当前展开态与 `expanded` 一致，直接返回 `false`，绝不打断或重置正在进行的箭头补间；
+    /// - 仅当写入前该节点已存在于当前扁平化行列表中时才启动 `chevron_animations`，避免冷初始化
+    ///   或新展开揭示的子节点触发误动画；
+    /// - 不发射 [`TreeViewEvent`]，也不调用 [`Self::rebuild`]，便于调用方批量同步后统一重建。
+    pub fn sync_expanded_animated(&mut self, occurrence_key: u64, expanded: bool) -> bool {
+        if self.tree.is_expanded(occurrence_key) == expanded {
+            return false;
+        }
+        let existed = self.row(occurrence_key).is_some();
+        self.tree.set_expanded(occurrence_key, expanded);
+        if existed {
+            self.start_chevron_animation(occurrence_key, expanded);
+        }
+        true
+    }
+
     /// 为指定节点启动或中途反相展开/折叠箭头旋转过渡（仅记录活跃过渡节点）。
     fn start_chevron_animation(&mut self, occurrence_key: u64, expanded: bool) {
         let target = if expanded {

@@ -49,9 +49,9 @@ use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult};
 use crate::window_host_core::{
     ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
     WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
-    register_viewport_pass_factory, resolve_composite_alpha, resolve_initial_backdrop_extension,
-    sync_os_scale, translate_app_key, translate_modifiers, translate_pointer_button,
-    translate_tray_context_key, window_instance_extensions,
+    register_viewport_pass_factory, resolve_composite_alpha, resolve_frame_anim_dt,
+    resolve_initial_backdrop_extension, sync_os_scale, translate_app_key, translate_modifiers,
+    translate_pointer_button, translate_tray_context_key, window_instance_extensions,
 };
 use crate::window_runner::TrayMenuWindowSurface;
 use crate::{
@@ -7498,8 +7498,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.runtime
             .set_window_screen_origin((client_screen.x, client_screen.y), id);
         let now = Instant::now();
-        let raw_dt = (now - ctx.last_frame).as_secs_f32();
-        let dt = raw_dt.min(0.1);
+        let raw_dt = now.saturating_duration_since(ctx.last_frame).as_secs_f32();
+        let dt = resolve_frame_anim_dt(raw_dt, ctx.pacer.animating());
         ctx.last_frame = now;
 
         let settled = state.poll_resize(now);

@@ -57,6 +57,28 @@ impl crate::AppWaker for SignalWaker {
     }
 }
 
+/// 计算本帧传入 `tick_with_clock` 的动画推进时长（秒）。
+///
+/// 窗口处于连续动画态（`was_animating == true`）时沿用 `0.1s` 上限防止卡顿帧过冲；
+/// 窗口从静息态（`was_animating == false`）被点击或键盘事件唤醒重绘时，`raw_dt` 可能达数秒，
+/// 将其钳制在单帧 `1.0 / 60.0` 秒以内，避免首帧直接吃掉短时长过渡动画的大半行程，
+/// 同时保留 `raw_dt > 0.0` 时 `dt > 0.0` 以确保 `tick_with_clock` 正确置位 `last_tick_app_animating`。
+#[must_use]
+pub(crate) fn resolve_frame_anim_dt(raw_dt: f32, was_animating: bool) -> f32 {
+    const ACTIVE_MAX_DT: f32 = 0.1;
+    const IDLE_WAKE_MAX_DT: f32 = 1.0 / 60.0;
+    let limit = if was_animating {
+        ACTIVE_MAX_DT
+    } else {
+        IDLE_WAKE_MAX_DT
+    };
+    if raw_dt.is_nan() {
+        0.0
+    } else {
+        raw_dt.clamp(0.0, limit)
+    }
+}
+
 /// 按表面能力解析交换链合成方式。
 ///
 /// 请求预乘 alpha 但驱动不支持时回退为不透明：宁可窗口不透明，也不能让内容以
