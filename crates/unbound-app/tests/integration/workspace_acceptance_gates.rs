@@ -13,13 +13,12 @@ use std::path::PathBuf;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     ActiveDragKind, AppContext, AppEvent, AppRuntime, Application, DelegateCloneProvider,
-    DragConflict, DragFeedbackHudSpec, DragHudTokens, DragHudTone, DragModifiers, DragPayload,
-    DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, EventOutcome, GhostPurpose,
-    LivePreviewRenderMode, MultiWindowCoordinator, StandardPayload, TabDragStartParams,
-    ViewBuilder, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
-    WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig,
-    WorkspaceTabMeta, WorkspaceWindowDescriptor, WorkspaceWindowShell, emit_drag_feedback_hud,
-    negotiate_drop_target, resolve_file_drop_effect,
+    DragConflict, DragFeedbackHudSpec, DragHudTokens, DragModifiers, DragPayload,
+    DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, EventOutcome,
+    MultiWindowCoordinator, StandardPayload, ViewBuilder, WindowCommand,
+    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceDragCoordinator,
+    WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowDescriptor,
+    WorkspaceWindowShell, emit_drag_feedback_hud, negotiate_drop_target, resolve_file_drop_effect,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -33,11 +32,11 @@ use unbound_widgets::{
 };
 use unbound_workspace::{
     BatchRestoreItemPlan, CloneOutcome, ClosedEntry, ClosedTabCapturePolicy, ClosedTabHistory,
-    ClosedTabItem, ClosedTabPayload, ContentId, DragSessionArbitrator, ExistingTabLocation,
-    LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor,
-    RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, TabGroupNode,
-    TabSlot, WindowGeometrySnapshot, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace,
-    WorkspacePolicy, resolve_restore_plan,
+    ClosedTabItem, ClosedTabPayload, ContentId, DragPolicy, DragSessionArbitrator,
+    ExistingTabLocation, LayoutNode, LayoutRect, LiveTabDragPhase, LiveTabDragStartParams,
+    NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId,
+    SnapshotLayoutMetrics, SplitDirection, TabGroupNode, TabSlot, WindowGeometrySnapshot,
+    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspacePolicy, resolve_restore_plan,
 };
 
 const SETTINGS_SINGLETON_ID: ContentId = ContentId::new(900);
@@ -815,7 +814,7 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         ChromeCollapsePhase::Expanded
     );
 
-    // 验证冻结基准树实时预览 + Ctrl 复制 + Alt 嵌套 + 方向键层级切换。
+    // 验证单一权威无预览实时停靠 + 冻结基准快照不变 + Alt 嵌套 + 原子提交。
     let desc = WorkspaceWindowDescriptor::new(
         WorkspaceWindowId::new(1),
         true,
@@ -824,85 +823,93 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
         SnapshotLayoutMetrics::default(),
     );
     let mut coord = WorkspaceDragCoordinator::new();
-    let u_ctrl = coord
-        .begin_tab_drag(
-            TabDragStartParams {
+    let policy = DragPolicy {
+        live_dock_dwell_ms: 80,
+        ..DragPolicy::default()
+    };
+    let _ = coord
+        .begin_live_tab_drag(
+            vec![desc.into_live_entry()],
+            LiveTabDragStartParams {
                 source_window: WorkspaceWindowId::new(1),
                 slot_id: top_slot,
-                tab_title: "Doc 1".to_owned(),
-                is_singleton: false,
-                all_singletons: false,
-                pinned: false,
                 press_cursor: Point2D::new(80.0, 20.0),
-                current_cursor: Point2D::new(260.0, 360.0),
-                modifiers: WorkspaceDragModifiers {
-                    ctrl: true,
-                    alt: false,
-                    shift: false,
-                },
-                tear_out_size: None,
-                now_ms: 0,
-                dpi_scale: 1.0,
+                duplicate_requested: true,
+                is_singleton: false,
+                next_window_id: 2,
             },
-            vec![desc],
+            policy,
+            0,
+            1.0,
         )
-        .expect("begin live preview");
+        .expect("begin live tab drag");
+    let _ = coord
+        .update_live_tab_drag_at(
+            Point2D::new(920.0, 360.0),
+            WorkspaceDragModifiers {
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            20,
+        )
+        .expect("tear out");
+    let _ = coord
+        .update_live_tab_drag_at(
+            Point2D::new(920.0, 360.0),
+            WorkspaceDragModifiers {
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            40,
+        )
+        .expect("enter edge dwell");
+    let step_ctrl = coord
+        .update_live_tab_drag_at(
+            Point2D::new(920.0, 360.0),
+            WorkspaceDragModifiers {
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            150,
+        )
+        .expect("live dock after dwell");
+    assert!(matches!(step_ctrl.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(_), .. })));
     let frozen_before = coord
         .frozen_baseline_snapshot()
         .expect("frozen baseline")
         .clone();
-    let ctrl_hud = u_ctrl
-        .ghost_directive
-        .as_ref()
-        .and_then(|g| g.hud_layout.as_ref())
-        .expect("ctrl hud");
-    assert_eq!(ctrl_hud.tone, DragHudTone::Copy);
-    assert_eq!(ctrl_hud.badge_label.as_deref(), Some("+ Copy"));
 
-    let u_up = coord
-        .step_level(LevelStep::ArrowUp, 1.0 / 60.0)
-        .expect("arrow up level");
-    assert!(u_up.breadcrumb.as_ref().expect("breadcrumb").active_index >= 1);
-    let u_down = coord
-        .step_level(LevelStep::ArrowDown, 1.0 / 60.0)
-        .expect("arrow down level");
-    assert_eq!(
-        u_down.breadcrumb.as_ref().expect("breadcrumb").active_index,
-        0
-    );
-
-    let u_alt = coord
-        .update_tab_drag(
+    let _ = coord
+        .update_live_tab_drag_at(
             Point2D::new(260.0, 360.0),
             WorkspaceDragModifiers {
                 ctrl: false,
                 alt: true,
                 shift: false,
             },
-            1.0 / 60.0,
+            140,
         )
-        .expect("alt nest preview");
-    assert_eq!(
-        u_alt
-            .ghost_directive
-            .as_ref()
-            .and_then(|g| g.hud_layout.as_ref())
-            .expect("alt hud")
-            .tone,
-        DragHudTone::Nest
-    );
-    assert!(matches!(
-        u_alt.live_preview,
-        Some(LivePreviewRenderMode::SameWindowLiveContent {
-            preview_border_token: Token::ACCENT,
-            ..
-        })
-    ));
+        .expect("enter alt nest dwell");
+    let step_alt = coord
+        .update_live_tab_drag_at(
+            Point2D::new(260.0, 360.0),
+            WorkspaceDragModifiers {
+                ctrl: false,
+                alt: true,
+                shift: false,
+            },
+            240,
+        )
+        .expect("alt nest live dock");
+    assert!(matches!(step_alt.phase, Some(LiveTabDragPhase::DetachedLiveWindow { hover_indicator: Some(ref ind), .. }) if ind.is_nest));
     assert_eq!(
         coord.frozen_baseline_snapshot().expect("frozen baseline"),
         &frozen_before
     );
-    let _ = coord.commit_tab_drag();
+    let _ = coord.commit_live_tab_drag();
 }
 
 #[test]
@@ -966,46 +973,45 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
     let mut coord = WorkspaceDragCoordinator::new();
     coord.set_monitor_bounds(vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)]);
     let _ = coord
-        .begin_tab_drag(
-            TabDragStartParams {
+        .begin_live_tab_drag(
+            vec![main_desc.into_live_entry()],
+            LiveTabDragStartParams {
                 source_window: WorkspaceWindowId::new(1),
                 slot_id: slot0,
-                tab_title: "Doc 1".to_owned(),
-                is_singleton: false,
-                all_singletons: false,
-                pinned: false,
                 press_cursor: Point2D::new(80.0, 20.0),
-                current_cursor: Point2D::new(920.0, 300.0),
-                modifiers: WorkspaceDragModifiers::default(),
-                tear_out_size: Some((640.0, 480.0)),
-                now_ms: 0,
-                dpi_scale: 1.0,
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 2,
             },
-            vec![main_desc],
+            DragPolicy::default(),
+            0,
+            1.0,
         )
-        .expect("begin stage 2");
-    coord.sync_ghost_to_multi_window(main_plat, &mut mw);
-    assert_eq!(
-        mw.drag_proxy_ghost().map(|g| g.purpose),
-        Some(GhostPurpose::DragProxy)
-    );
-
-    let _ = coord
-        .update_tab_drag(
+        .expect("begin live drag");
+    let step_tear = coord
+        .update_live_tab_drag_at(
             Point2D::new(1450.0, 300.0),
             WorkspaceDragModifiers::default(),
-            1.0 / 60.0,
+            20,
         )
-        .expect("stage 3 tear out");
-    coord.sync_ghost_to_multi_window(main_plat, &mut mw);
-    assert_eq!(
-        mw.drag_proxy_ghost().map(|g| g.purpose),
-        Some(GhostPurpose::TearOutPreview)
-    );
+        .expect("live tear out");
     assert!(matches!(
-        coord.commit_tab_drag(),
-        WorkspaceDragCommit::TearOutNewWindow(_)
+        step_tear.phase,
+        Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
     ));
+    let mut win_map = rustc_hash::FxHashMap::default();
+    win_map.insert(WorkspaceWindowId::new(1), main_plat);
+    let _ = coord.sync_live_tab_drag_step_to_multi_window(&step_tear, &mut mw, &mut win_map, |_, _| WindowConfig::default());
+    let committed = coord.commit_live_tab_drag().expect("commit live tear out");
+    assert!(matches!(
+        committed.action,
+        unbound_workspace::LiveTabDragAction::CommittedInPlace { .. }
+    ));
+    assert_eq!(
+        coord.last_live_windows().map(<[_]>::len),
+        Some(2),
+        "live tear-out commit must preserve both source and detached floating windows"
+    );
 
     // 3. 6 级 Z 序单调递增与 L3 WindowContentOverlay 遮挡底层拖拽、放行 L4 控制钮验证。
     let z_layers = [

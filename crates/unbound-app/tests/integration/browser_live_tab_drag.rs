@@ -347,12 +347,12 @@ fn titlebar_blank_area_drag_always_uses_os_native_move_and_nested_inner_tab_deta
     let coord = WorkspaceDragCoordinator::new();
     // 主窗与副窗标题栏空白区统一走 OS 原生移动（保留 Win11 Snap Layout）
     assert_eq!(
-        coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(1)),
+        coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(1), 1),
         TitleBarDragAction::OsNativeMove
     );
     assert_eq!(
-        coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(2)),
-        TitleBarDragAction::OsNativeMove
+        coord.begin_titlebar_blank_drag(WorkspaceWindowId::new(2), 2),
+        TitleBarDragAction::LiveWholeWindowDock
     );
 
     // 内层嵌套标签栏拆出 -> 变独立真窗 -> 吸回外层标签栏

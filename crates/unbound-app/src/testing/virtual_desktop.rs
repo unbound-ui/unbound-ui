@@ -23,7 +23,9 @@ use unbound_platform::{
     WindowRole, ZOrderHitTarget, ZOrderProbeFilter,
 };
 use unbound_widgets::{DockDropKind, DockDropSemantic, DockEdge, build_drag_hud_layout};
-use unbound_workspace::{ActiveDragKind, DockCandidate, DockEdge as WorkspaceDockEdge};
+use unbound_workspace::{
+    ActiveDragKind, DockCandidate, DockEdge as WorkspaceDockEdge, LiveTabDragPhase,
+};
 
 use crate::clock::{ClockAdvanceReport, TestClock};
 use crate::gesture::{
@@ -35,8 +37,7 @@ use crate::gesture_session::{
 };
 use crate::multi_window::{MultiWindowCoordinator, MultiWindowFactory, WindowGeometry};
 use crate::{
-    AppKey, AppRuntime, Application, DirtyFlags, DragCoordinatorUpdate, DragProxyGhostState,
-    FrameReport, Modifiers, TabDragPhase,
+    AppKey, AppRuntime, Application, DirtyFlags, DragProxyGhostState, FrameReport, Modifiers,
 };
 
 #[cfg(feature = "offscreen")]
@@ -1491,21 +1492,27 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.hud_position_override = None;
     }
 
-    /// 将 [`crate::WorkspaceDragCoordinator`] 的单步更新同步到虚拟桌面诊断快照与幽灵窗。
-    pub fn sync_workspace_drag_update(&mut self, update: &DragCoordinatorUpdate) {
-        self.nesting_breadcrumb = update
-            .breadcrumb
-            .as_ref()
-            .map(|bc| bc.segments.clone())
-            .unwrap_or_default();
-
-        self.dock_candidate_override = match &update.tab_phase {
-            Some(TabDragPhase::LiveDockPreview {
-                target_window_id,
-                hit,
+    /// 将实时停靠状态机（`LiveTabDragPhase`）的当前阶段同步到虚拟桌面诊断快照。
+    pub fn sync_live_tab_drag_phase(&mut self, phase: Option<&LiveTabDragPhase>) {
+        self.nesting_breadcrumb.clear();
+        self.hud_text_override = None;
+        self.hud_position_override = None;
+        self.dock_candidate_override = match phase {
+            Some(LiveTabDragPhase::AttachedInTabStrip {
+                window_id,
+                group_id,
+                ..
+            }) => Some(DockCandidateSnapshot {
+                target_window: Some(window_id.raw()),
+                target_node: Some(group_id.raw()),
+                zone: "tabBar".to_owned(),
+                preview_bounds: None,
+            }),
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                hover_indicator: Some(ind),
                 ..
             }) => {
-                let (zone, target_node) = match hit.candidate {
+                let (zone, target_node) = match ind.candidate {
                     DockCandidate::TabBarInsert {
                         target_group_id, ..
                     } => ("tabBar".to_owned(), Some(target_group_id.raw())),
@@ -1533,61 +1540,30 @@ impl<A: Application> VirtualDesktopHarness<A> {
                     }
                 };
                 Some(DockCandidateSnapshot {
-                    target_window: Some(target_window_id.raw()),
+                    target_window: Some(ind.target_window_id.raw()),
                     target_node,
                     zone,
                     preview_bounds: None,
                 })
             }
-            Some(TabDragPhase::TearOutPreview { outline_rect }) => Some(DockCandidateSnapshot {
-                target_window: None,
-                target_node: None,
-                zone: "tearOut".to_owned(),
-                preview_bounds: Some([
-                    outline_rect.x as f32,
-                    outline_rect.y as f32,
-                    (outline_rect.x + outline_rect.width) as f32,
-                    (outline_rect.y + outline_rect.height) as f32,
-                ]),
-            }),
-            Some(TabDragPhase::SameGroupReorder {
-                window_id,
-                group_id,
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                live_window_id,
+                window_bounds,
+                hover_indicator: None,
                 ..
             }) => Some(DockCandidateSnapshot {
-                target_window: Some(window_id.raw()),
-                target_node: Some(group_id.raw()),
-                zone: "tabBar".to_owned(),
-                preview_bounds: None,
+                target_window: Some(live_window_id.raw()),
+                target_node: None,
+                zone: "detachedLiveWindow".to_owned(),
+                preview_bounds: Some([
+                    window_bounds.x as f32,
+                    window_bounds.y as f32,
+                    (window_bounds.x + window_bounds.width) as f32,
+                    (window_bounds.y + window_bounds.height) as f32,
+                ]),
             }),
-            Some(TabDragPhase::UpgradedToWindowMove { window_id, .. }) => {
-                Some(DockCandidateSnapshot {
-                    target_window: Some(window_id.raw()),
-                    target_node: None,
-                    zone: "upgradeToWindowMove".to_owned(),
-                    preview_bounds: None,
-                })
-            }
             None => None,
         };
-
-        if let Some(ref directive) = update.ghost_directive {
-            self.hud_text_override = directive
-                .hud_layout
-                .as_ref()
-                .map(|hud| {
-                    if let Some(ref sec) = hud.secondary_label {
-                        format!("{} | {}", hud.primary_label, sec)
-                    } else {
-                        hud.primary_label.clone()
-                    }
-                })
-                .or_else(|| Some(directive.title.clone()));
-            self.hud_position_override = Some([directive.rect.x as f32, directive.rect.y as f32]);
-        } else {
-            self.hud_text_override = None;
-            self.hud_position_override = None;
-        }
     }
 
     /// 采集完整多窗只读 [`DragDiagnosticsSnapshot`]，绝不结束活跃手势或抹掉瞬态预览。

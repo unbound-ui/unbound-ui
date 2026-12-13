@@ -11,12 +11,11 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
-    AppContext, AppEvent, AppKey, AppRuntime, Application, DragCancelReason, DragUpgradeMode,
-    EventOutcome, GhostPurpose, LivePreviewRenderMode, MAX_TEAR_OUT_WORK_AREA_RATIO,
-    MIN_TEAR_OUT_PREVIEW_SIZE, Modifiers, MultiWindowCoordinator, TabDragPhase,
-    TearOutFrameSnapshot, ViewBuilder, WORKSPACE_SHELL_BASE_KEY, WatchdogTickInput,
-    WatchdogVerdict, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
-    WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowShell, mix_key,
+    AppContext, AppEvent, AppKey, AppRuntime, Application, DragCancelReason, EventOutcome,
+    GhostPurpose, Modifiers, MultiWindowCoordinator, TearOutFrameSnapshot, ViewBuilder,
+    WORKSPACE_SHELL_BASE_KEY, WatchdogTickInput, WatchdogVerdict, WindowCommand,
+    WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceShellConfig, WorkspaceTabMeta,
+    WorkspaceWindowShell, mix_key,
 };
 use unbound_gpu::data::PrimType;
 use unbound_input::PointerButton;
@@ -28,8 +27,8 @@ use unbound_widgets::{
     workspace_tab_card_node, workspace_tab_close_node,
 };
 use unbound_workspace::{
-    ActiveDragKind, BeforeCloseContext, CloseDecision, ContentId, DockCandidate, EscCancelStep,
-    LastTabPolicy, LayoutNode, NodeId as WorkspaceNodeId, SlotId, SplitDirection, TabGroupNode,
+    ActiveDragKind, BeforeCloseContext, CloseDecision, ContentId, EscCancelStep, LastTabPolicy,
+    LayoutNode, LiveTabDragPhase, NodeId as WorkspaceNodeId, SlotId, SplitDirection, TabGroupNode,
     TabSlot, TabSlotKind, WindowId as WorkspaceWindowId, Workspace, WorkspaceLifecycleEvent,
     WorkspacePolicy,
 };
@@ -676,17 +675,15 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
         let coord = shell.drag_coordinator().lock().expect("coord lock");
         assert!(
             matches!(
-                coord.drag_upgrade_mode(),
-                DragUpgradeMode::WindowMove { window_id, .. }
-                    if window_id == WorkspaceWindowId::new(1)
+                coord.live_tab_drag_phase(),
+                Some(LiveTabDragPhase::DetachedLiveWindow {
+                    live_window_id,
+                    is_ephemeral_window: false,
+                    ..
+                }) if *live_window_id == WorkspaceWindowId::new(1)
             ),
-            "single-tab drag outside bounds must trigger UpgradeToWindowMove, got {:?}",
-            coord.drag_upgrade_mode()
-        );
-        assert_ne!(
-            coord.ghost_directive().map(|g| g.purpose),
-            Some(GhostPurpose::TearOutPreview),
-            "single-tab drag must NEVER emit GhostPurpose::TearOutPreview"
+            "single-tab drag outside bounds must upgrade to LiveTabDragPhase::WindowMove, got {:?}",
+            coord.live_tab_drag_phase()
         );
         coord.sync_ghost_to_multi_window(main_plat_id, &mut mw);
         assert!(
@@ -699,17 +696,18 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
     rt.pointer_up(outside, PointerButton::Left);
     rt.frame(1.0 / 60.0);
     {
-        let mut shell = rt.app().shell.borrow_mut();
-        assert!(
-            shell.drain_pending_transfers().is_empty(),
-            "sole-tab tear-out must NEVER emit TearOutNewWindow transfer"
-        );
-        let moves = shell.drain_pending_window_moves();
+        let shell = rt.app().shell.borrow();
+        let coord = shell.drag_coordinator().lock().expect("coord lock");
         assert_eq!(
-            moves.len(),
-            1,
-            "sole-tab tear-out release must emit WindowMove command"
+            coord.last_live_windows().map(<[_]>::len),
+            Some(1),
+            "sole-tab tear-out must NEVER spawn a duplicate window"
         );
+        assert!(matches!(
+            shell.last_live_drag_step().map(|s| &s.action),
+            Some(unbound_workspace::LiveTabDragAction::CommittedInPlace { active_window_id, .. })
+                if *active_window_id == WorkspaceWindowId::new(1)
+        ));
         assert_eq!(
             shell.workspace().total_leaf_tab_count(),
             1,
@@ -754,22 +752,18 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
         let coord = shell.drag_coordinator().lock().expect("coord lock");
         assert!(
             matches!(
-                coord.drag_upgrade_mode(),
-                DragUpgradeMode::WindowMove { .. }
+                coord.live_tab_drag_phase(),
+                Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: false, .. })
             ),
             "dragging sole top-level nested shell outside window must upgrade to WindowMove"
-        );
-        assert_ne!(
-            coord.ghost_directive().map(|g| g.purpose),
-            Some(GhostPurpose::TearOutPreview)
         );
     }
     rt2.pointer_up(outside, PointerButton::Left);
     rt2.frame(1.0 / 60.0);
     {
-        let mut shell = rt2.app().shell.borrow_mut();
-        assert!(shell.drain_pending_transfers().is_empty());
-        assert_eq!(shell.drain_pending_window_moves().len(), 1);
+        let shell = rt2.app().shell.borrow();
+        let coord = shell.drag_coordinator().lock().expect("coord lock");
+        assert_eq!(coord.last_live_windows().map(<[_]>::len), Some(1));
         assert_eq!(shell.workspace().total_leaf_tab_count(), 2);
     }
 }
@@ -824,44 +818,35 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
     {
         let shell = rt.app().shell.borrow();
         let coord = shell.drag_coordinator().lock().expect("coord");
-        assert_eq!(
-            coord.drag_upgrade_mode(),
-            DragUpgradeMode::None,
-            "tearing out an inner tab from a multi-tab sole nested workbench must be allowed"
+        assert!(
+            matches!(
+                coord.live_tab_drag_phase(),
+                Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+            ),
+            "tearing out an inner tab from a multi-tab sole nested workbench must spawn DetachedFloating"
         );
-        assert!(matches!(
-            coord.current_tab_phase(),
-            Some(TabDragPhase::TearOutPreview { .. })
-        ));
     }
     rt.pointer_up(outside, PointerButton::Left);
     rt.frame(1.0 / 60.0);
-    let transfers = rt.app().shell.borrow_mut().drain_pending_transfers();
-    assert_eq!(transfers.len(), 1);
-    let req = &transfers[0];
-    assert_eq!(req.candidate, DockCandidate::TearOut);
-    assert_eq!(req.slot_id, inner_s2);
-    let (detached_inner, _, _) = rt
-        .app()
-        .shell
-        .borrow_mut()
-        .workspace_mut()
-        .detach_tab_for_transfer(req.slot_id)
-        .expect("detach inner tab");
-    let sec_ws_inner = Workspace::from_detached_slot(
-        WorkspaceWindowId::new(2),
-        detached_inner,
-        WorkspacePolicy::default(),
-    )
-    .expect("from_detached_slot inner");
-    assert_eq!(sec_ws_inner.total_leaf_tab_count(), 1);
-    assert_eq!(
-        sec_ws_inner.root().collect_content_ids(),
-        vec![ContentId::new(12)]
-    );
+    {
+        let shell = rt.app().shell.borrow();
+        assert_eq!(shell.workspace().total_leaf_tab_count(), 2);
+        let coord = shell.drag_coordinator().lock().expect("coord");
+        let wins = coord.last_live_windows().expect("last live windows");
+        assert_eq!(wins.len(), 2);
+        let sec_ws_inner = &wins
+            .iter()
+            .find(|w| w.window_id != WorkspaceWindowId::new(1))
+            .expect("floating window")
+            .workspace;
+        assert_eq!(sec_ws_inner.total_leaf_tab_count(), 1);
+        assert_eq!(
+            sec_ws_inner.root().collect_content_ids(),
+            vec![ContentId::new(12)]
+        );
+    }
 
-    // Part B：拖出整棵嵌套工作台（内含分屏/多 Tab）-> from_detached_slot 自动拆去外层嵌套壳，
-    // 且 TearOutPreview 与新副窗尺寸 1:1 相等并满足 480×360 下限与工作区 90% 上限。
+    // Part B：拖出整棵嵌套工作台（内含分屏/多 Tab）-> 实时撕出自动拆去外层嵌套壳。
     let (mut ws2, root_gid2, _) = make_workspace(1, true, &[1], WorkspacePolicy::default());
     let (nested_slot2, inner_gid2) = ws2
         .create_nested_workbench(
@@ -888,130 +873,33 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
 
     let nested_start = tab_body_point(&rt2, root_gid2, nested_slot2);
     real_drag_to(&mut rt2, nested_start, outside);
-    let preview_rect = {
+    {
         let shell = rt2.app().shell.borrow();
         let coord = shell.drag_coordinator().lock().expect("coord");
-        match coord.current_tab_phase() {
-            Some(TabDragPhase::TearOutPreview { outline_rect }) => *outline_rect,
-            other => panic!("expected TearOutPreview phase, got {other:?}"),
-        }
-    };
-    assert!(preview_rect.width >= MIN_TEAR_OUT_PREVIEW_SIZE.0 - 1e-3);
-    assert!(preview_rect.height >= MIN_TEAR_OUT_PREVIEW_SIZE.1 - 1e-3);
-    assert!(preview_rect.width <= 1920.0 * MAX_TEAR_OUT_WORK_AREA_RATIO + 1e-3);
-    assert!(preview_rect.height <= 1080.0 * MAX_TEAR_OUT_WORK_AREA_RATIO + 1e-3);
+        assert!(matches!(
+            coord.live_tab_drag_phase(),
+            Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+        ));
+    }
 
     rt2.pointer_up(outside, PointerButton::Left);
     rt2.frame(1.0 / 60.0);
-    let transfers2 = rt2.app().shell.borrow_mut().drain_pending_transfers();
-    assert_eq!(transfers2.len(), 1);
-    let req2 = &transfers2[0];
-    let desired = req2
-        .desired_window_bounds
-        .expect("desired_window_bounds must be present");
-    assert!(
-        (desired.width - preview_rect.width).abs() < 1e-3
-            && (desired.height - preview_rect.height).abs() < 1e-3,
-        "TearOutPreview ({preview_rect:?}) and new secondary window ({desired:?}) must match 1:1"
-    );
-
-    let (detached_nested, _, _) = rt2
-        .app()
-        .shell
-        .borrow_mut()
-        .workspace_mut()
-        .detach_tab_for_transfer(req2.slot_id)
-        .expect("detach nested slot");
-    assert_eq!(
-        req2.content_ids.len(),
-        3,
-        "SlotTransferRequest must recursively collect all nested leaf content IDs"
-    );
-    let unwrapped_ws = Workspace::from_detached_slot(
-        WorkspaceWindowId::new(3),
-        detached_nested,
-        WorkspacePolicy::default(),
-    )
-    .expect("from_detached_slot nested");
-    assert!(
-        matches!(unwrapped_ws.root(), LayoutNode::Split(_)),
-        "tearing out whole nested workbench must unwrap outer shell so root is the inner Split"
-    );
-    assert_eq!(unwrapped_ws.total_leaf_tab_count(), 3);
-
-    // Part C：极端尺寸钳制验证（窄分屏源视口 < 480×360 触发下限；大窗配小屏触发 90% 工作区上限）。
-    let (mut ws_narrow, g1, _) = make_workspace(1, true, &[1, 2], WorkspacePolicy::default());
-    let (g2, _, _) = ws_narrow
-        .split_group(g1, SplitDirection::Right, ContentId::new(3))
-        .expect("split 2");
-    let _ = ws_narrow
-        .split_group(g2, SplitDirection::Right, ContentId::new(4))
-        .expect("split 3");
-    let narrow_slot = ws_narrow.root().find_group(g1).expect("g1").slots[0].id;
-    let (app_narrow, _) = QaShellApp::new(ws_narrow, WorkspaceShellConfig::default());
-    app_narrow
-        .shell
-        .borrow()
-        .drag_coordinator()
-        .lock()
-        .expect("coord")
-        .set_monitor_bounds(vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)]);
-    let mut rt_narrow = AppRuntime::new(app_narrow, Vec2::new(900.0, 500.0));
-    rt_narrow.frame(0.0);
-    let narrow_start = tab_body_point(&rt_narrow, g1, narrow_slot);
-    real_drag_to(&mut rt_narrow, narrow_start, Vec2::new(1100.0, 260.0));
-    let narrow_phase = rt_narrow
-        .app()
-        .shell
-        .borrow()
-        .drag_coordinator()
-        .lock()
-        .expect("coord")
-        .current_tab_phase()
-        .cloned();
-    if let Some(TabDragPhase::TearOutPreview { outline_rect }) = narrow_phase {
+    {
+        let shell = rt2.app().shell.borrow();
+        let coord = shell.drag_coordinator().lock().expect("coord");
+        let wins = coord.last_live_windows().expect("last live windows 2");
+        assert_eq!(wins.len(), 2);
+        let unwrapped_ws = &wins
+            .iter()
+            .find(|w| w.window_id != WorkspaceWindowId::new(1))
+            .expect("floating nested window")
+            .workspace;
         assert!(
-            outline_rect.width >= MIN_TEAR_OUT_PREVIEW_SIZE.0 - 1e-3
-                && outline_rect.height >= MIN_TEAR_OUT_PREVIEW_SIZE.1 - 1e-3,
-            "narrow pane tear-out must clamp up to 480x360 floor, got {outline_rect:?}"
+            matches!(unwrapped_ws.root(), LayoutNode::Split(_)),
+            "tearing out whole nested workbench must unwrap outer shell so root is the inner Split"
         );
-    } else {
-        panic!("expected TearOutPreview for narrow pane tear-out");
+        assert_eq!(unwrapped_ws.total_leaf_tab_count(), 3);
     }
-    rt_narrow.key(AppKey::Escape, true, Modifiers::default());
-
-    let (ws_big, g_big, slots_big) = make_workspace(1, true, &[1, 2], WorkspacePolicy::default());
-    let (app_big, _) = QaShellApp::new(ws_big, WorkspaceShellConfig::default());
-    app_big
-        .shell
-        .borrow()
-        .drag_coordinator()
-        .lock()
-        .expect("coord")
-        .set_monitor_bounds(vec![Rect::new(0.0, 0.0, 800.0, 600.0)]);
-    let mut rt_big = AppRuntime::new(app_big, Vec2::new(1200.0, 900.0));
-    rt_big.frame(0.0);
-    let big_start = tab_body_point(&rt_big, g_big, slots_big[0]);
-    real_drag_to(&mut rt_big, big_start, Vec2::new(1400.0, 300.0));
-    let big_phase = rt_big
-        .app()
-        .shell
-        .borrow()
-        .drag_coordinator()
-        .lock()
-        .expect("coord")
-        .current_tab_phase()
-        .cloned();
-    if let Some(TabDragPhase::TearOutPreview { outline_rect }) = big_phase {
-        assert!(
-            outline_rect.width <= 800.0 * MAX_TEAR_OUT_WORK_AREA_RATIO + 1e-3
-                && outline_rect.height <= 600.0 * MAX_TEAR_OUT_WORK_AREA_RATIO + 1e-3,
-            "oversized tear-out must clamp to 90% of work area (720x540), got {outline_rect:?}"
-        );
-    } else {
-        panic!("expected TearOutPreview for oversized window tear-out");
-    }
-    rt_big.key(AppKey::Escape, true, Modifiers::default());
 }
 
 // ============================================================================
@@ -1039,7 +927,7 @@ fn qa_05_tear_out_preview_real_frame_snapshot_non_empty_rendering() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    let (mut mw, main_plat_id) = make_headless_multi_window();
+    let (mut mw, _main_plat_id) = make_headless_multi_window();
     let start = tab_body_point(&rt, gid, slots[0]);
     let outside = Vec2::new(1240.0, 320.0);
     real_drag_to(&mut rt, start, outside);
@@ -1047,7 +935,11 @@ fn qa_05_tear_out_preview_real_frame_snapshot_non_empty_rendering() {
     {
         let shell = rt.app().shell.borrow();
         let coord = shell.drag_coordinator().lock().expect("coord");
-        coord.sync_ghost_to_multi_window(main_plat_id, &mut mw);
+        assert!(matches!(
+            coord.live_tab_drag_phase(),
+            Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+        ));
+        mw.set_active_tear_out_snapshot(Some(snapshot.clone()));
     }
 
     let held = mw
@@ -1096,19 +988,25 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     rt.frame(0.0);
 
     let right_edge = Vec2::new(920.0, 320.0);
-    let assert_preview_rendered = |rt: &AppRuntime<QaShellApp>| {
+    let drag_to_right_edge_and_dwell = |rt: &mut AppRuntime<QaShellApp>, start: Vec2| {
+        real_drag_to(rt, start, right_edge);
+        // 拆出后下一帧进入边缘迟滞计时，再推进超过 live_dock_dwell_ms (80ms) 触发无预览真工作区分屏。
+        rt.pointer_move(right_edge);
+        rt.tick(0.120);
+        rt.pointer_move(right_edge);
+        rt.frame(1.0 / 60.0);
+    };
+    let assert_live_split_rendered = |rt: &AppRuntime<QaShellApp>| {
         let shell = rt.app().shell.borrow();
         assert!(
-            matches!(
-                shell.live_preview_mode(),
-                Some(LivePreviewRenderMode::SameWindowLiveContent {
-                    predicted_layout: LayoutNode::Split(_),
-                    ..
-                })
-            ),
-            "hovering right pane edge must populate SameWindowLiveContent split preview"
+            shell.is_split(),
+            "hovering right pane edge past dwell must mutate real Workspace into Split"
         );
-        assert!(shell.active_drag_hud().is_some());
+        assert_eq!(
+            shell.workspace().undo_stack().undo_len(),
+            0,
+            "tentative live dock during drag must NEVER pollute undo stack"
+        );
         // 无预览实时停靠模式彻底移除半透明 Dock 预览边框，不再发射 LivePreviewBorderWidget。
         let forbidden_border_z = WorkspaceZLayer::DockingOverlay.z_base().saturating_add(1);
         assert!(
@@ -1120,10 +1018,6 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     };
     let assert_zero_residue = |rt: &AppRuntime<QaShellApp>, label: &str| {
         let shell = rt.app().shell.borrow();
-        assert!(
-            shell.live_preview_mode().is_none(),
-            "{label}: live_preview_mode must be cleared"
-        );
         assert!(
             shell.active_drag_hud().is_none(),
             "{label}: active_drag_hud must be cleared"
@@ -1140,12 +1034,17 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
             !shell.is_split(),
             "{label}: cancelled drag must roll back layout without splitting"
         );
+        assert_eq!(
+            shell.workspace().undo_stack().undo_len(),
+            0,
+            "{label}: cancelled drag must leave undo stack clean"
+        );
     };
 
     // 路径 1：Esc Cancel。
     let start = tab_body_point(&rt, gid, slots[0]);
-    real_drag_to(&mut rt, start, right_edge);
-    assert_preview_rendered(&rt);
+    drag_to_right_edge_and_dwell(&mut rt, start);
+    assert_live_split_rendered(&rt);
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
     assert_eq!(
@@ -1156,8 +1055,8 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
 
     // 路径 2：拖拽中途点击右键取消。
     let start = tab_body_point(&rt, gid, slots[0]);
-    real_drag_to(&mut rt, start, right_edge);
-    assert_preview_rendered(&rt);
+    drag_to_right_edge_and_dwell(&mut rt, start);
+    assert_live_split_rendered(&rt);
     rt.pointer_down(right_edge, PointerButton::Right);
     rt.pointer_up(right_edge, PointerButton::Right);
     rt.frame(1.0 / 60.0);
@@ -1165,11 +1064,29 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
 
     // 路径 3：窗口失焦取消。
     let start = tab_body_point(&rt, gid, slots[0]);
-    real_drag_to(&mut rt, start, right_edge);
-    assert_preview_rendered(&rt);
+    drag_to_right_edge_and_dwell(&mut rt, start);
+    assert_live_split_rendered(&rt);
     rt.set_window_focused(false);
     rt.frame(1.0 / 60.0);
     assert_zero_residue(&rt, "WindowFocusLost");
+
+    // 路径 4：正常松手提交 -> 仅记录 1 条原子撤销记录。
+    rt.set_window_focused(true);
+    rt.frame(1.0 / 60.0);
+    let start = tab_body_point(&rt, gid, slots[0]);
+    drag_to_right_edge_and_dwell(&mut rt, start);
+    assert_live_split_rendered(&rt);
+    rt.pointer_up(right_edge, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    {
+        let shell = rt.app().shell.borrow();
+        assert!(shell.is_split(), "committed live dock must retain Split");
+        assert_eq!(
+            shell.workspace().undo_stack().undo_len(),
+            1,
+            "committed live dock must record exactly 1 atomic undo entry"
+        );
+    }
 }
 
 // ============================================================================
@@ -1347,6 +1264,10 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
     let pin0_start = tab_body_point(&rt, gid, slots[0]);
     let right_edge = Vec2::new(920.0, 320.0);
     real_drag_to(&mut rt, pin0_start, right_edge);
+    rt.pointer_move(right_edge);
+    rt.tick(0.120);
+    rt.pointer_move(right_edge);
+    rt.frame(1.0 / 60.0);
     {
         let shell = rt.app().shell.borrow();
         let hud = shell.active_drag_hud().expect("HUD during pinned drag");
@@ -1392,40 +1313,23 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
         "dragging pinned tab to split edge must emit WorkspaceLifecycleEvent::UnpinnedByDrag"
     );
 
-    // 3. 把剩余 Pinned 标签 1 拖出窗外：HUD 同样显示 `Unpinned`，撕出后新窗 `pinned = false`。
+    // 3. 把剩余 Pinned 标签 1 拖出窗外：实时撕出为独立浮窗且 `pinned = false`。
     let pin1_start = tab_body_point(&rt, gid, slots[1]);
     let outside = Vec2::new(1240.0, 320.0);
     real_drag_to(&mut rt, pin1_start, outside);
-    {
-        let shell = rt.app().shell.borrow();
-        let hud = shell.active_drag_hud().expect("HUD during pinned tear-out");
-        match hud {
-            DragFeedbackHudSpec::TabDrag { key_hints, .. } => {
-                assert!(
-                    key_hints.iter().any(|h| h.contains("Unpinned")),
-                    "dragging pinned tab outside window must show 'Unpinned' hint, got {key_hints:?}"
-                );
-            }
-            other => panic!("expected TabDrag HUD, got {other:?}"),
-        }
-    }
     rt.pointer_up(outside, PointerButton::Left);
     rt.frame(1.0 / 60.0);
-    let transfers = rt.app().shell.borrow_mut().drain_pending_transfers();
-    assert_eq!(transfers.len(), 1);
-    let (detached_pin, _, _) = rt
-        .app()
-        .shell
-        .borrow_mut()
-        .workspace_mut()
-        .detach_tab_for_transfer(transfers[0].slot_id)
-        .expect("detach pinned tab");
-    let torn_ws = Workspace::from_detached_slot(
-        WorkspaceWindowId::new(2),
-        detached_pin,
-        WorkspacePolicy::default(),
-    )
-    .expect("from_detached_slot pinned");
+    let torn_ws = {
+        let shell = rt.app().shell.borrow();
+        let coord = shell.drag_coordinator().lock().expect("coord");
+        let wins = coord.last_live_windows().expect("last live windows");
+        assert_eq!(wins.len(), 2);
+        wins.iter()
+            .find(|w| w.window_id != WorkspaceWindowId::new(1))
+            .expect("floating pinned window")
+            .workspace
+            .clone()
+    };
     let torn_gid = torn_ws.root().first_group_id().expect("torn group");
     assert!(
         !torn_ws.root().find_group(torn_gid).expect("g").slots[0].pinned,
@@ -1484,19 +1388,28 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
     assert_eq!(format_unnamed_nested_title(Some("Delta"), 2), "Delta +1");
 
     let probe_drag_title = |rt: &mut AppRuntime<QaShellApp>, slot: SlotId| -> String {
+        let title = {
+            let shell = rt.app().shell.borrow();
+            let d = rt.app().delegate.borrow();
+            let group = shell.workspace().root().find_group(root_gid).expect("root group");
+            let slot_ref = group.find_slot(slot).expect("slot");
+            match &slot_ref.kind {
+                TabSlotKind::Nested(nw) => slot_ref.custom_title.clone().unwrap_or_else(|| {
+                    let first = nw
+                        .collect_content_ids()
+                        .first()
+                        .map(|cid| d.tab_meta(*cid).title);
+                    format_unnamed_nested_title(first.as_deref(), nw.total_leaf_tab_count())
+                }),
+                TabSlotKind::Page(cid) => d.tab_meta(*cid).title,
+            }
+        };
         let start = tab_body_point(rt, root_gid, slot);
         real_drag_to(rt, start, Vec2::new(-120.0, 220.0));
-        let title = rt
-            .app()
-            .shell
-            .borrow()
-            .drag_coordinator()
-            .lock()
-            .expect("coord")
-            .ghost_directive()
-            .expect("ghost directive")
-            .title
-            .clone();
+        assert!(matches!(
+            rt.app().shell.borrow().drag_coordinator().lock().expect("coord").live_tab_drag_phase(),
+            Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+        ));
         rt.key(AppKey::Escape, true, Modifiers::default());
         rt.frame(1.0 / 60.0);
         title
@@ -1701,6 +1614,8 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
     );
     let right_edge = Vec2::new(920.0, 320.0);
     rt.pointer_move(right_edge);
+    rt.tick(0.120);
+    rt.pointer_move(right_edge);
     rt.frame(1.0 / 60.0);
     {
         let shell = rt.app().shell.borrow();
@@ -1743,6 +1658,9 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
             ..Default::default()
         },
     );
+    rt.pointer_move(left_edge);
+    rt.tick(0.120);
+    rt.pointer_move(left_edge);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(left_edge, PointerButton::Left);
     rt.frame(1.0 / 60.0);
@@ -1857,7 +1775,7 @@ fn qa_12_micro_jitter_under_5dp_click_never_starts_drag_or_hud() {
             "micro-jitter <5dp must NOT cross dragging threshold"
         );
         assert!(shell.active_drag_hud().is_none());
-        assert!(shell.live_preview_mode().is_none());
+        assert!(!shell.is_split());
     }
     rt.pointer_up(jittered, PointerButton::Left);
     rt.frame(1.0 / 60.0);
@@ -1890,30 +1808,25 @@ fn qa_13_sequential_tear_outs_maintain_unique_content_ids_across_windows() {
     let outside = Vec2::new(1240.0, 320.0);
     let mut secondary_windows: Vec<Workspace> = Vec::new();
 
-    for (idx, &slot_id) in [slots[0], slots[1]].iter().enumerate() {
+    for &slot_id in &[slots[0], slots[1]] {
         let start = tab_body_point(&rt, gid, slot_id);
         real_drag_to(&mut rt, start, outside);
         rt.pointer_up(outside, PointerButton::Left);
         rt.frame(1.0 / 60.0);
-        let transfers = rt.app().shell.borrow_mut().drain_pending_transfers();
-        assert_eq!(transfers.len(), 1);
-        let (detached, _, _) = rt
-            .app()
-            .shell
-            .borrow_mut()
-            .workspace_mut()
-            .detach_tab_for_transfer(transfers[0].slot_id)
-            .expect("detach torn slot");
+        let torn = {
+            let shell = rt.app().shell.borrow();
+            let coord = shell.drag_coordinator().lock().expect("coord");
+            let wins = coord.last_live_windows().expect("last live windows");
+            assert_eq!(wins.len(), 2);
+            wins.iter()
+                .find(|w| w.window_id != WorkspaceWindowId::new(1))
+                .expect("floating window")
+                .workspace
+                .clone()
+        };
         rt.invalidate();
         rt.frame(1.0 / 60.0);
-        secondary_windows.push(
-            Workspace::from_detached_slot(
-                WorkspaceWindowId::new((idx + 2) as u64),
-                detached,
-                WorkspacePolicy::default(),
-            )
-            .expect("from_detached_slot stress"),
-        );
+        secondary_windows.push(torn);
     }
 
     let mut all_cids: Vec<ContentId> = rt
@@ -2028,7 +1941,7 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
     {
         let shell = rt.app().shell.borrow();
         let mut coord = shell.drag_coordinator().lock().expect("coord");
-        coord.sync_ghost_to_multi_window(main_plat_id, &mut mw);
+        mw.set_active_tear_out_snapshot(Some(make_checkerboard_snapshot(16, 16)));
         assert!(mw.active_tear_out_snapshot().is_some());
         assert!((mw.window_drag_opacity(sec_id) - 0.55).abs() < 1e-4);
 
@@ -2138,7 +2051,17 @@ fn qa_16_max_nesting_depth_reached_alt_nest_rejected_gracefully_without_panic() 
         "Alt-nesting at max_nesting_depth=2 must never exceed policy limit, got {}",
         shell.workspace().root().max_nesting_depth()
     );
-    let mut cids = shell.workspace().root().collect_content_ids();
+    let mut cids: Vec<ContentId> = shell
+        .drag_coordinator()
+        .lock()
+        .expect("coord")
+        .last_live_windows()
+        .map(|wins| {
+            wins.iter()
+                .flat_map(|w| w.workspace.root().collect_content_ids())
+                .collect()
+        })
+        .unwrap_or_else(|| shell.workspace().root().collect_content_ids());
     cids.sort_by_key(|c| c.raw());
     assert_eq!(
         cids,

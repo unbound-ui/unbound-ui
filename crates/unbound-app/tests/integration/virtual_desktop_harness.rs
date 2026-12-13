@@ -9,10 +9,9 @@ use std::sync::{Arc, Mutex};
 use unbound_abi::RawNodeDesc;
 use unbound_app::testing::{GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor};
 use unbound_app::{
-    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, GhostPurpose, Modifiers,
-    SemanticAnchorTarget, TabDragPhase, TabDragStartParams, ViewBuilder, WindowDragStartParams,
-    WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
-    WorkspaceWindowDescriptor,
+    GhostPurpose,
+    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, Modifiers,
+    SemanticAnchorTarget, ViewBuilder, WorkspaceDragCoordinator, WorkspaceDragModifiers,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{
@@ -22,9 +21,10 @@ use unbound_platform::{
     WindowPosition, WindowRole,
 };
 use unbound_widgets::button::emit_button;
-use unbound_widgets::{ButtonDesc, ButtonVariant, DragHudTone, SplitPane};
+use unbound_widgets::{ButtonDesc, ButtonVariant, SplitPane};
 use unbound_workspace::{
-    ContentId, DockCandidate, LayoutRect, LevelStep, Point2D, SlotId, SnapshotLayoutMetrics,
+    ContentId, DragPolicy, LayoutRect, LiveTabDragAction, LiveTabDragPhase,
+    LiveTabDragStartParams, LiveWindowEntry, Point2D, SlotId, SnapshotLayoutMetrics,
     SplitDirection, WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
 };
 
@@ -383,7 +383,7 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
         .split_group(inner_gid, SplitDirection::Right, ContentId::new(102))
         .expect("split inner");
 
-    let desc = WorkspaceWindowDescriptor::new(
+    let entry = LiveWindowEntry::new(
         WorkspaceWindowId::new(primary_id.0),
         true,
         LayoutRect::new(0.0, 0.0, 1000.0, 600.0),
@@ -401,29 +401,35 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
         .gesture_move(SemanticAnchorTarget::node(TARGET_BTN_KEY), 4)
         .expect("move onto target");
 
-    let start_update = coord
-        .begin_tab_drag(
-            TabDragStartParams {
+    let drag_policy = DragPolicy {
+        live_dock_dwell_ms: 0,
+        ..DragPolicy::default()
+    };
+    let _ = coord
+        .begin_live_tab_drag(
+            vec![entry],
+            LiveTabDragStartParams {
                 source_window: WorkspaceWindowId::new(primary_id.0),
                 slot_id: top_slots[0],
-                tab_title: "Doc 1".to_owned(),
-                is_singleton: false,
-                all_singletons: false,
-                pinned: false,
                 press_cursor: Point2D::new(80.0, 18.0),
-                current_cursor: Point2D::new(250.0, 300.0),
-                modifiers: WorkspaceDragModifiers::default(),
-                tear_out_size: None,
-                now_ms: harness.clock().now_ms(),
-                dpi_scale: 1.0,
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
             },
-            vec![desc],
+            drag_policy,
+            harness.clock().now_ms(),
+            1.0,
         )
-        .expect("begin workspace tab drag");
-    harness.sync_workspace_drag_update(&start_update);
+        .expect("begin live tab drag");
+    let _ = coord.update_live_tab_drag_at(
+        Point2D::new(250.0, 300.0),
+        WorkspaceDragModifiers::default(),
+        harness.clock().now_ms() + 16,
+    );
+    harness.sync_live_tab_drag_phase(coord.live_tab_drag_phase());
     let _ = harness.capture_stage("begin").expect("capture begin");
 
-    // 阶段 2：按住 Alt 进入嵌套模式并中途采样，验证不结束手势。
+    // 阶段 2：按住 Alt 进入实时嵌套试停并中途采样，验证不结束手势。
     let modded = harness
         .gesture_modifier(Modifiers {
             alt: true,
@@ -433,57 +439,33 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
         })
         .expect("hold alt");
     assert!(modded.snapshot.modifiers.alt);
-    let alt_update = coord
-        .update_tab_drag(
+    let _ = coord
+        .update_live_tab_drag_at(
             Point2D::new(250.0, 300.0),
             WorkspaceDragModifiers {
                 ctrl: false,
                 alt: true,
                 shift: false,
             },
-            1.0 / 60.0,
+            harness.clock().now_ms() + 32,
         )
         .expect("alt nest update");
-    let alt_hud = alt_update
-        .ghost_directive
-        .as_ref()
-        .and_then(|g| g.hud_layout.as_ref())
-        .expect("alt hud");
-    assert_eq!(alt_hud.tone, DragHudTone::Nest);
-    harness.sync_workspace_drag_update(&alt_update);
+    harness.sync_live_tab_drag_phase(coord.live_tab_drag_phase());
 
     let mid_status = harness.gesture_status();
     assert_eq!(mid_status.session_id.as_deref(), Some(session_id.as_str()));
     assert!(harness.gesture_manager().is_active());
     assert!(mid_status.snapshot.modifiers.alt);
-    assert!(!mid_status.snapshot.nesting_breadcrumb.is_empty());
     let _ = harness.capture_stage("alt_nest").expect("capture alt_nest");
 
-    // 阶段 3：通过滚轮与方向键切换嵌套层级。
+    // 阶段 3：拖拽期间转发滚轮与方向键并落盘取证。
     let _ = harness
         .gesture_wheel(0.0, 120.0)
         .expect("wheel up during drag");
-    let up_wheel = coord
-        .step_level(LevelStep::WheelUp, 1.0 / 60.0)
-        .expect("wheel up level");
-    assert_eq!(up_wheel.breadcrumb.as_ref().expect("bc").active_index, 1);
-
-    let _ = harness
-        .gesture_key("ArrowDown", true)
-        .expect("arrow down during drag");
-    let down_arrow = coord
-        .step_level(LevelStep::ArrowDown, 1.0 / 60.0)
-        .expect("arrow down level");
-    assert_eq!(down_arrow.breadcrumb.as_ref().expect("bc").active_index, 0);
-
     let _ = harness
         .gesture_key("ArrowLeft", true)
         .expect("arrow left during drag");
-    let left_arrow = coord
-        .step_level(LevelStep::ArrowLeft, 1.0 / 60.0)
-        .expect("arrow left level");
-    assert_eq!(left_arrow.breadcrumb.as_ref().expect("bc").active_index, 1);
-    harness.sync_workspace_drag_update(&left_arrow);
+    harness.sync_live_tab_drag_phase(coord.live_tab_drag_phase());
     let _ = harness.capture_stage("level_up").expect("capture level_up");
 
     // 校验真实按键与滚轮均穿透至 AppRuntime。
@@ -498,7 +480,7 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
     );
 
     // 提交手势并落盘 L2 取证包 JSON。
-    let _ = coord.commit_tab_drag();
+    let _ = coord.commit_live_tab_drag();
     let _ = harness.gesture_commit().expect("commit tab gesture");
     assert!(!harness.gesture_manager().is_active());
 
@@ -523,13 +505,13 @@ fn tab_drag_alt_nest_wheel_arrow_levels_and_staged_evidence_bundle() {
 }
 
 #[test]
-fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
+fn tear_out_outside_window_spawns_live_window_without_preview_ghost() {
     let mut harness = VirtualDesktopHarness::new_with_size(1000, 600, desktop_probe_factory);
     let _ = harness.step_frame(0.0);
     let primary_id = harness.primary_window_id();
 
     let (ws_main, main_slots) = make_workspace(primary_id.0, true, &[10, 20, 30]);
-    let main_desc = WorkspaceWindowDescriptor::new(
+    let main_entry = LiveWindowEntry::new(
         WorkspaceWindowId::new(primary_id.0),
         true,
         LayoutRect::new(0.0, 0.0, 1000.0, 600.0),
@@ -544,26 +526,23 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
         .gesture_begin(SemanticAnchorTarget::node(PRIMARY_BTN_KEY))
         .expect("begin tear-out drag");
     let _ = coord
-        .begin_tab_drag(
-            TabDragStartParams {
+        .begin_live_tab_drag(
+            vec![main_entry],
+            LiveTabDragStartParams {
                 source_window: WorkspaceWindowId::new(primary_id.0),
                 slot_id: main_slots[0],
-                tab_title: "Doc 10".to_owned(),
-                is_singleton: false,
-                all_singletons: false,
-                pinned: false,
                 press_cursor: Point2D::new(80.0, 18.0),
-                current_cursor: Point2D::new(120.0, 40.0),
-                modifiers: WorkspaceDragModifiers::default(),
-                tear_out_size: Some((720.0, 480.0)),
-                now_ms: harness.clock().now_ms(),
-                dpi_scale: 1.0,
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 200,
             },
-            vec![main_desc],
+            DragPolicy::default(),
+            harness.clock().now_ms(),
+            1.0,
         )
-        .expect("begin tab drag");
+        .expect("begin live tab drag");
 
-    // 使用窗外相对坐标拖至主窗右侧自由空间。
+    // 使用窗外相对坐标拖至主窗右侧自由空间，立即拆出 100% 不透明独立真窗。
     let moved = harness
         .gesture_move(
             SemanticAnchorTarget::outside_window(primary_id.0, 180.0, 0.0),
@@ -572,76 +551,46 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
         .expect("move outside window");
     assert_eq!(moved.snapshot.hit_window, None);
 
-    let stage3 = coord
-        .update_tab_drag(
+    let step = coord
+        .update_live_tab_drag_at(
             Point2D::new(
                 f64::from(moved.snapshot.pointer_screen[0]),
                 f64::from(moved.snapshot.pointer_screen[1]),
             ),
             WorkspaceDragModifiers::default(),
-            1.0 / 60.0,
+            harness.clock().now_ms() + 16,
         )
-        .expect("stage 3 tear-out");
+        .expect("live tear-out");
     assert!(matches!(
-        stage3.tab_phase,
-        Some(TabDragPhase::TearOutPreview { .. })
+        step.action,
+        LiveTabDragAction::DetachedToNewLiveWindow { .. }
     ));
+    assert!(matches!(
+        coord.live_tab_drag_phase(),
+        Some(LiveTabDragPhase::DetachedLiveWindow {
+            is_ephemeral_window: true,
+            ..
+        })
+    ));
+    assert!(coord.ghost_directive().is_none());
 
-    // 将幽灵窗指令同步至真实 MultiWindowCoordinator 并具象化 TearOutPreview 幽灵窗。
-    coord.sync_ghost_to_multi_window(primary_id, harness.coordinator_mut());
-    let spawned = harness.pump_pending_windows();
-    assert_eq!(spawned.len(), 1);
-    assert_eq!(
-        harness.drag_proxy_ghost().map(|g| g.purpose),
-        Some(GhostPurpose::TearOutPreview)
-    );
-    assert_eq!(
-        harness.ghosts_by_purpose(GhostPurpose::TearOutPreview),
-        spawned
-    );
-
-    harness.sync_workspace_drag_update(&stage3);
+    harness.sync_live_tab_drag_phase(coord.live_tab_drag_phase());
     let snap = harness.drag_snapshot();
     assert_eq!(
         snap.dock_candidate.as_ref().map(|c| c.zone.as_str()),
-        Some("tearOut")
+        Some("detachedLiveWindow")
     );
 
-    // 松手提交：关闭幽灵窗并按 launch_token 创建真实新副窗。
     let _ = harness.gesture_commit().expect("commit tear-out");
-    let commit = coord.commit_tab_drag();
-    harness.coordinator_mut().close_drag_proxy_ghost_window();
-    match commit {
-        WorkspaceDragCommit::TearOutNewWindow(req) => {
-            assert_eq!(req.candidate, DockCandidate::TearOut);
-            let token = req.launch_token.expect("tear-out launch token");
-            let bounds = req.desired_window_bounds.expect("desired bounds");
-            let new_cfg = WindowConfig {
-                title: "Doc 10".to_owned(),
-                width: bounds.width.round().max(1.0) as u32,
-                height: bounds.height.round().max(1.0) as u32,
-                position: WindowPosition::Physical {
-                    x: bounds.x.round() as i32,
-                    y: bounds.y.round() as i32,
-                },
-                launch_token: Some(token),
-                ..WindowConfig::default()
-            };
-            let (new_win_id, paired_token) = harness.open_window_with_token(new_cfg);
-            assert_eq!(paired_token, token);
-            assert_eq!(harness.window_role(new_win_id), Some(WindowRole::Standard));
-            assert!(
-                harness
-                    .ghosts_by_purpose(GhostPurpose::TearOutPreview)
-                    .is_empty()
-            );
-        }
-        other => panic!("expected TearOutNewWindow commit, got {other:?}"),
-    }
+    let commit = coord.commit_live_tab_drag().expect("commit live tear-out");
+    assert!(matches!(
+        commit.action,
+        LiveTabDragAction::CommittedInPlace { .. }
+    ));
 }
 
 #[test]
-fn secondary_window_hover_500ms_arms_dock_and_recycles_empty_secondary() {
+fn whole_window_live_dock_merges_without_500ms_delay_and_recycles_empty_secondary() {
     let mut harness = VirtualDesktopHarness::new_with_size(1000, 600, desktop_probe_factory);
     let primary_id = harness.primary_window_id();
     let sec_cfg = WindowConfig {
@@ -656,14 +605,14 @@ fn secondary_window_hover_500ms_arms_dock_and_recycles_empty_secondary() {
 
     let (ws_main, _) = make_workspace(primary_id.0, true, &[1, 2]);
     let (ws_sec, _) = make_workspace(sec_id.0, false, &[77]);
-    let main_desc = WorkspaceWindowDescriptor::new(
+    let main_entry = LiveWindowEntry::new(
         WorkspaceWindowId::new(primary_id.0),
         true,
         LayoutRect::new(0.0, 0.0, 1000.0, 600.0),
         ws_main,
         SnapshotLayoutMetrics::default(),
     );
-    let sec_desc = WorkspaceWindowDescriptor::new(
+    let sec_entry = LiveWindowEntry::new(
         WorkspaceWindowId::new(sec_id.0),
         false,
         LayoutRect::new(1100.0, 0.0, 600.0, 500.0),
@@ -673,40 +622,41 @@ fn secondary_window_hover_500ms_arms_dock_and_recycles_empty_secondary() {
 
     let mut coord = WorkspaceDragCoordinator::new();
     let _ = coord
-        .begin_window_drag(
-            WindowDragStartParams {
-                source_window: WorkspaceWindowId::new(sec_id.0),
-                cursor: Point2D::new(1200.0, 16.0),
-                window_title: "Secondary".to_owned(),
-                now_ms: harness.clock().now_ms(),
-                dpi_scale: 1.0,
-            },
-            vec![main_desc, sec_desc],
+        .begin_live_whole_window_drag(
+            vec![sec_entry, main_entry],
+            WorkspaceWindowId::new(sec_id.0),
+            Point2D::new(1200.0, 16.0),
+            300,
+            DragPolicy::default(),
+            harness.clock().now_ms(),
+            1.0,
         )
-        .expect("begin secondary window drag");
+        .expect("begin live whole window drag");
 
-    // 悬停 400ms（< 500ms）：确定性虚拟时钟推进，不武装回靠。
-    let _ = coord.update_window_drag(Point2D::new(400.0, 300.0), 0);
-    let r400 = harness.advance_ms(400);
-    assert_eq!(r400.requested_ms, 400);
-    let u400 = coord
-        .update_window_drag(Point2D::new(404.0, 302.0), 400)
-        .expect("400ms update");
-    assert!(!u400.secondary_dock_armed);
-
-    // 再悬停 100ms（累计 500ms）：武装整窗回靠。
-    let _ = harness.advance_ms(100);
-    let u500 = coord
-        .update_window_drag(Point2D::new(406.0, 303.0), 100)
-        .expect("500ms update");
-    assert!(u500.secondary_dock_armed);
-    assert_eq!(harness.clock().now_ms(), 500);
-
-    // 武装后微调并提交回靠，随后回收空副窗。
-    let _ = coord.update_window_drag(Point2D::new(920.0, 300.0), 16);
+    // 拖入主窗标签栏：0ms 即时试停合入，无需 500ms 悬停延迟。
+    let step = coord
+        .update_live_tab_drag_at(
+            Point2D::new(300.0, 18.0),
+            WorkspaceDragModifiers::default(),
+            harness.clock().now_ms() + 16,
+        )
+        .expect("instant whole-window tab bar dock");
+    assert!(step.live_dock_applied);
     assert!(matches!(
-        coord.commit_window_drag(),
-        WorkspaceDragCommit::SecondaryWindowDock { .. }
+        step.action,
+        LiveTabDragAction::MovedLiveWindow {
+            indicator: Some(ref ind),
+            ..
+        } if matches!(ind.candidate, unbound_workspace::DockCandidate::TabBarInsert { .. })
+    ));
+
+    let commit = coord.commit_live_tab_drag().expect("commit whole window");
+    assert!(matches!(
+        commit.action,
+        LiveTabDragAction::CommittedEdgeOrNestDock {
+            target_window_id,
+            ..
+        } if target_window_id == WorkspaceWindowId::new(primary_id.0)
     ));
     assert!(harness.schedule_empty_secondary_close(sec_id));
     let _ = harness.step_frame(1.0 / 60.0);

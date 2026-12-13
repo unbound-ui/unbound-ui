@@ -1026,7 +1026,7 @@ impl LiveTabDragSession {
                                 g.slots.len() == g.color_group_slot_ids(cg_id).len()
                             })
                     } else {
-                        w.is_single_tab_window()
+                        w.workspace.root().id() == group_id && w.is_single_tab_window()
                     }
                 })
                 .unwrap_or(false);
