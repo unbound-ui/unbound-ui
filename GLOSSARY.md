@@ -1342,8 +1342,8 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 *避免使用*：关闭模态框后立刻裸调隐藏窗口、用固定睡眠延时掩盖交换链残影
 
 **非阻塞 WebView 宿主内核（`WebViewLifecycleState::Creating`）**：
-`unbound-webview` 的纯异步事件驱动宿主状态机：创建宿主立即返回 `Creating` 态句柄并彻底移除生产路径中的嵌套 Win32 消息泵（`pump_messages_until`），期间收到的导航、虚拟主机映射、缩放与可见性命令入队暂存并在 `HostReady` 后按序幂等冲刷，同时通过零耦合 `on_wake` 回调唤醒主循环。
-*避免使用*：在主 UI 线程内用嵌套 `PeekMessageW` 循环同步等待 WebView2 COM 回调、让 `unbound-webview` 反向依赖 `unbound-app`
+`unbound-webview` 的纯异步事件驱动宿主状态机：创建宿主立即返回 `Creating` 态句柄并彻底移除生产路径中的嵌套 Win32 消息泵（`pump_messages_until`），期间收到的状态类与导航类命令经有界尾覆盖队列合并（保留前序 `SetVirtualHostMapping` 顺序）并在 `HostReady` 后按序冲刷，同时通过零耦合 `on_wake` 回调唤醒主循环。其中 `EmbeddedTexture` 模式固定由内部独立托管的专用隐藏宿主 `HWND` 承载 `ICoreWebView2CompositionController` 与视觉树，外部 `parent_hwnd` 仅用于 `ChildWindow` 挂载及模式热切（追加 `WS_CLIPCHILDREN` 后同步触发 `SWP_FRAMECHANGED`）；WGC 回读保留源纹理真实 alpha 通道并在入箱前丢弃全零透明未合成空帧（正常纯黑且 `alpha > 0` 的页面照常输出）；`WebViewViewport` 的 `width` / `height` 统一采用物理像素，由 `scale_factor` 经 `SetRasterizationScale` 控制 CSS 逻辑缩放（`logical = physical / scale_factor`）。
+*避免使用*：在主 UI 线程内用嵌套 `PeekMessageW` 循环同步等待 WebView2 COM 回调、让 `EmbeddedTexture` 直接挂载于外部 Vulkan/DWM 顶层 `parent_hwnd`、在 WGC 回读时强覆写 alpha 为 `0xFF`、让 `unbound-webview` 反向依赖 `unbound-app`
 
 **离屏捕获回读策略（`CaptureReadbackPolicy`）**：
 控制 WGC 离屏捕获在 L1 共享纹理激活时是否仍同步产出 CPU 可消费 RGBA8 帧的显式策略；默认 `AlwaysRgba8` 确保 `take_latest_frame()` 稳定输出有效帧而不会因 L1 激活导致静默白屏，仅在调用方完整接入 Vulkan 外部显存导入时按需切至 `L1ZeroCopyPreferred`。
