@@ -53,7 +53,12 @@ pub use crate::splash::{
     StartupHandle, WakeHandle,
 };
 pub use crate::state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
-pub use crate::testing::{HeadlessTestHarness, InteractionDriver};
+pub use crate::testing::{
+    HeadlessTestHarness, InteractionDriver, LayoutInvariantConfig, LayoutInvariantReport,
+    LayoutViolation, assert_headless_layout_invariants,
+    assert_headless_layout_invariants_with_config, check_headless_layout_invariants,
+    check_headless_layout_invariants_with_config, check_text_input_glyph_clips,
+};
 #[cfg(feature = "offscreen")]
 pub use crate::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use crate::tray::{

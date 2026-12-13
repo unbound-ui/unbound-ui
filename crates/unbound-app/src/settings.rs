@@ -198,6 +198,9 @@ pub enum SettingsCardDensity {
 }
 
 /// 包含自动分割线与行排版管理的 Win11 规范设置卡片构建器。
+/// 设置行/卡片内部槽位回调类型别名，避免动态分发闭包参数触发 `clippy::type_complexity`。
+type SettingsSlotCallback<'a> = &'a mut dyn FnMut(&mut ViewBuilder<'_>, u64);
+
 pub struct SettingsCard<'a, 'b> {
     pub view: &'b mut ViewBuilder<'a>,
     pub card_key: u64,
@@ -732,8 +735,274 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::ltrb(pad_left, pad_y, pad_right, pad_y))
             .gap(gap);
+        row_desc.min_width = Dim::px(0.0);
         row_desc.flex_shrink = 0.0;
         self.view.container(raw_key, row_desc, build)
+    }
+
+    /// 内部通用双行全宽设置行渲染（上行图标 + 标题/副标题 + 可选右侧操作槽，下行全宽内容槽）。
+    ///
+    /// 下行全宽内容槽左缩进严格遵循 ADR-0079 `SettingsIconSlot` 规范：
+    /// 有图标时对齐标题起始线 `59px`（`SETTINGS_ROW_TEXT_INSET`），无图标时对齐 `17px`（`SETTINGS_ICONLESS_TEXT_INSET`）。
+    #[expect(clippy::too_many_arguments)]
+    fn build_full_width_row_with_icon_slot_dyn(
+        &mut self,
+        raw_key: u64,
+        icon_slot: SettingsIconSlot,
+        title: String,
+        subtitle: String,
+        highlighted: bool,
+        header_action: Option<SettingsSlotCallback<'_>>,
+        content: SettingsSlotCallback<'_>,
+    ) -> NodeId {
+        use unbound_theme::typography::geometry as geo;
+
+        self.auto_divider(raw_key);
+        let narrow = self.is_narrow();
+        let has_icon = icon_slot.has_icon();
+        let (pad_y, pad_right) = match self.density {
+            SettingsCardDensity::Standard => (
+                if self.in_expander { 10.0 } else { 12.0 },
+                if self.in_expander {
+                    geo::SETTINGS_TRAILING_EXPANDER_INSET
+                } else {
+                    geo::SETTINGS_TRAILING_INSET
+                },
+            ),
+            SettingsCardDensity::Compact => (10.0, 16.0),
+        };
+        let right_inset = if narrow { 16.0 } else { pad_right };
+        let header_left_inset = match self.density {
+            SettingsCardDensity::Standard => {
+                if self.in_expander && !narrow {
+                    geo::SETTINGS_ROW_TEXT_INSET
+                } else if narrow {
+                    16.0
+                } else if has_icon {
+                    geo::SETTINGS_ROW_ICON_INSET
+                } else {
+                    geo::SETTINGS_ICONLESS_TEXT_INSET
+                }
+            }
+            SettingsCardDensity::Compact => 16.0,
+        };
+        let content_left_inset = match self.density {
+            SettingsCardDensity::Standard => {
+                if narrow {
+                    16.0
+                } else if self.in_expander || has_icon {
+                    geo::SETTINGS_ROW_TEXT_INSET
+                } else {
+                    geo::SETTINGS_ICONLESS_TEXT_INSET
+                }
+            }
+            SettingsCardDensity::Compact => 16.0,
+        };
+        let title_weight = unbound_theme::typography::weight::REGULAR;
+
+        let mut row_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(unbound_abi::Edges::ltrb(0.0, pad_y, 0.0, pad_y))
+            .gap(10.0)
+            .radius(unbound_theme::CornerRole::Card.base_radius());
+        if highlighted {
+            row_desc = row_desc
+                .outline(unbound_theme::Token::PRIMARY.raw(), 1.5)
+                .outline_elevated(true);
+        }
+        row_desc.min_width = Dim::px(0.0);
+        row_desc.flex_shrink = 0.0;
+
+        let mut icon_layout = RawNodeDesc::container();
+        icon_layout.width = Dim::px(geo::SETTINGS_ROW_ICON_SLOT_WIDTH);
+        icon_layout.height = Dim::px(geo::SETTINGS_ROW_ICON_SLOT_HEIGHT);
+        icon_layout.flex_shrink = 0.0;
+
+        let mut header_wrap_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(unbound_abi::Edges::ltrb(
+                header_left_inset,
+                0.0,
+                right_inset,
+                0.0,
+            ))
+            .gap(8.0);
+        header_wrap_desc.min_width = Dim::px(0.0);
+        header_wrap_desc.flex_shrink = 0.0;
+
+        let mut content_slot_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(unbound_abi::Edges::ltrb(
+                content_left_inset,
+                0.0,
+                right_inset,
+                0.0,
+            ))
+            .gap(6.0);
+        content_slot_desc.min_width = Dim::px(0.0);
+        content_slot_desc.flex_shrink = 0.0;
+
+        self.view.container(raw_key, row_desc, |row| {
+            row.container(mix_key(raw_key, 0x5E77_0001), header_wrap_desc, |hdr| {
+                let (inline_action, deferred_action) = if narrow {
+                    (None, header_action)
+                } else {
+                    (header_action, None)
+                };
+                if has_icon {
+                    hdr.row_start(
+                        mix_key(raw_key, 0x5E77_0002),
+                        geo::SETTINGS_ROW_ICON_GAP,
+                        |r| {
+                            r.add_with_layout(
+                                mix_key(raw_key, 0x5E77_0003),
+                                icon_layout,
+                                SettingsIconSlotWidget::new(icon_slot),
+                            );
+                            text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0004), 2.0, |left| {
+                                emit_wrapped_row_labels(
+                                    left,
+                                    mix_key(raw_key, 0x5E77_0005),
+                                    mix_key(raw_key, 0x5E77_0006),
+                                    title,
+                                    subtitle,
+                                    title_weight,
+                                );
+                            });
+                            if let Some(action) = inline_action {
+                                r.row_center(mix_key(raw_key, 0x5E77_0007), 8.0, |right| {
+                                    action(right, raw_key);
+                                });
+                            }
+                        },
+                    );
+                } else {
+                    hdr.row_space_between_safe(mix_key(raw_key, 0x5E77_0002), 12.0, |r| {
+                        text_col_grow_clipped(r, mix_key(raw_key, 0x5E77_0004), 2.0, |left| {
+                            emit_wrapped_row_labels(
+                                left,
+                                mix_key(raw_key, 0x5E77_0005),
+                                mix_key(raw_key, 0x5E77_0006),
+                                title,
+                                subtitle,
+                                title_weight,
+                            );
+                        });
+                        if let Some(action) = inline_action {
+                            r.row_center(mix_key(raw_key, 0x5E77_0007), 8.0, |right| {
+                                action(right, raw_key);
+                            });
+                        }
+                    });
+                }
+                if let Some(action) = deferred_action {
+                    hdr.row_start(mix_key(raw_key, 0x5E77_0008), 8.0, |right| {
+                        action(right, raw_key);
+                    });
+                }
+            });
+            row.container(mix_key(raw_key, 0x5E77_000A), content_slot_desc, |slot| {
+                content(slot, raw_key);
+            });
+        })
+    }
+
+    /// 声明双行全宽设置行（上行图标 + 标题/副标题，下行全宽内容槽；有图标左缩进 `59px`，无图标 `17px`）。
+    pub fn full_width_row_with_icon_slot(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.full_width_row_with_icon_slot_highlighted(
+            key, icon_slot, title, subtitle, false, content,
+        )
+    }
+
+    /// 声明支持搜索命中高亮的双行全宽设置行（上行图标 + 标题/副标题，下行全宽内容槽）。
+    pub fn full_width_row_with_icon_slot_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        let mut content = Some(content);
+        self.build_full_width_row_with_icon_slot_dyn(
+            key.into_u64(),
+            icon_slot,
+            title.into(),
+            subtitle.into(),
+            highlighted,
+            None,
+            &mut |ui, k| {
+                if let Some(c) = content.take() {
+                    c(ui, k);
+                }
+            },
+        )
+    }
+
+    /// 声明带头部右侧操作槽的双行全宽设置行（上行右侧承载辅助动作按钮，下行全宽内容槽）。
+    pub fn full_width_row_with_icon_slot_and_action(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        header_action: impl FnOnce(&mut ViewBuilder<'_>, u64),
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.full_width_row_with_icon_slot_and_action_highlighted(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            false,
+            header_action,
+            content,
+        )
+    }
+
+    /// 声明支持搜索命中高亮且带头部右侧操作槽的双行全宽设置行（上行右侧承载辅助动作按钮，下行全宽内容槽）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn full_width_row_with_icon_slot_and_action_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        header_action: impl FnOnce(&mut ViewBuilder<'_>, u64),
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        let mut header_action = Some(header_action);
+        let mut action_adapter = |ui: &mut ViewBuilder<'_>, k: u64| {
+            if let Some(a) = header_action.take() {
+                a(ui, k);
+            }
+        };
+        let mut content = Some(content);
+        self.build_full_width_row_with_icon_slot_dyn(
+            key.into_u64(),
+            icon_slot,
+            title.into(),
+            subtitle.into(),
+            highlighted,
+            Some(&mut action_adapter),
+            &mut |ui, k| {
+                if let Some(c) = content.take() {
+                    c(ui, k);
+                }
+            },
+        )
     }
 }
 
@@ -1019,7 +1288,7 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         chevron_box.height = Dim::px(geo::SETTINGS_TRAILING_CHEVRON_BUTTON_SIZE);
         chevron_box.flex_shrink = 0.0;
 
-        self.view.container(raw_key, card_desc, |card| {
+        let node = self.view.container(raw_key, card_desc, |card| {
             let has_icon = icon_slot.has_icon();
             card.row_start(
                 mix_key(raw_key, 0x5E77_0001),
@@ -1065,6 +1334,113 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
                             });
                         },
                     );
+                },
+            );
+        });
+        self.view.world.set_debug_meta_if_absent(
+            node,
+            crate::NodeDebugMeta::new("SettingsCard").with_role_name("SettingsCard"),
+        );
+        node
+    }
+
+    /// 声明一张双行全宽设置卡（上行图标 + 标题/说明，下行全宽内容槽；有图标左缩进 `59px`，无图标 `17px`）。
+    ///
+    /// 适用于 `PathPicker`、长路径输入框、多行表单控件等需要完整水平宽度的设置项，
+    /// 避免单行尾部槽位与 `width: 100%` 控件冲突导致中部大留白或窄态截断。
+    pub fn full_width_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.full_width_card_highlighted(key, icon_slot, title, subtitle, false, content)
+    }
+
+    /// 声明一张支持搜索命中高亮的双行全宽设置卡。
+    pub fn full_width_card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let mut content = Some(content);
+        self.view.settings_card(raw_key, |card| {
+            card.build_full_width_row_with_icon_slot_dyn(
+                mix_key(raw_key, 0xca2d_0001),
+                icon_slot,
+                title.into(),
+                subtitle.into(),
+                highlighted,
+                None,
+                &mut |ui, k| {
+                    if let Some(c) = content.take() {
+                        c(ui, k);
+                    }
+                },
+            );
+        })
+    }
+
+    /// 声明一张带头部右侧操作槽的双行全宽设置卡（上行右侧承载「重新探测」「保存」「应用」等按钮，下行全宽内容槽）。
+    pub fn full_width_card_with_action(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        header_action: impl FnOnce(&mut ViewBuilder<'_>, u64),
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.full_width_card_with_action_highlighted(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            false,
+            header_action,
+            content,
+        )
+    }
+
+    /// 声明一张支持搜索命中高亮且带头部右侧操作槽的双行全宽设置卡。
+    #[expect(clippy::too_many_arguments)]
+    pub fn full_width_card_with_action_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        header_action: impl FnOnce(&mut ViewBuilder<'_>, u64),
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let mut header_action = Some(header_action);
+        let mut action_adapter = |ui: &mut ViewBuilder<'_>, k: u64| {
+            if let Some(a) = header_action.take() {
+                a(ui, k);
+            }
+        };
+        let mut content = Some(content);
+        self.view.settings_card(raw_key, |card| {
+            card.build_full_width_row_with_icon_slot_dyn(
+                mix_key(raw_key, 0xca2d_0001),
+                icon_slot,
+                title.into(),
+                subtitle.into(),
+                highlighted,
+                Some(&mut action_adapter),
+                &mut |ui, k| {
+                    if let Some(c) = content.take() {
+                        c(ui, k);
+                    }
                 },
             );
         })
@@ -1230,6 +1606,82 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
     ) -> NodeId {
         self.group
             .drill_in_card(key, icon_slot, title, subtitle, inline_control)
+    }
+
+    /// 声明一张双行全宽设置卡（上行图标 + 标题/说明，下行全宽内容槽；有图标左缩进 `59px`，无图标 `17px`）。
+    pub fn full_width_card(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.group
+            .full_width_card(key, icon_slot, title, subtitle, content)
+    }
+
+    /// 声明一张支持搜索命中高亮的双行全宽设置卡。
+    pub fn full_width_card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.group.full_width_card_highlighted(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            highlighted,
+            content,
+        )
+    }
+
+    /// 声明一张带头部右侧操作槽的双行全宽设置卡。
+    pub fn full_width_card_with_action(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        header_action: impl FnOnce(&mut ViewBuilder<'_>, u64),
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.group.full_width_card_with_action(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            header_action,
+            content,
+        )
+    }
+
+    /// 声明一张支持搜索命中高亮且带头部右侧操作槽的双行全宽设置卡。
+    #[expect(clippy::too_many_arguments)]
+    pub fn full_width_card_with_action_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        header_action: impl FnOnce(&mut ViewBuilder<'_>, u64),
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.group.full_width_card_with_action_highlighted(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            highlighted,
+            header_action,
+            content,
+        )
     }
 
     /// 声明一张可折叠展开设置卡（`68px` 头卡 + 全宽 `1px` 分隔线 + 任意自定义子控件行）。
@@ -1807,23 +2259,6 @@ impl<'a> ViewBuilder<'a> {
         let is_pressed = self.ctx.pressed == Some(effective_key);
         let is_hovered = self.ctx.is_hovered(effective_key);
 
-        let card_border_token = if is_hovered || is_pressed {
-            unbound_theme::Token::CARD_BORDER_HOVER
-        } else {
-            unbound_theme::Token::CARD_BORDER
-        };
-        // 外层单一容器仅承载 1px 描边（无填充，走 `border_only` / `PrimType::Stroke` 路径）与 `[4,4,4,4]` 圆角，
-        // 开启 `NodeFlags::CLIP` 裁切头/体背景；布局层自动按 `border_width = 1.0` 将子容器内缩至外框内缘，
-        // 避免与子容器半透明薄纱发生双层叠加失真并消除头/体双边框 3px 暗带。
-        let mut card_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::all(0.0))
-            .gap(0.0)
-            .border(u32::from(card_border_token.raw()), 1.0)
-            .flags(NodeFlags::CLIP);
-        card_desc.radius = [card_radius; 4];
-        card_desc.flex_shrink = 0.0;
         let body_inner_key = mix_key(key, 0xe49a_b0d7);
         let body_clip_key = mix_key(key, 0xe49a_c119);
         let measured_now = self
@@ -1854,6 +2289,26 @@ impl<'a> ViewBuilder<'a> {
             .push(effective_key);
 
         let show_body = expanded || anim_progress > 0.001;
+        // 折叠态沿用外框悬停高亮；展开态外框锁定静息 `CARD_BORDER`，悬停/按下反馈严格限定于
+        // 折叠头底色与折叠头底部分隔线，保证展开体背景、内部分隔线与左/右/底外框零像素变化。
+        let card_border_token = if !show_body && (is_hovered || is_pressed) {
+            unbound_theme::Token::CARD_BORDER_HOVER
+        } else {
+            unbound_theme::Token::CARD_BORDER
+        };
+        // 外层单一容器仅承载 1px 描边（无填充，走 `border_only` / `PrimType::Stroke` 路径）与 `[4,4,4,4]` 圆角，
+        // 开启 `NodeFlags::CLIP` 裁切头/体背景；布局层自动按 `border_width = 1.0` 将子容器内缩至外框内缘，
+        // 避免与子容器半透明薄纱发生双层叠加失真并消除头/体双边框 3px 暗带。
+        let mut card_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(unbound_abi::Edges::all(0.0))
+            .gap(0.0)
+            .border(u32::from(card_border_token.raw()), 1.0)
+            .flags(NodeFlags::CLIP);
+        card_desc.min_width = Dim::px(0.0);
+        card_desc.radius = [card_radius; 4];
+        card_desc.flex_shrink = 0.0;
         let chevron = if anim_progress >= 0.5 {
             FluentIcon::ChevronUp
         } else {
@@ -1867,7 +2322,7 @@ impl<'a> ViewBuilder<'a> {
         }
         self.declare_semantics(key, header_intent);
 
-        self.container(card_key, card_desc, |ui| {
+        let node = self.container(card_key, card_desc, |ui| {
             let has_icon = icon_slot.has_icon();
             let (left_inset, pad_y, pad_right, min_height, icon_gap, chevron_gap) = match density {
                 SettingsCardDensity::Standard => (
@@ -2014,7 +2469,15 @@ impl<'a> ViewBuilder<'a> {
 
             if show_body {
                 let header_divider_key = mix_key(key, 0xe49a_d170);
-                ui.divider(header_divider_key, DividerDesc::settings_card_rule());
+                // 展开态悬停折叠头时同步加深折叠头底部分隔线（Light `#E5E5E5 -> #CCCCCC`），
+                // 按下或离开后恢复 `SETTINGS_CARD_DIVIDER`，展开体其余行分隔线不受影响。
+                let header_divider_desc = if is_hovered && !is_pressed {
+                    DividerDesc::settings_card_rule()
+                        .with_rule_token(unbound_theme::Token::CARD_BORDER_HOVER_BOTTOM)
+                } else {
+                    DividerDesc::settings_card_rule()
+                };
+                ui.divider(header_divider_key, header_divider_desc);
 
                 let mut clip_desc = RawNodeDesc::container()
                     .column()
@@ -2048,7 +2511,12 @@ impl<'a> ViewBuilder<'a> {
                     });
                 });
             }
-        })
+        });
+        self.world.set_debug_meta_if_absent(
+            node,
+            crate::NodeDebugMeta::new("SettingsExpander").with_role_name("SettingsExpander"),
+        );
+        node
     }
 
     /// 渲染标准的 28×28px 行尾 `···` 矢量图标按钮（`ButtonVariant::Subtle` + [`FluentIcon::MoreHorizontal`]）。
@@ -3051,9 +3519,12 @@ mod tests {
     #[test]
     fn settings_expander_hover_zero_size_delta_border_only_outer_and_hover_border() {
         const EXP_KEY: u64 = 0x9020_0001;
-        const SUB_ROW_KEY: u64 = 0x9020_0002;
+        const SUB_ROW_1_KEY: u64 = 0x9020_0002;
+        const SUB_ROW_2_KEY: u64 = 0x9020_0003;
 
-        struct HoverExpanderApp;
+        struct HoverExpanderApp {
+            expanded: bool,
+        }
         impl Application for HoverExpanderApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) -> Self::State {}
@@ -3071,23 +3542,29 @@ mod tests {
                     Some(FluentIcon::Settings),
                     "Display",
                     "Brightness and night light",
-                    true,
+                    self.expanded,
                     |card| {
-                        card.row(SUB_ROW_KEY, "Night light", "", |_, _| {});
+                        card.row(SUB_ROW_1_KEY, "Night light", "", |_, _| {});
+                        card.row(SUB_ROW_2_KEY, "HDR", "", |_, _| {});
                     },
                 );
             }
         }
 
-        let mut rt = AppRuntime::new(HoverExpanderApp, Vec2::new(640.0, 360.0));
+        // ---- A. 展开态：外框锁定静息 CARD_BORDER，仅折叠头底色与折叠头底部分隔线响应悬停 ----
+        let mut rt = AppRuntime::new(HoverExpanderApp { expanded: true }, Vec2::new(640.0, 360.0));
         let _ = rt.frame(0.0);
 
         let outer_key = mix_key(EXP_KEY, 0xe49a_ca2d);
         let body_clip_key = mix_key(EXP_KEY, 0xe49a_c119);
+        let header_divider_key = mix_key(EXP_KEY, 0xe49a_d170);
 
         let idle_outer_rect = rt.widget_rect(outer_key).expect("outer rect");
         let idle_header_rect = rt.widget_rect(EXP_KEY).expect("header rect");
         let idle_body_rect = rt.widget_rect(body_clip_key).expect("body rect");
+        let idle_header_div_rect = rt
+            .widget_rect(header_divider_key)
+            .expect("header divider rect");
 
         // 1. 静态态外框无填充仅 1px 描边（走 PrimType::Stroke），避免与子容器半透明薄纱双层叠加。
         let outer_idle = rt.world.get(rt.world.find_key(outer_key).unwrap()).unwrap();
@@ -3122,8 +3599,9 @@ mod tests {
         assert!((idle_body_rect.origin.x - (idle_outer_rect.origin.x + 1.0)).abs() < 0.5);
         assert!((idle_body_rect.size.x - (idle_outer_rect.size.x - 2.0)).abs() < 0.5);
 
-        // 2. 悬停在头部卡片：物理尺寸严格 0x0px 零扩缩，外框仍无填充且描边切换为 CARD_BORDER_HOVER，
-        //    展开体底色保持 EXPANDER_CONTENT_BG 不受头卡悬停染亮。
+        // 2. 展开态悬停在头部卡片：物理尺寸严格 0x0px 零扩缩，外框锁定静息 CARD_BORDER，
+        //    折叠头切换 HOVER 底色，折叠头底部分隔线加深为 CARD_BORDER_HOVER_BOTTOM，
+        //    展开体底色保持 EXPANDER_CONTENT_BG 且子行分隔线保持 SETTINGS_CARD_DIVIDER。
         let _ = rt.pointer_move(idle_header_rect.center());
         let _ = rt.frame(0.016);
 
@@ -3136,7 +3614,7 @@ mod tests {
         assert_eq!(outer_hover.desc.fill, 0);
         assert_eq!(
             outer_hover.desc.border_color,
-            u32::from(unbound_theme::Token::CARD_BORDER_HOVER.raw())
+            u32::from(unbound_theme::Token::CARD_BORDER.raw())
         );
         let header_hover = rt.world.get(rt.world.find_key(EXP_KEY).unwrap()).unwrap();
         assert_eq!(
@@ -3164,7 +3642,279 @@ mod tests {
         assert_eq!(hover_outer_stroke.fill_token_or_uv, 0);
         assert_eq!(
             hover_outer_stroke.border_token_or_tex,
+            u32::from(unbound_theme::Token::CARD_BORDER.raw())
+        );
+
+        let header_div_hover_line = rt
+            .host_primitives()
+            .iter()
+            .find(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::Line
+                    && (p.local_pos[1] - idle_header_div_rect.origin.y).abs() < 1.5
+            })
+            .expect("expanded hover must emit header bottom divider line");
+        assert_eq!(
+            header_div_hover_line.fill_token_or_uv,
+            u32::from(unbound_theme::Token::CARD_BORDER_HOVER_BOTTOM.raw())
+        );
+        assert_ne!(
+            ((header_div_hover_line.prim_type_and_flags >> 16) as u16)
+                & unbound_gpu::data::PrimFlags::NO_AA.bits(),
+            0
+        );
+        let body_child_div_lines = rt
+            .host_primitives()
+            .iter()
+            .filter(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::Line
+                    && p.fill_token_or_uv
+                        == u32::from(unbound_theme::Token::SETTINGS_CARD_DIVIDER.raw())
+            })
+            .count();
+        assert_eq!(
+            body_child_div_lines, 1,
+            "expanded body inner row divider must remain resting SETTINGS_CARD_DIVIDER"
+        );
+
+        // 3. 展开态按下折叠头：外框仍锁定 CARD_BORDER，折叠头切换 PRESSED 底色，展开体零变化。
+        let _ = rt.pointer_down(idle_header_rect.center(), crate::PointerButton::Left);
+        let _ = rt.frame(0.032);
+        let outer_pressed = rt.world.get(rt.world.find_key(outer_key).unwrap()).unwrap();
+        assert_eq!(
+            outer_pressed.desc.border_color,
+            u32::from(unbound_theme::Token::CARD_BORDER.raw())
+        );
+        let header_pressed = rt.world.get(rt.world.find_key(EXP_KEY).unwrap()).unwrap();
+        assert_eq!(
+            header_pressed.desc.fill,
+            u32::from(unbound_theme::Token::PRESSED.raw())
+        );
+
+        // 4. 松开并移离折叠头：底色与底部分隔线完整恢复静息态，无残留高亮。
+        let _ = rt.pointer_up(idle_header_rect.center(), crate::PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(620.0, 340.0));
+        let _ = rt.frame(0.048);
+        let header_left = rt.world.get(rt.world.find_key(EXP_KEY).unwrap()).unwrap();
+        assert_eq!(
+            header_left.desc.fill,
+            u32::from(unbound_theme::Token::CARD_BG.raw())
+        );
+        let header_div_rest_line = rt
+            .host_primitives()
+            .iter()
+            .find(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::Line
+                    && (p.local_pos[1] - idle_header_div_rect.origin.y).abs() < 1.5
+            })
+            .expect("header bottom divider must exist after pointer leave");
+        assert_eq!(
+            header_div_rest_line.fill_token_or_uv,
+            u32::from(unbound_theme::Token::SETTINGS_CARD_DIVIDER.raw())
+        );
+
+        // ---- B. 折叠态：沿用外框悬停描边 CARD_BORDER -> CARD_BORDER_HOVER ----
+        let mut rt_collapsed = AppRuntime::new(
+            HoverExpanderApp { expanded: false },
+            Vec2::new(640.0, 360.0),
+        );
+        let _ = rt_collapsed.frame(0.0);
+        let collapsed_outer_rect = rt_collapsed
+            .widget_rect(outer_key)
+            .expect("collapsed outer rect");
+        let collapsed_header_rect = rt_collapsed
+            .widget_rect(EXP_KEY)
+            .expect("collapsed header rect");
+
+        let _ = rt_collapsed.pointer_move(collapsed_header_rect.center());
+        let _ = rt_collapsed.frame(0.016);
+        assert_eq!(
+            collapsed_outer_rect.size,
+            rt_collapsed
+                .widget_rect(outer_key)
+                .expect("collapsed hovered outer rect")
+                .size
+        );
+        let collapsed_outer_hover = rt_collapsed
+            .world
+            .get(rt_collapsed.world.find_key(outer_key).unwrap())
+            .unwrap();
+        assert_eq!(
+            collapsed_outer_hover.desc.border_color,
             u32::from(unbound_theme::Token::CARD_BORDER_HOVER.raw())
         );
+        let collapsed_stroke = rt_collapsed
+            .host_primitives()
+            .iter()
+            .find(|p| {
+                p.prim_type() == unbound_gpu::data::PrimType::Stroke
+                    && (p.size[0] - collapsed_outer_rect.size.x).abs() < 0.5
+                    && (p.size[1] - collapsed_outer_rect.size.y).abs() < 0.5
+            })
+            .expect("collapsed hovered outer frame must emit Stroke");
+        assert_eq!(
+            collapsed_stroke.border_token_or_tex,
+            u32::from(unbound_theme::Token::CARD_BORDER_HOVER.raw())
+        );
+    }
+
+    #[test]
+    fn full_width_settings_card_enforces_59px_17px_indent_header_action_and_right_alignment() {
+        const PAGE_KEY: u64 = 0x9030_0001;
+        const SEC_KEY: u64 = 0x9030_0010;
+        const ICON_CARD_KEY: u64 = 0x9030_0020;
+        const ICONLESS_CARD_KEY: u64 = 0x9030_0030;
+        const ACTION_BTN_KEY: u64 = 0x9030_0025;
+        const ICON_CONTENT_KEY: u64 = 0x9030_0026;
+        const ICONLESS_CONTENT_KEY: u64 = 0x9030_0036;
+
+        struct FullWidthCardApp;
+        impl Application for FullWidthCardApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_page(PAGE_KEY, |page| {
+                    page.section(SEC_KEY, "Paths", |sec| {
+                        sec.full_width_card_with_action(
+                            ICON_CARD_KEY,
+                            SettingsIconSlot::fluent(FluentIcon::Folder),
+                            "Source library",
+                            "Select source folder to migrate",
+                            |right, _| {
+                                right.button(ACTION_BTN_KEY, ButtonDesc::label("Re-probe"));
+                            },
+                            |slot, _| {
+                                let mut full_bar = RawNodeDesc::container()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::px(32.0));
+                                full_bar.flex_shrink = 0.0;
+                                slot.container(ICON_CONTENT_KEY, full_bar, |_| {});
+                            },
+                        );
+                        sec.full_width_card(
+                            ICONLESS_CARD_KEY,
+                            SettingsIconSlot::ExplicitlyIconless,
+                            "Target library",
+                            "Select destination folder",
+                            |slot, _| {
+                                let mut full_bar = RawNodeDesc::container()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::px(32.0));
+                                full_bar.flex_shrink = 0.0;
+                                slot.container(ICONLESS_CONTENT_KEY, full_bar, |_| {});
+                            },
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(FullWidthCardApp, Vec2::new(900.0, 600.0));
+        let _ = rt.frame(0.0);
+
+        let icon_card_rect = rt.widget_rect(ICON_CARD_KEY).expect("icon card rect");
+        let iconless_card_rect = rt
+            .widget_rect(ICONLESS_CARD_KEY)
+            .expect("iconless card rect");
+        let icon_content_rect = rt
+            .widget_rect(ICON_CONTENT_KEY)
+            .expect("icon full-width content rect");
+        let iconless_content_rect = rt
+            .widget_rect(ICONLESS_CONTENT_KEY)
+            .expect("iconless full-width content rect");
+        let action_btn_rect = rt.widget_rect(ACTION_BTN_KEY).expect("header action rect");
+
+        // 1. 有图标双行全宽卡下行左缩进严格 59px（1px 边框 + 59px 内容槽内边距）。
+        let icon_indent = icon_content_rect.origin.x - (icon_card_rect.origin.x + 1.0);
+        assert!(
+            (icon_indent - 59.0).abs() < 0.5,
+            "expected 59px left indent with icon, got {icon_indent}"
+        );
+
+        // 2. 无图标双行全宽卡下行左缩进严格 17px（1px 边框 + 17px 内容槽内边距）。
+        let iconless_indent = iconless_content_rect.origin.x - (iconless_card_rect.origin.x + 1.0);
+        assert!(
+            (iconless_indent - 17.0).abs() < 0.5,
+            "expected 17px left indent without icon, got {iconless_indent}"
+        );
+
+        // 3. 相邻双行全宽卡的内容区右缘严格齐平，且头部操作按钮位于下行内容上方。
+        assert!(
+            (icon_content_rect.max().x - iconless_content_rect.max().x).abs() < 0.5,
+            "adjacent full-width cards must align right edges"
+        );
+        assert!(
+            action_btn_rect.max().y <= icon_content_rect.origin.y + 0.5,
+            "header_action must sit in upper header row above full-width content slot"
+        );
+
+        crate::testing::assert_headless_layout_invariants(&rt);
+    }
+
+    #[test]
+    fn custom_row_and_row_between_enforce_min_width_zero_no_overflow() {
+        const CARD_KEY: u64 = 0x9040_0001;
+        const CUSTOM_ROW_KEY: u64 = 0x9040_0002;
+        const ROW_BETWEEN_KEY: u64 = 0x9040_0003;
+        const TRAILING_BTN_KEY: u64 = 0x9040_0004;
+
+        struct OverflowGuardApp;
+        impl Application for OverflowGuardApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_card(CARD_KEY, |card| {
+                    card.custom_row(CUSTOM_ROW_KEY, |row| {
+                        row.row_between(ROW_BETWEEN_KEY, |rb| {
+                            rb.col_grow(0x9040_0010, 2.0, |left| {
+                                left.text_primary_wrap(
+                                    0x9040_0011,
+                                    "Very long description text that must wrap cleanly inside narrow settings cards without pushing trailing controls outside the card bounds",
+                                    unbound_text::TextStyle::sized(14.0),
+                                );
+                            });
+                            rb.button(TRAILING_BTN_KEY, ButtonDesc::label("Action"));
+                        });
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(OverflowGuardApp, Vec2::new(480.0, 320.0));
+        let _ = rt.frame(0.0);
+
+        let custom_node = rt
+            .world
+            .get(rt.world.find_key(CUSTOM_ROW_KEY).unwrap())
+            .unwrap();
+        assert_eq!(custom_node.desc.min_width, Dim::px(0.0));
+        let rb_node = rt
+            .world
+            .get(rt.world.find_key(ROW_BETWEEN_KEY).unwrap())
+            .unwrap();
+        assert_eq!(rb_node.desc.min_width, Dim::px(0.0));
+
+        let card_rect = rt.widget_rect(CARD_KEY).expect("card rect");
+        let btn_rect = rt.widget_rect(TRAILING_BTN_KEY).expect("button rect");
+        assert!(
+            btn_rect.max().x <= card_rect.max().x - 1.0 + 0.5,
+            "trailing button must remain inside card right edge"
+        );
+        crate::testing::assert_headless_layout_invariants(&rt);
     }
 }

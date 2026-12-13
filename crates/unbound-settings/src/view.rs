@@ -3266,35 +3266,19 @@ fn render_background_path_picker_row(
     browse_event: SettingsEvent,
     highlighted: bool,
 ) {
-    card.custom_row(row_key, |row| {
-        let mut stack_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0))
-            .gap(6.0);
-        stack_desc.flex_shrink = 0.0;
-        row.container(mix_key(row_key, 0x1), stack_desc, |stack| {
-            let label_key = mix_key(row_key, 0x2);
-            if highlighted {
-                stack.text_accent(
-                    label_key,
-                    title,
-                    typography::font_size::BODY,
-                    typography::weight::SEMIBOLD,
-                );
-            } else {
-                stack.text_primary(
-                    label_key,
-                    title,
-                    typography::font_size::BODY,
-                    typography::weight::REGULAR,
-                );
-            }
-            stack.unscoped(|ui| {
+    card.full_width_row_with_icon_slot_highlighted(
+        row_key,
+        SettingsIconSlot::ExplicitlyIconless,
+        title,
+        "",
+        highlighted,
+        |slot, _| {
+            slot.unscoped(|ui| {
                 ui.bind_action(PathPickerDesc::browse_key(picker_key), browse_event);
                 ui.path_picker(picker_key, picker_desc);
             });
-        });
-    });
+        },
+    );
 }
 
 /// 渲染背景图片适应模式设置行（Win11 下拉菜单）。
@@ -5463,29 +5447,35 @@ fn render_updates_module(
                         strings.updates_local_package_subtitle,
                         upd.local_package_expanded,
                         |body| {
-                            body.custom_row(mix_key(mod_key, 0x32), |row| {
-                                let picker_desc = PathPickerDesc::file(effective_path.clone())
-                                    .with_placeholder(
-                                        strings.updates_local_package_path_placeholder,
-                                    )
-                                    .with_browse_tooltip(
-                                        strings.updates_local_package_browse_tooltip,
-                                    )
-                                    .with_allow_empty(true)
-                                    .with_disabled(is_busy || is_read_only);
-                                row.unscoped(|ui| {
-                                    ui.bind_action(
-                                        PathPickerDesc::browse_key(
+                            body.full_width_row_with_icon_slot(
+                                mix_key(mod_key, 0x32),
+                                SettingsIconSlot::ExplicitlyIconless,
+                                strings.updates_local_package_title,
+                                "",
+                                |slot, _| {
+                                    let picker_desc = PathPickerDesc::file(effective_path.clone())
+                                        .with_placeholder(
+                                            strings.updates_local_package_path_placeholder,
+                                        )
+                                        .with_browse_tooltip(
+                                            strings.updates_local_package_browse_tooltip,
+                                        )
+                                        .with_allow_empty(true)
+                                        .with_disabled(is_busy || is_read_only);
+                                    slot.unscoped(|ui| {
+                                        ui.bind_action(
+                                            PathPickerDesc::browse_key(
+                                                SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+                                            ),
+                                            SettingsEvent::UpdateBrowseLocalPackageRequested,
+                                        );
+                                        ui.path_picker(
                                             SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
-                                        ),
-                                        SettingsEvent::UpdateBrowseLocalPackageRequested,
-                                    );
-                                    ui.path_picker(
-                                        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
-                                        picker_desc,
-                                    );
-                                });
-                            });
+                                            picker_desc,
+                                        );
+                                    });
+                                },
+                            );
                             body.custom_row(mix_key(mod_key, 0x33), |row| {
                                 let mut row_desc = RawNodeDesc::container()
                                     .row()
@@ -6985,5 +6975,192 @@ mod tests {
             upd_rt.state().decoded,
             vec![SettingsEvent::UpdateBrowseLocalPackageRequested]
         );
+    }
+
+    #[test]
+    fn dual_viewport_settings_path_picker_layout_and_clip_invariants() {
+        use super::{
+            BackgroundMode, SETTINGS_BG_PICTURE_PICKER_KEY, SETTINGS_BG_SLIDESHOW_PICKER_KEY,
+            SETTINGS_BG_VIDEO_PICKER_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+            SettingsViewConfig, SettingsViewState, render_builtin_module_cards,
+        };
+        use crate::{BuiltinSettingsModule, SettingsRegistry, SettingsState};
+        use unbound_abi::{Dim, RawNodeDesc};
+        use unbound_app::testing::check_headless_layout_invariants;
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        };
+        use unbound_math::Vec2;
+        use unbound_widgets::{PATH_PICKER_BROWSE_BUTTON_WIDTH, PathPickerDesc};
+
+        struct DualViewportSettingsState {
+            settings: SettingsState,
+            view_state: SettingsViewState,
+            registry: SettingsRegistry,
+        }
+
+        struct DualViewportSettingsApp {
+            module: BuiltinSettingsModule,
+            bg_mode: BackgroundMode,
+        }
+
+        impl Application for DualViewportSettingsApp {
+            type State = DualViewportSettingsState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                let mut settings = SettingsState::default();
+                settings.background.mode = self.bg_mode;
+                settings.background.picture_path = Some(
+                    concat!(
+                        "C:/Users/Administrator/Pictures/Wallpapers/UltraWide/2026/",
+                        "fluent-2-acrylic-hero-4k-final-v3.png",
+                    )
+                    .to_owned(),
+                );
+                settings.background.slideshow_folder = Some(
+                    concat!(
+                        "C:/Users/Administrator/Pictures/Wallpapers/Collections/",
+                        "Desktop-UltraWide-Seasonal-Archive",
+                    )
+                    .to_owned(),
+                );
+                settings.background.video_path = Some(
+                    concat!(
+                        "C:/Users/Administrator/Videos/LiveWallpapers/4K60/",
+                        "ambient-aurora-loop-master.mp4",
+                    )
+                    .to_owned(),
+                );
+                settings.updates.local_package_expanded = true;
+                settings.updates.local_package_path = concat!(
+                    "C:/Users/Administrator/Downloads/UnboundInstaller/Releases/",
+                    "unbound-ui-2.4.0-x86_64-pc-windows-msvc-offline.tar.gz",
+                )
+                .to_owned();
+                DualViewportSettingsState {
+                    settings,
+                    view_state: SettingsViewState::default(),
+                    registry: SettingsRegistry::with_default_modules(),
+                }
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let cfg = SettingsViewConfig::default();
+                let mut col_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .gap(12.0);
+                col_desc.min_width = Dim::px(0.0);
+                ui.container(0x5E77_1570, col_desc, |col| {
+                    render_builtin_module_cards(
+                        col,
+                        0x5E77_0000,
+                        self.module,
+                        &cfg,
+                        &state.settings,
+                        &state.view_state,
+                        &state.registry,
+                    );
+                });
+            }
+        }
+
+        let cases = [
+            (
+                BuiltinSettingsModule::Background,
+                BackgroundMode::Picture,
+                SETTINGS_BG_PICTURE_PICKER_KEY,
+                "background picture",
+            ),
+            (
+                BuiltinSettingsModule::Background,
+                BackgroundMode::Slideshow,
+                SETTINGS_BG_SLIDESHOW_PICKER_KEY,
+                "background slideshow",
+            ),
+            (
+                BuiltinSettingsModule::Background,
+                BackgroundMode::Video,
+                SETTINGS_BG_VIDEO_PICKER_KEY,
+                "background video",
+            ),
+            (
+                BuiltinSettingsModule::Updates,
+                BackgroundMode::Picture,
+                SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+                "updates local package",
+            ),
+        ];
+
+        for viewport in [Vec2::new(640.0, 900.0), Vec2::new(1280.0, 900.0)] {
+            for (module, bg_mode, picker_key, label) in cases {
+                let mut rt = AppRuntime::new(DualViewportSettingsApp { module, bg_mode }, viewport);
+                // 运行两帧以完成 PathPicker 宽窄态布局回写与文本裁剪节点提交。
+                let _ = rt.frame(0.0);
+                let _ = rt.frame(1.0 / 60.0);
+
+                let report = check_headless_layout_invariants(&rt);
+                report.assert_ok();
+                assert!(
+                    report.checked_cards > 0,
+                    "{label} at {}px must check at least one settings card",
+                    viewport.x
+                );
+                assert!(
+                    report.checked_text_inputs > 0,
+                    "{label} at {}px must check at least one text input for glyph clipping",
+                    viewport.x
+                );
+
+                let picker_rect = rt
+                    .widget_rect(picker_key)
+                    .unwrap_or_else(|| panic!("{label} picker rect missing at {}px", viewport.x));
+                let input_rect = rt
+                    .widget_rect(PathPickerDesc::input_key(picker_key))
+                    .unwrap_or_else(|| panic!("{label} input rect missing at {}px", viewport.x));
+                let browse_rect = rt
+                    .widget_rect(PathPickerDesc::browse_key(picker_key))
+                    .unwrap_or_else(|| panic!("{label} browse rect missing at {}px", viewport.x));
+
+                assert!(
+                    input_rect.size.x > 0.0 && browse_rect.size.x > 0.0,
+                    "{label} at {}px must lay out non-zero input and browse rects",
+                    viewport.x
+                );
+                assert!(
+                    browse_rect.max().x <= viewport.x + 1.0,
+                    "{label} browse button overflows {}px viewport: right={}",
+                    viewport.x,
+                    browse_rect.max().x
+                );
+                assert!(
+                    input_rect.max().x <= browse_rect.origin.x + 1.0,
+                    "{label} input overlaps browse button at {}px",
+                    viewport.x
+                );
+                assert!(
+                    (picker_rect.max().x - browse_rect.max().x).abs() <= 1.0,
+                    "{label} browse button right edge must align with full-width picker at {}px",
+                    viewport.x
+                );
+                if viewport.x >= 1200.0 {
+                    assert!(
+                        browse_rect.size.x > PATH_PICKER_BROWSE_BUTTON_WIDTH,
+                        "{label} at {}px must activate ADR-0095 wide browse button (got {}px)",
+                        viewport.x,
+                        browse_rect.size.x
+                    );
+                }
+            }
+        }
     }
 }

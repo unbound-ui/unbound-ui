@@ -142,8 +142,8 @@ fn controls_inside_scroll_view_inherit_clip_and_transform() {
 
     assert_eq!(
         collector.clips.len(),
-        2,
-        "viewport clip + text input rounded underline clip"
+        3,
+        "viewport clip + text input outer rounded clip + text content clip"
     );
     assert_eq!(collector.clips[0].aabb_clip, [0.0, 0.0, 400.0, 300.0]);
     assert_eq!(collector.transforms.len(), 2, "identity + scroll");

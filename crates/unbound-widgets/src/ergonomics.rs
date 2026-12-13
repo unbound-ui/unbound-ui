@@ -77,7 +77,7 @@ use crate::terminal_view::{
 };
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputVisual, emit_text_input,
-    reduce_text_input, text_input_horizontal_padding,
+    reduce_text_input,
 };
 use crate::timeline_track::{TimelineTrackDesc, TimelineTrackState, emit_timeline_track};
 use crate::toggle_button::{ToggleButtonDesc, ToggleButtonState, emit_toggle_button_with_glyphs};
@@ -1674,21 +1674,56 @@ impl UiWidget for SliderDesc {
     }
 }
 
-/// 根据指针横坐标估算单行文本输入框内的最近 UTF-8 字符边界字节偏移。
-fn text_input_pointer_byte_offset(
-    desc: &TextInputDesc,
-    state: &TextEditState,
-    rect: Rect,
-    pos: Vec2,
-) -> usize {
-    let pad_x = text_input_horizontal_padding(rect.width());
+/// 将字节偏移向下夹紧到 `text` 的合法 UTF-8 字符边界。
+fn floor_char_boundary(text: &str, byte_offset: usize) -> usize {
+    let mut idx = byte_offset.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// 将原始缓冲区字节偏移映射为展示文本（含密码掩码 `•`）对应的前缀切片。
+fn display_prefix_for_byte_offset<'a>(
+    raw_text: &str,
+    display_text: &'a str,
+    byte_offset: usize,
+) -> &'a str {
+    let clamped = floor_char_boundary(raw_text, byte_offset);
+    let char_count = raw_text[..clamped].chars().count();
+    match display_text.char_indices().nth(char_count) {
+        Some((byte_idx, _)) => &display_text[..byte_idx],
+        None => display_text,
+    }
+}
+
+/// 在归约阶段使用字符宽估算值同步单行编辑态的 `scroll_x`，确保光标保持在可见视口内。
+fn sync_edit_scroll_estimate(state: &mut TextEditState, viewport_width: f32, font_size: f32) {
+    let approx_char_w = (font_size * 0.56).max(6.0);
+    let clamped = floor_char_boundary(state.text(), state.cursor());
+    let caret_chars = state.text()[..clamped].chars().count();
+    let total_chars = state.text().chars().count();
+    state.sync_scroll_estimate(
+        caret_chars as f32 * approx_char_w,
+        viewport_width,
+        total_chars as f32 * approx_char_w,
+    );
+}
+
+/// 根据指针横坐标估算单行文本输入框内的最近 UTF-8 字符边界字节偏移（计入水平滚动偏移 `scroll_x`）。
+fn text_input_pointer_byte_offset(desc: &TextInputDesc, state: &TextEditState, pos: Vec2) -> usize {
+    let text_r = desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
     let approx_char_w = (desc.font_size * 0.56).max(6.0);
-    let inner_w = (rect.width() - pad_x * 2.0).max(0.0);
+    let inner_w = text_r.width();
     let approx_text_w = state.text().chars().count() as f32 * approx_char_w;
-    let text_start_x = match desc.text_align {
-        AlignX::Left => rect.origin.x + pad_x,
-        AlignX::Center => rect.origin.x + pad_x + ((inner_w - approx_text_w) * 0.5).max(0.0),
-        AlignX::Right => rect.origin.x + pad_x + (inner_w - approx_text_w).max(0.0),
+    let text_start_x = if state.scroll_x() > 0.0 || approx_text_w > inner_w {
+        text_r.origin.x
+    } else {
+        match desc.text_align {
+            AlignX::Left => text_r.origin.x,
+            AlignX::Center => text_r.origin.x + ((inner_w - approx_text_w) * 0.5).max(0.0),
+            AlignX::Right => text_r.origin.x + (inner_w - approx_text_w).max(0.0),
+        }
     };
     let rel_x = (pos.x - text_start_x + state.scroll_x()).max(0.0);
     let target_chars = (rel_x / approx_char_w).round() as usize;
@@ -1757,14 +1792,14 @@ impl UiWidget for TextInputDesc {
                     WidgetInputEvent::PointerDown { .. }
                 ));
             }
+            let mut desc = self.clone();
+            desc.rect = rect;
             match event {
                 // 按下输入框时：若命中可清除输入框右侧清除按钮则清空内容；
                 // 否则按点击位置估算字符索引，支持单击定位、双击选词、三击全选，并吞掉事件防止触发标题栏拖拽。
                 WidgetInputEvent::PointerDown {
                     pos, click_count, ..
                 } => {
-                    let mut desc = self.clone();
-                    desc.rect = rect;
                     if self.clearable
                         && !state.text().is_empty()
                         && desc.clear_rect().contains_point(*pos)
@@ -1772,9 +1807,10 @@ impl UiWidget for TextInputDesc {
                         // 复用「全选 + 退格」既有编辑通路清空内容，使清除动作同样进入撤销历史。
                         state.select_all();
                         let outcome = reduce_text_input(&desc, state, &TextInputEvent::Backspace);
+                        state.set_scroll_x(0.0);
                         return WidgetReduceOutcome::from_consumed(outcome.changed);
                     }
-                    let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
+                    let offset = text_input_pointer_byte_offset(&desc, state, *pos);
                     if *click_count >= 3 {
                         let _ = reduce_text_input(&desc, state, &TextInputEvent::TripleClick);
                     } else if *click_count == 2 {
@@ -1793,47 +1829,76 @@ impl UiWidget for TextInputDesc {
                     true
                 }
                 WidgetInputEvent::PointerDrag { pos } => {
-                    let mut desc = self.clone();
-                    desc.rect = rect;
-                    let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
-                    reduce_text_input(&desc, state, &TextInputEvent::PointerDrag { offset }).changed
+                    let offset = text_input_pointer_byte_offset(&desc, state, *pos);
+                    let changed =
+                        reduce_text_input(&desc, state, &TextInputEvent::PointerDrag { offset })
+                            .changed;
+                    let text_r =
+                        desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
+                    sync_edit_scroll_estimate(state, text_r.width(), desc.font_size);
+                    changed
                 }
                 WidgetInputEvent::PointerUp { .. } => {
-                    let mut desc = self.clone();
-                    desc.rect = rect;
                     reduce_text_input(&desc, state, &TextInputEvent::PointerUp).changed
                 }
                 WidgetInputEvent::TextInput(text) => {
                     let outcome =
-                        reduce_text_input(self, state, &TextInputEvent::Insert(text.clone()));
+                        reduce_text_input(&desc, state, &TextInputEvent::Insert(text.clone()));
+                    if outcome.changed {
+                        let text_r =
+                            desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(state, text_r.width(), desc.font_size);
+                    }
                     outcome.changed
                 }
                 WidgetInputEvent::Paste(text) => {
                     let outcome =
-                        reduce_text_input(self, state, &TextInputEvent::Paste(text.clone()));
+                        reduce_text_input(&desc, state, &TextInputEvent::Paste(text.clone()));
+                    if outcome.changed {
+                        let text_r =
+                            desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(state, text_r.width(), desc.font_size);
+                    }
                     outcome.changed
                 }
                 WidgetInputEvent::ImePreedit { text, cursor } => {
                     let outcome = reduce_text_input(
-                        self,
+                        &desc,
                         state,
                         &TextInputEvent::ImePreedit {
                             text: text.clone(),
                             cursor: *cursor,
                         },
                     );
+                    if outcome.changed {
+                        let text_r =
+                            desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(state, text_r.width(), desc.font_size);
+                    }
                     outcome.changed
                 }
                 WidgetInputEvent::ImeCommit(text) => {
                     let outcome = reduce_text_input(
-                        self,
+                        &desc,
                         state,
                         &TextInputEvent::ImeCommit { text: text.clone() },
                     );
+                    if outcome.changed {
+                        let text_r =
+                            desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(state, text_r.width(), desc.font_size);
+                    }
                     outcome.changed
                 }
                 WidgetInputEvent::ImeCancel => {
-                    reduce_text_input(self, state, &TextInputEvent::ImeCancel).changed
+                    let changed =
+                        reduce_text_input(&desc, state, &TextInputEvent::ImeCancel).changed;
+                    if changed {
+                        let text_r =
+                            desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(state, text_r.width(), desc.font_size);
+                    }
+                    changed
                 }
                 WidgetInputEvent::KeyDown(chord) => {
                     let ev = match chord.key {
@@ -1901,7 +1966,12 @@ impl UiWidget for TextInputDesc {
                         _ => None,
                     };
                     if let Some(input_ev) = ev {
-                        let outcome = reduce_text_input(self, state, &input_ev);
+                        let outcome = reduce_text_input(&desc, state, &input_ev);
+                        if outcome.changed {
+                            let text_r =
+                                desc.text_content_rect_for(!state.text().is_empty(), desc.disabled);
+                            sync_edit_scroll_estimate(state, text_r.width(), desc.font_size);
+                        }
                         outcome.changed || outcome.submitted
                     } else {
                         false
@@ -1923,81 +1993,103 @@ impl UiWidget for TextInputDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let display = if !state.text().is_empty() {
+        let has_text = !state.text().is_empty();
+        let display = if has_text {
             desc.display_text(state.text())
         } else {
             desc.placeholder.clone()
         };
-        // 常规宽度对齐 WinUI `TextControlThemePadding` 左内边距 11px；
-        // 窄宽度（`< 96.0`）自动收缩至 6px，保证短文本/页码与左右圆角边框完整清晰。
-        let pad_x = text_input_horizontal_padding(rect.width());
-        let text_r = Rect::new(
-            rect.origin.x + pad_x,
-            rect.origin.y + 2.0,
-            (rect.width() - pad_x * 2.0).max(0.0),
-            (rect.height() - 4.0).max(0.0),
-        );
+        let text_r = desc.text_content_rect_for(has_text, control.disabled);
+        let (scroll_x, total_w, caret_offset_x) = if has_text {
+            let total_w = text_ctx.measure_line(&display, desc.font_size, 400).x;
+            let prefix = display_prefix_for_byte_offset(state.text(), &display, state.cursor());
+            let caret_off = text_ctx.measure_line(prefix, desc.font_size, 400).x;
+            let sx =
+                state.sync_scroll_for_viewport(control.focused, caret_off, text_r.width(), total_w);
+            (sx, total_w, caret_off)
+        } else {
+            let sx = state.sync_scroll_for_viewport(false, 0.0, text_r.width(), 0.0);
+            (sx, 0.0, 0.0)
+        };
+        let effective_align = if has_text && (scroll_x > 0.0 || total_w > text_r.width()) {
+            AlignX::Left
+        } else {
+            desc.text_align
+        };
+        let shape_rect = if has_text && scroll_x > 0.0 {
+            Rect::new(
+                text_r.origin.x - scroll_x,
+                text_r.origin.y,
+                (text_r.width() + scroll_x).max(total_w),
+                text_r.height(),
+            )
+        } else {
+            text_r
+        };
         let mut glyphs = text_ctx.shape_line(
             &display,
-            text_r,
+            shape_rect,
             desc.font_size,
             400,
-            desc.text_align,
+            effective_align,
             AlignY::Middle,
         );
-        let empty_caret_x = match desc.text_align {
+        let text_origin_x = match effective_align {
             AlignX::Left => text_r.origin.x,
-            AlignX::Center => text_r.origin.x + text_r.width() * 0.5,
-            AlignX::Right => text_r.max().x,
-        };
-        let x_at_byte = |byte_offset: usize| -> f32 {
-            if state.text().is_empty() {
-                return empty_caret_x;
+            AlignX::Center => {
+                if has_text {
+                    text_r.origin.x + ((text_r.width() - total_w) * 0.5).max(0.0)
+                } else {
+                    text_r.origin.x + text_r.width() * 0.5
+                }
             }
-            if byte_offset == 0 {
-                return glyphs
-                    .first()
-                    .map_or(empty_caret_x, |g| g.rect.origin.x.max(text_r.origin.x));
-            }
-            let mut clamped = byte_offset.min(state.text().len());
-            while clamped > 0 && !state.text().is_char_boundary(clamped) {
-                clamped -= 1;
-            }
-            let char_idx = state.text()[..clamped].chars().count();
-            if char_idx == 0 {
-                glyphs
-                    .first()
-                    .map_or(empty_caret_x, |g| g.rect.origin.x.max(text_r.origin.x))
-            } else if let Some(g) = glyphs.get(char_idx - 1) {
-                g.rect.max().x.max(text_r.origin.x)
-            } else {
-                glyphs
-                    .last()
-                    .map_or(empty_caret_x, |g| g.rect.max().x.max(text_r.origin.x))
+            AlignX::Right => {
+                if has_text {
+                    (text_r.max().x - total_w).max(text_r.origin.x)
+                } else {
+                    text_r.max().x
+                }
             }
         };
-        let caret_x = x_at_byte(state.cursor());
+        let caret_x = text_origin_x + caret_offset_x - scroll_x;
         let caret_y = rect.origin.y + 6.0;
         let caret_h = (rect.height() - 12.0).max(1.0);
-        let selection = if state.text().is_empty() {
-            None
-        } else {
+        let selection = if has_text {
             state.selection().and_then(|(start, end)| {
-                let x0 = x_at_byte(start).clamp(text_r.origin.x, text_r.max().x);
-                let x1 = x_at_byte(end).clamp(text_r.origin.x, text_r.max().x);
+                let start_prefix = display_prefix_for_byte_offset(state.text(), &display, start);
+                let end_prefix = display_prefix_for_byte_offset(state.text(), &display, end);
+                let x0 = text_origin_x + text_ctx.measure_line(start_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                let x1 = text_origin_x + text_ctx.measure_line(end_prefix, desc.font_size, 400).x
+                    - scroll_x;
                 let w = (x1 - x0).max(0.0);
                 (w > 0.5).then_some(Rect::new(x0, caret_y, w, caret_h))
             })
+        } else {
+            None
+        };
+        let preedit = if has_text {
+            state.preedit().map(|(start, end)| {
+                let start_prefix = display_prefix_for_byte_offset(state.text(), &display, start);
+                let end_prefix = display_prefix_for_byte_offset(state.text(), &display, end);
+                let x0 = text_origin_x + text_ctx.measure_line(start_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                let x1 = text_origin_x + text_ctx.measure_line(end_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                Rect::new(x0, caret_y + caret_h - 1.5, (x1 - x0).max(1.0), 1.5)
+            })
+        } else {
+            None
         };
         let visual = TextInputVisual {
             caret: Rect::new(caret_x, caret_y, 1.5, caret_h),
             selection,
+            preedit,
             caret_visible: control.focused
                 && !self.disabled
                 && !self.read_only
                 && state.selection().is_none()
                 && (state.preedit().is_some() || text_ctx.caret_blink_visible),
-            ..TextInputVisual::default()
         };
         emit_text_input(node, &desc, control, state, &visual, &mut glyphs)
     }
@@ -8856,6 +8948,24 @@ impl UiWidget for crate::toast::ToastEntry {
     }
 }
 
+/// 根据指针横坐标估算搜索框内的最近 UTF-8 字符边界字节偏移（计入水平滚动偏移 `scroll_x`）。
+fn search_box_pointer_byte_offset(
+    desc: &crate::search_box::SearchBoxDesc,
+    state: &crate::search_box::SearchBoxState,
+    pos: Vec2,
+) -> usize {
+    let text_r = desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+    let approx_char_w = (desc.font_size * 0.56).max(6.0);
+    let rel_x = (pos.x - text_r.origin.x + state.edit.scroll_x()).max(0.0);
+    let target_chars = (rel_x / approx_char_w).round() as usize;
+    state
+        .edit
+        .text()
+        .char_indices()
+        .nth(target_chars)
+        .map_or_else(|| state.edit.text().len(), |(idx, _)| idx)
+}
+
 impl UiWidget for crate::search_box::SearchBoxDesc {
     type State = crate::search_box::SearchBoxState;
 
@@ -8903,6 +9013,7 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                             state,
                             &crate::search_box::SearchBoxEvent::ClickClear,
                         );
+                        state.edit.set_scroll_x(0.0);
                         state.focused = true;
                         return WidgetReduceOutcome::from_consumed(
                             out.handled || out.query_changed,
@@ -8920,32 +9031,68 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                     if *click_count >= 2 {
                         state.edit.select_all();
                     } else {
-                        let text_start_x = rect.origin.x + 28.0;
-                        let approx_char_w = (self.font_size * 0.56).max(6.0);
-                        let rel_x = (pos.x - text_start_x).max(0.0);
-                        let target_chars = (rel_x / approx_char_w).round() as usize;
-                        let byte_idx = state
-                            .edit
-                            .text()
-                            .char_indices()
-                            .nth(target_chars)
-                            .map_or_else(|| state.edit.text().len(), |(idx, _)| idx);
+                        let byte_idx = search_box_pointer_byte_offset(&desc, state, *pos);
                         state.edit.set_cursor(byte_idx, false);
                     }
                     true
                 }
-                WidgetInputEvent::TextInput(text) => {
+                WidgetInputEvent::PointerDrag { pos } => {
+                    let byte_idx = search_box_pointer_byte_offset(&desc, state, *pos);
+                    let handled = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::PointerDrag {
+                            offset: byte_idx,
+                        }),
+                    )
+                    .handled;
+                    let text_r =
+                        desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                    sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    handled
+                }
+                WidgetInputEvent::PointerUp { .. } => {
                     crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::PointerUp),
+                    )
+                    .handled
+                }
+                WidgetInputEvent::TextInput(text) => {
+                    let handled = crate::search_box::reduce_search_box(
                         &desc,
                         state,
                         &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(
                             text.clone(),
                         )),
                     )
-                    .handled
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
+                }
+                WidgetInputEvent::Paste(text) => {
+                    let handled = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Paste(
+                            text.clone(),
+                        )),
+                    )
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
                 }
                 WidgetInputEvent::ImePreedit { text, cursor } => {
-                    crate::search_box::reduce_search_box(
+                    let handled = crate::search_box::reduce_search_box(
                         &desc,
                         state,
                         &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImePreedit {
@@ -8953,25 +9100,43 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                             cursor: *cursor,
                         }),
                     )
-                    .handled
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
                 }
                 WidgetInputEvent::ImeCommit(text) => {
-                    crate::search_box::reduce_search_box(
+                    let handled = crate::search_box::reduce_search_box(
                         &desc,
                         state,
                         &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCommit {
                             text: text.clone(),
                         }),
                     )
-                    .handled
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
                 }
                 WidgetInputEvent::ImeCancel => {
-                    crate::search_box::reduce_search_box(
+                    let handled = crate::search_box::reduce_search_box(
                         &desc,
                         state,
                         &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCancel),
                     )
-                    .handled
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
                 }
                 WidgetInputEvent::KeyDown(chord) => {
                     // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
@@ -9008,6 +9173,13 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                             },
                         );
                         if out.handled {
+                            let text_r = desc
+                                .text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                            sync_edit_scroll_estimate(
+                                &mut state.edit,
+                                text_r.width(),
+                                desc.font_size,
+                            );
                             return WidgetReduceOutcome::consumed();
                         }
                     }
@@ -9073,12 +9245,22 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                         _ => None,
                     };
                     if let Some(ev) = text_ev {
-                        crate::search_box::reduce_search_box(
+                        let handled = crate::search_box::reduce_search_box(
                             &desc,
                             state,
                             &crate::search_box::SearchBoxEvent::Text(ev),
                         )
-                        .handled
+                        .handled;
+                        if handled {
+                            let text_r = desc
+                                .text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                            sync_edit_scroll_estimate(
+                                &mut state.edit,
+                                text_r.width(),
+                                desc.font_size,
+                            );
+                        }
+                        handled
                     } else {
                         false
                     }
@@ -9099,65 +9281,94 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
+        let has_text = !state.edit.text().is_empty();
+        let text_r = desc.text_content_rect(has_text, control.disabled);
+        // 直接同步回写持久化 `state.edit` 的 `scroll_x`，确保下一次指针点击命中坐标与渲染严格一致。
+        let (scroll_x, total_w, caret_offset_x) = if has_text {
+            let raw = state.edit.text();
+            let total_w = text_ctx.measure_line(raw, desc.font_size, 400).x;
+            let prefix = display_prefix_for_byte_offset(raw, raw, state.edit.cursor());
+            let caret_off = text_ctx.measure_line(prefix, desc.font_size, 400).x;
+            let sx = state.edit.sync_scroll_for_viewport(
+                control.focused,
+                caret_off,
+                text_r.width(),
+                total_w,
+            );
+            (sx, total_w, caret_off)
+        } else {
+            let sx = state
+                .edit
+                .sync_scroll_for_viewport(false, 0.0, text_r.width(), 0.0);
+            (sx, 0.0, 0.0)
+        };
         let mut emit_state = state.clone();
         emit_state.focused = control.focused;
 
-        let display = if !emit_state.edit.text().is_empty() {
+        let display = if has_text {
             emit_state.edit.text()
         } else {
             desc.placeholder.as_str()
         };
-        // 左侧预留放大镜图标槽（28dp），右侧按需预留清空按钮或快捷键徽章空间。
-        let left_pad = 28.0;
-        let right_pad = if !emit_state.edit.text().is_empty() && !control.disabled {
-            34.0
-        } else if let Some(badge) = desc.shortcut_badge.as_deref() {
-            crate::kbd::KbdSize::Sm.measure_key_width(badge) + 12.0
+        let shape_rect = if has_text && scroll_x > 0.0 {
+            Rect::new(
+                text_r.origin.x - scroll_x,
+                text_r.origin.y,
+                (text_r.width() + scroll_x).max(total_w),
+                text_r.height(),
+            )
         } else {
-            10.0
+            text_r
         };
-        let text_r = Rect::new(
-            rect.origin.x + left_pad,
-            rect.origin.y + 2.0,
-            (rect.width() - left_pad - right_pad).max(0.0),
-            (rect.height() - 4.0).max(0.0),
-        );
-        let input_glyphs = text_ctx.shape_line_ellipsized(
+        let input_glyphs = text_ctx.shape_line(
             display,
-            text_r,
+            shape_rect,
             desc.font_size,
             400,
             AlignX::Left,
             AlignY::Middle,
         );
-        let caret_x = if emit_state.edit.text().is_empty() {
-            text_r.origin.x
-        } else if emit_state.edit.cursor() == 0 {
-            input_glyphs
-                .first()
-                .map_or(text_r.origin.x, |g| g.rect.origin.x.max(text_r.origin.x))
+        let caret_x = text_r.origin.x + caret_offset_x - scroll_x;
+        let caret_y = rect.origin.y + 6.0;
+        let caret_h = (rect.height() - 12.0).max(1.0);
+        let selection = if has_text {
+            let raw = emit_state.edit.text();
+            emit_state.edit.selection().and_then(|(start, end)| {
+                let start_prefix = display_prefix_for_byte_offset(raw, raw, start);
+                let end_prefix = display_prefix_for_byte_offset(raw, raw, end);
+                let x0 = text_r.origin.x
+                    + text_ctx.measure_line(start_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                let x1 = text_r.origin.x + text_ctx.measure_line(end_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                let w = (x1 - x0).max(0.0);
+                (w > 0.5).then_some(Rect::new(x0, caret_y, w, caret_h))
+            })
         } else {
-            let cursor_byte = emit_state.edit.cursor().min(emit_state.edit.text().len());
-            let char_idx = emit_state.edit.text()[..cursor_byte].chars().count();
-            if char_idx == 0 {
-                input_glyphs
-                    .first()
-                    .map_or(text_r.origin.x, |g| g.rect.origin.x.max(text_r.origin.x))
-            } else if let Some(g) = input_glyphs.get(char_idx - 1) {
-                g.rect.max().x.max(text_r.origin.x)
-            } else {
-                input_glyphs
-                    .last()
-                    .map_or(text_r.origin.x, |g| g.rect.max().x.max(text_r.origin.x))
-            }
+            None
         };
-        let shortcut_glyphs = if emit_state.edit.text().is_empty() {
+        let preedit = if has_text {
+            let raw = emit_state.edit.text();
+            emit_state.edit.preedit().map(|(start, end)| {
+                let start_prefix = display_prefix_for_byte_offset(raw, raw, start);
+                let end_prefix = display_prefix_for_byte_offset(raw, raw, end);
+                let x0 = text_r.origin.x
+                    + text_ctx.measure_line(start_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                let x1 = text_r.origin.x + text_ctx.measure_line(end_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                Rect::new(x0, caret_y + caret_h - 1.5, (x1 - x0).max(1.0), 1.5)
+            })
+        } else {
+            None
+        };
+        let shortcut_glyphs = if !has_text {
             if let Some(badge) = desc.shortcut_badge.as_deref() {
                 let kbd_size = crate::kbd::KbdSize::Sm;
                 let kbd_w = kbd_size.measure_key_width(badge);
                 let kbd_h = kbd_size.height();
                 let kbd_rect = Rect::new(
-                    (rect.max().x - kbd_w - 6.0).max(rect.origin.x + left_pad),
+                    (rect.max().x - kbd_w - 6.0).max(text_r.origin.x),
                     rect.origin.y + (rect.height() - kbd_h) * 0.5,
                     kbd_w,
                     kbd_h,
@@ -9178,17 +9389,13 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
         };
         let visual = crate::search_box::SearchBoxVisual {
             text_visual: TextInputVisual {
-                caret: Rect::new(
-                    caret_x,
-                    rect.origin.y + 6.0,
-                    1.5,
-                    (rect.height() - 12.0).max(1.0),
-                ),
+                caret: Rect::new(caret_x, caret_y, 1.5, caret_h),
+                selection,
+                preedit,
                 caret_visible: control.focused
                     && !self.disabled
                     && emit_state.edit.selection().is_none()
                     && (emit_state.edit.preedit().is_some() || text_ctx.caret_blink_visible),
-                ..TextInputVisual::default()
             },
             input_glyphs: &input_glyphs,
             shortcut_glyphs: &shortcut_glyphs,
