@@ -27,6 +27,7 @@ pub mod bc7_atlas;
 pub mod curve;
 pub mod custom_pass;
 pub(crate) mod custom_viewport;
+pub mod damage;
 pub mod data;
 pub mod debug;
 pub mod deferred_destroy;
@@ -67,6 +68,10 @@ pub use custom_pass::{
     ViewportColorSpace, ViewportDepthMode, ViewportDeviceContext, ViewportFrameInfo, ViewportId,
     ViewportMsaa, ViewportPassContext, ViewportPrePassContext, ViewportReadback,
     ViewportRenderPassDesc, clamp_render_scale, compute_viewport_physical_extent,
+};
+pub use damage::{
+    DEFAULT_PARTIAL_REDRAW_MAX_AREA_RATIO, DamageRect, FullRedrawReason, PartialRedrawGuards,
+    PartialRedrawPlan, SwapchainDamageRing, evaluate_partial_redraw_plan,
 };
 pub use data::{
     BlendMode, CLIP_NONE, DrawIndirectCommand, FramePushConstants, GRADIENT_FLAG_DIRECT_RGBA,
