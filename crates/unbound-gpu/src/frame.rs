@@ -115,14 +115,11 @@ pub struct RenderTarget {
     pub color: vk::Image,
     color_memory: vk::DeviceMemory,
     pub color_view: vk::ImageView,
+    color_allocation_bytes: u64,
     pub depth: vk::Image,
     depth_memory: vk::DeviceMemory,
     pub depth_view: vk::ImageView,
-    /// 深度图像实际分配的尺寸。
-    ///
-    /// 可能大于 `width × height`：窗口化路径按 256 px 步长向上增长且永不收缩，
-    /// 避免拖拽缩放窗口时频繁重建分配。
-    depth_alloc: (u32, u32),
+    depth_allocation_bytes: u64,
     layout: vk::ImageLayout,
 }
 
@@ -668,7 +665,10 @@ pub struct Renderer {
     /// 本渲染器独占的逐帧同步原语（每在飞帧一份围栏与命令缓冲区）。
     frames: Vec<FrameSync>,
     pub pipelines: Pipelines,
-    pub target: RenderTarget,
+    /// 离屏渲染目标（窗口模式下保持 `None` 懒分配，仅无头 `render()` / `read_pixels()` 时按需创建）。
+    pub target: Option<RenderTarget>,
+    /// 逻辑离屏渲染目标尺寸（在 `target` 尚未懒分配时仍保留期望宽高）。
+    target_extent: (u32, u32),
     pool: PersistentPool,
     pool_buffer: Buffer,
     ring: TransientRing,
@@ -749,6 +749,10 @@ pub struct Renderer {
     idx_slot_generations: Vec<u64>,
     /// 每个在飞帧槽位独占一份深度附件，防止双帧飞行并发读写踩踏。
     frame_depths: Vec<DepthAttachment>,
+    /// 窗口扩缩容退役的旧深度附件延迟销毁队列（确保 `ensure_depth_size` 零 `wait_idle` 阻塞）。
+    deferred_depth_destroys: DeferredDestroyQueue<DepthAttachment>,
+    /// `ensure_depth_size` 触发同步 `wait_idle` 的次数（异步化后恒为 0，供回归单测断言）。
+    depth_wait_idle_count: u64,
 
     capacity_primitives: u32,
     /// 持久化池当前所处的上传版本号。
@@ -852,7 +856,16 @@ impl core::fmt::Debug for Renderer {
         f.debug_struct("Renderer")
             .field(
                 "target",
-                &format_args!("{}x{}", self.target.width, self.target.height),
+                &format_args!(
+                    "{}x{}({})",
+                    self.target_extent.0,
+                    self.target_extent.1,
+                    if self.target.is_some() {
+                        "allocated"
+                    } else {
+                        "lazy"
+                    }
+                ),
             )
             .field("stats", &self.stats)
             .finish_non_exhaustive()
@@ -894,40 +907,61 @@ impl RenderTarget {
     fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self, GpuError> {
         // SAFETY: 仅创建资源；所有权移交调用方。
         unsafe {
-            let (color, color_memory, color_view) = Self::create_image(
-                gpu,
-                width,
-                height,
-                COLOR_FORMAT,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT
-                    | vk::ImageUsageFlags::SAMPLED
-                    | vk::ImageUsageFlags::TRANSFER_SRC
-                    | vk::ImageUsageFlags::TRANSFER_DST,
-                false,
-            )?;
-            let (depth, depth_memory, depth_view) = Self::create_image(
-                gpu,
-                width,
-                height,
-                DEPTH_FORMAT,
-                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST,
-                true,
-            )?;
+            let (color, color_memory, color_view, color_allocation_bytes) =
+                Self::create_image_sized(
+                    gpu,
+                    width,
+                    height,
+                    COLOR_FORMAT,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::TRANSFER_SRC
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                    false,
+                )?;
+            let (depth, depth_memory, depth_view, depth_allocation_bytes) =
+                match Self::create_image_sized(
+                    gpu,
+                    width,
+                    height,
+                    DEPTH_FORMAT,
+                    vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                    true,
+                ) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        let device = &gpu.device;
+                        device.destroy_image_view(color_view, None);
+                        device.destroy_image(color, None);
+                        device.free_memory(color_memory, None);
+                        return Err(err);
+                    }
+                };
             Ok(Self {
                 width,
                 height,
                 color,
                 color_memory,
                 color_view,
+                color_allocation_bytes,
                 depth,
                 depth_memory,
                 depth_view,
-                depth_alloc: (width.max(1), height.max(1)),
+                depth_allocation_bytes,
                 layout: vk::ImageLayout::UNDEFINED,
             })
         }
     }
 
+    /// 返回该离屏目标颜色与深度图像在驱动侧实际占用的总显存字节数。
+    #[must_use]
+    pub const fn allocation_bytes(&self) -> u64 {
+        self.color_allocation_bytes
+            .saturating_add(self.depth_allocation_bytes)
+    }
+
+    #[cfg(test)]
     pub(crate) unsafe fn create_image(
         gpu: &Gpu,
         width: u32,
@@ -1044,7 +1078,7 @@ impl Renderer {
         let (command_pool, frames) = create_renderer_frames(&gpu)?;
         let pipelines = Pipelines::new_for_format(&gpu, initial_format)?;
         let video = crate::video::VideoSurfaceManager::new(&gpu, &pipelines)?;
-        let target = RenderTarget::new(&gpu, width, height)?;
+        let target_extent = (width.max(1), height.max(1));
         // 标记“帧已完全绘制完成”的二值信号量，供呈现引擎等待。
         let present_semaphore = unsafe {
             gpu.device
@@ -1205,12 +1239,14 @@ impl Renderer {
         let tile_atlas = TileAtlasManager::new(TileAtlasConfig::default(), frames.len());
 
         let frame_pass_counts = vec![0; frames.len()];
+        let external_textures = ExternalTextureManager::new_with_frames(frames.len());
         let mut renderer = Self {
             gpu,
             command_pool,
             frames,
             pipelines,
-            target,
+            target: None,
+            target_extent,
             pool,
             pool_buffer,
             ring,
@@ -1262,6 +1298,8 @@ impl Renderer {
             idx_binding_generation: 0,
             idx_slot_generations: vec![0; lut_slot_count],
             frame_depths,
+            deferred_depth_destroys: DeferredDestroyQueue::new(),
+            depth_wait_idle_count: 0,
             capacity_primitives,
             generation: UploadGeneration::empty(),
             frame_index: 0,
@@ -1273,7 +1311,7 @@ impl Renderer {
             atlases: None,
             external_slots: ExternalTextureSlots::default(),
             vram_preview_slot: None,
-            external_textures: ExternalTextureManager::new(),
+            external_textures,
             external_heap_cache: ExternalHeapCache::new(),
             deferred_evicted_heaps: DeferredDestroyQueue::new(),
             video,
@@ -1900,7 +1938,64 @@ impl Renderer {
     /// 当前渲染目标尺寸。
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
-        (self.target.width, self.target.height)
+        self.target
+            .as_ref()
+            .map_or(self.target_extent, |t| (t.width, t.height))
+    }
+
+    /// 按需懒创建离屏渲染目标（供无头 `render()` / `render_with_damage()` / `read_pixels()` 使用）。
+    fn ensure_offscreen_target(&mut self) -> Result<&mut RenderTarget, GpuError> {
+        if self.target.is_none() {
+            let (w, h) = self.target_extent;
+            self.target = Some(RenderTarget::new(&self.gpu, w, h)?);
+        }
+        self.target
+            .as_mut()
+            .ok_or_else(|| GpuError::Allocation("failed to materialize offscreen target".into()))
+    }
+
+    /// 返回离屏主目标 `self.target` 当前占用的显存字节数（窗口模式未分配时为 0）。
+    #[must_use]
+    pub fn offscreen_target_vram_bytes(&self) -> u64 {
+        self.target
+            .as_ref()
+            .map_or(0, RenderTarget::allocation_bytes)
+    }
+
+    /// 返回当前每帧深度附件的实际分配尺寸（宽高，像素）。
+    #[must_use]
+    pub fn depth_attachment_extent(&self) -> (u32, u32) {
+        self.frame_depths.first().map_or((0, 0), |d| d.alloc)
+    }
+
+    /// 返回当前排队等待在飞帧围栏退役的旧深度附件数量。
+    #[must_use]
+    pub fn pending_deferred_depth_destroys(&self) -> usize {
+        self.deferred_depth_destroys.len()
+    }
+
+    /// 返回 `ensure_depth_size` 触发同步 `wait_idle` 的累计次数（异步延迟销毁后恒为 0）。
+    #[must_use]
+    pub const fn depth_wait_idle_count(&self) -> u64 {
+        self.depth_wait_idle_count
+    }
+
+    /// 返回外部纹理同步阻塞上传次数（帧初异步化后恒为 0）。
+    #[must_use]
+    pub const fn external_texture_sync_upload_count(&self) -> u64 {
+        self.external_textures.sync_upload_count()
+    }
+
+    /// 返回外部纹理经帧初主命令缓冲区异步录制的累计上传次数。
+    #[must_use]
+    pub const fn external_texture_async_upload_count(&self) -> u64 {
+        self.external_textures.async_upload_count()
+    }
+
+    /// 返回当前排队待在帧初录制的外部纹理上传任务数量。
+    #[must_use]
+    pub fn external_texture_pending_upload_count(&self) -> usize {
+        self.external_textures.pending_upload_count()
     }
 
     /// 调整离屏渲染目标及所有依赖图像视图的尺寸。
@@ -1911,26 +2006,26 @@ impl Renderer {
         if width == 0 || height == 0 {
             return Ok(());
         }
-        if width == self.target.width && height == self.target.height {
+        if (width, height) == self.target_extent {
             return Ok(());
         }
-        self.gpu.wait_idle();
-        // SAFETY: 设备处于空闲状态。
-        unsafe { self.target.destroy(&self.gpu) };
-        self.target = RenderTarget::new(&self.gpu, width, height)?;
+        self.target_extent = (width, height);
+        if let Some(old_target) = self.target.take() {
+            self.gpu.wait_idle();
+            // SAFETY: 设备处于空闲状态。
+            unsafe { old_target.destroy(&self.gpu) };
+            self.target = Some(RenderTarget::new(&self.gpu, width, height)?);
+        }
         self.ensure_depth_size(width, height)?;
         self.offscreen_rendered = false;
         self.last_target_extent = None;
         Ok(())
     }
 
-    /// 确保深度附件足以覆盖 `width × height`。
+    /// 确保深度附件足以覆盖 `width × height`，并在窗口大幅缩小后安全缩容。
     ///
-    /// 拖拽缩放窗口时每次 `WM_SIZE` 若都重建深度图会触发 `vkDeviceWaitIdle`；
-    /// 改为按 256 px 步长向上增长且不收缩。动态渲染允许附件大于渲染区域。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
+    /// 全程禁止调用 `gpu.wait_idle()`：按 256 px 步长分桶，扩容与滞后缩容（当前面积 `>= 2×` 目标分桶面积）
+    /// 均分配新 [`DepthAttachment`] 并将旧附件推入 `deferred_depth_destroys`，待在飞帧围栏退役后自动释放。
     ///
     /// # Errors
     /// 透传 Vulkan 调用错误。
@@ -1938,49 +2033,68 @@ impl Renderer {
         if width == 0 || height == 0 {
             return Ok(());
         }
-        let cur_w = self
+        let bucket_w = width.div_ceil(256) * 256;
+        let bucket_h = height.div_ceil(256) * 256;
+        let cur_min_w = self
             .frame_depths
             .iter()
             .map(|d| d.alloc.0)
             .min()
-            .unwrap_or(self.target.depth_alloc.0)
-            .min(self.target.depth_alloc.0);
-        let cur_h = self
+            .unwrap_or(0);
+        let cur_min_h = self
             .frame_depths
             .iter()
             .map(|d| d.alloc.1)
             .min()
-            .unwrap_or(self.target.depth_alloc.1)
-            .min(self.target.depth_alloc.1);
-        if width <= cur_w && height <= cur_h {
+            .unwrap_or(0);
+        let cur_max_w = self
+            .frame_depths
+            .iter()
+            .map(|d| d.alloc.0)
+            .max()
+            .unwrap_or(0);
+        let cur_max_h = self
+            .frame_depths
+            .iter()
+            .map(|d| d.alloc.1)
+            .max()
+            .unwrap_or(0);
+
+        let needs_grow = width > cur_min_w || height > cur_min_h;
+        let cur_area = u64::from(cur_max_w).saturating_mul(u64::from(cur_max_h));
+        let target_area = u64::from(bucket_w).saturating_mul(u64::from(bucket_h));
+        let needs_shrink = !needs_grow
+            && (cur_max_w > bucket_w || cur_max_h > bucket_h)
+            && cur_area >= target_area.saturating_mul(2);
+
+        if !needs_grow && !needs_shrink {
             return Ok(());
         }
-        let alloc_w = width.max(cur_w).div_ceil(256) * 256;
-        let alloc_h = height.max(cur_h).div_ceil(256) * 256;
-        let gpu = &self.gpu;
-        gpu.wait_idle();
-        // SAFETY: 设备空闲且旧图像归本结构体所有。
-        unsafe {
-            let device = &gpu.device;
-            device.destroy_image_view(self.target.depth_view, None);
-            device.destroy_image(self.target.depth, None);
-            device.free_memory(self.target.depth_memory, None);
-            let (depth, depth_memory, depth_view) = RenderTarget::create_image(
-                gpu,
-                alloc_w,
-                alloc_h,
-                DEPTH_FORMAT,
-                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST,
-                true,
-            )?;
-            self.target.depth = depth;
-            self.target.depth_memory = depth_memory;
-            self.target.depth_view = depth_view;
-            self.target.depth_alloc = (alloc_w, alloc_h);
-            for slot_depth in &mut self.frame_depths {
-                slot_depth.destroy(gpu);
-                *slot_depth = DepthAttachment::new(gpu, alloc_w, alloc_h)?;
+
+        let alloc_w = bucket_w;
+        let alloc_h = bucket_h;
+        let slot_count = self.frame_depths.len();
+        let mut new_depths = Vec::with_capacity(slot_count);
+        for _ in 0..slot_count {
+            match DepthAttachment::new(&self.gpu, alloc_w, alloc_h) {
+                Ok(depth) => new_depths.push(depth),
+                Err(err) => {
+                    // SAFETY: 这些新创建的深度附件尚未被任何命令缓冲区引用，可立即释放回滚。
+                    unsafe {
+                        for created in &new_depths {
+                            created.destroy(&self.gpu);
+                        }
+                    }
+                    return Err(err);
+                }
             }
+        }
+
+        let frames_in_flight = self.frames.len().max(1) as u32;
+        let old_depths = core::mem::replace(&mut self.frame_depths, new_depths);
+        for old_depth in old_depths {
+            self.deferred_depth_destroys
+                .defer(self.frame_index, frames_in_flight, old_depth);
         }
         Ok(())
     }
@@ -2321,7 +2435,7 @@ impl Renderer {
         damage: Option<crate::damage::DamageRect>,
     ) -> Result<FrameStats, GpuError> {
         let rendered = self.offscreen_rendered;
-        let layout = self.target.layout;
+        let layout = self.ensure_offscreen_target()?.layout;
         self.render_with_damage_internal(scene, damage, rendered, true, layout)
     }
 
@@ -2357,6 +2471,9 @@ impl Renderer {
         wsi_preserves_contents: bool,
         preserved_layout: vk::ImageLayout,
     ) -> Result<FrameStats, GpuError> {
+        if self.external_color.is_none() {
+            let _ = self.ensure_offscreen_target()?;
+        }
         let frame_count = self.frames.len() as u32;
         let frame_slot = (self.frame_index % u64::from(frame_count)) as usize;
         let cmd = self.frames[frame_slot].command_buffer;
@@ -2378,7 +2495,27 @@ impl Renderer {
             &self.gpu,
             &mut self.external_heap_cache,
             completed_generation,
+            frame_slot,
+            self.frame_index,
+            frame_count,
         );
+        if let Some(atlases) = &self.atlases {
+            atlases.reclaim_deferred(
+                &self.gpu,
+                completed_generation,
+                frame_slot,
+                self.frame_index,
+                frame_count,
+            );
+        }
+        let gpu_ref = &self.gpu;
+        self.deferred_depth_destroys
+            .drain_ready_with(completed_generation, |depth| {
+                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用旧深度附件。
+                unsafe {
+                    depth.destroy(gpu_ref);
+                }
+            });
         self.video.reclaim_deferred(&self.gpu, completed_generation);
         self.custom_viewport
             .reclaim_deferred(&self.gpu, completed_generation);
@@ -2443,7 +2580,7 @@ impl Renderer {
 
         let target_extent = match self.external_color {
             Some((_, _, w, h)) => (w, h),
-            None => (self.target.width, self.target.height),
+            None => self.size(),
         };
         let upload = if self.exploded_view.is_some() {
             self.prepare_exploded_upload(scene, frame_slot, target_extent)?
@@ -3020,9 +3157,25 @@ impl Renderer {
             self.frame_index,
             frames_in_flight,
         )?;
-        // ---- 0. 非阻塞外部纹理布局过渡、BC7/图集批量上传与帧内纹理模糊 -------
+        // ---- 0. 非阻塞外部纹理布局过渡、异步外部纹理/图集/BC7/瓦片批量上传与帧内纹理模糊 ---
         self.external_textures
             .record_pending_transitions(&self.gpu, cmd);
+        self.external_textures.record_pending_uploads(
+            &self.gpu,
+            cmd,
+            frame_slot,
+            self.frame_index,
+            frames_in_flight,
+        )?;
+        if let Some(atlases) = &self.atlases {
+            atlases.record_pending_uploads(
+                &self.gpu,
+                cmd,
+                frame_slot,
+                self.frame_index,
+                frames_in_flight,
+            )?;
+        }
         self.bc7_atlas.record_pending_uploads(
             &self.gpu,
             cmd,
@@ -3513,15 +3666,13 @@ impl Renderer {
     ) -> Result<(), GpuError> {
         let fallback_target = match self.external_color {
             Some((image, view, w, h)) => (w, h, image, view),
-            None => (
-                self.target.width,
-                self.target.height,
-                self.target.color,
-                self.target.color_view,
-            ),
+            None => {
+                let target = self.ensure_offscreen_target()?;
+                (target.width, target.height, target.color, target.color_view)
+            }
         };
         let target_layout = if self.external_color.is_none() {
-            Some(&mut self.target.layout)
+            self.target.as_mut().map(|t| &mut t.layout)
         } else {
             None
         };
@@ -3557,15 +3708,13 @@ impl Renderer {
     ) -> Result<(), GpuError> {
         let fallback_target = match self.external_color {
             Some((image, view, w, h)) => (w, h, image, view),
-            None => (
-                self.target.width,
-                self.target.height,
-                self.target.color,
-                self.target.color_view,
-            ),
+            None => {
+                let target = self.ensure_offscreen_target()?;
+                (target.width, target.height, target.color, target.color_view)
+            }
         };
         let target_layout = if self.external_color.is_none() {
-            Some(&mut self.target.layout)
+            self.target.as_mut().map(|t| &mut t.layout)
         } else {
             None
         };
@@ -3603,6 +3752,7 @@ impl Renderer {
         &mut self,
         atlases: std::sync::Arc<crate::atlas::AtlasSet>,
     ) -> Result<(), GpuError> {
+        atlases.enable_async_uploads(self.frames.len());
         self.pipelines.install_atlases(&self.gpu, atlases.clone())?;
         self.atlases = Some(atlases);
         Ok(())
@@ -4650,6 +4800,7 @@ impl Renderer {
         let staging_bytes = self
             .staging
             .size
+            .saturating_add(self.external_textures.staging_bytes())
             .saturating_add(self.tile_atlas.staging_bytes())
             .saturating_add(self.bc7_atlas.staging_bytes())
             .saturating_add(self.video.staging_bytes())
@@ -4692,6 +4843,7 @@ impl Renderer {
             .saturating_add(self.counters.size)
             .saturating_add(self.patches.size)
             .saturating_add(depths)
+            .saturating_add(self.offscreen_target_vram_bytes())
     }
 
     /// 采集 5 路 Staging 缓冲分解（含延迟退役队列）。
@@ -4700,19 +4852,25 @@ impl Renderer {
         let tile_deferred = self.tile_atlas.deferred_staging_bytes();
         let bc7_deferred = self.bc7_atlas.deferred_staging_bytes();
         let video_deferred = self.video.deferred_staging_bytes();
-        let atlas_staging_bytes = self
-            .atlases
-            .as_ref()
-            .map_or(0, |atlases| atlases.staging_bytes());
+        let ext_deferred = self.external_textures.deferred_staging_bytes();
+        let (atlas_staging_bytes, atlas_deferred) =
+            self.atlases.as_ref().map_or((0, 0), |atlases| {
+                (atlases.staging_bytes(), atlases.deferred_staging_bytes())
+            });
         crate::vram_inventory::VramStagingBreakdown {
-            core_staging_bytes: self.staging.size,
+            core_staging_bytes: self
+                .staging
+                .size
+                .saturating_add(self.external_textures.staging_bytes()),
             tile_atlas_staging_bytes: self.tile_atlas.staging_bytes(),
             bc7_atlas_staging_bytes: self.bc7_atlas.staging_bytes(),
             video_staging_bytes: self.video.staging_bytes(),
             atlas_staging_bytes,
             deferred_staging_bytes: tile_deferred
                 .saturating_add(bc7_deferred)
-                .saturating_add(video_deferred),
+                .saturating_add(video_deferred)
+                .saturating_add(ext_deferred)
+                .saturating_add(atlas_deferred),
         }
     }
 
@@ -5740,6 +5898,26 @@ impl Renderer {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
 
+            // 若调用方刚提交异步外部纹理/图集上传后立即发起读回（尚未执行主帧渲染），
+            // 在本次读回命令缓冲开头以一次性延迟回收 Staging 刷入待上传像素（零 `end_single_time`）。
+            let frames_in_flight = self.frames.len().max(1) as u32;
+            self.external_textures
+                .record_pending_transitions(&self.gpu, cmd);
+            self.external_textures.record_pending_uploads_oneshot(
+                &self.gpu,
+                cmd,
+                self.frame_index,
+                frames_in_flight,
+            )?;
+            if let Some(atlases) = &self.atlases {
+                atlases.record_pending_uploads_oneshot(
+                    &self.gpu,
+                    cmd,
+                    self.frame_index,
+                    frames_in_flight,
+                )?;
+            }
+
             let init_barriers = [
                 image_barrier(
                     color_image,
@@ -6006,8 +6184,9 @@ impl Renderer {
         height: u32,
     ) -> Result<Vec<u8>, GpuError> {
         let full = self.read_pixels()?;
-        let target_w = self.target.width.max(1);
-        let target_h = self.target.height.max(1);
+        let (target_w, target_h) = self.size();
+        let target_w = target_w.max(1);
+        let target_h = target_h.max(1);
         let clamped_w = width.min(target_w.saturating_sub(x));
         let clamped_h = height.min(target_h.saturating_sub(y));
         if clamped_w == 0 || clamped_h == 0 {
@@ -6760,7 +6939,10 @@ impl Renderer {
             // 视口尺寸跟随实际绘制的目标附件。
             viewport_size: match self.external_color {
                 Some((_, _, w, h)) => [w as f32, h as f32],
-                None => [self.target.width as f32, self.target.height as f32],
+                None => {
+                    let (w, h) = self.size();
+                    [w as f32, h as f32]
+                }
             },
             camera_zoom: camera.zoom,
             dpi_scale: camera.dpi_scale,
@@ -6842,90 +7024,107 @@ impl Renderer {
             } else {
                 None
             };
-            let to_attachment = if let Some(_damage) = partial_damage {
-                // 局部重绘路径必须保留脏区外的历史像素内容：从已渲染布局过渡至 COLOR_ATTACHMENT_OPTIMAL。
-                [match self.external_color {
-                    Some((image, _, _, _)) => image_barrier(
-                        image,
-                        self.external_initial_layout,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::NONE,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_READ
-                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        false,
-                    ),
-                    None => image_barrier(
-                        self.target.color,
-                        self.target.layout,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::PipelineStageFlags2::ALL_TRANSFER
-                            | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_READ
-                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        false,
-                    ),
-                }]
-            } else if clear_color {
-                [if let Some((image, _, _, _, layout)) = scratch_info {
-                    image_barrier(
-                        image,
-                        layout,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::PipelineStageFlags2::TOP_OF_PIPE,
-                        vk::AccessFlags2::NONE,
-                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                        false,
-                    )
-                } else {
-                    match self.external_color {
+            let to_attachment =
+                if let Some(_damage) = partial_damage {
+                    // 局部重绘路径必须保留脏区外的历史像素内容：从已渲染布局过渡至 COLOR_ATTACHMENT_OPTIMAL。
+                    [match self.external_color {
                         Some((image, _, _, _)) => image_barrier(
                             image,
-                            vk::ImageLayout::UNDEFINED,
+                            self.external_initial_layout,
+                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                            vk::AccessFlags2::NONE,
+                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                            vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                                | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                            false,
+                        ),
+                        None => {
+                            let target = self.target.as_ref().expect(
+                                "offscreen target must be allocated before record_draw_pass",
+                            );
+                            image_barrier(
+                                target.color,
+                                target.layout,
+                                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                                vk::PipelineStageFlags2::ALL_TRANSFER
+                                    | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                                vk::AccessFlags2::TRANSFER_READ
+                                    | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                                vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                                    | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                                false,
+                            )
+                        }
+                    }]
+                } else if clear_color {
+                    [if let Some((image, _, _, _, layout)) = scratch_info {
+                        image_barrier(
+                            image,
+                            layout,
                             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                             vk::PipelineStageFlags2::TOP_OF_PIPE,
                             vk::AccessFlags2::NONE,
                             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                             vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
                             false,
-                        ),
-                        None => image_barrier(
-                            self.target.color,
-                            self.target.layout,
-                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                            vk::PipelineStageFlags2::TOP_OF_PIPE,
-                            vk::AccessFlags2::NONE,
-                            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                            false,
-                        ),
-                    }
-                }]
-            } else {
-                let image = if let Some((image, _, _, _, _)) = scratch_info {
-                    image
+                        )
+                    } else {
+                        match self.external_color {
+                            Some((image, _, _, _)) => image_barrier(
+                                image,
+                                vk::ImageLayout::UNDEFINED,
+                                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                                vk::PipelineStageFlags2::TOP_OF_PIPE,
+                                vk::AccessFlags2::NONE,
+                                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                                false,
+                            ),
+                            None => {
+                                let target = self.target.as_ref().expect(
+                                    "offscreen target must be allocated before record_draw_pass",
+                                );
+                                image_barrier(
+                                    target.color,
+                                    target.layout,
+                                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                                    vk::AccessFlags2::NONE,
+                                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                                    false,
+                                )
+                            }
+                        }
+                    }]
                 } else {
-                    match self.external_color {
+                    let image =
+                        if let Some((image, _, _, _, _)) = scratch_info {
+                            image
+                        } else {
+                            match self.external_color {
                         Some((image, _, _, _)) => image,
-                        None => self.target.color,
+                        None => self
+                            .target
+                            .as_ref()
+                            .expect("offscreen target must be allocated before record_draw_pass")
+                            .color,
                     }
+                        };
+                    [image_barrier(
+                        image,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        false,
+                    )]
                 };
-                [image_barrier(
-                    image,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::COLOR_ATTACHMENT_READ
-                        | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                    false,
-                )]
-            };
             let depth_ready = [image_barrier(
                 depth_slot.image,
                 vk::ImageLayout::UNDEFINED,
@@ -6950,7 +7149,9 @@ impl Renderer {
                 self.backdrop_blur
                     .set_scratch_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
             } else if self.external_color.is_none() {
-                self.target.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                if let Some(target) = self.target.as_mut() {
+                    target.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                }
             }
 
             let clear = [vk::ClearValue {
@@ -6971,7 +7172,12 @@ impl Renderer {
             } else {
                 match self.external_color {
                     Some((_, view, _, _)) => view,
-                    None => self.target.color_view,
+                    None => {
+                        self.target
+                            .as_ref()
+                            .expect("offscreen target must be allocated before record_draw_pass")
+                            .color_view
+                    }
                 }
             };
             // 渲染区域跟随借用附件尺寸，避免交换链缩放竞态期间裁剪或越界。
@@ -6980,7 +7186,7 @@ impl Renderer {
             } else {
                 match self.external_color {
                     Some((_, _, w, h)) => (w, h),
-                    None => (self.target.width, self.target.height),
+                    None => self.size(),
                 }
             };
             let color_attachment = [vk::RenderingAttachmentInfo::default()
@@ -7072,7 +7278,7 @@ impl Renderer {
             .counters_pass_offset(frame_slot, pass_index);
         let (width, height) = match self.external_color {
             Some((_, _, w, h)) => (w, h),
-            None => (self.target.width, self.target.height),
+            None => self.size(),
         };
         let viewport = vk::Viewport {
             x: 0.0,
@@ -7158,7 +7364,7 @@ impl Renderer {
         // 视口尺寸跟随实际绘制的目标附件。
         let (width, height) = match self.external_color {
             Some((_, _, w, h)) => (w, h),
-            None => (self.target.width, self.target.height),
+            None => self.size(),
         };
         let extent = vk::Extent2D { width, height };
         let viewport = vk::Viewport {
@@ -7238,8 +7444,10 @@ impl Renderer {
     /// # Errors
     /// 透传 Vulkan 调用错误。
     pub fn read_pixels(&mut self) -> Result<Vec<u8>, GpuError> {
-        let width = self.target.width;
-        let height = self.target.height;
+        let (width, height, target_color, target_layout) = {
+            let target = self.ensure_offscreen_target()?;
+            (target.width, target.height, target.color, target.layout)
+        };
         let row_bytes = u64::from(width) * 4;
         let size = row_bytes * u64::from(height);
         // SAFETY: `wait_idle` 后 GPU 已空闲，扩容暂存缓冲与像素拷贝均无数据竞争。
@@ -7258,8 +7466,8 @@ impl Renderer {
             }
             let device = &self.gpu.device;
             let barrier = [image_barrier(
-                self.target.color,
-                self.target.layout,
+                target_color,
+                target_layout,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                 vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
@@ -7274,7 +7482,7 @@ impl Renderer {
             );
             device.cmd_copy_image_to_buffer(
                 *cmd,
-                self.target.color,
+                target_color,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 self.staging.raw,
                 &[vk::BufferImageCopy::default()
@@ -7293,7 +7501,9 @@ impl Renderer {
                     })],
             );
             self.gpu.end_single_time(cmd)?;
-            self.target.layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+            if let Some(target) = self.target.as_mut() {
+                target.layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+            }
 
             let mut out = vec![0u8; size as usize];
             core::ptr::copy_nonoverlapping(self.staging.mapped, out.as_mut_ptr(), size as usize);
@@ -7597,6 +7807,9 @@ impl Renderer {
             for slot_depth in &this.frame_depths {
                 slot_depth.destroy(&this.gpu);
             }
+            this.deferred_depth_destroys.drain_all_with(|depth| {
+                depth.destroy(&this.gpu);
+            });
             this.backdrop_blur.destroy_scratch(&this.gpu);
             this.retired_snapshots.drain_all_with(|res| {
                 res.destroy_now();
@@ -7604,7 +7817,9 @@ impl Renderer {
             this.deferred_ring_destroys.drain_all_with(|buffer| {
                 this.gpu.destroy_buffer(&buffer);
             });
-            this.target.destroy(&this.gpu);
+            if let Some(target) = &this.target {
+                target.destroy(&this.gpu);
+            }
             this.backdrop_blur.destroy_blur_targets(&this.gpu);
             if let Some(buf) = &this.inspector_params_buffer {
                 this.gpu.destroy_buffer(buf);
@@ -10154,5 +10369,223 @@ mod tests {
         source.retire_shared_snapshot_texture(tex);
         target.destroy();
         source.destroy();
+    }
+    #[test]
+    fn window_mode_lazy_offscreen_target_saves_vram_at_1080p_and_materializes_on_headless_render() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let shared = Arc::new(gpu);
+        let mut renderer =
+            Renderer::new_shared_with_format(Arc::clone(&shared), 1920, 1080, Some(COLOR_FORMAT))
+                .expect("window-mode renderer");
+        let atlases =
+            std::sync::Arc::new(crate::atlas::AtlasSet::new(&renderer.gpu, 16).expect("atlas set"));
+        renderer
+            .install_atlases(std::sync::Arc::clone(&atlases))
+            .expect("install atlases");
+
+        // 窗口模式初始化时 `target` 必须保持 `None`，且不产生离屏颜色/深度显存占用。
+        assert!(renderer.target.is_none());
+        assert_eq!(renderer.size(), (1920, 1080));
+        assert_eq!(renderer.offscreen_target_vram_bytes(), 0);
+
+        let ledger_before = renderer.memory_ledger(0);
+        let internal_before = renderer.pipeline_internal_bytes();
+        assert_eq!(ledger_before.glyph_atlas_bytes, 0);
+        assert_eq!(ledger_before.image_atlas_bytes, 0);
+
+        // 无头路径首次 `render()` 应按需懒分配 1080p `RenderTarget` 并正常回读像素。
+        let empty = scene_at(&[], &[], 1, (1920.0, 1080.0));
+        renderer.render(&empty).expect("lazy headless render");
+        assert!(renderer.target.is_some());
+
+        let offscreen_bytes = renderer.offscreen_target_vram_bytes();
+        let internal_after = renderer.pipeline_internal_bytes();
+        assert!(
+            offscreen_bytes >= 15 << 20,
+            "1080p offscreen target should be >= 15 MiB, got {offscreen_bytes}"
+        );
+        assert_eq!(internal_after, internal_before + offscreen_bytes);
+
+        // 较治理前基线（热启预分配 1080p 离屏目标 + 20 MiB 懒分配前图集首焦页）立省 >= 18 MiB。
+        let baseline_eager_atlas_bytes: u64 = (4 + 16) << 20;
+        let saved_bytes = offscreen_bytes.saturating_add(baseline_eager_atlas_bytes);
+        assert!(
+            saved_bytes >= 18 << 20,
+            "1080p init savings should be >= 18 MiB, got {saved_bytes} bytes"
+        );
+
+        let px = renderer.read_pixels().expect("lazy target read_pixels");
+        assert_eq!(px.len(), 1920 * 1080 * 4);
+
+        atlases.free();
+        renderer.destroy();
+    }
+
+    #[test]
+    fn ensure_depth_size_grows_and_shrinks_with_deferred_destroy_and_zero_wait_idle() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 640, 480).expect("renderer");
+        let frames_in_flight = renderer.frames.len();
+
+        // 1. 窗口扩大至 2560×1440：按 256 px 分桶扩容，旧深度附件推入延迟销毁队列且零 `wait_idle`。
+        renderer
+            .ensure_depth_size(2560, 1440)
+            .expect("grow depth attachment");
+        assert_eq!(renderer.depth_attachment_extent(), (2560, 1536));
+        assert_eq!(renderer.pending_deferred_depth_destroys(), frames_in_flight);
+        assert_eq!(renderer.depth_wait_idle_count(), 0);
+
+        // 2. 窗口缩回 640×480：面积触发 2× 滞后缩容，同样零 `wait_idle` 且旧附件异步延迟销毁。
+        renderer
+            .ensure_depth_size(640, 480)
+            .expect("shrink depth attachment");
+        assert_eq!(renderer.depth_attachment_extent(), (768, 512));
+        assert_eq!(
+            renderer.pending_deferred_depth_destroys(),
+            frames_in_flight * 2
+        );
+        assert_eq!(renderer.depth_wait_idle_count(), 0);
+
+        // 3. 连续推进 `frames_in_flight + 1` 帧渲染后，所有退役深度附件必须全部安全回收归零。
+        let empty = scene_at(&[], &[], 1, (640.0, 480.0));
+        for i in 0..=(frames_in_flight + 1) {
+            let s = scene_at(&[], &[], (i as u64) + 1, (640.0, 480.0));
+            renderer
+                .render(&s)
+                .expect("advance frame for depth reclaim");
+        }
+        let _ = empty;
+        assert_eq!(renderer.pending_deferred_depth_destroys(), 0);
+        assert_eq!(renderer.depth_wait_idle_count(), 0);
+
+        renderer.destroy();
+    }
+
+    #[test]
+    fn single_frame_32_external_textures_and_atlas_batch_use_async_ring_with_zero_sync_uploads() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+        let atlases =
+            std::sync::Arc::new(crate::atlas::AtlasSet::new(&renderer.gpu, 16).expect("atlas set"));
+        renderer
+            .install_atlases(std::sync::Arc::clone(&atlases))
+            .expect("install atlases");
+        assert!(atlases.is_async_uploads_enabled());
+
+        // 单帧批量提交 32 张 16×16 外部 RGBA8 纹理。
+        let mut slots = Vec::with_capacity(32);
+        for i in 0..32u8 {
+            let mut rgba = vec![0u8; 16 * 16 * 4];
+            for px in rgba.chunks_exact_mut(4) {
+                if i == 31 {
+                    px.copy_from_slice(&[20, 220, 40, 255]);
+                } else {
+                    px.copy_from_slice(&[i.saturating_mul(7), 64, 180, 255]);
+                }
+            }
+            let slot = renderer
+                .upload_external_rgba8(ManagedExternalTextureDesc::new(16, 16, true), &rgba)
+                .expect("upload external rgba8");
+            slots.push(slot);
+        }
+
+        // 同帧批量提交 8 个图集更新矩形（4 个 R8 + 4 个 RGBA8）。
+        let r8_pixels = vec![200u8; 8 * 8];
+        let rgba_pixels = vec![255u8; 8 * 8 * 4];
+        let mut batch = Vec::with_capacity(8);
+        for idx in 0..4u32 {
+            batch.push(crate::atlas::AtlasUpload {
+                kind: AtlasKind::R8,
+                layer: 0,
+                x: idx * 8,
+                y: 0,
+                width: 8,
+                height: 8,
+                data: r8_pixels.clone(),
+            });
+            batch.push(crate::atlas::AtlasUpload {
+                kind: AtlasKind::Rgba8,
+                layer: 0,
+                x: idx * 8,
+                y: 0,
+                width: 8,
+                height: 8,
+                data: rgba_pixels.clone(),
+            });
+        }
+        atlases
+            .upload_batch(&renderer.gpu, &batch)
+            .expect("enqueue async atlas batch");
+
+        // 录制前均进入帧初异步队列，零 `end_single_time` 同步等待。
+        assert_eq!(renderer.external_texture_sync_upload_count(), 0);
+        assert_eq!(renderer.external_texture_pending_upload_count(), 32);
+        assert_eq!(atlases.sync_upload_count(), 0);
+        assert_eq!(atlases.pending_upload_count(), 8);
+
+        // 采样第 32 张外部纹理绘制 64×64 矩形，验证帧初异步上传 + 屏障在光栅化前生效。
+        let payload = GpuPayload {
+            p0: [0.0, 0.0],
+            p1: [1.0, 1.0],
+            ..GpuPayload::default()
+        };
+        let payloads = [payload];
+        let prim = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [32.0, 32.0],
+            size: [64.0, 64.0],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            fill_token_or_uv: u32::from(unbound_theme::Token::NONE.raw()),
+            border_token_or_tex: slots[31],
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::Image,
+                crate::data::BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            extra_payload_idx: 0,
+        };
+        let prims = [prim];
+        let scene = SceneUpload {
+            payloads: &payloads,
+            ..scene_at(&prims, &[], 1, (128.0, 128.0))
+        };
+        renderer.render(&scene).expect("render async uploads");
+
+        // 帧初主命令缓冲区完成全部 32 张外部纹理 + 8 块图集异步录制，同步计数恒为 0。
+        assert_eq!(renderer.external_texture_sync_upload_count(), 0);
+        assert_eq!(renderer.external_texture_async_upload_count(), 32);
+        assert_eq!(renderer.external_texture_pending_upload_count(), 0);
+        assert_eq!(atlases.sync_upload_count(), 0);
+        assert_eq!(atlases.async_upload_count(), 8);
+        assert_eq!(atlases.pending_upload_count(), 0);
+
+        // Staging 分类账与分项分解严格对齐。
+        let ledger = renderer.memory_ledger(0);
+        let breakdown = renderer.staging_breakdown();
+        assert_eq!(breakdown.total_bytes(), ledger.staging_bytes);
+        assert!(breakdown.core_staging_bytes > 0);
+        assert!(breakdown.atlas_staging_bytes > 0);
+
+        // 中心像素 (64, 64) 必须正确呈现第 32 张纹理的绿色（BGRA 布局：G=px[1]）。
+        let px = renderer.read_pixels().expect("read async textured pixels");
+        let center = &px[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 4];
+        assert!(
+            center[1] >= 180 && center[2] <= 60 && center[0] <= 70 && center[3] >= 250,
+            "expected green sampled pixel, got BGRA={center:?}"
+        );
+
+        atlases.free();
+        renderer.destroy();
     }
 }
