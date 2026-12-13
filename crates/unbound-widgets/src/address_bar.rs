@@ -16,6 +16,7 @@ use unbound_text::search::{SearchConfig, SearchField, SearchMatcher, build_highl
 use unbound_text::{GlyphQuad, SpanColor, TextSpan, TextStyle};
 use unbound_theme::{SurfaceOverride, Token};
 
+use crate::elided_text::{ELLIPSIS, ElideMode, elide_text_with_measure};
 use crate::icon_renderer::IconDrawCommand;
 use crate::input_dropdown::{
     INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT, INPUT_DROPDOWN_FOOTER_HEIGHT,
@@ -2120,58 +2121,25 @@ impl AddressBarState {
         pos: Vec2,
         now_ms: u64,
     ) -> bool {
-        if !self.is_breadcrumb_dropdown_open() {
-            if self.breadcrumb_dropdown_shortcut_popover.open {
-                self.breadcrumb_dropdown_shortcut_popover.close();
-                self.breadcrumb_dropdown_footer_keyboard_rect = Rect::ZERO;
-                return true;
-            }
-            return false;
-        }
-        let Some(footer) = desc
-            .breadcrumb_dropdown_footer
-            .as_ref()
-            .filter(|f| f.is_active())
-        else {
-            if self.breadcrumb_dropdown_shortcut_popover.open {
-                self.breadcrumb_dropdown_shortcut_popover.close();
-                self.breadcrumb_dropdown_footer_keyboard_rect = Rect::ZERO;
-                return true;
-            }
-            return false;
+        let Some(footer) = desc.breadcrumb_dropdown_footer.as_ref().filter(|f| {
+            self.is_breadcrumb_dropdown_open() && f.is_active() && !f.shortcuts.is_empty()
+        }) else {
+            return close_hover_popover_if_open(
+                &mut self.breadcrumb_dropdown_shortcut_popover,
+                &mut self.breadcrumb_dropdown_footer_keyboard_rect,
+            );
         };
-        if footer.shortcuts.is_empty() {
-            if self.breadcrumb_dropdown_shortcut_popover.open {
-                self.breadcrumb_dropdown_shortcut_popover.close();
-                self.breadcrumb_dropdown_footer_keyboard_rect = Rect::ZERO;
-                return true;
-            }
-            return false;
-        }
         let layout = compute_layout(desc);
-        let Some(bdd) = layout.compute_breadcrumb_dropdown_layout_for_state(desc, self) else {
-            if self.breadcrumb_dropdown_shortcut_popover.open {
-                self.breadcrumb_dropdown_shortcut_popover.close();
-                self.breadcrumb_dropdown_footer_keyboard_rect = Rect::ZERO;
-                return true;
-            }
-            return false;
+        let Some(footer_rect) = layout
+            .compute_breadcrumb_dropdown_layout_for_state(desc, self)
+            .and_then(|bdd| bdd.footer_rect)
+        else {
+            return close_hover_popover_if_open(
+                &mut self.breadcrumb_dropdown_shortcut_popover,
+                &mut self.breadcrumb_dropdown_footer_keyboard_rect,
+            );
         };
-        let Some(footer_rect) = bdd.footer_rect else {
-            if self.breadcrumb_dropdown_shortcut_popover.open {
-                self.breadcrumb_dropdown_shortcut_popover.close();
-                self.breadcrumb_dropdown_footer_keyboard_rect = Rect::ZERO;
-                return true;
-            }
-            return false;
-        };
-        let btn = INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
-        let kb_rect = Rect::new(
-            (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
-            footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
-            btn,
-            btn,
-        );
+        let kb_rect = compute_footer_keyboard_rect(footer_rect);
         let viewport = desc
             .viewport
             .unwrap_or_else(|| Rect::new(0.0, 0.0, 1280.0, 720.0));
@@ -2186,46 +2154,24 @@ impl AddressBarState {
     /// 推进历史/补全与面包屑下拉 Footer 二级快捷键悬停浮层状态机，返回二级浮层可见性是否变化。
     pub fn update_dropdown_hover(&mut self, desc: &AddressBarDesc, pos: Vec2, now_ms: u64) -> bool {
         let bdd_changed = self.update_breadcrumb_dropdown_hover(desc, pos, now_ms);
-        if !self.dropdown_open {
-            if self.dropdown_shortcut_popover.open {
-                self.dropdown_shortcut_popover.close();
-                self.dropdown_footer_keyboard_rect = Rect::ZERO;
-                return true;
-            }
-            return bdd_changed;
-        }
-        let Some(footer) = desc.dropdown_footer.as_ref().filter(|f| f.is_active()) else {
-            if self.dropdown_shortcut_popover.open {
-                self.dropdown_shortcut_popover.close();
-                self.dropdown_footer_keyboard_rect = Rect::ZERO;
-                return true;
-            }
-            return false;
-        };
-        if footer.shortcuts.is_empty() {
-            if self.dropdown_shortcut_popover.open {
-                self.dropdown_shortcut_popover.close();
-                self.dropdown_footer_keyboard_rect = Rect::ZERO;
-                return true;
-            }
-            return false;
-        }
-        let layout = compute_layout(desc);
-        let Some((dd_mode, dd_count)) = self.active_dropdown_info(desc) else {
-            if self.dropdown_shortcut_popover.open {
-                self.dropdown_shortcut_popover.close();
-                return true;
-            }
-            return false;
-        };
-        let Some(dd) =
-            layout.compute_dropdown_layout_for_count(desc, dd_mode, dd_count, self.dropdown_open)
+        let Some(footer) = desc
+            .dropdown_footer
+            .as_ref()
+            .filter(|f| self.dropdown_open && f.is_active() && !f.shortcuts.is_empty())
         else {
-            if self.dropdown_shortcut_popover.open {
-                self.dropdown_shortcut_popover.close();
-                return true;
-            }
-            return false;
+            return close_hover_popover_if_open(
+                &mut self.dropdown_shortcut_popover,
+                &mut self.dropdown_footer_keyboard_rect,
+            ) || bdd_changed;
+        };
+        let layout = compute_layout(desc);
+        let Some(dd) = self.active_dropdown_info(desc).and_then(|(dd_mode, dd_count)| {
+            layout.compute_dropdown_layout_for_count(desc, dd_mode, dd_count, self.dropdown_open)
+        }) else {
+            return close_hover_popover_if_open(
+                &mut self.dropdown_shortcut_popover,
+                &mut self.dropdown_footer_keyboard_rect,
+            ) || bdd_changed;
         };
         let footer_h = INPUT_DROPDOWN_FOOTER_HEIGHT;
         let divider_y = (dd.popup_rect.max().y - footer_h - INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT)
@@ -2236,13 +2182,7 @@ impl AddressBarState {
             dd.popup_rect.width(),
             footer_h,
         );
-        let btn = INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
-        let kb_rect = Rect::new(
-            (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
-            footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
-            btn,
-            btn,
-        );
+        let kb_rect = compute_footer_keyboard_rect(footer_rect);
         let viewport = desc
             .viewport
             .unwrap_or_else(|| Rect::new(0.0, 0.0, 1280.0, 720.0));
@@ -2748,21 +2688,21 @@ impl AddressBarState {
     #[must_use]
     pub fn hit_test(&self, desc: &AddressBarDesc, point: Vec2) -> Option<AddressBarHitKind> {
         let layout = compute_layout(desc);
-        if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout_for_state(desc, self) {
-            if bdd.popup_rect.contains_point(point) {
-                if bdd
-                    .search_box_rect
-                    .is_some_and(|sb_r| sb_r.contains_point(point))
-                {
-                    return Some(AddressBarHitKind::BreadcrumbDropdownSearchBox);
-                }
-                for &(item_idx, row_r) in &bdd.visible_items {
-                    if row_r.contains_point(point) {
-                        return Some(AddressBarHitKind::BreadcrumbDropdownItem(item_idx));
-                    }
-                }
-                return None;
+        if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout_for_state(desc, self)
+            && bdd.popup_rect.contains_point(point)
+        {
+            if bdd
+                .search_box_rect
+                .is_some_and(|sb_r| sb_r.contains_point(point))
+            {
+                return Some(AddressBarHitKind::BreadcrumbDropdownSearchBox);
             }
+            for &(item_idx, row_r) in &bdd.visible_items {
+                if row_r.contains_point(point) {
+                    return Some(AddressBarHitKind::BreadcrumbDropdownItem(item_idx));
+                }
+            }
+            return None;
         }
         if let Some((mode, count)) = self.active_dropdown_info(desc) {
             if let Some(dd) =
@@ -3293,19 +3233,19 @@ impl AddressBarState {
                                 .then(|| resolved.first().map(|r| r.original_index))
                                 .flatten()
                         });
-                    if let Some(idx) = target_idx {
-                        if let Some(item) = desc.breadcrumb_dropdown_items.get(idx) {
-                            let path = item.path.clone();
-                            self.close_breadcrumb_dropdown();
-                            self.pending_events.push(
-                                AddressBarEvent::BreadcrumbDropdownItemSelected {
-                                    anchor,
-                                    index: idx,
-                                    path,
-                                },
-                            );
-                            return AddressBarKeyOutcome::from_handled(true);
-                        }
+                    if let Some(idx) = target_idx
+                        && let Some(item) = desc.breadcrumb_dropdown_items.get(idx)
+                    {
+                        let path = item.path.clone();
+                        self.close_breadcrumb_dropdown();
+                        self.pending_events.push(
+                            AddressBarEvent::BreadcrumbDropdownItemSelected {
+                                anchor,
+                                index: idx,
+                                path,
+                            },
+                        );
+                        return AddressBarKeyOutcome::from_handled(true);
                     }
                     return AddressBarKeyOutcome::from_handled(
                         self.breadcrumb_dropdown_search_open,
@@ -3956,6 +3896,73 @@ fn rect_to_i32(r: Rect) -> [i32; 4] {
         r.size.x.round() as i32,
         r.size.y.round() as i32,
     ]
+}
+
+/// 计算下拉 Footer 右侧键盘快捷键图标按钮矩形。
+fn compute_footer_keyboard_rect(footer_rect: Rect) -> Rect {
+    let btn = INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
+    Rect::new(
+        (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
+        footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
+        btn,
+        btn,
+    )
+}
+
+/// 若指定二级快捷键悬停浮层处于打开态则关闭并清零键盘图标热区，返回可见性是否变化。
+fn close_hover_popover_if_open(
+    popover: &mut NestedHoverPopoverState,
+    keyboard_rect: &mut Rect,
+) -> bool {
+    if popover.open {
+        popover.close();
+        *keyboard_rect = Rect::ZERO;
+        true
+    } else {
+        false
+    }
+}
+
+/// 估算尾部空白字符的总水平步进宽度，避免仅发射非空字形的 shaper 丢失段尾空格间距。
+fn trailing_whitespace_advance(trailing_ws: &str, font_size: f32) -> f32 {
+    let space_w = (font_size * 0.32).max(4.0);
+    trailing_ws
+        .chars()
+        .map(|ch| {
+            if ch == '\t' {
+                space_w * 4.0
+            } else if ch.is_ascii() {
+                space_w
+            } else {
+                font_size
+            }
+        })
+        .sum()
+}
+
+/// 通过调用方提供的文本塑形回调测量单行文本步进宽度（含尾随空白宽度保护与空 shaper 回退）。
+fn measure_text_advance_with_shaper<F>(shape: &mut F, text: &str, font_size: f32) -> f32
+where
+    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+{
+    if text.is_empty() {
+        return 0.0;
+    }
+    let trimmed_end = text.trim_end_matches(char::is_whitespace);
+    let trailing_w = trailing_whitespace_advance(&text[trimmed_end.len()..], font_size);
+    if trimmed_end.is_empty() {
+        return trailing_w;
+    }
+    let glyphs = shape(trimmed_end, Vec2::ZERO, font_size);
+    let base_w = if glyphs.is_empty() {
+        estimate_address_bar_text_width(trimmed_end, font_size)
+    } else {
+        glyphs
+            .iter()
+            .map(|g| g.rect.max().x)
+            .fold(0.0f32, f32::max)
+    };
+    base_w + trailing_w
 }
 
 /// 基于字号估算中英文混合文本宽度（供无字形测量器场景的指针偏移命中）。
@@ -5344,39 +5351,73 @@ where
                     IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(2),
                 ));
                 let query_text = state.breadcrumb_dropdown_search_core.text();
-                let text_x = sb_r.origin.x + 28.0;
+                let search_text_rect = Rect::new(
+                    sb_r.origin.x + 28.0,
+                    sb_r.origin.y,
+                    (sb_r.width() - 36.0).max(0.0),
+                    sb_r.height().max(0.0),
+                );
                 let text_y = sb_r.origin.y + (sb_r.height() - ADDRESS_BAR_FONT_SIZE) * 0.5;
+                let search_visual = compute_text_edit_visual(
+                    &state.breadcrumb_dropdown_search_core,
+                    search_text_rect,
+                    !control.disabled,
+                    |candidate| {
+                        measure_text_advance_with_shaper(
+                            &mut shape,
+                            candidate,
+                            ADDRESS_BAR_FONT_SIZE,
+                        )
+                    },
+                );
+                push_selection_overlay(
+                    &search_visual,
+                    true,
+                    control.disabled,
+                    2,
+                    &mut overlay.primitives,
+                );
                 if query_text.is_empty() {
                     let ph_glyphs = shape(
                         BREADCRUMB_DROPDOWN_SEARCH_PLACEHOLDER,
-                        Vec2::new(text_x, text_y),
+                        Vec2::new(search_text_rect.origin.x, text_y),
                         ADDRESS_BAR_FONT_SIZE,
                     );
                     if !ph_glyphs.is_empty() {
                         emit_glyphs(
                             &ph_glyphs,
                             Token::TEXT_SECONDARY,
-                            2,
+                            3,
                             &mut overlay.primitives,
                             &mut overlay.payloads,
                         );
                     }
                 } else {
+                    let scrolled_x =
+                        search_text_rect.origin.x - state.breadcrumb_dropdown_search_core.scroll_x();
                     let q_glyphs = shape(
                         query_text,
-                        Vec2::new(text_x, text_y),
+                        Vec2::new(scrolled_x, text_y),
                         ADDRESS_BAR_FONT_SIZE,
                     );
                     if !q_glyphs.is_empty() {
                         emit_glyphs(
                             &q_glyphs,
                             Token::TEXT_PRIMARY,
-                            2,
+                            3,
                             &mut overlay.primitives,
                             &mut overlay.payloads,
                         );
                     }
                 }
+                push_caret_and_preedit_overlays(
+                    &search_visual,
+                    true,
+                    state.breadcrumb_dropdown_search_core.preedit().is_some(),
+                    control.disabled,
+                    3,
+                    &mut overlay.primitives,
+                );
                 let sb_sub =
                     address_bar_sub_node(node, AddressBarHitKind::BreadcrumbDropdownSearchBox);
                 overlay.with_sub_control(
@@ -5498,50 +5539,120 @@ where
                                 .with_z(2),
                         ));
                     }
-                    if is_filtering {
-                        if let Some(resolved) =
+                    if is_filtering
+                        && let Some(resolved) =
                             resolved_items.iter().find(|r| r.original_index == item_idx)
-                        {
+                    {
+                        let text_r = row_layout.text_rect;
+                        if text_r.width() > 0.0 && !item.label.is_empty() {
+                            let elided = elide_text_with_measure(
+                                &item.label,
+                                text_r.width(),
+                                ElideMode::End,
+                                |candidate| {
+                                    measure_text_advance_with_shaper(
+                                        &mut shape,
+                                        candidate,
+                                        ADDRESS_BAR_FONT_SIZE,
+                                    )
+                                },
+                            );
+                            let clipped_ranges: Vec<core::ops::Range<usize>> = if elided.elided {
+                                let kept_chars = elided
+                                    .display
+                                    .chars()
+                                    .count()
+                                    .saturating_sub(ELLIPSIS.chars().count());
+                                resolved
+                                    .label_char_ranges
+                                    .iter()
+                                    .filter_map(|r| {
+                                        let s = r.start.min(kept_chars);
+                                        let e = r.end.min(kept_chars);
+                                        (s < e).then_some(s..e)
+                                    })
+                                    .collect()
+                            } else {
+                                resolved.label_char_ranges.clone()
+                            };
                             let base_style = TextStyle::sized(ADDRESS_BAR_FONT_SIZE);
                             let spans = build_highlight_spans(
-                                &item.label,
-                                &resolved.label_char_ranges,
+                                &elided.display,
+                                &clipped_ranges,
                                 base_style,
                                 Token::TEXT_PRIMARY,
                                 Token::PRIMARY,
                                 Some(Token::PRIMARY_SOFT),
                             );
-                            let text_r = row_layout.text_rect;
                             let text_y =
                                 text_r.origin.y + (text_r.height() - ADDRESS_BAR_FONT_SIZE) * 0.5;
                             let mut cursor_x = text_r.origin.x;
                             for span in &spans {
-                                if let Some(slice) = item.label.get(span.range.clone()) {
-                                    if !slice.is_empty() {
-                                        let span_glyphs = shape(
+                                if let Some(slice) = elided.display.get(span.range.clone())
+                                    && !slice.is_empty()
+                                {
+                                    let trimmed_end = slice.trim_end_matches(char::is_whitespace);
+                                    let trailing_w = trailing_whitespace_advance(
+                                        &slice[trimmed_end.len()..],
+                                        ADDRESS_BAR_FONT_SIZE,
+                                    );
+                                    let span_glyphs = if trimmed_end.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        shape(
                                             slice,
                                             Vec2::new(cursor_x, text_y),
                                             ADDRESS_BAR_FONT_SIZE,
-                                        );
-                                        if !span_glyphs.is_empty() {
-                                            let span_token = match span.color {
-                                                SpanColor::Token(t) => t,
-                                                SpanColor::Rgba(_) => Token::TEXT_PRIMARY,
-                                            };
-                                            let advance = span_glyphs
-                                                .iter()
-                                                .map(|g| g.rect.max().x - cursor_x)
-                                                .fold(0.0f32, f32::max);
-                                            emit_glyphs(
-                                                &span_glyphs,
-                                                span_token,
+                                        )
+                                    };
+                                    let glyph_advance = span_glyphs
+                                        .iter()
+                                        .map(|g| g.rect.max().x - cursor_x)
+                                        .fold(0.0f32, f32::max);
+                                    let advance = if trimmed_end.is_empty() {
+                                        trailing_w
+                                    } else if span_glyphs.is_empty() {
+                                        estimate_address_bar_text_width(
+                                            trimmed_end,
+                                            ADDRESS_BAR_FONT_SIZE,
+                                        ) + trailing_w
+                                    } else {
+                                        glyph_advance + trailing_w
+                                    };
+                                    if let Some(SpanColor::Token(bg_token)) = span.background
+                                        && advance > 0.0
+                                    {
+                                        let cap_h = (ADDRESS_BAR_FONT_SIZE + 4.0)
+                                            .min(text_r.height().max(0.0));
+                                        let cap_y =
+                                            text_r.origin.y + (text_r.height() - cap_h) * 0.5;
+                                        let cap_x = (cursor_x - 1.5).max(text_r.origin.x);
+                                        let cap_max_x =
+                                            (cursor_x + advance + 1.5).min(text_r.max().x);
+                                        let cap_w = (cap_max_x - cap_x).max(0.0);
+                                        if cap_w > 0.0 && cap_h > 0.0 {
+                                            overlay.primitives.push(surface(
+                                                Rect::new(cap_x, cap_y, cap_w, cap_h),
+                                                3.0,
+                                                bg_token,
                                                 2,
-                                                &mut overlay.primitives,
-                                                &mut overlay.payloads,
-                                            );
-                                            cursor_x += advance;
+                                            ));
                                         }
                                     }
+                                    if !span_glyphs.is_empty() {
+                                        let span_token = match span.color {
+                                            SpanColor::Token(t) => t,
+                                            SpanColor::Rgba(_) => Token::TEXT_PRIMARY,
+                                        };
+                                        emit_glyphs(
+                                            &span_glyphs,
+                                            span_token,
+                                            3,
+                                            &mut overlay.primitives,
+                                            &mut overlay.payloads,
+                                        );
+                                    }
+                                    cursor_x += advance;
                                 }
                             }
                         }
@@ -7652,5 +7763,205 @@ mod tests {
         assert!(search_x.handled);
         assert_eq!(search_x.cut.as_deref(), Some("hello"));
         assert_eq!(state.search_core.text(), "");
+    }
+
+    #[test]
+    fn breadcrumb_dropdown_filter_emits_primary_soft_capsule_elides_long_label_and_preserves_trailing_space() {
+        let mut desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 560.0, ADDRESS_BAR_HEIGHT),
+            "/Root",
+            vec![PathSegment::new("Root", "/Root")],
+        )
+        .with_breadcrumb_dropdown_items(vec![
+            BreadcrumbDropdownItem::new("Alpha Beta", "/Root/Alpha Beta"),
+            BreadcrumbDropdownItem::new(
+                "Alpha_VeryLongDirectoryName_ThatMustBeElidedInsidePopupBounds",
+                "/Root/Long",
+            ),
+        ]);
+        desc.viewport = Some(Rect::new(0.0, 0.0, 800.0, 600.0));
+
+        let mut state = AddressBarState::new();
+        state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
+        let _ = state.handle_text_event(&desc, &TextInputEvent::Insert("Beta".to_owned()));
+
+        // 模拟仅对非空白字符发射 8px 宽字形的 shaper，验证尾随空格仍保留步进宽度。
+        let fixed_shaper = |text: &str, origin: Vec2, size: f32| -> Vec<GlyphQuad> {
+            let mut quads = Vec::new();
+            let mut x = origin.x;
+            for ch in text.chars() {
+                if !ch.is_whitespace() {
+                    quads.push(GlyphQuad {
+                        rect: Rect::new(x, origin.y, 8.0, size),
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                        layer: 0,
+                        color: false,
+                        msdf: false,
+                        phase: 0,
+                    });
+                }
+                x += 8.0;
+            }
+            quads
+        };
+
+        let out = emit_address_bar_chrome_with_shaper(
+            0xAB01,
+            &desc,
+            &state,
+            ControlState::default(),
+            fixed_shaper,
+        );
+        let overlay = out
+            .overlays
+            .iter()
+            .find(|ov| ov.node == address_bar_breadcrumb_dropdown_overlay_key(0xAB01))
+            .expect("breadcrumb dropdown overlay");
+
+        // 1. 过滤匹配段必须发射 Token::PRIMARY_SOFT 背景胶囊图元。
+        let primary_soft_capsules: Vec<_> = overlay
+            .primitives
+            .iter()
+            .filter(|p| p.fill_token_or_uv == u32::from(Token::PRIMARY_SOFT.raw()))
+            .collect();
+        assert!(
+            !primary_soft_capsules.is_empty(),
+            "filtered breadcrumb row must emit PRIMARY_SOFT highlight capsule"
+        );
+        // 2. "Alpha " 段尾随空格必须保留间距，使 "Beta" 的胶囊起点大于 "Alpha" 非空字形右边界（5 * 8 = 40px）。
+        let layout = compute_layout(&desc);
+        let bdd = layout
+            .compute_breadcrumb_dropdown_layout_for_state(&desc, &state)
+            .expect("breadcrumb dropdown layout");
+        let row_layout = compute_dropdown_row_content_layout(
+            bdd.visible_items[0].1,
+            false,
+            false,
+            false,
+        );
+        let beta_capsule_x = primary_soft_capsules[0].local_pos[0];
+        assert!(
+            beta_capsule_x > row_layout.text_rect.origin.x + 40.0,
+            "trailing whitespace in preceding span must advance cursor_x before highlighted span"
+        );
+
+        // 3. 超长目录名在过滤态下必须被截断，所有字形与高亮胶囊不得越出 text_rect 右边界。
+        let mut long_state = AddressBarState::new();
+        long_state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
+        let _ = long_state.handle_text_event(&desc, &TextInputEvent::Insert("Alpha".to_owned()));
+        let long_out = emit_address_bar_chrome_with_shaper(
+            0xAB02,
+            &desc,
+            &long_state,
+            ControlState::default(),
+            fixed_shaper,
+        );
+        let long_overlay = long_out
+            .overlays
+            .iter()
+            .find(|ov| ov.node == address_bar_breadcrumb_dropdown_overlay_key(0xAB02))
+            .expect("long label overlay");
+        let long_bdd = layout
+            .compute_breadcrumb_dropdown_layout_for_state(&desc, &long_state)
+            .expect("long bdd layout");
+        for prim in &long_overlay.primitives {
+            assert!(
+                prim.local_pos[0] + prim.size[0] <= long_bdd.popup_rect.max().x + 0.5,
+                "filtered breadcrumb primitives must not overflow popup_rect right edge"
+            );
+        }
+    }
+
+    #[test]
+    fn breadcrumb_dropdown_search_box_emits_caret_selection_and_ime_preedit_underline() {
+        let mut desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 560.0, ADDRESS_BAR_HEIGHT),
+            "/Root",
+            vec![PathSegment::new("Root", "/Root")],
+        )
+        .with_breadcrumb_dropdown_items(vec![BreadcrumbDropdownItem::new("Docs", "/Root/Docs")]);
+        desc.viewport = Some(Rect::new(0.0, 0.0, 800.0, 600.0));
+
+        let fixed_shaper = |text: &str, origin: Vec2, size: f32| -> Vec<GlyphQuad> {
+            text.chars()
+                .enumerate()
+                .map(|(i, _)| GlyphQuad {
+                    rect: Rect::new(origin.x + i as f32 * 8.0, origin.y, 8.0, size),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    layer: 0,
+                    color: false,
+                    msdf: false,
+                    phase: 0,
+                })
+                .collect()
+        };
+
+        // 1. 选区态：应发射非透明 Token::SELECTION 选区矩形。
+        let mut sel_state = AddressBarState::new();
+        sel_state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
+        let _ = sel_state.handle_text_event(&desc, &TextInputEvent::Insert("Doc".to_owned()));
+        let _ = sel_state.handle_text_event(&desc, &TextInputEvent::SelectAll);
+        let sel_out = emit_address_bar_chrome_with_shaper(
+            0xAB03,
+            &desc,
+            &sel_state,
+            ControlState::default(),
+            fixed_shaper,
+        );
+        let sel_overlay = sel_out
+            .overlays
+            .iter()
+            .find(|ov| ov.node == address_bar_breadcrumb_dropdown_overlay_key(0xAB03))
+            .expect("selection overlay");
+        let has_visible_selection = sel_overlay.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::SELECTION.raw())
+                && p.opacity() > 0.5
+                && p.size[0] > 1.0
+        });
+        assert!(
+            has_visible_selection,
+            "breadcrumb search box must emit visible selection rect"
+        );
+
+        // 2. IME 预编辑态：应发射非透明 Token::PREEDIT_UNDERLINE 下划线与光标竖线。
+        let mut ime_state = AddressBarState::new();
+        ime_state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
+        let _ = ime_state.handle_text_event(
+            &desc,
+            &TextInputEvent::ImePreedit {
+                text: "wen".to_owned(),
+                cursor: Some(3),
+            },
+        );
+        let ime_out = emit_address_bar_chrome_with_shaper(
+            0xAB04,
+            &desc,
+            &ime_state,
+            ControlState::default(),
+            fixed_shaper,
+        );
+        let ime_overlay = ime_out
+            .overlays
+            .iter()
+            .find(|ov| ov.node == address_bar_breadcrumb_dropdown_overlay_key(0xAB04))
+            .expect("ime overlay");
+        let has_visible_preedit = ime_overlay.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::PREEDIT_UNDERLINE.raw())
+                && p.opacity() > 0.5
+                && p.size[0] > 1.0
+        });
+        let has_visible_caret = ime_overlay.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())
+                && p.opacity() > 0.5
+                && (p.size[0] - 1.5).abs() < 0.05
+        });
+        assert!(
+            has_visible_preedit,
+            "breadcrumb search box must emit visible IME preedit underline"
+        );
+        assert!(
+            has_visible_caret,
+            "breadcrumb search box must emit visible caret"
+        );
     }
 }

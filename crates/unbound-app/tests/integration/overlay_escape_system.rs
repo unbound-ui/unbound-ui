@@ -21,8 +21,13 @@ use unbound_app::{
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::address_bar::{
-    AddressBarDesc, AddressBarState, BreadcrumbDropdownAnchor, BreadcrumbDropdownItem,
-    address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
+    AddressBarDesc, AddressBarHitKind, AddressBarState, BreadcrumbDropdownAnchor,
+    BreadcrumbDropdownItem, address_bar_breadcrumb_dropdown_overlay_key,
+    address_bar_dropdown_overlay_key, address_bar_sub_node, compute_layout,
+};
+use unbound_widgets::{
+    InputDropdownFooter, InputDropdownShortcutItem, TextInputEvent,
+    input_dropdown_shortcut_popover_key,
 };
 use unbound_widgets::context_menu::ContextClose;
 use unbound_widgets::overlay::OverlayLayerKind;
@@ -770,4 +775,170 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
     assert!(!rt.overlays().hub().contains(breadcrumb_key));
     assert_eq!(rt.app().dismissed, vec![dropdown_key, breadcrumb_key]);
     assert_eq!(rt.app().escape_keys_seen, 0);
+}
+
+#[test]
+fn address_bar_breadcrumb_dropdown_host_filtering_empty_state_and_shortcut_popover_hover() {
+    const ROOT_KEY: u64 = 0x9445_0001;
+    const BAR_KEY: u64 = 0x9445_0002;
+    const BDD_TEXT_OVERLAY_NODE: u64 = BAR_KEY ^ 0x4142_5458_0004;
+
+    struct BreadcrumbHostApp {
+        bar_state: AddressBarState,
+        desc: AddressBarDesc,
+    }
+
+    impl Application for BreadcrumbHostApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::OverlayDismissed { node } = event {
+                let bdd_key = address_bar_breadcrumb_dropdown_overlay_key(BAR_KEY);
+                if node == input_dropdown_shortcut_popover_key(bdd_key) {
+                    self.bar_state.breadcrumb_dropdown_shortcut_popover.close();
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
+                if node == bdd_key {
+                    self.bar_state.close_breadcrumb_dropdown();
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(720.0))
+                .height(Dim::px(480.0));
+            ui.container(ROOT_KEY, root_desc, |col| {
+                col.address_bar(BAR_KEY, self.desc.clone(), &self.bar_state);
+            });
+        }
+    }
+
+    let mut desc = AddressBarDesc::new(
+        Rect::new(8.0, 8.0, 704.0, 36.0),
+        vec!["Root".into(), "Projects".into()],
+    )
+    .with_breadcrumb_dropdown_items(vec![
+        BreadcrumbDropdownItem::new("Alpha", "/Root/Alpha"),
+        BreadcrumbDropdownItem::new("Projects", "/Root/Projects"),
+        BreadcrumbDropdownItem::new("Reports", "/Root/Reports"),
+    ])
+    .with_breadcrumb_dropdown_footer(
+        InputDropdownFooter::default()
+            .with_caption("Type to filter")
+            .with_shortcuts(vec![InputDropdownShortcutItem::new("Filter", "Ctrl+F")]),
+    );
+    desc.viewport = Some(Rect::new(0.0, 0.0, 720.0, 480.0));
+
+    let mut bar_state = AddressBarState::new();
+    bar_state.open_breadcrumb_dropdown(BreadcrumbDropdownAnchor::Root);
+
+    let mut rt = AppRuntime::new(
+        BreadcrumbHostApp {
+            bar_state,
+            desc: desc.clone(),
+        },
+        Vec2::new(720.0, 480.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 1. 非过滤非空态：宿主正常绘制全量条目文本叠层。
+    assert!(
+        rt.scene().node_spans.contains_key(&BDD_TEXT_OVERLAY_NODE),
+        "unfiltered breadcrumb dropdown must emit host text overlay runs"
+    );
+
+    // 2. 键入过滤词 "Pro"：搜索框展开、可见行下移、宿主跳过重复叠画，且搜索框与过滤行热区均准确命中。
+    let _ = rt
+        .application_mut()
+        .bar_state
+        .handle_text_event(&desc, &TextInputEvent::Insert("Pro".to_owned()));
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+
+    assert!(
+        !rt.scene().node_spans.contains_key(&BDD_TEXT_OVERLAY_NODE),
+        "filtered breadcrumb dropdown must not emit duplicate host text overlay runs"
+    );
+    let layout = compute_layout(&desc);
+    let bdd_filtered = layout
+        .compute_breadcrumb_dropdown_layout_for_state(&desc, &rt.app().bar_state)
+        .expect("filtered breadcrumb dropdown layout");
+    let sb_rect = bdd_filtered
+        .search_box_rect
+        .expect("filtered search box rect");
+    assert_eq!(
+        rt.router().pick(sb_rect.center()).map(|h| h.node),
+        Some(address_bar_sub_node(
+            BAR_KEY,
+            AddressBarHitKind::BreadcrumbDropdownSearchBox
+        )),
+        "host router must hit BreadcrumbDropdownSearchBox"
+    );
+    assert_eq!(bdd_filtered.visible_items.len(), 1);
+    let (matched_idx, matched_row_rect) = bdd_filtered.visible_items[0];
+    assert_eq!(matched_idx, 1);
+    assert_eq!(
+        rt.router().pick(matched_row_rect.center()).map(|h| h.node),
+        Some(address_bar_sub_node(
+            BAR_KEY,
+            AddressBarHitKind::BreadcrumbDropdownItem(1)
+        )),
+        "host router must hit shifted filtered breadcrumb row"
+    );
+
+    // 3. 悬停 Footer 键盘图标：宿主追踪器自动拉起二级快捷键浮层并登记至 OverlayManager，按 Esc 仅收起二级浮层。
+    let footer_rect = bdd_filtered
+        .footer_rect
+        .expect("breadcrumb dropdown footer rect");
+    let btn = unbound_widgets::INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
+    let kb_rect = Rect::new(
+        (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
+        footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
+        btn,
+        btn,
+    );
+    let _ = rt.pointer_move(kb_rect.center());
+    let _ = rt.frame(0.032);
+    let bdd_key = address_bar_breadcrumb_dropdown_overlay_key(BAR_KEY);
+    let popover_key = input_dropdown_shortcut_popover_key(bdd_key);
+    assert!(
+        rt.overlays().hub().contains(popover_key),
+        "hovering breadcrumb footer keyboard icon must register secondary shortcut popover"
+    );
+
+    let (_, consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    let _ = rt.frame(0.048);
+    assert!(consumed);
+    assert!(
+        !rt.overlays().hub().contains(popover_key),
+        "Escape must dismiss secondary shortcut popover first"
+    );
+    assert!(
+        rt.overlays().hub().contains(bdd_key),
+        "breadcrumb dropdown must stay open after dismissing shortcut popover"
+    );
+
+    // 4. 过滤无匹配空态（No matches）：宿主跳过重复空态绘制，杜绝双绘。
+    let _ = rt
+        .application_mut()
+        .bar_state
+        .handle_text_event(&desc, &TextInputEvent::Insert("zzz".to_owned()));
+    rt.invalidate();
+    let _ = rt.frame(0.064);
+    assert!(
+        !rt.scene().node_spans.contains_key(&BDD_TEXT_OVERLAY_NODE),
+        "empty filtered breadcrumb dropdown must not double-draw empty label in host"
+    );
 }

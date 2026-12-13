@@ -17989,10 +17989,13 @@ impl<A: Application> AppRuntime<A> {
                 bar.active = false;
                 bar.shortcut_popover.close();
                 self.address_bar_hover_popovers.remove(&bar.bar_key);
+                let bdd_key =
+                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key);
                 for overlay_key in [
                     unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key),
-                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key),
+                    bdd_key,
                     unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key),
+                    unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key),
                 ] {
                     self.overlays.unregister_hub_overlay(overlay_key);
                     self.registered_address_bar_overlays.remove(&overlay_key);
@@ -19377,7 +19380,11 @@ impl<A: Application> AppRuntime<A> {
         }
         // 同步关闭对应运行时托管 `AddressBar` 二级快捷气泡或下拉关联的悬停状态。
         for bar in &mut self.active_address_bars {
-            if unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key) == node {
+            let bdd_key =
+                unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key);
+            if unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key) == node
+                || unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key) == node
+            {
                 bar.shortcut_popover.close();
                 if let Some(state) = self.address_bar_hover_popovers.get_mut(&bar.bar_key) {
                     state.close();
@@ -19386,7 +19393,7 @@ impl<A: Application> AppRuntime<A> {
                 break;
             }
             if unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key) == node
-                || unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key) == node
+                || bdd_key == node
             {
                 bar.shortcut_popover.close();
                 self.address_bar_hover_popovers.remove(&bar.bar_key);
@@ -22547,6 +22554,7 @@ impl<A: Application> AppRuntime<A> {
     ) -> [Option<(u64, unbound_widgets::overlay::OverlayLayerKind)>; 2] {
         let mut active_overlays = [None, None];
         let mut tracked_dropdown_rect = Rect::ZERO;
+        let mut tracked_shortcut_popover = unbound_widgets::NestedHoverPopoverState::default();
         if let Some(dd) = layout.compute_dropdown_layout(
             desc,
             effective_state.editing,
@@ -22557,58 +22565,112 @@ impl<A: Application> AppRuntime<A> {
                 unbound_widgets::address_bar_dropdown_overlay_key(bar_key),
                 unbound_widgets::overlay::OverlayLayerKind::Popup,
             ));
-            if let Some(footer) = desc.dropdown_footer.as_ref().filter(|f| f.is_active()) {
-                if !footer.shortcuts.is_empty() {
-                    let footer_h = unbound_widgets::INPUT_DROPDOWN_FOOTER_HEIGHT;
-                    let divider_y = (dd.popup_rect.max().y
-                        - footer_h
-                        - unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT)
-                        .max(dd.popup_rect.origin.y);
-                    let footer_rect = Rect::new(
-                        dd.popup_rect.origin.x,
-                        divider_y + unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
-                        dd.popup_rect.width(),
-                        footer_h,
-                    );
-                    let btn = unbound_widgets::INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
-                    let kb_rect = Rect::new(
-                        (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
-                        footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
-                        btn,
-                        btn,
-                    );
-                    let vp = desc
-                        .viewport
-                        .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.x, viewport.y));
-                    let pop_rect =
-                        unbound_widgets::compute_shortcut_popover_rect(kb_rect, footer, vp);
-                    let mut hover_state = address_bar_hover_popovers
-                        .get(&bar_key)
-                        .copied()
-                        .unwrap_or(effective_state.dropdown_shortcut_popover);
-                    hover_state.set_geometry(kb_rect, pop_rect);
-                    effective_state.dropdown_footer_keyboard_rect = kb_rect;
-                    effective_state.dropdown_shortcut_popover = hover_state;
-                    address_bar_hover_popovers.insert(bar_key, hover_state);
-                    if effective_state.dropdown_shortcut_popover.open {
-                        active_overlays[1] = Some((
-                            unbound_widgets::input_dropdown_shortcut_popover_key(bar_key),
-                            unbound_widgets::overlay::OverlayLayerKind::Transient,
-                        ));
-                    }
+            if let Some(footer) = desc
+                .dropdown_footer
+                .as_ref()
+                .filter(|f| f.is_active() && !f.shortcuts.is_empty())
+            {
+                let footer_h = unbound_widgets::INPUT_DROPDOWN_FOOTER_HEIGHT;
+                let divider_y = (dd.popup_rect.max().y
+                    - footer_h
+                    - unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT)
+                    .max(dd.popup_rect.origin.y);
+                let footer_rect = Rect::new(
+                    dd.popup_rect.origin.x,
+                    divider_y + unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
+                    dd.popup_rect.width(),
+                    footer_h,
+                );
+                let btn = unbound_widgets::INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
+                let kb_rect = Rect::new(
+                    (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
+                    footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
+                    btn,
+                    btn,
+                );
+                let vp = desc
+                    .viewport
+                    .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.x, viewport.y));
+                let pop_rect = unbound_widgets::compute_shortcut_popover_rect(kb_rect, footer, vp);
+                let mut hover_state = address_bar_hover_popovers
+                    .get(&bar_key)
+                    .copied()
+                    .unwrap_or(effective_state.dropdown_shortcut_popover);
+                hover_state.set_geometry(kb_rect, pop_rect);
+                effective_state.dropdown_footer_keyboard_rect = kb_rect;
+                effective_state.dropdown_shortcut_popover = hover_state;
+                address_bar_hover_popovers.insert(bar_key, hover_state);
+                tracked_shortcut_popover = hover_state;
+                if effective_state.dropdown_shortcut_popover.open {
+                    active_overlays[1] = Some((
+                        unbound_widgets::input_dropdown_shortcut_popover_key(bar_key),
+                        unbound_widgets::overlay::OverlayLayerKind::Transient,
+                    ));
                 }
+            } else {
+                effective_state.dropdown_footer_keyboard_rect = Rect::ZERO;
+                effective_state.dropdown_shortcut_popover.close();
+                address_bar_hover_popovers.remove(&bar_key);
             }
-        } else if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
-            desc,
-            effective_state.breadcrumb_dropdown_anchor,
-            effective_state.breadcrumb_dropdown_scroll,
-            effective_state.editing,
-        ) {
+        } else if let Some(bdd) =
+            layout.compute_breadcrumb_dropdown_layout_for_state(desc, effective_state)
+        {
             tracked_dropdown_rect = bdd.popup_rect;
+            let bdd_overlay_key =
+                unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar_key);
             active_overlays[0] = Some((
-                unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar_key),
+                bdd_overlay_key,
                 unbound_widgets::overlay::OverlayLayerKind::Popup,
             ));
+            if let Some(footer) = desc
+                .breadcrumb_dropdown_footer
+                .as_ref()
+                .filter(|f| f.is_active() && !f.shortcuts.is_empty())
+            {
+                let footer_h = unbound_widgets::INPUT_DROPDOWN_FOOTER_HEIGHT;
+                let divider_y = (bdd.popup_rect.max().y
+                    - footer_h
+                    - unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT)
+                    .max(bdd.popup_rect.origin.y);
+                let footer_rect = bdd.footer_rect.unwrap_or_else(|| {
+                    Rect::new(
+                        bdd.popup_rect.origin.x,
+                        divider_y + unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
+                        bdd.popup_rect.width(),
+                        footer_h,
+                    )
+                });
+                let btn = unbound_widgets::INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
+                let kb_rect = Rect::new(
+                    (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
+                    footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
+                    btn,
+                    btn,
+                );
+                let vp = desc
+                    .viewport
+                    .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.x, viewport.y));
+                let pop_rect = unbound_widgets::compute_shortcut_popover_rect(kb_rect, footer, vp);
+                let mut hover_state = address_bar_hover_popovers
+                    .get(&bar_key)
+                    .copied()
+                    .unwrap_or(effective_state.breadcrumb_dropdown_shortcut_popover);
+                hover_state.set_geometry(kb_rect, pop_rect);
+                effective_state.breadcrumb_dropdown_footer_keyboard_rect = kb_rect;
+                effective_state.breadcrumb_dropdown_shortcut_popover = hover_state;
+                address_bar_hover_popovers.insert(bar_key, hover_state);
+                tracked_shortcut_popover = hover_state;
+                if effective_state.breadcrumb_dropdown_shortcut_popover.open {
+                    active_overlays[1] = Some((
+                        unbound_widgets::input_dropdown_shortcut_popover_key(bdd_overlay_key),
+                        unbound_widgets::overlay::OverlayLayerKind::Transient,
+                    ));
+                }
+            } else {
+                effective_state.breadcrumb_dropdown_footer_keyboard_rect = Rect::ZERO;
+                effective_state.breadcrumb_dropdown_shortcut_popover.close();
+                address_bar_hover_popovers.remove(&bar_key);
+            }
         } else {
             address_bar_hover_popovers.remove(&bar_key);
         }
@@ -22620,7 +22682,7 @@ impl<A: Application> AppRuntime<A> {
                 || effective_state.dropdown_open
                 || effective_state.is_breadcrumb_dropdown_open(),
             dropdown_rect: tracked_dropdown_rect,
-            shortcut_popover: effective_state.dropdown_shortcut_popover,
+            shortcut_popover: tracked_shortcut_popover,
         });
         active_overlays
     }
