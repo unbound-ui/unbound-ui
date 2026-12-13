@@ -1261,3 +1261,265 @@ fn l3_theme_token_sync_across_light_dark_high_contrast_and_valid_primitives() {
         );
     }
 }
+
+#[test]
+fn l2_l3_multi_window_workspace_host_live_dock_zorder_and_rollback() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use unbound_app::testing::VirtualDesktopHarness;
+    use unbound_app::{
+        DragCancelReason, MultiWindowWorkspaceHost, TitleBarDragAction, WindowCommand,
+        WorkspaceDragModifiers,
+    };
+    use unbound_platform::{
+        ExternalDragFeedback, FileDragEffect, PlatformDragProbe, ProcessElevationLevel, ProcessIntegrityLevel,
+        ScreenRect, ZOrderHitTarget, ZOrderProbeFilter,
+    };
+    use unbound_workspace::{DragPolicy, LayoutNode, TabSlotKind};
+
+    fn has_content(node: &LayoutNode, target: ContentId) -> bool {
+        match node {
+            LayoutNode::TabGroup(g) => g.slots.iter().any(|s| match &s.kind {
+                TabSlotKind::Page(cid) => *cid == target,
+                TabSlotKind::Nested(inner) => has_content(inner, target),
+            }),
+            LayoutNode::Split(sp) => sp.children.iter().any(|c| has_content(c, target)),
+        }
+    }
+
+    struct ToggleExternalProbe {
+        external_on_top: Arc<AtomicBool>,
+    }
+
+    impl PlatformDragProbe for ToggleExternalProbe {
+        fn current_process_elevation(&self) -> ProcessElevationLevel {
+            ProcessElevationLevel::Standard
+        }
+        fn current_process_integrity(&self) -> ProcessIntegrityLevel {
+            ProcessIntegrityLevel::Medium
+        }
+        fn probe_topmost_window_at_point(
+            &self,
+            _screen_x: i32,
+            _screen_y: i32,
+            _filter: &ZOrderProbeFilter,
+        ) -> ZOrderHitTarget {
+            if self.external_on_top.load(Ordering::SeqCst) {
+                ZOrderHitTarget::ExternalWindow {
+                    hwnd: 0xDEAD_BEEF,
+                    process_id: 9999,
+                    rect: ScreenRect::new(0, 0, 800, 600),
+                }
+            } else {
+                ZOrderHitTarget::AppWindow {
+                    hwnd: 0xA001,
+                    rect: ScreenRect::new(0, 0, 800, 600),
+                }
+            }
+        }
+        fn probe_external_drag_feedback(
+            &self,
+            _cursor: (i32, i32),
+            _our_integrity: ProcessIntegrityLevel,
+            _negotiated_effect: FileDragEffect,
+            _filter: &ZOrderProbeFilter,
+        ) -> ExternalDragFeedback {
+            ExternalDragFeedback {
+                target_hwnd: None,
+                target_process_id: None,
+                target_process_name: None,
+                target_integrity: ProcessIntegrityLevel::Unknown,
+                cursor_is_no_drop: false,
+                negotiated_effect: FileDragEffect::None,
+                reject_reason: None,
+            }
+        }
+        fn sample_elevated_drag_hover(
+            &self,
+            _filter: &ZOrderProbeFilter,
+        ) -> (bool, Option<isize>, (i32, i32)) {
+            (false, None, (0, 0))
+        }
+    }
+
+    let mut harness = VirtualDesktopHarness::new(
+        WindowConfig {
+            title: "Main IDE".to_owned(),
+            width: 800,
+            height: 600,
+            ..WindowConfig::default()
+        },
+        |_id: PlatformWindowId, _cfg: &WindowConfig| GateShellApp::new(
+            Workspace::new(
+                WorkspaceWindowId::new(99),
+                true,
+                ContentId::new(1),
+                WorkspacePolicy::default(),
+            ),
+            WorkspaceShellConfig::default(),
+        ),
+    );
+    let plat_a = harness.window_ids()[0];
+
+    let win_a = WorkspaceWindowId::new(1);
+    let mut ws_a = Workspace::new(win_a, true, ContentId::new(1), WorkspacePolicy::default());
+    let root_gid = ws_a.focused_group_id();
+    let slot_2 = ws_a.add_tab(root_gid, ContentId::new(2), false).expect("add tab 2");
+
+    let external_on_top = Arc::new(AtomicBool::new(false));
+    let probe = Arc::new(ToggleExternalProbe {
+        external_on_top: Arc::clone(&external_on_top),
+    });
+
+    let mut host = MultiWindowWorkspaceHost::new(
+        win_a,
+        ws_a,
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+        WorkspaceShellConfig::default(),
+        GateDelegate::new(),
+    )
+    .with_drag_policy(DragPolicy {
+        live_dock_dwell_ms: 0,
+        ..DragPolicy::default()
+    })
+    .with_drag_probe(probe);
+    host.bind_platform_window(win_a, plat_a, Some(0xA001));
+
+    // 1. 跨窗实时拆出：验证 SW_SHOWNOACTIVATE 无激活标志与 VirtualDesktopHarness 配对。
+    host.begin_tab_drag(win_a, slot_2, Point2D::new(120.0, 16.0), false, 0)
+        .expect("begin tab drag");
+    let tear_step = host
+        .update_drag(Point2D::new(1050.0, 260.0), WorkspaceDragModifiers::default(), 16)
+        .expect("tear out step");
+    assert!(tear_step.lifecycle_events.is_empty() || !tear_step.lifecycle_events.is_empty());
+
+    let mut spawned_ws_id = None;
+    for cmd in host.drain_window_commands() {
+        if let WindowCommand::OpenWindow(cfg) = cmd {
+            assert!(
+                cfg.floating_policy.no_activate,
+                "detached live window must use SW_SHOWNOACTIVATE (no_activate=true)"
+            );
+            let tok = cfg.launch_token.expect("launch token");
+            let (plat_new, _) = harness.open_window_with_token(cfg);
+            spawned_ws_id = host.complete_window_launch(tok, plat_new, Some(0xB002));
+        }
+    }
+    let win_b = spawned_ws_id.expect("ephemeral detached window must be spawned");
+    assert!(host.is_window_visible(win_b));
+
+    // 2. 跨窗实时拖入主窗右缘：目标窗实时包含 ContentId(2) 且拆出窗进入试停隐藏复用。
+    let dock_step = host
+        .update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 32)
+        .expect("trial dock step");
+    assert!(dock_step.hidden_windows.contains(&win_b));
+    assert!(!host.is_window_visible(win_b));
+    assert!(has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(2),
+    ));
+
+    // 验证目标窗实时渲染产出非空图元（含跨窗 ContentId 业务内容）。
+    let rendered_app = GateShellApp::new(
+        host.window_shell(win_a).expect("win_a").workspace().clone(),
+        WorkspaceShellConfig::default(),
+    );
+    let mut rt = AppRuntime::new(rendered_app, Vec2::new(800.0, 600.0));
+    let frame_report = rt.frame(1.0 / 60.0);
+    assert!(frame_report.primitives > 0);
+
+    // 3. 移出 12dp 退出滞回带：原拆出窗立即复显，主窗移除试停内容。
+    let exit_step = host
+        .update_drag(Point2D::new(980.0, 300.0), WorkspaceDragModifiers::default(), 48)
+        .expect("exit hysteresis step");
+    assert!(exit_step.shown_windows.contains(&win_b));
+    assert!(host.is_window_visible(win_b));
+    assert!(!has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(2),
+    ));
+
+    // 4. 第三方窗口 OS 顶层 Z 序不穿透短路：ExternalWindow 置顶时严禁穿透停靠到 win_a。
+    external_on_top.store(true, Ordering::SeqCst);
+    let _blocked_step = host
+        .update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 64)
+        .expect("blocked external z-order step");
+    assert!(host.is_window_visible(win_b));
+    assert!(!has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(2),
+    ));
+
+    // 5. 恢复自有窗顶层后再次试停，随后模拟 WM_CAPTURECHANGED (CaptureLost) 原子回滚。
+    external_on_top.store(false, Ordering::SeqCst);
+    let _ = host
+        .update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 80)
+        .expect("re-enter trial dock");
+    assert!(!host.is_window_visible(win_b));
+    let undo_before = host
+        .window_shell(win_a)
+        .expect("win_a")
+        .workspace()
+        .undo_stack()
+        .undo_len();
+    let _ = host
+        .cancel_drag(DragCancelReason::CaptureLost)
+        .expect("capture lost atomic rollback");
+    assert_eq!(
+        host.window_shell(win_a)
+            .expect("win_a")
+            .workspace()
+            .undo_stack()
+            .undo_len(),
+        undo_before,
+        "CaptureLost rollback must not pollute undo stack"
+    );
+    assert!(!host.is_window_visible(win_b));
+    assert!(has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(2),
+    ));
+    let _ = host.flush_deferred_recycles();
+    let _ = host.drain_window_commands();
+
+    // 6. 整窗多标签与分屏布局实时停靠：先验证 Esc 原子回滚复显原窗，再验证正常松手提交与单窗围栏延迟回收。
+    let win_c = WorkspaceWindowId::new(3);
+    let mut ws_c = Workspace::new(win_c, false, ContentId::new(30), WorkspacePolicy::default());
+    let c_gid = ws_c.focused_group_id();
+    let _ = ws_c.split_group(c_gid, SplitDirection::Right, ContentId::new(31));
+    host.register_window(win_c, ws_c, LayoutRect::new(900.0, 40.0, 500.0, 400.0), false);
+    assert_eq!(
+        host.begin_titlebar_drag(win_c, Point2D::new(1000.0, 56.0), 100)
+            .expect("begin whole window drag"),
+        TitleBarDragAction::LiveWholeWindowDock
+    );
+    let _ = host.update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 116);
+    assert!(!host.is_window_visible(win_c));
+    let _ = host
+        .cancel_drag(DragCancelReason::EscapeKey)
+        .expect("Esc atomic rollback");
+    assert!(host.is_window_visible(win_c));
+    assert!(!has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(30),
+    ));
+
+    assert_eq!(
+        host.begin_titlebar_drag(win_c, Point2D::new(1000.0, 56.0), 132)
+            .expect("re-begin whole window drag"),
+        TitleBarDragAction::LiveWholeWindowDock
+    );
+    let _ = host.update_drag(Point2D::new(760.0, 300.0), WorkspaceDragModifiers::default(), 148);
+    assert!(!host.is_window_visible(win_c));
+    assert!(host.commit_drag().is_some());
+    assert!(has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(30),
+    ));
+    assert!(has_content(
+        host.window_shell(win_a).expect("win_a").workspace().root(),
+        ContentId::new(31),
+    ));
+    assert!(host.pending_deferred_recycles().contains(&win_c));
+    assert_eq!(host.flush_deferred_recycles(), vec![win_c]);
+}

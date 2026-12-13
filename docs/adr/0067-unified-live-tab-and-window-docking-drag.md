@@ -2,13 +2,13 @@
 
 - **Status**: accepted
 
-ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，并在第 2 条中规定主/副窗标题栏空白区统一走 OS 原生 `drag_window()` 移动、废除标题栏拖回停靠。实际多窗使用中暴露出五类核心缺口：拆出真窗以默认激活模式弹出导致源窗丢失 Win32 鼠标捕获且未下发定向外框位移、Tab 子项未向运行时暴露真实矩形导致 `DockCandidatePane.tab_rects` 恒为空而无法在 Tab 栏选位合并、屏幕命中探测未排除源窗导致标题栏拖动误触发 `"Cannot Dock Here"`、跨窗路由松手被丢弃导致整窗无法真正 Dock 合并，以及关窗销毁调用全局 `vkDeviceWaitIdle` 造成跨窗合并卡死。因此决定修订 ADR-0054 第 2 条，并将实时拆窗、Tab 栏精确选位、多窗标题栏整窗停靠与单窗围栏非阻塞销毁统一收口至框架单一权威链路（关联 Spec `#584`）。
+ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，并在第 2 条中规定主/副窗标题栏空白区统一走 OS 原生 `drag_window()` 移动、废除标题栏拖回停靠。实际多窗使用中暴露出五类核心缺口：拆出真窗以默认激活模式弹出导致源窗丢失 Win32 鼠标捕获且未下发定向外框位移、Tab 子项未向运行时暴露真实矩形导致 Tab 栏候选矩形缺失而无法在 Tab 栏选位合并、屏幕命中探测未排除源窗导致标题栏拖动误触发 `"Cannot Dock Here"`、跨窗路由松手被丢弃导致整窗无法真正 Dock 合并，以及关窗销毁调用全局 `vkDeviceWaitIdle` 造成跨窗合并卡死。因此决定修订 ADR-0054 第 2 条，并将实时拆窗、Tab 栏精确选位、多窗标题栏整窗停靠与单窗围栏非阻塞销毁统一收口至框架单一权威链路（关联 Spec `#584`）。
 
 ## 关键架构裁决
 
 1. **无激活拆窗跟随与试停期隐藏复用（Q1, Q5, Q8, Q11）**：
    - 拆出独立真窗采用无激活显示（Win32 `SW_SHOWNOACTIVATE`），鼠标捕获全程保留在源窗口不中断，避免 `WM_CAPTURECHANGED` 触发 `CaptureLost`。
-   - 扩展 `WindowCommand::SetOuterPosition` 支持定向目标窗口 ID，以及临时窗隐藏/复显/松手激活原语；由 `MultiWindowCoordinator` 实时同步拆出真窗外框位置（按起拖点击偏移零跳变锚定），直到最终松手未吸回时才激活该窗口。
+   - 扩展 `WindowCommand::SetTargetOuterPosition` 支持定向目标窗口 ID，以及临时窗隐藏/复显/松手激活原语；由 `MultiWindowCoordinator` 实时同步拆出真窗外框位置（按起拖点击偏移零跳变锚定），直到最终松手未吸回时才激活该窗口。
    - 单 Tab 拆出活窗（以及 Spec `#1137` 纳入的单标签源窗）进入目标窗执行实时试停靠时，先隐藏挂起复用而非立即销毁 Swapchain，单次拖拽内再次拉出直接复显，松手提交或取消时再统一异步回收。
 2. **Tab 子项真实矩形暴露与全层级 Tab 栏精确选位（Q4, Q10）**：
    - `tabs` 布局发射阶段向运行时注册每个 Tab 项的逻辑边界矩形，确保 `widget_rect(tab_item_node(...))` 返回准确几何。
@@ -17,7 +17,7 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
    - **修订 ADR-0054 第 2 条**：仅剩 1 个存活窗口时，标题栏空白区走 OS 原生 `drag_window()` 保留系统贴边分屏；存在 `≥2` 个存活窗口时，所有窗口标题栏均走框架自驱动整窗停靠拖拽（废除旧版 `500ms` 悬停延迟与 `0.55` 半透明跟随）。
    - 多窗模式下拖动已最大化窗口标题栏越过 `4dp` 阈值时，自动还原为 `normal_bounds` 并按水平点击比例锚定；按 `Esc`/右键/系统中断时恢复原位置与最大化态。
    - 屏幕窗口命中测试与跨窗路由严格排除 `source_id`（及当前被拖活窗、幽灵窗、原生弹窗集合），杜绝自身分割与 `"Cannot Dock Here"` 误报。
-   - `finish_cross_window_drag` 保留并向上层交付权威 `CrossWindowDragRoute` 提交载荷；打包语义统一为：单 Tab 窗扁平拆包为普通 Tab、单组多 Tab 窗拖入 Tab 栏/中心按序展平合入（拖入边缘形成独立分屏组）、含分屏布局窗拖入边缘保留分屏子树（拖入 Tab 栏/中心包装为嵌套工作台）。
+   - （已由 Spec #1448 收口至 `LiveTabDragSession::begin_whole_window` 与 `MultiWindowWorkspaceHost`）：取消旧 `CrossWindowDragRoute` 与 `finish_cross_window_drag` 延迟提交路由，整窗拖拽打包语义统一为：单 Tab 窗扁平拆包为普通 Tab、单组多 Tab 窗拖入 Tab 栏/中心按序展平合入（拖入边缘形成独立分屏组）、含分屏布局窗拖入边缘保留分屏子树（拖入 Tab 栏/中心包装为嵌套工作台）。
 4. **单窗围栏非阻塞关窗与拖拽同步按帧节流（Q6）**：
    - 窗口销毁阶段移除阻塞共享逻辑设备的全局 `vkDeviceWaitIdle`，改为仅等待该窗口自身 in-flight 帧围栏完成后销毁其 Swapchain 与 Surface。
    - 跨窗拖拽的几何广播与状态同步按帧合并节流，消除单次指针更新中对候选窗口命中快照的重复全量构建。
@@ -27,7 +27,7 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 基于多窗跨进程交互与嵌套/分屏拆窗的真实桌面验证结果，本 ADR 补充以下四项强制契约：
 
 1. **彻底移除半透明 Dock 区域预览框，收口为无预览实时停靠**：
-   - 废除停靠路径中的半透明 `DockingOverlay` 区域色块、`LivePreviewBorderWidget` 高亮边框与状态提示胶囊，由目标窗口真实工作区树直接执行实时试停靠呈现落点结果；视觉指示仅保留标签栏内 `2px` 主题色插入线与禁止态系统 `CursorKind::NotAllowed` 光标。
+   - 废除并零兼容清退停靠路径中的 `DockArea` / `DockOverlayState`、`LivePreviewBorderWidget` 高亮边框与状态提示胶囊，由目标窗口真实工作区树直接执行实时试停靠呈现落点结果；视觉指示仅保留标签栏内 `2px` 主题色插入线与禁止态系统 `CursorKind::NotAllowed` 光标。
    - 试停靠命中严格绑定冻结的 `BaselineHitSnapshot` 并配置 `12dp` 退出滞回，同时按落点类型区分防掠过时长：标签栏 `0ms` 即时合入，四边分屏与 `Alt` 嵌套 `80ms` 稳定驻留后触发实时试停靠。
 2. **确立 OS 顶层窗口 Z 序唯一权威与第三方窗不穿透短路**：
    - `MultiWindowCoordinator` 与 `WorkspaceDragCoordinator` 统一通过平台 Z 序探测获取指针下真实顶层窗口（Win32 顶到底扫描、Linux X11 `_NET_CLIENT_LIST_STACKING`），排除集合覆盖被拖源窗、拆出临时窗、幽灵窗、原生弹窗与不可命中窗。
@@ -47,4 +47,8 @@ ADR-0054 确立了浏览器式实时 Tab 拆窗与标签栏即时吸回模型，
 ## Consequences
 
 - 修订 ADR-0054 第 2 条标题栏移动策略；`GLOSSARY.md` 同步收录并更新无预览实时停靠、OS 顶层窗口 Z 序不穿透短路、试停期隐藏复用、多窗标题栏智能分流、无激活实时拆窗跟随、标签栏槽位精确合并与单窗围栏销毁等规范术语。
-- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）。
+- 关联规格与工单：Ref #584（#585, #586, #587, #588, #589）、#1137（#1138, #1139, #1140, #1141, #1142）、#1448（#1449, #1450, #1451, #1452）。
+
+## 修订说明（Spec #1448）
+
+- 全运行时生产链路（`WorkspaceWindowShell`、`MultiWindowWorkspaceHost`、`MultiWindowCoordinator` 及官方停靠样板）彻底收口为无预览实时停靠，清退旧 `WindowDragSession`（`500ms` / `0.55`）、`ActiveCrossWindowDrag`、`CrossWindowDragRoute`、`GhostPurpose::TearOutPreview` 与 `unbound-widgets::DockArea`；试停期隐藏复用覆盖拆出临时窗、单标签源窗与整窗（含多标签与分屏）拖拽。

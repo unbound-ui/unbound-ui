@@ -29,8 +29,10 @@ use crate::workspace_drag::{
     DragCancelReason, TitleBarDragAction, WatchdogTickInput, WatchdogVerdict,
     WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceDragStartError,
 };
-use crate::workspace_shell::{WorkspaceShellConfig, WorkspaceWindowShell};
-use crate::{Application, MultiWindowCoordinator, ViewBuilder, WindowCommand};
+use crate::workspace_shell::{
+    WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+};
+use crate::{AppContext, AppEvent, Application, MultiWindowCoordinator, ViewBuilder, WindowCommand};
 
 /// 受管多窗宿主中单个工作区窗口的运行时状态。
 struct ManagedWorkspaceWindow {
@@ -608,6 +610,19 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
             }
         }
         tokens
+    }
+
+    /// 将输入事件分发至指定受管窗口的工作区外壳（跨窗共享同一 [`WorkspaceDelegate`]）。
+    pub fn handle_window_event(
+        &mut self,
+        window_id: WorkspaceWindowId,
+        event: &AppEvent,
+        ctx: &mut AppContext,
+    ) -> WorkspaceShellEventOutcome {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return WorkspaceShellEventOutcome::default();
+        };
+        win.shell.handle_event(event, ctx, &mut self.delegate)
     }
 
     /// 渲染指定受管窗口的工作区外壳（跨窗共享同一 [`WorkspaceDelegate`]，
