@@ -1983,8 +1983,15 @@ where
             kbd_h,
         );
         let kbd_desc = KbdDesc::new(kbd_rect, badge).with_size(kbd_size);
+        let kbd_start = out.primitives.len();
         let kbd_out = emit_kbd(node, &kbd_desc, control, visual.shortcut_glyphs);
         out.extend(kbd_out);
+        // 将快捷键徽章图元绑定至搜索框外轮廓圆角裁剪节点（corner_clip_idx = 0），防止窄视口溢出并满足全局字形裁剪不变量。
+        for prim in &mut out.primitives[kbd_start..] {
+            if prim.clip_idx == unbound_gpu::CLIP_NONE {
+                prim.clip_idx = 0;
+            }
+        }
     }
 
     // 实时校验告警条。

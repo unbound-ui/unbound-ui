@@ -429,7 +429,7 @@ mod tests {
     use unbound_abi::{Dim, RawNodeDesc};
     use unbound_gpu::data::BlendMode;
     use unbound_icons::FluentIcon;
-    use unbound_widgets::{ButtonDesc, SettingsIconSlot};
+    use unbound_widgets::{ButtonDesc, SearchBoxDesc, SettingsIconSlot};
 
     fn synthetic_glyph_prim(rect: Rect, clip_idx: u32) -> GpuPrimitiveInstance {
         GpuPrimitiveInstance {
@@ -636,5 +636,31 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn layout_invariants_allow_empty_search_box_with_shortcut_badge() {
+        struct ShortcutSearchBoxApp;
+        impl Application for ShortcutSearchBoxApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let desc = SearchBoxDesc::new(Rect::new(0.0, 0.0, 280.0, 32.0))
+                    .with_shortcut_badge(Some("Ctrl+K".to_owned()));
+                ui.search_box(400, desc);
+            }
+        }
+
+        let mut harness = HeadlessTestHarness::new(ShortcutSearchBoxApp, 480, 120);
+        let _ = harness.step_frame(0.0);
+        harness.assert_layout_invariants();
     }
 }

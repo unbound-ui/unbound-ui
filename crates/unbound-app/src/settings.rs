@@ -916,13 +916,28 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         subtitle: impl Into<String>,
         content: impl FnOnce(&mut ViewBuilder<'_>, u64),
     ) -> NodeId {
+        self.full_width_row_with_icon_slot_highlighted(
+            key, icon_slot, title, subtitle, false, content,
+        )
+    }
+
+    /// 声明支持搜索命中高亮的双行全宽设置行（上行图标 + 标题/副标题，下行全宽内容槽）。
+    pub fn full_width_row_with_icon_slot_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
         let mut content = Some(content);
         self.build_full_width_row_with_icon_slot_dyn(
             key.into_u64(),
             icon_slot,
             title.into(),
             subtitle.into(),
-            false,
+            highlighted,
             None,
             &mut |ui, k| {
                 if let Some(c) = content.take() {
@@ -933,13 +948,35 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
     }
 
     /// 声明带头部右侧操作槽的双行全宽设置行（上行右侧承载辅助动作按钮，下行全宽内容槽）。
-    #[expect(clippy::too_many_arguments)]
     pub fn full_width_row_with_icon_slot_and_action(
         &mut self,
         key: impl KeyDiscriminator,
         icon_slot: SettingsIconSlot,
         title: impl Into<String>,
         subtitle: impl Into<String>,
+        header_action: impl FnOnce(&mut ViewBuilder<'_>, u64),
+        content: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.full_width_row_with_icon_slot_and_action_highlighted(
+            key,
+            icon_slot,
+            title,
+            subtitle,
+            false,
+            header_action,
+            content,
+        )
+    }
+
+    /// 声明支持搜索命中高亮且带头部右侧操作槽的双行全宽设置行（上行右侧承载辅助动作按钮，下行全宽内容槽）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn full_width_row_with_icon_slot_and_action_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
         header_action: impl FnOnce(&mut ViewBuilder<'_>, u64),
         content: impl FnOnce(&mut ViewBuilder<'_>, u64),
     ) -> NodeId {
@@ -955,7 +992,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
             icon_slot,
             title.into(),
             subtitle.into(),
-            false,
+            highlighted,
             Some(&mut action_adapter),
             &mut |ui, k| {
                 if let Some(c) = content.take() {
@@ -1349,7 +1386,6 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
     }
 
     /// 声明一张带头部右侧操作槽的双行全宽设置卡（上行右侧承载「重新探测」「保存」「应用」等按钮，下行全宽内容槽）。
-    #[expect(clippy::too_many_arguments)]
     pub fn full_width_card_with_action(
         &mut self,
         key: impl KeyDiscriminator,
@@ -1603,7 +1639,6 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
     }
 
     /// 声明一张带头部右侧操作槽的双行全宽设置卡。
-    #[expect(clippy::too_many_arguments)]
     pub fn full_width_card_with_action(
         &mut self,
         key: impl KeyDiscriminator,

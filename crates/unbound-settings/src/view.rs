@@ -2984,6 +2984,7 @@ fn render_background_module(
                     SETTINGS_BG_PICTURE_PICKER_KEY,
                     picker_desc,
                     SettingsEvent::BrowsePictureRequested,
+                    hl("background.picture"),
                 );
 
                 if !state.background.recent_pictures.is_empty() {
@@ -3117,6 +3118,7 @@ fn render_background_module(
                     SETTINGS_BG_SLIDESHOW_PICKER_KEY,
                     picker_desc,
                     SettingsEvent::BrowseSlideshowFolderRequested,
+                    false,
                 );
 
                 card.row(
@@ -3216,6 +3218,7 @@ fn render_background_module(
                     SETTINGS_BG_VIDEO_PICKER_KEY,
                     picker_desc,
                     SettingsEvent::BrowseVideoRequested,
+                    hl("background.video"),
                 );
                 render_fit_row(
                     card,
@@ -3261,13 +3264,21 @@ fn render_background_path_picker_row(
     picker_key: u64,
     picker_desc: PathPickerDesc,
     browse_event: SettingsEvent,
+    highlighted: bool,
 ) {
-    card.full_width_row_with_icon_slot(row_key, SettingsIconSlot::None, title, "", |slot, _| {
-        slot.unscoped(|ui| {
-            ui.bind_action(PathPickerDesc::browse_key(picker_key), browse_event);
-            ui.path_picker(picker_key, picker_desc);
-        });
-    });
+    card.full_width_row_with_icon_slot_highlighted(
+        row_key,
+        SettingsIconSlot::None,
+        title,
+        "",
+        highlighted,
+        |slot, _| {
+            slot.unscoped(|ui| {
+                ui.bind_action(PathPickerDesc::browse_key(picker_key), browse_event);
+                ui.path_picker(picker_key, picker_desc);
+            });
+        },
+    );
 }
 
 /// 渲染背景图片适应模式设置行（Win11 下拉菜单）。
