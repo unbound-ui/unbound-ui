@@ -2260,6 +2260,8 @@ pub struct AppContext {
     ime_preedit_active: bool,
     /// Snapshot of physical screen geometries for all registered windows in this process.
     all_window_geometries: Arc<Vec<WindowGeometry>>,
+    /// 当前运行期缓存的多显示器物理工作区与 DPI 缩放快照。
+    monitor_work_areas: Arc<Vec<unbound_platform::MonitorWorkArea>>,
     /// 待由运行时统一执行的程序化滚动指令队列（ADR-0056）。
     scroll_commands: Vec<ScrollCommand>,
     /// 与运行时共享的托管系统托盘宿主（供 `init` / `reduce` 直接挂载与更新托盘）。
@@ -2468,6 +2470,7 @@ impl AppContext {
             monitor_id: None,
             ime_preedit_active: false,
             all_window_geometries: Arc::new(Vec::new()),
+            monitor_work_areas: Arc::new(Vec::new()),
             scroll_commands: Vec::new(),
             tray_host: Rc::new(RefCell::new(ManagedTrayHost::new())),
             window_close_policy: WindowClosePolicy::default(),
@@ -4744,6 +4747,12 @@ impl AppContext {
     #[must_use]
     pub fn all_window_geometries(&self) -> &[WindowGeometry] {
         &self.all_window_geometries
+    }
+
+    /// 返回当前运行期缓存的多显示器物理工作区与 DPI 缩放快照（供多屏混合 DPI 场景直通 `DragDpiConverter::from_monitors`）。
+    #[must_use]
+    pub fn monitor_work_areas(&self) -> &[unbound_platform::MonitorWorkArea] {
+        &self.monitor_work_areas
     }
 
     /// Hit-tests all visible, non-click-through windows in this process at physical screen coordinates.
@@ -23657,6 +23666,17 @@ impl<A: Application> AppRuntime<A> {
     /// Synchronizes the in-process multi-window geometry snapshot into `AppContext`.
     pub fn set_all_window_geometries(&mut self, geometries: Arc<Vec<WindowGeometry>>) {
         self.ctx.all_window_geometries = geometries;
+    }
+
+    /// 将当前运行期缓存的多显示器物理工作区与 DPI 缩放快照同步至 `AppContext`。
+    pub fn set_monitor_work_areas(&mut self, areas: Arc<Vec<unbound_platform::MonitorWorkArea>>) {
+        self.ctx.monitor_work_areas = areas;
+    }
+
+    /// 返回当前运行期缓存的多显示器物理工作区与 DPI 缩放快照。
+    #[must_use]
+    pub fn monitor_work_areas(&self) -> &[unbound_platform::MonitorWorkArea] {
+        self.ctx.monitor_work_areas()
     }
 
     /// Returns the host window outer top-left position in physical screen coordinates.

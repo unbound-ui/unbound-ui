@@ -2316,6 +2316,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return;
         }
         let snapshot = Arc::new(current);
+        let work_areas_snapshot = (!self.headless_work_areas.is_empty())
+            .then(|| Arc::new(self.headless_work_areas.clone()));
         for slot in self.registry.iter_mut() {
             let bounds = self
                 .floating_host
@@ -2326,6 +2328,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             slot.context
                 .runtime
                 .set_all_window_geometries(Arc::clone(&snapshot));
+            if let Some(work_areas) = &work_areas_snapshot {
+                slot.context
+                    .runtime
+                    .set_monitor_work_areas(Arc::clone(work_areas));
+            }
         }
         self.last_broadcast_geometries = Some(snapshot);
         self.geometries_dirty = false;
@@ -2393,6 +2400,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 在无头模式下注入多显示器工作区列表（用于测试负坐标辅屏、避让与边缘磁吸）。
     pub fn set_headless_work_areas(&mut self, areas: Vec<MonitorWorkArea>) {
         self.headless_work_areas = areas;
+        let snapshot = Arc::new(self.headless_work_areas.clone());
+        for slot in self.registry.iter_mut() {
+            slot.context
+                .runtime
+                .set_monitor_work_areas(Arc::clone(&snapshot));
+        }
     }
 
     /// 返回当前已注入的多显示器物理边界与 DPI 工作区列表。
@@ -5073,6 +5086,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.native_hwnd = native_hwnd;
         ctx.runtime.set_native_hwnd(native_hwnd);
         ctx.runtime.set_monitor_id(monitor_id);
+        let work_areas = if !self.headless_work_areas.is_empty() {
+            self.headless_work_areas.clone()
+        } else {
+            unbound_platform::all_monitors()
+        };
+        ctx.runtime.set_monitor_work_areas(Arc::new(work_areas));
 
         let caps = window.capabilities();
         self.floating_host.set_capabilities(caps);

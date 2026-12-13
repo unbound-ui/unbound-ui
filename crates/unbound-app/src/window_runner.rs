@@ -962,6 +962,8 @@ impl<A: Application> WindowedRunner<A> {
         if monitor_id.is_some() {
             self.runtime.set_monitor_id(monitor_id);
         }
+        self.runtime
+            .set_monitor_work_areas(Arc::new(unbound_platform::all_monitors()));
         self.sync_geometry_snapshot_to_runtime();
     }
 
