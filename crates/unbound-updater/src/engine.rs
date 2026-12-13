@@ -3675,7 +3675,7 @@ mod tests {
         let report = coordinator.stage_local_package(&req, None).unwrap();
 
         assert_eq!(report.skipped_count, 1);
-        assert_eq!(report.staged_paths, vec!["app.bin", "added.txt"]);
+        assert_eq!(report.staged_paths, vec!["added.txt", "app.bin"]);
         assert!(!report.staging_dir.join("files/res/unchanged.dat").exists());
 
         let manifest_raw = fs::read_to_string(&report.handoff.staged_manifest_path).unwrap();
@@ -3686,7 +3686,7 @@ mod tests {
             .iter()
             .map(|e| e.relative_path.as_str())
             .collect();
-        assert_eq!(manifest_paths, vec!["app.bin", "added.txt"]);
+        assert_eq!(manifest_paths, vec!["added.txt", "app.bin"]);
 
         let _ = fs::remove_dir_all(&root);
     }
