@@ -337,9 +337,9 @@ fn alert_inside_col_stretch_and_settings_card_wraps_without_collapsing_or_overla
         }
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             ui.settings_page(0x9920_1000, |page| {
-                page.custom_block(0x9920_1010, |block| {
+                page.custom_block(0x1920_1010, |block| {
                     block.settings_card(CARD_KEY, |card| {
-                        card.custom_row(0x9920_1015, |row| {
+                        card.custom_row(0x1920_1015, |row| {
                             row.col_stretch(0x9920_1020, 8.0, |col| {
                                 col.alert(
                                     WRAPPED_ALERT_KEY,
