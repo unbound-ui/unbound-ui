@@ -779,6 +779,28 @@ pub struct Renderer {
     surface_color: [f32; 4],
     /// 根背景清屏 alpha：`1.0` 不透明，`0.0` 完全透明（预乘输出全零）。
     clear_alpha: f32,
+    /// 本帧激活的局部重绘物理像素脏区（命中任一安全回退守卫时为 `None`）。
+    active_render_damage: Option<crate::damage::DamageRect>,
+    /// 借用颜色附件在局部重绘路径下的起始布局（已渲染交换链图像为 `PRESENT_SRC_KHR`）。
+    external_initial_layout: vk::ImageLayout,
+    /// 离屏主目标 `self.target` 是否已至少完成过一次渲染。
+    offscreen_rendered: bool,
+    /// 上一帧生效的相机参数（用于检测相机位置、缩放、视口或 DPI 变化）。
+    last_camera: Option<Camera>,
+    /// 上一帧生效的主题 LUT 代次（用于检测主题变化）。
+    last_theme_generation: u64,
+    /// 上一帧生效的线性清屏色（用于检测清屏色或清屏 Alpha 变化）。
+    last_clear_color: [f32; 4],
+    /// 上一帧渲染目标物理像素尺寸（用于检测缩放/尺寸变化）。
+    last_target_extent: Option<(u32, u32)>,
+    /// 局部重绘允许的最大脏区面积占比（默认 40%）。
+    partial_redraw_max_area_ratio: f32,
+    /// 最近一帧是否实际执行了局部重绘。
+    last_frame_partial_redraw: bool,
+    /// 最近一帧实际采用的局部重绘物理像素脏区（全帧回退时为 `None`）。
+    last_frame_render_damage: Option<crate::damage::DamageRect>,
+    /// 最近一帧触发全帧回退的具体原因（执行局部重绘时为 `None`）。
+    last_frame_full_redraw_reason: Option<crate::damage::FullRedrawReason>,
 }
 
 impl core::fmt::Debug for Renderer {
@@ -1216,6 +1238,17 @@ impl Renderer {
             clear_color: [0.07, 0.07, 0.08, 1.0],
             surface_color: [0.07, 0.07, 0.08, 1.0],
             clear_alpha: 1.0,
+            active_render_damage: None,
+            external_initial_layout: vk::ImageLayout::UNDEFINED,
+            offscreen_rendered: false,
+            last_camera: None,
+            last_theme_generation: 0,
+            last_clear_color: [0.07, 0.07, 0.08, 1.0],
+            last_target_extent: None,
+            partial_redraw_max_area_ratio: crate::damage::DEFAULT_PARTIAL_REDRAW_MAX_AREA_RATIO,
+            last_frame_partial_redraw: false,
+            last_frame_render_damage: None,
+            last_frame_full_redraw_reason: None,
         };
         renderer.write_default_lut()?;
         Ok(renderer)
@@ -1519,6 +1552,8 @@ impl Renderer {
         unsafe { self.target.destroy(&self.gpu) };
         self.target = RenderTarget::new(&self.gpu, width, height)?;
         self.ensure_depth_size(width, height)?;
+        self.offscreen_rendered = false;
+        self.last_target_extent = None;
         Ok(())
     }
 
@@ -1906,6 +1941,55 @@ impl Renderer {
     /// # Errors
     /// 透传 Vulkan 错误（含设备丢失）。
     pub fn render(&mut self, scene: &SceneUpload<'_>) -> Result<FrameStats, GpuError> {
+        self.render_with_damage_internal(scene, None, false, true, vk::ImageLayout::UNDEFINED)
+    }
+
+    /// 将单帧渲染至离屏主目标，并在满足全部安全回退守卫时仅局部重绘 `damage` 区域（ADR-0107）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 错误（含设备丢失）。
+    pub fn render_with_damage(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        damage: Option<crate::damage::DamageRect>,
+    ) -> Result<FrameStats, GpuError> {
+        let rendered = self.offscreen_rendered;
+        let layout = self.target.layout;
+        self.render_with_damage_internal(scene, damage, rendered, true, layout)
+    }
+
+    /// 最近一帧是否实际走了 GPU 局部重绘路径。
+    #[must_use]
+    pub const fn last_frame_partial_redraw(&self) -> bool {
+        self.last_frame_partial_redraw
+    }
+
+    /// 最近一帧实际采用的局部重绘物理像素脏区（全帧重绘时返回 `None`）。
+    #[must_use]
+    pub const fn last_frame_render_damage(&self) -> Option<crate::damage::DamageRect> {
+        self.last_frame_render_damage
+    }
+
+    /// 最近一帧触发全帧回退的具体原因（执行局部重绘时返回 `None`）。
+    #[must_use]
+    pub const fn last_frame_full_redraw_reason(&self) -> Option<crate::damage::FullRedrawReason> {
+        self.last_frame_full_redraw_reason
+    }
+
+    /// 主动失效局部重绘历史状态（强制下一帧走全帧 `LOAD_OP_CLEAR`）。
+    pub fn invalidate_partial_redraw_history(&mut self) {
+        self.offscreen_rendered = false;
+        self.last_target_extent = None;
+    }
+
+    fn render_with_damage_internal(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        requested_damage: Option<crate::damage::DamageRect>,
+        target_previously_rendered: bool,
+        wsi_preserves_contents: bool,
+        preserved_layout: vk::ImageLayout,
+    ) -> Result<FrameStats, GpuError> {
         let frame_count = self.frames.len() as u32;
         let frame_slot = (self.frame_index % u64::from(frame_count)) as usize;
         let cmd = self.frames[frame_slot].command_buffer;
@@ -1985,6 +2069,53 @@ impl Renderer {
         self.stats.patches = upload.patch_count;
         self.stats.bytes_uploaded = upload.bytes;
 
+        let target_extent = match self.external_color {
+            Some((_, _, w, h)) => (w, h),
+            None => (self.target.width, self.target.height),
+        };
+        let guards = crate::damage::PartialRedrawGuards {
+            scene_diff_whole: upload.full_upload,
+            camera_changed: self.last_camera != Some(scene.camera),
+            theme_changed: self.last_theme_generation != self.lut_generation
+                || self.last_clear_color != self.clear_color,
+            backdrop_active: !scene.backdrops.is_empty(),
+            custom_viewport_active: self.custom_viewport.has_active_passes(),
+            canvas_layer_active: scene.canvas_primitive_count > 0,
+            alpha_erase_active: self.external_alpha_erase,
+            wsi_preserves_contents,
+        };
+        let partial_plan = crate::damage::evaluate_partial_redraw_plan(
+            target_previously_rendered,
+            target_extent,
+            self.last_target_extent,
+            requested_damage,
+            guards,
+            preserved_layout,
+            self.partial_redraw_max_area_ratio,
+        );
+        match partial_plan {
+            crate::damage::PartialRedrawPlan::Partial {
+                damage,
+                initial_layout,
+            } => {
+                self.active_render_damage = Some(damage);
+                self.external_initial_layout = initial_layout;
+                self.last_frame_partial_redraw = true;
+                self.last_frame_render_damage = Some(damage);
+                self.last_frame_full_redraw_reason = None;
+            }
+            crate::damage::PartialRedrawPlan::Full {
+                initial_layout,
+                reason,
+            } => {
+                self.active_render_damage = None;
+                self.external_initial_layout = initial_layout;
+                self.last_frame_partial_redraw = false;
+                self.last_frame_render_damage = None;
+                self.last_frame_full_redraw_reason = Some(reason);
+            }
+        }
+
         // SAFETY: 在提交前命令缓冲区由本帧独占，且围栏已保证前次提交退役。
         unsafe {
             self.gpu.device.begin_command_buffer(
@@ -2057,6 +2188,15 @@ impl Renderer {
         // 帧已成功提交至 GPU：持久化池现已持有该版本场景，可确认提交版本号。
         self.generation.commit();
         self.frame_index += 1;
+        self.active_render_damage = None;
+        self.external_initial_layout = vk::ImageLayout::UNDEFINED;
+        if self.external_color.is_none() {
+            self.offscreen_rendered = true;
+        }
+        self.last_camera = Some(scene.camera);
+        self.last_theme_generation = self.lut_generation;
+        self.last_clear_color = self.clear_color;
+        self.last_target_extent = Some(target_extent);
 
         // 记录本帧瞬态上传环用量并在持续低水位时弹性缩容，旧环经 `deferred_ring_destroys` 安全回收。
         let ring_usage = u64::from(upload.bytes).saturating_mul(u64::from(frame_count));
@@ -2137,6 +2277,10 @@ impl Renderer {
             scratch_bda2: self.counters.address + counters_offset,
             scratch_bda3: self.idx_a.address + idx_offset,
             scratch_bda4: key_prefix,
+            scratch_bda5: self
+                .active_render_damage
+                .and_then(crate::damage::DamageRect::pack_u64)
+                .unwrap_or(0),
             ..Default::default()
         };
         self.dispatch(
@@ -5181,6 +5325,92 @@ impl Renderer {
         )
     }
 
+    /// 将单帧渲染到已获取的交换链图像，支持基于物理像素脏区的局部重绘（ADR-0107）。
+    ///
+    /// 当 `image_previously_rendered` 为 `false`、任一全帧安全守卫命中或 `damage` 超过
+    /// 视口面积阈值时，自动确定性回退至 `VK_IMAGE_LAYOUT_UNDEFINED + AttachmentLoadOp::CLEAR`。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 调用错误。
+    #[expect(clippy::too_many_arguments)]
+    pub fn render_into_swapchain_with_damage(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        acquired: &crate::surface::AcquiredImage,
+        width: u32,
+        height: u32,
+        damage: Option<crate::damage::DamageRect>,
+        image_previously_rendered: bool,
+        wsi_preserves_contents: bool,
+    ) -> Result<FrameStats, GpuError> {
+        self.render_external_with_damage(
+            scene,
+            acquired.image,
+            acquired.view,
+            acquired.format,
+            width,
+            height,
+            acquired.available,
+            acquired.render_finished,
+            true,
+            damage,
+            image_previously_rendered,
+            wsi_preserves_contents,
+            vk::ImageLayout::PRESENT_SRC_KHR,
+        )
+    }
+
+    /// 结合 [`crate::surface::Swapchain`] 的每图脏区历史环执行单帧交换链渲染。
+    ///
+    /// 自动合并多缓冲轮转期间累积的历史脏区、应用全部全帧安全回退守卫，并在提交成功后
+    /// 标记当前交换链图像已渲染；返回 `(FrameStats, Option<DamageRect>)`，其中后者可直接
+    /// 透传给 [`crate::surface::Swapchain::present_outcome_with_damage`]。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 调用错误。
+    pub fn render_into_swapchain_ring(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        swapchain: &mut crate::surface::Swapchain,
+        acquired: &crate::surface::AcquiredImage,
+        frame_damage: Option<crate::damage::DamageRect>,
+    ) -> Result<(FrameStats, Option<crate::damage::DamageRect>), GpuError> {
+        let (width, height) = swapchain.extent();
+        let was_rendered = swapchain.damage_ring().is_image_rendered(acquired.index);
+        let pre_guards = crate::damage::PartialRedrawGuards {
+            scene_diff_whole: self.generation.needs_full(scene.generation),
+            camera_changed: self.last_camera != Some(scene.camera),
+            theme_changed: self.last_theme_generation != self.lut_generation
+                || self.last_clear_color != self.clear_color,
+            backdrop_active: !scene.backdrops.is_empty(),
+            custom_viewport_active: self.custom_viewport.has_active_passes(),
+            canvas_layer_active: scene.canvas_primitive_count > 0,
+            alpha_erase_active: self.external_alpha_erase,
+            wsi_preserves_contents: swapchain.preserves_contents(),
+        };
+        let planned_damage = match swapchain.plan_image_damage(acquired.index, frame_damage, pre_guards) {
+            crate::damage::PartialRedrawPlan::Partial { damage, .. } => Some(damage),
+            crate::damage::PartialRedrawPlan::Full { .. } => None,
+        };
+        let stats = self.render_into_swapchain_with_damage(
+            scene,
+            acquired,
+            width,
+            height,
+            planned_damage,
+            was_rendered,
+            swapchain.preserves_contents(),
+        )?;
+        if matches!(
+            self.last_frame_full_redraw_reason,
+            Some(crate::damage::FullRedrawReason::SceneDiffWhole)
+        ) {
+            swapchain.damage_ring_mut().invalidate_all();
+        }
+        swapchain.commit_image_rendered(acquired.index);
+        Ok((stats, self.last_frame_render_damage))
+    }
+
     /// Rasterizes `scene` offscreen into a new device-local [`crate::snapshot::SharedSnapshotTexture`]
     /// with transparent `RGBA(0, 0, 0, 0)` clear and optional right/bottom alpha feathering.
     ///
@@ -5378,6 +5608,40 @@ impl Renderer {
         render_finished: vk::Semaphore,
         present: bool,
     ) -> Result<FrameStats, GpuError> {
+        self.render_external_with_damage(
+            scene,
+            color_image,
+            color_view,
+            color_format,
+            width,
+            height,
+            image_available,
+            render_finished,
+            present,
+            None,
+            false,
+            false,
+            vk::ImageLayout::UNDEFINED,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_external_with_damage(
+        &mut self,
+        scene: &SceneUpload<'_>,
+        color_image: vk::Image,
+        color_view: vk::ImageView,
+        color_format: vk::Format,
+        width: u32,
+        height: u32,
+        image_available: vk::Semaphore,
+        render_finished: vk::Semaphore,
+        present: bool,
+        damage: Option<crate::damage::DamageRect>,
+        image_previously_rendered: bool,
+        wsi_preserves_contents: bool,
+        preserved_layout: vk::ImageLayout,
+    ) -> Result<FrameStats, GpuError> {
         // 借用的颜色图像决定 `renderArea`，因此自建深度附件必须覆盖该范围。
         // 过去窗口在 `Renderer::new` 之后变大时，深度图像仍停留在*初始*尺寸，
         // 属于非法用法（`VUID-VkRenderingInfo-pNext-06079/06080`），在会校验
@@ -5388,12 +5652,20 @@ impl Renderer {
         self.external_ready = image_available;
         self.external_signal = render_finished;
         self.external_present = present;
-        let result = self.render(scene);
+        let result = self.render_with_damage_internal(
+            scene,
+            damage,
+            image_previously_rendered,
+            wsi_preserves_contents,
+            preserved_layout,
+        );
         self.external_color = None;
         self.external_color_format = COLOR_FORMAT;
         self.external_ready = vk::Semaphore::null();
         self.external_signal = vk::Semaphore::null();
         self.external_present = false;
+        self.active_render_damage = None;
+        self.external_initial_layout = vk::ImageLayout::UNDEFINED;
         result
     }
 
@@ -5718,7 +5990,40 @@ impl Renderer {
             // 首 Pass 清除颜色附件；Overlay 叠加 Pass 紧随 `record_backdrop` 之后执行，
             // 颜色附件已处于 `COLOR_ATTACHMENT_OPTIMAL`，需以 `LOAD` 保留模糊背板并叠加浮层。
             let scratch_info = self.backdrop_blur.active_scratch_info();
-            let to_attachment = if clear_color {
+            let partial_damage = if clear_color && scratch_info.is_none() {
+                self.active_render_damage
+            } else {
+                None
+            };
+            let to_attachment = if let Some(_damage) = partial_damage {
+                // 局部重绘路径必须保留脏区外的历史像素内容：从已渲染布局过渡至 COLOR_ATTACHMENT_OPTIMAL。
+                [match self.external_color {
+                    Some((image, _, _, _)) => image_barrier(
+                        image,
+                        self.external_initial_layout,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::NONE,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        false,
+                    ),
+                    None => image_barrier(
+                        self.target.color,
+                        self.target.layout,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::PipelineStageFlags2::ALL_TRANSFER
+                            | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::TRANSFER_READ
+                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                        vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                        false,
+                    ),
+                }]
+            } else if clear_color {
                 [if let Some((image, _, _, _, layout)) = scratch_info {
                     image_barrier(
                         image,
@@ -5835,7 +6140,7 @@ impl Renderer {
             let color_attachment = [vk::RenderingAttachmentInfo::default()
                 .image_view(color_view)
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .load_op(if clear_color {
+                .load_op(if clear_color && partial_damage.is_none() {
                     vk::AttachmentLoadOp::CLEAR
                 } else {
                     vk::AttachmentLoadOp::LOAD
@@ -5845,16 +6150,23 @@ impl Renderer {
             let depth_attachment = vk::RenderingAttachmentInfo::default()
                 .image_view(depth_slot.view)
                 .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .load_op(if partial_damage.is_some() {
+                    vk::AttachmentLoadOp::DONT_CARE
+                } else {
+                    vk::AttachmentLoadOp::CLEAR
+                })
                 .store_op(vk::AttachmentStoreOp::STORE)
                 .clear_value(depth_clear);
-            let area = vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: vk::Extent2D {
-                    width: area_width,
-                    height: area_height,
+            let area = partial_damage.map_or(
+                vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: vk::Extent2D {
+                        width: area_width,
+                        height: area_height,
+                    },
                 },
-            };
+                crate::damage::DamageRect::to_vk_rect2d,
+            );
             device.cmd_begin_rendering(
                 cmd,
                 &vk::RenderingInfo::default()
@@ -5863,6 +6175,27 @@ impl Renderer {
                     .color_attachments(&color_attachment)
                     .depth_attachment(&depth_attachment),
             );
+            // 防重影局部清屏：在 LOAD_OP_LOAD 通道内仅清屏脏区颜色与深度，消除半透明与预乘 Alpha 残影。
+            if let Some(damage) = partial_damage {
+                let clear_attachments = [
+                    vk::ClearAttachment {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        color_attachment: 0,
+                        clear_value: clear[0],
+                    },
+                    vk::ClearAttachment {
+                        aspect_mask: vk::ImageAspectFlags::DEPTH,
+                        color_attachment: 0,
+                        clear_value: depth_clear,
+                    },
+                ];
+                let clear_rects = [vk::ClearRect {
+                    rect: damage.to_vk_rect2d(),
+                    base_array_layer: 0,
+                    layer_count: 1,
+                }];
+                device.cmd_clear_attachments(cmd, &clear_attachments, &clear_rects);
+            }
         }
     }
 
@@ -5903,10 +6236,13 @@ impl Renderer {
             min_depth: 0.0,
             max_depth: 1.0,
         };
-        let scissor = vk::Rect2D {
-            offset: vk::Offset2D { x: 0, y: 0 },
-            extent,
-        };
+        let scissor = self.active_render_damage.map_or(
+            vk::Rect2D {
+                offset: vk::Offset2D { x: 0, y: 0 },
+                extent,
+            },
+            crate::damage::DamageRect::to_vk_rect2d,
+        );
         let pc = PushConstants::from_frame_with_inspector(
             self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
             self.inspector_params_address_for_slot(frame_slot),
@@ -6064,7 +6400,10 @@ impl Renderer {
             return Ok(UploadPlan::default());
         }
 
-        let mut plan = UploadPlan::default();
+        let mut plan = UploadPlan {
+            full_upload: full,
+            ..Default::default()
+        };
         if full {
             self.ensure_pool_capacity(scene.primitives.len(), Which::Primitives)?;
             self.ensure_pool_capacity(transforms.len(), Which::Transforms)?;
@@ -6082,6 +6421,7 @@ impl Renderer {
                 self.ensure_pool_capacity(scene.primitives.len(), Which::Primitives)?;
                 self.generation.stage(scene.generation);
                 full = true;
+                plan.full_upload = true;
             }
         }
 
@@ -6382,6 +6722,7 @@ struct UploadPlan {
     patch_count: u32,
     bytes: u32,
     ring_offset: u32,
+    full_upload: bool,
 }
 
 /// 持久化池当前所处的上传版本号追踪器（仅在帧成功提交到 GPU 后才确认）。

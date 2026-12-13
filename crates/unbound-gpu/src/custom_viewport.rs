@@ -516,6 +516,12 @@ impl CustomViewportManager {
         core::mem::take(&mut self.pass_dispatches)
     }
 
+    /// 当前是否存在活跃的自定义离屏 3D 视口 Pass。
+    #[must_use]
+    pub(crate) fn has_active_passes(&self) -> bool {
+        !self.passes.is_empty()
+    }
+
     /// 返回当前全部已注册 3D 视口标识（按 [`ViewportId`] 升序排列）。
     #[must_use]
     pub(crate) fn viewport_ids(&self) -> Vec<ViewportId> {
