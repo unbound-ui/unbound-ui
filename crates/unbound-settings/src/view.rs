@@ -1799,8 +1799,7 @@ fn render_sidebar(
         .height(Dim::percent(100.0))
         .padding(Edges::ltrb(sidebar_pad_x, 16.0, sidebar_pad_x, 16.0))
         .gap(10.0)
-        .fill_token(u32::from(Token::NAV_BG.raw()))
-        .border(u32::from(Token::DIVIDER.raw()), 1.0);
+        .fill_token(u32::from(Token::NAV_BG.raw()));
     sidebar_desc.flex_shrink = 0.0;
     sidebar_desc.min_height = Dim::px(0.0);
 

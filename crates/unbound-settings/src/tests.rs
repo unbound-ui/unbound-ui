@@ -1743,12 +1743,22 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_12px_symmetric_inset() {
         .widget_rect(encode_action_key(0x0001, 1))
         .expect("second nav item must render");
 
-    // 侧栏统一使用 SETTINGS_SIDEBAR_PADDING_X = 12px 左右对称内边距（加 1px 边框 = 13px），
+    // 侧栏容器不绘制四边外边框，统一使用 SETTINGS_SIDEBAR_PADDING_X = 12px 左右对称内边距，
     // 标题、搜索框与导航选中胶囊左右边缘严格齐平。
-    let expected_inset = 1.0 + unbound_theme::typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
+    let sidebar_node = rt
+        .world()
+        .find_key(sidebar_key)
+        .map(|id| rt.world().node(id))
+        .expect("settings sidebar node must exist");
+    assert!(
+        sidebar_node.desc.border_width.abs() < 1e-4,
+        "settings sidebar must have no outer border, got {}",
+        sidebar_node.desc.border_width
+    );
+    let expected_inset = unbound_theme::typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
     assert!(
         (nav0.origin.x - (sidebar_rect.origin.x + expected_inset)).abs() < 1.0,
-        "nav item x ({}) should be sidebar.x ({}) + {expected_inset} (1px border + 12px padding)",
+        "nav item x ({}) should be sidebar.x ({}) + {expected_inset} (12px padding, no outer border)",
         nav0.origin.x,
         sidebar_rect.origin.x
     );
