@@ -8,7 +8,7 @@
 //! 3. 所有颜色均引用 [`unbound_theme::Token`] 语义令牌。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
@@ -1018,14 +1018,25 @@ pub fn emit_media_progress_bar(
     } else {
         CursorKind::Pointer
     };
-    let mut a11y = A11yNode::new(Role::Slider, desc.label.clone(), desc.rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Playback position".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::Slider, a11y_label, desc.rect)
+        .clickable()
+        .disabled(control.disabled)
         .with_value(state.formatted_time())
         .with_description(format!(
             "{} / {}",
             state.formatted_time(),
             state.formatted_duration()
-        ));
-    a11y.disabled = control.disabled;
+        ))
+        .with_numeric_value(state.position_seconds)
+        .with_numeric_range(0.0, state.duration_seconds.max(0.0), Some(1.0));
+    a11y.actions.insert(A11yAction::Increment);
+    a11y.actions.insert(A11yAction::Decrement);
+    a11y.actions.insert(A11yAction::SetValue);
 
     WidgetOutput {
         primitives,
@@ -1870,7 +1881,15 @@ pub fn emit_media_transport_controls(
         sub_hits: smallvec::SmallVec::new(),
         scroll_areas: smallvec::SmallVec::new(),
         a11y: Some(
-            A11yNode::new(Role::Toolbar, desc.label.clone(), desc.rect)
+            A11yNode::new(
+                Role::Toolbar,
+                if desc.label.is_empty() {
+                    "Media controls".to_owned()
+                } else {
+                    desc.label.clone()
+                },
+                desc.rect,
+            )
                 .with_description(format!(
                     "{}, {}, {}",
                     if state.playing { "Playing" } else { "Paused" },
@@ -2066,8 +2085,17 @@ pub fn emit_media_transport_controls(
                 HitRegion::new(vol_node, CONTROL_LAYER, u32::from(desc.z + 3), rect)
                     .with_shape(Shape::Rect)
                     .with_cursor(CursorKind::Pointer),
-                A11yNode::new(Role::Slider, "Volume", rect)
-                    .with_value(format!("{}%", (eff_vol * 100.0).round() as u32)),
+                {
+                    let mut vol_a11y = A11yNode::new(Role::Slider, "Volume", rect)
+                        .clickable()
+                        .with_value(format!("{}%", (eff_vol * 100.0).round() as u32))
+                        .with_numeric_value(f64::from(eff_vol * 100.0))
+                        .with_numeric_range(0.0, 100.0, Some(5.0));
+                    vol_a11y.actions.insert(A11yAction::Increment);
+                    vol_a11y.actions.insert(A11yAction::Decrement);
+                    vol_a11y.actions.insert(A11yAction::SetValue);
+                    vol_a11y
+                },
                 true,
             );
         }

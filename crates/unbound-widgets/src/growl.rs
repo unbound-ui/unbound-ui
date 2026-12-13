@@ -3,7 +3,7 @@
 //! 对齐 DevWinUI `Growl`：提供左侧严重度色条、主标题、正文摘要与右上角关闭按钮槽位，
 //! 并在 24 态下维持恒定图元数。
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
@@ -489,7 +489,21 @@ pub fn emit_growl_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::Status, desc.title.clone(), desc.rect).disabled(disabled)),
+        a11y: Some({
+            let live = match desc.severity {
+                GrowlSeverity::Error | GrowlSeverity::Warning => Live::Assertive,
+                GrowlSeverity::Info | GrowlSeverity::Success => Live::Polite,
+            };
+            let a11y_label = if desc.title.is_empty() {
+                "Notification".to_owned()
+            } else {
+                desc.title.clone()
+            };
+            A11yNode::new(Role::Status, a11y_label, desc.rect)
+                .with_description(desc.message.clone())
+                .with_live(live)
+                .disabled(disabled)
+        }),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

@@ -592,14 +592,31 @@ pub fn emit_text_area(
             })
             .with_cursor(CursorKind::Text)
     });
-    let mut a11y = A11yNode::new(Role::MultilineTextInput, desc.label.clone(), rect)
-        .clickable()
-        .disabled(control.disabled);
-    a11y.value = state.edit.text().to_owned();
-    a11y.description = desc.placeholder.clone();
-    a11y.actions.insert(A11yAction::SetValue);
-
     let effective_disabled = control.disabled || desc.disabled;
+    let a11y_label = if desc.label.is_empty() {
+        if desc.placeholder.is_empty() {
+            "Text area".to_owned()
+        } else {
+            desc.placeholder.clone()
+        }
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::MultilineTextInput, a11y_label, rect)
+        .clickable()
+        .disabled(effective_disabled)
+        .read_only(desc.read_only)
+        .with_value(state.edit.text().to_owned());
+    if !desc.placeholder.is_empty() {
+        a11y = a11y
+            .with_placeholder(desc.placeholder.clone())
+            .with_description(desc.placeholder.clone());
+    }
+    a11y.actions.insert(A11yAction::SetTextSelection);
+    if !desc.read_only {
+        a11y.actions.insert(A11yAction::SetValue);
+        a11y.actions.insert(A11yAction::ReplaceSelectedText);
+    }
     let caret_rect = if visual.caret.size.y > 0.0 {
         visual.caret
     } else {

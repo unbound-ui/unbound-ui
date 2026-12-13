@@ -4,8 +4,8 @@
 //! 命中区域、独立悬停/按压视觉反馈与语义节点。支持 `Secondary` 默认表面
 //! 与 `Subtle` 精简命令栏风格，以及可选前置 [`WidgetIcon`] 与紧凑工具栏高度适配。
 
-use accesskit::Role;
-use unbound_a11y::A11yNode;
+use accesskit::{Role, Toggled};
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
@@ -696,23 +696,33 @@ pub fn render_toggle_split_button_with_part_states(
         );
     }
 
-    let mut root = A11yNode::new(Role::Button, desc.label.clone(), rect)
+    let toggled = if checked {
+        Toggled::True
+    } else {
+        Toggled::False
+    };
+    let a11y_label = if desc.label.is_empty() {
+        "Toggle".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let root = A11yNode::new(Role::Button, a11y_label.clone(), rect)
         .clickable()
-        .disabled(disabled);
-    root.selected = checked;
+        .disabled(disabled)
+        .with_toggled(toggled);
     out.a11y = Some(root);
-    let mut main_a11y = A11yNode::new(Role::Button, desc.label.clone(), main_rect)
+    let main_a11y = A11yNode::new(Role::Button, a11y_label, main_rect)
         .clickable()
-        .disabled(disabled);
-    main_a11y.selected = checked;
+        .disabled(disabled)
+        .with_toggled(toggled);
     out.sub_a11y.push((main_node, main_a11y));
-    out.sub_a11y.push((
-        arrow_node,
-        A11yNode::new(Role::Button, "More options", arrow_rect)
-            .clickable()
-            .disabled(disabled)
-            .expanded(state.menu_open),
-    ));
+    let mut arrow_a11y = A11yNode::new(Role::Button, "More options", arrow_rect)
+        .clickable()
+        .disabled(disabled)
+        .expanded(state.menu_open);
+    arrow_a11y.actions.insert(A11yAction::Expand);
+    arrow_a11y.actions.insert(A11yAction::Collapse);
+    out.sub_a11y.push((arrow_node, arrow_a11y));
     out.push_focus_node(
         unbound_input::FocusNode::new(unbound_input::FocusId::new(main_node))
             .with_enabled(!disabled),
@@ -864,7 +874,8 @@ mod tests {
             Token::PRIMARY.raw()
         );
         let node = out.sub_a11y[0].1.clone();
-        assert!(node.selected);
+        assert_eq!(node.toggled, Some(Toggled::True));
+        assert!(!node.selected);
     }
 
     #[test]

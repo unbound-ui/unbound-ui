@@ -407,9 +407,15 @@ pub fn emit_alert_dialog(
         &mut payloads,
     );
 
-    let mut a11y =
-        A11yNode::new(Role::AlertDialog, desc.title.clone(), desc.rect).disabled(control.disabled);
-    a11y.description = desc.message.clone();
+    let dialog_label = if desc.title.is_empty() {
+        "Alert".to_owned()
+    } else {
+        desc.title.clone()
+    };
+    let a11y = A11yNode::new(Role::AlertDialog, dialog_label, desc.rect)
+        .with_description(desc.message.clone())
+        .with_modal(true)
+        .disabled(control.disabled);
 
     let card_hit = HitRegion::new(node, MODAL_LAYER, u32::from(desc.z), desc.rect);
     let scrim = HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, viewport);

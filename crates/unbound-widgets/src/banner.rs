@@ -1,6 +1,6 @@
 //! 顶部全宽全局状态横幅（Banner，例如热重载或设备丢失提示）。
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
@@ -313,7 +313,19 @@ pub fn emit_banner(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Pointer)
     });
-    let a11y = A11yNode::new(Role::Alert, desc.message.clone(), desc.rect).disabled(state.disabled);
+    let live = match desc.severity {
+        Severity::Error | Severity::Warning => Live::Assertive,
+        Severity::Info | Severity::Success => Live::Polite,
+    };
+    let a11y_label = if desc.message.is_empty() {
+        desc.severity.label().to_owned()
+    } else {
+        desc.message.clone()
+    };
+    let a11y = A11yNode::new(Role::Alert, a11y_label, desc.rect)
+        .with_value(desc.severity.label())
+        .with_live(live)
+        .disabled(state.disabled);
 
     let mut out = WidgetOutput {
         primitives,

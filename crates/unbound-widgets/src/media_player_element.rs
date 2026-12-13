@@ -4,7 +4,7 @@
 //! 播放控制条组成，并在 24 态下维持恒定图元数。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -268,7 +268,13 @@ pub fn emit_media_player_element_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gl
     let focus_visual = (state.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, PANEL_RADIUS));
 
-    WidgetOutput {
+    let player_label = if desc.title.is_empty() {
+        "Media player".to_owned()
+    } else {
+        desc.title.clone()
+    };
+    let pct = f64::from(ratio * 100.0);
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit: (!disabled).then(|| {
@@ -279,11 +285,34 @@ pub fn emit_media_player_element_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gl
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(A11yNode::new(Role::Group, desc.title.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(
+            A11yNode::new(Role::Group, player_label, desc.rect)
+                .with_value(format!("{pct:.0}%"))
+                .disabled(disabled),
+        ),
         focusable: !disabled,
         focus_visual,
         ..Default::default()
-    }
+    };
+    let play_key = node ^ 0x4D50_455F_504C;
+    let seek_key = node ^ 0x4D50_455F_534B;
+    out.sub_a11y.push((
+        play_key,
+        A11yNode::new(Role::Button, "Play", btn_rect)
+            .clickable()
+            .disabled(disabled),
+    ));
+    let mut seek_a11y = A11yNode::new(Role::Slider, "Playback progress", track_rect)
+        .clickable()
+        .disabled(disabled)
+        .with_value(format!("{pct:.0}%"))
+        .with_numeric_value(pct)
+        .with_numeric_range(0.0, 100.0, Some(5.0));
+    seek_a11y.actions.insert(A11yAction::Increment);
+    seek_a11y.actions.insert(A11yAction::Decrement);
+    seek_a11y.actions.insert(A11yAction::SetValue);
+    out.sub_a11y.push((seek_key, seek_a11y));
+    out
 }
 
 #[cfg(test)]

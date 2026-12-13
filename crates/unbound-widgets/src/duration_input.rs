@@ -548,13 +548,22 @@ pub fn emit_duration_input(
     }
 
     let mut actions = A11yActions::NONE;
+    actions.insert(A11yAction::Click);
     actions.insert(A11yAction::Focus);
     actions.insert(A11yAction::SetValue);
     actions.insert(A11yAction::Increment);
     actions.insert(A11yAction::Decrement);
-    let mut a11y = A11yNode::new(Role::SpinButton, desc.label.clone(), r)
+    let a11y_label = if desc.label.is_empty() {
+        "Duration".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::SpinButton, a11y_label, r)
         .with_value(desc.display_text.clone())
         .with_actions(actions)
+        .with_focusable(!state.disabled)
+        .with_numeric_value(desc.value_ms as f64)
+        .with_numeric_range(0.0, u64::MAX as f64, Some(1000.0))
         .disabled(state.disabled);
     if let Some(err) = &desc.error_message {
         a11y = a11y.with_description(err.clone());

@@ -339,8 +339,23 @@ pub fn emit_modal(
 
     let card_hit = HitRegion::new(node, MODAL_LAYER, u32::from(desc.z), rect);
     let scrim = HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, viewport);
-    let a11y = unbound_a11y::A11yNode::new(Role::Dialog, desc.label.clone(), rect)
+    let modal_label = if desc.label.is_empty() {
+        "Dialog".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let a11y = unbound_a11y::A11yNode::new(Role::Dialog, modal_label, rect)
+        .with_modal(true)
         .disabled(state.disabled);
+    let mut sub_a11y = smallvec::SmallVec::new();
+    if let Some(button) = desc.close_button_rect() {
+        sub_a11y.push((
+            node ^ 0x4D4F_444C_434C,
+            unbound_a11y::A11yNode::new(Role::Button, "Close", button)
+                .clickable()
+                .disabled(state.disabled),
+        ));
+    }
     let entry = OverlayEntry::modal(node, rect, focus_scope);
     let backdrop = BackdropRequest::new(node, viewport, desc.backdrop_blur);
 
@@ -350,6 +365,7 @@ pub fn emit_modal(
             payloads,
             hit: Some(card_hit),
             a11y: Some(a11y),
+            sub_a11y,
             focusable: false,
             ..Default::default()
         }
@@ -504,5 +520,21 @@ mod tests {
             ControlState::default(),
         );
         assert_eq!(output.backdrop.map(|request| request.blur), Some(12.0));
+    }
+
+    #[test]
+    fn modal_exposes_dialog_role_and_modal_flag() {
+        let desc = ModalDesc::new(Rect::new(100.0, 100.0, 400.0, 240.0));
+        let out = emit_modal(
+            1,
+            viewport(),
+            &desc,
+            ScopeId::from_raw(1),
+            ControlState::default(),
+        );
+        let a11y = out.output.a11y.expect("modal a11y");
+        assert_eq!(a11y.role, Role::Dialog);
+        assert!(a11y.modal);
+        assert!(!a11y.label.is_empty());
     }
 }

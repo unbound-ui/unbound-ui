@@ -1,7 +1,7 @@
 //! 星级评分控件，支持整星/半星精度与只读模式。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -166,9 +166,24 @@ fn emit_rating_inner(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y =
-        A11yNode::new(Role::Slider, desc.label.clone(), desc.rect).disabled(state.disabled);
-    a11y.value = format!("{:.1}", desc.value);
+    let a11y_label = if desc.label.is_empty() {
+        "Rating".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let step = if desc.allow_half { 0.5 } else { 1.0 };
+    let mut a11y = A11yNode::new(Role::Slider, a11y_label, desc.rect)
+        .disabled(state.disabled)
+        .read_only(desc.read_only)
+        .with_value(format!("{:.1}", desc.value))
+        .with_numeric_value(f64::from(desc.value))
+        .with_numeric_range(0.0, 5.0, Some(step));
+    if interactive {
+        a11y = a11y.clickable();
+        a11y.actions.insert(A11yAction::Increment);
+        a11y.actions.insert(A11yAction::Decrement);
+        a11y.actions.insert(A11yAction::SetValue);
+    }
 
     WidgetOutput {
         primitives,

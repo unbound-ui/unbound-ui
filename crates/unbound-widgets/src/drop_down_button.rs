@@ -5,7 +5,7 @@
 //! 因此只有单一命中区域，展开状态通过 `selected` 与 `expanded` 语义及箭头配色表达。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -322,11 +322,17 @@ pub fn emit_drop_down_button(
     });
 
     // 整块按钮只有一个命中区域：点击任意位置都打开/关闭菜单。
-    let mut a11y = A11yNode::new(Role::Button, desc.label.clone(), rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Menu".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::Button, a11y_label, rect)
         .clickable()
         .disabled(disabled)
         .expanded(open);
-    a11y.selected = open;
+    a11y.actions.insert(A11yAction::Expand);
+    a11y.actions.insert(A11yAction::Collapse);
 
     WidgetOutput {
         primitives,
@@ -454,7 +460,9 @@ mod tests {
         let node = open.a11y.expect("reachable");
         assert_eq!(node.role, Role::Button);
         assert_eq!(node.expanded, Some(true));
-        assert!(node.selected);
+        assert!(!node.selected);
+        assert!(node.actions.contains(A11yAction::Expand));
+        assert!(node.actions.contains(A11yAction::Collapse));
     }
 
     #[test]

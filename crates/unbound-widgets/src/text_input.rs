@@ -1371,14 +1371,38 @@ pub fn emit_text_input(
             .with_shape(Shape::Rounded { radii, corner_n: 2.0 })
             .with_cursor(CursorKind::Text)
     });
-    let mut a11y = A11yNode::new(Role::TextInput, desc.accessible_label(), rect)
-        .clickable()
-        .disabled(state.disabled);
-    a11y.value = desc.display_text(edit.text());
-    a11y.actions.insert(A11yAction::SetValue);
-    a11y.actions.insert(A11yAction::Focus);
-
     let effective_disabled = state.disabled || desc.disabled;
+    let role = if desc.password {
+        Role::PasswordInput
+    } else {
+        Role::TextInput
+    };
+    let a11y_label = {
+        let label = desc.accessible_label();
+        if label.is_empty() {
+            if desc.password {
+                "Password".to_owned()
+            } else {
+                "Text input".to_owned()
+            }
+        } else {
+            label
+        }
+    };
+    let mut a11y = A11yNode::new(role, a11y_label, rect)
+        .clickable()
+        .disabled(effective_disabled)
+        .read_only(desc.read_only)
+        .with_value(desc.display_text(edit.text()));
+    if !desc.placeholder.is_empty() {
+        a11y = a11y.with_placeholder(desc.placeholder.clone());
+    }
+    a11y.actions.insert(A11yAction::Focus);
+    a11y.actions.insert(A11yAction::SetTextSelection);
+    if !desc.read_only {
+        a11y.actions.insert(A11yAction::SetValue);
+        a11y.actions.insert(A11yAction::ReplaceSelectedText);
+    }
     let caret_rect = if visual.caret.size.y > 0.0 {
         visual.caret
     } else {

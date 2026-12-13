@@ -1,7 +1,7 @@
 //! SplitButton：带下拉菜单触发器的组合操作按钮。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -348,23 +348,29 @@ pub fn emit_split_button_with_glyphs(
         );
     }
 
+    let a11y_label = if desc.label.is_empty() {
+        "Split action".to_owned()
+    } else {
+        desc.label.clone()
+    };
     out.a11y = Some(
-        A11yNode::new(Role::Button, desc.label.clone(), rect)
+        A11yNode::new(Role::Button, a11y_label.clone(), rect)
             .clickable()
             .disabled(disabled),
     );
     out.sub_a11y.push((
         action_node,
-        A11yNode::new(Role::Button, desc.label.clone(), main_rect)
+        A11yNode::new(Role::Button, a11y_label, main_rect)
             .clickable()
             .disabled(disabled),
     ));
-    out.sub_a11y.push((
-        arrow_node,
-        A11yNode::new(Role::Button, "Options", arrow_rect)
-            .clickable()
-            .disabled(disabled),
-    ));
+    let mut arrow_a11y = A11yNode::new(Role::Button, "Options", arrow_rect)
+        .clickable()
+        .disabled(disabled)
+        .expanded(state.menu_open);
+    arrow_a11y.actions.insert(A11yAction::Expand);
+    arrow_a11y.actions.insert(A11yAction::Collapse);
+    out.sub_a11y.push((arrow_node, arrow_a11y));
     out.focusable = !disabled;
 
     out

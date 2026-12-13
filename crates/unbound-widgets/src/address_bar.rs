@@ -4,7 +4,7 @@
 use std::ops::Deref;
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
@@ -4655,9 +4655,17 @@ where
                 CursorKind::Pointer
             })
         }),
-        a11y: Some(
-            A11yNode::new(Role::Toolbar, desc.full_path(), desc.rect).disabled(control.disabled),
-        ),
+        a11y: Some({
+            let full_path = desc.full_path();
+            let bar_label = if full_path.is_empty() {
+                "Address bar".to_owned()
+            } else {
+                full_path.clone()
+            };
+            A11yNode::new(Role::Toolbar, bar_label, desc.rect)
+                .with_value(full_path)
+                .disabled(control.disabled)
+        }),
         focusable: !control.disabled,
         ..Default::default()
     };
@@ -4745,7 +4753,16 @@ where
                     seg_sub,
                     HitRegion::new(seg_sub, LAYER, u32::from(z) + 2, seg.label_rect)
                         .with_cursor(CursorKind::Pointer),
-                    A11yNode::new(Role::Button, seg_label, seg.label_rect).clickable(),
+                    A11yNode::new(
+                        Role::Button,
+                        if seg_label.is_empty() {
+                            "Folder"
+                        } else {
+                            seg_label
+                        },
+                        seg.label_rect,
+                    )
+                    .clickable(),
                     true,
                 );
                 if let Some(chev_r) = seg.chevron_rect {
@@ -4768,10 +4785,21 @@ where
         } else {
             layout.edit_trigger_rect
         };
+        let edit_value = if state.editing {
+            state.current_edit_text().to_owned()
+        } else {
+            desc.full_path()
+        };
+        let mut edit_a11y = A11yNode::new(Role::TextInput, "Address", edit_r)
+            .clickable()
+            .with_value(edit_value);
+        edit_a11y.actions.insert(A11yAction::SetValue);
+        edit_a11y.actions.insert(A11yAction::ReplaceSelectedText);
+        edit_a11y.actions.insert(A11yAction::SetTextSelection);
         out.with_sub_control(
             edit_sub,
             HitRegion::new(edit_sub, LAYER, u32::from(z) + 1, edit_r).with_cursor(CursorKind::Text),
-            A11yNode::new(Role::TextInput, desc.full_path(), edit_r),
+            edit_a11y,
             false,
         );
         let edit_mode = if state.editing {
@@ -4814,7 +4842,14 @@ where
                 hd_sub,
                 HitRegion::new(hd_sub, LAYER, u32::from(z) + 2, hd_r)
                     .with_cursor(CursorKind::Pointer),
-                A11yNode::new(Role::Button, "Address history", hd_r).clickable(),
+                {
+                    let mut hd_a11y = A11yNode::new(Role::Button, "Address history", hd_r)
+                        .clickable()
+                        .expanded(state.dropdown_open);
+                    hd_a11y.actions.insert(A11yAction::Expand);
+                    hd_a11y.actions.insert(A11yAction::Collapse);
+                    hd_a11y
+                },
                 true,
             );
         }
@@ -4930,7 +4965,17 @@ where
                 overlay.with_sub_control(
                     item_sub,
                     HitRegion::new(item_sub, LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
-                    A11yNode::new(Role::ListItem, item_label, row_r).clickable(),
+                    A11yNode::new(
+                        Role::ListItem,
+                        if item_label.is_empty() {
+                            "Folder"
+                        } else {
+                            item_label
+                        },
+                        row_r,
+                    )
+                    .clickable()
+                    .with_position_in_set(item_idx + 1, desc.breadcrumb_dropdown_items.len()),
                     true,
                 );
             }
@@ -5057,7 +5102,17 @@ where
                     overlay.with_sub_control(
                         item_sub,
                         HitRegion::new(item_sub, LAYER, 1, row_r).with_cursor(CursorKind::Pointer),
-                        A11yNode::new(Role::ListItem, item_label, row_r).clickable(),
+                        A11yNode::new(
+                            Role::ListItem,
+                            if item_label.is_empty() {
+                                "Path"
+                            } else {
+                                item_label
+                            },
+                            row_r,
+                        )
+                        .clickable()
+                        .with_position_in_set(idx + 1, dd_count),
                         true,
                     );
                     if dd_mode == AddressBarDropdownMode::History {

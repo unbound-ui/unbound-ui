@@ -27,7 +27,7 @@ use crate::primitive::{instance, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_opacity};
 use crate::{ControlState, WidgetOutput};
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 
 /// Toast 在屏幕上停留的默认时长。
 pub const TOAST_DURATION_MS: f32 = 4000.0;
@@ -666,9 +666,19 @@ pub fn emit_toast(
             GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), effective_opacity);
     }
 
-    let mut a11y = A11yNode::new(Role::Alert, entry.title.clone(), rect);
-    a11y.description = entry.message.clone();
-    a11y.value = entry.severity.label().to_owned();
+    let live = match entry.severity {
+        Severity::Error | Severity::Warning => Live::Assertive,
+        Severity::Info | Severity::Success => Live::Polite,
+    };
+    let a11y_label = if entry.title.is_empty() {
+        entry.severity.label().to_owned()
+    } else {
+        entry.title.clone()
+    };
+    let a11y = A11yNode::new(Role::Alert, a11y_label, rect)
+        .with_description(entry.message.clone())
+        .with_value(entry.severity.label())
+        .with_live(live);
 
     let close_hit = HitRegion::new(toast_close_node(node), PORTAL_LAYER, 562, close)
         .with_cursor(CursorKind::Pointer);
@@ -683,8 +693,21 @@ pub fn emit_toast(
     let mut sub_hits = smallvec::SmallVec::new();
     let mut sub_a11y = smallvec::SmallVec::new();
     sub_hits.push(close_hit.clone());
+    sub_a11y.push((
+        toast_close_node(node),
+        A11yNode::new(Role::Button, "Dismiss", close_hit.bounds).clickable(),
+    ));
     if let Some(ref action_hit) = action_hit {
         sub_hits.push(action_hit.clone());
+        let action_label = entry
+            .action_label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Action");
+        sub_a11y.push((
+            toast_action_node(node),
+            A11yNode::new(Role::Button, action_label, action_hit.bounds).clickable(),
+        ));
     }
     if let Some(ref copy_hit) = copy_hit {
         sub_hits.push(copy_hit.clone());
@@ -1057,5 +1080,34 @@ mod tests {
         let tick = stack.tick(1000.0);
         assert_eq!(tick.expired, vec![7]);
         assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn toast_maps_severity_to_live_region_and_clickable_actions() {
+        let mut info = ToastEntry::new(1, "Saved", Severity::Info);
+        info.opacity_spring.value = 1.0;
+        info.action_label = Some("Undo".to_owned());
+        let info_out = emit_toast(
+            10,
+            &info,
+            Rect::new(0.0, 0.0, 320.0, 64.0),
+            &[],
+            ControlState::default(),
+        );
+        let info_a11y = info_out.output.a11y.expect("toast a11y");
+        assert_eq!(info_a11y.live, Some(Live::Polite));
+        assert!(info_out.output.sub_a11y.iter().any(|(_, n)| n.label == "Dismiss"));
+        assert!(info_out.output.sub_a11y.iter().any(|(_, n)| n.label == "Undo"));
+
+        let mut err = ToastEntry::new(2, "Failed", Severity::Error);
+        err.opacity_spring.value = 1.0;
+        let err_out = emit_toast(
+            20,
+            &err,
+            Rect::new(0.0, 0.0, 320.0, 64.0),
+            &[],
+            ControlState::default(),
+        );
+        assert_eq!(err_out.output.a11y.expect("err a11y").live, Some(Live::Assertive));
     }
 }

@@ -8,10 +8,13 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::SurfaceOverride;
 
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+
 use crate::menu::{
     MENU_PANEL_PADDING, MENU_QUICK_ACTION_MIN_WIDTH, MenuDesc, MenuItem, MenuItemId,
     MenuQuickAction, MenuState, find_menu_item_by_id, find_menu_item_by_path,
-    find_menu_item_by_path_mut, measure_menu_width, sanitize_menu_separators,
+    find_menu_item_by_path_mut, measure_menu_width, menu_item_node, sanitize_menu_separators,
     set_menu_item_checked_by_id, set_menu_item_segment_by_id,
 };
 use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
@@ -430,6 +433,43 @@ impl ContextMenuService {
             self.state
                 .desc_at_auto_width(base, min_width, max_width, viewport),
         )
+    }
+
+    /// 构造当前打开上下文菜单的根 `Role::Menu` 与可见子项无障碍节点集合。
+    #[must_use]
+    pub fn current_a11y_nodes(
+        &self,
+        root_node: u64,
+        min_width: f32,
+        max_width: f32,
+        viewport: Rect,
+    ) -> Vec<(u64, A11yNode)> {
+        let Some(desc) = self.current_desc(min_width, max_width, viewport) else {
+            return Vec::new();
+        };
+        let selectable_count = desc
+            .items
+            .iter()
+            .filter(|it| !it.separator && !it.loading)
+            .count();
+        let mut root_a11y = A11yNode::new(Role::Menu, "Context menu", desc.rect)
+            .with_size_of_set(selectable_count);
+        if let Some(hl) = self
+            .state
+            .menu
+            .highlighted
+            .filter(|&i| i < desc.items.len())
+        {
+            root_a11y = root_a11y.with_active_descendant(menu_item_node(root_node, hl));
+        }
+        let mut nodes = Vec::with_capacity(1 + desc.items.len());
+        nodes.push((root_node, root_a11y));
+        for index in 0..desc.items.len() {
+            if let Some(item_node) = desc.item_a11y(index) {
+                nodes.push((menu_item_node(root_node, index), item_node));
+            }
+        }
+        nodes
     }
 }
 

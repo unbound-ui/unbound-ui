@@ -1,6 +1,6 @@
 //! ToggleButton：选中后保持按下状态的双态切换按钮。
 
-use accesskit::Role;
+use accesskit::{Role, Toggled};
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
@@ -244,10 +244,19 @@ pub fn emit_toggle_button_with_glyphs(
             .with_cursor(CursorKind::Pointer)
     });
 
-    let mut a11y = A11yNode::new(Role::CheckBox, desc.label.clone(), rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Toggle".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let a11y = A11yNode::new(Role::Button, a11y_label, rect)
         .clickable()
-        .disabled(disabled);
-    a11y.selected = is_checked;
+        .disabled(disabled)
+        .with_toggled(if is_checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
     out.a11y = Some(a11y);
     out.focusable = !disabled;
     out
@@ -323,5 +332,29 @@ mod tests {
         assert_eq!(color_out.icons.len(), 1);
         IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out);
         assert_eq!(color_out.primitives.len(), 3);
+    }
+
+    #[test]
+    fn toggle_button_exposes_button_role_and_toggled_state() {
+        let rect = Rect::new(0.0, 0.0, 88.0, 32.0);
+        let off = emit_toggle_button(
+            1,
+            &ToggleButtonDesc::new(rect, "Mute", false),
+            &ToggleButtonState::default(),
+            ControlState::default(),
+        );
+        let off_a11y = off.a11y.expect("toggle button a11y");
+        assert_eq!(off_a11y.role, Role::Button);
+        assert_eq!(off_a11y.toggled, Some(Toggled::False));
+        assert!(!off_a11y.selected);
+
+        let on = emit_toggle_button(
+            1,
+            &ToggleButtonDesc::new(rect, "Mute", true),
+            &ToggleButtonState::default(),
+            ControlState::default(),
+        );
+        let on_a11y = on.a11y.expect("toggle button a11y");
+        assert_eq!(on_a11y.toggled, Some(Toggled::True));
     }
 }

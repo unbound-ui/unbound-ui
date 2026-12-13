@@ -5,8 +5,8 @@
 //! 发射器绘制背景阴影、表面、每个菜单项的高亮胶囊、图标/标签/快捷键或子菜单箭头以及每条分隔符横线——
 //! 同样为固定描述符保持恒定的图元数量。
 
-use accesskit::Role;
-use unbound_a11y::A11yNode;
+use accesskit::{Role, Toggled};
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{AnimatedIconPreset, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
@@ -1656,19 +1656,58 @@ impl MenuDesc {
     #[must_use]
     pub fn item_a11y(&self, index: usize) -> Option<A11yNode> {
         let item = self.items.get(index)?;
+        let rect = self.item_rect(index);
         if item.separator {
-            return Some(A11yNode::new(Role::Unknown, "", self.item_rect(index)));
+            return Some(A11yNode::new(Role::Splitter, "", rect));
         }
         let role = if item.slider.is_some() {
             Role::Slider
+        } else if item.checked.is_some() {
+            Role::MenuItemCheckBox
+        } else if item.radio.is_some() {
+            Role::MenuItemRadio
         } else {
             Role::MenuItem
         };
-        Some(
-            A11yNode::new(role, item.label.clone(), self.item_rect(index))
-                .clickable()
-                .disabled(item.disabled),
-        )
+        let label = if item.label.is_empty() {
+            "Menu item".to_owned()
+        } else {
+            item.label.clone()
+        };
+        let mut node = A11yNode::new(role, label, rect)
+            .clickable()
+            .disabled(item.disabled)
+            .selected(item.selected || item.radio == Some(true));
+        if let Some(checked) = item.checked {
+            node = node.with_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            });
+        }
+        if let Some(spec) = item.slider.as_ref() {
+            node = node
+                .with_value(
+                    spec.value_label
+                        .clone()
+                        .unwrap_or_else(|| format!("{}", spec.value)),
+                )
+                .with_numeric_value(f64::from(spec.value))
+                .with_numeric_range(
+                    f64::from(spec.min),
+                    f64::from(spec.max),
+                    (spec.step > 0.0).then_some(f64::from(spec.step)),
+                );
+            node.actions.insert(A11yAction::Increment);
+            node.actions.insert(A11yAction::Decrement);
+            node.actions.insert(A11yAction::SetValue);
+        }
+        if item.submenu.is_some() || item.lazy_submenu {
+            node = node.expanded(false);
+            node.actions.insert(A11yAction::Expand);
+            node.actions.insert(A11yAction::Collapse);
+        }
+        Some(node)
     }
 }
 
@@ -2523,12 +2562,52 @@ pub fn emit_menu_with_rows_and_quick_actions(
             .with_cursor(CursorKind::Pointer);
             let item_role = if item.slider.is_some() {
                 Role::Slider
+            } else if item.checked.is_some() {
+                Role::MenuItemCheckBox
+            } else if item.radio.is_some() {
+                Role::MenuItemRadio
             } else {
                 Role::MenuItem
             };
-            let item_a11y = A11yNode::new(item_role, item.label.clone(), pill)
+            let item_label = if item.label.is_empty() {
+                "Menu item".to_owned()
+            } else {
+                item.label.clone()
+            };
+            let mut item_a11y = A11yNode::new(item_role, item_label, pill)
                 .clickable()
-                .disabled(false);
+                .disabled(false)
+                .selected(item.selected || item.radio == Some(true));
+            if let Some(checked) = item.checked {
+                item_a11y = item_a11y.with_toggled(if checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                });
+            }
+            if let Some(spec) = item.slider.as_ref() {
+                item_a11y = item_a11y
+                    .with_value(
+                        spec.value_label
+                            .clone()
+                            .unwrap_or_else(|| format!("{}", spec.value)),
+                    )
+                    .with_numeric_value(f64::from(spec.value))
+                    .with_numeric_range(
+                        f64::from(spec.min),
+                        f64::from(spec.max),
+                        (spec.step > 0.0).then_some(f64::from(spec.step)),
+                    );
+                item_a11y.actions.insert(A11yAction::Increment);
+                item_a11y.actions.insert(A11yAction::Decrement);
+                item_a11y.actions.insert(A11yAction::SetValue);
+            }
+            if item.submenu.is_some() || item.lazy_submenu {
+                let is_open = state.open_path.first().copied() == Some(index);
+                item_a11y = item_a11y.expanded(is_open);
+                item_a11y.actions.insert(A11yAction::Expand);
+                item_a11y.actions.insert(A11yAction::Collapse);
+            }
             out.with_sub_control(item_key, item_hit, item_a11y, true);
         }
     }
@@ -2560,7 +2639,18 @@ pub fn emit_menu_with_rows_and_quick_actions(
     out.primitives = primitives;
     out.payloads = payloads;
     out.hit = Some(HitRegion::new(node, MENU_LAYER, u32::from(desc.z), rect));
-    out.a11y = Some(A11yNode::new(Role::Menu, "", rect).disabled(control.disabled));
+    let selectable_count = desc
+        .items
+        .iter()
+        .filter(|it| !it.separator && !it.loading)
+        .count();
+    let mut menu_a11y = A11yNode::new(Role::Menu, "Menu", rect)
+        .disabled(control.disabled)
+        .with_size_of_set(selectable_count);
+    if let Some(hl) = state.highlighted.filter(|&i| i < desc.items.len()) {
+        menu_a11y = menu_a11y.with_active_descendant(menu_item_node(node, hl));
+    }
+    out.a11y = Some(menu_a11y);
     out.focusable = false;
 
     (out, OverlayEntry::menu(node, anchor_node, rect))

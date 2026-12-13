@@ -246,7 +246,9 @@ pub fn emit_drawer(
         .with_shadow(DRAWER_SHADOW)
         .with_override_opt(desc.surface_override);
 
-    let a11y = A11yNode::new(Role::Dialog, String::new(), rect).disabled(control.disabled);
+    let a11y = A11yNode::new(Role::Dialog, "Drawer", rect)
+        .with_modal(true)
+        .disabled(control.disabled);
 
     DrawerOutput {
         output: WidgetOutput {

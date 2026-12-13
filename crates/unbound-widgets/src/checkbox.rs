@@ -269,14 +269,10 @@ pub fn emit_checkbox(
             .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::CheckBox, desc.label.clone(), desc.rect)
+    let a11y = A11yNode::new(Role::CheckBox, desc.label.clone(), desc.rect)
         .clickable()
-        .disabled(disabled);
-    a11y.selected = desc.state.is_checked();
-    if desc.state.is_indeterminate() {
-        // `A11yNode` 通过 `value` 携带开关值；具体数值映射由 [`CheckState::toggled`] 提供。
-        a11y.value = "mixed".to_owned();
-    }
+        .disabled(disabled)
+        .with_toggled(desc.state.toggled());
 
     WidgetOutput {
         primitives,
@@ -494,7 +490,8 @@ mod tests {
         );
         let a11y = output.a11y.expect("a checkbox is always reachable");
         assert_eq!(a11y.role, Role::CheckBox);
-        assert!(a11y.selected);
+        assert_eq!(a11y.toggled, Some(Toggled::True));
+        assert!(!a11y.selected);
     }
 
     #[test]
@@ -559,5 +556,23 @@ mod tests {
             output.primitives[0].fill_token_or_uv,
             tokens.box_disabled.raw() as u32
         );
+    }
+
+    #[test]
+    fn checkbox_exposes_tristate_toggled_without_legacy_value() {
+        let rect = Rect::new(0.0, 0.0, 140.0, 24.0);
+        let mixed = emit_checkbox(
+            1,
+            &CheckboxDesc::new(rect, "Select all").with_state(CheckState::Indeterminate),
+            ControlState::default(),
+            &[],
+            &[],
+            CheckboxTokens::standard(),
+        );
+        let a11y = mixed.a11y.expect("checkbox a11y");
+        assert_eq!(a11y.role, Role::CheckBox);
+        assert_eq!(a11y.toggled, Some(Toggled::Mixed));
+        assert!(a11y.value.is_empty());
+        assert!(!a11y.selected);
     }
 }

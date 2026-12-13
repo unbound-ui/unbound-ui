@@ -323,7 +323,12 @@ pub fn emit_radio(
             })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::RadioButton, desc.label.clone(), desc.rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Radio option".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::RadioButton, a11y_label, desc.rect)
         .clickable()
         .disabled(state.disabled);
     a11y.selected = desc.selected;

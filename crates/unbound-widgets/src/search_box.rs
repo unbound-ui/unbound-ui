@@ -10,8 +10,8 @@
 //! * [`emit_search_box`] 发射顶部搜索栏、窄宽折叠按钮、幽灵补全、校验告警条与
 //!   `OverlaySurface::popover` 锚定虚拟化列表（显式声明 `ScrollPersistence::Ephemeral`）。
 
-use accesskit::Role;
-use unbound_a11y::A11yNode;
+use accesskit::{Live, Role};
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
     CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, Shape, TextInputMode,
@@ -1822,10 +1822,21 @@ where
                 .with_disabled(control.disabled)
                 .with_z(desc.z.saturating_add(1)),
         )];
-        let mut a11y = A11yNode::new(Role::ComboBox, desc.label.clone(), desc.rect)
+        let search_label = if desc.label.is_empty() {
+            "Search".to_owned()
+        } else {
+            desc.label.clone()
+        };
+        let mut a11y = A11yNode::new(Role::ComboBox, search_label, desc.rect)
             .clickable()
-            .disabled(control.disabled);
-        a11y.expanded = Some(false);
+            .disabled(control.disabled)
+            .expanded(false);
+        if !desc.placeholder.is_empty() {
+            a11y = a11y.with_placeholder(desc.placeholder.clone());
+        }
+        a11y.actions.insert(A11yAction::Expand);
+        a11y.actions.insert(A11yAction::Collapse);
+        a11y.actions.insert(A11yAction::SetValue);
         let mut collapsed_out = WidgetOutput {
             primitives,
             icons,
@@ -1882,11 +1893,25 @@ where
     );
 
     // 将主无障碍角色升级为 Role::ComboBox 并附带展开状态。
-    let mut combo_a11y = A11yNode::new(Role::ComboBox, desc.label.clone(), desc.rect)
+    let search_label = if desc.label.is_empty() {
+        "Search".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut combo_a11y = A11yNode::new(Role::ComboBox, search_label, desc.rect)
         .clickable()
-        .disabled(control.disabled);
-    combo_a11y.value = state.edit.text().to_owned();
-    combo_a11y.expanded = Some(state.open);
+        .disabled(control.disabled)
+        .expanded(state.open)
+        .with_value(state.edit.text().to_owned());
+    if !desc.placeholder.is_empty() {
+        combo_a11y = combo_a11y.with_placeholder(desc.placeholder.clone());
+    }
+    if let Some(hl) = state.highlighted_index {
+        combo_a11y = combo_a11y.with_active_descendant(search_box_row_node(node, hl));
+    }
+    combo_a11y.actions.insert(A11yAction::Expand);
+    combo_a11y.actions.insert(A11yAction::Collapse);
+    combo_a11y.actions.insert(A11yAction::SetValue);
     out.a11y = Some(combo_a11y);
 
     // 左侧放大镜图标。
@@ -1979,8 +2004,10 @@ where
             );
         }
         let alert_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5342_0004;
-        out.sub_a11y
-            .push((alert_key, A11yNode::new(Role::Alert, err_msg, banner_rect)));
+        out.sub_a11y.push((
+            alert_key,
+            A11yNode::new(Role::Alert, err_msg, banner_rect).with_live(Live::Assertive),
+        ));
     }
 
     // 仅 DropdownSuggest 且展开时发射锚定浮层。
@@ -2210,9 +2237,15 @@ fn emit_dropdown_overlay<F>(
         }
 
         let row_key = search_box_row_node(node, idx);
-        let mut row_a11y = A11yNode::new(Role::ListItem, entry.item.title.clone(), row_rect)
+        let row_label = if entry.item.title.is_empty() {
+            format!("Suggestion {}", idx + 1)
+        } else {
+            entry.item.title.clone()
+        };
+        let mut row_a11y = A11yNode::new(Role::ListItem, row_label, row_rect)
             .clickable()
-            .disabled(entry.item.disabled);
+            .disabled(entry.item.disabled)
+            .with_position_in_set(idx + 1, resolved.len());
         row_a11y.selected = state.is_selected(&entry.item.id);
         overlay.with_sub_control(
             row_key,
@@ -2287,8 +2320,17 @@ fn emit_dropdown_overlay<F>(
         state.dropdown_shortcut_popover.close();
     }
 
-    let mut list_a11y = A11yNode::new(Role::ListBox, desc.label.clone(), popup_rect);
-    list_a11y.expanded = Some(true);
+    let list_label = if desc.label.is_empty() {
+        "Search suggestions".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut list_a11y = A11yNode::new(Role::ListBox, list_label, popup_rect)
+        .expanded(true)
+        .with_size_of_set(resolved.len());
+    if let Some(hl) = state.highlighted_index.filter(|&i| i < resolved.len()) {
+        list_a11y = list_a11y.with_active_descendant(search_box_row_node(node, hl));
+    }
     overlay.a11y.push((overlay_key, list_a11y));
     out.overlays.insert(overlay_insert_idx, overlay);
 }

@@ -6,7 +6,7 @@
 //! `Enter` 确认提交，`Escape` 关闭，弹出列表使用与其他浮层相同的锚定定位助手，因此绝不会超出视口。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{
     CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, Shape, TextInputMode,
 };
@@ -616,13 +616,28 @@ pub fn emit_combobox_trigger(
             })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::ComboBox, desc.label.clone(), rect)
-        .clickable()
-        .disabled(control.disabled);
-    a11y.value = state.display_text(desc);
-    a11y.expanded = Some(state.open);
-
     let effective_disabled = control.disabled || desc.disabled;
+    let combo_label = if desc.label.is_empty() {
+        if desc.placeholder.is_empty() {
+            "Combo box".to_owned()
+        } else {
+            desc.placeholder.clone()
+        }
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::ComboBox, combo_label, rect)
+        .clickable()
+        .disabled(effective_disabled)
+        .expanded(state.open)
+        .with_value(state.display_text(desc))
+        .with_size_of_set(state.filtered.len());
+    if !desc.placeholder.is_empty() {
+        a11y = a11y.with_placeholder(desc.placeholder.clone());
+    }
+    a11y.actions.insert(A11yAction::Expand);
+    a11y.actions.insert(A11yAction::Collapse);
+    a11y.actions.insert(A11yAction::SetValue);
     let edit_mode = if !effective_disabled && state.open {
         TextInputMode::active_with_cursor_area(
             true,
@@ -738,10 +753,38 @@ pub fn emit_combobox_popup(
         &mut overlay.payloads,
     );
 
-    let mut a11y = A11yNode::new(Role::ListBox, desc.label.clone(), popup);
-    a11y.value = state.display_text(desc);
-    a11y.expanded = Some(state.open);
+    let popup_label = if desc.label.is_empty() {
+        "Options".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::ListBox, popup_label, popup)
+        .with_value(state.display_text(desc))
+        .expanded(state.open)
+        .with_size_of_set(state.filtered.len());
+    if let Some(hl) = state.highlighted {
+        a11y = a11y.with_active_descendant(overlay_key ^ 0x4F50_5400 ^ (hl as u64));
+    }
     overlay.a11y.push((overlay_key, a11y));
+    let total_filtered = state.filtered.len();
+    for pos in first_visible..last_visible {
+        let index = state.filtered[pos];
+        let item = &desc.items[index];
+        let y = list_viewport.origin.y + pos as f32 * COMBO_ROW - scroll_y;
+        let item_rect = Rect::new(list_viewport.origin.x, y, list_viewport.size.x, COMBO_ROW);
+        let item_key = overlay_key ^ 0x4F50_5400 ^ (index as u64);
+        let item_label = if item.label.is_empty() {
+            format!("Option {}", pos + 1)
+        } else {
+            item.label.clone()
+        };
+        let item_a11y = A11yNode::new(Role::ListBoxOption, item_label, item_rect)
+            .clickable()
+            .disabled(item.disabled)
+            .selected(state.highlighted == Some(index))
+            .with_position_in_set(pos + 1, total_filtered);
+        overlay.a11y.push((item_key, item_a11y));
+    }
     let mut out = WidgetOutput::default();
     if total_content_height > list_viewport.height() {
         out.scroll_areas.push(

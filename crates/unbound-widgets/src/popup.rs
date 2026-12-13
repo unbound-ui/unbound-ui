@@ -189,7 +189,19 @@ pub fn emit_popup_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Dialog, desc.title.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(
+            A11yNode::new(
+                Role::Dialog,
+                if desc.title.is_empty() {
+                    "Popup".to_owned()
+                } else {
+                    desc.title.clone()
+                },
+                desc.rect,
+            )
+            .with_modal(true)
+            .disabled(disabled),
+        ),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

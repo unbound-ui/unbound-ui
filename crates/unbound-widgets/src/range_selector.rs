@@ -4,7 +4,7 @@
 //! 构成固定图元结构，外加焦点环。拇指位置由低频 / 高频两个端点归一化得到，端点顺序在构造时即被夹紧。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -232,11 +232,23 @@ pub fn emit_range_selector(
                 .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(
-            A11yNode::new(Role::Slider, desc.label.clone(), rect)
+        a11y: Some({
+            let a11y_label = if desc.label.is_empty() {
+                "Range".to_owned()
+            } else {
+                desc.label.clone()
+            };
+            let mut node = A11yNode::new(Role::Slider, a11y_label, rect)
                 .clickable()
-                .disabled(disabled),
-        ),
+                .disabled(disabled)
+                .with_value(format!("{:.1} - {:.1}", desc.low, desc.high))
+                .with_numeric_value(f64::from(desc.low))
+                .with_numeric_range(f64::from(desc.min), f64::from(desc.max), None);
+            node.actions.insert(A11yAction::Increment);
+            node.actions.insert(A11yAction::Decrement);
+            node.actions.insert(A11yAction::SetValue);
+            node
+        }),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

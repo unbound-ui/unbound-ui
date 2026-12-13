@@ -1,6 +1,6 @@
 //! Spinner 与 LoadingOverlay 局部加载指示器及锁定遮罩。
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::Rect;
@@ -98,7 +98,14 @@ pub fn emit_spinner(desc: &SpinnerDesc, state: ControlState) -> WidgetOutput {
         &mut payloads,
     );
 
-    let a11y = A11yNode::new(Role::ProgressIndicator, desc.label.clone(), desc.rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Loading".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let a11y = A11yNode::new(Role::ProgressIndicator, a11y_label, desc.rect)
+        .with_value("Loading")
+        .with_live(Live::Polite)
         .disabled(state.disabled);
 
     WidgetOutput {
@@ -138,7 +145,14 @@ pub fn emit_loading_overlay(desc: &LoadingOverlayDesc, state: ControlState) -> W
         primitives.push(p);
     }
 
-    let a11y = A11yNode::new(Role::ProgressIndicator, desc.label.clone(), desc.rect)
+    let a11y_label = if desc.label.is_empty() {
+        "Loading".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let a11y = A11yNode::new(Role::ProgressIndicator, a11y_label, desc.rect)
+        .with_value(if desc.active { "Loading" } else { "Idle" })
+        .with_live(Live::Polite)
         .disabled(state.disabled);
 
     WidgetOutput {
