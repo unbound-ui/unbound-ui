@@ -29,6 +29,7 @@ description: >-
 | 设计/改造设置页、设置卡片、应用/扩展列表或更新页 | 技能 **`win11-settings-design`** | 设置页唯一像素级真源（直接转交，不重复复写） |
 | 决定图标是否上色、选单色/双色/多色或 `unbound-icons` API | `<unbound-ui-root>/docs/icon-style-guide.md` | T0–T4 五层图标色彩决策矩阵真源 |
 | 为滚动区或视图接入跨重启状态持久化与延迟水合 | `<unbound-ui-root>/docs/persistence-guide.md` | `ScrollPersistence` 与水合票据真源 |
+| 为多标签/导航切页接入方向自适应转场、保活与防闪烁加载态 | `<unbound-ui-root>/docs/adr/0107-content-transition-host-scoped-freeze-and-loading-gate.md` | 内容切换宿主、`ScopedFreeze` 与加载门控真源 |
 | 在框架内新建/改造控件、对齐 WinUI 3 24 态或能力门禁 | 技能 **`fluent-control-design`** | 框架造控件与编译期门禁真源（非下游组装） |
 
 ## 组装红线（所有档位通用）

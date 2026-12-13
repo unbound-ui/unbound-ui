@@ -1,6 +1,7 @@
 //! `status_media_and_scrolling` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use unbound_anim::MotionPolicy;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
@@ -10,12 +11,15 @@ use unbound_widgets::{
     AlertDesc, AnimatedIconDesc, AnimatedVisualPlayerDesc, AnnotatedScrollBarDesc, AvatarDesc,
     AvatarGroupDesc, BadgeDesc, BadgeVariant, BannerDesc, BitmapIconDesc, CameraPreviewDesc,
     CaptureElementDesc, ImageCropperDesc, ImageDesc, ImageExDesc, ImageIconDesc,
-    LoadingOverlayDesc, LottieVisualSourceDesc, MapControlDesc, MarqueeTextDesc,
+    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc,
+    LoadingPlaceholder, LoadingRevealMode, LottieVisualSourceDesc, MapControlDesc,
+    MarqueeTextDesc,
     MediaPlayerElementDesc, MediaTransportControlsDesc, MediaTransportControlsState,
     MediaTransportLayout, ObjectFit, ParallaxViewDesc, PathIconDesc, Presence, ProgressDesc,
     ProgressState, RadialGaugeDesc, RadialGradientBrushDesc, RefreshContainerDesc, RivePlayerDesc,
     ScrollBarVisibility, ScrollPresenterDesc, ScrollState, ScrollViewDesc, ScrollViewerDesc,
-    Severity, ShieldDesc, SkeletonDesc, SkeletonState, SpinnerDesc, SymbolIconDesc,
+    Severity, ShieldDesc, SkeletonBlockSpec, SkeletonPreset, SkeletonState, SpinnerDesc,
+    SpinnerState, SymbolIconDesc,
     TaskActivityItem, TaskHudDesc, TaskStatus, TileControlDesc, WebView2Desc, WidgetCatalogId,
     WidgetOutput, emit_alert, emit_animated_icon, emit_animated_visual_player_with_shaper,
     emit_annotated_scroll_bar, emit_avatar, emit_avatar_group, emit_badge, emit_banner,
@@ -26,7 +30,7 @@ use unbound_widgets::{
     emit_media_transport_controls, emit_parallax_view_with_shaper, emit_path_icon, emit_progress,
     emit_radial_gauge, emit_radial_gradient_brush_with_shaper, emit_refresh_container,
     emit_rive_player_with_shaper, emit_scroll_presenter_with_shaper, emit_scroll_view,
-    emit_scroll_viewer_with_shaper, emit_shield_with_shaper, emit_skeleton, emit_spinner,
+    emit_scroll_viewer_with_shaper, emit_shield_with_shaper, emit_spinner,
     emit_symbol_icon_with_shaper, emit_task_hud, emit_tile_control_with_shaper,
     emit_web_view_2_with_shaper,
 };
@@ -47,6 +51,7 @@ const KNOBS_PROGRESS_RING: &[KnobSpec] = &[
     KnobSpec::slider("Phase", 0.0, 100.0, 5.0, 25.0, "%"),
     KnobSpec::slider("Size", 20.0, 64.0, 4.0, 40.0, "px"),
     KnobSpec::toggle("Disabled", false),
+    KnobSpec::toggle("ReducedMotion", false),
 ];
 
 const KNOBS_LOADING_OVERLAY: &[KnobSpec] = &[
@@ -89,6 +94,25 @@ const KNOBS_INFO_BADGE: &[KnobSpec] = &[
 const KNOBS_SKELETON: &[KnobSpec] = &[
     KnobSpec::toggle("Animated", true),
     KnobSpec::slider("Shimmer Phase", 0.0, 100.0, 5.0, 30.0, "%"),
+    KnobSpec::segmented(
+        "Preset",
+        &[
+            "List",
+            "CardGrid",
+            "SettingsCards",
+            "DetailSplit",
+            "TextBlock",
+            "Custom",
+            "SpinnerFallback",
+        ],
+        0,
+    ),
+    KnobSpec::segmented(
+        "GatePhase",
+        &["Visible", "PendingDelay", "Revealing", "Ready"],
+        0,
+    ),
+    KnobSpec::toggle("ReducedMotion", false),
 ];
 
 const KNOBS_RADIAL_GAUGE: &[KnobSpec] = &[
@@ -359,10 +383,11 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_badge(&desc, &glyphs);",
         ),
         WidgetCatalogId::Skeleton => Some(
-            "let desc = SkeletonDesc::new(rect).with_radius(4.0).animated();\n\
-             let mut sk_state = SkeletonState::new();\n\
-             sk_state.set_phase(0.3);\n\
-             let output = emit_skeleton(&desc, &sk_state);",
+            "let mut gate = LoadingGateState::loading(LoadingGateConfig::default());\n\
+             gate.tick(0.30, MotionPolicy::normal());\n\
+             let placeholder = LoadingPlaceholder::new(rect)\n\
+                 .with_preset(SkeletonPreset::settings_cards(3));\n\
+             let output = placeholder.render_for_gate(&gate, MotionPolicy::normal());",
         ),
         WidgetCatalogId::RadialGauge => Some(
             "let desc = RadialGaugeDesc::new(rect).value_norm(0.65);\n\
@@ -633,6 +658,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .knob(1)
                 .clamp(20.0, stage.size.x.min(stage.size.y - 36.0).max(20.0));
             let disabled = ctx.knob_on(2);
+            let reduced_motion = ctx.knob_on(3);
+            let policy = if reduced_motion {
+                MotionPolicy::reduced()
+            } else {
+                MotionPolicy::normal()
+            };
+            let mut spinner_state = SpinnerState::new();
+            spinner_state.set_phase(phase);
+            let ticking = spinner_state.tick_with_policy(0.0, !disabled, policy);
             let state = ctx.canvas.control_state(node, disabled, false);
             let ring_r = Rect::new(
                 o.x + (stage.size.x - size) * 0.5,
@@ -640,9 +674,20 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 size,
                 size,
             );
-            let desc = SpinnerDesc::new(ring_r, phase);
+            let desc = SpinnerDesc::new(ring_r, spinner_state.phase());
             let mut out = emit_spinner(&desc, state);
-            let caption = format!("Phase {:.0}%  ·  {}px", phase * 100.0, size.round() as u32);
+            let motion_tag = if reduced_motion {
+                "ReducedMotion"
+            } else if ticking {
+                "Active"
+            } else {
+                "Arc"
+            };
+            let caption = format!(
+                "Phase {:.0}%  ·  {}px  ·  {motion_tag}",
+                phase * 100.0,
+                size.round() as u32
+            );
             let cap_r = Rect::new(o.x, ring_r.max().y + 12.0, stage.size.x, 18.0);
             let (cap_g, _) =
                 ctx.canvas
@@ -978,33 +1023,185 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         WidgetCatalogId::Skeleton => {
             let animated = ctx.knob_on(0);
             let phase = (ctx.knob(1) / 100.0).clamp(0.0, 1.0);
-            let mut sk_state = SkeletonState::new();
-            sk_state.set_phase(phase);
-            let card_w = stage.size.x.min(440.0);
-            let card_h = 176.0_f32.min(stage.size.y);
-            let cx = o.x + (stage.size.x - card_w) * 0.5;
-            let cy = o.y + (stage.size.y - card_h) * 0.5;
-            let text_w = (card_w - 56.0).max(40.0);
-            let mut blocks = vec![
-                SkeletonDesc::new(Rect::new(cx, cy, 44.0, 44.0)).with_radius(22.0),
-                SkeletonDesc::new(Rect::new(cx + 56.0, cy + 4.0, text_w * 0.52, 14.0))
-                    .with_radius(4.0),
-                SkeletonDesc::new(Rect::new(cx + 56.0, cy + 26.0, text_w * 0.80, 12.0))
-                    .with_radius(4.0),
-                SkeletonDesc::new(Rect::new(cx, cy + 56.0, card_w, 72.0)).with_radius(8.0),
-                SkeletonDesc::new(Rect::new(cx, cy + 140.0, card_w * 0.92, 12.0)).with_radius(4.0),
-                SkeletonDesc::new(Rect::new(cx, cy + 160.0, card_w * 0.64, 12.0)).with_radius(4.0),
-            ];
-            if animated {
-                for b in &mut blocks {
-                    *b = (*b).animated();
+            let preset_idx = seg_idx(ctx, 2) % 7;
+            let gate_idx = seg_idx(ctx, 3) % 4;
+            let reduced_motion = ctx.knob_on(4);
+            let policy = if reduced_motion {
+                MotionPolicy::reduced()
+            } else {
+                MotionPolicy::normal()
+            };
+
+            let preview_w = stage.size.x.min(480.0);
+            let preview_h = (stage.size.y - 28.0).clamp(96.0, 224.0);
+            let preview_r = Rect::new(
+                o.x + (stage.size.x - preview_w) * 0.5,
+                o.y + ((stage.size.y - 24.0 - preview_h) * 0.5).max(0.0),
+                preview_w,
+                preview_h,
+            );
+
+            // 覆盖全部 6 种结构化骨架预设与无预设解析矢量 Spinner 默认回退。
+            let (preset, preset_label): (Option<SkeletonPreset>, &str) = match preset_idx {
+                0 => (Some(SkeletonPreset::list(3)), "List"),
+                1 => (Some(SkeletonPreset::card_grid(3, 3)), "CardGrid"),
+                2 => (Some(SkeletonPreset::settings_cards(3)), "SettingsCards"),
+                3 => (Some(SkeletonPreset::detail_split()), "DetailSplit"),
+                4 => (Some(SkeletonPreset::text_block(5)), "TextBlock"),
+                5 => (
+                    Some(SkeletonPreset::custom(vec![
+                        SkeletonBlockSpec::new(Rect::new(0.0, 0.0, 44.0, 44.0)).with_radius(22.0),
+                        SkeletonBlockSpec::new(Rect::new(
+                            56.0,
+                            4.0,
+                            (preview_w - 56.0).max(40.0) * 0.52,
+                            14.0,
+                        )),
+                        SkeletonBlockSpec::new(Rect::new(
+                            56.0,
+                            26.0,
+                            (preview_w - 56.0).max(40.0) * 0.78,
+                            12.0,
+                        )),
+                        SkeletonBlockSpec::new(Rect::new(0.0, 56.0, preview_w, 72.0))
+                            .with_radius(8.0),
+                    ])),
+                    "Custom",
+                ),
+                _ => (None, "SpinnerFallback"),
+            };
+
+            // 通过真实 LoadingGateState 状态机演练延迟防闪、显现、就绪衔接与完全就绪。
+            let gate_cfg = LoadingGateConfig::default().with_reveal_mode(LoadingRevealMode::Entrance);
+            let mut gate = LoadingGateState::loading(gate_cfg);
+            match gate_idx {
+                1 => {
+                    // PendingDelay：仍在 250ms 延迟窗内，尚未展示占位符以防瞬闪。
+                    let _ = gate.tick(0.10, policy);
+                }
+                2 => {
+                    // Revealing：满足最短停留后标记就绪，推进半程衔接过渡。
+                    let _ = gate.tick(0.50, policy);
+                    gate.set_loading_with_policy(false, policy);
+                    let _ = gate.tick(0.08, policy);
+                }
+                3 => {
+                    // Ready：加载完成并完全收敛至真实内容。
+                    let _ = gate.tick(0.50, policy);
+                    gate.set_loading_with_policy(false, policy);
+                    let _ = gate.tick(1.0, policy);
+                }
+                _ => {
+                    // Visible：超过 250ms 延迟阈值，进入占位符稳定展示期。
+                    let _ = gate.tick(0.30, policy);
                 }
             }
-            let mut out = emit_skeleton(&blocks[0], &sk_state);
-            for b in &blocks[1..] {
-                out.primitives
-                    .extend(emit_skeleton(b, &sk_state).primitives);
+
+            let mut sk_state = SkeletonState::new();
+            sk_state.set_phase(phase);
+            let mut sp_state = SpinnerState::new();
+            sp_state.set_phase(phase);
+
+            let mut out = WidgetOutput::default();
+            // 真实内容就绪（Revealing / Ready）时按门控不透明度与微升位移绘制内容卡片。
+            if gate.content_ready() {
+                let offset_y = gate.content_offset_y(policy);
+                let content_alpha = gate.content_opacity();
+                let ready_r = Rect::new(
+                    preview_r.origin.x,
+                    preview_r.origin.y + offset_y,
+                    preview_r.width(),
+                    (preview_r.height() - offset_y).max(40.0),
+                );
+                let mut card = outlined(
+                    ready_r,
+                    8.0,
+                    Token::CARD_BG,
+                    Token::CARD_BORDER,
+                    1.0,
+                    0.0,
+                    380,
+                );
+                card.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(card.depth_u16(), content_alpha);
+                out.primitives.push(card);
+                let title_r = Rect::new(
+                    ready_r.origin.x + 16.0,
+                    ready_r.origin.y + 18.0,
+                    (ready_r.width() - 32.0).max(40.0),
+                    20.0,
+                );
+                let (title_g, _) = ctx.canvas.layout_text(
+                    "Async Content Ready",
+                    title_r,
+                    14.0,
+                    AlignX::Start,
+                    AlignY::Center,
+                );
+                push_glyphs(
+                    &title_g,
+                    Token::TEXT_PRIMARY,
+                    382,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+                let body_r = Rect::new(
+                    ready_r.origin.x + 16.0,
+                    ready_r.origin.y + 44.0,
+                    (ready_r.width() - 32.0).max(40.0),
+                    20.0,
+                );
+                let (body_g, _) = ctx.canvas.layout_text(
+                    "ScrollPersistence ticket released via LoadingGateState::content_ready()",
+                    body_r,
+                    11.5,
+                    AlignX::Start,
+                    AlignY::Center,
+                );
+                push_glyphs(
+                    &body_g,
+                    Token::TEXT_SECONDARY,
+                    382,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
             }
+
+            // 占位符阶段（Visible / Revealing）通过统一 LoadingPlaceholder 发射骨架或 Spinner 回退。
+            if gate.show_placeholder() {
+                let ph = LoadingPlaceholder::new(preview_r)
+                    .with_optional_preset(preset)
+                    .with_animated(animated)
+                    .with_opacity(gate.placeholder_opacity())
+                    .with_label("Loading workspace preview");
+                let ph_out = ph.render(&sk_state, &sp_state, gate.is_busy(), policy);
+                out.primitives.extend(ph_out.primitives);
+                out.payloads.extend(ph_out.payloads);
+                out.a11y = ph_out.a11y;
+            }
+
+            let phase_name = match gate.phase() {
+                LoadingGatePhase::PendingDelay => "PendingDelay",
+                LoadingGatePhase::Visible => "Visible",
+                LoadingGatePhase::Revealing => "Revealing",
+                LoadingGatePhase::Ready => "Ready",
+            };
+            let caption = format!(
+                "{preset_label}  ·  {phase_name}  ·  ready={}  ·  ph={:.0}%",
+                gate.content_ready(),
+                gate.placeholder_opacity() * 100.0
+            );
+            let cap_r = Rect::new(o.x, preview_r.max().y + 6.0, stage.size.x, 18.0);
+            let (cap_g, _) =
+                ctx.canvas
+                    .layout_text(&caption, cap_r, 11.0, AlignX::Center, AlignY::Center);
+            push_glyphs(
+                &cap_g,
+                Token::TEXT_SECONDARY,
+                420,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
             out
         }
         WidgetCatalogId::RadialGauge => {
