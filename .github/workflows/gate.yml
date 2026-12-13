@@ -155,6 +155,9 @@ jobs:
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_integration_test_layout.py
 
+      - name: 校验设计指南与控件目录同步门禁
+        run: python3 scripts/check_design_guide_sync.py
+
       - name: 校验文案语言
         run: |
           set +e

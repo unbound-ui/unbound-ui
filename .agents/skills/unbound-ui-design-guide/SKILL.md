@@ -1,0 +1,40 @@
+---
+name: unbound-ui-design-guide
+description: >-
+  面向下游桌面应用的 unbound-ui 界面组装与「何时用什么（When-to-Use）」设计决策总入口。当在业务应用中规划页面骨架、选择密度档位（Compact / Balanced / Spacious）、按交互意图从目录控件中选型或核对材质与间距时触发。不用于框架内部造控件与 24 态门禁（见 fluent-control-design），也不替代设置页像素级契约（见 win11-settings-design）。
+---
+
+# unbound-ui 下游设计决策指南（When-to-Use）
+
+本技能是下游应用消费 `unbound-ui` 时的**组装与选型总路由**。严禁一次性全量加载所有文档——先定密度档位，再按当前任务场景**只读 1–2 个分片**。
+
+> **跨目录路径约定**：当本技能以符号链接/联接投影到下游仓 `.agents/skills/unbound-ui-design-guide/` 时，相对链接仅用于本目录内分片；指向框架仓库根目录的单点文档统一以 `<unbound-ui-root>/...` 标出（在 `unbound-ui` 本仓为 `.`，在下游应用仓通常为 `submodules/unbound-ui`）。
+
+## 第一步：先定密度档位（Density Profile）
+
+所有应用共享同一套 Fluent 2 视觉基因（圆角 `4px`/`8px`、语义 Token、无硬编码 RGB、T0–T4 图标克制分层），但间距、控件高度与材质层级必须按应用定位落入三档之一：
+
+| 档位 | 适用应用形态 | 间距阶梯 | 控件高度 | 材质层级 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Compact** | 工程/图形调试器、日志检视器、高频属性工具 | `4px` 微距（组内 `4px` / 节间 `8–12px`） | `24–28px` | 全纯色低噪（`Solid`），禁用大面积透明材质 |
+| **Balanced** | 文件/媒体/3D 多窗格工作台、创作型主界面 | `4 / 8px` 步距（组内 `4–8px` / 节间 `12–16px`） | `28–32px` | 顶栏/壳层 `Mica` + 主内容区纯色，浮层 `Acrylic` |
+| **Spacious** | 轻量独立工具、向导页、设置与偏好页 | `8 / 16px` 呼吸距（节间 `16–32px`） | `32px`（卡片 `69–70px`） | `Mica` / `MicaAlt` 壳层 + 卡片流 |
+
+## 第二步：按场景路由（单次任务仅读 1–2 片）
+
+| 你正在做什么 | 必读目标（仅读对应条目） | 说明 |
+| :--- | :--- | :--- |
+| 规划页面骨架、间距、圆角、材质层级或验证三档密度 | [density-and-layout.md](references/density-and-layout.md) | 共享基因 + 三档像素步距与页面骨架 |
+| 按交互意图挑选控件，或纠结近似控件选哪一个 | [control-selection.md](references/control-selection.md) | 交互意图决策树、分类索引与近似控件对比 |
+| 设计/改造设置页、设置卡片、应用/扩展列表或更新页 | 技能 **`win11-settings-design`** | 设置页唯一像素级真源（直接转交，不重复复写） |
+| 决定图标是否上色、选单色/双色/多色或 `unbound-icons` API | `<unbound-ui-root>/docs/icon-style-guide.md` | T0–T4 五层图标色彩决策矩阵真源 |
+| 为滚动区或视图接入跨重启状态持久化与延迟水合 | `<unbound-ui-root>/docs/persistence-guide.md` | `ScrollPersistence` 与水合票据真源 |
+| 在框架内新建/改造控件、对齐 WinUI 3 24 态或能力门禁 | 技能 **`fluent-control-design`** | 框架造控件与编译期门禁真源（非下游组装） |
+
+## 组装红线（所有档位通用）
+
+1. **禁止硬编码 RGB**：颜色一律走 `unbound_theme::Token` / 语义令牌，确保浅色、深色、高对比度三主题零适配成本。
+2. **禁止裸拼设置页**：设置项统一使用 `SettingsCard` / `SettingsExpander` 语义容器族，并遵守 `win11-settings-design` 像素契约。
+3. **默认单色图标，内容优先**：工具栏、菜单、HUD 与常规列表行默认 T0 单色（或 T1 主题双色），把彩色留给真实媒体缩略图、T3 实体对象与 T4 顶层导航/品牌。
+4. **溢出与持久化显式声明**：可滚动区域显式区分 `ScrollPersistence::Persist` 与 `Ephemeral`，避免无意图落盘或丢失用户浏览位置。
+5. **不打断连续工作流**：非破坏性状态提示用 `InfoBar` / `TaskHud` / `TeachingTip`，仅在需要阻断确认时使用 `ContentDialog`。
