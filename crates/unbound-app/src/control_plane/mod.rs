@@ -1004,7 +1004,7 @@ pub fn run_headless_control_host_with_hooks<A: Application>(
         if runtime
             .drain_window_commands()
             .iter()
-            .any(|cmd| matches!(cmd, crate::WindowCommand::Close))
+            .any(|cmd| matches!(cmd, crate::WindowCommand::Close | crate::WindowCommand::RequestClose))
         {
             break;
         }
@@ -1223,7 +1223,7 @@ fn run_headless_offscreen_control_host<A: Application>(
             .runtime_mut()
             .drain_window_commands()
             .iter()
-            .any(|cmd| matches!(cmd, crate::WindowCommand::Close))
+            .any(|cmd| matches!(cmd, crate::WindowCommand::Close | crate::WindowCommand::RequestClose))
         {
             break;
         }
