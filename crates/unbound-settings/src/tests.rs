@@ -4772,3 +4772,462 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
         "Reset button must be hidden when show_reset_button is false"
     );
 }
+
+#[test]
+fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
+    use unbound_app::{
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+    };
+    use unbound_math::Vec2;
+    use unbound_widgets::{
+        InputDropdownState, ScrollPersistence, input_dropdown_row_node, input_dropdown_scroll_node,
+    };
+
+    use super::view::{
+        NoopSettingsHooks, SETTINGS_SEARCH_DROPDOWN_KEY, SETTINGS_SEARCH_INPUT_KEY,
+        SettingsActionDecoder, SettingsKeyOutcome, SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_1564_0001;
+
+    struct SearchDropdownApp;
+    impl Application for SearchDropdownApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(SearchDropdownApp, Vec2::new(1280.0, 860.0));
+    let _ = rt.frame(0.0);
+
+    // 聚焦搜索框并输入查询，触发 InputDropdown 浮层渲染（含 Ephemeral 滚动区与行热区）。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "theme".to_owned());
+    let mut vs = rt.state().1.clone();
+    let registry = rt.state().2.clone();
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    rt.state_mut().1 = vs;
+    assert!(rt.state().1.search_dropdown_open);
+    assert_eq!(rt.state().1.search_highlighted_index, Some(0));
+
+    let _ = rt.frame(0.0);
+    let scroll_node = input_dropdown_scroll_node(SETTINGS_SEARCH_DROPDOWN_KEY);
+    assert!(
+        rt.scroll_areas()
+            .iter()
+            .any(|area| area.id == scroll_node && area.persistence == ScrollPersistence::Ephemeral),
+        "InputDropdown overlay list must explicitly register Ephemeral ScrollPersistence (ADR-0062)"
+    );
+    assert!(
+        rt.context()
+            .state_store()
+            .get::<InputDropdownState>(SETTINGS_SEARCH_DROPDOWN_KEY)
+            .is_some(),
+        "SettingsSearchDropdownWidget must store InputDropdownState"
+    );
+
+    // 键盘 ArrowDown / ArrowUp 切换高亮项，Enter 跳转并清空搜索态。
+    let hits = SettingsSearchIndex::search(&registry, "theme", Locale::EnUs, 8);
+    assert!(!hits.is_empty());
+
+    let mut vs = rt.state().1.clone();
+    let down_outcome = SettingsActionDecoder::handle_key_event(
+        AppKey::Down,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        rt.context(),
+        Locale::EnUs,
+    );
+    assert_eq!(down_outcome, SettingsKeyOutcome::Consumed);
+    let expected_after_down = if hits.len() > 1 { 1 } else { 0 };
+    assert_eq!(vs.search_highlighted_index, Some(expected_after_down));
+
+    let up_outcome = SettingsActionDecoder::handle_key_event(
+        AppKey::Up,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        rt.context(),
+        Locale::EnUs,
+    );
+    assert_eq!(up_outcome, SettingsKeyOutcome::Consumed);
+    assert_eq!(vs.search_highlighted_index, Some(0));
+
+    let enter_outcome = SettingsActionDecoder::handle_key_event(
+        AppKey::Enter,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        rt.context(),
+        Locale::EnUs,
+    );
+    assert_eq!(
+        enter_outcome,
+        SettingsKeyOutcome::Event(SettingsEvent::ModuleNavigated {
+            module_id: hits[0].module_id.clone(),
+            subpage_id: hits[0].subpage_id.clone(),
+        })
+    );
+    assert!(vs.search_query.is_empty());
+    assert!(!vs.search_dropdown_open);
+    assert_eq!(
+        rt.context()
+            .text_input_value(SETTINGS_SEARCH_INPUT_KEY)
+            .as_deref(),
+        Some("")
+    );
+
+    // 再次输入查询后按 Esc 清空并收起搜索浮层。
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    assert!(vs.search_dropdown_open);
+    let esc_outcome = SettingsActionDecoder::handle_key_event(
+        AppKey::Escape,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        rt.context(),
+        Locale::EnUs,
+    );
+    assert_eq!(esc_outcome, SettingsKeyOutcome::Consumed);
+    assert!(vs.search_query.is_empty());
+    assert!(!vs.search_dropdown_open);
+    assert_eq!(
+        rt.context()
+            .text_input_value(SETTINGS_SEARCH_INPUT_KEY)
+            .as_deref(),
+        Some("")
+    );
+
+    // 验证点击 InputDropdown 行节点键（input_dropdown_row_node）也可直接解码跳转并回写清空输入框。
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    let row0_key = input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, 0);
+    let settings_state = rt.state().0.clone();
+    let decoded = SettingsActionDecoder::decode_with_locale(
+        row0_key,
+        &settings_state,
+        &mut vs,
+        &registry,
+        Locale::EnUs,
+    );
+    assert!(matches!(
+        decoded,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+            ..
+        })
+    ));
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    assert!(vs.search_query.is_empty());
+    assert_eq!(
+        rt.context()
+            .text_input_value(SETTINGS_SEARCH_INPUT_KEY)
+            .as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, const_fnv1a_hash,
+    };
+    use unbound_math::Vec2;
+    use unbound_widgets::{PersistKey, ScrollPersistence};
+
+    use super::event::FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY;
+    use super::view::{
+        NoopSettingsHooks, SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
+        SettingsActionDecoder, SettingsSearchResultMode, SettingsViewConfig, encode_action_key,
+        render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_1564_0002;
+    const KIND_SEARCH_HIT: u16 = 0x0002;
+
+    let default_cfg = SettingsViewConfig::default();
+    assert_eq!(
+        default_cfg.search_result_mode,
+        SettingsSearchResultMode::DropdownOnly
+    );
+    assert_eq!(
+        default_cfg.search_results_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY))
+    );
+    let prefixed_cfg = SettingsViewConfig::default()
+        .with_scroll_persist_prefix(Some("custom_host"))
+        .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage);
+    assert_eq!(
+        prefixed_cfg.search_results_scroll_persistence(),
+        ScrollPersistence::Persist(PersistKey::new(format!(
+            "custom_host.{FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY}"
+        )))
+    );
+
+    struct FullPageSearchApp;
+    impl Application for FullPageSearchApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs)
+                .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
+                .with_scroll_persist_prefix(Some("custom_host"));
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(FullPageSearchApp, Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY)
+            .is_none(),
+        "Hit-count badge must stay hidden when query is empty"
+    );
+
+    // 输入非空查询：右侧切换全页搜索结果列表，侧栏展示命中计数徽标，且全页滚动区声明 Persist。
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
+    let mut vs = rt.state().1.clone();
+    let registry = rt.state().2.clone();
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    rt.state_mut().1 = vs;
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY)
+            .is_some(),
+        "DropdownAndFullPage mode must display sidebar hit-count badge for non-empty query"
+    );
+    let expected_scroll_key = format!("custom_host.{FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY}");
+    let expected_scroll_id = const_fnv1a_hash(&expected_scroll_key, 0, 0);
+    assert!(
+        rt.scroll_areas().iter().any(|area| {
+            area.id == expected_scroll_id
+                && area.persistence
+                    == ScrollPersistence::Persist(PersistKey::new(expected_scroll_key.clone()))
+        }),
+        "Full-page search results must register explicit Persist ScrollPersistence (ADR-0062)"
+    );
+    let first_card_key = encode_action_key(KIND_SEARCH_HIT, 0);
+    assert!(
+        rt.widget_rect(first_card_key).is_some(),
+        "Full-page search results must render clickable hit cards"
+    );
+
+    // 点击全页搜索结果卡：跳转至 Network 模块并清空/收起搜索态，右侧恢复模块视图。
+    let settings_state = rt.state().0.clone();
+    let mut vs = rt.state().1.clone();
+    let ev = SettingsActionDecoder::decode_with_locale(
+        first_card_key,
+        &settings_state,
+        &mut vs,
+        &registry,
+        Locale::EnUs,
+    );
+    assert!(matches!(
+        ev,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+            ..
+        })
+    ));
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    rt.state_mut().1 = vs;
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(rt.state().1.search_query.is_empty());
+    assert!(
+        rt.widget_rect(SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY)
+            .is_none(),
+        "Clearing search after hit click must hide hit-count badge"
+    );
+}
+
+#[test]
+fn settings_win11_breadcrumb_header_click_and_page_transition_lifecycle() {
+    use unbound_anim::MotionPolicy;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+        win11_breadcrumb_segment_key,
+    };
+    use unbound_math::Vec2;
+
+    use super::view::{
+        SETTINGS_BREADCRUMB_HEADER_KEY, SETTINGS_PAGE_TRANSITION_KEY, SettingsActionDecoder,
+        SettingsRenderHooks, SettingsViewConfig, render_settings_view,
+    };
+
+    const ROOT_KEY: u64 = 0x5E77_1564_0003;
+    const SUBPAGE_BODY_KEY: u64 = 0x5E77_1564_BEEF;
+
+    struct SubpageHooks;
+    impl SettingsRenderHooks for SubpageHooks {
+        fn subpage_title(
+            &self,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+            _locale: Locale,
+        ) -> Option<String> {
+            match subpage_id {
+                "installed" => Some("Installed extensions".to_owned()),
+                "detail" => Some("Extension details".to_owned()),
+                _ => None,
+            }
+        }
+
+        fn render_subpage(
+            &mut self,
+            view: &mut ViewBuilder<'_>,
+            _module_id: &SettingsModuleId,
+            subpage_id: &str,
+        ) -> bool {
+            view.unscoped(|ui| {
+                ui.text_primary(
+                    SUBPAGE_BODY_KEY,
+                    format!("Subpage: {subpage_id}"),
+                    14.0,
+                    400,
+                );
+            });
+            true
+        }
+    }
+
+    struct BreadcrumbApp;
+    impl Application for BreadcrumbApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = SubpageHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(BreadcrumbApp, Vec2::new(1280.0, 860.0));
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_PAGE_TRANSITION_KEY).is_some(),
+        "Settings content pane must mount page_transition_container"
+    );
+    assert!(!rt.state().1.page_transition.is_animating());
+
+    // 钻入两级子页，触发 DrillIn 转场并渲染标准 win11_breadcrumb_header。
+    rt.state_mut().1.push_subpage("installed");
+    assert!(rt.state().1.page_transition.is_animating());
+    let drill_in_tf = rt.state().1.page_transition_transform();
+    assert!(drill_in_tf.active);
+
+    rt.state_mut().1.push_subpage("detail");
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    assert!(
+        rt.widget_rect(SETTINGS_BREADCRUMB_HEADER_KEY).is_some(),
+        "Nested subpage must render standard win11_breadcrumb_header"
+    );
+    let seg0_key = win11_breadcrumb_segment_key(SETTINGS_BREADCRUMB_HEADER_KEY, 0);
+    let seg1_key = win11_breadcrumb_segment_key(SETTINGS_BREADCRUMB_HEADER_KEY, 1);
+    assert!(
+        rt.widget_rect(seg0_key).is_some() && rt.widget_rect(seg1_key).is_some(),
+        "Breadcrumb ancestor segments 0 and 1 must be clickable hit targets"
+    );
+    assert!(
+        rt.widget_rect(SUBPAGE_BODY_KEY).is_some(),
+        "render_subpage hook must take over subpage body rendering"
+    );
+
+    // 点击第 1 段面包屑（"Installed extensions"）：回退至第一层子页并触发 DrillOut 转场。
+    let settings_state = rt.state().0.clone();
+    let registry = rt.state().2.clone();
+    let mut vs = rt.state().1.clone();
+    let ev_seg1 = SettingsActionDecoder::decode_with_locale(
+        seg1_key,
+        &settings_state,
+        &mut vs,
+        &registry,
+        Locale::EnUs,
+    );
+    assert_eq!(
+        ev_seg1,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            subpage_id: Some("installed".to_owned()),
+        })
+    );
+    assert_eq!(vs.subpage_stack, vec!["installed".to_owned()]);
+    assert!(vs.page_transition.is_animating());
+
+    // 点击第 0 段面包屑（模块根标题）：回退至模块顶层并清空子页栈。
+    let ev_seg0 = SettingsActionDecoder::decode_with_locale(
+        seg0_key,
+        &settings_state,
+        &mut vs,
+        &registry,
+        Locale::EnUs,
+    );
+    assert_eq!(
+        ev_seg0,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            subpage_id: None,
+        })
+    );
+    assert!(vs.subpage_stack.is_empty());
+    assert!(vs.page_transition.is_animating());
+
+    // 减弱动效策略下转场单步收敛，零残留重绘。
+    let still_anim = vs.tick_page_transition_with_policy(0.016, MotionPolicy::reduced());
+    assert!(!still_anim);
+    assert!(!vs.page_transition.is_animating());
+    assert!(!vs.page_transition_transform().active);
+}

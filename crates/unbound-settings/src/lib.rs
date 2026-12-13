@@ -19,8 +19,9 @@ mod keyboard_rebound_tests;
 mod tests;
 
 pub use event::{
-    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
-    SettingsViewState, apply_event, apply_settings_to_context,
+    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY,
+    NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsViewState, apply_event,
+    apply_settings_to_context,
 };
 pub use i18n::{LocalizedText, SettingsStrings};
 pub use module::{
@@ -56,10 +57,12 @@ pub use view::{
     MONO_FONT_PRESETS, NARROW_SETTINGS_SIDEBAR_WIDTH, NETWORK_TIMEOUT_PRESETS, NoopSettingsHooks,
     SETTINGS_ACCENT_COLOR_PICKER_KEY, SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY,
     SETTINGS_BG_PICTURE_PICKER_KEY, SETTINGS_BG_SLIDESHOW_PICKER_KEY, SETTINGS_BG_VIDEO_PICKER_KEY,
-    SETTINGS_CORNER_PREVIEW_KEY, SETTINGS_DEVTOOLS_OPEN_KEY, SETTINGS_EXPANDER_CORNER_KEY,
+    SETTINGS_BREADCRUMB_HEADER_KEY, SETTINGS_CORNER_PREVIEW_KEY, SETTINGS_DEVTOOLS_OPEN_KEY,
+    SETTINGS_EXPANDER_CORNER_KEY,
     SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
-    SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY,
-    SETTINGS_PROXY_PORT_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_BACKDROP_KEY,
+    SETTINGS_PAGE_TRANSITION_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_PROXY_BYPASS_INPUT_KEY,
+    SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
+    SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_BACKDROP_KEY,
     SETTINGS_SELECT_BG_BLUR_KEY, SETTINGS_SELECT_CORNER_PRESET_KEY,
     SETTINGS_SELECT_CORNER_SCALE_KEY, SETTINGS_SELECT_DEVTOOLS_POLICY_KEY,
     SETTINGS_SELECT_MIRROR_ROUTING_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
@@ -71,11 +74,12 @@ pub use view::{
     SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
     SETTINGS_THEME_CARD_SYSTEM_KEY, SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
     SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
-    SettingsBadge, SettingsExtensionSlot, SettingsRenderHooks, SettingsSidebarSurface,
-    SettingsViewBuilderExt, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
-    UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb,
-    mirror_rule_section_key, parse_hex_rgb, render_builtin_module_cards,
-    render_builtin_module_cards_with_hooks, render_settings_preview_card, render_settings_view,
-    render_theme_preview_card_selector, settings_mirror_rule_expander_key,
-    settings_prompt_decision_clear_key, settings_prompt_decision_select_key,
+    SettingsBadge, SettingsExtensionSlot, SettingsKeyOutcome, SettingsRenderHooks,
+    SettingsSearchResultMode, SettingsSidebarSurface, SettingsViewBuilderExt, SettingsViewConfig,
+    UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, decode_action_key,
+    encode_action_key, format_hex_rgb, mirror_rule_section_key, parse_hex_rgb,
+    render_builtin_module_cards, render_builtin_module_cards_with_hooks,
+    render_settings_preview_card, render_settings_view, render_theme_preview_card_selector,
+    settings_mirror_rule_expander_key, settings_prompt_decision_clear_key,
+    settings_prompt_decision_select_key,
 };
