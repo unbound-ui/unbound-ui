@@ -6,7 +6,17 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::WidgetCatalogId;
 use unbound_widgets::chart::{ChartDesc, ChartSeries, ChartState, emit_chart};
+use unbound_app::compute_collapsible_split_geometry;
+use unbound_icons::FluentIcon;
+use unbound_input::HitRegion;
 use unbound_widgets::curve_editor::{CurveEditorDesc, emit_curve_editor};
+use unbound_widgets::split_pane::{
+    SplitPaneDesc, SplitPaneState, SplitPaneTokens, emit_split_pane_with_gutter,
+};
+use unbound_widgets::tree_view::{
+    TreeRowIcon, TreeViewDensity, TreeViewDesc, TreeViewRow, TreeViewTokens, emit_tree_background,
+    emit_tree_row_with_options,
+};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
@@ -71,6 +81,22 @@ emit_curve_editor(node, &desc, &curve, control);"#,
         DemoKind::Springs { easing: true },
     )
     .with_height(280.0),
+    ExampleDef::new(
+        "Collapsible pane & tree chevron",
+        "Push-mode collapsible split pane with fixed inner target width, GPU axial offset, divider drag preemption, and smooth 0-90 deg TreeView chevron rotation.",
+        &["unbound-anim", "unbound-widgets", "unbound-app"],
+        r#"let mut animator = CollapsiblePaneAnimator::settled(0.0);
+animator.appear();
+let geom = compute_collapsible_split_geometry(&desc, ratio, &animator);
+tree.step_chevron_animations(dt, motion_policy);"#,
+        "Interactive collapsible split pane hosting a TreeView; trigger Appear, Expand, Collapse, mid-flight Toggle, or click tree folders.",
+        &[
+            KnobSpec::slider("Speed scale", 0.2, 2.0, 0.1, 1.0, "x"),
+            KnobSpec::toggle("Reduced motion", false),
+        ],
+        DemoKind::CollapsiblePane,
+    )
+    .with_height(340.0),
 ];
 
 pub const A11Y_EXAMPLES: &[ExampleDef] = &[
@@ -1070,7 +1096,7 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
         let y = rect.origin.y + 62.0 + i as f32 * 44.0;
         let row_r = Rect::new(rect.origin.x + 16.0, y, rect.size.x - 32.0, 38.0);
         ctx.canvas
-            .rect(row_r, 6.0, palette.stage_bg, palette.border, 1.0, 0.0);
+            .rect(row_r, 6.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
 
         let sp_code = scheme.encode_text(term);
         let init_char = scheme
@@ -1106,5 +1132,214 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
             palette.primary,
             palette.primary_soft,
         );
+    }
+}
+
+
+/// 可折叠分栏平滑过渡与 `TreeView` 箭头旋转联合演练卡片。
+pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
+    let rect = ctx.rect;
+    let palette = *ctx.canvas.palette;
+    let locale = ctx.state.locale;
+
+    // 顶部交互按钮区：Toggle（中途反相）、Appear（220ms 入场）、Expand（180ms）、Collapse（160ms）。
+    let toolbar_y = rect.origin.y + 12.0;
+    let btn_h = 32.0;
+    let mut bx = rect.origin.x + 16.0;
+    let buttons = [
+        (1u16, locale.pick("Toggle", "切换反相"), ButtonVariant::Primary, 96.0),
+        (2u16, locale.pick("Appear", "入场"), ButtonVariant::Secondary, 88.0),
+        (3u16, locale.pick("Expand", "展开"), ButtonVariant::Secondary, 88.0),
+        (4u16, locale.pick("Collapse", "折叠"), ButtonVariant::Secondary, 92.0),
+    ];
+    for (part, label, variant, width) in buttons {
+        let btn_rect = Rect::new(bx, toolbar_y, width, btn_h);
+        widgets::button(ctx.canvas, ctx.part(part), btn_rect, label, variant, true);
+        bx += width + 8.0;
+    }
+
+    let stage_rect = Rect::new(
+        rect.origin.x + 16.0,
+        toolbar_y + btn_h + 12.0,
+        (rect.size.x - 32.0).max(200.0),
+        (rect.size.y - (btn_h + 40.0)).max(160.0),
+    );
+    ctx.canvas.rect(
+        stage_rect,
+        8.0,
+        palette.stage_bg,
+        palette.card_border,
+        1.0,
+        0.0,
+    );
+
+    let split_desc = SplitPaneDesc::horizontal(stage_rect)
+        .with_minimums(160.0, 180.0)
+        .with_ratio_bounds(0.20, 0.70)
+        .with_handle(6.0);
+    let animator = &ctx.state.demo.collapsible_pane;
+    let geom = compute_collapsible_split_geometry(
+        &split_desc,
+        ctx.state.demo.collapsible_ratio,
+        animator,
+    );
+
+    // 左侧可折叠面板：外层裁切槽位 + 内层定宽目标宽度 + GPU 轴向位移。
+    if geom.mount_first && geom.first_slot_rect.width() > 0.5 {
+        ctx.canvas.begin_clip(geom.first_slot_rect);
+        let inner_rect = Rect::new(
+            geom.first_slot_rect.origin.x + geom.inner_axial_offset,
+            geom.first_slot_rect.origin.y,
+            geom.target_extent.max(1.0),
+            geom.first_slot_rect.height(),
+        );
+        let tree_desc = TreeViewDesc::new(inner_rect).with_density(TreeViewDensity::Standard);
+        let tokens = TreeViewTokens::navigation_pane();
+        let mut tree_out = emit_tree_background(&tree_desc, tokens);
+        let tree = &ctx.state.demo.collapsible_tree;
+        let rh = tree_desc.row_height;
+        let max_rows = ((inner_rect.height() / rh).floor().max(0.0)) as usize;
+        for (item, &row) in tree.visible_order().iter().take(max_rows).enumerate() {
+            let id = row.id;
+            let row_rect = Rect::new(
+                inner_rect.origin.x,
+                inner_rect.origin.y + item as f32 * rh,
+                inner_rect.size.x,
+                rh,
+            );
+            let tv_row = TreeViewRow {
+                row,
+                item,
+                rect: row_rect,
+            };
+            let row_node = ctx.part(100 + (id as u16));
+            let row_state = ctx.canvas.control_state(row_node, false, false);
+            let text_x = row_rect.origin.x + 32.0 + f32::from(row.depth) * tree_desc.indent;
+            let label = tree.row_label(id).unwrap_or("Node");
+            let (glyphs, _) = ctx.canvas.layout_text(
+                label,
+                Rect::new(
+                    text_x,
+                    row_rect.origin.y,
+                    (row_rect.max().x - text_x - 12.0).max(20.0),
+                    rh,
+                ),
+                13.0,
+                AlignX::Start,
+                AlignY::Center,
+            );
+            let icon = if row.has_children {
+                if row.expanded {
+                    TreeRowIcon::fluent(FluentIcon::FolderOpen)
+                } else {
+                    TreeRowIcon::fluent(FluentIcon::Folder)
+                }
+            } else {
+                TreeRowIcon::fluent(FluentIcon::Document)
+            };
+            let row_out = emit_tree_row_with_options(
+                &tree_desc,
+                &tv_row,
+                icon,
+                tree.row_options(id),
+                false,
+                row_state,
+                &glyphs,
+                tokens,
+            );
+            if geom.first_slot_rect.width() > 24.0 {
+                let clipped_hit = Rect::new(
+                    geom.first_slot_rect.origin.x,
+                    row_rect.origin.y,
+                    geom.first_slot_rect.width(),
+                    row_rect.height(),
+                );
+                tree_out.sub_hits.push(HitRegion::new(
+                    row_node,
+                    0,
+                    u32::from(tree_desc.z) + 5,
+                    clipped_hit,
+                ));
+            }
+            tree_out.append_child_primitives(row_out);
+        }
+        ctx.canvas
+            .widget_output(WidgetCatalogId::TreeView, ctx.part(90), &tree_out);
+        ctx.canvas.end_clip();
+
+        // 分隔条紧贴外层槽位边缘移动；点击分隔条立即吸附至 1.0。
+        let divider_node = ctx.part(5);
+        let divider_state = ctx.canvas.control_state(divider_node, false, false);
+        let split_state = SplitPaneState::new(ctx.state.demo.collapsible_ratio);
+        let mut gutter_desc = split_desc.clone();
+        gutter_desc.rect = stage_rect;
+        let divider_out = emit_split_pane_with_gutter(
+            divider_node,
+            &gutter_desc,
+            &split_state,
+            divider_state,
+            SplitPaneTokens::standard(),
+            Some(geom.gutter_rect),
+        );
+        ctx.canvas
+            .widget_output(WidgetCatalogId::SplitPane, divider_node, &divider_out);
+    }
+
+    // 右侧主内容区（Push 推挤模式）：展示实时进度、槽位宽度与树箭头活跃数。
+    let main_rect = geom.second_rect.inset(12.0);
+    if main_rect.width() > 40.0 && main_rect.height() > 40.0 {
+        ctx.canvas.rect(
+            main_rect,
+            6.0,
+            palette.card_bg,
+            palette.card_border,
+            1.0,
+            0.0,
+        );
+        let phase_label = if !geom.mount_first {
+            "Collapsed (Unmounted)"
+        } else if geom.transitioning {
+            "Transitioning (Push + Clip + Offset)"
+        } else {
+            "Expanded (Static SplitPane)"
+        };
+        let header_r = Rect::new(main_rect.origin.x + 14.0, main_rect.origin.y + 14.0, main_rect.width() - 28.0, 22.0);
+        ctx.canvas.text(
+            "Main Content (Push Mode)",
+            header_r,
+            14.0,
+            palette.text,
+            AlignX::Start,
+            AlignY::Center,
+        );
+        let status_lines = [
+            format!("Phase: {phase_label}"),
+            format!("Progress: {:.0}%", geom.progress * 100.0),
+            format!(
+                "Slot / Target width: {:.1} px / {:.1} px",
+                geom.slot_extent, geom.target_extent
+            ),
+            format!(
+                "Active tree chevrons: {}",
+                ctx.state.demo.collapsible_tree.active_chevron_animation_count()
+            ),
+            "Click folders on the left to animate chevron rotation.".to_string(),
+        ];
+        for (i, line) in status_lines.iter().enumerate() {
+            let lr = Rect::new(
+                main_rect.origin.x + 14.0,
+                main_rect.origin.y + 44.0 + i as f32 * 22.0,
+                (main_rect.width() - 28.0).max(10.0),
+                20.0,
+            );
+            ctx.canvas.text(
+                line,
+                lr,
+                12.0,
+                palette.text_muted,
+                AlignX::Start,
+                AlignY::Center,
+            );
+        }
     }
 }

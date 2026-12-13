@@ -208,6 +208,13 @@ pub use unbound_app::avoidance_session::{
     AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
     DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP, DragBarrierSnapshot,
 };
+pub use unbound_app::{
+    CollapsiblePaneAnimator, CollapsiblePaneTransition, CollapsibleSplitGeometry,
+    collapsible_split_first_key, collapsible_split_inner_key, collapsible_split_second_key,
+    collapsible_split_spacer_key, compute_collapsible_split_geometry,
+    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
+    step_tree_view_chevron_dirty,
+};
 pub use unbound_app::flyout::{
     DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
     FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
@@ -315,5 +322,19 @@ mod reexport_tests {
         assert!(!strings.primary_action_label.is_empty());
         let _cfg = super::WelcomeViewConfig::new(super::Locale::EnUs);
         let _hooks = super::NoopWelcomeHooks;
+    }
+
+    #[test]
+    fn facade_reexports_collapsible_pane_animator_and_split_helpers() {
+        let mut animator = super::CollapsiblePaneAnimator::settled(0.0);
+        animator.trigger(super::CollapsiblePaneTransition::Appear);
+        assert!(animator.is_animating());
+        assert!(animator.should_mount_content());
+        let desc = unbound_widgets::SplitPaneDesc::horizontal(super::Rect::new(
+            0.0, 0.0, 1000.0, 600.0,
+        ));
+        let geom = super::compute_collapsible_split_geometry(&desc, 0.3, &animator);
+        assert!(geom.mount_first);
+        assert!(geom.transitioning);
     }
 }

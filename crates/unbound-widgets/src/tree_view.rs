@@ -982,6 +982,12 @@ impl TreeViewState {
         self.order.len()
     }
 
+    /// 返回当前已展平的可见行有序切片（只读视图，不触发布局或滚动窗口变更）。
+    #[must_use]
+    pub fn visible_order(&self) -> &[TreeRow] {
+        &self.order
+    }
+
     /// 按出现键查找扁平化行。
     #[must_use]
     pub fn row(&self, id: u64) -> Option<TreeRow> {

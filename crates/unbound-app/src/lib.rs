@@ -70,6 +70,14 @@ pub mod canvas_camera;
 mod caret_blink;
 use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
 pub mod clock;
+pub mod collapsible_split_pane;
+pub use collapsible_split_pane::{
+    CollapsibleSplitGeometry, collapsible_split_first_key, collapsible_split_inner_key,
+    collapsible_split_second_key, collapsible_split_spacer_key, compute_collapsible_split_geometry,
+    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
+    step_tree_view_chevron_dirty,
+};
+pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 pub mod console_capture;
 pub mod content_transition;
 pub use console_capture as console;
@@ -13408,6 +13416,158 @@ impl<'a> ViewBuilder<'a> {
             key: effective_key,
             node,
             spec: WidgetSpec::UiWidget(Arc::new(split_pane)),
+            z_base: self.z_base,
+        });
+        node
+    }
+
+    /// 带平滑展开/折叠/入场过渡的受控可折叠分栏容器。
+    ///
+    /// - 收敛至 `0.0`（`!animator.should_mount_content()`）：延迟卸载第一个面板，仅挂载第二个面板占满全区；
+    /// - 收敛至 `1.0`（`!animator.is_animating() && progress >= 1.0 - 1e-5`）：无缝交还常规可拖拽
+    ///   [`Self::split_pane_with`]，几何 1:1 衔接、零像素跳变；
+    /// - 过渡期间（`0.0 < progress < 1.0` 或活跃过渡）：绕过 `SplitPane` 的 `min_first` / `min_ratio`
+    ///   双重钳制，使用外层裁切槽位（`target_extent * progress` + `NodeFlags::CLIP`）+ 内层固定目标尺寸
+    ///   （`Dim::px(target_extent)`）+ GPU 轴向位移 `-target_extent * (1.0 - progress)` + 轻度透明度过渡；
+    ///   主内容区按 Push 推挤，分隔条紧贴外层槽位边缘移动并保留命中热区以支持拖拽抢占。
+    #[track_caller]
+    pub fn collapsible_split_pane_with(
+        &mut self,
+        key: u64,
+        split_pane: unbound_widgets::SplitPane,
+        animator: &unbound_anim::CollapsiblePaneAnimator,
+        first: impl FnOnce(&mut Self),
+        second: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let is_horizontal = split_pane.desc.is_horizontal();
+        let mut outer_desc = if is_horizontal {
+            RawNodeDesc::container().row()
+        } else {
+            RawNodeDesc::container().column()
+        };
+        if split_pane.desc.rect.width() > 0.0 && split_pane.desc.rect.height() > 0.0 {
+            outer_desc =
+                outer_desc.size(split_pane.desc.rect.width(), split_pane.desc.rect.height());
+        } else {
+            outer_desc = outer_desc
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+        }
+
+        if !animator.should_mount_content() {
+            return self.container(key, outer_desc, |ui| {
+                let mut second_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+                second_desc.min_width = Dim::px(0.0);
+                second_desc.min_height = Dim::px(0.0);
+                second_desc.flex_grow = 1.0;
+                second_desc.flex_shrink = 1.0;
+                second_desc.flex_basis = Dim::px(0.0);
+                ui.container(collapsible_split_second_key(key), second_desc, second);
+            });
+        }
+
+        if !animator.is_animating() && animator.progress() >= 1.0 - 1e-5 {
+            return self.split_pane_with(key, split_pane, first, second);
+        }
+
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let prev_rect = self
+            .widget_rect(effective_key)
+            .filter(|r| r.width() > 0.0 && r.height() > 0.0)
+            .unwrap_or_else(|| {
+                if split_pane.desc.rect.width() > 0.0 && split_pane.desc.rect.height() > 0.0 {
+                    split_pane.desc.rect
+                } else {
+                    self.viewport_rect()
+                }
+            });
+
+        let mut clamped_desc = split_pane.desc.clone();
+        clamped_desc.rect = prev_rect;
+        let ratio: f32 = {
+            let mut store = self.widget_state.borrow_mut();
+            let is_new = store
+                .get::<unbound_widgets::SplitPaneState>(effective_key)
+                .is_none();
+            let state = store.entry::<unbound_widgets::SplitPaneState>(effective_key);
+            if is_new {
+                *state = unbound_widgets::SplitPaneState::new(
+                    clamped_desc.clamp_ratio(split_pane.initial_ratio),
+                );
+            } else if !state.dragging {
+                state.sync_controlled_ratio(&clamped_desc, split_pane.initial_ratio);
+            }
+            state.effective_ratio(&clamped_desc)
+        };
+
+        let geom = compute_collapsible_split_geometry(&clamped_desc, ratio, animator);
+        let handle_size = split_pane.desc.handle_size;
+
+        let node = self.container(key, outer_desc, |ui| {
+            let mut slot_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+            slot_desc.min_width = Dim::px(0.0);
+            slot_desc.min_height = Dim::px(0.0);
+            slot_desc.flex_grow = 0.0;
+            slot_desc.flex_shrink = 0.0;
+            if is_horizontal {
+                slot_desc = slot_desc
+                    .width(Dim::px(geom.slot_extent))
+                    .height(Dim::percent(100.0));
+            } else {
+                slot_desc = slot_desc
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(geom.slot_extent));
+            }
+            ui.container(collapsible_split_first_key(key), slot_desc, |slot_ui| {
+                let mut inner_desc = RawNodeDesc::container();
+                inner_desc.flex_shrink = 0.0;
+                if is_horizontal {
+                    inner_desc = inner_desc
+                        .width(Dim::px(geom.target_extent))
+                        .height(Dim::percent(100.0))
+                        .transform([1.0, 0.0, 0.0, 1.0, geom.inner_axial_offset, 0.0]);
+                    inner_desc.min_width = Dim::px(geom.target_extent);
+                } else {
+                    inner_desc = inner_desc
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(geom.target_extent))
+                        .transform([1.0, 0.0, 0.0, 1.0, 0.0, geom.inner_axial_offset]);
+                    inner_desc.min_height = Dim::px(geom.target_extent);
+                }
+                slot_ui.container_with_opacity(
+                    collapsible_split_inner_key(key),
+                    inner_desc,
+                    geom.pane_opacity,
+                    first,
+                );
+            });
+
+            let mut spacer_desc = RawNodeDesc::container();
+            spacer_desc.flex_shrink = 0.0;
+            if is_horizontal {
+                spacer_desc = spacer_desc.width(Dim::px(handle_size));
+            } else {
+                spacer_desc = spacer_desc.height(Dim::px(handle_size));
+            }
+            ui.container(collapsible_split_spacer_key(key), spacer_desc, |_| {});
+
+            let mut second_desc = RawNodeDesc::container().flags(NodeFlags::CLIP);
+            second_desc.min_width = Dim::px(0.0);
+            second_desc.min_height = Dim::px(0.0);
+            second_desc.flex_grow = 1.0;
+            second_desc.flex_shrink = 1.0;
+            second_desc.flex_basis = Dim::px(0.0);
+            ui.container(collapsible_split_second_key(key), second_desc, second);
+        });
+
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec: WidgetSpec::UiWidget(Arc::new(split_pane.with_gutter_rect(geom.gutter_rect))),
             z_base: self.z_base,
         });
         node

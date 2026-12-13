@@ -74,6 +74,7 @@ mod settings_and_select;
 mod shortcut_command_system;
 mod shortcut_manager_l3;
 mod split_pane_clip;
+mod collapsible_split_pane;
 mod split_pane_drag;
 mod standard_dialogs_contract;
 mod startup_contracts;

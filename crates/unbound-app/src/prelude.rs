@@ -8,6 +8,13 @@ pub use crate::appearance::{
     dwm_material_to_platform,
 };
 pub use crate::backdrop::{MICA_READY_EVENT_ID, MicaBackdrop, is_mica_ready_event};
+pub use crate::collapsible_split_pane::{
+    CollapsibleSplitGeometry, collapsible_split_first_key, collapsible_split_inner_key,
+    collapsible_split_second_key, collapsible_split_spacer_key, compute_collapsible_split_geometry,
+    preempt_collapsible_pane_on_pointer_down, step_collapsible_pane_dirty,
+    step_tree_view_chevron_dirty,
+};
+pub use unbound_anim::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
 pub use crate::floating_host::{
     DEFAULT_DRAG_PROXY_CURSOR_OFFSET, DragProxyGhostState, compute_drag_proxy_rect,
 };
