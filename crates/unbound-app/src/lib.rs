@@ -24901,11 +24901,19 @@ impl<A: Application> AppRuntime<A> {
             for entry in &self.pending {
                 let intrinsic = match &entry.spec {
                     WidgetSpec::UiWidget(w) => {
-                        if w.as_any()
+                        let wrap_alert = w
+                            .as_any()
                             .downcast_ref::<unbound_widgets::AlertDesc>()
-                            .is_some_and(|alert| alert.rect.height() <= 0.0)
-                        {
-                            // 未锁定固定高度的 Alert 交由布局求解期按父容器可用宽度动态折行测高。
+                            .is_some_and(|alert| {
+                                alert.rect.height() <= 0.0
+                                    && self
+                                        .world
+                                        .get(entry.node)
+                                        .is_some_and(|n| n.desc.has(NodeFlags::WRAP))
+                                    && self.world.text(entry.node).is_some()
+                            });
+                        if wrap_alert {
+                            // 带 `NodeFlags::WRAP` 且未锁定固定高度的 Alert 交由布局求解期按父容器可用宽度动态折行测高。
                             None
                         } else {
                             Some(w.intrinsic_size_erased(&mut text_ctx))
