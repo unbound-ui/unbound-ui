@@ -250,6 +250,7 @@ fn inputs_of(case: &AcrylicCase, source: BackdropSource, self_drawn_ready: bool)
         primary_screen_scale: 1.0,
         dark: false,
         self_drawn_ready,
+        strength: 1.0,
     }
 }
 
@@ -498,6 +499,7 @@ fn switching_between_mica_and_acrylic_keeps_the_surface_composition() {
         primary_screen_scale: 1.0,
         dark: false,
         self_drawn_ready: true,
+        strength: 1.0,
     });
     let acrylic = BackdropPlan::derive(inputs_of(case, BackdropSource::Native, true));
     assert_eq!(

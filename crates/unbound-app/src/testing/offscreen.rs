@@ -744,6 +744,7 @@ impl<A: Application> OffscreenTestHarness<A> {
 
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(self.runtime.clear_alpha());
+            appearance.set_backdrop_strength(self.runtime.backdrop_strength());
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
             let _ = appearance.set_intent(
                 self.runtime.backdrop_intent(),
@@ -1741,6 +1742,7 @@ impl OffscreenSurface {
 
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(runtime.clear_alpha());
+            appearance.set_backdrop_strength(runtime.backdrop_strength());
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
             let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
             crate::sync_scene_inspector_params(&mut renderer, scene_data);

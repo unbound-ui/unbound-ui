@@ -2093,6 +2093,10 @@ pub struct AppContext {
     window_backdrop: Option<WindowBackdropMaterial>,
     /// 应用通过 [`Self::set_backdrop`] 排队等待运行时同步至外观意图账本的材质变更。
     pending_backdrop: Option<Option<WindowBackdropMaterial>>,
+    /// 当前窗口生效或最近请求的后景效果强度（`0.0..=1.0`，默认 `1.0`）。
+    backdrop_strength: f32,
+    /// 应用通过 [`Self::set_backdrop_strength`] 排队等待运行时同步的后景效果强度变更。
+    pending_backdrop_strength: Option<f32>,
     /// 当前原生窗口的系统后景材质（如 Mica / Acrylic）是否实际激活（由窗口运行器自动同步）。
     pub backdrop_active: bool,
     /// 全局透明效果开关（默认 `true`；只读系统透明策略闸门，关闭时全部表面无损回退纯色底板且不改写 `surface_style`）。
@@ -2367,6 +2371,8 @@ impl AppContext {
             window_always_on_top: false,
             window_backdrop: None,
             pending_backdrop: None,
+            backdrop_strength: unbound_backdrop::DEFAULT_BACKDROP_STRENGTH,
+            pending_backdrop_strength: None,
             backdrop_active: false,
             transparency_enabled: true,
             surface_style: unbound_theme::SurfaceStyle::Acrylic,
@@ -4106,6 +4112,19 @@ impl AppContext {
     #[must_use]
     pub const fn backdrop(&self) -> Option<WindowBackdropMaterial> {
         self.window_backdrop
+    }
+
+    /// 请求调整当前窗口的后景效果强度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
+    pub fn set_backdrop_strength(&mut self, strength: f32) {
+        let sanitized = unbound_backdrop::sanitize_backdrop_strength(strength);
+        self.backdrop_strength = sanitized;
+        self.pending_backdrop_strength = Some(sanitized);
+    }
+
+    /// 返回当前窗口生效或最近请求的后景效果强度。
+    #[must_use]
+    pub const fn backdrop_strength(&self) -> f32 {
+        self.backdrop_strength
     }
 
     /// Returns whether the current window is pinned above other windows.
@@ -15722,6 +15741,7 @@ pub struct AppRuntime<A: Application> {
     clear_alpha: f32,
     /// 窗口外观意图（默认关闭）。
     backdrop_intent: AppearanceIntent,
+    backdrop_strength: f32,
     /// 当前交换链是否真的按预乘 alpha 创建（原生后景的前提）。
     ///
     /// 宿主据此决定后景来源：驱动或表面不支持时交换链会回退为不透明，此时
@@ -15937,6 +15957,10 @@ impl<A: Application> AppRuntime<A> {
         ctx.install_async(async_tx.clone(), waker.clone());
         let state = Box::new(app.init(&mut ctx));
         let initial_backdrop = ctx.pending_backdrop.take().unwrap_or(None);
+        let initial_backdrop_strength = ctx
+            .pending_backdrop_strength
+            .take()
+            .unwrap_or(ctx.backdrop_strength);
         let mut runtime = Self {
             app,
             state,
@@ -16035,6 +16059,7 @@ impl<A: Application> AppRuntime<A> {
             debug_sanitizers: false,
             clear_alpha: 1.0,
             backdrop_intent: AppearanceIntent::Material(initial_backdrop),
+            backdrop_strength: initial_backdrop_strength,
             premultiplied_surface: false,
             node_keys: FxHashMap::default(),
             hit_owners: FxHashMap::default(),
@@ -17551,6 +17576,23 @@ impl<A: Application> AppRuntime<A> {
             AppearanceIntent::Material(mat) => mat,
             AppearanceIntent::AccentTint(_) | AppearanceIntent::Selection { .. } => None,
         }
+    }
+
+    /// 设置窗口后景效果强度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
+    ///
+    /// 原生后景路径会同步派生连续 `clear_alpha = 1.0 - strength` 并经外观账本下发至渲染器，
+    /// 零交换链重建且 `0.0` 时保留系统材质通道防止闪烁。
+    pub fn set_backdrop_strength(&mut self, strength: f32) {
+        let sanitized = unbound_backdrop::sanitize_backdrop_strength(strength);
+        self.backdrop_strength = sanitized;
+        self.ctx.backdrop_strength = sanitized;
+        self.ctx.pending_backdrop_strength = None;
+    }
+
+    /// 当前窗口后景效果强度（`0.0..=1.0`）。
+    #[must_use]
+    pub const fn backdrop_strength(&self) -> f32 {
+        self.backdrop_strength
     }
 
     /// 设置亚克力自定义色调后景（走 accent policy 通道，ABGR 格式）。
@@ -27540,6 +27582,9 @@ impl<A: Application> AppRuntime<A> {
         if let Some(backdrop) = self.ctx.pending_backdrop.take() {
             self.backdrop_intent = AppearanceIntent::Material(backdrop);
         }
+        if let Some(strength) = self.ctx.pending_backdrop_strength.take() {
+            self.backdrop_strength = strength;
+        }
         if let Some((key, cause)) = self.ctx.request_focus.take() {
             let fid = FocusId::new(key);
             let tree = self.collector.focus_tree();
@@ -28666,6 +28711,51 @@ mod tests {
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Acrylic))
         );
         assert_eq!(runtime.backdrop(), Some(WindowBackdropMaterial::Acrylic));
+
+        assert_eq!(runtime.backdrop_strength(), 1.0);
+        runtime.set_backdrop_strength(0.35);
+        assert!((runtime.backdrop_strength() - 0.35).abs() < 1e-6);
+        assert!((runtime.context().backdrop_strength() - 0.35).abs() < 1e-6);
+        runtime.set_backdrop_strength(f32::NAN);
+        assert_eq!(runtime.backdrop_strength(), 1.0);
+        runtime.set_backdrop_strength(-0.2);
+        assert_eq!(runtime.backdrop_strength(), 0.0);
+        runtime.set_backdrop_strength(1.8);
+        assert_eq!(runtime.backdrop_strength(), 1.0);
+    }
+
+    #[test]
+    fn app_context_set_backdrop_strength_propagates_from_init_and_reduce() {
+        struct StrengthApp;
+        impl Application for StrengthApp {
+            type State = ();
+            fn init(&mut self, ctx: &mut AppContext) {
+                ctx.set_backdrop(Some(WindowBackdropMaterial::Mica));
+                ctx.set_backdrop_strength(0.6);
+            }
+            fn reduce(
+                &mut self,
+                _state: &mut (),
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Custom { id: 42, .. } = event {
+                    ctx.set_backdrop_strength(0.25);
+                    return EventOutcome::new(DirtyFlags::PAINT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &(), _view: &mut crate::ViewBuilder<'_>) {}
+        }
+
+        let mut runtime = AppRuntime::new(StrengthApp, Vec2::new(800.0, 600.0));
+        assert!((runtime.backdrop_strength() - 0.6).abs() < 1e-6);
+        let _ = runtime.dispatch(AppEvent::Custom {
+            id: 42,
+            payload: String::new(),
+        });
+        assert!((runtime.backdrop_strength() - 0.25).abs() < 1e-6);
+        assert!((runtime.context().backdrop_strength() - 0.25).abs() < 1e-6);
     }
 
     #[test]

@@ -21,7 +21,8 @@ use std::time::Instant;
 
 use unbound_asset::AssetId;
 use unbound_backdrop::{
-    BackdropGenerator, MicaRequest, UvRect, WallpaperQuery, WallpaperStamp, WallpaperTexture,
+    BackdropGenerator, DEFAULT_BACKDROP_STRENGTH, MicaRequest, UvRect, WallpaperQuery,
+    WallpaperStamp, WallpaperTexture, sanitize_backdrop_strength,
 };
 use unbound_math::Rect;
 use unbound_widgets::ImageAssetResolver;
@@ -45,6 +46,9 @@ pub const fn is_mica_ready_event(id: u64) -> bool {
 /// 自绘后景双纹理叠化的保底时长（秒）：即使后台纹理晚于前景过渡到达也不低于 150ms。
 pub const MIN_BACKDROP_CROSSFADE_SECS: f32 = 0.15;
 
+/// 自绘后景不透明度跳过阈值：小于等于该值时跳过绘制并报告不可见，避免无意义图元提交。
+pub const SELF_DRAWN_OPACITY_SKIP_THRESHOLD: f32 = 0.001;
+
 /// 整窗云母背板：持有生成器与已提交的纹理句柄，并在新代次纹理到达时与旧纹理叠化淡入。
 #[derive(Debug)]
 pub struct MicaBackdrop {
@@ -61,6 +65,8 @@ pub struct MicaBackdrop {
     pending: Option<AssetId>,
     visible: bool,
     enabled: bool,
+    /// 自绘后景绘制不透明度（`0.0..=1.0`，默认 `1.0`；由 `BackdropPlan::self_drawn_opacity` 驱动）。
+    strength: f32,
     /// 当前纹理在窗口内的归一化采样区域。
     uv: Rect,
     /// 事件驱动的壁纸失效代次（每次 OS 壁纸/跨屏/虚拟桌面/旋转通知递增，主线程零同步 I/O）。
@@ -80,6 +86,7 @@ impl Default for MicaBackdrop {
             pending: None,
             visible: false,
             enabled: true,
+            strength: DEFAULT_BACKDROP_STRENGTH,
             uv: Rect::new(0.0, 0.0, 1.0, 1.0),
             wallpaper_generation: 0,
             wallpaper_query: WallpaperQuery::default(),
@@ -115,6 +122,20 @@ impl MicaBackdrop {
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// 设置自绘后景绘制不透明度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
+    pub fn set_strength(&mut self, strength: f32) {
+        self.strength = sanitize_backdrop_strength(strength);
+        if self.strength <= SELF_DRAWN_OPACITY_SKIP_THRESHOLD {
+            self.visible = false;
+        }
+    }
+
+    /// 当前自绘后景绘制不透明度（`0.0..=1.0`）。
+    #[must_use]
+    pub const fn strength(&self) -> f32 {
+        self.strength
     }
 
     /// 由外部 OS 事件（`SystemWallpaperChanged` / `MonitorChanged` / `VirtualDesktopChanged` /
@@ -214,7 +235,24 @@ impl MicaBackdrop {
             }
         }
 
-        // 若存在进行中的双纹理叠化，按缓动进度以双图元透明度叠化绘制；收敛后立即释放旧纹理句柄。
+        // 不透明度低于等于跳过阈值时跳过所有自绘后景图元提交，避免零贡献绘制。
+        if self.strength <= SELF_DRAWN_OPACITY_SKIP_THRESHOLD {
+            if let Some(start) = self.crossfade_start {
+                let elapsed = if just_promoted {
+                    0.0
+                } else {
+                    start.elapsed().as_secs_f32()
+                };
+                if self.sample_crossfade_alpha(elapsed).is_none() {
+                    self.previous_asset = None;
+                    self.crossfade_start = None;
+                }
+            }
+            self.visible = false;
+            return false;
+        }
+
+        // 若存在进行中的双纹理叠化，按缓动进度以双图元透明度叠化绘制并乘以当前强度；收敛后立即释放旧纹理句柄。
         if let (Some(prev), Some(start)) = (self.previous_asset, self.crossfade_start) {
             let elapsed = if just_promoted {
                 0.0
@@ -223,10 +261,19 @@ impl MicaBackdrop {
             };
             if let Some(alpha) = self.sample_crossfade_alpha(elapsed) {
                 let base_key = key ^ 0x517C_C1B7_2722_0A95;
-                let base_ok =
-                    view.backdrop_image_sampled_with_opacity(base_key, prev, Some(self.uv), 1.0);
+                let base_ok = view.backdrop_image_sampled_with_opacity(
+                    base_key,
+                    prev,
+                    Some(self.uv),
+                    self.strength,
+                );
                 let top_ok = self.asset.is_some_and(|asset| {
-                    view.backdrop_image_sampled_with_opacity(key, asset, Some(self.uv), alpha)
+                    view.backdrop_image_sampled_with_opacity(
+                        key,
+                        asset,
+                        Some(self.uv),
+                        alpha * self.strength,
+                    )
                 });
                 self.visible = base_ok || top_ok;
                 return self.visible;
@@ -236,9 +283,9 @@ impl MicaBackdrop {
             self.crossfade_start = None;
         }
 
-        self.visible = self
-            .asset
-            .is_some_and(|asset| view.backdrop_image_sampled(key, asset, Some(self.uv)));
+        self.visible = self.asset.is_some_and(|asset| {
+            view.backdrop_image_sampled_with_opacity(key, asset, Some(self.uv), self.strength)
+        });
         self.visible
     }
 
@@ -254,7 +301,7 @@ impl MicaBackdrop {
     /// 继续请求重绘并 `invalidate()`，否则纹理可能停在「已生成但从未提交」。
     #[must_use]
     pub fn needs_frame(&self) -> bool {
-        if !self.enabled {
+        if !self.enabled || self.strength <= SELF_DRAWN_OPACITY_SKIP_THRESHOLD {
             return false;
         }
         if self.pending.is_some()
@@ -461,5 +508,122 @@ mod tests {
         // 传入相同查询上下文不应触发无谓失效。
         mica.set_wallpaper_query(query);
         assert_eq!(mica.wallpaper_generation(), 2);
+    }
+
+    /// 生成最小合法 2x2 RGBA PNG 字节流供无 GPU 单测注册纹理资产。
+    fn tiny_png() -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut encoder = png::Encoder::new(&mut buf, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        writer
+            .write_image_data(&[255u8; 2 * 2 * 4])
+            .expect("png data");
+        drop(writer);
+        buf
+    }
+
+    #[test]
+    fn self_drawn_draw_scales_steady_and_crossfade_opacity_and_skips_at_zero() {
+        use crate::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+        use unbound_math::Vec2;
+
+        struct SelfDrawnApp {
+            mica: MicaBackdrop,
+            prev: Option<AssetId>,
+            next: Option<AssetId>,
+            last_visible: bool,
+        }
+
+        impl Application for SelfDrawnApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut (),
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &(), view: &mut ViewBuilder<'_>) {
+                if self.prev.is_none() {
+                    self.prev = Some(view.request_png(tiny_png()));
+                    self.next = Some(view.request_png(tiny_png()));
+                }
+                self.last_visible = self.mica.draw(view, 0xABCD);
+            }
+        }
+
+        let mut runtime = AppRuntime::new(
+            SelfDrawnApp {
+                mica: MicaBackdrop::new(),
+                prev: None,
+                next: None,
+                last_visible: false,
+            },
+            Vec2::new(640.0, 480.0),
+        );
+
+        // 先驱动一次 view 触发两张测试纹理异步解码并等待就绪。
+        let _ = runtime.frame(0.0);
+        let (prev_id, next_id) = (
+            runtime.app.prev.expect("prev requested"),
+            runtime.app.next.expect("next requested"),
+        );
+        for _ in 0..200 {
+            let _ = runtime.frame(0.016);
+            if runtime.asset_hub.resolve(prev_id).is_some()
+                && runtime.asset_hub.resolve(next_id).is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(runtime.asset_hub.resolve(prev_id).is_some());
+        assert!(runtime.asset_hub.resolve(next_id).is_some());
+
+        // 稳态绘制：不透明度精确等于 strength（0.45）。
+        runtime.app.mica.asset = Some(next_id);
+        runtime.app.mica.set_strength(0.45);
+        runtime.invalidate();
+        let _ = runtime.frame(0.032);
+        assert!(runtime.app.last_visible);
+        assert_eq!(runtime.scene().primitives.len(), 1);
+        assert!((runtime.scene().primitives[0].opacity() - 0.45).abs() < 0.01);
+
+        // 双纹理叠化期：底图不透明度为 strength，顶图不透明度为 alpha * strength（且 <= strength）。
+        runtime
+            .app
+            .mica
+            .begin_crossfade_for_test(prev_id, next_id, 0.30);
+        runtime.app.mica.set_strength(0.5);
+        runtime.invalidate();
+        let _ = runtime.frame(0.048);
+        assert!(runtime.app.last_visible);
+        assert_eq!(runtime.scene().primitives.len(), 2);
+        let base_op = runtime.scene().primitives[0].opacity();
+        let top_op = runtime.scene().primitives[1].opacity();
+        assert!((base_op - 0.5).abs() < 0.01);
+        assert!(top_op <= 0.5 + 0.01);
+
+        // 强度 <= 0.001：跳过绘制，不提交任何图元，且 visible/needs_frame 均为 false。
+        runtime.app.mica.set_strength(0.001);
+        assert!(!runtime.app.mica.needs_frame());
+        runtime.invalidate();
+        let _ = runtime.frame(0.064);
+        assert!(!runtime.app.last_visible);
+        assert!(!runtime.app.mica.visible());
+        assert!(runtime.scene().primitives.is_empty());
+
+        runtime.app.mica.set_strength(0.0);
+        runtime.invalidate();
+        let _ = runtime.frame(0.080);
+        assert!(!runtime.app.last_visible);
+        assert!(runtime.scene().primitives.is_empty());
     }
 }
