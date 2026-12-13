@@ -9,6 +9,7 @@
 use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::A11yNode;
+use unbound_anim::{MotionPolicy, MotionToken, Tween};
 use unbound_gpu::GpuPrimitiveInstance;
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
@@ -74,6 +75,12 @@ const TREE_TRAILING_ICON_INSET: f32 = 10.0;
 pub const TREE_MIN_LABEL_WIDTH: f32 = 64.0;
 /// 左侧行文案与行尾快捷键提示之间的最小水平间距（逻辑像素）。
 const TREE_SHORTCUT_GAP: f32 = 8.0;
+/// 节点折叠态展开箭头角度（度，朝右）。
+pub const TREE_CHEVRON_COLLAPSED_ANGLE_DEG: f32 = 0.0;
+/// 节点展开态展开箭头角度（度，朝下）。
+pub const TREE_CHEVRON_EXPANDED_ANGLE_DEG: f32 = 90.0;
+/// 树节点展开/折叠箭头旋转采用的 Fluent 语义动效令牌（180 ms / FastOutSlowIn）。
+pub const TREE_CHEVRON_MOTION: MotionToken = MotionToken::ExpanderExpand;
 
 /// Per-row visual and interaction options for [`TreeViewState`].
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +105,8 @@ pub struct TreeRowOptions {
     pub border_highlight: Option<Token>,
     /// 行背景叠加的可选低透明度语义微底色令牌。
     pub tint_fill: Option<Token>,
+    /// 展开/折叠箭头旋转角度覆盖（度，`0.0` 朝右折叠，`90.0` 朝下展开；`None` 时沿用 `row.expanded` 静态角度）。
+    pub chevron_angle_deg: Option<f32>,
 }
 
 impl Default for TreeRowOptions {
@@ -121,6 +130,7 @@ impl TreeRowOptions {
             trailing_icon_color: None,
             border_highlight: None,
             tint_fill: None,
+            chevron_angle_deg: None,
         }
     }
 
@@ -191,6 +201,15 @@ impl TreeRowOptions {
     #[must_use]
     pub const fn with_tint_fill(mut self, tint: Option<Token>) -> Self {
         self.tint_fill = tint;
+        self
+    }
+
+    /// 配置展开/折叠箭头的显式旋转角度（度，`0.0..=90.0`；非有限值自动忽略）。
+    #[must_use]
+    pub fn with_chevron_angle_deg(mut self, angle_deg: Option<f32>) -> Self {
+        self.chevron_angle_deg = angle_deg
+            .filter(|a| a.is_finite())
+            .map(|a| a.clamp(TREE_CHEVRON_COLLAPSED_ANGLE_DEG, TREE_CHEVRON_EXPANDED_ANGLE_DEG));
         self
     }
 }
@@ -437,6 +456,8 @@ pub struct TreeViewState {
     scrollbar_drag: Option<(f32, f32)>,
     /// 通用树形检索适配器（支持祖先保留裁剪与高亮跳转）。
     search_filter: TreeSearchFilter,
+    /// 活跃展开/折叠箭头旋转过渡表（按 `occurrence_key` 索引，收敛后立即移除，保持静息零内存膨胀）。
+    chevron_animations: FxHashMap<u64, Tween>,
 }
 
 impl TreeViewState {
@@ -473,6 +494,7 @@ impl TreeViewState {
             scrollbar_hovered: false,
             scrollbar_drag: None,
             search_filter: TreeSearchFilter::new(),
+            chevron_animations: FxHashMap::default(),
         }
     }
 
@@ -695,6 +717,7 @@ impl TreeViewState {
             trailing_icon_color: self.row_trailing_icon_color(occurrence_key),
             border_highlight: self.row_border_highlight(occurrence_key),
             tint_fill: self.row_tint_fill(occurrence_key),
+            chevron_angle_deg: self.chevron_animations.get(&occurrence_key).map(Tween::value),
         }
     }
 
@@ -840,11 +863,13 @@ impl TreeViewState {
         if let Some(ref restored) = snapshot.restored_expanded {
             for id in all_ids {
                 self.tree.set_expanded(id, restored.contains(&id));
+                self.chevron_animations.remove(&id);
             }
             self.rebuild(roots, children_of);
         } else if snapshot.active {
             for &id in &snapshot.auto_expanded {
                 self.tree.set_expanded(id, true);
+                self.chevron_animations.remove(&id);
             }
             match snapshot.mode {
                 TreeFilterMode::PruneWithAncestors => {
@@ -988,7 +1013,11 @@ impl TreeViewState {
             return false;
         }
         if !row.is_loaded {
+            let was_expanded = self.tree.is_expanded(occurrence_key);
             self.tree.set_expanded(occurrence_key, true);
+            if !was_expanded {
+                self.start_chevron_animation(occurrence_key, true);
+            }
             if !row.is_loading && self.requested_loads.insert(occurrence_key) {
                 self.pending_events.push(TreeViewEvent::ExpandRequested {
                     occurrence_key,
@@ -1000,6 +1029,7 @@ impl TreeViewState {
         }
         if !self.tree.is_expanded(occurrence_key) {
             self.tree.set_expanded(occurrence_key, true);
+            self.start_chevron_animation(occurrence_key, true);
             return true;
         }
         false
@@ -1024,6 +1054,7 @@ impl TreeViewState {
             if let Some(row) = target_row {
                 if row.has_children && !row.is_loaded {
                     self.tree.set_expanded(id, true);
+                    self.start_chevron_animation(id, true);
                     if !row.is_loading && self.requested_loads.insert(id) {
                         self.pending_events.push(TreeViewEvent::ExpandRequested {
                             occurrence_key: id,
@@ -1044,7 +1075,91 @@ impl TreeViewState {
             }
         }
         self.tree.set_expanded(id, expanded);
+        self.start_chevron_animation(id, expanded);
         self.rebuild(roots, children_of);
+        true
+    }
+
+    /// 为指定节点启动或中途反相展开/折叠箭头旋转过渡（仅记录活跃过渡节点）。
+    fn start_chevron_animation(&mut self, occurrence_key: u64, expanded: bool) {
+        let target = if expanded {
+            TREE_CHEVRON_EXPANDED_ANGLE_DEG
+        } else {
+            TREE_CHEVRON_COLLAPSED_ANGLE_DEG
+        };
+        let current = self
+            .chevron_animations
+            .get(&occurrence_key)
+            .map_or(
+                if expanded {
+                    TREE_CHEVRON_COLLAPSED_ANGLE_DEG
+                } else {
+                    TREE_CHEVRON_EXPANDED_ANGLE_DEG
+                },
+                Tween::value,
+            );
+        let travel = (target - current).abs();
+        if travel <= f32::EPSILON {
+            self.chevron_animations.remove(&occurrence_key);
+            return;
+        }
+        let mut tween = Tween::new(current, target, TREE_CHEVRON_MOTION);
+        // 中途反相时按剩余角度行程等比缩放基准时长，保持跟手速度一致。
+        let full_span = TREE_CHEVRON_EXPANDED_ANGLE_DEG - TREE_CHEVRON_COLLAPSED_ANGLE_DEG;
+        if full_span > 0.0 && travel < full_span {
+            tween.duration = TREE_CHEVRON_MOTION.duration().secs() * (travel / full_span);
+        }
+        self.chevron_animations.insert(occurrence_key, tween);
+    }
+
+    /// 查询当前处于旋转过渡中的活跃箭头数量（静息态恒为 `0`）。
+    #[must_use]
+    pub fn active_chevron_animation_count(&self) -> usize {
+        self.chevron_animations.len()
+    }
+
+    /// 判断是否存在正在旋转过渡的树节点箭头（供宿主帧调度保活查询）。
+    #[must_use]
+    pub fn has_active_chevron_animations(&self) -> bool {
+        !self.chevron_animations.is_empty()
+    }
+
+    /// 查询指定节点当前的展开/折叠箭头旋转角度（度，`0.0` 朝右折叠，`90.0` 朝下展开）。
+    ///
+    /// 若节点正处于旋转过渡中，返回插值角度；静息态按当前展开状态精确返回 `0.0` 或 `90.0`。
+    #[must_use]
+    pub fn chevron_angle_deg(&self, occurrence_key: u64) -> f32 {
+        if let Some(tween) = self.chevron_animations.get(&occurrence_key) {
+            return tween.value();
+        }
+        if self.tree.is_expanded(occurrence_key) {
+            TREE_CHEVRON_EXPANDED_ANGLE_DEG
+        } else {
+            TREE_CHEVRON_COLLAPSED_ANGLE_DEG
+        }
+    }
+
+    /// 在 [`MotionPolicy`] 约束下步进全部活跃的树节点箭头旋转过渡。
+    ///
+    /// * 返回值表示本帧是否需要执行纯视觉重绘（`DirtyFlags::PAINT`）：
+    ///   - 静息态（无活跃条目）直接返回 `false`，保证零空转；
+    ///   - 过渡活跃帧与**精确收敛帧**返回 `true`（收敛条目在收敛帧内立即移除，
+    ///     下一帧即返回 `false`）；
+    ///   - 当 `policy.reduced_motion == true` 时，0ms 瞬切至终态并清空全部活跃条目，
+    ///     收敛帧返回 `true`，下一帧返回 `false`。
+    pub fn step_chevron_animations(&mut self, dt: f32, policy: MotionPolicy) -> bool {
+        if self.chevron_animations.is_empty() {
+            return false;
+        }
+        let mut settled_keys = Vec::new();
+        for (&key, tween) in &mut self.chevron_animations {
+            if !tween.step(dt, policy) {
+                settled_keys.push(key);
+            }
+        }
+        for key in settled_keys {
+            self.chevron_animations.remove(&key);
+        }
         true
     }
 
@@ -1432,6 +1547,20 @@ impl TreeViewState {
     pub fn advance(&mut self, desc: &TreeViewDesc, dt: f32) -> bool {
         let scroll_desc = self.effective_scroll_desc(desc);
         self.scroll.step(&scroll_desc, dt)
+    }
+
+    /// 在 [`MotionPolicy`] 约束下同时推进滚动弹簧与展开/折叠箭头旋转过渡。
+    ///
+    /// 任一通道仍需重绘（含箭头精确收敛帧）时返回 `true`，静息态返回 `false`。
+    pub fn advance_with_policy(
+        &mut self,
+        desc: &TreeViewDesc,
+        dt: f32,
+        policy: MotionPolicy,
+    ) -> bool {
+        let scroll_moving = self.advance(desc, dt);
+        let chevron_needs_paint = self.step_chevron_animations(dt, policy);
+        scroll_moving || chevron_needs_paint
     }
 
     /// 更新垂直叠加滚动条热区悬停状态。
@@ -1912,20 +2041,12 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         } else {
             tokens.arrow
         };
-        let arm = 4.0;
-        let (a, b, c) = if row.row.expanded {
-            (
-                [centre[0] - arm, centre[1] - arm * 0.5],
-                [centre[0], centre[1] + arm * 0.5],
-                [centre[0] + arm, centre[1] - arm * 0.5],
-            )
+        let angle_deg = options.chevron_angle_deg.unwrap_or(if row.row.expanded {
+            TREE_CHEVRON_EXPANDED_ANGLE_DEG
         } else {
-            (
-                [centre[0] - arm * 0.5, centre[1] - arm],
-                [centre[0] + arm * 0.5, centre[1]],
-                [centre[0] - arm * 0.5, centre[1] + arm],
-            )
-        };
+            TREE_CHEVRON_COLLAPSED_ANGLE_DEG
+        });
+        let (a, b, c) = tree_chevron_points(centre, angle_deg);
         curve_stroke(
             a,
             b,
@@ -2118,6 +2239,49 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         );
     }
     out
+}
+
+/// 计算以 `centre` 为中心、顺时针旋转 `angle_deg` 度后的展开/折叠矢量箭头三顶点 `(a, b, c)`。
+///
+/// * `0.0°`（折叠态，朝右）与 `90.0°`（展开态，朝下）端点坐标与既有静态箭头保持一致；
+/// * 中间角度绕 `centre` 对两条矢量线段端点执行刚体旋转。
+#[must_use]
+pub fn tree_chevron_points(centre: [f32; 2], angle_deg: f32) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    let arm = 4.0;
+    let clamped = if angle_deg.is_finite() {
+        angle_deg.clamp(
+            TREE_CHEVRON_COLLAPSED_ANGLE_DEG,
+            TREE_CHEVRON_EXPANDED_ANGLE_DEG,
+        )
+    } else {
+        TREE_CHEVRON_COLLAPSED_ANGLE_DEG
+    };
+    if clamped <= TREE_CHEVRON_COLLAPSED_ANGLE_DEG {
+        return (
+            [centre[0] - arm * 0.5, centre[1] - arm],
+            [centre[0] + arm * 0.5, centre[1]],
+            [centre[0] - arm * 0.5, centre[1] + arm],
+        );
+    }
+    if clamped >= TREE_CHEVRON_EXPANDED_ANGLE_DEG {
+        return (
+            [centre[0] + arm, centre[1] - arm * 0.5],
+            [centre[0], centre[1] + arm * 0.5],
+            [centre[0] - arm, centre[1] - arm * 0.5],
+        );
+    }
+    let (sin, cos) = clamped.to_radians().sin_cos();
+    let rotate = |dx: f32, dy: f32| -> [f32; 2] {
+        [
+            centre[0] + dx * cos - dy * sin,
+            centre[1] + dx * sin + dy * cos,
+        ]
+    };
+    (
+        rotate(-arm * 0.5, -arm),
+        rotate(arm * 0.5, 0.0),
+        rotate(-arm * 0.5, arm),
+    )
 }
 
 /// 树行展开/折叠箭头的确定性子节点键。
@@ -3894,5 +4058,294 @@ mod tests {
             outline.corner_radii,
             unbound_math::f16::pack_radii([4.0 + 1.5; 4])
         );
+    }
+
+    #[test]
+    fn chevron_rotation_expands_and_collapses_smoothly_and_cleans_up_on_settle() {
+        let mut st = state();
+        let roots = [root(1), root(2)];
+        let normal = MotionPolicy::normal();
+
+        // 静息初态：无活跃条目，步进返回 false，角度精确为 0°。
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!(!st.has_active_chevron_animations());
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert_eq!(st.row_options(1).chevron_angle_deg, None);
+        assert!(!st.step_chevron_animations(0.016, normal));
+
+        // 展开节点 1：进入活跃映射，初始角度为 0°。
+        assert!(st.set_expanded(1, true, &roots, children));
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(st.has_active_chevron_animations());
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert_eq!(st.row_options(1).chevron_angle_deg, Some(0.0));
+        // 未触碰节点 2 仍保持静息 0°。
+        assert_eq!(st.row_options(2).chevron_angle_deg, None);
+
+        // 推进至半程（90ms / 180ms）：角度严格落在 (0°, 90°) 内且仍在活跃表中。
+        assert!(st.step_chevron_animations(0.09, normal));
+        let mid_angle = st.chevron_angle_deg(1);
+        assert!(
+            mid_angle > 5.0 && mid_angle < 85.0,
+            "expected mid-flight expand angle in (5, 85), got {mid_angle}"
+        );
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert_eq!(st.row_options(1).chevron_angle_deg, Some(mid_angle));
+
+        // 收敛帧：返回 true 以触发最后一次 PAINT，同时立即清除活跃条目。
+        assert!(st.step_chevron_animations(0.10, normal));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!(!st.has_active_chevron_animations());
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert_eq!(st.row_options(1).chevron_angle_deg, None);
+
+        // 收敛后下一帧严格返回 false，保证静息零空转。
+        assert!(!st.step_chevron_animations(0.016, normal));
+
+        // 折叠节点 1：从 90° 平滑回到 0° 并在收敛帧后立即清理。
+        assert!(st.set_expanded(1, false, &roots, children));
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+
+        assert!(st.step_chevron_animations(0.09, normal));
+        let collapse_mid = st.chevron_angle_deg(1);
+        assert!(
+            collapse_mid > 5.0 && collapse_mid < 85.0,
+            "expected mid-flight collapse angle in (5, 85), got {collapse_mid}"
+        );
+
+        assert!(st.step_chevron_animations(0.10, normal));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
+    }
+
+    #[test]
+    fn chevron_rotation_reverses_mid_flight_from_current_angle_with_proportional_duration() {
+        let mut st = state();
+        let roots = [root(1), root(2)];
+        let normal = MotionPolicy::normal();
+
+        assert!(st.set_expanded(1, true, &roots, children));
+        // 推进 45ms（总时长 180ms 的 1/4）观测中途角度。
+        assert!(st.step_chevron_animations(0.045, normal));
+        let mid = st.chevron_angle_deg(1);
+        assert!(
+            mid > 0.0 && mid < 90.0,
+            "expected partial expand angle, got {mid}"
+        );
+
+        // 中途反相折叠：起始角度必须与当前插值连续，无跳变。
+        assert!(st.set_expanded(1, false, &roots, children));
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(
+            (st.chevron_angle_deg(1) - mid).abs() < 1e-4,
+            "mid-flight reversal must start from current angle {mid}, got {}",
+            st.chevron_angle_deg(1)
+        );
+
+        // 剩余时长按 mid / 90.0 等比缩放：推进 scaled_duration + 1ms 即可完成收敛。
+        let scaled_duration = TREE_CHEVRON_MOTION.duration().secs() * (mid / 90.0);
+        assert!(st.step_chevron_animations(scaled_duration + 0.001, normal));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, normal));
+    }
+
+    #[test]
+    fn chevron_rotation_respects_reduced_motion_and_speed_scale() {
+        let mut st = state();
+        let roots = [root(1), root(2)];
+
+        // 1. reduced_motion == true：0ms 瞬切至终态，收敛帧返回 true 并立即清理，下一帧返回 false。
+        let reduced = MotionPolicy::reduced();
+        assert!(st.set_expanded(1, true, &roots, children));
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!(st.step_chevron_animations(0.0, reduced));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, reduced));
+
+        // 2. speed_scale = 2.0：180ms 基准时长缩放为 90ms。
+        let fast = MotionPolicy::new(false, 2.0);
+        assert!(st.set_expanded(1, false, &roots, children));
+        assert!(st.step_chevron_animations(0.09, fast));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, fast));
+
+        // 3. speed_scale = 0.5：180ms 基准时长拉长为 360ms；推进 180ms 时仍处于中途未收敛。
+        let slow = MotionPolicy::new(false, 0.5);
+        assert!(st.set_expanded(1, true, &roots, children));
+        assert!(st.step_chevron_animations(0.18, slow));
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        let slow_mid = st.chevron_angle_deg(1);
+        assert!(
+            slow_mid > 5.0 && slow_mid < 85.0,
+            "expected slow-motion mid angle in (5, 85), got {slow_mid}"
+        );
+        assert!(st.step_chevron_animations(0.18, slow));
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!(!st.step_chevron_animations(0.016, slow));
+    }
+
+    #[test]
+    fn chevron_vector_emitter_rotates_endpoints_around_centre_and_matches_static_endpoints() {
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 140.0))
+            .with_density(TreeViewDensity::Compact)
+            .with_navigation_pane(true);
+        let tokens = TreeViewTokens::navigation_pane();
+        let row_collapsed = TreeViewRow {
+            row: TreeRow::new(1, 0, true),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, TREE_ROW_COMPACT),
+        };
+        let row_expanded = TreeViewRow {
+            row: TreeRow {
+                expanded: true,
+                ..row_collapsed.row
+            },
+            ..row_collapsed
+        };
+
+        let centre = [14.0 + 6.0, TREE_ROW_COMPACT * 0.5];
+        let (a0, b0, c0) = tree_chevron_points(centre, 0.0);
+        assert!((a0[0] - (centre[0] - 2.0)).abs() < 1e-5);
+        assert!((a0[1] - (centre[1] - 4.0)).abs() < 1e-5);
+        assert!((b0[0] - (centre[0] + 2.0)).abs() < 1e-5);
+        assert!((b0[1] - centre[1]).abs() < 1e-5);
+        assert!((c0[0] - (centre[0] - 2.0)).abs() < 1e-5);
+        assert!((c0[1] - (centre[1] + 4.0)).abs() < 1e-5);
+
+        let (a90, b90, c90) = tree_chevron_points(centre, 90.0);
+        assert!((a90[0] - (centre[0] + 4.0)).abs() < 1e-5);
+        assert!((a90[1] - (centre[1] - 2.0)).abs() < 1e-5);
+        assert!((b90[0] - centre[0]).abs() < 1e-5);
+        assert!((b90[1] - (centre[1] + 2.0)).abs() < 1e-5);
+        assert!((c90[0] - (centre[0] - 4.0)).abs() < 1e-5);
+        assert!((c90[1] - (centre[1] - 2.0)).abs() < 1e-5);
+
+        // 45° 旋转：验证绕中心刚体旋转与臂长守恒。
+        let (a45, b45, c45) = tree_chevron_points(centre, 45.0);
+        let base_arm_len = (4.0_f32).hypot(4.0);
+        let len_ab = (b45[0] - a45[0]).hypot(b45[1] - a45[1]);
+        let len_bc = (c45[0] - b45[0]).hypot(c45[1] - b45[1]);
+        assert!((len_ab - base_arm_len).abs() < 1e-4);
+        assert!((len_bc - base_arm_len).abs() < 1e-4);
+        // 旋转中心到顶点的半径守恒（|b - centre| == 2.0）。
+        let r_b = (b45[0] - centre[0]).hypot(b45[1] - centre[1]);
+        assert!((r_b - 2.0).abs() < 1e-4);
+
+        // 验证行发射器产出的两条 Curve 图元在 0° / 45° / 90° 下数量恒定且端点严格匹配。
+        let extract_curves = |out: &WidgetOutput| -> Vec<([f32; 2], [f32; 2])> {
+            out.primitives
+                .iter()
+                .filter(|p| p.prim_type() == PrimType::Curve)
+                .map(|p| {
+                    let payload = out.payloads[p.extra_payload_idx as usize];
+                    let start = [
+                        p.local_pos[0] + payload.p0[0],
+                        p.local_pos[1] + payload.p0[1],
+                    ];
+                    let end = [
+                        p.local_pos[0] + payload.p2[0],
+                        p.local_pos[1] + payload.p2[1],
+                    ];
+                    (start, end)
+                })
+                .collect()
+        };
+
+        let out_0 = emit_tree_row_with_options(
+            &desc,
+            &row_collapsed,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let out_45 = emit_tree_row_with_options(
+            &desc,
+            &row_expanded,
+            TreeRowIcon::None,
+            TreeRowOptions::new().with_chevron_angle_deg(Some(45.0)),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+        let out_90 = emit_tree_row_with_options(
+            &desc,
+            &row_expanded,
+            TreeRowIcon::None,
+            TreeRowOptions::new(),
+            false,
+            ControlState::default(),
+            &[],
+            tokens,
+        );
+
+        assert_eq!(out_0.primitives.len(), out_45.primitives.len());
+        assert_eq!(out_0.primitives.len(), out_90.primitives.len());
+
+        let curves_0 = extract_curves(&out_0);
+        let curves_45 = extract_curves(&out_45);
+        let curves_90 = extract_curves(&out_90);
+        assert_eq!(curves_0.len(), 2);
+        assert_eq!(curves_45.len(), 2);
+        assert_eq!(curves_90.len(), 2);
+
+        assert!((curves_0[0].0[0] - a0[0]).abs() < 1e-4);
+        assert!((curves_0[0].1[0] - b0[0]).abs() < 1e-4);
+        assert!((curves_45[0].0[0] - a45[0]).abs() < 1e-4);
+        assert!((curves_45[0].0[1] - a45[1]).abs() < 1e-4);
+        assert!((curves_45[0].1[0] - b45[0]).abs() < 1e-4);
+        assert!((curves_45[0].1[1] - b45[1]).abs() < 1e-4);
+        assert!((curves_45[1].1[0] - c45[0]).abs() < 1e-4);
+        assert!((curves_45[1].1[1] - c45[1]).abs() < 1e-4);
+        assert!((curves_90[0].0[0] - a90[0]).abs() < 1e-4);
+        assert!((curves_90[0].1[1] - b90[1]).abs() < 1e-4);
+        assert!((curves_90[1].1[0] - c90[0]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn chevron_rotation_preserves_virtual_tree_fixed_row_height_and_scroll_height() {
+        let mut st = TreeViewState::new(TREE_ROW);
+        let roots: Vec<TreeRow> = (1..=10).map(root).collect();
+        let kids = |id: u64| {
+            if id == 1 {
+                (100..200).map(|k| leaf(k, 1)).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        st.rebuild(&roots, kids);
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 180.0));
+        let normal = MotionPolicy::normal();
+
+        // 展开节点 1 后总行数为 110，内容高度恒为 110 * TREE_ROW。
+        assert!(st.set_expanded(1, true, &roots, kids));
+        let expected_height = 110.0 * TREE_ROW;
+        assert!((st.content_height() - expected_height).abs() < f32::EPSILON);
+
+        // 在整个旋转过渡期间逐帧步进：每帧行高、可见行矩形数量与总内容高度均保持严格恒定。
+        for _ in 0..15 {
+            let _ = st.advance_with_policy(&desc, 0.016, normal);
+            assert!((st.content_height() - expected_height).abs() < f32::EPSILON);
+            let rows = st.rows(&desc);
+            assert!(rows.len() <= 20, "virtualization window must stay bounded");
+            for r in &rows {
+                assert!(
+                    (r.rect.size.y - TREE_ROW).abs() < f32::EPSILON,
+                    "row height must stay fixed during chevron rotation"
+                );
+            }
+        }
+        // 收敛后静息零内存膨胀且步进返回 false。
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!(!st.advance_with_policy(&desc, 0.016, normal));
     }
 }
