@@ -18,7 +18,8 @@ const SETTINGS_EXPANDER_KEY: u64 = 2002;
 const FEATURE_CARD_KEY: u64 = 2003;
 const LOCKED_SOLID_CARD_KEY: u64 = 2004;
 const FLOATING_BLUR_CARD_KEY: u64 = 2005;
-const NAV_VIEW_KEY: u64 = 2006;
+const NAV_VIEW_DOCKED_KEY: u64 = 2006;
+const NAV_VIEW_OVERLAY_KEY: u64 = 2008;
 const WORKSPACE_PANE_KEY: u64 = 2007;
 
 struct CardPanelContractApp {
@@ -88,7 +89,7 @@ impl Application for CardPanelContractApp {
                     .width(Dim::px(640.0))
                     .height(Dim::px(240.0));
                 col.add_with_layout(
-                    NAV_VIEW_KEY,
+                    NAV_VIEW_DOCKED_KEY,
                     nav_layout,
                     NavigationViewDesc::new(
                         Rect::new(0.0, 0.0, 640.0, 240.0),
@@ -98,6 +99,23 @@ impl Application for CardPanelContractApp {
                         ],
                     )
                     .pane_display_mode(NavigationViewPaneDisplayMode::Left),
+                );
+
+                let nav_overlay_layout = RawNodeDesc::container()
+                    .width(Dim::px(640.0))
+                    .height(Dim::px(240.0));
+                col.add_with_layout(
+                    NAV_VIEW_OVERLAY_KEY,
+                    nav_overlay_layout,
+                    NavigationViewDesc::new(
+                        Rect::new(0.0, 0.0, 640.0, 240.0),
+                        vec![
+                            NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
+                            NavigationViewMenuItem::item(NavigationViewItem::new(2, "Library")),
+                        ],
+                    )
+                    .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
+                    .is_pane_open(true),
                 );
 
                 let pane_layout = RawNodeDesc::container()
@@ -190,15 +208,17 @@ fn panel_widgets_emit_pane_blur_in_acrylic_and_degrade_without_mutating_style() 
         Vec2::new(960.0, 960.0),
     );
 
-    // Acrylic：NavigationView 侧栏与 WorkspacePaneFrameWidget 均产出 Pane 档亚克力模糊，Card 仍为 0 模糊
+    // Acrylic：常驻 Left 侧栏保持透明（0 模糊）以透出窗口级 Mica；
+    // NavigationView Overlay 浮层与 WorkspacePaneFrameWidget 产出 Pane 档亚克力模糊，Card 仍为 0 模糊
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     let backdrops = &rt.scene().backdrops;
     assert_eq!(backdrops.len(), 2);
+    assert!(!backdrops.iter().any(|b| b.node == NAV_VIEW_DOCKED_KEY));
     assert!(
         backdrops
             .iter()
-            .any(|b| b.node == NAV_VIEW_KEY && b.preset == AcrylicPreset::Pane)
+            .any(|b| b.node == NAV_VIEW_OVERLAY_KEY && b.preset == AcrylicPreset::Pane)
     );
     assert!(
         backdrops
@@ -213,7 +233,7 @@ fn panel_widgets_emit_pane_blur_in_acrylic_and_degrade_without_mutating_style() 
     rt.frame(0.016);
     assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
     assert!(rt.scene().backdrops.is_empty());
-    assert_eq!(node_primitives(&rt, NAV_VIEW_KEY)[0].opacity(), 1.0);
+    assert_eq!(node_primitives(&rt, NAV_VIEW_OVERLAY_KEY)[0].opacity(), 1.0);
     assert_eq!(node_primitives(&rt, WORKSPACE_PANE_KEY)[0].opacity(), 1.0);
 
     // 恢复系统透明效果：自动恢复 2 处 Pane 模糊

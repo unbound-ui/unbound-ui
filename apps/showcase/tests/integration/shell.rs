@@ -4642,3 +4642,46 @@ fn showcase_devtools_top_inset_projected_tree_and_topbar_button() {
         snap.nodes.len()
     );
 }
+
+#[test]
+fn showcase_navigation_pane_forwards_overlay_surfaces_and_keeps_docked_transparent() {
+    let mut app = showcase::runtime_app::GalleryRuntime::new();
+    app.set_external_diff(true);
+
+    // 1. 桌面宽窗：常驻 Left 侧栏默认保持透明以透出窗口级 Mica，不产生 Pane 模糊请求。
+    let mut rt = unbound_app::AppRuntime::new(app, Vec2::new(1440.0, 900.0));
+    rt.context_mut()
+        .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+    rt.set_glyph_base_layer(8);
+    let _ = rt.frame(0.0);
+    assert!(
+        !rt.scene()
+            .backdrops
+            .iter()
+            .any(|b| b.preset == unbound_theme::AcrylicPreset::Pane),
+        "docked Left NavigationView must stay transparent without Pane backdrop"
+    );
+
+    // 2. 窄窗展开 Overlay 浮层：showcase 须透传 WidgetOutput.surfaces，产出 Pane 档亚克力模糊。
+    rt.resize(Vec2::new(720.0, 720.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let toggle_rect = rt.application().shell().layout.nav_toggle;
+    assert!(toggle_rect.size.x > 0.0 && toggle_rect.size.y > 0.0);
+    let center = toggle_rect.center();
+    rt.pointer_move(center);
+    rt.pointer_down(center, unbound_input::PointerButton::Left);
+    rt.pointer_up(center, unbound_input::PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.application().shell().nav_layout.overlay_rect.is_some(),
+        "narrow viewport NavigationView toggle must open Overlay pane"
+    );
+    assert!(
+        rt.scene()
+            .backdrops
+            .iter()
+            .any(|b| b.preset == unbound_theme::AcrylicPreset::Pane),
+        "expanded Overlay NavigationView must forward surfaces and emit Pane backdrop"
+    );
+}
