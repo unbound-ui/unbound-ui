@@ -13809,8 +13809,10 @@ mod tests {
             });
         assert!(cfg.on_before_gpu_recovery.is_some());
 
-        let mut coord =
-            MultiWindowCoordinator::new(WindowConfig::default(), |id, _| TaggedApp { tag: id.0 });
+        let mut coord = MultiWindowCoordinator::new(WindowConfig::default(), |id, _| TaggedApp {
+            window_id: id,
+            events: Vec::new(),
+        });
         coord.on_before_gpu_recovery = cfg.on_before_gpu_recovery;
         coord.tray_menu_shown = true;
         coord.tray_menu_dirty = true;
