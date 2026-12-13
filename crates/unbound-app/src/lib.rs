@@ -8513,13 +8513,23 @@ impl<'a> ViewBuilder<'a> {
     /// 声明式文本输入框快捷方式。
     #[track_caller]
     pub fn text_input(&mut self, key: u64, desc: unbound_widgets::TextInputDesc) -> NodeId {
-        self.add(key, desc)
+        let node = self.add(key, desc);
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("TextInput").with_role_name("TextInput"),
+        );
+        node
     }
 
     /// 声明式搜索框快捷方式（支持行内过滤 `SearchBoxMode::InlineFilter`、搜索图标与一键清除按钮）。
     #[track_caller]
     pub fn search_box(&mut self, key: u64, desc: unbound_widgets::SearchBoxDesc) -> NodeId {
-        self.add(key, desc)
+        let node = self.add(key, desc);
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("SearchBox").with_role_name("SearchBox"),
+        );
+        node
     }
 
     /// 声明式只读可选中复制输入框快捷方式（只读不可编辑，支持选区复制与尾部内嵌复制按钮 1500ms 反馈）。
@@ -11776,11 +11786,17 @@ impl<'a> ViewBuilder<'a> {
             .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
             .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
+        desc.min_width = Dim::px(0.0);
         desc.flex_shrink = 0.0;
-        self.container(raw_key, desc, |ui| {
+        let node = self.container(raw_key, desc, |ui| {
             let mut card = SettingsCard::new(ui, raw_key);
             build(&mut card);
-        })
+        });
+        self.world.set_debug_meta_if_absent(
+            node,
+            NodeDebugMeta::new("SettingsCard").with_role_name("SettingsCard"),
+        );
+        node
     }
 
     /// 声明设置卡片内的一行（扁平排布：标题在上、说明在下，右侧可放行内控件）。
@@ -11831,10 +11847,10 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 声明两端对齐的水平行容器（`width: 100%`, `Justify::SpaceBetween`, `Align::Center`）。
+    /// 声明两端对齐的水平行容器（`width: 100%`, `min_width: 0`, `Justify::SpaceBetween`, `Align::Center`）。
     ///
-    /// 若左侧包含可变长文本或嵌套列，请配合 [`Self::col_grow`]（或改用 [`Self::row_space_between_safe`]），
-    /// 避免左列以 `width: 100%` 撑爆整行并将右侧操作控件挤出可视区。
+    /// 内置 `min_width: 0` 防溢约束；若左侧包含可变长文本或嵌套列，请配合 [`Self::col_grow`]
+    /// （或改用 [`Self::row_space_between_safe`]），避免左列以 `width: 100%` 撑爆整行并将右侧操作控件挤出可视区。
     #[track_caller]
     pub fn row_between(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
         let mut desc = RawNodeDesc::container()
@@ -11843,6 +11859,7 @@ impl<'a> ViewBuilder<'a> {
             .align(unbound_abi::Align::Center)
             .justify(unbound_abi::Justify::SpaceBetween)
             .gap(8.0);
+        desc.min_width = Dim::px(0.0);
         desc.flex_shrink = 0.0;
         self.container(key, desc, build)
     }

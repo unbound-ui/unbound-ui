@@ -111,5 +111,5 @@
 ## 3. 选型收尾自检
 
 1. 若需要**自定义 2D/3D GPU 渲染画布**，选 `CustomViewport` / `Viewport2D` / `SwapChainPanel`，不要用普通 `Image` 逐帧重传。
-2. 若需要**设置页条目**，统一选 `SettingsCard` / `SettingsExpander`，不要用 `Border` + `StackPanel` 手拼。
+2. 若需要**设置页条目**，统一选 `SettingsCard` / `SettingsExpander`，不要用 `Border` + `StackPanel` 手拼；需要承载全宽路径选择器或长文本输入框（`TextBox`）时，使用 `SettingsSection::full_width_card()` / `SettingsSection::full_width_card_with_action()`（或 `SettingsCardGroup::full_width_card()` / `SettingsCardGroup::full_width_card_with_action()`），上行放置图标、标题说明与可选右侧操作按钮，下行全宽内容槽自动遵循有图标 `59px` / 无图标 `17px` 左缩进（ADR-0079），严禁将全宽输入框塞进单行设置卡尾部槽位。
 3. 若控件内部有溢出或滚动行为，检查 `canonical.rs` 中对应的 `OverflowStrategy` 并按 `<unbound-ui-root>/docs/persistence-guide.md` 决定是否持久化滚动位置。
