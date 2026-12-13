@@ -122,19 +122,28 @@ impl WebViewRuntimeAvailability {
     }
 }
 
-/// WebView 视口几何规格。
+/// WebView 视口几何规格（物理像素契约）。
+///
+/// # 物理像素与缩放契约
+/// - `width` 与 `height` 统一使用**物理像素**，直接作用于 WGC 捕获帧池、
+///   WinRT `ContainerVisual::SetSize`、`ICoreWebView2Controller::SetBounds`
+///   及原生子窗口几何尺寸；
+/// - `scale_factor` 经 `ICoreWebView2Controller3::SetRasterizationScale` 控制 CSS 逻辑缩放，
+///   满足 `logical = physical / scale_factor`；
+/// - 调用方由逻辑布局矩形换算时，必须乘以 `scale_factor` 并钳制为 `>= 1` 物理像素
+///   （可直接调用 [`Self::from_logical`]）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WebViewViewport {
-    /// 视口宽度（像素，必须大于 0）。
+    /// 视口宽度（物理像素，必须大于 0）。
     pub width: u32,
-    /// 视口高度（像素，必须大于 0）。
+    /// 视口高度（物理像素，必须大于 0）。
     pub height: u32,
-    /// DPI 缩放因子（必须为有限正数）。
+    /// DPI 缩放因子（必须为有限正数，用于控制 CSS 逻辑缩放比例）。
     pub scale_factor: f32,
 }
 
 impl WebViewViewport {
-    /// 构造视口规格。
+    /// 以物理像素宽高与 DPI 缩放因子构造视口规格。
     #[must_use]
     pub const fn new(width: u32, height: u32, scale_factor: f32) -> Self {
         Self {
@@ -144,7 +153,33 @@ impl WebViewViewport {
         }
     }
 
-    /// 校验视口尺寸与缩放因子是否合法。
+    /// 由逻辑尺寸与 DPI 缩放因子换算构造物理像素视口规格。
+    ///
+    /// 按 `physical = round(logical * scale_factor)` 换算，并将物理宽高钳制为 `>= 1`；
+    /// 若 `scale_factor` 非有限正数，则原样保留以便调用方通过 [`Self::is_valid`] 检出非法参数。
+    #[must_use]
+    pub fn from_logical(logical_width: f32, logical_height: f32, scale_factor: f32) -> Self {
+        let effective_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        };
+        let to_physical = |logical: f32| -> u32 {
+            if !logical.is_finite() || logical <= 0.0 {
+                1
+            } else {
+                let px = (f64::from(logical) * f64::from(effective_scale)).round();
+                px.clamp(1.0, f64::from(u32::MAX)) as u32
+            }
+        };
+        Self {
+            width: to_physical(logical_width),
+            height: to_physical(logical_height),
+            scale_factor,
+        }
+    }
+
+    /// 校验物理像素视口尺寸与缩放因子是否合法。
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.width > 0
@@ -603,4 +638,26 @@ pub enum WebViewEvent {
         /// 累计连续崩溃次数。
         consecutive_failures: u32,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WebViewViewport;
+
+    #[test]
+    fn viewport_from_logical_scales_to_physical_pixels_and_clamps_minimum() {
+        let vp = WebViewViewport::from_logical(800.0, 600.0, 1.5);
+        assert_eq!(vp.width, 1200);
+        assert_eq!(vp.height, 900);
+        assert!((vp.scale_factor - 1.5).abs() < f32::EPSILON);
+        assert!(vp.is_valid());
+
+        let tiny = WebViewViewport::from_logical(0.2, 0.0, 1.0);
+        assert_eq!(tiny.width, 1);
+        assert_eq!(tiny.height, 1);
+        assert!(tiny.is_valid());
+
+        let invalid_scale = WebViewViewport::from_logical(400.0, 300.0, 0.0);
+        assert!(!invalid_scale.is_valid());
+    }
 }

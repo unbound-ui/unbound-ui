@@ -518,12 +518,17 @@ fn process_captured_texture(
         }
     }
 
-    // 按捕获回读策略决定是否产出 CPU 可消费的 RGBA8 帧，默认 `AlwaysRgba8` 防止 L1 激活时静默白屏。
+    // 按捕获回读策略决定是否产出 CPU 可消费的 RGBA8 帧，默认 `AlwaysRgba8` 防止 L1 激活时静默白屏；
+    // 若检出全帧 `alpha == 0` 的未合成透明空帧，直接整帧丢弃且不更新邮箱或唤醒主循环。
     let rgba_frame = if state
         .readback_policy
         .should_readback_rgba8(l1_lease.is_some())
     {
-        readback_staging_rgba8(state, src_tex, src_desc.Width, src_desc.Height, generation)
+        match readback_staging_rgba8(state, src_tex, src_desc.Width, src_desc.Height, generation) {
+            StagingReadbackOutcome::Frame(frame) => Some(frame),
+            StagingReadbackOutcome::EmptyTransparentFrame => return,
+            StagingReadbackOutcome::Skipped => None,
+        }
     } else {
         None
     };
@@ -547,31 +552,93 @@ fn process_captured_texture(
     }
 }
 
-/// 执行 L2 D3D11 Staging CPU 回读（尺寸变更重建失败或 `Map` 步长非法时直接安全跳过，杜绝越界读）。
+/// L2 D3D11 Staging 回读结果分类。
+enum StagingReadbackOutcome {
+    /// 已合成的有效 RGBA8 帧（至少存在一个 `alpha > 0` 的像素）。
+    Frame(WebViewFrame),
+    /// 全帧所有像素 `alpha == 0` 的未合成透明空帧，应直接丢弃。
+    EmptyTransparentFrame,
+    /// 因纹理重建失败、`Map` 失败或步长非法而安全跳过。
+    Skipped,
+}
+
+/// 将 `B8G8R8A8_UNORM` 行缓冲转换为紧凑 `RGBA8`，保留源纹理真实 alpha 通道；
+/// 若整帧所有像素 `alpha == 0`（未合成空帧）或尺寸/步长非法则返回 `None`。
+fn convert_bgra8_rows_to_rgba8_if_composited(
+    src_bytes: &[u8],
+    row_pitch: usize,
+    width: usize,
+    height: usize,
+) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let row_bytes = width.checked_mul(4)?;
+    if row_pitch < row_bytes {
+        return None;
+    }
+    let required_src_bytes = (height - 1).checked_mul(row_pitch)?.checked_add(row_bytes)?;
+    if src_bytes.len() < required_src_bytes {
+        return None;
+    }
+    let total_bytes = row_bytes.checked_mul(height)?;
+
+    let mut rgba = vec![0u8; total_bytes];
+    let mut has_non_zero_alpha = false;
+    for y in 0..height {
+        let src_start = y * row_pitch;
+        let src_row = &src_bytes[src_start..src_start + row_bytes];
+        let dst_row = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
+        for x in 0..width {
+            let offset = x * 4;
+            let alpha = src_row[offset + 3];
+            dst_row[offset] = src_row[offset + 2];
+            dst_row[offset + 1] = src_row[offset + 1];
+            dst_row[offset + 2] = src_row[offset];
+            dst_row[offset + 3] = alpha;
+            if alpha != 0 {
+                has_non_zero_alpha = true;
+            }
+        }
+    }
+
+    has_non_zero_alpha.then_some(rgba)
+}
+
+/// 执行 L2 D3D11 Staging CPU 回读（保留真实 alpha、拦截全零透明空帧，步长非法时安全跳过）。
 fn readback_staging_rgba8(
     state: &mut CaptureGpuState,
     src_tex: &ID3D11Texture2D,
     width_u32: u32,
     height_u32: u32,
     generation: u64,
-) -> Option<WebViewFrame> {
+) -> StagingReadbackOutcome {
     let mut stg_desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: `state.staging` 为本设备持有的有效 Staging 纹理。
     unsafe { state.staging.GetDesc(&mut stg_desc) };
     if stg_desc.Width != width_u32 || stg_desc.Height != height_u32 {
         match create_staging_texture(&state.device, width_u32, height_u32) {
             Ok(new_staging) => state.staging = new_staging,
-            Err(_) => return None,
+            Err(_) => return StagingReadbackOutcome::Skipped,
         }
     }
 
-    let width = usize::try_from(width_u32).ok()?;
-    let height = usize::try_from(height_u32).ok()?;
-    let row_bytes = width.checked_mul(4)?;
-    let total_bytes = row_bytes.checked_mul(height)?;
+    let Ok(width) = usize::try_from(width_u32) else {
+        return StagingReadbackOutcome::Skipped;
+    };
+    let Ok(height) = usize::try_from(height_u32) else {
+        return StagingReadbackOutcome::Skipped;
+    };
+    if width == 0 || height == 0 {
+        return StagingReadbackOutcome::Skipped;
+    }
+    let Some(row_bytes) = width.checked_mul(4) else {
+        return StagingReadbackOutcome::Skipped;
+    };
 
     // SAFETY: 经上述尺寸校验，`state.staging` 与 `src_tex` 宽高及格式（`B8G8R8A8_UNORM`）严格一致；
-    // `Map(READ)` 成功后先校验指针非空且 `RowPitch >= width * 4` 再逐行读取，并在返回前无条件 `Unmap`。
+    // `Map(READ)` 成功后先校验指针非空且 `RowPitch >= width * 4` 再按精确字节范围切片读取，
+    // 并在返回前无条件 `Unmap`。
     unsafe {
         state.context.CopyResource(&state.staging, src_tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -580,35 +647,85 @@ fn readback_staging_rgba8(
             .Map(&state.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .is_err()
         {
-            return None;
+            return StagingReadbackOutcome::Skipped;
         }
 
         let row_pitch = mapped.RowPitch as usize;
-        let frame = if !mapped.pData.is_null() && row_pitch >= row_bytes {
-            let mut rgba = vec![0u8; total_bytes];
-            let src_ptr = mapped.pData.cast::<u8>();
-            for y in 0..height {
-                let src_row = std::slice::from_raw_parts(src_ptr.add(y * row_pitch), row_bytes);
-                let dst_row = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-                for x in 0..width {
-                    let offset = x * 4;
-                    dst_row[offset] = src_row[offset + 2];
-                    dst_row[offset + 1] = src_row[offset + 1];
-                    dst_row[offset + 2] = src_row[offset];
-                    dst_row[offset + 3] = 0xFF;
+        let outcome = if !mapped.pData.is_null() && row_pitch >= row_bytes {
+            let required_src_bytes = (height - 1)
+                .checked_mul(row_pitch)
+                .and_then(|v| v.checked_add(row_bytes));
+            if let Some(byte_len) = required_src_bytes {
+                let src_bytes = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), byte_len);
+                match convert_bgra8_rows_to_rgba8_if_composited(src_bytes, row_pitch, width, height)
+                {
+                    Some(rgba) => StagingReadbackOutcome::Frame(WebViewFrame {
+                        width: width_u32,
+                        height: height_u32,
+                        generation,
+                        pixels_rgba8: rgba,
+                    }),
+                    None => StagingReadbackOutcome::EmptyTransparentFrame,
                 }
+            } else {
+                StagingReadbackOutcome::Skipped
             }
-            Some(WebViewFrame {
-                width: width_u32,
-                height: height_u32,
-                generation,
-                pixels_rgba8: rgba,
-            })
         } else {
-            None
+            StagingReadbackOutcome::Skipped
         };
 
         state.context.Unmap(&state.staging, 0);
-        frame
+        outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::convert_bgra8_rows_to_rgba8_if_composited;
+
+    #[test]
+    fn all_zero_transparent_frame_is_filtered_out() {
+        let bgra = vec![0u8; 2 * 2 * 4];
+        assert!(convert_bgra8_rows_to_rgba8_if_composited(&bgra, 8, 2, 2).is_none());
+    }
+
+    #[test]
+    fn colored_rgb_with_zero_alpha_frame_is_filtered_out() {
+        let bgra = [
+            0x20, 0x40, 0x80, 0x00, // alpha == 0
+            0xFF, 0xAA, 0x55, 0x00, // alpha == 0
+        ];
+        assert!(convert_bgra8_rows_to_rgba8_if_composited(&bgra, 8, 2, 1).is_none());
+    }
+
+    #[test]
+    fn pure_black_opaque_page_frame_passes_through() {
+        let bgra = [
+            0x00, 0x00, 0x00, 0xFF, // 纯黑不透明像素
+            0x00, 0x00, 0x00, 0xFF,
+        ];
+        let rgba = convert_bgra8_rows_to_rgba8_if_composited(&bgra, 8, 2, 1)
+            .expect("opaque black frame must not be dropped");
+        assert_eq!(rgba, vec![0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF]);
+    }
+
+    #[test]
+    fn bgra_to_rgba_preserves_true_alpha_and_handles_row_pitch() {
+        // 宽度 2（8 字节），row_pitch 12（行尾 4 字节对齐填充），末行无尾填充
+        let bgra = [
+            // 第 0 行：像素 (B=10, G=20, R=30, A=128) 与 (B=0, G=0, R=0, A=0) + 4 字节填充
+            10, 20, 30, 128, 0, 0, 0, 0, 0xDE, 0xAD, 0xBE, 0xEF,
+            // 第 1 行：像素 (B=1, G=2, R=3, A=64) 与 (B=4, G=5, R=6, A=255)
+            1, 2, 3, 64, 4, 5, 6, 255,
+        ];
+        let rgba = convert_bgra8_rows_to_rgba8_if_composited(&bgra, 12, 2, 2)
+            .expect("composited frame with non-zero alpha must pass");
+        assert_eq!(
+            rgba,
+            vec![
+                30, 20, 10, 128, 0, 0, 0, 0, // 第 0 行保留真实 alpha
+                3, 2, 1, 64, 6, 5, 4, 255, // 第 1 行保留真实 alpha
+            ]
+        );
     }
 }

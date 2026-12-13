@@ -73,9 +73,9 @@ use windows::Win32::System::WinRT::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GWL_STYLE,
     GetClassNameW, GetWindowLongW, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
-    WM_CHAR, WM_KEYDOWN, WM_KEYUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_OVERLAPPEDWINDOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW,
 };
 use windows_core::{BOOL, HSTRING, IUnknown, Interface, PCWSTR, PWSTR};
 
@@ -108,7 +108,8 @@ use self::wgc::{CaptureMailbox, D3d11CaptureDevice, WgcCaptureSession};
 pub struct WebView2HostConfig {
     /// 平台无关的基础创建参数（初始 URL、模式、视口、隐私模式、Profile 目录、回读策略与唤醒回调）。
     pub options: WebViewCreateOptions,
-    /// 可选外部主窗口句柄（`HWND` 强转为 `isize`）；为空时自动创建内部离屏宿主窗口。
+    /// 可选外部主窗口句柄（`HWND` 强转为 `isize`），仅用于 `ChildWindow` 挂载及模式热切；
+    /// `EmbeddedTexture` 模式固定由内部独立隐藏宿主窗口承载，避免外部渲染管线干扰。
     pub parent_hwnd: Option<isize>,
     /// 可选外部安全区子窗口句柄（对接 `unbound-platform::ChildWindowHost`）；为空时自动创建内部子窗口。
     pub child_hwnd: Option<isize>,
@@ -185,7 +186,11 @@ impl WebView2HostConfig {
     }
 }
 
+/// `Creating` 阶段暂存命令队列硬上限，防止帧循环高频调用导致内存无界膨胀。
+const MAX_PENDING_COMMANDS: usize = 64;
+
 /// 宿主处于 `Creating` 态期间暂存的待冲刷命令。
+#[derive(Debug, Clone, PartialEq)]
 enum PendingCommand {
     Navigate(String),
     NavigateToHtml(String),
@@ -206,6 +211,109 @@ enum PendingCommand {
     TrySuspend,
     Resume,
     CapturePreviewPng,
+}
+
+/// `Creating` 期有界合并命令队列：
+/// - 状态类（`Resize` / `SetVisible` / `SetMuted` / `SetRenderMode`）按类别尾覆盖，仅保留最新值；
+/// - 导航类（`Navigate` / `NavigateToHtml`）仅保留最新目标且追加于队列尾部，确保严格位于
+///   所有前序 `SetVirtualHostMapping` 之后、不覆盖虚拟主机映射指令；
+/// - 达到硬上限时优先淘汰最早的非映射指令，严守有界内存护栏。
+struct PendingCommandQueue {
+    commands: VecDeque<PendingCommand>,
+    max_len: usize,
+}
+
+impl PendingCommandQueue {
+    fn new() -> Self {
+        Self::with_max_len(MAX_PENDING_COMMANDS)
+    }
+
+    fn with_max_len(max_len: usize) -> Self {
+        Self {
+            commands: VecDeque::new(),
+            max_len: max_len.max(1),
+        }
+    }
+
+    fn push(&mut self, cmd: PendingCommand) {
+        match cmd {
+            PendingCommand::Resize(_) => {
+                self.commands
+                    .retain(|existing| !matches!(existing, PendingCommand::Resize(_)));
+            }
+            PendingCommand::SetVisible(_) => {
+                self.commands
+                    .retain(|existing| !matches!(existing, PendingCommand::SetVisible(_)));
+            }
+            PendingCommand::SetMuted(_) => {
+                self.commands
+                    .retain(|existing| !matches!(existing, PendingCommand::SetMuted(_)));
+            }
+            PendingCommand::SetRenderMode(_) => {
+                self.commands
+                    .retain(|existing| !matches!(existing, PendingCommand::SetRenderMode(_)));
+            }
+            PendingCommand::Navigate(_) | PendingCommand::NavigateToHtml(_) => {
+                self.commands.retain(|existing| {
+                    !matches!(
+                        existing,
+                        PendingCommand::Navigate(_) | PendingCommand::NavigateToHtml(_)
+                    )
+                });
+            }
+            PendingCommand::Reload
+            | PendingCommand::GoBack
+            | PendingCommand::GoForward
+            | PendingCommand::Stop
+            | PendingCommand::SetVirtualHostMapping { .. }
+            | PendingCommand::ClearVirtualHostMapping(_)
+            | PendingCommand::TrySuspend
+            | PendingCommand::Resume
+            | PendingCommand::CapturePreviewPng => {}
+        }
+        self.enforce_capacity_limit();
+        self.commands.push_back(cmd);
+    }
+
+    /// 控制器异常重建时回填原 URL：若队列中已有更新的导航目标则不覆盖，
+    /// 否则插入到最后一个 `SetVirtualHostMapping` 之后（若无映射则置顶）。
+    fn push_fallback_navigate(&mut self, url: String) {
+        if self.commands.iter().any(|existing| {
+            matches!(
+                existing,
+                PendingCommand::Navigate(_) | PendingCommand::NavigateToHtml(_)
+            )
+        }) {
+            return;
+        }
+        self.enforce_capacity_limit();
+        let insert_idx = self
+            .commands
+            .iter()
+            .rposition(|existing| matches!(existing, PendingCommand::SetVirtualHostMapping { .. }))
+            .map_or(0, |idx| idx + 1);
+        self.commands
+            .insert(insert_idx, PendingCommand::Navigate(url));
+    }
+
+    fn clear(&mut self) {
+        self.commands.clear();
+    }
+
+    fn drain_all(&mut self) -> VecDeque<PendingCommand> {
+        std::mem::take(&mut self.commands)
+    }
+
+    fn enforce_capacity_limit(&mut self) {
+        while self.commands.len() >= self.max_len {
+            let evict_idx = self
+                .commands
+                .iter()
+                .position(|cmd| !matches!(cmd, PendingCommand::SetVirtualHostMapping { .. }))
+                .unwrap_or(0);
+            let _ = self.commands.remove(evict_idx);
+        }
+    }
 }
 
 /// 由 COM 事件回调与宿主方法共享的 STA 内部状态。
@@ -349,7 +457,7 @@ pub struct WebView2Host {
     vulkan_device_luid: Option<[u8; 8]>,
     vulkan_supports_external_memory_win32: bool,
     vulkan_supports_win32_sync: bool,
-    pending_commands: VecDeque<PendingCommand>,
+    pending_commands: PendingCommandQueue,
     active: Option<ActiveController>,
     wgc_session: Option<WgcCaptureSession>,
     /// 保持 WinRT `DispatcherQueueController` 在宿主生命周期内存活。
@@ -363,9 +471,11 @@ pub struct WebView2Host {
     child_dcomp_visual: IDCompositionVisual,
     d3d: D3d11CaptureDevice,
     environment: Option<ICoreWebView2Environment>,
-    /// 先于父窗口销毁的子窗口 RAII 守卫。
+    /// 专用于 `EmbeddedTexture` 离屏合成的内部独立隐藏宿主窗口 RAII 守卫。
+    offscreen_host_hwnd: OwnedHwnd,
+    /// 先于父窗口销毁的子窗口 RAII 守卫（用于 `ChildWindow` 挂载及模式热切）。
     child_hwnd: OwnedHwnd,
-    /// 晚于子窗口销毁的父窗口 RAII 守卫。
+    /// 晚于子窗口销毁的父窗口 RAII 守卫（仅用于 `ChildWindow` 挂载及模式热切）。
     parent_hwnd: OwnedHwnd,
     /// 隐私模式下创建的临时隔离目录 RAII 守卫（在 Controller 与 Environment 释放后自动清理）。
     _ephemeral_private_dir: Option<EphemeralDirGuard>,
@@ -407,7 +517,7 @@ impl WebView2Host {
             return Err(WebViewError::MissingRuntime);
         }
 
-        let (parent_hwnd, child_hwnd) = ensure_host_windows(
+        let (offscreen_host_hwnd, parent_hwnd, child_hwnd) = ensure_host_windows(
             config.parent_hwnd,
             config.child_hwnd,
             config.options.viewport,
@@ -526,7 +636,7 @@ impl WebView2Host {
         }));
 
         let initial_hwnd = match config.options.initial_mode {
-            WebViewRenderMode::EmbeddedTexture => parent_hwnd.raw(),
+            WebViewRenderMode::EmbeddedTexture => offscreen_host_hwnd.raw(),
             WebViewRenderMode::ChildWindow => child_hwnd.raw(),
         };
         let is_private = config.options.is_private;
@@ -602,9 +712,9 @@ impl WebView2Host {
             EnvironmentAcquireOutcome::Pending => None,
         };
 
-        let mut pending_commands = VecDeque::new();
+        let mut pending_commands = PendingCommandQueue::new();
         if let Some(url) = config.options.initial_url {
-            pending_commands.push_back(PendingCommand::Navigate(url));
+            pending_commands.push(PendingCommand::Navigate(url));
         }
 
         let host = Self {
@@ -635,6 +745,7 @@ impl WebView2Host {
             child_dcomp_visual,
             d3d,
             environment,
+            offscreen_host_hwnd,
             child_hwnd,
             parent_hwnd,
             _ephemeral_private_dir: ephemeral_private_dir,
@@ -972,7 +1083,7 @@ impl WebView2Host {
             );
         }
 
-        let queued = std::mem::take(&mut self.pending_commands);
+        let queued = self.pending_commands.drain_all();
         for cmd in queued {
             if matches!(
                 self.callback_state.borrow().lifecycle_state,
@@ -1143,7 +1254,9 @@ impl WebView2Host {
                     active.composition_controller.SetRootVisualTarget(None)?;
                     let _ = self.dcomp_device.Commit();
                     let _ = ShowWindow(self.child_hwnd.raw(), SW_HIDE);
-                    active.controller.SetParentWindow(self.parent_hwnd.raw())?;
+                    active
+                        .controller
+                        .SetParentWindow(self.offscreen_host_hwnd.raw())?;
                     active
                         .composition_controller
                         .SetRootVisualTarget(&self.webview_visual_unk)?;
@@ -1264,12 +1377,11 @@ impl WebView2Host {
         self.render_mode = target_mode;
         self.callback_state.borrow_mut().lifecycle_state = WebViewLifecycleState::Creating;
         if let Some(url) = self.current_url.clone() {
-            self.pending_commands
-                .push_front(PendingCommand::Navigate(url));
+            self.pending_commands.push_fallback_navigate(url);
         }
 
         let target_hwnd = match target_mode {
-            WebViewRenderMode::EmbeddedTexture => self.parent_hwnd.raw(),
+            WebViewRenderMode::EmbeddedTexture => self.offscreen_host_hwnd.raw(),
             WebViewRenderMode::ChildWindow => self.child_hwnd.raw(),
         };
         if let Err(err) = start_create_composition_controller_async(
@@ -1324,8 +1436,7 @@ impl WebViewHost for WebView2Host {
             });
         }
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingCommand::Navigate(trimmed.to_owned()));
+            self.pending_commands.push(PendingCommand::Navigate(trimmed.to_owned()));
             return Ok(());
         }
 
@@ -1353,8 +1464,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingCommand::NavigateToHtml(html.to_owned()));
+            self.pending_commands.push(PendingCommand::NavigateToHtml(html.to_owned()));
             return Ok(());
         }
         if self.lifecycle_state() == WebViewLifecycleState::Suspended {
@@ -1377,7 +1487,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingCommand::Reload);
+            self.pending_commands.push(PendingCommand::Reload);
             return Ok(());
         }
         let active = self.active.as_ref().ok_or(WebViewError::HostClosed)?;
@@ -1396,7 +1506,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingCommand::GoBack);
+            self.pending_commands.push(PendingCommand::GoBack);
             return Ok(());
         }
         let active = self.active.as_ref().ok_or(WebViewError::HostClosed)?;
@@ -1418,7 +1528,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingCommand::GoForward);
+            self.pending_commands.push(PendingCommand::GoForward);
             return Ok(());
         }
         let active = self.active.as_ref().ok_or(WebViewError::HostClosed)?;
@@ -1440,7 +1550,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingCommand::Stop);
+            self.pending_commands.push(PendingCommand::Stop);
             return Ok(());
         }
         let active = self.active.as_ref().ok_or(WebViewError::HostClosed)?;
@@ -1473,7 +1583,7 @@ impl WebViewHost for WebView2Host {
         let normalized_host = host_name.trim().to_ascii_lowercase();
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
             self.pending_commands
-                .push_back(PendingCommand::SetVirtualHostMapping {
+                .push(PendingCommand::SetVirtualHostMapping {
                     host_name: normalized_host,
                     folder_path: folder_path.to_path_buf(),
                     access_kind,
@@ -1512,8 +1622,7 @@ impl WebViewHost for WebView2Host {
         validate_virtual_host_name(host_name)?;
         let normalized_host = host_name.trim().to_ascii_lowercase();
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingCommand::ClearVirtualHostMapping(normalized_host));
+            self.pending_commands.push(PendingCommand::ClearVirtualHostMapping(normalized_host));
             return Ok(());
         }
 
@@ -1553,8 +1662,7 @@ impl WebViewHost for WebView2Host {
                     capability: "live_hotswap",
                 });
             }
-            self.pending_commands
-                .push_back(PendingCommand::SetRenderMode(mode));
+            self.pending_commands.push(PendingCommand::SetRenderMode(mode));
             return Ok(());
         }
         if self.render_mode == mode {
@@ -1659,8 +1767,7 @@ impl WebViewHost for WebView2Host {
             });
         }
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingCommand::Resize(viewport));
+            self.pending_commands.push(PendingCommand::Resize(viewport));
             return Ok(());
         }
         // `(width, height, scale_factor)` 完全一致时幂等短路，避免无谓重建 WGC 捕获池与重排。
@@ -1688,6 +1795,20 @@ impl WebViewHost for WebView2Host {
             let _ = self.root_visual.SetSize(visual_size);
             let _ = self.webview_visual.SetSize(visual_size);
 
+            let offscreen_w = i32::try_from(viewport.width).unwrap_or(1280).max(1);
+            let offscreen_h = i32::try_from(viewport.height).unwrap_or(720).max(1);
+            // SAFETY: `offscreen_host_hwnd` 由本宿主独占并处于隐藏态，仅同步物理尺寸不触发显窗或焦点切换。
+            unsafe {
+                let _ = SetWindowPos(
+                    self.offscreen_host_hwnd.raw(),
+                    None,
+                    0,
+                    0,
+                    offscreen_w,
+                    offscreen_h,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
             if self.render_mode == WebViewRenderMode::ChildWindow {
                 self.apply_child_hwnd_geometry();
             }
@@ -1714,8 +1835,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingCommand::SetVisible(visible));
+            self.pending_commands.push(PendingCommand::SetVisible(visible));
             return Ok(());
         }
         self.visible = visible;
@@ -1848,11 +1968,14 @@ impl WebViewHost for WebView2Host {
                 reason: String::from("cannot forward key input while webview is not active"),
             });
         }
-        let host_root_hwnd = match self.render_mode {
-            WebViewRenderMode::EmbeddedTexture => self.parent_hwnd.raw(),
-            WebViewRenderMode::ChildWindow => self.child_hwnd.raw(),
+        let (host_root_hwnd, forbidden_parent) = match self.render_mode {
+            WebViewRenderMode::EmbeddedTexture => (
+                self.offscreen_host_hwnd.raw(),
+                self.offscreen_host_hwnd.raw(),
+            ),
+            WebViewRenderMode::ChildWindow => (self.child_hwnd.raw(), self.parent_hwnd.raw()),
         };
-        let target_hwnd = find_webview_input_hwnd(host_root_hwnd, self.parent_hwnd.raw())
+        let target_hwnd = find_webview_input_hwnd(host_root_hwnd, forbidden_parent)
             .ok_or_else(|| WebViewError::InputRejected {
                 reason: String::from("no WebView2 Chromium child input HWND found"),
             })?;
@@ -1922,8 +2045,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingCommand::SetMuted(muted));
+            self.pending_commands.push(PendingCommand::SetMuted(muted));
             return Ok(());
         }
         self.apply_muted_to_webview(muted);
@@ -1950,7 +2072,7 @@ impl WebViewHost for WebView2Host {
             });
         }
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingCommand::TrySuspend);
+            self.pending_commands.push(PendingCommand::TrySuspend);
             return Ok(());
         }
         if self.lifecycle_state() == WebViewLifecycleState::Suspended {
@@ -2012,7 +2134,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingCommand::Resume);
+            self.pending_commands.push(PendingCommand::Resume);
             return Ok(());
         }
         if self.lifecycle_state() != WebViewLifecycleState::Suspended {
@@ -2056,8 +2178,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingCommand::CapturePreviewPng);
+            self.pending_commands.push(PendingCommand::CapturePreviewPng);
             return Ok(());
         }
         let active = self.active.as_ref().ok_or(WebViewError::HostClosed)?;
@@ -2199,12 +2320,13 @@ unsafe extern "system" fn internal_host_wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// 准备或创建供 WebView2 绑定的父窗口与子窗口句柄；外部 `parent_hwnd` 自动补齐 `WS_CLIPCHILDREN`。
+/// 准备或创建供 WebView2 绑定的离屏专用隐藏宿主窗口、父窗口与子窗口句柄；
+/// 外部 `parent_hwnd` 仅用于 `ChildWindow` 挂载及模式热切，并自动补齐 `WS_CLIPCHILDREN` + `SWP_FRAMECHANGED`。
 fn ensure_host_windows(
     parent_hwnd: Option<isize>,
     child_hwnd: Option<isize>,
     viewport: WebViewViewport,
-) -> WebViewResult<(OwnedHwnd, OwnedHwnd)> {
+) -> WebViewResult<(OwnedHwnd, OwnedHwnd, OwnedHwnd)> {
     let hinstance = unsafe {
         GetModuleHandleW(None).map_err(|err| WebViewError::BackendFailure {
             reason: format!("GetModuleHandleW failed: {err}"),
@@ -2224,21 +2346,56 @@ fn ensure_host_windows(
     let w = i32::try_from(viewport.width).unwrap_or(1280).max(1);
     let h = i32::try_from(viewport.height).unwrap_or(720).max(1);
 
+    // 始终创建内部独立隐藏宿主窗口承载 `EmbeddedTexture` 的 CompositionController 与视觉树，
+    // 彻底隔离外部父窗口上的 Vulkan 交换链与 DWM 全客户区扩展玻璃。
+    let offscreen_title = HSTRING::from("Unbound WebView2 Offscreen Host");
+    // SAFETY: `class_name` 与 `offscreen_title` 在 `CreateWindowExW` 调用期间有效，
+    // 返回句柄立即交由 `OwnedHwnd` 托管且保持隐藏态。
+    let offscreen_hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(offscreen_title.as_ptr()),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            w,
+            h,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .map_err(|err| WebViewError::BackendFailure {
+            reason: format!("CreateWindowExW(offscreen_host) failed: {err}"),
+        })?
+    };
+    let offscreen_host = OwnedHwnd::new_owned(offscreen_hwnd);
+
     let parent = if let Some(raw) = parent_hwnd {
         let hwnd = HWND(raw as *mut std::ffi::c_void);
-        // 挂载外部主窗口时确保具备 WS_CLIPCHILDREN，防止子窗口重绘闪烁。
-        // SAFETY: hwnd 为调用方传入的有效父窗口句柄，仅追加 WS_CLIPCHILDREN 样式位。
+        // 挂载外部主窗口时确保具备 `WS_CLIPCHILDREN`，并通过 `SWP_FRAMECHANGED` 立即刷新样式缓存。
+        // SAFETY: `hwnd` 为调用方传入的有效父窗口句柄，仅追加 `WS_CLIPCHILDREN` 样式位并通知 Win32 刷新。
         unsafe {
             let style = GetWindowLongW(hwnd, GWL_STYLE);
             let clip_bit = WS_CLIPCHILDREN.0 as i32;
             if style != 0 && (style & clip_bit) == 0 {
                 let _ = SetWindowLongW(hwnd, GWL_STYLE, style | clip_bit);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
             }
         }
         OwnedHwnd::borrowed(hwnd)
     } else {
         let title = HSTRING::from("Unbound WebView2 Host");
-        // SAFETY: class_name 与 title 在 CreateWindowExW 调用期间有效，返回句柄立即交由 OwnedHwnd 托管。
+        // SAFETY: `class_name` 与 `title` 在 `CreateWindowExW` 调用期间有效，返回句柄立即交由 `OwnedHwnd` 托管。
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -2265,7 +2422,7 @@ fn ensure_host_windows(
         OwnedHwnd::borrowed(HWND(raw as *mut std::ffi::c_void))
     } else {
         let title = HSTRING::from("Unbound WebView2 Child");
-        // SAFETY: parent.raw() 有效存活；若此处失败返回，parent 守卫自动销毁刚创建的父窗口。
+        // SAFETY: `parent.raw()` 有效存活；若此处失败返回，`offscreen_host` 与 `parent` 守卫自动销毁各自拥有的窗口。
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -2288,7 +2445,7 @@ fn ensure_host_windows(
         OwnedHwnd::new_owned(hwnd)
     };
 
-    Ok((parent, child))
+    Ok((offscreen_host, parent, child))
 }
 
 /// 发起非阻塞 `ICoreWebView2CompositionController` 异步创建并在完成回调中订阅全部事件。
@@ -2752,5 +2909,133 @@ const fn mouse_button_kind(
         (WebViewMouseButton::XButton1, false) => (COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_UP, 1),
         (WebViewMouseButton::XButton2, true) => (COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOWN, 2),
         (WebViewMouseButton::XButton2, false) => (COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_UP, 2),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{PendingCommand, PendingCommandQueue};
+    use crate::types::{WebViewHostResourceAccessKind, WebViewRenderMode, WebViewViewport};
+
+    #[test]
+    fn state_commands_coalesce_to_latest_value() {
+        let mut queue = PendingCommandQueue::new();
+        queue.push(PendingCommand::Resize(WebViewViewport::new(800, 600, 1.0)));
+        queue.push(PendingCommand::SetVisible(false));
+        queue.push(PendingCommand::SetMuted(true));
+        queue.push(PendingCommand::SetRenderMode(
+            WebViewRenderMode::ChildWindow,
+        ));
+        queue.push(PendingCommand::Resize(WebViewViewport::new(1920, 1080, 1.5)));
+        queue.push(PendingCommand::SetVisible(true));
+        queue.push(PendingCommand::SetMuted(false));
+        queue.push(PendingCommand::SetRenderMode(
+            WebViewRenderMode::EmbeddedTexture,
+        ));
+
+        let drained: Vec<_> = queue.drain_all().into_iter().collect();
+        assert_eq!(
+            drained,
+            vec![
+                PendingCommand::Resize(WebViewViewport::new(1920, 1080, 1.5)),
+                PendingCommand::SetVisible(true),
+                PendingCommand::SetMuted(false),
+                PendingCommand::SetRenderMode(WebViewRenderMode::EmbeddedTexture),
+            ]
+        );
+    }
+
+    #[test]
+    fn navigation_commands_coalesce_strictly_after_virtual_host_mappings() {
+        let mut queue = PendingCommandQueue::new();
+        queue.push(PendingCommand::Navigate(String::from("https://stale.example")));
+        queue.push(PendingCommand::SetVirtualHostMapping {
+            host_name: String::from("assets.local"),
+            folder_path: PathBuf::from("C:/assets"),
+            access_kind: WebViewHostResourceAccessKind::Allow,
+        });
+        queue.push(PendingCommand::NavigateToHtml(String::from("<h1>draft</h1>")));
+        queue.push(PendingCommand::Navigate(String::from(
+            "https://assets.local/index.html",
+        )));
+
+        let drained: Vec<_> = queue.drain_all().into_iter().collect();
+        assert_eq!(
+            drained,
+            vec![
+                PendingCommand::SetVirtualHostMapping {
+                    host_name: String::from("assets.local"),
+                    folder_path: PathBuf::from("C:/assets"),
+                    access_kind: WebViewHostResourceAccessKind::Allow,
+                },
+                PendingCommand::Navigate(String::from("https://assets.local/index.html")),
+            ]
+        );
+    }
+
+    #[test]
+    fn fallback_navigate_respects_existing_navigation_and_mapping_order() {
+        let mut queue = PendingCommandQueue::new();
+        queue.push(PendingCommand::SetVirtualHostMapping {
+            host_name: String::from("app.local"),
+            folder_path: PathBuf::from("C:/app"),
+            access_kind: WebViewHostResourceAccessKind::Allow,
+        });
+        queue.push(PendingCommand::Reload);
+        queue.push_fallback_navigate(String::from("https://app.local/main.html"));
+
+        let drained: Vec<_> = queue.drain_all().into_iter().collect();
+        assert_eq!(
+            drained,
+            vec![
+                PendingCommand::SetVirtualHostMapping {
+                    host_name: String::from("app.local"),
+                    folder_path: PathBuf::from("C:/app"),
+                    access_kind: WebViewHostResourceAccessKind::Allow,
+                },
+                PendingCommand::Navigate(String::from("https://app.local/main.html")),
+                PendingCommand::Reload,
+            ]
+        );
+
+        let mut queue_with_nav = PendingCommandQueue::new();
+        queue_with_nav.push(PendingCommand::NavigateToHtml(String::from("<p>new</p>")));
+        queue_with_nav.push_fallback_navigate(String::from("https://old.example"));
+        let drained_nav: Vec<_> = queue_with_nav.drain_all().into_iter().collect();
+        assert_eq!(
+            drained_nav,
+            vec![PendingCommand::NavigateToHtml(String::from("<p>new</p>"))]
+        );
+    }
+
+    #[test]
+    fn queue_enforces_hard_capacity_limit_while_preserving_mappings() {
+        let mut queue = PendingCommandQueue::with_max_len(4);
+        queue.push(PendingCommand::SetVirtualHostMapping {
+            host_name: String::from("docs.local"),
+            folder_path: PathBuf::from("C:/docs"),
+            access_kind: WebViewHostResourceAccessKind::Allow,
+        });
+        for _ in 0..10 {
+            queue.push(PendingCommand::Reload);
+        }
+        queue.push(PendingCommand::Navigate(String::from(
+            "https://docs.local/page.html",
+        )));
+
+        let drained: Vec<_> = queue.drain_all().into_iter().collect();
+        assert_eq!(drained.len(), 4);
+        assert!(matches!(
+            drained[0],
+            PendingCommand::SetVirtualHostMapping { .. }
+        ));
+        assert_eq!(
+            drained.last(),
+            Some(&PendingCommand::Navigate(String::from(
+                "https://docs.local/page.html"
+            )))
+        );
     }
 }
