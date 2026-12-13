@@ -1,3 +1,4 @@
+//! lang-allow: CJK i18n layout regression test fixtures
 //! 工单 #1341（T3）停靠/独立窗全量原生组件化回归测试。
 //!
 //! 覆盖：
