@@ -2450,7 +2450,7 @@ pub fn render_theme_preview_card_selector(
                                 .with_size(168.0, 96.0)
                                 .with_backdrop_label(label);
                         card.settings_preview_card_with_layout(
-                            mix_key(card_key, 0x1),
+                            mix_key(card_key, 0x10),
                             preview_layout,
                             preview_desc,
                         );
@@ -2462,7 +2462,7 @@ pub fn render_theme_preview_card_selector(
                             .gap(8.0)
                             .pointer_through();
                         footer_desc.flex_shrink = 0.0;
-                        card.container(mix_key(card_key, 0x2), footer_desc, |footer| {
+                        card.container(mix_key(card_key, 0x20), footer_desc, |footer| {
                             // 标准 Win11 单选圆点（恒定节点树与恒宽 1px 外环，以颜色与透明度切换选中态，零 topology_dirty/layout_dirty）。
                             let (outer_fill, outer_border) = if selected {
                                 (Token::PRIMARY, Token::PRIMARY)
@@ -2480,7 +2480,7 @@ pub fn render_theme_preview_card_selector(
                                 .border(u32::from(outer_border.raw()), 1.0)
                                 .pointer_through();
                             radio_outer.flex_shrink = 0.0;
-                            footer.container(mix_key(card_key, 0x3), radio_outer, |dot| {
+                            footer.container(mix_key(card_key, 0x30), radio_outer, |dot| {
                                 let mut inner = RawNodeDesc::container()
                                     .width(Dim::px(6.0))
                                     .height(Dim::px(6.0))
@@ -2489,10 +2489,10 @@ pub fn render_theme_preview_card_selector(
                                     .opacity(if selected { 1.0 } else { 0.0 })
                                     .pointer_through();
                                 inner.flex_shrink = 0.0;
-                                dot.container(mix_key(card_key, 0x4), inner, |_| {});
+                                dot.container(mix_key(card_key, 0x40), inner, |_| {});
                             });
                             footer.text_primary(
-                                mix_key(card_key, 0x5),
+                                mix_key(card_key, 0x50),
                                 label,
                                 typography::font_size::BODY,
                                 typography::weight::REGULAR,

@@ -907,7 +907,7 @@ fn settings_containers_highlight_toggle_uses_outline_with_zero_relayout() {
         .collect();
 
     harness.runtime_mut().state_mut().highlighted = true;
-    harness.runtime_mut().invalidate();
+    harness.runtime_mut().invalidate_paint();
     let _ = harness.step_frame(1.0 / 60.0);
 
     let layout_stats = harness.runtime().last_layout_stats();

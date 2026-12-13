@@ -3094,12 +3094,12 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
         assert!((card.desc.border_width - 1.0).abs() < 1e-4);
         assert_eq!(card.desc.padding, Edges::all(8.0));
 
-        let Some(outer_id) = rt.world().find_key(mix_key(card_key, 0x3)) else {
+        let Some(outer_id) = rt.world().find_key(mix_key(card_key, 0x30)) else {
             panic!("radio outer node must exist before toggle");
         };
         assert!((rt.world().node(outer_id).desc.border_width - 1.0).abs() < 1e-4);
 
-        let Some(inner_id) = rt.world().find_key(mix_key(card_key, 0x4)) else {
+        let Some(inner_id) = rt.world().find_key(mix_key(card_key, 0x40)) else {
             panic!("radio inner dot node must always be mounted for constant topology");
         };
         inner_ids_before.push(inner_id);
@@ -3110,7 +3110,7 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
         };
         assert!((rt.world().node(inner_id).desc.opacity - expected_opacity).abs() < 1e-4);
 
-        let Some(label_id) = rt.world().find_key(mix_key(card_key, 0x5)) else {
+        let Some(label_id) = rt.world().find_key(mix_key(card_key, 0x50)) else {
             panic!("theme card label node must exist before toggle");
         };
         label_fps_before.push(rt.world().measure_fingerprint(label_id));
@@ -3120,7 +3120,7 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
     // 切换选中主题（Dark -> Light）并同步开启区块高亮，验证零布局、零拓扑变化、零字重跳变。
     rt.state_mut().0.appearance.theme = ThemePreference::Light;
     rt.state_mut().1 = true;
-    rt.invalidate();
+    rt.invalidate_paint();
     let _ = rt.frame(1.0 / 60.0);
 
     let layout_stats = rt.last_layout_stats();
@@ -3165,7 +3165,7 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
             assert_eq!(card.desc.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED);
         }
 
-        let Some(inner_id) = rt.world().find_key(mix_key(card_key, 0x4)) else {
+        let Some(inner_id) = rt.world().find_key(mix_key(card_key, 0x40)) else {
             panic!("radio inner dot node must remain mounted after toggle");
         };
         assert_eq!(
@@ -3175,7 +3175,7 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
         let expected_opacity = if is_light { 1.0 } else { 0.0 };
         assert!((rt.world().node(inner_id).desc.opacity - expected_opacity).abs() < 1e-4);
 
-        let Some(label_id) = rt.world().find_key(mix_key(card_key, 0x5)) else {
+        let Some(label_id) = rt.world().find_key(mix_key(card_key, 0x50)) else {
             panic!("theme card label node must exist after toggle");
         };
         assert_eq!(
