@@ -1657,14 +1657,17 @@ impl UpdateCoordinator {
 
         extractor.extract(&resp.dest_path, &extract_dir)?;
 
-        // 收集解压后的所有文件，并显式排除 `.portable` 标记文件
+        // 收集解压后的文件，显式排除 `.portable` 标记并跳过与安装目录字节完全一致的文件
         let mut entries = Vec::new();
         let mut downloaded_paths = Vec::new();
+        let mut skipped_count: usize = 0;
         collect_extracted_entries_excluding_portable(
             &extract_dir,
             &extract_dir,
+            &req.app_dir,
             &mut entries,
             &mut downloaded_paths,
+            &mut skipped_count,
         )?;
 
         let staged_manifest_path = staging_dir.join(STAGED_MANIFEST_FILE_NAME);
@@ -1690,7 +1693,7 @@ impl UpdateCoordinator {
             full_package_bytes: dl_bytes,
             saved_bytes: 0,
             savings_ratio: 0.0,
-            skipped_components: 0,
+            skipped_components: skipped_count as u32,
             is_incremental: false,
         };
 
@@ -1700,7 +1703,7 @@ impl UpdateCoordinator {
             delta_applied_paths: Vec::new(),
             fallback_single_file_paths: Vec::new(),
             full_file_downloaded_paths: downloaded_paths,
-            skipped_count: 0,
+            skipped_count,
             staging_dir,
             handoff,
         })
@@ -1797,8 +1800,18 @@ impl UpdateCoordinator {
 
             let mut staged_entries = Vec::with_capacity(verified.files.len());
             let mut staged_paths = Vec::with_capacity(verified.files.len());
+            let mut skipped_count: usize = 0;
             for file in &verified.files {
                 ensure_not_paused_or_cancelled(&handle)?;
+                if is_target_file_identical(
+                    &req.app_dir,
+                    &file.relative_path,
+                    file.bytes.len() as u64,
+                    &file.sha256,
+                ) {
+                    skipped_count += 1;
+                    continue;
+                }
                 let entry = write_staged_file(
                     &staging_dir,
                     &file.relative_path,
@@ -1842,6 +1855,7 @@ impl UpdateCoordinator {
                 verification_level: verified.verification_level,
                 stripped_top_level_dir: verified.stripped_top_level_dir,
                 staged_paths,
+                skipped_count,
                 staging_dir,
                 handoff,
             })
@@ -1878,13 +1892,14 @@ impl UpdateCoordinator {
         &self,
         updates_dir: &Path,
         launcher: &dyn ProcessLauncher,
+        known_capability: Option<InstallCapability>,
     ) -> UpdaterResult<ExternalUpdaterLaunchPlan> {
         let handoff = self.pending_handoff().ok_or_else(|| {
             UpdaterError::Handoff(String::from(
                 "no staged ReadyToRestart update handoff is available",
             ))
         })?;
-        commit_and_launch_updater(&handoff, updates_dir, launcher)
+        commit_and_launch_updater(&handoff, updates_dir, launcher, known_capability)
     }
 
     /// 宿主退出钩子：若存在有效未过期的 `updates/pending-update.json`，则在退出临界区拉起外部更新器。
@@ -1892,8 +1907,9 @@ impl UpdateCoordinator {
         &self,
         updates_dir: &Path,
         launcher: &dyn ProcessLauncher,
+        known_capability: Option<InstallCapability>,
     ) -> UpdaterResult<Option<ExternalUpdaterLaunchPlan>> {
-        run_exit_handoff(updates_dir, launcher)
+        run_exit_handoff(updates_dir, launcher, known_capability)
     }
 
     fn finish_with_error(&self, handle: &ActiveJobHandle, err: &UpdaterError) {
@@ -2067,18 +2083,47 @@ fn write_staged_file(
     })
 }
 
+/// 比对 `app_dir` 目标文件大小与 SHA-256；仅当目标文件存在且字节完全一致时返回 `true`。
+fn is_target_file_identical(
+    app_dir: &Path,
+    relative_path: &str,
+    expected_len: u64,
+    expected_sha256: &str,
+) -> bool {
+    let target_path = app_dir.join(relative_path);
+    let Ok(meta) = fs::metadata(&target_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != expected_len {
+        return false;
+    }
+    let Ok(existing_bytes) = fs::read(&target_path) else {
+        return false;
+    };
+    sha256_hex(&existing_bytes).eq_ignore_ascii_case(expected_sha256.trim())
+}
+
 fn collect_extracted_entries_excluding_portable(
     root: &Path,
     current: &Path,
+    app_dir: &Path,
     out_entries: &mut Vec<StagedReplacementEntry>,
     out_paths: &mut Vec<String>,
+    skipped_count: &mut usize,
 ) -> UpdaterResult<()> {
     let mut read_dir: Vec<_> = fs::read_dir(current)?.collect::<Result<Vec<_>, _>>()?;
     read_dir.sort_by_key(|e| e.file_name());
     for entry in read_dir {
         let path = entry.path();
         if path.is_dir() {
-            collect_extracted_entries_excluding_portable(root, &path, out_entries, out_paths)?;
+            collect_extracted_entries_excluding_portable(
+                root,
+                &path,
+                app_dir,
+                out_entries,
+                out_paths,
+                skipped_count,
+            )?;
         } else if path.is_file() {
             if path
                 .file_name()
@@ -2095,6 +2140,12 @@ fn collect_extracted_entries_excluding_portable(
             let rel_posix = rel.to_string_lossy().replace('\\', "/");
             let bytes = fs::read(&path)?;
             let digest = sha256_hex(&bytes);
+            if is_target_file_identical(app_dir, &rel_posix, bytes.len() as u64, &digest) {
+                // 目标文件字节与 SHA-256 完全一致，直接跳过写入 manifest.entries
+                let _ = fs::remove_file(&path);
+                *skipped_count += 1;
+                continue;
+            }
             out_paths.push(rel_posix.clone());
             out_entries.push(StagedReplacementEntry {
                 relative_path: rel_posix,
@@ -2689,7 +2740,11 @@ mod tests {
         };
         assert_eq!(launch_count.load(Ordering::SeqCst), 0);
         let _plan = coordinator
-            .commit_and_restart(&updates_dir, &launcher)
+            .commit_and_restart(
+                &updates_dir,
+                &launcher,
+                Some(InstallCapability::WritableUserOrPortable),
+            )
             .unwrap();
         assert_eq!(launch_count.load(Ordering::SeqCst), 1);
 
@@ -3465,6 +3520,173 @@ mod tests {
                 "module-3.bin"
             ]
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn full_package_fallback_skips_unchanged_files_by_size_and_sha256() {
+        let root = unique_dir("full-fallback-delta-skip");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(app_dir.join("assets")).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+
+        let unchanged_bytes = b"identical-shared-library-bytes".to_vec();
+        let old_app_bytes = b"old-app-binary-v1".to_vec();
+        let new_app_bytes = b"new-app-binary-v2".to_vec();
+        let same_len_diff_bytes = b"old-same-len-file".to_vec();
+        let new_same_len_bytes = b"new-same-len-file".to_vec();
+        let added_bytes = b"brand-new-asset".to_vec();
+
+        fs::write(app_dir.join("assets/unchanged.dll"), &unchanged_bytes).unwrap();
+        fs::write(app_dir.join("app.bin"), &old_app_bytes).unwrap();
+        fs::write(app_dir.join("same_len.dat"), &same_len_diff_bytes).unwrap();
+
+        let updater_bin = app_dir.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let pkg_bytes = b"mock-full-archive".to_vec();
+        let pkg_url = "https://releases.example.org/v2.0.0/app-full.tar.gz";
+
+        let fetcher = MemoryFetcher::new().insert(pkg_url, pkg_bytes.clone());
+        let extractor = MemoryArchiveExtractor::new()
+            .with_file("assets/unchanged.dll", unchanged_bytes)
+            .with_file("app.bin", new_app_bytes)
+            .with_file("same_len.dat", new_same_len_bytes)
+            .with_file("added.dat", added_bytes)
+            .with_file(PORTABLE_MARKER_FILE_NAME, b"marker".to_vec());
+
+        let req = IncrementalUpdateRequest {
+            target_platform: String::from("linux-x64"),
+            asset_base_url: String::from("https://releases.example.org/v2.0.0"),
+            manifest_url_override: None,
+            current_version: String::from("1.0.0"),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            signature_verifier: None,
+            full_package_fallback: Some(FullPackageFallback {
+                target_version: String::from("2.0.0"),
+                url: String::from(pkg_url),
+                expected_sha256: sha256_hex(&pkg_bytes),
+                size: pkg_bytes.len() as u64,
+            }),
+            max_concurrent_downloads: DEFAULT_MAX_CONCURRENT_FILES,
+            max_connections_per_file: DEFAULT_DOWNLOAD_CONNECTIONS,
+        };
+
+        let coordinator = UpdateCoordinator::default();
+        let report = coordinator
+            .stage_incremental_update_with_extractor(&fetcher, &extractor, &req, None)
+            .unwrap();
+
+        assert_eq!(report.skipped_count, 1);
+        assert_eq!(report.delta.skipped_components, 1);
+        assert!(
+            !report
+                .full_file_downloaded_paths
+                .iter()
+                .any(|p| p == "assets/unchanged.dll")
+        );
+        assert!(
+            report
+                .full_file_downloaded_paths
+                .iter()
+                .any(|p| p == "app.bin")
+        );
+        assert!(
+            report
+                .full_file_downloaded_paths
+                .iter()
+                .any(|p| p == "same_len.dat")
+        );
+        assert!(
+            report
+                .full_file_downloaded_paths
+                .iter()
+                .any(|p| p == "added.dat")
+        );
+
+        let manifest_raw = fs::read_to_string(&report.handoff.staged_manifest_path).unwrap();
+        let staged_manifest: StagedTransactionManifest =
+            serde_json::from_str(&manifest_raw).unwrap();
+        let manifest_paths: Vec<&str> = staged_manifest
+            .entries
+            .iter()
+            .map(|e| e.relative_path.as_str())
+            .collect();
+        assert!(!manifest_paths.contains(&"assets/unchanged.dll"));
+        assert!(manifest_paths.contains(&"app.bin"));
+        assert!(manifest_paths.contains(&"same_len.dat"));
+        assert!(manifest_paths.contains(&"added.dat"));
+        assert!(
+            !report
+                .staging_dir
+                .join("extracted/assets/unchanged.dll")
+                .exists()
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_local_package_skips_unchanged_files_by_size_and_sha256() {
+        let root = unique_dir("local-pkg-delta-skip");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(app_dir.join("res")).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+
+        let unchanged_res = b"unchanged-resource-payload";
+        let old_app = b"old-app-v1";
+        let new_app = b"new-app-v2";
+        let added_doc = b"release-notes";
+
+        fs::write(app_dir.join("res/unchanged.dat"), unchanged_res).unwrap();
+        fs::write(app_dir.join("app.bin"), old_app).unwrap();
+
+        let updater_bin = app_dir.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let zip_bytes = build_test_zip(&[
+            ("release-2.0.0/app.bin", new_app),
+            ("release-2.0.0/res/unchanged.dat", unchanged_res),
+            ("release-2.0.0/added.txt", added_doc),
+            ("release-2.0.0/.portable", b"1"),
+        ]);
+        let zip_path = root.join("offline-2.0.0.zip");
+        fs::write(&zip_path, &zip_bytes).unwrap();
+
+        let req = LocalPackageStageRequest {
+            archive_path: zip_path,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.0.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: Some(sha256_hex(&zip_bytes)),
+            signature_verifier: None,
+        };
+
+        let coordinator = UpdateCoordinator::default();
+        let report = coordinator.stage_local_package(&req, None).unwrap();
+
+        assert_eq!(report.skipped_count, 1);
+        assert_eq!(report.staged_paths, vec!["app.bin", "added.txt"]);
+        assert!(!report.staging_dir.join("files/res/unchanged.dat").exists());
+
+        let manifest_raw = fs::read_to_string(&report.handoff.staged_manifest_path).unwrap();
+        let staged_manifest: StagedTransactionManifest =
+            serde_json::from_str(&manifest_raw).unwrap();
+        let manifest_paths: Vec<&str> = staged_manifest
+            .entries
+            .iter()
+            .map(|e| e.relative_path.as_str())
+            .collect();
+        assert_eq!(manifest_paths, vec!["app.bin", "added.txt"]);
 
         let _ = fs::remove_dir_all(&root);
     }
