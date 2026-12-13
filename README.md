@@ -1,71 +1,173 @@
+<div align="center">
+
 # Unbound UI
 
-下一代高性能 GPU 驱动 UI 与无限画布引擎的 Rust 实现。
+**A high-performance, GPU-driven Rust UI and infinite canvas framework.**
 
-设计核心原则：**把每一帧的成本压到与场景规模无关**。
+*Core design principle: keep per-frame cost independent of scene scale.*
 
----
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B%20(Edition%202024)-orange.svg)](Cargo.toml)
+[![Vulkan](https://img.shields.io/badge/Vulkan-1.3-red.svg)](docs/architecture/README.md)
+[![Widgets](https://img.shields.io/badge/widgets-232%20implemented-brightgreen.svg)](docs/winui3-control-inventory.md)
+[![Gate](https://github.com/unbound-ui/unbound-ui/actions/workflows/gate.yml/badge.svg)](https://github.com/unbound-ui/unbound-ui/actions/workflows/gate.yml)
 
-## 核心特性
+**English** · [简体中文](docs/i18n/README.zh-CN.md) · [繁體中文](docs/i18n/README.zh-TW.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [Español](docs/i18n/README.es.md) · [Deutsch](docs/i18n/README.de.md) · [Français](docs/i18n/README.fr.md)
 
-- **性能优先 (Performance-First)**：全链路 GPU 驱动渲染，视口粗筛、64 位基数排序与间接绘制（MDI）全交由 GPU Compute 闭环，核心路径零每帧内存分配（Zero Frame Allocation）。
-- **面向数据设计 (DOD)**：基于 `SlotMap` 扁平拓扑状态树与侵入式链表，彻底废弃深层指针树与引用计数，CPU/GPU 缓存行极致友好。
-- **全体系 99 款标准与高阶组件**：涵盖工作区容器、导航命令、高阶表单、富文本与数据表格、树表、多分割窗格、ANSI 终端、虚拟瀑布流与无限画布套件，全量遵循 24 状态 Stable Shape 图元恒定契约与零每帧堆分配。
-- **Windows 10/11 原生深度集成**：Win32 Subclassing 无边框深色/浅色圆角阴影、Snap Layouts 贴靠菜单 (`HTMAXBUTTON`)、IME 预编辑事件流对齐、系统字体回退链、文件打开/保存原生对话框、任务栏进度与托盘通知、富剪贴板与 Vulkan TDR 掉线自愈。
-- **无限画布与交互引擎**：松散线性四叉树空间索引、分块相对坐标解算、亚像素物理弹簧动画、视口智能磁吸与事务化局部撤销。
-- **工业级文本与曲线矢量**：`cosmic-text` 双级缓存、GPU MTSDF 距离场字形生成、三次贝塞尔自适应降阶与解析解 SDF 光栅化。
-- **Agent 双模与无头自检**：亚毫秒级纯内存无头闭环（脱离窗口/GPU 跑完排版与 5 项几何体检断言），精准定位源码，专为 AI Agent 自省与人机协作设计。
-- **10 大渐进式标杆示例**：从极简计数器到 IDE 停靠工作区、无限画布节点编辑器、插件热重载与 Win11 生产力桌面外壳。
+</div>
 
----
+> **Status (`v0.1.0`)**: Unbound UI is under active development and has not yet published a stable release on crates.io. APIs may evolve between commits.
 
-## 快速开始
+## Overview
 
-推荐使用 `just` 统一任务入口（集成跨工作树编译排队与 CPU 降级防卡顿）：
+Unbound UI combines the ergonomics of **declarative UI** with the deterministic performance of a **native Vulkan 1.3 GPU rendering pipeline**—delivering 0-FPS idle power draw, microsecond-level input response, native Windows 10/11 Fluent integration, infinite canvas authoring, and sub-millisecond headless verification.
+
+## Key Features
+
+- **GPU-Driven Rendering Pipeline**: Vulkan 1.3 compute-driven viewport culling, 64-bit radix sorting, and multi-draw indirect (MDI) with zero per-frame heap allocation on hot paths, 0-FPS idle pacing, and declarative animation keepalive with partial redraw.
+- **Data-Oriented Design (DOD)**: Flat `SlotMap` retained topology tree and intrusive linked lists paired with Taffy Flexbox/Grid/Block layout and incremental boundary layout isolation.
+- **232 Standard & High-Level Widgets**:
+  - **110 WinUI 3 Official Baseline Controls** (100% baseline roadmap coverage, backed by 1:1 reference pixel-parity tooling).
+  - **72 Community Ecosystem Extensions** (Windows Community Toolkit controls and a full Windows 11 Settings design system).
+  - **50 Unbound-Exclusive Workbench Widgets** (node graphs, timelines, ANSI terminal, code/data tables, virtual waterfall/grid, docking workspaces).
+- **Native Windows 10/11 & Cross-Platform Support**: Borderless DWM Acrylic/Mica/Tabbed backdrop with built-in custom title bar, Snap Layouts (`HTMAXBUTTON`), rounded corners, IME composition, native file dialogs, rich clipboard, cross-window drag-and-drop, WebView2 embedding, and Vulkan `DeviceLost` recovery—plus Linux desktop and Mesa Lavapipe headless rendering.
+- **Analytic Vector, Text & Zero-Risk Icon Architecture**: `cosmic-text` dual-level shaping cache with GPU MTSDF glyph rendering, analytic SDF quadratic/cubic Bézier and arc stroke primitives, and a 3-layer icon system (`unbound-icons`: MIT Fluent UI System Icons + runtime DirectWrite `Segoe Fluent Icons` + Windows Shell stock icons with cross-platform fallback).
+- **Infinite Canvas & Node Graph Engine**: Loose linear quadtree spatial indexing, chunk-relative coordinates, critically damped spring physics, layered UI avoidance with idle auto-hide, and transactional undo/redo.
+- **DevTools, Hot Reload & Headless Verification**: Built-in DevTools with zero-copy GPU VRAM inspector, host/guest hot reload, MCP integration, and pure in-memory headless layout & geometry checks designed for automated QA and AI agents.
+
+## Minimal Quick Start
+
+Depend on the top-level `unbound-ui` facade crate, implement `UnboundApp`, and call `run_app`. By default, `AppConfig::default()` enables a borderless custom title bar, system theme tracking, and Mica backdrop (see [`crates/unbound-ui/examples/hello_window.rs`](crates/unbound-ui/examples/hello_window.rs)):
+
+```rust
+use unbound_ui::{AppConfig, AppContext, Rect, Token, UiCanvas, UnboundApp, Vec2, run_app};
+
+struct HelloApp {
+    clicks: u32,
+}
+
+impl UnboundApp for HelloApp {
+    fn title(&self) -> &str {
+        "Hello Unbound UI"
+    }
+
+    fn draw(&mut self, ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
+        let content = ctx.content_rect();
+        if !ctx.is_backdrop_active() {
+            canvas.rect(content, 0.0, Token::SURFACE);
+        }
+
+        let card = Rect::new(24.0, content.origin.y + 24.0, 400.0, 124.0);
+        canvas.outlined(card, 8.0, Token::SURFACE_RAISED, Token::OUTLINE, 1.0);
+        canvas.text(
+            Vec2::new(card.origin.x + 16.0, card.origin.y + 20.0),
+            "Unbound UI Default Stack Ready",
+            18.0,
+            Token::TEXT_PRIMARY,
+        );
+        canvas.text(
+            Vec2::new(card.origin.x + 16.0, card.origin.y + 56.0),
+            &format!("Clicks: {} (click card to toggle theme)", self.clicks),
+            14.0,
+            Token::TEXT_SECONDARY,
+        );
+    }
+
+    fn on_click(&mut self, ctx: &mut AppContext, x: f32, y: f32) {
+        let content = ctx.content_rect();
+        if (24.0..=424.0).contains(&x)
+            && (content.origin.y + 24.0..=content.origin.y + 148.0).contains(&y)
+        {
+            self.clicks += 1;
+            ctx.toggle_theme();
+        }
+    }
+}
+
+fn main() {
+    let config = AppConfig {
+        title: String::from("Hello Unbound UI"),
+        ..AppConfig::default()
+    };
+    if let Err(err) = run_app(config, HelloApp { clicks: 0 }) {
+        eprintln!("error: {err}");
+    }
+}
+```
+
+## Running Showcase, Gallery & Tests
+
+### Prerequisites
+
+- **Rust**: `1.85+` (Edition 2024)
+- **GPU**: Vulkan `1.3` capable driver (GPU integration tests automatically skip when no Vulkan device is present)
+- **Task Runner**: [`just`](https://github.com/casey/just) (recommended; handles cross-worktree build queueing)
 
 ```bash
-# 启动组件展台（可视验收台：查看圆角、边框、解析阴影、描边、曲线与字形）
+# Launch the interactive Widget Showcase
 just showcase
 
-# 运行全链路演示程序（附带验收红线计量报告）
+# Run the full-pipeline Gallery benchmark with KPI reporting
 just gallery -- --kpi
 
-# 运行 4K UHD 极速压测演示
+# Run the 4K UHD stress benchmark
 just gallery -- --kpi --4k
 
-# 运行指定标杆示例程序 (01 ~ 10)
+# Run any of the 10 progressive examples (01 ~ 10)
 just example 01_hello_counter
 just example 10_win11_native_desktop_shell
 
-# 运行所有示例程序的无头自检套件
+# Run headless self-checks across all examples
 just test-examples
 
-# 运行全工作区单元测试与 GPU 集成测试
+# Run workspace unit and GPU integration tests
 just test
 ```
 
-临时需要跑原生命令时，统一经排队入口转交，不要裸跑：
+When running ad-hoc Cargo commands, route them through the queue wrapper:
 
 ```bash
 just q-run cargo run -p showcase
 just q-run cargo run -p gallery -- --kpi
 just q-run cargo nextest run --workspace
+just q-bench <command>
 ```
 
-性能基线用 `just q-bench <cmd>`，它会挂起后台编译以保证跑分环境纯净。
+## Workspace Architecture (31 Crates + 2 Apps)
 
-> **注意**：GPU 集成测试与窗口运行需要 Vulkan 1.3 支持；无 Vulkan 设备时相关集成用例会自动跳过。
+| Layer | Crates | Responsibility |
+| --- | --- | --- |
+| **Facade & App Runtime** | `unbound-ui`, `unbound-app`, `unbound-platform`, `unbound-workspace`, `unbound-webview`, `unbound-updater` | Unified application entry (`UnboundApp`), Win32/Linux windowing, docking workspaces, WebView2 hosting, and self-update support |
+| **Rendering & Graphics** | `unbound-gpu`, `unbound-backdrop`, `unbound-vector`, `unbound-text`, `unbound-icons`, `unbound-asset` | Vulkan 1.3 GPU pipeline, Acrylic/Mica/blur compositing, analytic SDF vectors, `cosmic-text` MTSDF text, 3-layer Fluent icons, async asset streaming |
+| **Core & Interaction** | `unbound-math`, `unbound-world`, `unbound-layout`, `unbound-input`, `unbound-anim`, `unbound-a11y`, `unbound-theme` | Math primitives, `SlotMap` retained world, Taffy layout, spatial hit-testing & event routing, spring physics, AccessKit a11y, semantic theme tokens |
+| **Widgets & Canvas** | `unbound-widgets`, `unbound-settings`, `unbound-canvas`, `unbound-graph` | 232 standard/community/exclusive widgets, Win11 Settings design system, infinite canvas quadtree, and transactional node graph |
+| **DevTools, Hot Reload & QA** | `unbound-devtools`, `unbound-headless`, `unbound-agent`, `unbound-mcp`, `unbound-host`, `app-guest`, `unbound-abi`, `unbound-kpi` | In-app DevTools & VRAM inspector, headless geometry verification, agent/MCP interfaces, plugin ABI & hot reload, KPI telemetry |
+| **Apps & Tools** | `apps/showcase`, `apps/gallery`, `tools/uipi-probe` | Interactive widget showcase, 4K KPI benchmark gallery, and Windows UIPI diagnostics |
 
----
+## Ecosystem
 
-## 架构与技术文档
+Other open-source projects in the [`unbound-ui`](https://github.com/unbound-ui) organization:
 
-本项目架构文档的写法见 [`docs/architecture/README.md`](docs/architecture/README.md) 末尾的《架构文档编写规范》，统一入口为：
+- [**unbound-3d**](https://github.com/unbound-ui/unbound-3d) — Cross-platform Rust + Vulkan 1.3 PBR 3D rendering engine and 3D UI widget suite integrated with Unbound UI.
+- [**unbound-installer**](https://github.com/unbound-ui/unbound-installer) — Declarative, dual-mode (Win11 Fluent GUI + silent CLI) self-contained Windows installer framework built with Unbound UI.
 
-- **架构主索引**：[`docs/architecture/README.md`](docs/architecture/README.md)（权威规范、任务路由与模块地图）
+## Documentation
 
----
+- **Architecture Index**: [`docs/architecture/README.md`](docs/architecture/README.md) — Three-layer system architecture, frame lifecycle, performance model, and subsystem guides
+- **Widget & WinUI 3 Parity Inventory**: [`docs/winui3-control-inventory.md`](docs/winui3-control-inventory.md) — Full catalog of 232 implemented widgets and parity status
+- **Icon Style Guide**: [`docs/icon-style-guide.md`](docs/icon-style-guide.md) — Monochrome, duotone, and multicolor icon layering rules
+- **State Persistence Guide**: [`docs/persistence-guide.md`](docs/persistence-guide.md) — Scroll and control state persistence contracts
+- **Domain Glossary & ADRs**: [`GLOSSARY.md`](GLOSSARY.md) & [`docs/adr/`](docs/adr/) (107 Architecture Decision Records)
+- **Contributing**: [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- **Third-Party Notices**: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
-## 许可证
+## License
 
-MIT OR Apache-2.0
+Dual-licensed under either of:
+
+- **MIT License** ([`LICENSE-MIT`](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+- **Apache License, Version 2.0** ([`LICENSE-APACHE`](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this repository by you, as defined in the Apache-2.0 license, shall be dual-licensed as above, without any additional terms or conditions.
