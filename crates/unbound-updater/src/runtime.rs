@@ -17,6 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pengj_updater::ManifestSignatureVerifier;
+
+use crate::signature::Ed25519ManifestVerifier;
 use unbound_settings::{
     MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView,
     NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
@@ -124,7 +126,9 @@ impl AppUpdaterConfig {
             current_version: current_version.into(),
             channel: UpdateChannel::Stable,
             external_updater_name: external_updater_name.into(),
-            signature_verifier: None,
+            signature_verifier: Ed25519ManifestVerifier::from_configured_release_key().map(
+                |verifier| Arc::new(verifier) as Arc<dyn ManifestSignatureVerifier + Send + Sync>,
+            ),
             target_platform: None,
             app_dir: None,
             updates_dir: None,
@@ -155,6 +159,25 @@ impl AppUpdaterConfig {
         verifier: Arc<dyn ManifestSignatureVerifier + Send + Sync>,
     ) -> Self {
         self.signature_verifier = Some(verifier);
+        self
+    }
+
+    /// Configures the built-in Ed25519 manifest signature verifier from an optional
+    /// 64-character hex public key.
+    ///
+    /// Invalid keys, empty strings, or the RFC 8032 all-zero seed public key clear
+    /// the verifier (`None`) rather than trusting an invalid key.
+    #[must_use]
+    pub fn with_ed25519_public_key_hex(mut self, raw_hex: Option<&str>) -> Self {
+        self.signature_verifier = Ed25519ManifestVerifier::from_public_key_hex(raw_hex)
+            .map(|verifier| Arc::new(verifier) as Arc<dyn ManifestSignatureVerifier + Send + Sync>);
+        self
+    }
+
+    /// Explicitly disables manifest signature verification (primarily for tests or unsigned builds).
+    #[must_use]
+    pub fn without_signature_verifier(mut self) -> Self {
+        self.signature_verifier = None;
         self
     }
 
@@ -2210,4 +2233,26 @@ pub fn format_detected_system_proxy(detected: &DetectedSystemProxy) -> String {
         return String::from("Direct (no system proxy detected)");
     }
     parts.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_updater_config_ed25519_builder_handles_valid_zero_and_clear() {
+        let valid_pub_hex = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+        let zero_pub_hex = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+
+        let cfg_valid = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
+            .with_ed25519_public_key_hex(Some(valid_pub_hex));
+        assert!(cfg_valid.signature_verifier.is_some());
+
+        let cfg_cleared = cfg_valid.without_signature_verifier();
+        assert!(cfg_cleared.signature_verifier.is_none());
+
+        let cfg_zero = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
+            .with_ed25519_public_key_hex(Some(zero_pub_hex));
+        assert!(cfg_zero.signature_verifier.is_none());
+    }
 }

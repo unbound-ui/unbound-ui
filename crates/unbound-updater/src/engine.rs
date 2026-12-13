@@ -3013,4 +3013,154 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn ed25519_verifier_end_to_end_covers_degrade_zero_key_valid_and_tampered() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        use crate::local_package::LocalPackageVerificationLevel;
+        use crate::signature::{
+            Ed25519ManifestVerifier, RFC8032_ALL_ZERO_SEED_PUBLIC_KEY, encode_hex_lower,
+        };
+
+        let root = unique_dir("ed25519-e2e");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        let updater_bin = app_dir.join("app-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let bin_bytes = b"real-ed25519-app-binary-v4".to_vec();
+        let mut manifest = UpdateManifest {
+            schema_version: 1,
+            version: String::from("4.0.0"),
+            channel: String::from("stable"),
+            platform: String::from("linux-x86_64"),
+            published_at: String::from("2026-12-13T00:00:00Z"),
+            full_package: None,
+            components: Vec::new(),
+            files: vec![ManifestFile {
+                path: String::from("app.bin"),
+                sha256: sha256_hex(&bin_bytes),
+                size: bin_bytes.len() as u64,
+                executable: true,
+                component: String::from("app"),
+                archive_url: String::from("https://releases.example.org/v4.0.0/app.bin"),
+                archive_sha256: sha256_hex(&bin_bytes),
+                archive_size: bin_bytes.len() as u64,
+                compression: String::from("none"),
+            }],
+            deltas: Vec::new(),
+            removed_files: Vec::new(),
+            signature_ed25519_hex: None,
+        };
+
+        // 1. Unconfigured key degrades smoothly without forced signature verification
+        let unsigned_zip = root.join("unsigned-v4.zip");
+        fs::write(
+            &unsigned_zip,
+            build_test_zip(&[
+                ("manifest.json", manifest.to_json_pretty().as_bytes()),
+                ("app.bin", &bin_bytes),
+            ]),
+        )
+        .unwrap();
+        let coordinator = UpdateCoordinator::default();
+        let req_unsigned = LocalPackageStageRequest {
+            archive_path: unsigned_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: None,
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: None,
+        };
+        let report_unsigned = coordinator
+            .stage_local_package(&req_unsigned, None)
+            .unwrap();
+        assert_eq!(
+            report_unsigned.verification_level,
+            LocalPackageVerificationLevel::LocalUnverified
+        );
+
+        // 2. RFC 8032 all-zero test seed public key is rejected
+        let zero_hex = encode_hex_lower(&RFC8032_ALL_ZERO_SEED_PUBLIC_KEY);
+        assert!(Ed25519ManifestVerifier::from_public_key_hex(Some(&zero_hex)).is_none());
+
+        // 3. Valid Ed25519 key signs and verifies end-to-end
+        let signing_key = SigningKey::from_bytes(&[0x5au8; 32]);
+        let pub_hex = encode_hex_lower(&signing_key.verifying_key().to_bytes());
+        let verifier = Arc::new(
+            Ed25519ManifestVerifier::from_public_key_hex(Some(&pub_hex))
+                .expect("valid Ed25519 public key"),
+        );
+        let sig_hex = encode_hex_lower(
+            &signing_key
+                .sign(&manifest.canonical_signing_bytes())
+                .to_bytes(),
+        );
+        manifest.signature_ed25519_hex = Some(sig_hex);
+
+        let signed_zip = root.join("signed-v4.zip");
+        fs::write(
+            &signed_zip,
+            build_test_zip(&[
+                ("manifest.json", manifest.to_json_pretty().as_bytes()),
+                ("app.bin", &bin_bytes),
+            ]),
+        )
+        .unwrap();
+        let req_signed = LocalPackageStageRequest {
+            archive_path: signed_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: None,
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: Some(verifier.clone()),
+        };
+        let report_signed = coordinator.stage_local_package(&req_signed, None).unwrap();
+        assert_eq!(report_signed.target_version, "4.0.0");
+        assert_eq!(
+            report_signed.verification_level,
+            LocalPackageVerificationLevel::SignedManifest
+        );
+
+        // 4. Tampered manifest is blocked by signature verification
+        let mut tampered_manifest = manifest;
+        tampered_manifest.version = String::from("4.0.1");
+        let tampered_zip = root.join("tampered-v4.zip");
+        fs::write(
+            &tampered_zip,
+            build_test_zip(&[
+                (
+                    "manifest.json",
+                    tampered_manifest.to_json_pretty().as_bytes(),
+                ),
+                ("app.bin", &bin_bytes),
+            ]),
+        )
+        .unwrap();
+        let req_tampered = LocalPackageStageRequest {
+            archive_path: tampered_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: None,
+            app_dir,
+            updates_dir,
+            updater_binary: updater_bin,
+            relaunch_exe: root.join("app/app.bin"),
+            expected_sha256: None,
+            signature_verifier: Some(verifier),
+        };
+        assert!(matches!(
+            coordinator.stage_local_package(&req_tampered, None),
+            Err(UpdaterError::CoreUpdate(UpdateError::Signature(_)))
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

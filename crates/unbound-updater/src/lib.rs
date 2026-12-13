@@ -26,6 +26,7 @@ pub mod local_package;
 pub mod network;
 pub mod progress;
 pub mod runtime;
+pub mod signature;
 
 pub use engine::{
     ActiveJobHandle, ArtifactFetcher, CoordinatorPhase, FullPackageFallback,
@@ -77,6 +78,9 @@ pub use runtime::{
     UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterBackend, format_detected_system_proxy,
     map_delta_metrics, map_download_links, map_install_capability, network_settings_to_profile,
     profile_to_network_settings, project_badge_snapshot, project_banner_snapshot,
+};
+pub use signature::{
+    ENV_RELEASE_ED25519_PUBLIC_KEY_HEX, Ed25519ManifestVerifier, RFC8032_ALL_ZERO_SEED_PUBLIC_KEY,
 };
 
 // 重导出 pengj-updater 核心清单、版本与通用外部更新器配置类型，便于宿主复用
