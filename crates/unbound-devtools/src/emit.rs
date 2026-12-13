@@ -20,17 +20,31 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
-use unbound_widgets::ergonomics::{AlignX, AlignY};
+use unbound_widgets::badge::BadgeVariant;
+use unbound_widgets::button::{ButtonTokens, ButtonVariant};
+use unbound_widgets::ergonomics::{AlignX, AlignY, TextCtx};
+use unbound_widgets::menu::{MENU_PANEL_PADDING, MenuItem, MenuItemRenderRow};
 use unbound_widgets::primitive::{
     glyphs as emit_glyphs, glyphs_colored, instance, outlined, surface,
 };
-use unbound_widgets::{IconDrawCommand, WidgetOutput};
+use unbound_widgets::scroll::{
+    ScrollBarDesc, ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node,
+};
+use unbound_widgets::{
+    BadgeDesc, ButtonDesc, ControlState, IconDrawCommand, MenuDesc, MenuState, PointerPhase,
+    TabsDesc, TabsState, TabsTokens, TextEditState, TextInputDesc, TextInputVisual,
+    ToggleButtonDesc, ToggleButtonState, WidgetOutput,
+};
 
 use super::console_emit::{
     console_sub_toolbar_height, emit_console_sub_toolbar, emit_console_workspace,
 };
 use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
 use super::vram_emit::{VramPreviewBinding, compute_vram_panel_layout, emit_vram_panel};
+use super::widget_adapter::{
+    DevToolsWidgetAdapter, ellipsize_text_line, estimate_headless_text_width, measure_text_line,
+    shape_text_line,
+};
 use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
     DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsPanel, DevToolsSelectableSpan,
@@ -65,14 +79,15 @@ pub const DEVTOOLS_PANEL_Z_MAX: u16 = 65_535;
 
 /// 抽屉边缘拖拽缩放手柄厚度（逻辑像素）。
 const RESIZE_HANDLE_THICKNESS: f32 = 6.0;
-/// 顶部工具栏高度（逻辑像素）。
-const TOOLBAR_HEIGHT: f32 = 36.0;
+/// 顶部工具栏统一恒定高度（逻辑像素，四面板 Elements / Console / Performance / VRAM 统一为 36px）。
+pub const DEVTOOLS_TOOLBAR_HEIGHT: f32 = 36.0;
+/// 顶部工具栏高度（逻辑像素，模块内部别名）。
+pub(super) const TOOLBAR_HEIGHT: f32 = DEVTOOLS_TOOLBAR_HEIGHT;
 /// 内联过滤搜索栏高度（逻辑像素）。
 const SEARCH_BAR_HEIGHT: f32 = 32.0;
 /// 工具栏下拉菜单单行高度（逻辑像素）。
 const DROPDOWN_ITEM_H: f32 = 28.0;
 /// 工具栏下拉菜单上下内边距（逻辑像素）。
-const DROPDOWN_PAD_Y: f32 = 4.0;
 /// 树区与详情区之间的分隔拖拽条厚度（逻辑像素）。
 const SPLITTER_THICKNESS: f32 = 6.0;
 /// 详情区标签栏高度（逻辑像素）。
@@ -138,13 +153,7 @@ const OVERRIDE_DOT_RGBA: [u8; 4] = [245, 158, 11, 255];
 /// 文本选区半透明蓝高亮背景（`rgba(56, 132, 255, 0.35)`）。
 const SELECTION_HIGHLIGHT_RGBA: [u8; 4] = [56, 132, 255, 89];
 /// Chrome DevTools 风格深色上下文/下拉菜单色板与几何常量。
-const CONTEXT_MENU_BG_RGBA: [u8; 4] = [32, 33, 36, 248];
-const CONTEXT_MENU_BORDER_RGBA: [u8; 4] = [72, 75, 82, 255];
-const CONTEXT_MENU_HOVER_RGBA: [u8; 4] = [56, 132, 255, 72];
-const CONTEXT_MENU_SEP_RGBA: [u8; 4] = [66, 69, 76, 200];
-const CONTEXT_MENU_PAD_Y: f32 = 4.0;
 const CONTEXT_MENU_ITEM_H: f32 = 24.0;
-const CONTEXT_MENU_SEP_H: f32 = 7.0;
 
 /// DevTools 面板确定性区域切分结果。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -574,45 +583,49 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
     }
 }
 
-/// 无头测试入口：使用空文本塑形器发射 DevTools 交互面板。
+/// 无头测试入口：使用 CJK 双宽感知回退度量发射 DevTools 交互面板（不依赖字体光栅化）。
 #[must_use]
 pub fn emit_devtools_panel(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
 ) -> DevToolsPanelOutput {
-    emit_devtools_panel_with_shaper(snapshot, state, |_, _, _, _, _, _| Vec::new())
+    let emitter = SpanTextEmitter::headless(state.text_selection);
+    emit_devtools_panel_inner(snapshot, state, emitter)
 }
 
-/// 完整发射 DevTools 可交互面板（含工具栏、搜索框、虚拟化 Elements 树区与 3 个详情标签页）。
+/// 生产主入口：直通框架 [`TextCtx`] 完整发射 DevTools 可交互面板。
 ///
-/// 所有热区均强制落入 [`DEBUG_LAYER`]（`255`）与 [`super::DEVTOOLS_KEY_BASE`] 命名空间，
+/// 所有文本均通过 [`TextCtx::shape_line`] 与 [`TextCtx::measure_line`] 排版，彻底消除手工偏移；
+/// 所有热区强制落入 [`DEBUG_LAYER`]（`255`）与 [`super::DEVTOOLS_KEY_BASE`] 命名空间，
 /// 所有图元绘制深度严格位于 `65_200..=65_535`。
-pub fn emit_devtools_panel_with_shaper<F>(
+pub fn emit_devtools_panel_with_text_ctx(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
-    shaper: F,
-) -> DevToolsPanelOutput
-where
-    F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-{
-    emit_devtools_panel_with_shaper_and_char_measurer(snapshot, state, shaper, |_, _, _| None)
+    text_ctx: &mut TextCtx<'_>,
+) -> DevToolsPanelOutput {
+    let emitter = SpanTextEmitter::with_text_ctx(state.text_selection, text_ctx);
+    emit_devtools_panel_inner(snapshot, state, emitter)
 }
 
-/// 带精确字符 X 坐标度量回调的完整 DevTools 面板发射入口。
-///
-/// `char_measurer` 接收 `(text, font_size, weight)`，若返回 `Some(offsets)`（长度为 `char_count + 1`，
-/// 相对文本左缘的像素偏移），选区命中与高亮框将直接使用精确字形度量；返回 `None` 时自动使用
-/// [`compute_char_x_offsets`] 从真实 `GlyphQuad` 边界提取精确字符偏移。
-pub fn emit_devtools_panel_with_shaper_and_char_measurer<F, M>(
+/// 仅单元测试使用的自定义塑形探针入口（用于断言发射的文本字符串与字形位置）。
+#[cfg(test)]
+pub(crate) fn emit_devtools_panel_with_shaper<F>(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
     mut shaper: F,
-    mut char_measurer: M,
 ) -> DevToolsPanelOutput
 where
     F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-    M: FnMut(&str, f32, u16) -> Option<Vec<f32>>,
 {
+    let emitter = SpanTextEmitter::with_shaper(state.text_selection, &mut shaper);
+    emit_devtools_panel_inner(snapshot, state, emitter)
+}
+
+fn emit_devtools_panel_inner(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    mut emitter: SpanTextEmitter<'_, '_>,
+) -> DevToolsPanelOutput {
     let layout = compute_panel_layout(state, snapshot.viewport);
     let visible_indices = state.visible_tree_row_indices(&snapshot.nodes);
     let tree_content_height = compute_tree_content_height(visible_indices.len());
@@ -664,13 +677,6 @@ where
         .with_cursor(CursorKind::Default),
     );
 
-    let mut emitter = SpanTextEmitter {
-        spans: Vec::new(),
-        selection: state.text_selection,
-        shaper: &mut shaper,
-        char_measurer: &mut char_measurer,
-    };
-
     // 2. 边缘拖拽调宽/调高手柄（Undocked 模式下不发射）。
     emit_resize_handle(&layout, state, z_handle, &mut out);
 
@@ -715,12 +721,26 @@ where
         );
         let console_end = out.primitives.len();
 
-        // 注册 Console 工作区显式瞬态滚动容器（ADR-0062）。
+        // 注册 Console 工作区显式瞬态滚动容器（ADR-0062）并发射原生叠加滚动条。
         out.scroll_areas.push(state.console_scrollable_area(
             devtools_console_scroll_key(),
             layout.detail_rect,
             console_content_height,
         ));
+        let console_scroll_y = if state.console_follow_tail {
+            (console_content_height - layout.detail_rect.size.y).max(0.0)
+        } else {
+            state.console_scroll.offset().y
+        };
+        emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_console_scroll_key(),
+            layout.detail_rect,
+            console_content_height,
+            console_scroll_y,
+            state.hovered_key,
+            z_content_text + 6,
+        );
 
         if state.dock_menu_open {
             let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
@@ -744,6 +764,19 @@ where
             );
         }
 
+        let (context_menu_rect, context_menu_item_rects) =
+            if state.context_menu.open && !state.context_menu.items.is_empty() {
+                emit_context_menu(
+                    &state.context_menu,
+                    snapshot.viewport,
+                    z_handle + 24,
+                    &mut out,
+                    &mut emitter,
+                )
+            } else {
+                (Rect::ZERO, Vec::new())
+            };
+
         if !state.dock_menu_open
             && !state.target_menu_open
             && !state.context_menu.open
@@ -751,7 +784,8 @@ where
             && let Some(&(_, anchor_rect, label)) =
                 tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
         {
-            emit_devtools_tooltip(
+            emit_native_tooltip(
+                hovered_key,
                 anchor_rect,
                 label,
                 layout.panel_rect,
@@ -771,8 +805,8 @@ where
             tree_content_height: 0.0,
             detail_content_height: console_content_height,
             selectable_spans: emitter.spans,
-            context_menu_rect: Rect::ZERO,
-            context_menu_item_rects: Vec::new(),
+            context_menu_rect,
+            context_menu_item_rects,
             vram_preview_binding: None,
             vram_preview_primitive_index: None,
         };
@@ -826,12 +860,21 @@ where
         );
         let perf_end = out.primitives.len();
 
-        // 注册 Performance 工作区显式瞬态滚动容器（ADR-0062）。
+        // 注册 Performance 工作区显式瞬态滚动容器（ADR-0062）并发射原生叠加滚动条。
         out.scroll_areas.push(state.perf_scrollable_area(
             devtools_perf_scroll_key(),
             layout.detail_rect,
             perf_content_height,
         ));
+        emit_devtools_vertical_scrollbar(
+            &mut out,
+            devtools_perf_scroll_key(),
+            layout.detail_rect,
+            perf_content_height,
+            state.perf_scroll_y,
+            state.hovered_key,
+            z_content_text + 6,
+        );
 
         if state.dock_menu_open {
             let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
@@ -862,7 +905,8 @@ where
             && let Some(&(_, anchor_rect, label)) =
                 tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
         {
-            emit_devtools_tooltip(
+            emit_native_tooltip(
+                hovered_key,
                 anchor_rect,
                 label,
                 layout.panel_rect,
@@ -937,6 +981,15 @@ where
         &mut emitter,
     );
     let tree_end = out.primitives.len();
+    emit_devtools_vertical_scrollbar(
+        &mut out,
+        devtools_tree_scroll_key(),
+        layout.tree_rect,
+        tree_content_height,
+        state.tree_scroll.offset().y,
+        state.hovered_key,
+        z_content_text + 6,
+    );
 
     // 7. 树区与详情区分隔拖拽手柄。
     emit_splitter(&layout, state, z_handle, &mut out);
@@ -970,6 +1023,15 @@ where
         &mut emitter,
     );
     let detail_end = out.primitives.len();
+    emit_devtools_vertical_scrollbar(
+        &mut out,
+        devtools_detail_scroll_key(),
+        layout.detail_rect,
+        detail_content_height,
+        state.detail_scroll.offset().y,
+        state.hovered_key,
+        z_content_text + 6,
+    );
 
     // 11. 底栏祖先面包屑路径条（支持点击任意祖先节点快速切换选中，并注册可选中文本跨度）。
     emit_breadcrumb_bar(
@@ -1027,7 +1089,8 @@ where
         && let Some(&(_, anchor_rect, label)) =
             tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
     {
-        emit_devtools_tooltip(
+        emit_native_tooltip(
+            hovered_key,
             anchor_rect,
             label,
             layout.panel_rect,
@@ -1054,29 +1117,34 @@ where
     }
 }
 
-/// 无头测试入口：使用空文本塑形器发射画布高亮覆盖层（四层盒模型 + 布局边界 + 热区线框 + 静态违规双层红框）。
+/// 无头测试入口：使用 CJK 双宽感知回退度量发射画布高亮覆盖层（四层盒模型 + 布局边界 + 热区线框 + 静态违规双层红框）。
 #[must_use]
 pub fn emit_devtools_highlight_overlay(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
 ) -> WidgetOutput {
-    emit_devtools_highlight_overlay_with_shaper(snapshot, state, |_, _, _, _, _, _| Vec::new())
+    emit_devtools_highlight_overlay_inner(snapshot, state, None)
 }
 
-/// 完整发射画布高亮覆盖层（深度严格位于 `65_000..=65_199`，零热区、零闪烁动画）。
+/// 生产主入口：直通框架 [`TextCtx`] 完整发射画布高亮覆盖层（深度严格位于 `65_000..=65_199`，零热区、零闪烁动画）。
 ///
 /// * 当 `state.show_layout_bounds` 为真时，对全树可见节点绘制淡青色 1px 布局边界线框（限量防止卡顿）；
 /// * 当 `state.show_hit_regions` 为真时，对 `snapshot.hit_region_rects` 绘制淡紫色 1px 命中热区线框；
 /// * 当 `state.show_violations` 为真时，对 `snapshot.violations` 绘制静态高对比双层红框；
 /// * 当 `state.show_box_model` 为真且存在高亮目标时，绘制四层盒模型半透明彩色填充与浮动尺寸/源码标牌。
-pub fn emit_devtools_highlight_overlay_with_shaper<F>(
+pub fn emit_devtools_highlight_overlay_with_text_ctx(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
-    mut shaper: F,
-) -> WidgetOutput
-where
-    F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-{
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    emit_devtools_highlight_overlay_inner(snapshot, state, Some(text_ctx))
+}
+
+fn emit_devtools_highlight_overlay_inner(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+) -> WidgetOutput {
     let mut out = WidgetOutput::default();
     if snapshot.viewport.x <= 1.0 || snapshot.viewport.y <= 1.0 {
         return out;
@@ -1195,8 +1263,10 @@ where
                         "#{} {} [{}] {:.0}x{:.0}",
                         prim.index, prim.prim_type, prim.layer, r.size.x, r.size.y
                     );
-                    let badge_w = (badge_text.chars().count() as f32 * 6.5 + 12.0)
-                        .clamp(72.0, (snapshot.viewport.x - 16.0).max(72.0));
+                    let badge_w =
+                        (measure_text_line(text_ctx.as_deref_mut(), &badge_text, 10.5, 600).x
+                            + 14.0)
+                            .clamp(72.0, (snapshot.viewport.x - 16.0).max(72.0));
                     let badge_h = 20.0;
                     let badge_x = r
                         .origin
@@ -1217,7 +1287,8 @@ where
                         4.0,
                         DEVTOOLS_HIGHLIGHT_Z_BASE + 18,
                     ));
-                    let quads = shaper(
+                    let quads = shape_text_line(
+                        text_ctx.as_deref_mut(),
                         &badge_text,
                         badge_rect,
                         10.5,
@@ -1240,7 +1311,7 @@ where
     // 5. 四层盒模型半透明彩色覆盖与浮动标签标牌。
     if state.show_box_model && state.active_panel == DevToolsPanel::Elements {
         if let Some(target) = resolve_highlight_target(snapshot, state) {
-            emit_box_model_highlight(&target, snapshot.viewport, &mut out, &mut shaper);
+            emit_box_model_highlight(&target, snapshot.viewport, &mut out, text_ctx);
         }
     }
 
@@ -1312,14 +1383,12 @@ fn resolve_highlight_target<'a>(
 }
 
 /// 在画布上发射四层盒模型非重叠色带、线框与视口钳制浮动标签标牌。
-fn emit_box_model_highlight<F>(
+fn emit_box_model_highlight(
     target: &HighlightTarget<'_>,
     viewport: Vec2,
     out: &mut WidgetOutput,
-    shaper: &mut F,
-) where
-    F: FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>,
-{
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+) {
     let bm = target.box_model;
     let z_fill = DEVTOOLS_HIGHLIGHT_Z_BASE + 10;
     let z_line = DEVTOOLS_HIGHLIGHT_Z_BASE + 18;
@@ -1427,7 +1496,8 @@ fn emit_box_model_highlight<F>(
     };
 
     let tip_h = 22.0;
-    let est_w = (label.len() as f32 * 6.5 + 16.0).clamp(84.0, (viewport.x - 8.0).max(84.0));
+    let est_w = (measure_text_line(text_ctx.as_deref_mut(), &label, 11.0, 500).x + 16.0)
+        .clamp(84.0, (viewport.x - 8.0).max(84.0));
     let anchor = if bm.margin_rect.size.x > 0.0 || bm.margin_rect.size.y > 0.0 {
         bm.margin_rect
     } else {
@@ -1460,7 +1530,15 @@ fn emit_box_model_highlight<F>(
         tip_rect.size.y,
     );
     if text_rect.size.x > 2.0 {
-        let quads = shaper(&label, text_rect, 11.0, 500, AlignX::Left, AlignY::Middle);
+        let quads = shape_text_line(
+            text_ctx,
+            &label,
+            text_rect,
+            11.0,
+            500,
+            AlignX::Left,
+            AlignY::Middle,
+        );
         emit_glyphs(
             &quads,
             Token::HUD_TEXT,
@@ -1554,7 +1632,338 @@ const fn dock_side_icon(side: DevToolsDockSide) -> FluentIcon {
     }
 }
 
-/// 发射一枚无边框 Fluent 2 Subtle 风格图标按钮，并注册热区与 Tooltip 锚点。
+/// 构造 DevTools 激活态软主色按钮令牌（`PRIMARY_SOFT` 填充 + `PRIMARY` 前景，无外描边）。
+#[must_use]
+pub(super) fn soft_primary_button_tokens() -> ButtonTokens {
+    ButtonTokens {
+        fill: Token::PRIMARY_SOFT,
+        fill_hover: Token::PRIMARY_SOFT,
+        fill_pressed: Token::PRIMARY_SOFT,
+        fill_disabled: Token::DISABLED,
+        border: Token::NONE,
+        label: Token::PRIMARY,
+        label_disabled: Token::ON_DISABLED,
+        focus_ring: Token::FOCUS_RING,
+    }
+}
+
+/// 构造 DevTools 激活态错误色按钮令牌（`ERROR_SOFT` 填充 + `ERROR` 前景，无外描边）。
+#[must_use]
+pub(super) fn soft_danger_button_tokens() -> ButtonTokens {
+    ButtonTokens {
+        fill: Token::ERROR_SOFT,
+        fill_hover: Token::ERROR_SOFT,
+        fill_pressed: Token::ERROR_SOFT,
+        fill_disabled: Token::DISABLED,
+        border: Token::NONE,
+        label: Token::ERROR,
+        label_disabled: Token::ON_DISABLED,
+        focus_ring: Token::FOCUS_RING,
+    }
+}
+
+/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `Button`（自动兼容 `TextCtx` 与测试 `shaper` 探针）。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_native_button(
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    key: u64,
+    desc: &ButtonDesc,
+    state: ControlState,
+    label: &str,
+    font_size: f32,
+    weight: u16,
+    z_base: u16,
+    hit_clip: Option<ClipRect>,
+) {
+    let mut glyphs = if label.is_empty() {
+        Vec::new()
+    } else {
+        emitter.shape_line(
+            label,
+            Rect::new(
+                0.0,
+                0.0,
+                desc.rect.width().max(1.0),
+                desc.rect.height().max(1.0),
+            ),
+            font_size,
+            weight,
+            AlignX::Left,
+            AlignY::Top,
+        )
+    };
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    adapter.emit_button_with_glyphs(key, desc, state, &mut glyphs, z_base, hit_clip);
+}
+
+/// 通过 [`DevToolsWidgetAdapter`] 以显式颜色令牌发射框架原生 `Button`。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_native_button_with_tokens(
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    key: u64,
+    desc: &ButtonDesc,
+    state: ControlState,
+    tokens: ButtonTokens,
+    label: &str,
+    font_size: f32,
+    weight: u16,
+    z_base: u16,
+    hit_clip: Option<ClipRect>,
+) {
+    let mut glyphs = if label.is_empty() {
+        Vec::new()
+    } else {
+        emitter.shape_line(
+            label,
+            Rect::new(
+                0.0,
+                0.0,
+                desc.rect.width().max(1.0),
+                desc.rect.height().max(1.0),
+            ),
+            font_size,
+            weight,
+            AlignX::Left,
+            AlignY::Top,
+        )
+    };
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    adapter.emit_button_with_tokens_and_glyphs(
+        key,
+        desc,
+        state,
+        tokens,
+        &mut glyphs,
+        z_base,
+        hit_clip,
+    );
+}
+
+/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `ToggleButton`。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_native_toggle_button(
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    key: u64,
+    desc: &ToggleButtonDesc,
+    pressed: bool,
+    control: ControlState,
+    label: &str,
+    font_size: f32,
+    weight: u16,
+    z_base: u16,
+    hit_clip: Option<ClipRect>,
+) {
+    let glyphs = if label.is_empty() {
+        Vec::new()
+    } else {
+        emitter.shape_line(
+            label,
+            desc.rect,
+            font_size,
+            weight,
+            AlignX::Center,
+            AlignY::Middle,
+        )
+    };
+    let toggle_state = ToggleButtonState::new(pressed);
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    adapter.emit_toggle_button_with_glyphs(
+        key,
+        desc,
+        &toggle_state,
+        control,
+        &glyphs,
+        z_base,
+        hit_clip,
+    );
+}
+
+/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `Badge`（自动居中字形并按真实宽度渲染）。
+pub(super) fn emit_native_badge(
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    desc: &BadgeDesc,
+    label: &str,
+    font_size: f32,
+    weight: u16,
+    z_base: u16,
+) {
+    let glyphs = if label.is_empty() {
+        Vec::new()
+    } else {
+        emitter.shape_line(
+            label,
+            desc.rect,
+            font_size,
+            weight,
+            AlignX::Center,
+            AlignY::Middle,
+        )
+    };
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    adapter.emit_badge_with_glyphs(desc, &glyphs, z_base);
+}
+
+/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `TextInput`。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_native_text_input(
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    key: u64,
+    desc: &TextInputDesc,
+    control: ControlState,
+    edit: &TextEditState,
+    visual: &TextInputVisual,
+    display_text: &str,
+    text_rect: Rect,
+    font_size: f32,
+    weight: u16,
+    z_base: u16,
+    hit_clip: Option<ClipRect>,
+) {
+    let mut glyphs = if display_text.is_empty() {
+        Vec::new()
+    } else {
+        emitter.shape_line(
+            display_text,
+            text_rect,
+            font_size,
+            weight,
+            AlignX::Left,
+            AlignY::Middle,
+        )
+    };
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    adapter.emit_text_input_with_glyphs(
+        key,
+        desc,
+        control,
+        edit,
+        visual,
+        &mut glyphs,
+        z_base,
+        hit_clip,
+    );
+}
+
+/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生 `Toast`（不透明浮层底板、严重级别状态条与预塑形字形）。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_native_toast(
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    node: u64,
+    entry: &unbound_widgets::ToastEntry,
+    rect: Rect,
+    text: &str,
+    font_size: f32,
+    weight: u16,
+    z_base: u16,
+) {
+    // 右侧预留关闭按钮区（8px 边距 + 24px 按钮）+ 12px 文本安全间距（>= 10px），杜绝省略号紧贴关闭按钮。
+    let text_rect = Rect::new(
+        rect.origin.x + 12.0,
+        rect.origin.y,
+        (rect.size.x - 56.0).max(0.0),
+        rect.size.y,
+    );
+    let glyphs = if text.is_empty() {
+        Vec::new()
+    } else {
+        emitter.shape_line(
+            text,
+            text_rect,
+            font_size,
+            weight,
+            AlignX::Left,
+            AlignY::Middle,
+        )
+    };
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    adapter.emit_toast_with_glyphs(node, entry, rect, &glyphs, ControlState::default(), z_base);
+}
+
+/// 通过 [`DevToolsWidgetAdapter`] 发射框架原生自动换行且不越框的 `Tooltip`。
+pub(super) fn emit_native_tooltip(
+    anchor_key: u64,
+    anchor_rect: Rect,
+    label: &str,
+    bounds: Rect,
+    z_tip: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+) {
+    if label.is_empty() || anchor_rect.size.x <= 0.0 || anchor_rect.size.y <= 0.0 {
+        return;
+    }
+    let tooltip_node = anchor_key.wrapping_add(0x0000_0000_0090_0000);
+    let max_bubble_w =
+        (bounds.size.x - 16.0).clamp(96.0, unbound_widgets::tooltip::TOOLTIP_MAX_WIDTH);
+    let max_text_w = (max_bubble_w - 18.0).max(64.0);
+    let lines = super::widget_adapter::wrap_text_lines(
+        emitter.text_ctx_mut(),
+        label,
+        unbound_widgets::tooltip::TOOLTIP_FONT_SIZE,
+        500,
+        max_text_w,
+    );
+    if lines.is_empty() {
+        return;
+    }
+    let mut widest = 0.0_f32;
+    for line in &lines {
+        let w = emitter.measure_width(line, unbound_widgets::tooltip::TOOLTIP_FONT_SIZE, 500);
+        widest = widest.max(w);
+    }
+    let content_w = widest.ceil().clamp(24.0, max_text_w);
+    let content_h = (lines.len() as f32) * unbound_widgets::tooltip::TOOLTIP_LINE_HEIGHT;
+    let desc =
+        unbound_widgets::TooltipDesc::rich(anchor_rect, bounds, Vec2::new(content_w, content_h))
+            .with_label(label)
+            .with_placement(unbound_widgets::overlay::Placement::Bottom)
+            .with_max_width(max_bubble_w);
+    let layout = desc.layout();
+    {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let _ = adapter.emit_tooltip(
+            tooltip_node,
+            anchor_key,
+            &desc,
+            ControlState::default(),
+            z_tip,
+        );
+    }
+    let text_z = z_tip
+        .saturating_add(4)
+        .clamp(DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX);
+    for (idx, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let line_rect = Rect::new(
+            layout.content_rect.origin.x,
+            layout.content_rect.origin.y
+                + (idx as f32) * unbound_widgets::tooltip::TOOLTIP_LINE_HEIGHT,
+            layout.content_rect.size.x,
+            unbound_widgets::tooltip::TOOLTIP_LINE_HEIGHT,
+        );
+        emitter.push_plain(
+            out,
+            line,
+            line_rect,
+            unbound_widgets::tooltip::TOOLTIP_FONT_SIZE,
+            500,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_PRIMARY,
+            text_z,
+        );
+    }
+}
+
+/// 通过原生 `Button` 发射无边框 Fluent 2 Subtle 风格图标按钮，并注册 Tooltip 锚点。
 #[expect(clippy::too_many_arguments)]
 fn emit_toolbar_icon_button(
     key: u64,
@@ -1566,26 +1975,59 @@ fn emit_toolbar_icon_button(
     hovered: bool,
     tooltip: &'static str,
     z_bg: u16,
-    z_icon: u16,
+    _z_icon: u16,
     out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) {
-    let icon_color = if active {
-        out.primitives
-            .push(surface(rect, 4.0, Token::PRIMARY_SOFT, z_bg + 2));
-        Token::PRIMARY
-    } else if menu_open || hovered {
-        out.primitives
-            .push(surface(rect, 4.0, Token::CONTROL_HOVER, z_bg + 2));
-        Token::TEXT_PRIMARY
-    } else {
-        Token::TEXT_SECONDARY
+    let desc = ButtonDesc::new(rect, "")
+        .with_variant(ButtonVariant::Subtle)
+        .with_shell_icon(icon)
+        .with_icon_size(icon_size)
+        .with_radius(4.0);
+    let control = ControlState {
+        phase: if menu_open || hovered {
+            PointerPhase::Hovered
+        } else {
+            PointerPhase::Idle
+        },
+        ..ControlState::default()
     };
-    push_fluent_icon(out, icon, rect, icon_size, icon_color, z_icon);
-    out.sub_hits.push(
-        HitRegion::new(key, DEBUG_LAYER, u32::from(z_icon + 1), rect)
-            .with_cursor(CursorKind::Pointer),
-    );
+    if active {
+        emit_native_button_with_tokens(
+            out,
+            emitter,
+            key,
+            &desc,
+            control,
+            soft_primary_button_tokens(),
+            "",
+            11.0,
+            500,
+            z_bg + 2,
+            None,
+        );
+    } else {
+        let mut tokens = ButtonVariant::Subtle.tokens();
+        tokens.label = if menu_open || hovered {
+            Token::TEXT_PRIMARY
+        } else {
+            Token::TEXT_SECONDARY
+        };
+        emit_native_button_with_tokens(
+            out,
+            emitter,
+            key,
+            &desc,
+            control,
+            tokens,
+            "",
+            11.0,
+            500,
+            z_bg + 2,
+            None,
+        );
+    }
     tooltip_targets.push((key, rect, tooltip));
 }
 
@@ -1600,7 +2042,7 @@ fn emit_toolbar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) -> (Rect, Rect) {
     if toolbar_rect.size.x <= 2.0 || toolbar_rect.size.y <= 2.0 {
@@ -1653,6 +2095,7 @@ fn emit_toolbar(
         z_bg,
         z_text,
         out,
+        emitter,
         tooltip_targets,
     );
     right_cursor = close_rect.origin.x - gap;
@@ -1668,55 +2111,37 @@ fn emit_toolbar(
     );
     let dock_key = devtools_dock_toggle_key();
     let dock_hovered = is_hovered(dock_key);
-    let dock_fg = if state.dock_menu_open || dock_hovered {
-        out.primitives
-            .push(surface(dock_btn_rect, 4.0, Token::CONTROL_HOVER, z_bg + 2));
+    let dock_desc = ButtonDesc::new(dock_btn_rect, "")
+        .with_variant(ButtonVariant::Subtle)
+        .with_shell_icon(dock_side_icon(state.dock))
+        .with_icon_size(14.0)
+        .with_dropdown_chevron(show_dock_chevron)
+        .with_radius(4.0);
+    let mut dock_tokens = ButtonVariant::Subtle.tokens();
+    dock_tokens.label = if state.dock_menu_open || dock_hovered {
         Token::TEXT_PRIMARY
     } else {
         Token::TEXT_SECONDARY
     };
-    if show_dock_chevron {
-        let main_icon_rect = Rect::new(
-            dock_btn_rect.origin.x + 3.0,
-            dock_btn_rect.origin.y,
-            16.0,
-            dock_btn_rect.size.y,
-        );
-        let chev_rect = Rect::new(
-            dock_btn_rect.max().x - 13.0,
-            dock_btn_rect.origin.y,
-            11.0,
-            dock_btn_rect.size.y,
-        );
-        push_fluent_icon(
-            out,
-            dock_side_icon(state.dock),
-            main_icon_rect,
-            14.0,
-            dock_fg,
-            z_text,
-        );
-        push_fluent_icon(
-            out,
-            FluentIcon::ChevronDown,
-            chev_rect,
-            10.0,
-            dock_fg,
-            z_text,
-        );
-    } else {
-        push_fluent_icon(
-            out,
-            dock_side_icon(state.dock),
-            dock_btn_rect,
-            14.0,
-            dock_fg,
-            z_text,
-        );
-    }
-    out.sub_hits.push(
-        HitRegion::new(dock_key, DEBUG_LAYER, u32::from(z_text + 1), dock_btn_rect)
-            .with_cursor(CursorKind::Pointer),
+    emit_native_button_with_tokens(
+        out,
+        emitter,
+        dock_key,
+        &dock_desc,
+        ControlState {
+            phase: if state.dock_menu_open || dock_hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            ..ControlState::default()
+        },
+        dock_tokens,
+        "",
+        11.0,
+        500,
+        z_bg + 2,
+        None,
     );
     tooltip_targets.push((dock_key, dock_btn_rect, strings.tooltip_dock));
     right_cursor = dock_btn_rect.origin.x - gap;
@@ -1735,7 +2160,7 @@ fn emit_toolbar(
             strings.target_window.to_owned()
         };
         let target_w = if wide_target {
-            (target_label.chars().count() as f32 * 6.4 + 34.0).clamp(72.0, 142.0)
+            (emitter.measure_width(&target_label, 10.5, 500) + 34.0).clamp(72.0, 142.0)
         } else if ultra_narrow {
             22.0
         } else {
@@ -1747,96 +2172,48 @@ fn emit_toolbar(
             target_w,
             icon_btn_h,
         );
-        let target_fg = if state.target_menu_open || target_hovered {
-            out.primitives.push(surface(
-                target_btn_rect,
-                4.0,
-                Token::CONTROL_HOVER,
-                z_bg + 2,
-            ));
+        let target_desc = ButtonDesc::new(
+            target_btn_rect,
+            if wide_target {
+                target_label.as_str()
+            } else {
+                ""
+            },
+        )
+        .with_variant(ButtonVariant::Subtle)
+        .with_shell_icon(FluentIcon::Window)
+        .with_icon_size(if wide_target { 13.0 } else { 14.0 })
+        .with_dropdown_chevron(!ultra_narrow)
+        .with_radius(4.0);
+        let mut target_tokens = ButtonVariant::Subtle.tokens();
+        target_tokens.label = if state.target_menu_open || target_hovered {
             Token::TEXT_PRIMARY
         } else {
             Token::TEXT_SECONDARY
         };
-        if wide_target {
-            let icon_rect = Rect::new(
-                target_btn_rect.origin.x + 5.0,
-                target_btn_rect.origin.y,
-                14.0,
-                target_btn_rect.size.y,
-            );
-            let chev_rect = Rect::new(
-                target_btn_rect.max().x - 14.0,
-                target_btn_rect.origin.y,
-                10.0,
-                target_btn_rect.size.y,
-            );
-            let label_rect = Rect::new(
-                icon_rect.max().x + 4.0,
-                target_btn_rect.origin.y,
-                (chev_rect.origin.x - icon_rect.max().x - 6.0).max(0.0),
-                target_btn_rect.size.y,
-            );
-            push_fluent_icon(out, FluentIcon::Window, icon_rect, 13.0, target_fg, z_text);
-            emitter.push_plain(
-                out,
-                &target_label,
-                label_rect,
-                11.0,
-                500,
-                AlignX::Left,
-                AlignY::Middle,
-                target_fg,
-                z_text,
-            );
-            push_fluent_icon(
-                out,
-                FluentIcon::ChevronDown,
-                chev_rect,
-                10.0,
-                target_fg,
-                z_text,
-            );
-        } else if ultra_narrow {
-            push_fluent_icon(
-                out,
-                FluentIcon::Window,
-                target_btn_rect,
-                14.0,
-                target_fg,
-                z_text,
-            );
-        } else {
-            let icon_rect = Rect::new(
-                target_btn_rect.origin.x + 3.0,
-                target_btn_rect.origin.y,
-                15.0,
-                target_btn_rect.size.y,
-            );
-            let chev_rect = Rect::new(
-                target_btn_rect.max().x - 12.0,
-                target_btn_rect.origin.y,
-                10.0,
-                target_btn_rect.size.y,
-            );
-            push_fluent_icon(out, FluentIcon::Window, icon_rect, 14.0, target_fg, z_text);
-            push_fluent_icon(
-                out,
-                FluentIcon::ChevronDown,
-                chev_rect,
-                10.0,
-                target_fg,
-                z_text,
-            );
-        }
-        out.sub_hits.push(
-            HitRegion::new(
-                target_key,
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                target_btn_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
+        emit_native_button_with_tokens(
+            out,
+            emitter,
+            target_key,
+            &target_desc,
+            ControlState {
+                phase: if state.target_menu_open || target_hovered {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
+            target_tokens,
+            if wide_target {
+                target_label.as_str()
+            } else {
+                ""
+            },
+            11.0,
+            500,
+            z_bg + 2,
+            None,
         );
         tooltip_targets.push((target_key, target_btn_rect, strings.tooltip_target_window));
         right_cursor = target_btn_rect.origin.x - gap;
@@ -1876,17 +2253,20 @@ fn emit_toolbar(
             z_bg,
             z_text,
             out,
+            emitter,
             tooltip_targets,
         );
         if !snapshot.violations.is_empty() {
-            let dot = Rect::new(
-                health_rect.max().x - 7.0,
-                health_rect.origin.y + 2.0,
-                6.0,
-                6.0,
+            let badge_rect = Rect::new(
+                (health_rect.max().x - 11.0).max(health_rect.origin.x),
+                health_rect.origin.y + 1.0,
+                11.0_f32.min(health_rect.size.x),
+                11.0_f32.min(health_rect.size.y),
             );
-            out.primitives
-                .push(surface(dot, 3.0, Token::ERROR, z_text + 1));
+            let badge_desc = BadgeDesc::new(badge_rect, "Violations")
+                .variant(BadgeVariant::Error)
+                .with_dot();
+            emit_native_badge(out, emitter, &badge_desc, "", 9.0, 600, z_text + 1);
         }
         right_cursor = health_rect.origin.x - gap;
 
@@ -1910,6 +2290,7 @@ fn emit_toolbar(
             z_bg,
             z_text,
             out,
+            emitter,
             tooltip_targets,
         );
         right_cursor = box_rect.origin.x - gap;
@@ -1920,25 +2301,14 @@ fn emit_toolbar(
         && *ttl > 0
         && !msg.is_empty()
     {
-        let pill_w = (msg.chars().count() as f32 * 6.8 + 14.0).clamp(44.0, 88.0);
+        let pill_w = (emitter.measure_width(msg, 10.5, 500) + 14.0).clamp(44.0, 88.0);
         let pill_x = right_cursor - pill_w;
         if pill_x > toolbar_rect.origin.x + pad_x + 150.0 {
             let pill_h = (icon_btn_h - 4.0).max(16.0);
             let pill_y = toolbar_rect.origin.y + (toolbar_rect.size.y - pill_h) * 0.5;
             let pill_rect = Rect::new(pill_x, pill_y, pill_w, pill_h);
-            out.primitives
-                .push(surface(pill_rect, 4.0, Token::PRIMARY_SOFT, z_bg + 2));
-            emitter.push_plain(
-                out,
-                msg,
-                pill_rect,
-                10.5,
-                600,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::PRIMARY,
-                z_text,
-            );
+            let badge_desc = BadgeDesc::new(pill_rect, msg).variant(BadgeVariant::Primary);
+            emit_native_badge(out, emitter, &badge_desc, msg, 10.5, 600, z_bg + 2);
             right_cursor = pill_rect.origin.x - gap;
         }
     }
@@ -1962,6 +2332,7 @@ fn emit_toolbar(
         z_bg,
         z_text,
         out,
+        emitter,
         tooltip_targets,
     );
     cur_x = pick_rect.max().x;
@@ -1980,20 +2351,51 @@ fn emit_toolbar(
         cur_x += sep_pad * 2.0 + 1.0;
     }
 
-    // 3. Chrome / Fluent 2 无边框顶层面板 Tab（极窄 < 300px 自动省略图标，确保双 Tab 永不截断/丢弃）。
+    // 3. 原生组件化顶层面板 Tab（经由 DevToolsWidgetAdapter + Button/Badge/Tabs 发射，
+    //    真实 TextCtx 测宽并为 Console 未读角标预留独立间距，彻底杜绝遮挡「台」字）。
     let show_tab_icons = toolbar_rect.size.x >= 360.0;
     let tab_gap = 2.0;
     let avail_tabs = (left_limit - cur_x).max(0.0);
     let tab_count = DevToolsPanel::ALL.len();
+
+    let unread_err = snapshot.console_stats.unread_error_count;
+    let unread_warn = snapshot.console_stats.unread_warn_count;
+    let console_badge_count = if unread_err > 0 {
+        unread_err
+    } else {
+        unread_warn
+    };
+    let console_badge_text = if console_badge_count > 99 {
+        "99+".to_owned()
+    } else if console_badge_count > 0 {
+        console_badge_count.to_string()
+    } else {
+        String::new()
+    };
+    let console_badge_w = if console_badge_count > 0 && toolbar_rect.size.x >= 280.0 {
+        (emitter.measure_width(&console_badge_text, 9.5, 700) + 10.0)
+            .ceil()
+            .clamp(18.0, 32.0)
+    } else {
+        0.0
+    };
+    let console_badge_gap = 6.0;
+
     let desired_widths: Vec<f32> = DevToolsPanel::ALL
         .iter()
         .map(|panel| {
             let label = panel.localized_label(strings);
-            let text_w = label.chars().count() as f32 * 6.8;
-            if show_tab_icons {
-                (text_w + 34.0).clamp(64.0, 118.0)
+            let font_size = if show_tab_icons { 11.5 } else { 11.0 };
+            let text_w = emitter.measure_width(label, font_size, 600);
+            let badge_extra = if *panel == DevToolsPanel::Console && console_badge_w > 0.0 {
+                console_badge_w + console_badge_gap
             } else {
-                (text_w + 14.0).clamp(40.0, 82.0)
+                0.0
+            };
+            if show_tab_icons {
+                (text_w + 38.0 + badge_extra).clamp(64.0, 160.0)
+            } else {
+                (text_w + 16.0 + badge_extra).clamp(40.0, 118.0)
             }
         })
         .collect();
@@ -2027,26 +2429,41 @@ fn emit_toolbar(
         let active = state.active_panel == panel;
         let hovered = is_hovered(tab_key);
 
-        if hovered && !active {
-            out.primitives.push(surface(
-                Rect::new(tab_rect.origin.x, btn_y, tab_w, icon_btn_h),
-                4.0,
-                Token::CONTROL_HOVER,
-                z_bg + 2,
-            ));
-        }
+        // 原生 Subtle Button 提供背景悬停态与 DEBUG_LAYER 点击热区。
+        let tab_btn_desc = ButtonDesc::new(tab_rect, "")
+            .with_variant(ButtonVariant::Subtle)
+            .with_radius(4.0);
+        emit_native_button(
+            out,
+            emitter,
+            tab_key,
+            &tab_btn_desc,
+            ControlState {
+                phase: if hovered && !active {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
+            "",
+            11.5,
+            500,
+            z_bg + 2,
+            None,
+        );
+
+        // 原生 Tabs 激活底边指示器。
         if active {
-            out.primitives.push(surface(
-                Rect::new(
-                    tab_rect.origin.x + 4.0,
-                    toolbar_rect.max().y - 2.5,
-                    (tab_w - 8.0).max(4.0),
-                    2.0,
-                ),
-                1.0,
-                Token::PRIMARY,
-                z_bg + 3,
-            ));
+            let strip_desc = TabsDesc::new(tab_rect, &[label]).with_tab_width(tab_w);
+            let mut strip_tokens = TabsTokens::standard();
+            strip_tokens.strip = Token::NONE;
+            strip_tokens.border = Token::NONE;
+            strip_tokens.tab_active = Token::NONE;
+            strip_tokens.tab = Token::NONE;
+            strip_tokens.indicator = Token::PRIMARY;
+            let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+            adapter.emit_tabs_strip(&strip_desc, &TabsState::new(0), strip_tokens, z_bg + 3);
         }
 
         let text_color = if active || hovered {
@@ -2068,6 +2485,18 @@ fn emit_toolbar(
             DevToolsPanel::Vram => FluentIcon::GpuChip,
         };
 
+        let has_console_pill =
+            panel == DevToolsPanel::Console && console_badge_w > 0.0 && tab_w >= 54.0;
+        let has_console_dot =
+            panel == DevToolsPanel::Console && console_badge_count > 0 && !has_console_pill;
+        let right_pad = if has_console_pill {
+            console_badge_w + console_badge_gap + 6.0
+        } else if has_console_dot {
+            12.0
+        } else {
+            8.0
+        };
+
         if show_tab_icons && tab_w >= 54.0 {
             let icon_rect = Rect::new(
                 tab_rect.origin.x + 8.0,
@@ -2075,16 +2504,20 @@ fn emit_toolbar(
                 14.0,
                 tab_rect.size.y,
             );
-            let label_rect = Rect::new(
-                icon_rect.max().x + 5.0,
-                tab_rect.origin.y,
-                (tab_rect.max().x - icon_rect.max().x - 10.0).max(0.0),
-                tab_rect.size.y,
+            let label_x = icon_rect.max().x + 5.0;
+            let label_w = (tab_rect.max().x - right_pad - label_x).max(0.0);
+            let label_rect = Rect::new(label_x, tab_rect.origin.y, label_w, tab_rect.size.y);
+            let rendered_label = ellipsize_text_line(
+                emitter.text_ctx_mut(),
+                label,
+                11.5,
+                if active { 600 } else { 500 },
+                label_w,
             );
             push_fluent_icon(out, tab_icon, icon_rect, 14.0, icon_color, z_text);
             emitter.push_plain(
                 out,
-                label,
+                &rendered_label,
                 label_rect,
                 11.5,
                 if active { 600 } else { 500 },
@@ -2094,76 +2527,73 @@ fn emit_toolbar(
                 z_text,
             );
         } else {
-            emitter.push_plain(
-                out,
+            let label_x = tab_rect.origin.x + 4.0;
+            let label_w = (tab_rect.max().x - right_pad - label_x).max(0.0);
+            let label_rect = Rect::new(label_x, tab_rect.origin.y, label_w, tab_rect.size.y);
+            let rendered_label = ellipsize_text_line(
+                emitter.text_ctx_mut(),
                 label,
-                tab_rect,
                 11.0,
                 if active { 600 } else { 500 },
-                AlignX::Center,
+                label_w,
+            );
+            emitter.push_plain(
+                out,
+                &rendered_label,
+                label_rect,
+                11.0,
+                if active { 600 } else { 500 },
+                if has_console_pill {
+                    AlignX::Left
+                } else {
+                    AlignX::Center
+                },
                 AlignY::Middle,
                 text_color,
                 z_text,
             );
         }
 
-        if panel == DevToolsPanel::Console {
-            let unread_err = snapshot.console_stats.unread_error_count;
-            let unread_warn = snapshot.console_stats.unread_warn_count;
-            let badge_count = if unread_err > 0 {
-                unread_err
+        if has_console_pill {
+            let bh = 16.0;
+            let badge_rect = Rect::new(
+                (tab_rect.max().x - console_badge_w - 6.0).max(tab_rect.origin.x),
+                tab_rect.origin.y + (tab_rect.size.y - bh) * 0.5,
+                console_badge_w,
+                bh,
+            );
+            let variant = if unread_err > 0 {
+                BadgeVariant::Error
             } else {
-                unread_warn
+                BadgeVariant::Warning
             };
-            if badge_count > 0 {
-                let badge_fill = if unread_err > 0 {
-                    Token::ERROR
-                } else {
-                    Token::WARNING
-                };
-                if toolbar_rect.size.x < 280.0 || tab_w < 54.0 {
-                    let dot_rect = Rect::new(
-                        (tab_rect.max().x - 8.0).max(tab_rect.origin.x),
-                        tab_rect.origin.y + 4.0,
-                        6.0,
-                        6.0,
-                    );
-                    out.primitives
-                        .push(surface(dot_rect, 3.0, badge_fill, z_text + 1));
-                } else {
-                    let badge_text = if badge_count > 99 {
-                        "99+".to_owned()
-                    } else {
-                        badge_count.to_string()
-                    };
-                    let bw = (badge_text.len() as f32 * 5.8 + 8.0).clamp(16.0, 28.0);
-                    let bh = 14.0;
-                    let badge_rect = Rect::new(
-                        (tab_rect.max().x - bw - 3.0).max(tab_rect.origin.x),
-                        tab_rect.origin.y + (tab_rect.size.y - bh) * 0.5,
-                        bw,
-                        bh,
-                    );
-                    out.primitives
-                        .push(surface(badge_rect, bh * 0.5, badge_fill, z_text));
-                    emitter.push_plain(
-                        out,
-                        &badge_text,
-                        badge_rect,
-                        9.5,
-                        700,
-                        AlignX::Center,
-                        AlignY::Middle,
-                        Token::SURFACE,
-                        z_text + 1,
-                    );
-                }
-            }
+            let badge_desc = BadgeDesc::new(badge_rect, &console_badge_text).variant(variant);
+            emit_native_badge(
+                out,
+                emitter,
+                &badge_desc,
+                &console_badge_text,
+                9.5,
+                700,
+                z_text,
+            );
+        } else if has_console_dot {
+            let dot_rect = Rect::new(
+                (tab_rect.max().x - 10.0).max(tab_rect.origin.x),
+                tab_rect.origin.y + 3.0,
+                10.0,
+                10.0,
+            );
+            let variant = if unread_err > 0 {
+                BadgeVariant::Error
+            } else {
+                BadgeVariant::Warning
+            };
+            let badge_desc = BadgeDesc::new(dot_rect, &console_badge_text)
+                .variant(variant)
+                .with_dot();
+            emit_native_badge(out, emitter, &badge_desc, "", 9.0, 600, z_text + 1);
         }
-        out.sub_hits.push(
-            HitRegion::new(tab_key, DEBUG_LAYER, u32::from(z_text + 1), tab_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
         cur_x += tab_w + tab_gap;
     }
 
@@ -2177,7 +2607,7 @@ pub(super) fn emit_dock_dropdown_menu(
     viewport: Vec2,
     z_menu: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let strings = DevToolsStrings::for_locale(state.locale);
     let items: Vec<(u64, String, bool, Option<FluentIcon>)> = DevToolsDockSide::ALL
@@ -2212,7 +2642,7 @@ pub(super) fn emit_target_window_dropdown_menu(
     viewport: Vec2,
     z_menu: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let strings = DevToolsStrings::for_locale(state.locale);
     let active_id = state.active_target_window().map(|w| w.id);
@@ -2249,9 +2679,9 @@ pub(super) fn emit_target_window_dropdown_menu(
     );
 }
 
-/// 通用 Fluent 2 工具栏下拉菜单发射器（自动适配明暗主题与视口边界夹紧）。
+/// 通过原生不透明 `Menu` 发射工具栏下拉菜单（真实 `TextCtx` 测宽、实色底板零透底穿字、视口边界夹紧）。
 #[expect(clippy::too_many_arguments)]
-fn emit_toolbar_dropdown_list(
+pub(super) fn emit_toolbar_dropdown_list(
     bg_key: u64,
     items: &[(u64, String, bool, Option<FluentIcon>)],
     hovered_key: Option<u64>,
@@ -2259,7 +2689,37 @@ fn emit_toolbar_dropdown_list(
     viewport: Vec2,
     z_menu: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
+) {
+    let full: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = items
+        .iter()
+        .map(|(k, l, active, icon)| (*k, l.clone(), *active, true, *icon))
+        .collect();
+    emit_toolbar_dropdown_list_with_enabled(
+        bg_key,
+        &full,
+        hovered_key,
+        anchor,
+        viewport,
+        184.0,
+        z_menu,
+        out,
+        emitter,
+    );
+}
+
+/// 通过原生不透明 `Menu` 发射支持禁用项与自定义最小宽度的下拉菜单（实色 `Token::OVERLAY_BG` 底板零透底）。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_toolbar_dropdown_list_with_enabled(
+    bg_key: u64,
+    items: &[(u64, String, bool, bool, Option<FluentIcon>)],
+    hovered_key: Option<u64>,
+    anchor: Vec2,
+    viewport: Vec2,
+    min_width: f32,
+    z_menu: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if items.is_empty() {
         return;
@@ -2274,160 +2734,85 @@ fn emit_toolbar_dropdown_list(
     } else {
         600.0
     };
-    let max_chars = items
+    let max_label_w = items
         .iter()
-        .map(|(_, label, _, _)| label.chars().count())
-        .max()
-        .unwrap_or(14);
-    let menu_w = (max_chars as f32 * 7.2 + 58.0)
-        .clamp(184.0, 292.0)
-        .min((vw - 8.0).max(120.0));
-    let menu_h = DROPDOWN_PAD_Y * 2.0 + (items.len() as f32) * DROPDOWN_ITEM_H;
+        .map(|(_, label, _, _, _)| emitter.measure_width(label, 12.0, 500))
+        .fold(0.0_f32, f32::max);
+    let menu_w = (max_label_w + 84.0)
+        .ceil()
+        .clamp(min_width.max(88.0), 320.0)
+        .min((vw - 8.0).max(88.0));
+    let menu_h = MENU_PANEL_PADDING * 2.0 + (items.len() as f32) * DROPDOWN_ITEM_H;
     let max_x = (vw - menu_w - 4.0).max(4.0);
     let max_y = (vh - menu_h - 4.0).max(4.0);
     let ax = if anchor.x.is_finite() { anchor.x } else { 4.0 };
     let ay = if anchor.y.is_finite() { anchor.y } else { 4.0 };
     let menu_rect = Rect::new(ax.clamp(4.0, max_x), ay.clamp(4.0, max_y), menu_w, menu_h);
 
-    out.primitives.push(outlined(
-        menu_rect,
-        6.0,
-        Token::OVERLAY_BG,
-        Token::CARD_BORDER,
-        1.0,
-        8.0,
-        z_menu,
-    ));
-    out.sub_hits.push(
-        HitRegion::new(bg_key, DEBUG_LAYER, u32::from(z_menu), menu_rect)
-            .with_cursor(CursorKind::Default),
-    );
-
-    let mut cur_y = menu_rect.origin.y + DROPDOWN_PAD_Y;
-    for (item_key, label, active, icon) in items {
-        let item_rect = Rect::new(
-            menu_rect.origin.x + 4.0,
-            cur_y,
-            (menu_rect.size.x - 8.0).max(0.0),
-            DROPDOWN_ITEM_H,
-        );
-        if hovered_key == Some(*item_key) {
-            out.primitives
-                .push(surface(item_rect, 4.0, Token::HOVER, z_menu + 2));
+    let menu_items: Vec<MenuItem> = items
+        .iter()
+        .map(|(_, label, active, enabled, icon)| {
+            let mut mi = MenuItem::action(label.clone()).checked(*active);
+            if !*enabled {
+                mi = mi.disabled();
+            }
+            if let Some(ic) = *icon {
+                mi = mi.with_icon(unbound_widgets::WidgetIcon::fluent(ic));
+            }
+            mi
+        })
+        .collect();
+    let desc = MenuDesc::new(menu_rect, menu_items)
+        .with_item_height(DROPDOWN_ITEM_H)
+        .with_backdrop_blur(0.0);
+    let label_inset_x = desc.label_inset_x();
+    let mut state = MenuState::default();
+    let mut row_glyphs: Vec<Vec<GlyphQuad>> = Vec::with_capacity(items.len());
+    let mut item_keys: Vec<Option<u64>> = Vec::with_capacity(items.len());
+    for (idx, (item_key, label, active, enabled, _)) in items.iter().enumerate() {
+        if *enabled && hovered_key == Some(*item_key) {
+            state.highlighted = Some(idx);
         }
-
-        // 左侧选中勾选列（FluentIcon::Check）。
-        let check_rect = Rect::new(
-            item_rect.origin.x + 6.0,
+        let item_rect = desc.item_rect(idx);
+        let text_rect = Rect::new(
+            item_rect.origin.x + label_inset_x,
             item_rect.origin.y,
-            14.0,
-            DROPDOWN_ITEM_H,
+            (item_rect.size.x - label_inset_x - 10.0).max(0.0),
+            item_rect.size.y,
         );
-        if *active {
-            push_fluent_icon(
-                out,
-                FluentIcon::Check,
-                check_rect,
-                13.0,
-                Token::PRIMARY,
-                z_menu + 4,
-            );
-        }
-
-        let mut text_x = check_rect.max().x + 6.0;
-        if let Some(leading_icon) = *icon {
-            let icon_rect = Rect::new(text_x, item_rect.origin.y, 16.0, DROPDOWN_ITEM_H);
-            push_fluent_icon(
-                out,
-                leading_icon,
-                icon_rect,
-                14.0,
-                if *active {
-                    Token::PRIMARY
-                } else {
-                    Token::TEXT_SECONDARY
-                },
-                z_menu + 4,
-            );
-            text_x = icon_rect.max().x + 6.0;
-        }
-
-        emitter.push_plain(
-            out,
+        row_glyphs.push(emitter.shape_line(
             label,
-            Rect::new(
-                text_x,
-                item_rect.origin.y,
-                (item_rect.max().x - text_x - 8.0).max(0.0),
-                item_rect.size.y,
-            ),
+            text_rect,
             11.5,
             if *active { 600 } else { 400 },
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z_menu + 4,
-        );
-        out.sub_hits.push(
-            HitRegion::new(*item_key, DEBUG_LAYER, u32::from(z_menu + 4), item_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
-        cur_y += DROPDOWN_ITEM_H;
+        ));
+        item_keys.push(if *enabled { Some(*item_key) } else { None });
     }
-}
-
-/// 发射轻量 Fluent 2 浮动 Tooltip（鼠标穿透，自动夹紧至面板边界内）。
-pub(super) fn emit_devtools_tooltip(
-    anchor_rect: Rect,
-    label: &str,
-    bounds: Rect,
-    z_tip: u16,
-    out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
-) {
-    if label.is_empty() || anchor_rect.size.x <= 0.0 || anchor_rect.size.y <= 0.0 {
-        return;
-    }
-    let char_w = label
-        .chars()
-        .map(|c| if c.is_ascii() { 6.6 } else { 11.5 })
-        .sum::<f32>();
-    let tip_w = (char_w + 16.0)
-        .clamp(48.0, 240.0)
-        .min((bounds.size.x - 8.0).max(48.0));
-    let tip_h = 24.0;
-    let min_x = bounds.origin.x + 4.0;
-    let max_x = (bounds.max().x - tip_w - 4.0).max(min_x);
-    let min_y = bounds.origin.y + 4.0;
-    let max_y = (bounds.max().y - tip_h - 4.0).max(min_y);
-    let raw_x = anchor_rect.center().x - tip_w * 0.5;
-    let raw_y = anchor_rect.max().y + 4.0;
-    let tip_rect = Rect::new(
-        raw_x.clamp(min_x, max_x),
-        raw_y.clamp(min_y, max_y),
-        tip_w,
-        tip_h,
-    );
-
-    out.primitives.push(outlined(
-        tip_rect,
-        4.0,
-        Token::OVERLAY_BG,
-        Token::CARD_BORDER,
-        1.0,
-        4.0,
-        z_tip,
-    ));
-    emitter.push_plain(
-        out,
-        label,
-        tip_rect,
-        11.5,
-        400,
-        AlignX::Center,
-        AlignY::Middle,
-        Token::TEXT_PRIMARY,
-        z_tip + 2,
+    let rows: Vec<MenuItemRenderRow<'_>> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, (item_key, _, _, enabled, _))| MenuItemRenderRow {
+            label_glyphs: &row_glyphs[idx],
+            shortcut_glyphs: &[],
+            phase: if *enabled && hovered_key == Some(*item_key) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+        })
+        .collect();
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    let _ = adapter.emit_menu_with_rows_and_keys(
+        bg_key,
+        bg_key,
+        &desc,
+        &state,
+        ControlState::default(),
+        &rows,
+        &item_keys,
+        z_menu,
     );
 }
 
@@ -2440,7 +2825,7 @@ fn emit_search_bar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) {
     if search_rect.size.x <= 4.0 || search_rect.size.y <= 4.0 {
@@ -2480,34 +2865,33 @@ fn emit_search_bar(
                 || k == devtools_search_next_key()
                 || k == devtools_search_clear_key()
     );
-    let border_token = if state.search_focused || input_hovered {
-        Token::INPUT_BORDER_HOVER
-    } else {
-        Token::CONTROL_STROKE_SUBTLE
-    };
-    out.primitives.push(outlined(
+    let search_desc = TextInputDesc::new(input_rect)
+        .with_placeholder(DevToolsStrings::for_locale(state.locale).search_placeholder);
+    let search_edit = TextEditState::with_text(state.search_query.clone());
+    let search_visual = TextInputVisual::default();
+    emit_native_text_input(
+        out,
+        emitter,
+        devtools_search_box_key(),
+        &search_desc,
+        ControlState {
+            phase: if input_hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            focused: state.search_focused,
+            ..ControlState::default()
+        },
+        &search_edit,
+        &search_visual,
+        "",
         input_rect,
-        4.0,
-        Token::INPUT_BG,
-        border_token,
-        1.0,
-        0.0,
+        11.0,
+        400,
         z_bg + 2,
-    ));
-    if state.search_focused {
-        // Fluent 2 聚焦态底部 2px 强调底线。
-        out.primitives.push(surface(
-            Rect::new(
-                input_rect.origin.x + 2.0,
-                input_rect.max().y - 2.0,
-                (input_rect.size.x - 4.0).max(0.0),
-                2.0,
-            ),
-            1.0,
-            Token::PRIMARY,
-            z_bg + 3,
-        ));
-    }
+        None,
+    );
 
     // 左侧前置搜索图标（FluentIcon::Search）。
     let search_icon_rect = Rect::new(
@@ -2558,25 +2942,36 @@ fn emit_search_bar(
         for (btn_key, icon, tip) in search_buttons {
             let btn_rect = Rect::new(right_edge - btn_size, btn_y, btn_size, btn_size);
             let hovered = is_hovered(btn_key);
-            if hovered {
-                out.primitives
-                    .push(surface(btn_rect, 4.0, Token::CONTROL_HOVER, z_bg + 3));
-            }
-            push_fluent_icon(
+            let btn_desc = ButtonDesc::new(btn_rect, "")
+                .with_variant(ButtonVariant::Subtle)
+                .with_shell_icon(icon)
+                .with_icon_size(12.0)
+                .with_radius(4.0);
+            let mut tokens = ButtonVariant::Subtle.tokens();
+            tokens.label = if hovered {
+                Token::TEXT_PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            };
+            emit_native_button_with_tokens(
                 out,
-                icon,
-                btn_rect,
-                12.0,
-                if hovered {
-                    Token::TEXT_PRIMARY
-                } else {
-                    Token::TEXT_SECONDARY
+                emitter,
+                btn_key,
+                &btn_desc,
+                ControlState {
+                    phase: if hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
                 },
+                tokens,
+                "",
+                10.5,
+                500,
                 z_text + 1,
-            );
-            out.sub_hits.push(
-                HitRegion::new(btn_key, DEBUG_LAYER, u32::from(z_text + 2), btn_rect)
-                    .with_cursor(CursorKind::Pointer),
+                None,
             );
             tooltip_targets.push((btn_key, btn_rect, tip));
             right_edge = btn_rect.origin.x - 2.0;
@@ -2641,16 +3036,6 @@ fn emit_search_bar(
         color,
         z_text,
     );
-
-    out.sub_hits.push(
-        HitRegion::new(
-            devtools_search_box_key(),
-            DEBUG_LAYER,
-            u32::from(z_text),
-            input_rect,
-        )
-        .with_cursor(CursorKind::Text),
-    );
 }
 
 /// 发射 Elements 节点树区的虚拟化可见切片（所有行热区与展开箭头热区均带 `tree_rect` 裁剪）。
@@ -2664,7 +3049,7 @@ fn emit_tree_pane(
     z_row: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if tree_rect.size.x <= 2.0 || tree_rect.size.y <= 2.0 {
         return;
@@ -2990,7 +3375,7 @@ fn emit_tab_bar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if tab_bar_rect.size.x <= 2.0 || tab_bar_rect.size.y <= 2.0 {
         return;
@@ -3009,47 +3394,71 @@ fn emit_tab_bar(
         z_bg + 1,
     ));
 
+    let strings = DevToolsStrings::for_locale(state.locale);
     let count = DevToolsTab::ALL.len() as f32;
     let tab_w = tab_bar_rect.size.x / count;
+    let active_idx = DevToolsTab::ALL
+        .iter()
+        .position(|&t| t == state.active_tab)
+        .unwrap_or(0);
+    let labels: [&str; 3] = [strings.tab_styles, strings.tab_a11y, strings.tab_events];
+    let strip_desc = TabsDesc::new(*tab_bar_rect, &labels).with_tab_width(tab_w);
+    let mut strip_tokens = TabsTokens::standard();
+    strip_tokens.strip = Token::NONE;
+    strip_tokens.border = Token::NONE;
+    strip_tokens.tab_active = Token::PRIMARY_SOFT;
+    strip_tokens.tab = Token::NONE;
+    strip_tokens.indicator = Token::PRIMARY;
+    {
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        adapter.emit_tabs_strip(
+            &strip_desc,
+            &TabsState::new(active_idx),
+            strip_tokens,
+            z_bg + 1,
+        );
+    }
+
     for (i, tab) in DevToolsTab::ALL.iter().copied().enumerate() {
         let x = tab_bar_rect.origin.x + (i as f32) * tab_w;
         let rect = Rect::new(x, tab_bar_rect.origin.y, tab_w, tab_bar_rect.size.y);
         let active = state.active_tab == tab;
-        if active {
-            out.primitives
-                .push(surface(rect, 0.0, Token::PRIMARY_SOFT, z_bg + 1));
-            out.primitives.push(surface(
-                Rect::new(rect.origin.x, rect.max().y - 2.0, rect.size.x, 2.0),
-                0.0,
-                Token::PRIMARY,
-                z_bg + 2,
-            ));
-        }
-
-        let strings = DevToolsStrings::for_locale(state.locale);
+        let hovered = state.hovered_key == Some(devtools_tab_key(tab));
         let short_label = match tab {
             DevToolsTab::StylesAndLayout => strings.tab_styles,
             DevToolsTab::A11y => strings.tab_a11y,
             DevToolsTab::EventsAndHealth => strings.tab_events,
         };
-        emitter.push_plain(
+        let btn_desc = ButtonDesc::new(rect, short_label)
+            .with_variant(ButtonVariant::Subtle)
+            .with_radius(0.0);
+        let mut tokens = ButtonVariant::Subtle.tokens();
+        tokens.label = if active {
+            Token::PRIMARY
+        } else if hovered {
+            Token::TEXT_PRIMARY
+        } else {
+            Token::TEXT_SECONDARY
+        };
+        emit_native_button_with_tokens(
             out,
+            emitter,
+            devtools_tab_key(tab),
+            &btn_desc,
+            ControlState {
+                phase: if hovered && !active {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
+            tokens,
             short_label,
-            rect,
             11.0,
             if active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            if active {
-                Token::PRIMARY
-            } else {
-                Token::TEXT_SECONDARY
-            },
             z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(devtools_tab_key(tab), DEBUG_LAYER, u32::from(z_text), rect)
-                .with_cursor(CursorKind::Pointer),
+            None,
         );
     }
 }
@@ -3064,7 +3473,7 @@ fn emit_detail_pane(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if detail_rect.size.x <= 4.0 || detail_rect.size.y <= 4.0 {
         return;
@@ -3139,7 +3548,7 @@ fn emit_styles_tab(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let strings = DevToolsStrings::for_locale(state.locale);
     let Some(detail) = selected else {
@@ -3173,49 +3582,44 @@ fn emit_styles_tab(
         let gap = 4.0;
 
         if state.has_any_overrides() {
-            let reset_w = (strings.clear_overrides.chars().count() as f32 * 6.8 + 12.0)
-                .clamp(46.0, 74.0)
-                .min(w * 0.3);
+            let reset_w = (emitter.measure_width(strings.clear_overrides, 10.0, 600) + 16.0)
+                .clamp(46.0, 88.0)
+                .min(w * 0.34);
             let reset_rect = Rect::new(
                 (right_edge - reset_w).max(x),
                 y + 1.0,
                 reset_w,
                 (STYLE_FILTER_BAR_HEIGHT - 2.0).max(12.0),
             );
-            out.primitives.push(outlined(
-                reset_rect,
-                3.0,
-                Token::ERROR_SOFT,
-                Token::ERROR,
-                1.0,
-                0.0,
-                z_base + 1,
-            ));
-            emitter.push_plain(
+            let reset_desc = ButtonDesc::new(reset_rect, strings.clear_overrides)
+                .with_variant(ButtonVariant::Subtle)
+                .with_radius(3.0);
+            emit_native_button_with_tokens(
                 out,
+                emitter,
+                devtools_clear_overrides_key(),
+                &reset_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(devtools_clear_overrides_key()) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                soft_danger_button_tokens(),
                 strings.clear_overrides,
-                reset_rect,
                 10.0,
                 600,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::ERROR,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_clear_overrides_key(),
-                    DEBUG_LAYER,
-                    u32::from(z_text + 1),
-                    reset_rect,
-                )
-                .with_cursor(CursorKind::Pointer)
-                .with_clip(clip),
+                z_base + 1,
+                Some(clip),
             );
             right_edge = reset_rect.origin.x - gap;
         }
 
-        let hov_w = 38.0_f32.min((w * 0.25).max(28.0));
+        let hov_w = (emitter.measure_width(strings.force_state_btn, 10.5, 600) + 14.0)
+            .clamp(38.0, 56.0)
+            .min((w * 0.25).max(28.0));
         let hov_rect = Rect::new(
             (right_edge - hov_w).max(x),
             y + 1.0,
@@ -3224,47 +3628,27 @@ fn emit_styles_tab(
         );
         let forced = state.forced_state_for(detail.key);
         let hov_active = state.show_force_state_bar || forced.any();
-        out.primitives.push(outlined(
-            hov_rect,
-            3.0,
-            if hov_active {
-                Token::PRIMARY
-            } else {
-                Token::SURFACE_RAISED
-            },
-            if hov_active {
-                Token::PRIMARY
-            } else {
-                Token::OUTLINE
-            },
-            1.0,
-            0.0,
-            z_base + 1,
-        ));
-        emitter.push_plain(
+        let mut hov_desc = ToggleButtonDesc::new(hov_rect, strings.force_state_btn, hov_active);
+        hov_desc.radius = 3.0;
+        emit_native_toggle_button(
             out,
+            emitter,
+            devtools_force_state_toggle_key(),
+            &hov_desc,
+            hov_active,
+            ControlState {
+                phase: if state.hovered_key == Some(devtools_force_state_toggle_key()) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
             strings.force_state_btn,
-            hov_rect,
             10.5,
             600,
-            AlignX::Center,
-            AlignY::Middle,
-            if hov_active {
-                Token::ON_PRIMARY
-            } else {
-                Token::TEXT_PRIMARY
-            },
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_force_state_toggle_key(),
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                hov_rect,
-            )
-            .with_cursor(CursorKind::Pointer)
-            .with_clip(clip),
+            z_base + 1,
+            Some(clip),
         );
         right_edge = hov_rect.origin.x - gap;
 
@@ -3276,28 +3660,31 @@ fn emit_styles_tab(
                 filter_w,
                 (STYLE_FILTER_BAR_HEIGHT - 2.0).max(12.0),
             );
-            let (border, bw) = if state.style_filter_focused {
-                (Token::FOCUS_RING, 2.0)
+            let display_text = if state.style_filter.is_empty() {
+                strings.style_filter_placeholder
             } else {
-                (Token::OUTLINE, 1.0)
+                state.style_filter.as_str()
             };
-            out.primitives.push(outlined(
-                filter_rect,
-                3.0,
-                Token::SURFACE_SUNKEN,
-                border,
-                bw,
-                0.0,
-                z_base + 1,
-            ));
-            let (text, fg) = if state.style_filter.is_empty() {
-                (strings.style_filter_placeholder, Token::TEXT_SECONDARY)
-            } else {
-                (state.style_filter.as_str(), Token::TEXT_PRIMARY)
-            };
-            emitter.push_plain(
+            let filter_desc =
+                TextInputDesc::new(filter_rect).with_placeholder(strings.style_filter_placeholder);
+            let filter_edit = TextEditState::with_text(state.style_filter.clone());
+            emit_native_text_input(
                 out,
-                text,
+                emitter,
+                devtools_style_filter_box_key(),
+                &filter_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(devtools_style_filter_box_key()) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    focused: state.style_filter_focused,
+                    ..ControlState::default()
+                },
+                &filter_edit,
+                &TextInputVisual::default(),
+                display_text,
                 Rect::new(
                     filter_rect.origin.x + 6.0,
                     filter_rect.origin.y,
@@ -3306,20 +3693,8 @@ fn emit_styles_tab(
                 ),
                 10.5,
                 400,
-                AlignX::Left,
-                AlignY::Middle,
-                fg,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_style_filter_box_key(),
-                    DEBUG_LAYER,
-                    u32::from(z_text + 1),
-                    filter_rect,
-                )
-                .with_cursor(CursorKind::Text)
-                .with_clip(clip),
+                z_base + 1,
+                Some(clip),
             );
         }
     }
@@ -3349,52 +3724,28 @@ fn emit_styles_tab(
                 let px = x + pad + (idx as f32) * (pill_w + gap);
                 let pill_rect = Rect::new(px, pill_y, pill_w, pill_h);
                 let checked = forced.get(kind);
-                out.primitives.push(outlined(
-                    pill_rect,
-                    3.0,
-                    if checked {
-                        Token::PRIMARY
-                    } else {
-                        Token::SURFACE_SUNKEN
-                    },
-                    if checked {
-                        Token::PRIMARY
-                    } else {
-                        Token::OUTLINE
-                    },
-                    1.0,
-                    0.0,
-                    z_base + 1,
-                ));
-                let lbl = if checked {
-                    format!("[x] {}", kind.label())
-                } else {
-                    kind.label().to_owned()
-                };
-                emitter.push_plain(
+                let key = devtools_forced_pseudo_state_key(kind);
+                let mut toggle_desc = ToggleButtonDesc::new(pill_rect, kind.label(), checked);
+                toggle_desc.radius = 3.0;
+                emit_native_toggle_button(
                     out,
-                    &lbl,
-                    pill_rect,
+                    emitter,
+                    key,
+                    &toggle_desc,
+                    checked,
+                    ControlState {
+                        phase: if state.hovered_key == Some(key) {
+                            PointerPhase::Hovered
+                        } else {
+                            PointerPhase::Idle
+                        },
+                        ..ControlState::default()
+                    },
+                    kind.label(),
                     9.5,
                     if checked { 600 } else { 500 },
-                    AlignX::Center,
-                    AlignY::Middle,
-                    if checked {
-                        Token::ON_PRIMARY
-                    } else {
-                        Token::TEXT_PRIMARY
-                    },
-                    z_text,
-                );
-                out.sub_hits.push(
-                    HitRegion::new(
-                        devtools_forced_pseudo_state_key(kind),
-                        DEBUG_LAYER,
-                        u32::from(z_text + 1),
-                        pill_rect,
-                    )
-                    .with_cursor(CursorKind::Pointer)
-                    .with_clip(clip),
+                    z_base + 1,
+                    Some(clip),
                 );
             }
         }
@@ -3472,87 +3823,57 @@ fn emit_styles_tab(
 
         let copied = !detail.source_loc.is_empty()
             && state.last_copied_source.as_deref() == Some(detail.source_loc.as_str());
-        out.primitives.push(outlined(
-            copy_rect,
-            3.0,
-            if copied {
-                Token::SUCCESS_SOFT
-            } else {
-                Token::SURFACE_RAISED
-            },
-            Token::OUTLINE,
-            1.0,
-            0.0,
-            z_base + 1,
-        ));
-        emitter.push_plain(
+        let copy_label = if copied { strings.copied } else { strings.copy };
+        let copy_desc = ButtonDesc::new(copy_rect, copy_label)
+            .with_variant(ButtonVariant::Secondary)
+            .with_radius(3.0);
+        emit_native_button(
             out,
-            if copied { strings.copied } else { strings.copy },
-            copy_rect,
+            emitter,
+            devtools_copy_source_key(),
+            &copy_desc,
+            ControlState {
+                phase: if state.hovered_key == Some(devtools_copy_source_key()) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
+            copy_label,
             10.0,
             600,
-            AlignX::Center,
-            AlignY::Middle,
-            if copied {
-                Token::SUCCESS
-            } else {
-                Token::TEXT_PRIMARY
-            },
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_copy_source_key(),
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                copy_rect,
-            )
-            .with_cursor(CursorKind::Pointer)
-            .with_clip(clip),
+            z_base + 1,
+            Some(clip),
         );
 
         let summary_copied = state.last_copied_summary.is_some();
-        out.primitives.push(outlined(
-            summary_rect,
-            3.0,
-            if summary_copied {
-                Token::SUCCESS_SOFT
-            } else {
-                Token::SURFACE_RAISED
-            },
-            Token::OUTLINE,
-            1.0,
-            0.0,
-            z_base + 1,
-        ));
-        emitter.push_plain(
+        let summary_label = if summary_copied {
+            strings.copied
+        } else {
+            strings.summary
+        };
+        let summary_desc = ButtonDesc::new(summary_rect, summary_label)
+            .with_variant(ButtonVariant::Secondary)
+            .with_radius(3.0);
+        emit_native_button(
             out,
-            if summary_copied {
-                strings.copied
-            } else {
-                strings.summary
+            emitter,
+            devtools_copy_summary_key(),
+            &summary_desc,
+            ControlState {
+                phase: if state.hovered_key == Some(devtools_copy_summary_key()) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
             },
-            summary_rect,
+            summary_label,
             10.0,
             600,
-            AlignX::Center,
-            AlignY::Middle,
-            if summary_copied {
-                Token::SUCCESS
-            } else {
-                Token::TEXT_PRIMARY
-            },
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_copy_summary_key(),
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                summary_rect,
-            )
-            .with_cursor(CursorKind::Pointer)
-            .with_clip(clip),
+            z_base + 1,
+            Some(clip),
         );
     }
     y += SOURCE_ROW_HEIGHT + 8.0;
@@ -3709,7 +4030,7 @@ fn emit_box_model_diagram(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let margin_box = rect;
     let border_box = inset_uniform(margin_box, 18.0, 14.0);
@@ -3875,7 +4196,7 @@ fn emit_box_side_values(
     clip: ClipRect,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let top_s = format_side_value(sides[0]);
     let right_s = format_side_value(sides[1]);
@@ -3969,7 +4290,7 @@ fn emit_a11y_tab(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let a11y = selected.and_then(|s| s.a11y.as_ref());
     let Some(info) = a11y else {
@@ -4079,7 +4400,7 @@ fn emit_events_and_health_tab(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     // 0. 录制控制栏（Pause/Resume + Clear）。
     let ctrl_rect = Rect::new(x, y, w, EVENTS_CONTROL_BAR_HEIGHT);
@@ -4089,85 +4410,58 @@ fn emit_events_and_health_tab(
         } else {
             strings.events_pause
         };
-        let pause_w = (pause_label.chars().count() as f32 * 7.0 + 16.0).clamp(52.0, 88.0);
+        let pause_w = (emitter.measure_width(pause_label, 10.5, 500) + 16.0).clamp(52.0, 88.0);
         let pause_rect = Rect::new(x, y, pause_w.min(w * 0.45), EVENTS_CONTROL_BAR_HEIGHT);
-        out.primitives.push(outlined(
-            pause_rect,
-            4.0,
-            if state.events_paused {
-                Token::WARNING
-            } else {
-                Token::SURFACE_RAISED
-            },
-            if state.events_paused {
-                Token::WARNING
-            } else {
-                Token::OUTLINE
-            },
-            1.0,
-            0.0,
-            z_base + 1,
-        ));
-        emitter.push_plain(
+        let mut pause_desc = ToggleButtonDesc::new(pause_rect, pause_label, state.events_paused);
+        pause_desc.radius = 4.0;
+        emit_native_toggle_button(
             out,
+            emitter,
+            devtools_events_pause_key(),
+            &pause_desc,
+            state.events_paused,
+            ControlState {
+                phase: if state.hovered_key == Some(devtools_events_pause_key()) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
             pause_label,
-            pause_rect,
             10.5,
             600,
-            AlignX::Center,
-            AlignY::Middle,
-            if state.events_paused {
-                Token::ON_PRIMARY
-            } else {
-                Token::TEXT_PRIMARY
-            },
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_events_pause_key(),
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                pause_rect,
-            )
-            .with_cursor(CursorKind::Pointer)
-            .with_clip(clip),
+            z_base + 1,
+            Some(clip),
         );
 
-        let clear_w = (strings.events_clear.chars().count() as f32 * 7.0 + 16.0).clamp(48.0, 82.0);
+        let clear_w =
+            (emitter.measure_width(strings.events_clear, 10.5, 500) + 18.0).clamp(48.0, 92.0);
         let clear_x = pause_rect.max().x + 6.0;
         let clear_w_clamped = clear_w.min((x + w - clear_x).max(0.0));
         if clear_w_clamped > 16.0 {
             let clear_rect = Rect::new(clear_x, y, clear_w_clamped, EVENTS_CONTROL_BAR_HEIGHT);
-            out.primitives.push(outlined(
-                clear_rect,
-                4.0,
-                Token::SURFACE_RAISED,
-                Token::OUTLINE,
-                1.0,
-                0.0,
-                z_base + 1,
-            ));
-            emitter.push_plain(
+            let clear_desc = ButtonDesc::new(clear_rect, strings.events_clear)
+                .with_variant(ButtonVariant::Secondary)
+                .with_radius(4.0);
+            emit_native_button(
                 out,
+                emitter,
+                devtools_events_clear_key(),
+                &clear_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(devtools_events_clear_key()) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
                 strings.events_clear,
-                clear_rect,
                 10.5,
                 500,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::TEXT_PRIMARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_events_clear_key(),
-                    DEBUG_LAYER,
-                    u32::from(z_text + 1),
-                    clear_rect,
-                )
-                .with_cursor(CursorKind::Pointer)
-                .with_clip(clip),
+                z_base + 1,
+                Some(clip),
             );
         }
     }
@@ -4188,47 +4482,29 @@ fn emit_events_and_health_tab(
                 (EVENTS_FILTER_BAR_HEIGHT - 2.0).max(14.0),
             );
             let active = state.event_filter == filter;
-            out.primitives.push(outlined(
-                chip_rect,
-                8.0,
-                if active {
-                    Token::PRIMARY
-                } else {
-                    Token::SURFACE_RAISED
-                },
-                if active {
-                    Token::PRIMARY
-                } else {
-                    Token::OUTLINE
-                },
-                1.0,
-                0.0,
-                z_base + 1,
-            ));
-            emitter.push_plain(
+            let key = devtools_event_filter_key(filter);
+            let chip_label = filter.label(strings);
+            let mut toggle_desc = ToggleButtonDesc::new(chip_rect, chip_label, active);
+            toggle_desc.radius = 8.0;
+            emit_native_toggle_button(
                 out,
-                filter.label(strings),
-                chip_rect,
+                emitter,
+                key,
+                &toggle_desc,
+                active,
+                ControlState {
+                    phase: if state.hovered_key == Some(key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                chip_label,
                 9.5,
                 if active { 600 } else { 500 },
-                AlignX::Center,
-                AlignY::Middle,
-                if active {
-                    Token::ON_PRIMARY
-                } else {
-                    Token::TEXT_SECONDARY
-                },
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_event_filter_key(filter),
-                    DEBUG_LAYER,
-                    u32::from(z_text + 1),
-                    chip_rect,
-                )
-                .with_cursor(CursorKind::Pointer)
-                .with_clip(clip),
+                z_base + 1,
+                Some(clip),
             );
         }
     }
@@ -4385,38 +4661,34 @@ fn emit_events_and_health_tab(
                         Token::TEXT_SECONDARY,
                         z_text,
                     );
-                    let jump_w = (strings.inspect_target.chars().count() as f32 * 6.8 + 16.0)
+                    let jump_w = (emitter.measure_width(strings.inspect_target, 10.0, 600) + 16.0)
                         .clamp(78.0, (w - 16.0).max(78.0));
                     let jump_rect = Rect::new(x + 8.0, y + 53.0, jump_w, 20.0);
-                    out.primitives.push(outlined(
-                        jump_rect,
-                        3.0,
-                        Token::PRIMARY_SOFT,
-                        Token::PRIMARY,
-                        1.0,
-                        0.0,
-                        z_base + 1,
-                    ));
-                    emitter.push_plain(
+                    let jump_key = devtools_event_jump_key(orig_idx);
+                    let jump_desc = ButtonDesc::new(jump_rect, strings.inspect_target)
+                        .with_variant(ButtonVariant::Secondary)
+                        .with_radius(3.0);
+                    let mut jump_tokens = soft_primary_button_tokens();
+                    jump_tokens.border = Token::PRIMARY;
+                    emit_native_button_with_tokens(
                         out,
+                        emitter,
+                        jump_key,
+                        &jump_desc,
+                        ControlState {
+                            phase: if state.hovered_key == Some(jump_key) {
+                                PointerPhase::Hovered
+                            } else {
+                                PointerPhase::Idle
+                            },
+                            ..ControlState::default()
+                        },
+                        jump_tokens,
                         strings.inspect_target,
-                        jump_rect,
                         10.0,
                         600,
-                        AlignX::Center,
-                        AlignY::Middle,
-                        Token::PRIMARY,
-                        z_text + 1,
-                    );
-                    out.sub_hits.push(
-                        HitRegion::new(
-                            devtools_event_jump_key(orig_idx),
-                            DEBUG_LAYER,
-                            u32::from(z_text + 2),
-                            jump_rect,
-                        )
-                        .with_cursor(CursorKind::Pointer)
-                        .with_clip(clip),
+                        z_base + 1,
+                        Some(clip),
                     );
                 }
             }
@@ -4633,7 +4905,7 @@ fn emit_breadcrumb_bar(
     z_chrome: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
         return;
@@ -4711,39 +4983,78 @@ fn emit_breadcrumb_bar(
             let short_lbl: String = node.label.chars().take(10).collect();
             format!("{}({})", node.tag, short_lbl)
         };
-        let est_w = (item_text.len() as f32 * 6.0 + 12.0).clamp(32.0, 120.0);
+        let weight = if is_selected { 600 } else { 400 };
+        let est_w = (emitter.measure_width(&item_text, 10.5, weight) + 14.0)
+            .ceil()
+            .clamp(32.0, 148.0);
         let avail_w = (right_limit - x).max(0.0);
         if avail_w < 24.0 {
             break;
         }
         let btn_w = est_w.min(avail_w);
         let btn_rect = Rect::new(x, btn_y, btn_w, btn_h);
+        let crumb_key = devtools_breadcrumb_node_key(node_idx);
+        let crumb_desc = ButtonDesc::new(btn_rect, "")
+            .with_variant(ButtonVariant::Subtle)
+            .with_radius(3.0);
+        let hovered = state.hovered_key == Some(crumb_key);
         if is_selected {
-            out.primitives.push(outlined(
-                btn_rect,
-                3.0,
-                Token::ACCENT_SOFT,
-                Token::ACCENT,
-                1.0,
-                0.0,
-                z_chrome + 2,
-            ));
+            emit_native_button_with_tokens(
+                out,
+                emitter,
+                crumb_key,
+                &crumb_desc,
+                ControlState {
+                    phase: if hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                soft_primary_button_tokens(),
+                "",
+                10.5,
+                600,
+                z_text + 1,
+                None,
+            );
+        } else {
+            emit_native_button(
+                out,
+                emitter,
+                crumb_key,
+                &crumb_desc,
+                ControlState {
+                    phase: if hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                "",
+                10.5,
+                400,
+                z_text + 1,
+                None,
+            );
         }
         emitter.push_selectable(
             out,
             &item_text,
             Rect::new(
-                btn_rect.origin.x + 4.0,
+                btn_rect.origin.x + 5.0,
                 btn_rect.origin.y,
-                (btn_rect.size.x - 8.0).max(0.0),
+                (btn_rect.size.x - 10.0).max(0.0),
                 btn_rect.size.y,
             ),
             10.5,
-            if is_selected { 600 } else { 400 },
+            weight,
             AlignX::Left,
             AlignY::Middle,
             if is_selected {
-                Token::ACCENT
+                Token::PRIMARY
             } else {
                 Token::TEXT_SECONDARY
             },
@@ -4753,15 +5064,6 @@ fn emit_breadcrumb_bar(
             Some(&node.tree_path),
             true,
             None,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_breadcrumb_node_key(node_idx),
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                btn_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
         );
         x += btn_w + 2.0;
     }
@@ -4777,7 +5079,7 @@ pub(super) fn emit_kv_row(
     clip: ClipRect,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let key_w = (rect.size.x * 0.42).clamp(64.0, 140.0);
     emitter.push_selectable(
@@ -4824,31 +5126,132 @@ pub(super) fn emit_kv_row(
     );
 }
 
-/// DevTools 文本整形回调类型别名。
-type TextShaperFn<'a> = &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>;
-/// DevTools 可选精确字符 X 偏移度量回调类型别名。
-type CharMeasurerFn<'a> = &'a mut dyn FnMut(&str, f32, u16) -> Option<Vec<f32>>;
-
-/// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
-pub(super) struct SpanTextEmitter<'a> {
-    pub(super) spans: Vec<DevToolsSelectableSpan>,
-    selection: Option<DevToolsTextSelection>,
-    shaper: TextShaperFn<'a>,
-    char_measurer: CharMeasurerFn<'a>,
+/// 通过原生 [`DevToolsWidgetAdapter`] 为 DevTools 可滚动面板发射垂直 Win11 按需叠加滚动条。
+///
+/// 滚动条热区统一抬升至 [`DEBUG_LAYER`]，图元与热区绘制深度位于面板内容之上、弹窗/手柄之下，
+/// 且发射在 `tree_primitive_range` / `detail_primitive_range` 之外以避免被内容裁剪框裁切。
+pub(super) fn emit_devtools_vertical_scrollbar(
+    out: &mut WidgetOutput,
+    owner_key: u64,
+    viewport_rect: Rect,
+    content_height: f32,
+    scroll_offset_y: f32,
+    hovered_key: Option<u64>,
+    z_scrollbar: u16,
+) {
+    if viewport_rect.size.x <= 4.0
+        || viewport_rect.size.y <= 4.0
+        || content_height <= viewport_rect.size.y + 0.5
+    {
+        return;
+    }
+    let thumb_key = scrollbar_thumb_node(owner_key, ScrollbarAxis::Vertical);
+    let track_key = scrollbar_track_node(owner_key, ScrollbarAxis::Vertical);
+    let hovered = hovered_key == Some(thumb_key) || hovered_key == Some(track_key);
+    let mut desc = ScrollBarDesc::vertical(viewport_rect, content_height, scroll_offset_y);
+    desc.z = z_scrollbar;
+    desc.layer = DEBUG_LAYER;
+    desc.hovered = hovered;
+    let mut adapter = DevToolsWidgetAdapter::headless(out);
+    let _ = adapter.emit_scrollbar(owner_key, &desc, z_scrollbar);
 }
 
-impl<'a> SpanTextEmitter<'a> {
-    /// 构造文本发射器供独立子面板（如 `console_emit`）复用。
-    pub(super) fn new(
+/// DevTools 文本整形回调类型别名（仅供 `emit_console_panel_standalone` 兼容入口与单元测试使用）。
+type TextShaperFn<'a> = &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) -> Vec<GlyphQuad>;
+
+/// DevTools 文本排版后端（生产直通 `TextCtx`，无头测试回退至 CJK 双宽感知估算）。
+enum TextBackend<'a, 't> {
+    TextCtx(&'a mut TextCtx<'t>),
+    Headless,
+    Shaper(TextShaperFn<'a>),
+}
+
+/// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
+pub(super) struct SpanTextEmitter<'a, 't> {
+    pub(super) spans: Vec<DevToolsSelectableSpan>,
+    selection: Option<DevToolsTextSelection>,
+    backend: TextBackend<'a, 't>,
+}
+
+impl<'a, 't> SpanTextEmitter<'a, 't> {
+    /// 构造直通框架 [`TextCtx`] 的生产文本发射器。
+    pub(super) fn with_text_ctx(
         selection: Option<DevToolsTextSelection>,
-        shaper: TextShaperFn<'a>,
-        char_measurer: CharMeasurerFn<'a>,
+        text_ctx: &'a mut TextCtx<'t>,
     ) -> Self {
         Self {
             spans: Vec::new(),
             selection,
-            shaper,
-            char_measurer,
+            backend: TextBackend::TextCtx(text_ctx),
+        }
+    }
+
+    /// 构造无头测试文本发射器（使用 CJK 双宽感知回退宽度估算）。
+    pub(super) fn headless(selection: Option<DevToolsTextSelection>) -> Self {
+        Self {
+            spans: Vec::new(),
+            selection,
+            backend: TextBackend::Headless,
+        }
+    }
+
+    /// 构造基于自定义塑形回调的文本发射器（供 `emit_console_panel_standalone` 与单元测试复用）。
+    pub(super) fn with_shaper(
+        selection: Option<DevToolsTextSelection>,
+        shaper: TextShaperFn<'a>,
+    ) -> Self {
+        Self {
+            spans: Vec::new(),
+            selection,
+            backend: TextBackend::Shaper(shaper),
+        }
+    }
+
+    /// 测量单行文本逻辑宽度（优先调用真实 [`TextCtx::measure_line`]，无头回退至 CJK 双宽感知估算）。
+    pub(super) fn measure_width(&mut self, text: &str, size: f32, weight: u16) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        match &mut self.backend {
+            TextBackend::TextCtx(ctx) => ctx.measure_line(text, size, weight).x,
+            TextBackend::Headless | TextBackend::Shaper(_) => {
+                estimate_headless_text_width(text, size)
+            }
+        }
+    }
+
+    pub(super) fn text_ctx_mut(&mut self) -> Option<&mut TextCtx<'t>> {
+        match &mut self.backend {
+            TextBackend::TextCtx(ctx) => Some(*ctx),
+            TextBackend::Headless | TextBackend::Shaper(_) => None,
+        }
+    }
+
+    pub(super) fn shape_line(
+        &mut self,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+    ) -> Vec<GlyphQuad> {
+        self.shape(text, rect, size, weight, align_x, align_y)
+    }
+
+    fn shape(
+        &mut self,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+    ) -> Vec<GlyphQuad> {
+        match &mut self.backend {
+            TextBackend::TextCtx(ctx) => ctx.shape_line(text, rect, size, weight, align_x, align_y),
+            TextBackend::Headless => Vec::new(),
+            TextBackend::Shaper(f) => (f)(text, rect, size, weight, align_x, align_y),
         }
     }
 
@@ -4871,7 +5274,7 @@ impl<'a> SpanTextEmitter<'a> {
         if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
             return 0.0;
         }
-        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
+        let quads = self.shape(text, rect, size, weight, align_x, align_y);
         let max_x = quads
             .iter()
             .map(|q| q.rect.max().x)
@@ -4904,7 +5307,7 @@ impl<'a> SpanTextEmitter<'a> {
         if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
             return;
         }
-        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
+        let quads = self.shape(text, rect, size, weight, align_x, align_y);
         emit_glyphs(&quads, color, z, &mut out.primitives, &mut out.payloads);
     }
 
@@ -4930,23 +5333,8 @@ impl<'a> SpanTextEmitter<'a> {
         if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
             return;
         }
-        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
-        let char_count = text.chars().count();
-        let char_xs = if let Some(measured) = (self.char_measurer)(text, size, weight) {
-            if measured.len() == char_count + 1 {
-                let total_w = measured.last().copied().unwrap_or(0.0).max(0.0);
-                let start_x = match align_x {
-                    AlignX::Left => 0.0,
-                    AlignX::Center => ((rect.size.x - total_w) * 0.5).max(0.0),
-                    AlignX::Right => (rect.size.x - total_w).max(0.0),
-                };
-                measured.into_iter().map(|v| start_x + v.max(0.0)).collect()
-            } else {
-                compute_char_x_offsets(text, &quads, rect, size, align_x)
-            }
-        } else {
-            compute_char_x_offsets(text, &quads, rect, size, align_x)
-        };
+        let quads = self.shape(text, rect, size, weight, align_x, align_y);
+        let char_xs = compute_char_x_offsets(text, &quads, rect, size, align_x);
 
         let span_id = self.spans.len() as u32;
         let span = DevToolsSelectableSpan {
@@ -5122,13 +5510,13 @@ pub fn compute_char_x_offsets(
     xs
 }
 
-/// 在 `DEBUG_LAYER` 顶层发射 Chrome DevTools 风格深色上下文菜单，并自动执行视口边界夹紧。
+/// 在 `DEBUG_LAYER` 顶层通过原生不透明 `Menu` 发射上下文菜单，自动测宽与视口边界夹紧。
 fn emit_context_menu(
     menu: &DevToolsContextMenuState,
     viewport: Vec2,
     z_menu: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> (Rect, Vec<Rect>) {
     let vw = if viewport.x.is_finite() {
         viewport.x.max(120.0)
@@ -5140,23 +5528,32 @@ fn emit_context_menu(
     } else {
         600.0
     };
-    let max_chars = menu
+    let max_label_w = menu
         .items
         .iter()
-        .map(|item| item.label.chars().count())
-        .max()
-        .unwrap_or(12);
-    let desired_w = (max_chars as f32 * 7.5 + 28.0).clamp(180.0, 280.0);
+        .map(|item| emitter.measure_width(&item.label, 11.5, 400))
+        .fold(0.0_f32, f32::max);
+    let desired_w = (max_label_w + 40.0).ceil().clamp(180.0, 300.0);
     let menu_w = desired_w.min((vw - 8.0).max(120.0));
-    let sep_count = menu
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(i, item)| *i > 0 && item.separator_before)
-        .count();
-    let menu_h = CONTEXT_MENU_PAD_Y * 2.0
-        + (menu.items.len() as f32) * CONTEXT_MENU_ITEM_H
-        + (sep_count as f32) * CONTEXT_MENU_SEP_H;
+
+    let mut menu_items = Vec::with_capacity(menu.items.len() * 2);
+    let mut item_keys: Vec<Option<u64>> = Vec::with_capacity(menu.items.len() * 2);
+    let mut logical_to_menu_idx = Vec::with_capacity(menu.items.len());
+    for (idx, item) in menu.items.iter().enumerate() {
+        if idx > 0 && item.separator_before {
+            menu_items.push(MenuItem::separator());
+            item_keys.push(None);
+        }
+        logical_to_menu_idx.push(menu_items.len());
+        let mi = MenuItem::action(item.label.clone()).with_disabled(!item.enabled);
+        menu_items.push(mi);
+        item_keys.push(Some(devtools_context_menu_item_key(idx)));
+    }
+    let sep_count = menu_items.iter().filter(|m| m.separator).count();
+    let action_count = menu_items.len().saturating_sub(sep_count);
+    let menu_h = MENU_PANEL_PADDING * 2.0
+        + (action_count as f32) * CONTEXT_MENU_ITEM_H
+        + (sep_count as f32) * unbound_widgets::menu::MENU_SEPARATOR_HEIGHT;
 
     let max_x = (vw - menu_w - 4.0).max(4.0);
     let max_y = (vh - menu_h - 4.0).max(4.0);
@@ -5172,103 +5569,68 @@ fn emit_context_menu(
     };
     let menu_rect = Rect::new(ax.clamp(4.0, max_x), ay.clamp(4.0, max_y), menu_w, menu_h);
 
-    push_rgba_rect(
-        &mut out.primitives,
-        menu_rect,
-        CONTEXT_MENU_BG_RGBA,
-        6.0,
-        z_menu,
-    );
-    push_rgba_outline(
-        &mut out.primitives,
-        menu_rect,
-        CONTEXT_MENU_BORDER_RGBA,
-        1.0,
-        z_menu + 1,
-    );
-    out.sub_hits.push(
-        HitRegion::new(
-            devtools_context_menu_key(),
-            DEBUG_LAYER,
-            u32::from(z_menu),
-            menu_rect,
-        )
-        .with_cursor(CursorKind::Default),
-    );
+    let desc = MenuDesc::new(menu_rect, menu_items)
+        .with_item_height(CONTEXT_MENU_ITEM_H)
+        .with_backdrop_blur(0.0);
+    let label_inset_x = desc.label_inset_x();
+    let mut state = MenuState::default();
+    if let Some(hov) = menu.hovered_index
+        && let Some(&mapped) = logical_to_menu_idx.get(hov)
+    {
+        state.highlighted = Some(mapped);
+    }
 
-    let mut item_rects = Vec::with_capacity(menu.items.len());
-    let mut cur_y = menu_rect.origin.y + CONTEXT_MENU_PAD_Y;
-    for (idx, item) in menu.items.iter().enumerate() {
-        if idx > 0 && item.separator_before {
-            let sep_y = cur_y + (CONTEXT_MENU_SEP_H - 1.0) * 0.5;
-            push_rgba_rect(
-                &mut out.primitives,
-                Rect::new(
-                    menu_rect.origin.x + 8.0,
-                    sep_y,
-                    (menu_rect.size.x - 16.0).max(0.0),
-                    1.0,
-                ),
-                CONTEXT_MENU_SEP_RGBA,
-                0.0,
-                z_menu + 2,
-            );
-            cur_y += CONTEXT_MENU_SEP_H;
+    let mut row_glyphs: Vec<Vec<GlyphQuad>> = Vec::with_capacity(desc.items.len());
+    for (m_idx, mi) in desc.items.iter().enumerate() {
+        if mi.separator {
+            row_glyphs.push(Vec::new());
+            continue;
         }
-
-        let item_rect = Rect::new(
-            menu_rect.origin.x + 4.0,
-            cur_y,
-            (menu_rect.size.x - 8.0).max(0.0),
-            CONTEXT_MENU_ITEM_H,
+        let item_rect = desc.item_rect(m_idx);
+        let text_rect = Rect::new(
+            item_rect.origin.x + label_inset_x,
+            item_rect.origin.y,
+            (item_rect.size.x - label_inset_x - 10.0).max(0.0),
+            item_rect.size.y,
         );
-        if item.enabled && menu.hovered_index == Some(idx) {
-            push_rgba_rect(
-                &mut out.primitives,
-                item_rect,
-                CONTEXT_MENU_HOVER_RGBA,
-                4.0,
-                z_menu + 2,
-            );
-        }
-        let text_color = if item.enabled {
-            Token::HUD_TEXT
-        } else {
-            Token::TEXT_DISABLED
-        };
-        emitter.push_plain(
-            out,
-            &item.label,
-            Rect::new(
-                item_rect.origin.x + 8.0,
-                item_rect.origin.y,
-                (item_rect.size.x - 16.0).max(0.0),
-                item_rect.size.y,
-            ),
+        row_glyphs.push(emitter.shape_line(
+            &mi.label,
+            text_rect,
             11.0,
             400,
             AlignX::Left,
             AlignY::Middle,
-            text_color,
-            z_menu + 4,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_context_menu_item_key(idx),
-                DEBUG_LAYER,
-                u32::from(z_menu + 4),
-                item_rect,
-            )
-            .with_cursor(if item.enabled {
-                CursorKind::Pointer
-            } else {
-                CursorKind::Default
-            }),
-        );
-        item_rects.push(item_rect);
-        cur_y += CONTEXT_MENU_ITEM_H;
+        ));
     }
-
+    let rows: Vec<MenuItemRenderRow<'_>> = desc
+        .items
+        .iter()
+        .enumerate()
+        .map(|(m_idx, mi)| MenuItemRenderRow {
+            label_glyphs: &row_glyphs[m_idx],
+            shortcut_glyphs: &[],
+            phase: if !mi.disabled && state.highlighted == Some(m_idx) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+        })
+        .collect();
+    let item_rects: Vec<Rect> = logical_to_menu_idx
+        .iter()
+        .map(|&m_idx| desc.item_rect(m_idx))
+        .collect();
+    let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+    let _ = adapter.emit_menu_with_rows_and_keys(
+        devtools_context_menu_key(),
+        devtools_context_menu_key(),
+        &desc,
+        &state,
+        ControlState::default(),
+        &rows,
+        &item_keys,
+        z_menu,
+    );
     (menu_rect, item_rects)
 }
 
@@ -5467,6 +5829,7 @@ fn shorten_source_loc(loc: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use super::emit_devtools_panel_with_shaper;
     use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags};
     use unbound_icons::{FluentIcon, IconSource};
     use unbound_input::DEBUG_LAYER;
@@ -5477,7 +5840,7 @@ mod tests {
     use super::{
         DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
         DEVTOOLS_PANEL_Z_MAX, compute_char_x_offsets, compute_panel_layout,
-        emit_devtools_highlight_overlay, emit_devtools_panel, emit_devtools_panel_with_shaper,
+        emit_devtools_highlight_overlay, emit_devtools_panel,
     };
     use crate::{
         A11yNodeInfo, BoxModelMetrics, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsDockSide,

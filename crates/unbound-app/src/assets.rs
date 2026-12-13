@@ -782,6 +782,18 @@ impl AssetHub {
         Some((record.filter, record.address_mode))
     }
 
+    /// 提交通用格式外部纹理像素并原子附带调试语义标签（VRAM 检查器 L1 列表直接展示）。
+    pub fn upload_external_texture_labeled(
+        &mut self,
+        label: impl Into<Arc<str>>,
+        desc: ManagedExternalTextureDesc,
+        data: Vec<u8>,
+    ) -> ExternalTextureHandle {
+        let handle = self.upload_external_texture(desc, data);
+        self.set_external_texture_label(handle, label);
+        handle
+    }
+
     /// 提交通用格式外部纹理像素（支持 `Rgba8Unorm`、`Rgba16Float`、`R32Float` 与多级 Mipmap 链）。
     ///
     /// 若宽高、Mip 层数或字节长度非法，则直接将该句柄标记为 [`ExternalTextureState::Failed`]。

@@ -11,18 +11,25 @@ use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use unbound_widgets::WidgetOutput;
+use unbound_widgets::badge::BadgeVariant;
+use unbound_widgets::button::{ButtonTokens, ButtonVariant};
 use unbound_widgets::ergonomics::{AlignX, AlignY};
 use unbound_widgets::performance_monitor::{
     DEFAULT_PERF_BUDGET_MS, FrameCaptureSnapshot, MetricAvailability, RamLedger, TelemetryMode,
     VramLedgerSnapshot,
 };
 use unbound_widgets::primitive::{outlined, surface};
+use unbound_widgets::{
+    BadgeDesc, ButtonDesc, ControlState, PointerPhase, TabsDesc, TabsState, TabsTokens,
+    WidgetOutput,
+};
 
 use super::emit::{
-    SpanTextEmitter, emit_kv_row, push_fluent_icon, push_rgba_rect, rect_intersects_y,
-    truncate_ascii_or_chars,
+    SpanTextEmitter, emit_kv_row, emit_native_badge, emit_native_button,
+    emit_native_button_with_tokens, push_rgba_rect, rect_intersects_y, soft_danger_button_tokens,
+    soft_primary_button_tokens, truncate_ascii_or_chars,
 };
+use super::widget_adapter::{DevToolsWidgetAdapter, ellipsize_text_line};
 use super::{
     DEVTOOLS_PERF_HISTORY_CAPACITY, DevToolsSnapshot, DevToolsSpanSection, DevToolsState,
     DevToolsStrings, PerformanceSubView, devtools_capture_pass_row_key,
@@ -86,9 +93,9 @@ pub(super) fn emit_perf_sub_toolbar(
     snapshot: &DevToolsSnapshot,
     state: &DevToolsState,
     z_bg: u16,
-    z_text: u16,
+    _z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if bar_rect.size.x <= 2.0 || bar_rect.size.y <= 2.0 {
         return;
@@ -115,25 +122,10 @@ pub(super) fn emit_perf_sub_toolbar(
     let btn_y = bar_rect.origin.y + (bar_rect.size.y - btn_h) * 0.5;
 
     // 1. 右侧：TelemetryMode 徽章 + Record/Stop + Capture Frame + Refresh VRAM。
-    let (mode_label, mode_fill, mode_border, mode_fg) = match snapshot.telemetry_mode {
-        TelemetryMode::Off => (
-            strings.perf_mode_off,
-            Token::SURFACE_SUNKEN,
-            Token::OUTLINE,
-            Token::TEXT_SECONDARY,
-        ),
-        TelemetryMode::Live => (
-            strings.perf_mode_live,
-            Token::SUCCESS_SOFT,
-            Token::SUCCESS,
-            Token::SUCCESS,
-        ),
-        TelemetryMode::Recording => (
-            strings.perf_mode_recording,
-            Token::ERROR_SOFT,
-            Token::ERROR,
-            Token::ERROR,
-        ),
+    let (mode_label, mode_variant) = match snapshot.telemetry_mode {
+        TelemetryMode::Off => (strings.perf_mode_off, BadgeVariant::Neutral),
+        TelemetryMode::Live => (strings.perf_mode_live, BadgeVariant::Success),
+        TelemetryMode::Recording => (strings.perf_mode_recording, BadgeVariant::Error),
     };
 
     let record_label = if snapshot.is_recording {
@@ -142,10 +134,11 @@ pub(super) fn emit_perf_sub_toolbar(
         strings.perf_record
     };
 
-    let compact = bar_rect.size.x < 560.0;
+    let compact = bar_rect.size.x < 580.0;
+    let action_gap = 6.0;
     let mut right_x = bar_rect.max().x - pad_x;
 
-    // 从右向左排布 Fluent 2 Subtle 风格操作按钮，确保窄屏下不相互覆盖。
+    // 1. 从右向左排布原生 `Button`（真实 TextCtx 测宽 + 6px 明确间距 + 居中排版，杜绝粘连/歪斜/右裁切）。
     let record_icon = if snapshot.is_recording {
         FluentIcon::Stop
     } else {
@@ -180,8 +173,9 @@ pub(super) fn emit_perf_sub_toolbar(
         let desired_w = if icon_only {
             26.0
         } else {
-            (label.chars().count() as f32 * 6.5 + 30.0)
-                .clamp(54.0, if compact { 90.0 } else { 118.0 })
+            (emitter.measure_width(label, 11.0, 600) + 34.0)
+                .ceil()
+                .max(60.0)
         };
         let btn_x = right_x - desired_w;
         if btn_x < bar_rect.origin.x + 148.0 {
@@ -189,90 +183,65 @@ pub(super) fn emit_perf_sub_toolbar(
         }
         let rect = Rect::new(btn_x, btn_y, desired_w, btn_h);
         let hovered = state.hovered_key == Some(key);
-        let (icon_fg, text_fg) = if recording {
-            out.primitives
-                .push(surface(rect, 4.0, Token::ERROR_SOFT, z_bg + 2));
-            (Token::ERROR, Token::ERROR)
-        } else if hovered {
-            out.primitives
-                .push(surface(rect, 4.0, Token::CONTROL_HOVER, z_bg + 2));
-            (
-                if is_record_btn {
-                    Token::ERROR
-                } else {
-                    Token::TEXT_PRIMARY
-                },
-                Token::TEXT_PRIMARY,
-            )
-        } else {
-            (
-                if is_record_btn {
-                    Token::ERROR
-                } else {
-                    Token::TEXT_SECONDARY
-                },
-                Token::TEXT_PRIMARY,
-            )
+        let btn_text = if icon_only { "" } else { label };
+        let desc = ButtonDesc::new(rect, btn_text)
+            .with_variant(ButtonVariant::Subtle)
+            .with_shell_icon(icon)
+            .with_icon_size(if icon_only { 13.0 } else { 12.5 })
+            .with_radius(4.0);
+        let control = ControlState {
+            phase: if hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            ..ControlState::default()
         };
-
-        if icon_only {
-            push_fluent_icon(out, icon, rect, 13.0, icon_fg, z_text);
+        let tokens = if recording {
+            soft_danger_button_tokens()
         } else {
-            let icon_rect = Rect::new(rect.origin.x + 6.0, rect.origin.y, 13.0, rect.size.y);
-            let label_rect = Rect::new(
-                icon_rect.max().x + 4.0,
-                rect.origin.y,
-                (rect.max().x - icon_rect.max().x - 8.0).max(0.0),
-                rect.size.y,
-            );
-            push_fluent_icon(out, icon, icon_rect, 12.5, icon_fg, z_text);
-            emitter.push_plain(
-                out,
-                label,
-                label_rect,
-                10.5,
-                if recording { 600 } else { 500 },
-                AlignX::Left,
-                AlignY::Middle,
-                text_fg,
-                z_text,
-            );
-        }
-        out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 1), rect)
-                .with_cursor(CursorKind::Pointer),
-        );
-        right_x = btn_x - gap;
-    }
-
-    // 紧挨操作按钮左侧放置 TelemetryMode 状态徽章。
-    let badge_w = (mode_label.chars().count() as f32 * 6.8 + 14.0).clamp(38.0, 80.0);
-    if right_x - badge_w > bar_rect.origin.x + 150.0 {
-        let badge_rect = Rect::new(right_x - badge_w, btn_y + 1.0, badge_w, btn_h - 2.0);
-        out.primitives.push(outlined(
-            badge_rect,
-            10.0,
-            mode_fill,
-            mode_border,
-            1.0,
-            0.0,
-            z_bg + 2,
-        ));
-        emitter.push_plain(
+            let mut t = ButtonVariant::Subtle.tokens();
+            t.label = if is_record_btn {
+                Token::ERROR
+            } else {
+                Token::TEXT_PRIMARY
+            };
+            t
+        };
+        emit_native_button_with_tokens(
             out,
-            mode_label,
-            badge_rect,
-            10.0,
-            600,
-            AlignX::Center,
-            AlignY::Middle,
-            mode_fg,
-            z_text,
+            emitter,
+            key,
+            &desc,
+            control,
+            tokens,
+            btn_text,
+            10.5,
+            if recording { 600 } else { 500 },
+            z_bg + 2,
+            None,
         );
-        right_x = badge_rect.origin.x - gap * 2.0;
+        right_x = btn_x - action_gap;
     }
 
-    // 2. 左侧：三大子视图 Tab（Timeline | Memory & VRAM | Frame Capture）。
+    // 紧挨操作按钮左侧放置原生 TelemetryMode `Badge`（真实测宽 + 18px 水平内边距，零文字溢出）。
+    let badge_w = (emitter.measure_width(mode_label, 10.0, 600) + 18.0)
+        .ceil()
+        .max(42.0);
+    if right_x - badge_w > bar_rect.origin.x + 150.0 {
+        let badge_h = (btn_h - 2.0).clamp(16.0, 20.0);
+        let badge_rect = Rect::new(
+            right_x - badge_w,
+            bar_rect.origin.y + (bar_rect.size.y - badge_h) * 0.5,
+            badge_w,
+            badge_h,
+        );
+        let badge_desc = BadgeDesc::new(badge_rect, mode_label).variant(mode_variant);
+        emit_native_badge(out, emitter, &badge_desc, mode_label, 10.0, 600, z_bg + 2);
+        right_x = badge_rect.origin.x - action_gap;
+    }
+
+    // 2. 左侧：三大子视图 Tab（原生 `Button` + `Tabs` 激活底边指示器）。
     let left_start = bar_rect.origin.x + pad_x;
     let avail_tabs_w = (right_x - left_start).max(0.0);
     let tab_count = PerformanceSubView::ALL.len() as f32;
@@ -280,7 +249,9 @@ pub(super) fn emit_perf_sub_toolbar(
     let mut cur_x = left_start;
     for view in PerformanceSubView::ALL {
         let label = view.localized_label(strings);
-        let desired_w = (label.chars().count() as f32 * 6.8 + 16.0).clamp(52.0, 126.0);
+        let desired_w = (emitter.measure_width(label, 11.0, 600) + 18.0)
+            .ceil()
+            .clamp(52.0, 140.0);
         let tab_w = desired_w.min(max_tab_w).min((right_x - cur_x).max(0.0));
         if tab_w < 16.0 {
             break;
@@ -289,46 +260,54 @@ pub(super) fn emit_perf_sub_toolbar(
         let tab_rect = Rect::new(cur_x, bar_rect.origin.y + 1.0, tab_w, bar_rect.size.y - 2.0);
         let active = state.active_perf_view == view;
         let hovered = state.hovered_key == Some(tab_key);
-        if hovered && !active {
-            out.primitives.push(surface(
-                Rect::new(tab_rect.origin.x, btn_y, tab_w, btn_h),
-                4.0,
-                Token::CONTROL_HOVER,
-                z_bg + 2,
-            ));
-        }
-        if active {
-            out.primitives.push(surface(
-                Rect::new(
-                    tab_rect.origin.x + 4.0,
-                    bar_rect.max().y - 2.5,
-                    (tab_w - 8.0).max(4.0),
-                    2.0,
-                ),
-                1.0,
-                Token::PRIMARY,
-                z_bg + 3,
-            ));
-        }
-        emitter.push_plain(
-            out,
+        let rendered_label = ellipsize_text_line(
+            emitter.text_ctx_mut(),
             label,
-            tab_rect,
             11.0,
             if active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            if active || hovered {
-                Token::TEXT_PRIMARY
-            } else {
-                Token::TEXT_SECONDARY
+            (tab_w - 8.0).max(8.0),
+        );
+        let btn_desc = ButtonDesc::new(tab_rect, &rendered_label)
+            .with_variant(ButtonVariant::Subtle)
+            .with_radius(4.0);
+        let mut tokens = ButtonVariant::Subtle.tokens();
+        tokens.label = if active || hovered {
+            Token::TEXT_PRIMARY
+        } else {
+            Token::TEXT_SECONDARY
+        };
+        emit_native_button_with_tokens(
+            out,
+            emitter,
+            tab_key,
+            &btn_desc,
+            ControlState {
+                phase: if hovered && !active {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
             },
-            z_text,
+            tokens,
+            &rendered_label,
+            11.0,
+            if active { 600 } else { 500 },
+            z_bg + 2,
+            None,
         );
-        out.sub_hits.push(
-            HitRegion::new(tab_key, DEBUG_LAYER, u32::from(z_text + 1), tab_rect)
-                .with_cursor(CursorKind::Pointer),
-        );
+        if active {
+            let strip_desc =
+                TabsDesc::new(tab_rect, &[rendered_label.as_str()]).with_tab_width(tab_w);
+            let mut strip_tokens = TabsTokens::standard();
+            strip_tokens.strip = Token::NONE;
+            strip_tokens.border = Token::NONE;
+            strip_tokens.tab_active = Token::NONE;
+            strip_tokens.tab = Token::NONE;
+            strip_tokens.indicator = Token::PRIMARY;
+            let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+            adapter.emit_tabs_strip(&strip_desc, &TabsState::new(0), strip_tokens, z_bg + 3);
+        }
         cur_x += tab_w + gap;
     }
 }
@@ -343,7 +322,7 @@ pub(super) fn emit_perf_workspace(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     if workspace_rect.size.x <= 4.0 || workspace_rect.size.y <= 4.0 {
         return 0.0;
@@ -426,7 +405,7 @@ fn emit_timeline_subview(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let stats = &state.perf_stats;
     let perf = snapshot.perf;
@@ -556,7 +535,7 @@ fn emit_timeline_charts_and_stages(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let stats = &state.perf_stats;
     let budget_ms = if stats.budget_ms.is_finite() && stats.budget_ms > 0.1 {
@@ -752,7 +731,7 @@ fn emit_stage_breakdown_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let total_ms: f32 = stages.iter().map(|(_, v, _)| *v).sum();
     let legend_rows = if stages.is_empty() { 1 } else { 2 };
@@ -885,7 +864,7 @@ fn emit_last_recording_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let rows: Vec<(&str, String)> = if let Some(rec) = snapshot.last_recording.as_ref() {
         let gpu_avg = rec
@@ -1021,7 +1000,7 @@ fn emit_memory_vram_subview(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     if wide {
         let left_w = ((w - CARD_GAP) * 0.46).floor();
@@ -1128,7 +1107,7 @@ fn emit_ram_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let default_ram = RamLedger::default();
     let ram = ram_opt.unwrap_or(&default_ram);
@@ -1253,7 +1232,7 @@ fn emit_vram_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let default_vram = VramLedgerSnapshot::default();
     let snap = vram_opt.unwrap_or(&default_vram);
@@ -1349,7 +1328,7 @@ fn emit_vram_card(
         } else {
             strings.perf_open_vram_inspector
         };
-        let open_btn_w = (open_label.chars().count() as f32 * 6.4 + 26.0)
+        let open_btn_w = (emitter.measure_width(open_label, 10.5, 600) + 26.0)
             .clamp(78.0, (w - CARD_PAD * 2.0).max(78.0) * 0.65);
         let open_btn_rect = Rect::new(
             x + w - CARD_PAD - open_btn_w,
@@ -1372,84 +1351,52 @@ fn emit_vram_card(
         if open_btn_w >= 48.0 && open_btn_rect.origin.x > x + CARD_PAD {
             let open_key = devtools_perf_open_vram_inspector_key();
             let hovered = state.hovered_key == Some(open_key);
-            out.primitives.push(outlined(
-                open_btn_rect,
-                4.0,
-                if hovered {
-                    Token::CONTROL_HOVER
-                } else {
-                    Token::PRIMARY_SOFT
+            let open_desc = ButtonDesc::new(open_btn_rect, open_label)
+                .with_variant(ButtonVariant::Secondary)
+                .with_shell_icon(FluentIcon::ExternalLink)
+                .with_icon_size(11.0)
+                .with_radius(4.0);
+            let mut open_tokens = soft_primary_button_tokens();
+            open_tokens.border = Token::PRIMARY;
+            open_tokens.fill_hover = Token::CONTROL_HOVER;
+            emit_native_button_with_tokens(
+                out,
+                emitter,
+                open_key,
+                &open_desc,
+                ControlState {
+                    phase: if hovered {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
                 },
-                Token::PRIMARY,
-                1.0,
-                0.0,
-                z_base + 1,
-            ));
-            let icon_rect = Rect::new(
-                open_btn_rect.origin.x + 6.0,
-                open_btn_rect.origin.y,
-                11.0,
-                open_btn_rect.size.y,
-            );
-            push_fluent_icon(
-                out,
-                FluentIcon::ExternalLink,
-                icon_rect,
-                11.0,
-                Token::PRIMARY,
-                z_text,
-            );
-            emitter.push_plain(
-                out,
+                open_tokens,
                 open_label,
-                Rect::new(
-                    icon_rect.max().x + 4.0,
-                    open_btn_rect.origin.y,
-                    (open_btn_rect.max().x - icon_rect.max().x - 8.0).max(0.0),
-                    open_btn_rect.size.y,
-                ),
                 9.5,
                 600,
-                AlignX::Left,
-                AlignY::Middle,
-                Token::PRIMARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(open_key, DEBUG_LAYER, u32::from(z_text + 1), open_btn_rect)
-                    .with_cursor(CursorKind::Pointer)
-                    .with_clip(clip),
+                z_base + 1,
+                Some(clip),
             );
         }
 
         let mut cur_y = y + CARD_PAD + HEADER_H + 6.0;
         if snap.is_software_rasterizer {
-            let banner = Rect::new(x + CARD_PAD, cur_y, (w - CARD_PAD * 2.0).max(0.0), 20.0);
-            out.primitives.push(outlined(
-                banner,
-                4.0,
-                Token::WARNING_SOFT,
-                Token::WARNING,
-                1.0,
-                0.0,
-                z_base + 1,
-            ));
-            emitter.push_plain(
-                out,
+            let avail_w = (w - CARD_PAD * 2.0).max(0.0);
+            let sw_text = ellipsize_text_line(
+                emitter.text_ctx_mut(),
                 strings.perf_software_rasterizer,
-                Rect::new(
-                    banner.origin.x + 6.0,
-                    banner.origin.y,
-                    (banner.size.x - 12.0).max(0.0),
-                    20.0,
-                ),
-                9.5,
+                10.0,
                 600,
-                AlignX::Left,
-                AlignY::Middle,
-                Token::WARNING,
-                z_text,
+                (avail_w - 18.0).max(24.0),
             );
+            let sw_w = (emitter.measure_width(&sw_text, 10.0, 600) + 18.0)
+                .ceil()
+                .min(avail_w);
+            let banner = Rect::new(x + CARD_PAD, cur_y, sw_w.max(40.0).min(avail_w), 20.0);
+            let sw_badge = BadgeDesc::new(banner, &sw_text).variant(BadgeVariant::Warning);
+            emit_native_badge(out, emitter, &sw_badge, &sw_text, 10.0, 600, z_base + 1);
             cur_y += sw_banner_h;
         }
 
@@ -1485,7 +1432,7 @@ fn emit_tlsf_grid_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let Some(tlsf) = tlsf_opt else {
         let card_h = CARD_PAD * 2.0 + HEADER_H + 56.0;
@@ -1755,7 +1702,7 @@ pub(super) fn emit_tlsf_block_map(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let (bucket_count, cols, rows_cnt, grid_h) = if wide {
         (TLSF_WIDE_BUCKETS, 16usize, 8usize, 112.0_f32)
@@ -1887,7 +1834,7 @@ fn emit_frame_capture_subview(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let Some(capture) = snapshot.frame_capture.as_ref() else {
         let card_h = 88.0;
@@ -1913,37 +1860,31 @@ fn emit_frame_capture_subview(
                 Token::TEXT_SECONDARY,
                 z_text,
             );
-            let btn_w = 132.0_f32.min((w - CARD_PAD * 2.0).max(0.0));
+            let btn_w = (emitter.measure_width(strings.perf_capture_frame, 11.0, 600) + 28.0)
+                .ceil()
+                .clamp(120.0, (w - CARD_PAD * 2.0).max(120.0));
             let btn_rect = Rect::new(x + (w - btn_w) * 0.5, y + 46.0, btn_w, 26.0);
-            out.primitives.push(outlined(
-                btn_rect,
-                5.0,
-                Token::PRIMARY,
-                Token::PRIMARY,
-                1.0,
-                0.0,
-                z_base + 1,
-            ));
-            emitter.push_plain(
+            let cta_desc = ButtonDesc::new(btn_rect, strings.perf_capture_frame)
+                .with_variant(ButtonVariant::Primary)
+                .with_radius(5.0);
+            emit_native_button(
                 out,
+                emitter,
+                devtools_perf_capture_frame_key(),
+                &cta_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(devtools_perf_capture_frame_key()) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
                 strings.perf_capture_frame,
-                btn_rect,
                 11.0,
                 600,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::ON_PRIMARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_perf_capture_frame_key(),
-                    DEBUG_LAYER,
-                    u32::from(z_text + 1),
-                    btn_rect,
-                )
-                .with_cursor(CursorKind::Pointer)
-                .with_clip(clip),
+                z_base + 1,
+                Some(clip),
             );
         }
         return y + card_h;
@@ -2018,7 +1959,7 @@ fn emit_capture_summary_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let gpu_ms_text = capture
         .gpu_total_ms
@@ -2122,7 +2063,7 @@ fn emit_capture_passes_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let pass_row_h = 24.0;
     let body_h = if capture.passes.is_empty() {
@@ -2246,7 +2187,7 @@ fn emit_capture_primitives_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let filter_layer = state
         .selected_capture_pass
@@ -2395,35 +2336,39 @@ fn emit_capture_primitives_card(
                         jump_w,
                         prim_row_h - 6.0,
                     );
-                    out.primitives.push(outlined(
-                        jump_rect,
-                        3.0,
-                        Token::CARD_BG,
-                        Token::PRIMARY,
-                        1.0,
-                        0.0,
-                        z_base + 2,
-                    ));
-                    emitter.push_plain(
+                    let jump_key = devtools_capture_primitive_jump_key(prim.index);
+                    let jump_desc = ButtonDesc::new(jump_rect, strings.perf_jump_element)
+                        .with_variant(ButtonVariant::Secondary)
+                        .with_radius(3.0);
+                    let jump_tokens = ButtonTokens {
+                        fill: Token::CARD_BG,
+                        fill_hover: Token::CONTROL_HOVER,
+                        fill_pressed: Token::CONTROL_HOVER,
+                        fill_disabled: Token::DISABLED,
+                        border: Token::PRIMARY,
+                        label: Token::PRIMARY,
+                        label_disabled: Token::ON_DISABLED,
+                        focus_ring: Token::FOCUS_RING,
+                    };
+                    emit_native_button_with_tokens(
                         out,
+                        emitter,
+                        jump_key,
+                        &jump_desc,
+                        ControlState {
+                            phase: if state.hovered_key == Some(jump_key) {
+                                PointerPhase::Hovered
+                            } else {
+                                PointerPhase::Idle
+                            },
+                            ..ControlState::default()
+                        },
+                        jump_tokens,
                         strings.perf_jump_element,
-                        jump_rect,
                         9.5,
                         600,
-                        AlignX::Center,
-                        AlignY::Middle,
-                        Token::PRIMARY,
-                        z_text + 1,
-                    );
-                    out.sub_hits.push(
-                        HitRegion::new(
-                            devtools_capture_primitive_jump_key(prim.index),
-                            DEBUG_LAYER,
-                            u32::from(z_text + 2),
-                            jump_rect,
-                        )
-                        .with_cursor(CursorKind::Pointer)
-                        .with_clip(clip),
+                        z_base + 2,
+                        Some(clip),
                     );
                 }
             }
@@ -2446,7 +2391,7 @@ fn emit_capture_resources_card(
     z_base: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     let body_h = if capture.resources.is_empty() {
         22.0

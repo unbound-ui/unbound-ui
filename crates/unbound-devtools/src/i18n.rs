@@ -637,6 +637,28 @@ pub struct DevToolsStrings {
     pub vram_preview_bounds_capped: &'static str,
     /// 属性卡：子项编号前缀。
     pub vram_props_sub_item_prefix: &'static str,
+    /// 属性卡：顶部标题栏标题。
+    pub vram_props_title: &'static str,
+    /// Markdown 导出：文档主标题。
+    pub vram_md_title: &'static str,
+    /// Markdown 导出：字节单位词。
+    pub vram_md_bytes_unit: &'static str,
+    /// Markdown 导出：管线内部开销标签。
+    pub vram_md_pipeline_internal: &'static str,
+    /// Markdown 导出：驱动占用 / 预算标签。
+    pub vram_md_driver_usage_budget: &'static str,
+    /// Markdown 导出：未分类差值标签。
+    pub vram_md_uncategorized_delta: &'static str,
+    /// Markdown 导出：分类汇总章节标题。
+    pub vram_md_section_categories: &'static str,
+    /// Markdown 导出：占比列标题。
+    pub vram_md_col_share: &'static str,
+    /// Markdown 导出：资源明细章节标题。
+    pub vram_md_section_resources: &'static str,
+    /// Markdown 导出：尺寸列标题。
+    pub vram_md_col_size: &'static str,
+    /// Markdown 导出：可预览列标题。
+    pub vram_md_col_previewable: &'static str,
 }
 
 impl DevToolsStrings {
@@ -874,7 +896,7 @@ impl DevToolsStrings {
         vram_view_tree: "Tree",
         vram_view_list: "List",
         vram_search_placeholder: "Search name, label, ID, format...",
-        vram_category_all: "All (12)",
+        vram_category_all: "All",
         vram_sort_prefix: "Sort",
         vram_sort_bytes: "Size",
         vram_sort_name: "Name",
@@ -891,10 +913,10 @@ impl DevToolsStrings {
         vram_show_all: "Show all",
         vram_showing_word: "Showing",
         vram_matched_word: "Matched",
-        vram_col_name: "Name / Label",
+        vram_col_name: "Name",
         vram_col_category: "Category",
-        vram_col_format: "Dimensions / Format",
-        vram_col_bytes: "Bytes",
+        vram_col_format: "Format & Size",
+        vram_col_bytes: "VRAM Size",
         vram_col_percent: "% Total",
         vram_col_preview: "Preview",
         vram_preview_fit: "Fit",
@@ -940,6 +962,17 @@ impl DevToolsStrings {
         vram_props_occupancy: "Packing Occupancy",
         vram_preview_bounds_capped: "512+ bounds",
         vram_props_sub_item_prefix: "SubItem #",
+        vram_props_title: "Properties",
+        vram_md_title: "VRAM Inventory Summary",
+        vram_md_bytes_unit: "bytes",
+        vram_md_pipeline_internal: "Pipeline Internal",
+        vram_md_driver_usage_budget: "Driver Usage / Budget",
+        vram_md_uncategorized_delta: "Uncategorized Delta",
+        vram_md_section_categories: "Categories",
+        vram_md_col_share: "Share",
+        vram_md_section_resources: "Resources",
+        vram_md_col_size: "Size",
+        vram_md_col_previewable: "Previewable",
     };
 
     /// 简体中文文案表。
@@ -1176,7 +1209,7 @@ impl DevToolsStrings {
         vram_view_tree: "树视图",
         vram_view_list: "列表",
         vram_search_placeholder: "搜索名称、标签、ID、格式...",
-        vram_category_all: "全部 (12)",
+        vram_category_all: "全部",
         vram_sort_prefix: "排序",
         vram_sort_bytes: "大小",
         vram_sort_name: "名称",
@@ -1193,10 +1226,10 @@ impl DevToolsStrings {
         vram_show_all: "显示全部",
         vram_showing_word: "显示",
         vram_matched_word: "匹配",
-        vram_col_name: "名称 / 标签",
+        vram_col_name: "名称",
         vram_col_category: "分类",
-        vram_col_format: "尺寸 / 格式",
-        vram_col_bytes: "字节",
+        vram_col_format: "格式与尺寸",
+        vram_col_bytes: "显存占用",
         vram_col_percent: "占比",
         vram_col_preview: "预览",
         vram_preview_fit: "适配",
@@ -1242,6 +1275,17 @@ impl DevToolsStrings {
         vram_props_occupancy: "装箱占用率",
         vram_preview_bounds_capped: "512+ 框线",
         vram_props_sub_item_prefix: "子项 #",
+        vram_props_title: "资源属性",
+        vram_md_title: "显存盘点摘要",
+        vram_md_bytes_unit: "字节",
+        vram_md_pipeline_internal: "管线内部开销",
+        vram_md_driver_usage_budget: "驱动占用 / 预算",
+        vram_md_uncategorized_delta: "未分类差值",
+        vram_md_section_categories: "显存分类汇总",
+        vram_md_col_share: "占比",
+        vram_md_section_resources: "资源明细",
+        vram_md_col_size: "尺寸",
+        vram_md_col_previewable: "可预览",
     };
 
     /// 根据面板语言返回对应的静态本地化文案表引用。

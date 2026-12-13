@@ -511,6 +511,8 @@ struct VideoSurface {
     format: VideoPixelFormat,
     target_rgba: VideoImage,
     source_planes: Vec<VideoImage>,
+    /// 每次成功上传或转码有效视频帧时单调递增的内容代次（同分辨率连续播放时严格递增）。
+    content_generation: u64,
 }
 
 impl VideoSurface {
@@ -1317,6 +1319,8 @@ impl VideoAsyncStagingRing {
 pub(crate) struct VideoSurfaceManager {
     ring: VideoAsyncStagingRing,
     surfaces: HashMap<u32, VideoSurface>,
+    /// 全局单调递增的视频帧内容代次计数器（避免同分辨率复写与槽位复用引发 ABA 误判）。
+    next_content_generation: u64,
     deferred_destroys: VideoDeferredDestroyQueue<VideoDeferredResource>,
     /// 设备丢失恢复后将视频上传强制降级为安全的 Tier 2 异步 Staging，禁止再次尝试 Win32 外部显存零拷贝导入。
     external_zero_copy_demoted: bool,
@@ -1328,9 +1332,24 @@ impl VideoSurfaceManager {
         Ok(Self {
             ring,
             surfaces: HashMap::new(),
+            next_content_generation: 0,
             deferred_destroys: VideoDeferredDestroyQueue::new(),
             external_zero_copy_demoted: false,
         })
+    }
+
+    /// 分配下一个非零且严格递增的视频帧内容代次。
+    fn next_generation(&mut self) -> u64 {
+        self.next_content_generation = self.next_content_generation.wrapping_add(1).max(1);
+        self.next_content_generation
+    }
+
+    /// 查询指定视频表面槽位当前的内容代次；槽位非活跃视频表面时返回 `None`。
+    #[must_use]
+    pub(crate) fn slot_generation(&self, slot: u32) -> Option<u64> {
+        self.surfaces
+            .get(&slot)
+            .map(|surface| surface.content_generation)
     }
 
     /// 在运行期发生 GPU 设备丢失后将当前渲染器降级为纯 Tier 2 异步 Staging 路径。
@@ -1435,6 +1454,10 @@ impl VideoSurfaceManager {
                 }
                 return Err(err);
             }
+            let prev_generation = self
+                .surfaces
+                .get(&slot)
+                .map_or(0, |surface| surface.content_generation);
             if let Some(old_surface) = self.surfaces.insert(
                 slot,
                 VideoSurface {
@@ -1443,6 +1466,7 @@ impl VideoSurfaceManager {
                     format: frame.format,
                     target_rgba,
                     source_planes: Vec::new(),
+                    content_generation: prev_generation,
                 },
             ) {
                 self.deferred_destroys.defer(
@@ -1510,6 +1534,11 @@ impl VideoSurfaceManager {
                 return Err(err);
             }
         };
+
+        let next_gen = self.next_generation();
+        if let Some(surface) = self.surfaces.get_mut(&slot) {
+            surface.content_generation = next_gen;
+        }
 
         let vram_bytes = frame.estimated_vram_bytes();
 
@@ -1695,6 +1724,7 @@ impl VideoSurfaceManager {
                     source_planes_bytes,
                     plane_count: surface.source_planes.len() as u32,
                     total_bytes: surface.vram_bytes(),
+                    content_generation: surface.content_generation,
                 }
             })
             .collect();
@@ -2209,6 +2239,7 @@ pub(crate) struct VideoSurfaceInfo {
     pub source_planes_bytes: u64,
     pub plane_count: u32,
     pub total_bytes: u64,
+    pub content_generation: u64,
 }
 
 #[cfg(test)]

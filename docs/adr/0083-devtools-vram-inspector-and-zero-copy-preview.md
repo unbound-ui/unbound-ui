@@ -27,11 +27,17 @@ ADR-0080 为 `unbound-ui` 建立了 `GpuMemoryLedger` 12 类标量分类账、TL
 
 - 严禁破坏 `ManagedExternalTextureDesc` 与 `ViewportRenderPassDesc` 的 `Copy` 约束。
 - **句柄侧旁路表（`unbound-app`）**：在 `AssetHub` 与 `TileAtlasPool` 内部维护 `FxHashMap<Handle, Arc<str>>` 旁路表，新增 `set_external_texture_label`、`set_video_surface_label`、`set_asset_label`、`TileAtlasPool::set_tile_label` 以及 `*_labeled` 便捷构造入口，并在句柄释放时自动清理；同时提供 `slot_debug_label(slot)` 供运行时反查。
+- **底层 GPU 带标签上传入口（`unbound-gpu`）**：在 `Renderer` 新增 `upload_external_texture_labeled(desc, data, debug_label)`，将可选调试标签存放在 `ExternalTextureManager` 内部托管记录而非 `Copy` 的 `ManagedExternalTextureDesc` 上，空字符串归一化为 `None` 并与无标签 `upload_external_texture` 路径保持完全兼容，L1 快照直接透出该 `debug_label`。
 - **载荷与通道特征扩展**：在 `CompressedTexturePayload` 新增 `debug_label: Option<String>` 与 `with_debug_label` / `debug_label()`（提交到 `AssetHub` 时自动同步写入 `asset_labels` 旁路表）；在 `CustomViewportPass` trait 新增默认返回 `None` 的 `debug_label(&self) -> Option<&str>` 方法，由 `Viewport3DManager` 自动同步至 `Viewport3DInfo`。
 
 ### 3. `IMAGE_FLAG_LINEAR_SOURCE` 着色器扩展与零改动运行时 `ImageUsageFlags` 的非阻塞离屏读回
 
-- 在 `shaders/common.glsl` 与 `data.rs` 新增 `IMAGE_FLAG_LINEAR_SOURCE = 1 << 12`，并在 `uber.frag` 的 `PRIM_IMAGE` 分支对 RGB 与 Alpha 跳过 `srgb_to_linear` 转换，确保线性格式纹理（如 R8、BC7/UNORM 或线性渲染目标）在预览或离屏 Blit 时保持原始数值而不被二次伽马解码。
+- 在 `shaders/common.glsl` 与 `data.rs` 新增 `IMAGE_FLAG_LINEAR_SOURCE = 1 << 12`，并在 `uber.frag` 的 `PRIM_IMAGE` 分支对 RGB 与 Alpha 跳过 `srgb_to_linear` 转换，确保线性格式纹理在预览或离屏 Blit 时保持原始数值而不被二次伽马解码。
+- **显存格式判定单一真源与真实 `vk::Format` 暴露**：
+  - 在 `unbound-gpu::vram_inventory` 提供并重导出 `vram_format_is_single_channel_r8(fmt: &str) -> bool`（精确匹配单通道 `R8` / `R8_*`，严格排除 `R8G8*` / `R8G8B8A8_*` 等多通道格式）与 `vram_format_needs_linear_source(fmt: &str) -> bool`（单通道 `R8_*`、浮点/HDR `*SFLOAT` / `*UFLOAT` 以及硬件采样已转线性的 `*_SRGB` 返回 `true`；承载 sRGB 编码色彩的 `R8G8B8A8_UNORM`、`B8G8R8A8_UNORM`、`BC7_UNORM_BLOCK` 返回 `false`），供上层 DevTools 与读回路径统一消费，禁止各层散落手写字符串子串判断。
+  - `ExternalTexture` 在 L1 快照中的 `format` 字段必须输出托管纹理的真实 `vk::Format` 规范名（如 `R8G8B8A8_UNORM`、`B8G8R8A8_UNORM`、`R16G16B16A16_SFLOAT`、`R32_SFLOAT`），禁止硬编码为 `"R8G8B8A8_UNORM"`。
+- **视频表面逐帧内容代次（`content_generation`）**：
+  - `VideoSurfaceManager` 为每个活跃视频表面维护单调递增的 `content_generation: u64`，每次成功上传或转码有效视频帧时递增（失败上传不虚增），并统一接入 `vram_inventory_snapshot` 与 `vram_resource_generation` 返回，确保同分辨率连续播放时显存预览与读回缓存能可靠识别内容变更而非误判为静态未变。
 - **零拷贝预览与非阻塞读回分离**：
   - DevTools UI 纹理缩略图直接复用现有 Bindless 纹理槽与 UV 矩形进行零拷贝 GPU 采样渲染，不产生额外读回缓冲。
   - 当用户主动请求导出 PNG 或像素吸管读回时，`Renderer::submit_texture_readback` 通过轻量离屏采样 Blit（复用 `Pipelines::graphics_for_format(..., vk::Format::R8G8B8A8_UNORM)`，支持整页或裁切区域、`ImageChannelMask`、`IMAGE_FLAG_DISABLE_ALPHA`、`IMAGE_FLAG_LINEAR_SOURCE` 与 `IMAGE_FLAG_ROTATE_CCW90`）绘制到临时 `RGBA8_UNORM`（`COLOR_ATTACHMENT | TRANSFER_SRC`）目标，随后执行 `cmd_copy_image_to_buffer` 拷贝至临时 host-visible staging buffer，提交独立围栏并立即返回 `TextureReadbackJob`；调用方通过非阻塞 `Renderer::poll_texture_readback`（`vkGetFenceStatus`）轮询回收像素与临时 GPU 资源。

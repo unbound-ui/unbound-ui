@@ -17,13 +17,20 @@ use unbound_text::SpanColor;
 use unbound_text::ansi::AnsiSpan;
 use unbound_theme::Token;
 
-use unbound_widgets::WidgetOutput;
+use unbound_widgets::button::{ButtonTokens, ButtonVariant};
 use unbound_widgets::ergonomics::{AlignX, AlignY};
-use unbound_widgets::primitive::{outlined, surface, surface_colored};
+use unbound_widgets::primitive::{surface, surface_colored};
 use unbound_widgets::rich_text_line::DIM_GLYPH_OPACITY;
 use unbound_widgets::terminal_view::TERMINAL_LINE_HEIGHT;
+use unbound_widgets::{
+    ButtonDesc, ControlState, PointerPhase, TextEditState, TextInputDesc, TextInputVisual,
+    ToggleButtonDesc, WidgetOutput,
+};
 
-use super::emit::{SpanTextEmitter, push_fluent_icon, truncate_ascii_or_chars};
+use super::emit::{
+    SpanTextEmitter, emit_native_button, emit_native_button_with_tokens, emit_native_text_input,
+    emit_native_toggle_button, soft_danger_button_tokens, soft_primary_button_tokens,
+};
 use super::{
     ConsoleLevel, ConsoleSourceFilter, DEVTOOLS_PANEL_Z_BASE, DevToolsConsoleEntry,
     DevToolsPanelLayout, DevToolsPanelOutput, DevToolsSnapshot, DevToolsState, DevToolsStrings,
@@ -44,7 +51,6 @@ pub(super) const CONSOLE_SUB_TOOLBAR_WIDE_THRESHOLD: f32 = 560.0;
 pub const CONSOLE_ROW_HEIGHT: f32 = TERMINAL_LINE_HEIGHT;
 
 const CONSOLE_FONT_SIZE: f32 = 12.0;
-const CONSOLE_CHAR_ADVANCE_EST: f32 = 7.2;
 const CONSOLE_VPAD: f32 = 6.0;
 const CONSOLE_HPAD: f32 = 8.0;
 
@@ -58,22 +64,51 @@ pub(super) fn console_sub_toolbar_height(panel_width: f32) -> f32 {
     }
 }
 
-/// 计算单条日志在给定视口宽度与折行配置下的逻辑行数。
+/// 按 CJK 双宽感知估算将单条日志正文折分为若干视觉行字节区间 `(byte_start, byte_end)`。
 #[must_use]
-fn entry_visual_line_count(
-    entry: &DevToolsConsoleEntry,
-    max_chars_per_line: usize,
-    wrap: bool,
-) -> usize {
-    if !wrap || max_chars_per_line == 0 {
+fn wrap_console_text_ranges(text: &str, max_width: f32) -> Vec<(usize, usize)> {
+    if text.is_empty() {
+        return vec![(0, 0)];
+    }
+    let budget = max_width.max(CONSOLE_FONT_SIZE * 4.0);
+    let mut ranges = Vec::new();
+    let mut line_start = 0usize;
+    let mut acc_w = 0.0_f32;
+    for (byte_idx, ch) in text.char_indices() {
+        let ch_w = super::widget_adapter::estimate_headless_char_width(ch, CONSOLE_FONT_SIZE);
+        if byte_idx > line_start && acc_w + ch_w > budget {
+            ranges.push((line_start, byte_idx));
+            line_start = byte_idx;
+            acc_w = ch_w;
+        } else {
+            acc_w += ch_w;
+        }
+    }
+    ranges.push((line_start, text.len()));
+    ranges
+}
+
+/// 计算单条日志在给定视口宽度与折行配置下的逻辑行数（CJK 双宽感知）。
+#[must_use]
+fn entry_visual_line_count(entry: &DevToolsConsoleEntry, max_width: f32, wrap: bool) -> usize {
+    if !wrap || entry.plain_text.is_empty() {
         return 1;
     }
-    let chars = entry.plain_text.chars().count();
-    if chars == 0 {
-        1
-    } else {
-        chars.div_ceil(max_chars_per_line)
+    let budget = max_width.max(CONSOLE_FONT_SIZE * 4.0);
+    let mut lines = 1usize;
+    let mut line_start = 0usize;
+    let mut acc_w = 0.0_f32;
+    for (byte_idx, ch) in entry.plain_text.char_indices() {
+        let ch_w = super::widget_adapter::estimate_headless_char_width(ch, CONSOLE_FONT_SIZE);
+        if byte_idx > line_start && acc_w + ch_w > budget {
+            lines = lines.saturating_add(1);
+            line_start = byte_idx;
+            acc_w = ch_w;
+        } else {
+            acc_w += ch_w;
+        }
     }
+    lines
 }
 
 /// 计算当前过滤后日志列表的总内容高度（逻辑像素）。
@@ -89,7 +124,6 @@ pub fn compute_console_content_height(
         54.0
     };
     let text_w = (viewport_width - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
-    let max_chars = ((text_w / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(16);
     let query_lower = state.console_search_query_lower();
 
     let mut total_lines = 0usize;
@@ -97,7 +131,7 @@ pub fn compute_console_content_height(
         if state.console_matches_entry_with_query(entry.as_ref(), query_lower.as_deref()) {
             total_lines = total_lines.saturating_add(entry_visual_line_count(
                 entry.as_ref(),
-                max_chars,
+                text_w,
                 state.console_wrap_lines,
             ));
         }
@@ -118,7 +152,7 @@ pub(super) fn emit_console_sub_toolbar(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) {
     if bar_rect.size.x <= 2.0 || bar_rect.size.y <= 2.0 {
@@ -179,6 +213,7 @@ pub(super) fn emit_console_sub_toolbar(
         let rect = Rect::new(cur_x, row1_y, clear_w, btn_h);
         emit_small_icon_btn(
             out,
+            emitter,
             clear_key,
             rect,
             FluentIcon::Trash,
@@ -206,38 +241,72 @@ pub(super) fn emit_console_sub_toolbar(
             _ => String::new(),
         };
         let label = format!("{}{count_suffix}", level.short_tag());
-        let chip_w = (label.chars().count() as f32 * 6.5 + 12.0).clamp(22.0, 56.0);
+        let chip_w = (emitter.measure_width(&label, 10.0, 600) + 12.0).clamp(22.0, 56.0);
         if cur_x + chip_w > right_limit {
             break;
         }
         let rect = Rect::new(cur_x, row1_y, chip_w, btn_h);
-        let (fill, border, fg) = if active {
+        let chip_desc = ButtonDesc::new(rect, &label)
+            .with_variant(ButtonVariant::Secondary)
+            .with_radius(3.0);
+        let tokens = if active {
             match level {
-                ConsoleLevel::Error => (Token::ERROR_SOFT, Token::ERROR, Token::ERROR),
-                ConsoleLevel::Warn => (Token::WARNING_SOFT, Token::WARNING, Token::WARNING),
-                _ => (Token::PRIMARY_SOFT, Token::PRIMARY, Token::PRIMARY),
+                ConsoleLevel::Error => {
+                    let mut t = soft_danger_button_tokens();
+                    t.border = Token::ERROR;
+                    t
+                }
+                ConsoleLevel::Warn => ButtonTokens {
+                    fill: Token::WARNING_SOFT,
+                    fill_hover: Token::WARNING_SOFT,
+                    fill_pressed: Token::WARNING_SOFT,
+                    fill_disabled: Token::DISABLED,
+                    border: Token::WARNING,
+                    label: Token::WARNING,
+                    label_disabled: Token::ON_DISABLED,
+                    focus_ring: Token::FOCUS_RING,
+                },
+                _ => {
+                    let mut t = soft_primary_button_tokens();
+                    t.border = Token::PRIMARY;
+                    t
+                }
             }
-        } else if hovered {
-            (Token::CONTROL_HOVER, Token::DIVIDER, Token::TEXT_PRIMARY)
         } else {
-            (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_DISABLED)
+            ButtonTokens {
+                fill: Token::SURFACE_SUNKEN,
+                fill_hover: Token::CONTROL_HOVER,
+                fill_pressed: Token::CONTROL_HOVER,
+                fill_disabled: Token::DISABLED,
+                border: Token::DIVIDER,
+                label: if hovered {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_DISABLED
+                },
+                label_disabled: Token::ON_DISABLED,
+                focus_ring: Token::FOCUS_RING,
+            }
         };
-        out.primitives
-            .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg + 2));
-        emitter.push_plain(
+        emit_native_button_with_tokens(
             out,
+            emitter,
+            chip_key,
+            &chip_desc,
+            ControlState {
+                phase: if hovered {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
+            tokens,
             &label,
-            rect,
             10.5,
             if active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            fg,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(chip_key, DEBUG_LAYER, u32::from(z_text + 2), rect)
-                .with_cursor(CursorKind::Pointer),
+            z_bg + 2,
+            None,
         );
         cur_x += chip_w + gap;
     }
@@ -279,6 +348,7 @@ pub(super) fn emit_console_sub_toolbar(
         let rect = Rect::new(rx, row1_y, w, btn_h);
         emit_small_icon_btn(
             out,
+            emitter,
             key,
             rect,
             icon,
@@ -305,7 +375,7 @@ pub(super) fn emit_console_sub_toolbar(
     for source in ConsoleSourceFilter::ALL {
         let key = devtools_console_source_chip_key(source);
         let label = source.localized_label(strings);
-        let w = (label.chars().count() as f32 * 6.2 + 12.0).clamp(32.0, 62.0);
+        let w = (emitter.measure_width(label, 10.0, 500) + 12.0).clamp(32.0, 62.0);
         if sx + w + 76.0 > s_limit && !two_rows {
             break;
         }
@@ -315,29 +385,27 @@ pub(super) fn emit_console_sub_toolbar(
         let rect = Rect::new(sx, sy, w, btn_h);
         let active = state.console_source_filter == source;
         let hovered = state.hovered_key == Some(key);
-        let (fill, border, fg) = if active {
-            (Token::PRIMARY_SOFT, Token::PRIMARY, Token::PRIMARY)
-        } else if hovered {
-            (Token::CONTROL_HOVER, Token::DIVIDER, Token::TEXT_PRIMARY)
-        } else {
-            (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_SECONDARY)
-        };
-        out.primitives
-            .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg + 2));
-        emitter.push_plain(
+        let mut toggle_desc = ToggleButtonDesc::new(rect, label, active);
+        toggle_desc.radius = 3.0;
+        emit_native_toggle_button(
             out,
+            emitter,
+            key,
+            &toggle_desc,
+            active,
+            ControlState {
+                phase: if hovered {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                ..ControlState::default()
+            },
             label,
-            rect,
             10.5,
             if active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            fg,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect)
-                .with_cursor(CursorKind::Pointer),
+            z_bg + 2,
+            None,
         );
         sx += w + gap;
     }
@@ -347,20 +415,6 @@ pub(super) fn emit_console_sub_toolbar(
     if search_w >= 64.0 {
         let search_key = devtools_console_search_box_key();
         let search_rect = Rect::new(sx, sy, search_w, btn_h);
-        let border = if state.console_search_focused {
-            Token::PRIMARY
-        } else {
-            Token::DIVIDER
-        };
-        out.primitives.push(outlined(
-            search_rect,
-            3.0,
-            Token::SURFACE_SUNKEN,
-            border,
-            1.0,
-            0.0,
-            z_bg + 2,
-        ));
         let has_query = !state.console_search_query.is_empty();
         let clear_btn_w = if has_query { 18.0 } else { 0.0 };
         let text_rect = Rect::new(
@@ -369,25 +423,36 @@ pub(super) fn emit_console_sub_toolbar(
             (search_rect.size.x - 10.0 - clear_btn_w).max(0.0),
             search_rect.size.y,
         );
-        let (display_text, text_color) = if has_query {
-            (state.console_search_query.as_str(), Token::TEXT_PRIMARY)
+        let display_text = if has_query {
+            state.console_search_query.as_str()
         } else {
-            (strings.console_search_placeholder, Token::TEXT_DISABLED)
+            strings.console_search_placeholder
         };
-        emitter.push_plain(
+        let search_desc =
+            TextInputDesc::new(search_rect).with_placeholder(strings.console_search_placeholder);
+        let search_edit = TextEditState::with_text(state.console_search_query.clone());
+        emit_native_text_input(
             out,
+            emitter,
+            search_key,
+            &search_desc,
+            ControlState {
+                phase: if state.hovered_key == Some(search_key) {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                focused: state.console_search_focused,
+                ..ControlState::default()
+            },
+            &search_edit,
+            &TextInputVisual::default(),
             display_text,
             text_rect,
             11.0,
             400,
-            AlignX::Left,
-            AlignY::Middle,
-            text_color,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(search_key, DEBUG_LAYER, u32::from(z_text + 2), search_rect)
-                .with_cursor(CursorKind::Text),
+            z_bg + 2,
+            None,
         );
 
         if has_query {
@@ -398,25 +463,29 @@ pub(super) fn emit_console_sub_toolbar(
                 clear_btn_w,
                 (search_rect.size.y - 4.0).max(0.0),
             );
-            emitter.push_plain(
+            let clear_desc = ButtonDesc::new(clear_rect, "")
+                .with_variant(ButtonVariant::Subtle)
+                .with_shell_icon(FluentIcon::Close)
+                .with_icon_size(11.0)
+                .with_radius(3.0);
+            emit_native_button(
                 out,
-                "x",
-                clear_rect,
+                emitter,
+                clear_search_key,
+                &clear_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(clear_search_key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                "",
                 11.0,
                 600,
-                AlignX::Center,
-                AlignY::Middle,
-                Token::TEXT_SECONDARY,
-                z_text,
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    clear_search_key,
-                    DEBUG_LAYER,
-                    u32::from(z_text + 3),
-                    clear_rect,
-                )
-                .with_cursor(CursorKind::Pointer),
+                z_text + 1,
+                None,
             );
         }
     }
@@ -431,7 +500,7 @@ pub(super) fn emit_console_workspace(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) -> f32 {
     if viewport_rect.size.x <= 2.0 || viewport_rect.size.y <= 2.0 {
         return 0.0;
@@ -481,7 +550,6 @@ pub(super) fn emit_console_workspace(
         54.0
     };
     let text_w = (viewport_rect.size.x - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
-    let max_chars = ((text_w / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(16);
 
     // 2. O(visible_rows) 虚拟化切片：非折行模式 O(1) 定位，折行模式按行高累计前缀。
     let selected_range = state.console_selected_seq_range();
@@ -537,7 +605,7 @@ pub(super) fn emit_console_workspace(
     let mut row_heights: Vec<f32> = Vec::with_capacity(filtered.len());
     let mut total_h = CONSOLE_VPAD * 2.0;
     for entry in &filtered {
-        let lines = entry_visual_line_count(entry, max_chars, true);
+        let lines = entry_visual_line_count(entry, text_w, true);
         let h = lines as f32 * CONSOLE_ROW_HEIGHT;
         row_heights.push(h);
         total_h += h;
@@ -567,7 +635,7 @@ pub(super) fn emit_console_workspace(
             entry,
             row_rect,
             prefix_w,
-            max_chars,
+            text_w,
             state.console_show_timestamps,
             is_selected,
             state.hovered_key == Some(devtools_console_row_key(filtered_idx)),
@@ -595,7 +663,7 @@ fn emit_console_row(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     emit_console_row_chrome(
         filtered_idx,
@@ -635,14 +703,14 @@ fn emit_console_row_wrapped(
     entry: &DevToolsConsoleEntry,
     row_rect: Rect,
     prefix_w: f32,
-    max_chars: usize,
+    wrap_width: f32,
     show_timestamps: bool,
     is_selected: bool,
     is_hovered: bool,
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     emit_console_row_chrome(
         filtered_idx,
@@ -664,8 +732,8 @@ fn emit_console_row_wrapped(
     }
 
     let default_fg = level_default_fg(entry.level);
-    let char_indices: Vec<(usize, char)> = entry.plain_text.char_indices().collect();
-    if char_indices.len() <= max_chars {
+    let line_ranges = wrap_console_text_ranges(&entry.plain_text, wrap_width);
+    if line_ranges.len() <= 1 {
         emit_ansi_spans_single_line(
             &entry.plain_text,
             &entry.spans,
@@ -680,13 +748,7 @@ fn emit_console_row_wrapped(
     }
 
     let mut chunk_spans: Vec<AnsiSpan> = Vec::new();
-    for (line_idx, chunk) in char_indices.chunks(max_chars).enumerate() {
-        let Some(&(byte_start, _)) = chunk.first() else {
-            continue;
-        };
-        let byte_end = chunk
-            .last()
-            .map_or(byte_start, |&(idx, ch)| idx + ch.len_utf8());
+    for (line_idx, (byte_start, byte_end)) in line_ranges.into_iter().enumerate() {
         let sub_text = &entry.plain_text[byte_start..byte_end];
         chunk_spans.clear();
         for span in &entry.spans {
@@ -730,7 +792,7 @@ fn emit_console_row_chrome(
     z_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     let row_key = devtools_console_row_key(filtered_idx);
 
@@ -852,14 +914,19 @@ fn emit_ansi_spans_single_line(
     z_span_bg: u16,
     z_text: u16,
     out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
+    emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
     if plain.is_empty() || line_rect.size.x <= 2.0 {
         return;
     }
     if spans.is_empty() {
-        let max_chars = ((line_rect.size.x / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(8);
-        let display = truncate_ascii_or_chars(plain, max_chars);
+        let display = super::widget_adapter::ellipsize_text_line(
+            emitter.text_ctx_mut(),
+            plain,
+            CONSOLE_FONT_SIZE,
+            400,
+            line_rect.size.x,
+        );
         emitter.push_colored(
             out,
             &display,
@@ -892,7 +959,7 @@ fn emit_ansi_spans_single_line(
         }
         let avail_w = (right_edge - cur_x).max(0.0);
         let seg_rect = Rect::new(cur_x, line_rect.origin.y, avail_w, line_rect.size.y);
-        let est_w = (seg.chars().count() as f32 * CONSOLE_CHAR_ADVANCE_EST).min(avail_w);
+        let est_w = emitter.measure_width(seg, 11.0, 400).min(avail_w);
         if let Some(bg_color) = bg {
             out.primitives.push(surface_colored(
                 Rect::new(
@@ -1012,31 +1079,63 @@ const fn level_default_fg(level: ConsoleLevel) -> SpanColor {
     }
 }
 
-/// 发射紧凑图标开关按钮。
-#[allow(clippy::too_many_arguments)]
+/// 通过原生 `Button` 发射紧凑图标开关按钮。
+#[expect(clippy::too_many_arguments)]
 fn emit_small_icon_btn(
     out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_, '_>,
     key: u64,
     rect: Rect,
     icon: FluentIcon,
     active: bool,
     hovered: bool,
     z_bg: u16,
-    z_text: u16,
+    _z_text: u16,
 ) {
-    let (fill, border, fg) = if active {
-        (Token::PRIMARY_SOFT, Token::PRIMARY, Token::PRIMARY)
-    } else if hovered {
-        (Token::CONTROL_HOVER, Token::DIVIDER, Token::TEXT_PRIMARY)
+    let desc = ButtonDesc::new(rect, "")
+        .with_variant(ButtonVariant::Secondary)
+        .with_shell_icon(icon)
+        .with_icon_size(13.0)
+        .with_radius(3.0);
+    let tokens = if active {
+        let mut t = soft_primary_button_tokens();
+        t.border = Token::PRIMARY;
+        t
     } else {
-        (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_SECONDARY)
+        ButtonTokens {
+            fill: Token::SURFACE_SUNKEN,
+            fill_hover: Token::CONTROL_HOVER,
+            fill_pressed: Token::CONTROL_HOVER,
+            fill_disabled: Token::DISABLED,
+            border: Token::DIVIDER,
+            label: if hovered {
+                Token::TEXT_PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            },
+            label_disabled: Token::ON_DISABLED,
+            focus_ring: Token::FOCUS_RING,
+        }
     };
-    out.primitives
-        .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg));
-    push_fluent_icon(out, icon, rect, 13.0, fg, z_text);
-    out.sub_hits.push(
-        HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect)
-            .with_cursor(CursorKind::Pointer),
+    emit_native_button_with_tokens(
+        out,
+        emitter,
+        key,
+        &desc,
+        ControlState {
+            phase: if hovered {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            ..ControlState::default()
+        },
+        tokens,
+        "",
+        10.5,
+        500,
+        z_bg,
+        None,
     );
 }
 
@@ -1118,8 +1217,7 @@ where
         (panel_rect.max().y - sub_rect.max().y).max(0.0),
     );
 
-    let mut no_measure = |_: &str, _: f32, _: u16| None;
-    let mut emitter = SpanTextEmitter::new(None, &mut shaper, &mut no_measure);
+    let mut emitter = SpanTextEmitter::with_shaper(None, &mut shaper);
     let mut tooltip_targets: Vec<(u64, Rect, &'static str)> = Vec::new();
 
     // 标题条：Console 标签 + 关闭按钮。
@@ -1149,25 +1247,29 @@ where
         20.0,
         (header_rect.size.y - 6.0).max(0.0),
     );
-    emitter.push_plain(
+    let close_desc = ButtonDesc::new(close_rect, "")
+        .with_variant(ButtonVariant::Subtle)
+        .with_shell_icon(FluentIcon::Close)
+        .with_icon_size(12.0)
+        .with_radius(3.0);
+    emit_native_button(
         &mut out,
-        "x",
-        close_rect,
+        &mut emitter,
+        close_key,
+        &close_desc,
+        ControlState {
+            phase: if state.hovered_key == Some(close_key) {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            },
+            ..ControlState::default()
+        },
+        "",
         12.0,
         600,
-        AlignX::Center,
-        AlignY::Middle,
-        Token::TEXT_SECONDARY,
         z_chrome_text,
-    );
-    out.sub_hits.push(
-        HitRegion::new(
-            close_key,
-            DEBUG_LAYER,
-            u32::from(z_chrome_text + 3),
-            close_rect,
-        )
-        .with_cursor(CursorKind::Pointer),
+        None,
     );
 
     emit_console_sub_toolbar(
@@ -1198,6 +1300,20 @@ where
         detail_rect,
         content_height,
     ));
+    let effective_scroll_y = if state.console_follow_tail {
+        (content_height - detail_rect.size.y).max(0.0)
+    } else {
+        state.console_scroll.offset().y
+    };
+    super::emit::emit_devtools_vertical_scrollbar(
+        &mut out,
+        devtools_console_scroll_key(),
+        detail_rect,
+        content_height,
+        effective_scroll_y,
+        state.hovered_key,
+        z_content_text + 6,
+    );
 
     let layout = DevToolsPanelLayout {
         panel_rect,

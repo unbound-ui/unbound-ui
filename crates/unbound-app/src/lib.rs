@@ -34,8 +34,8 @@ use unbound_abi::{Dim, DimUnit, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
 pub use unbound_devtools::{DevToolsLocale, DevToolsStrings};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{
-    BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags,
-    PrimType, SubElement,
+    BlendMode, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags, PrimType,
+    SubElement,
 };
 use unbound_input::{
     CommandId, CommandMeta, CommandRegistry, CommandSource, CursorKind, DefaultBinding,
@@ -15509,6 +15509,11 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        if changed {
+            // 帧末采样/L2 更新后立即标记 DevTools 重绘，确保下一帧刷新 `last_tree_content_height` 与 `last_scroll_areas`，
+            // 避免停靠态切换至 VRAM 页签后滚轮因陈旧的 `0.0` 内容高度而被吞噬。
+            let _ = self.mark_devtools_paint();
+        }
         changed
     }
 
@@ -15600,13 +15605,29 @@ impl<A: Application> AppRuntime<A> {
                         res.sub_item_count = items.len() as u32;
                     }
                 }
-                VramResourceKind::ExternalTexture
-                | VramResourceKind::ExternalBlurTexture
-                | VramResourceKind::Bc7ExternalImage => {
+                VramResourceKind::ExternalTexture | VramResourceKind::Bc7ExternalImage => {
                     if let Some(slot) = res.bindless_slot
                         && let Some(label) = self.asset_hub.slot_debug_label(slot)
                     {
                         res.debug_label = Some(label.to_string());
+                    }
+                }
+                VramResourceKind::ExternalBlurTexture => {
+                    if let Some(slot) = res.bindless_slot {
+                        if let Some(label) = self.asset_hub.slot_debug_label(slot) {
+                            res.debug_label = Some(label.to_string());
+                        } else if res.debug_label.is_none() {
+                            res.debug_label = Some(format!("Blur Output (slot {slot})"));
+                        }
+                    }
+                }
+                VramResourceKind::VideoSurface => {
+                    if let Some(slot) = res.bindless_slot {
+                        if let Some(label) = self.asset_hub.slot_debug_label(slot) {
+                            res.debug_label = Some(label.to_string());
+                        } else if res.debug_label.is_none() {
+                            res.debug_label = Some(format!("Video Surface (slot {slot})"));
+                        }
                     }
                 }
                 _ => {}
@@ -16085,11 +16106,9 @@ impl<A: Application> AppRuntime<A> {
         renderer: &unbound_gpu::Renderer,
         resource_id: u64,
     ) -> Result<(unbound_gpu::vram_inventory::TextureReadbackRequest, String), String> {
-        use unbound_gpu::vram_inventory::{
-            ReadbackTextureSource, TextureReadbackRequest, VramResourceKind,
-        };
         let frozen = self.inspector.devtools().vram.frozen;
-        let (source, expected_gen, width, height, linear_source) = {
+        let channel = self.inspector.devtools().vram.channel;
+        let (mut req, expected_gen) = {
             let inv = self
                 .inspector
                 .vram_inventory()
@@ -16099,29 +16118,9 @@ impl<A: Application> AppRuntime<A> {
                 .iter()
                 .find(|r| r.id == resource_id)
                 .ok_or_else(|| format!("VRAM resource {resource_id:#x} not found"))?;
-            if !res.previewable {
-                return Err("Selected VRAM resource is not sampleable".to_string());
-            }
-            let source = match res.kind {
-                VramResourceKind::GlyphAtlasPage => ReadbackTextureSource::AtlasR8Layer(
-                    res.layer_index.ok_or("Missing R8 layer index")?,
-                ),
-                VramResourceKind::ImageAtlasPage => ReadbackTextureSource::AtlasRgba8Layer(
-                    res.layer_index.ok_or("Missing RGBA8 layer index")?,
-                ),
-                _ => ReadbackTextureSource::ExternalSlot(
-                    res.bindless_slot.ok_or("Missing Bindless slot")?,
-                ),
-            };
-            (
-                source,
-                res.generation,
-                res.width.max(1),
-                res.height.max(1),
-                !res.format.contains("SRGB"),
-            )
+            build_vram_readback_request_for_resource(res, channel)?
         };
-        match renderer.vram_resource_generation(source) {
+        match renderer.vram_resource_generation(req.source) {
             Some(live_gen) if !frozen || live_gen == expected_gen => {}
             _ => {
                 if frozen {
@@ -16134,13 +16133,7 @@ impl<A: Application> AppRuntime<A> {
                 });
             }
         }
-        let mut req = TextureReadbackRequest::full(source, width, height);
         let vram_state = &self.inspector.devtools().vram;
-        let (mask, enable_alpha) = vram_state.channel.to_shader_params();
-        let disable_alpha = !enable_alpha;
-        req.channel_mask = mask;
-        req.disable_alpha = disable_alpha;
-        req.linear_source = linear_source;
         let mut suffix = String::from("full");
         if let Some(unbound_devtools::VramSelection::SubItem {
             resource_id: sel_res,
@@ -20726,60 +20719,26 @@ impl<A: Application> AppRuntime<A> {
                 }
 
                 let scale = self.ctx.effective_scale();
-                let text_engine = &mut self.text_engine;
-                let glyph_cache = &mut self.glyph_cache;
-                let mut shape_text =
-                    |text: &str,
-                     r: Rect,
-                     size: f32,
-                     weight: u16,
-                     align_x: unbound_widgets::AlignX,
-                     align_y: unbound_widgets::AlignY| {
-                        let mut style = TextStyle::sized(size * scale);
-                        style.weight = weight;
-                        let shaped = text_engine.shape(text, &style);
-                        let origin = Vec2::new(r.origin.x * scale, r.origin.y * scale);
-                        let mut quads =
-                            glyph_cache.quads_for(text_engine, &shaped, origin, weight, false);
-                        if (scale - 1.0).abs() > 1e-6 {
-                            for q in &mut quads {
-                                q.rect.origin.x /= scale;
-                                q.rect.origin.y /= scale;
-                                q.rect.size.x /= scale;
-                                q.rect.size.y /= scale;
-                            }
-                        }
-                        if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
-                            let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
-                            let th = (last.rect.max().y - first.rect.origin.y).max(size);
-                            let dx = match align_x {
-                                unbound_widgets::AlignX::Left => 0.0,
-                                unbound_widgets::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
-                                unbound_widgets::AlignX::Right => (r.size.x - tw).max(0.0),
-                            };
-                            let dy = match align_y {
-                                unbound_widgets::AlignY::Top => 0.0,
-                                unbound_widgets::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
-                                unbound_widgets::AlignY::Bottom => (r.size.y - th).max(0.0),
-                            };
-                            for q in &mut quads {
-                                q.rect.origin.x += dx;
-                                q.rect.origin.y += dy;
-                            }
-                        }
-                        quads
-                    };
+                let mut text_ctx = unbound_widgets::TextCtx {
+                    engine: &mut self.text_engine,
+                    cache: &mut self.glyph_cache,
+                    atlas_clock: self.frame_count,
+                    raster_scale: scale,
+                    caret_blink_visible: true,
+                };
 
                 // 1. 发射画布四层盒模型、布局边界、命中热区与静态违规红框高亮层（Z 65_000..=65_199，零热区）。
-                let highlight_out = unbound_devtools::emit_devtools_highlight_overlay_with_shaper(
+                let highlight_out = unbound_devtools::emit_devtools_highlight_overlay_with_text_ctx(
                     &snapshot,
                     self.inspector.devtools(),
-                    &mut shape_text,
+                    &mut text_ctx,
                 );
                 let hl_payload_base = self.collector.payloads.len() as u32;
                 self.collector.payloads.extend(highlight_out.payloads);
                 for mut prim in highlight_out.primitives {
-                    if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                    if hl_payload_base != 0
+                        && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+                    {
                         prim.extra_payload_idx =
                             prim.extra_payload_idx.saturating_add(hl_payload_base);
                     }
@@ -20790,19 +20749,11 @@ impl<A: Application> AppRuntime<A> {
                 //    `Undocked` 独立窗口模式下宿主窗口仅渲染高亮叠层，面板由独立原生窗口负责渲染。
                 self.pending_docked_vram_preview = None;
                 if docked {
-                    let mut panel_out = unbound_devtools::emit_devtools_panel_with_shaper(
+                    let mut panel_out = unbound_devtools::emit_devtools_panel_with_text_ctx(
                         &snapshot,
                         self.inspector.devtools(),
-                        &mut shape_text,
+                        &mut text_ctx,
                     );
-                    drop(shape_text);
-                    let mut text_ctx = unbound_widgets::TextCtx {
-                        engine: text_engine,
-                        cache: glyph_cache,
-                        atlas_clock: self.frame_count,
-                        raster_scale: scale,
-                        caret_blink_visible: true,
-                    };
                     resolve_widget_output_icons(
                         &mut panel_out.output,
                         &mut self.icon_atlas,
@@ -20810,76 +20761,31 @@ impl<A: Application> AppRuntime<A> {
                         scale,
                         self.ctx.theme == ThemeKind::HighContrast,
                     );
-                    let tree_clip_idx = if panel_out.tree_clip_rect.size.x > 0.0
-                        && panel_out.tree_clip_rect.size.y > 0.0
-                    {
-                        let r = panel_out.tree_clip_rect;
-                        let idx = self.collector.clips.len() as u32;
-                        self.collector.clips.push(GpuClipNode::from_aabb([
-                            r.origin.x,
-                            r.origin.y,
-                            r.max().x,
-                            r.max().y,
-                        ]));
-                        idx
-                    } else {
-                        CLIP_NONE
-                    };
-                    let detail_clip_idx = if panel_out.detail_clip_rect.size.x > 0.0
-                        && panel_out.detail_clip_rect.size.y > 0.0
-                    {
-                        let r = panel_out.detail_clip_rect;
-                        let idx = self.collector.clips.len() as u32;
-                        self.collector.clips.push(GpuClipNode::from_aabb([
-                            r.origin.x,
-                            r.origin.y,
-                            r.max().x,
-                            r.max().y,
-                        ]));
-                        idx
-                    } else {
-                        CLIP_NONE
-                    };
-
-                    let panel_prim_base = self.collector.primitives.len();
-                    if let (Some(rel_idx), Some(binding)) = (
-                        panel_out.vram_preview_primitive_index,
-                        panel_out.vram_preview_binding,
+                    let merged = crate::devtools_host::merge_devtools_panel_output(
+                        panel_out,
+                        &mut self.collector.primitives,
+                        &mut self.collector.payloads,
+                        &mut self.collector.clips,
+                        &mut regions,
+                    );
+                    if let (Some(abs_idx), Some(binding)) = (
+                        merged.vram_preview_primitive_index,
+                        merged.vram_preview_binding,
                     ) {
-                        self.pending_docked_vram_preview =
-                            Some((panel_prim_base + rel_idx, binding));
-                    }
-                    let panel_payload_base = self.collector.payloads.len() as u32;
-                    self.collector.payloads.extend(panel_out.output.payloads);
-                    for (idx, mut prim) in panel_out.output.primitives.into_iter().enumerate() {
-                        if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
-                            prim.extra_payload_idx =
-                                prim.extra_payload_idx.saturating_add(panel_payload_base);
-                        }
-                        if panel_out.tree_primitive_range.contains(&idx) {
-                            prim.clip_idx = tree_clip_idx;
-                        } else if panel_out.detail_primitive_range.contains(&idx) {
-                            prim.clip_idx = detail_clip_idx;
-                        }
-                        self.collector.primitives.push(prim);
-                    }
-                    if let Some(hit) = panel_out.output.hit {
-                        regions.push(hit);
-                    }
-                    for sub in panel_out.output.sub_hits {
-                        regions.push(sub);
+                        self.pending_docked_vram_preview = Some((abs_idx, binding));
                     }
 
                     self.inspector.set_last_frame_state(
                         snapshot,
-                        panel_out.layout,
-                        panel_out.tree_content_height,
-                        panel_out.detail_content_height,
+                        merged.layout,
+                        merged.tree_content_height,
+                        merged.detail_content_height,
                     );
+                    self.inspector.set_last_scroll_areas(merged.scroll_areas);
                     self.inspector.sync_emitted_panel_state(
-                        panel_out.selectable_spans,
-                        panel_out.context_menu_rect,
-                        panel_out.context_menu_item_rects,
+                        merged.selectable_spans,
+                        merged.context_menu_rect,
+                        merged.context_menu_item_rects,
                     );
                     self.inspector.devtools_mut().decay_copy_feedback_on_frame();
                 } else {
@@ -20916,46 +20822,19 @@ impl<A: Application> AppRuntime<A> {
                 desc = desc.with_acrylic(unbound_widgets::AcrylicPreset::Solid);
             }
             let scale = self.ctx.effective_scale();
-            let text_engine = &mut self.text_engine;
-            let glyph_cache = &mut self.glyph_cache;
+            let mut text_ctx = unbound_widgets::TextCtx {
+                engine: &mut self.text_engine,
+                cache: &mut self.glyph_cache,
+                atlas_clock: self.frame_count,
+                raster_scale: scale,
+                caret_blink_visible: true,
+            };
             let out = unbound_widgets::emit_performance_monitor_with_shaper(
                 MANAGED_PERF_MONITOR_KEY,
                 &desc,
                 ControlState::default(),
                 |text, r, size, weight, align_x, align_y| {
-                    let mut style = TextStyle::sized(size * scale);
-                    style.weight = weight;
-                    let shaped = text_engine.shape(text, &style);
-                    let origin = Vec2::new(r.origin.x * scale, r.origin.y * scale);
-                    let mut quads =
-                        glyph_cache.quads_for(text_engine, &shaped, origin, weight, false);
-                    if (scale - 1.0).abs() > 1e-6 {
-                        for q in &mut quads {
-                            q.rect.origin.x /= scale;
-                            q.rect.origin.y /= scale;
-                            q.rect.size.x /= scale;
-                            q.rect.size.y /= scale;
-                        }
-                    }
-                    if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
-                        let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
-                        let th = (last.rect.max().y - first.rect.origin.y).max(size);
-                        let dx = match align_x {
-                            unbound_widgets::AlignX::Left => 0.0,
-                            unbound_widgets::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
-                            unbound_widgets::AlignX::Right => (r.size.x - tw).max(0.0),
-                        };
-                        let dy = match align_y {
-                            unbound_widgets::AlignY::Top => 0.0,
-                            unbound_widgets::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
-                            unbound_widgets::AlignY::Bottom => (r.size.y - th).max(0.0),
-                        };
-                        for q in &mut quads {
-                            q.rect.origin.x += dx;
-                            q.rect.origin.y += dy;
-                        }
-                    }
-                    quads
+                    text_ctx.shape_line(text, r, size, weight, align_x, align_y)
                 },
             );
             if let Some(req) = desc.backdrop_request(MANAGED_PERF_MONITOR_KEY) {
@@ -20964,7 +20843,8 @@ impl<A: Application> AppRuntime<A> {
             let payload_base = self.collector.payloads.len() as u32;
             self.collector.payloads.extend(out.payloads);
             for mut prim in out.primitives {
-                if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                if payload_base != 0 && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+                {
                     prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
                 }
                 self.collector.primitives.push(prim);
@@ -26642,9 +26522,43 @@ pub fn rasterize_drag_snapshot_composite(
     )
 }
 
+/// 从单条显存资源摘要与当前通道过滤构建只读纹理回读请求与代际号。
+///
+/// 统一复用 `unbound_gpu::vram_format_needs_linear_source` 判定线性采样标志，
+/// 确保 `R8G8B8A8_UNORM` / `BC7_UNORM_BLOCK` 不跳过软件 `srgb_to_linear`，
+/// 而 `*_SRGB` / HDR 浮点 / 单通道 `R8_*` 正确置位 `linear_source = true`。
+fn build_vram_readback_request_for_resource(
+    res: &unbound_gpu::vram_inventory::VramResourceSummary,
+    channel: unbound_devtools::VramChannelFilter,
+) -> Result<(unbound_gpu::vram_inventory::TextureReadbackRequest, u64), String> {
+    use unbound_gpu::vram_inventory::{
+        ReadbackTextureSource, TextureReadbackRequest, VramResourceKind,
+    };
+
+    if !res.previewable {
+        return Err("Selected VRAM resource is not sampleable".to_string());
+    }
+    let source = match res.kind {
+        VramResourceKind::GlyphAtlasPage => {
+            ReadbackTextureSource::AtlasR8Layer(res.layer_index.ok_or("Missing R8 layer index")?)
+        }
+        VramResourceKind::ImageAtlasPage => ReadbackTextureSource::AtlasRgba8Layer(
+            res.layer_index.ok_or("Missing RGBA8 layer index")?,
+        ),
+        _ => ReadbackTextureSource::ExternalSlot(res.bindless_slot.ok_or("Missing Bindless slot")?),
+    };
+    let mut req = TextureReadbackRequest::full(source, res.width.max(1), res.height.max(1));
+    let (mask, enable_alpha) = channel.to_shader_params();
+    req.channel_mask = mask;
+    req.disable_alpha = !enable_alpha;
+    req.linear_source = unbound_gpu::vram_format_needs_linear_source(&res.format);
+    Ok((req, res.generation))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_gpu::CLIP_NONE;
     use unbound_math::Vec2;
 
     struct DummyApp;
@@ -36508,5 +36422,68 @@ mod tests {
             }),
             "local preview_texture_slot must take precedence over raw preview_snapshot"
         );
+    }
+    #[test]
+    fn vram_readback_request_linear_source_matches_gpu_format_rules() {
+        use unbound_devtools::VramChannelFilter;
+        use unbound_gpu::vram_inventory::{VramCategory, VramResourceKind, VramResourceSummary};
+
+        let make_res = |format: &str, kind: VramResourceKind| VramResourceSummary {
+            id: 1,
+            kind,
+            category: VramCategory::ImageAtlas,
+            debug_label: Some("test".to_string()),
+            format: format.to_string(),
+            width: 256,
+            height: 256,
+            allocation_bytes: 256 * 256 * 4,
+            estimated_bytes: 256 * 256 * 4,
+            is_estimated_only: false,
+            bindless_slot: Some(3),
+            layer_index: Some(0),
+            occupancy_ratio: None,
+            sub_item_count: 0,
+            previewable: true,
+            unsampleable_reason: None,
+            generation: 7,
+        };
+
+        // UNORM 8-bit / BC7 彩色纹理：保持 sRGB 软件解码（linear_source = false），避免导出发灰。
+        let (unorm_req, gen_unorm) = build_vram_readback_request_for_resource(
+            &make_res("R8G8B8A8_UNORM", VramResourceKind::ImageAtlasPage),
+            VramChannelFilter::Rgba,
+        )
+        .expect("R8G8B8A8_UNORM readback request");
+        assert!(!unorm_req.linear_source);
+        assert_eq!(gen_unorm, 7);
+
+        let (bc7_req, _) = build_vram_readback_request_for_resource(
+            &make_res("BC7_UNORM_BLOCK", VramResourceKind::ExternalTexture),
+            VramChannelFilter::Rgba,
+        )
+        .expect("BC7_UNORM_BLOCK readback request");
+        assert!(!bc7_req.linear_source);
+
+        // SRGB / HDR 浮点 / 单通道 R8：硬件已线性采样或本身为线性数据，置位 linear_source = true。
+        let (srgb_req, _) = build_vram_readback_request_for_resource(
+            &make_res("R8G8B8A8_SRGB", VramResourceKind::ExternalTexture),
+            VramChannelFilter::Rgba,
+        )
+        .expect("R8G8B8A8_SRGB readback request");
+        assert!(srgb_req.linear_source);
+
+        let (hdr_req, _) = build_vram_readback_request_for_resource(
+            &make_res("R16G16B16A16_SFLOAT", VramResourceKind::ExternalTexture),
+            VramChannelFilter::Rgba,
+        )
+        .expect("R16G16B16A16_SFLOAT readback request");
+        assert!(hdr_req.linear_source);
+
+        let (r8_req, _) = build_vram_readback_request_for_resource(
+            &make_res("R8_UNORM", VramResourceKind::GlyphAtlasPage),
+            VramChannelFilter::Red,
+        )
+        .expect("R8_UNORM readback request");
+        assert!(r8_req.linear_source);
     }
 }

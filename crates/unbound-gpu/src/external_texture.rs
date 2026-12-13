@@ -390,6 +390,8 @@ struct ManagedExternalTexture {
     storage_capable: bool,
     /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
     allocation_bytes: u64,
+    /// 可选语义调试标签（由带标签上传入口写入，不破坏 `ManagedExternalTextureDesc` 的 `Copy` 约束）。
+    debug_label: Option<String>,
 }
 
 impl ManagedExternalTexture {
@@ -569,6 +571,7 @@ fn create_managed_external_image_with_usage(
             view,
             storage_capable,
             allocation_bytes: requirements.size,
+            debug_label: None,
         })
     }
 }
@@ -902,6 +905,7 @@ impl ExternalTextureManager {
                 storage_capable: entry.storage_capable,
                 allocation_bytes: entry.allocation_bytes,
                 estimated_bytes: entry.desc.total_bytes(),
+                debug_label: entry.debug_label.clone(),
             })
             .collect();
         entries.sort_unstable_by_key(|e| e.slot);
@@ -925,7 +929,7 @@ impl ExternalTextureManager {
         active.saturating_add(deferred)
     }
 
-    /// 上传通用格式像素数据（支持 `Rgba8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap 链）并托管槽位。
+    /// 上传通用格式像素数据（支持 `Rgba8Unorm`/`Bgra8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap 链）并托管槽位。
     pub(crate) fn upload_texture(
         &mut self,
         gpu: &Gpu,
@@ -933,6 +937,19 @@ impl ExternalTextureManager {
         external_slots: &mut ExternalTextureSlots,
         desc: ManagedExternalTextureDesc,
         data: &[u8],
+    ) -> Result<u32, GpuError> {
+        self.upload_texture_labeled(gpu, pipelines, external_slots, desc, data, None)
+    }
+
+    /// 上传通用格式像素数据并附加可选语义调试标签（空字符串归一化为 `None`）。
+    pub(crate) fn upload_texture_labeled(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
+        desc: ManagedExternalTextureDesc,
+        data: &[u8],
+        debug_label: Option<&str>,
     ) -> Result<u32, GpuError> {
         desc.validate_bytes(data)?;
         let slot = external_slots.allocate().ok_or_else(|| {
@@ -969,6 +986,9 @@ impl ExternalTextureManager {
         }
         let mut texture = texture;
         texture.desc.filter = effective_filter;
+        texture.debug_label = debug_label
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned);
         self.managed.insert(slot, texture);
         self.bump_slot_generation(slot);
         Ok(slot)
@@ -1258,13 +1278,14 @@ impl ExternalTextureManager {
 }
 
 /// 单个托管外部纹理的只读显存元信息。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternalTextureEntryInfo {
     pub slot: u32,
     pub desc: ManagedExternalTextureDesc,
     pub storage_capable: bool,
     pub allocation_bytes: u64,
     pub estimated_bytes: u64,
+    pub debug_label: Option<String>,
 }
 
 #[cfg(test)]

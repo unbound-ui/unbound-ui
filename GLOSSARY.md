@@ -1182,8 +1182,16 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 *避免使用*：每帧全量展开全部图集子项、无分页/按需隔离的单层大快照
 
 **双层调试命名（Dual-Layer `debug_label`）**：
-在保持 `ManagedExternalTextureDesc` 与 `ViewportRenderPassDesc` 的 `Copy` 约束零破坏的前提下，分别通过 `unbound-app` 句柄侧 `Option<Arc<str>>` 元数据旁路表（`AssetHub` / `TileAtlasPool`）与 `CustomViewportPass::debug_label()` / `CompressedTexturePayload::with_debug_label()` 载荷链为显存资源注入人类可读调试标签的双层命名机制。
+在保持 `ManagedExternalTextureDesc` 与 `ViewportRenderPassDesc` 的 `Copy` 约束零破坏的前提下，通过 `unbound-gpu` 托管层的 `Renderer::upload_external_texture_labeled`（空标签归一化为 `None`）、`unbound-app` 句柄侧 `Option<Arc<str>>` 元数据旁路表（`AssetHub` / `TileAtlasPool`）以及 `CustomViewportPass::debug_label()` / `CompressedTexturePayload::with_debug_label()` 载荷链为显存资源注入人类可读调试标签的命名机制。
 *避免使用*：在 `Copy` 描述符结构体里直接塞 `String` 破坏 ABI/Copy 约束
+
+**显存格式判定单一真源（VRAM Format Single Source of Truth）**：
+`unbound-gpu::vram_inventory` 导出的 `vram_format_is_single_channel_r8`（精确匹配 `R8` / `R8_*` 并严格排除 `R8G8*`、`R8G8B8A8_*`）与 `vram_format_needs_linear_source`（单通道 `R8_*`、`*SFLOAT` / `*UFLOAT` 及硬件已转线性的 `*_SRGB` 为 `true`，承载 sRGB 编码色彩的 `R8G8B8A8_UNORM`、`B8G8R8A8_UNORM`、`BC7_UNORM_BLOCK` 为 `false`）统一契约，配合外部纹理真实 `vk::Format` 上报，消除各层重复手写格式字符串判定导致的伽马与通道错位。
+*避免使用*：在 DevTools 或读回层手写 `format.contains("UNORM")` / `format.starts_with("R8")` 猜测线性空间或硬编码 `"R8G8B8A8_UNORM"`
+
+**视频表面内容代次（Video Surface `content_generation`）**：
+`VideoSurfaceManager` 为每个活跃视频表面维护的 `u64` 单调递增内容版本号，仅在每次成功上传或转码有效视频帧时递增（失败上传不递增），并通过 `vram_inventory_snapshot` 与 `vram_resource_generation` 对外暴露，用于同分辨率连续播放时可靠识别内容变化并驱动显存预览刷新。
+*避免使用*：仅以 `VkImageView` 句柄值作为视频代次导致同分辨率播放时预览停滞或句柄复用 ABA 误判
 
 **零拷贝预览与非阻塞离屏读回（Zero-Copy Preview & Non-Blocking Offscreen Readback）**：
 DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切做零拷贝 GPU 采样；仅当用户主动触发导出或像素吸管时，通过离屏采样 Blit（支持 `IMAGE_FLAG_LINEAR_SOURCE` 跳过 sRGB 转线性、通道掩码与预旋转还原）写入临时 `RGBA8_UNORM` 目标并经 `cmd_copy_image_to_buffer` 与独立围栏非阻塞 `poll_texture_readback` 回收，全程零改动运行时纹理的 `TRANSFER_SRC` 用途标志。

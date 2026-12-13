@@ -8,7 +8,7 @@ use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, PointerButton};
 use unbound_math::{Rect, Vec2};
-use unbound_text::{GlyphCache, TextEngine, TextStyle};
+use unbound_text::{GlyphCache, TextEngine};
 use unbound_widgets::ControlState;
 
 use crate::performance::TelemetryConsumer;
@@ -488,7 +488,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 标记 DevTools 覆盖层需要重绘（仅标 `PAINT` 并强制重建帧末叠加层，不触发应用重排）。
-    fn mark_devtools_paint(&mut self) -> DirtyFlags {
+    pub(super) fn mark_devtools_paint(&mut self) -> DirtyFlags {
         self.force_rebuild = true;
         self.dirty |= DirtyFlags::PAINT;
         DirtyFlags::PAINT
@@ -570,6 +570,17 @@ impl<A: Application> AppRuntime<A> {
                 };
                 return Some(self.mark_devtools_paint());
             }
+        }
+
+        // 2.2 正在拖拽 DevTools 原生滚动条滑块（6 个可滚动区统一内核）。
+        if docked && self.inspector.is_dragging_scrollbar() {
+            let changed = self.update_devtools_scrollbar_drag(pos);
+            self.ctx.cursor = CursorKind::Default;
+            return Some(if changed {
+                self.mark_devtools_paint()
+            } else {
+                DirtyFlags::NONE
+            });
         }
 
         // 2.5 正在拖选 DevTools 文本跨度：实时更新选区焦点索引并保持 I-beam 光标。
@@ -753,7 +764,7 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    /// 选中 R8 纹理资源时自动切换预览通道至 `ImageChannelMask::Red`。
+    /// 选中单通道 R8 纹理资源时自动切换预览通道至 `ImageChannelMask::Red`（拒绝误判 `R8G8B8A8_UNORM`）。
     fn maybe_auto_switch_r8_channel(&mut self, resource_id: u64) {
         let is_r8 = self
             .inspector
@@ -761,7 +772,7 @@ impl<A: Application> AppRuntime<A> {
             .and_then(|inv| inv.resources.iter().find(|r| r.id == resource_id))
             .is_some_and(|res| {
                 res.kind == unbound_gpu::vram_inventory::VramResourceKind::GlyphAtlasPage
-                    || res.format.contains("R8")
+                    || unbound_gpu::vram_format_is_single_channel_r8(&res.format)
             });
         if is_r8 {
             self.inspector.devtools_mut().vram.channel = unbound_devtools::VramChannelFilter::Red;
@@ -2058,6 +2069,11 @@ impl<A: Application> AppRuntime<A> {
             if button != PointerButton::Left {
                 return Some(DirtyFlags::NONE);
             }
+            if let Some((hit_key, _)) = hit_devtools
+                && self.try_handle_devtools_scrollbar_down(hit_key, pos)
+            {
+                return Some(self.mark_devtools_paint());
+            }
 
             let changed = self.dispatch_devtools_panel_left_click(target, pos, viewport);
             return Some(if changed {
@@ -2350,7 +2366,9 @@ impl<A: Application> AppRuntime<A> {
         }
         if self.inspector.enabled()
             && button == PointerButton::Left
-            && (self.inspector.devtools().resizing || self.inspector.is_dragging_splitter())
+            && (self.inspector.devtools().resizing
+                || self.inspector.is_dragging_splitter()
+                || self.inspector.is_dragging_scrollbar())
         {
             self.ctx.pointer = host_pos;
             self.inspector.cancel_drags();
@@ -2388,7 +2406,7 @@ impl<A: Application> AppRuntime<A> {
         self.apply_devtools_wheel_with_layout(pos, delta, layout)
     }
 
-    /// 基于指定面板布局执行树区/详情区滚轮滚动（停靠与独立窗口复用）。
+    /// 基于指定面板布局与缓存 `scroll_areas` 执行统一 6 区滚轮滚动（停靠与独立窗口复用）。
     fn apply_devtools_wheel_with_layout(
         &mut self,
         pos: Vec2,
@@ -2397,17 +2415,102 @@ impl<A: Application> AppRuntime<A> {
     ) -> Option<DirtyFlags> {
         let tree_content_height = self.inspector.last_tree_content_height();
         let detail_content_height = self.inspector.last_detail_content_height();
-        if !apply_devtools_wheel_to_state(
+        let scroll_areas = self.inspector.last_scroll_areas().to_vec();
+        if !apply_devtools_wheel_to_state_with_areas(
             self.inspector.devtools_mut(),
             pos,
             delta,
             layout,
             tree_content_height,
             detail_content_height,
+            &scroll_areas,
         ) {
             return None;
         }
         Some(self.mark_devtools_paint())
+    }
+
+    /// 处理 DevTools 6 个可滚动区域的原生滚动条滑块按下或轨道翻页点击（停靠与独立窗口复用）。
+    fn try_handle_devtools_scrollbar_down(&mut self, raw_key: u64, pos: Vec2) -> bool {
+        let Some((owner_key, axis, is_thumb)) =
+            unbound_devtools::decode_devtools_scrollbar_key(raw_key)
+        else {
+            return false;
+        };
+        if axis != unbound_widgets::scroll::ScrollbarAxis::Vertical {
+            return false;
+        }
+        let Some(area) = self
+            .inspector
+            .last_scroll_areas()
+            .iter()
+            .find(|a| a.id == owner_key)
+            .cloned()
+        else {
+            return false;
+        };
+        let desc = area.to_scroll_view_desc();
+        let max_scroll = desc.max_offset().y;
+        if max_scroll <= 0.0 {
+            return true;
+        }
+        let cur_y = devtools_scroll_offset_y(self.inspector.devtools(), owner_key, max_scroll)
+            .unwrap_or(0.0);
+        let thumb = desc.thumb_rect(Vec2::new(0.0, cur_y), false);
+        if is_thumb {
+            let grab_offset = (pos.y - thumb.origin.y).clamp(0.0, thumb.height());
+            self.inspector
+                .set_scrollbar_drag(Some(crate::inspector::DevToolsScrollbarDrag {
+                    owner_key,
+                    area,
+                    grab_offset,
+                    thumb_len: thumb.height(),
+                }));
+            return true;
+        }
+        let page = (area.viewport.size.y * 0.9).max(24.0);
+        let step_y = if pos.y < thumb.origin.y {
+            -page
+        } else if pos.y > thumb.max().y {
+            page
+        } else {
+            0.0
+        };
+        if step_y != 0.0 {
+            let next_y = (cur_y + step_y).clamp(0.0, max_scroll);
+            let _ = set_devtools_scroll_offset_y(
+                self.inspector.devtools_mut(),
+                owner_key,
+                next_y,
+                max_scroll,
+                Some(step_y),
+            );
+        }
+        true
+    }
+
+    /// 推进正在拖拽的 DevTools 原生滚动条滑块位置（停靠与独立窗口复用）。
+    fn update_devtools_scrollbar_drag(&mut self, pos: Vec2) -> bool {
+        let Some(drag) = self.inspector.scrollbar_drag().cloned() else {
+            return false;
+        };
+        let desc = drag.area.to_scroll_view_desc();
+        let track = desc.track_rect(false);
+        let travel = (track.height() - drag.thumb_len).max(0.0);
+        let max_scroll = desc.max_offset().y;
+        let next_y = if travel > 0.0 && max_scroll > 0.0 {
+            let thumb_top = (pos.y - drag.grab_offset - track.origin.y).clamp(0.0, travel);
+            (thumb_top / travel * max_scroll).clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        set_devtools_scroll_offset_y(
+            self.inspector.devtools_mut(),
+            drag.owner_key,
+            next_y,
+            max_scroll,
+            None,
+        )
     }
 
     /// 处理 DevTools 右键/下拉菜单关闭、搜索框与样式过滤框独立键盘焦点隔离、树键盘导航、`H` 键隐藏、`Ctrl+F`/`Ctrl+C`/`Ctrl+V` 与分层 `Escape` 退栈。
@@ -2928,58 +3031,12 @@ impl<A: Application> AppRuntime<A> {
             .sync_default_roots(&snapshot.nodes);
         self.inspector.devtools_mut().sync_search_matches(&snapshot);
 
-        let mut shape_text = |text: &str,
-                              r: Rect,
-                              size: f32,
-                              weight: u16,
-                              align_x: unbound_widgets::AlignX,
-                              align_y: unbound_widgets::AlignY| {
-            let mut style = TextStyle::sized(size * safe_scale);
-            style.weight = weight;
-            let shaped = text_engine.shape(text, &style);
-            let origin = Vec2::new(r.origin.x * safe_scale, r.origin.y * safe_scale);
-            let mut quads = glyph_cache.quads_for(text_engine, &shaped, origin, weight, false);
-            if (safe_scale - 1.0).abs() > 1e-6 {
-                for q in &mut quads {
-                    q.rect.origin.x /= safe_scale;
-                    q.rect.origin.y /= safe_scale;
-                    q.rect.size.x /= safe_scale;
-                    q.rect.size.y /= safe_scale;
-                }
-            }
-            if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
-                let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
-                let th = (last.rect.max().y - first.rect.origin.y).max(size);
-                let dx = match align_x {
-                    unbound_widgets::AlignX::Left => 0.0,
-                    unbound_widgets::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
-                    unbound_widgets::AlignX::Right => (r.size.x - tw).max(0.0),
-                };
-                let dy = match align_y {
-                    unbound_widgets::AlignY::Top => 0.0,
-                    unbound_widgets::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
-                    unbound_widgets::AlignY::Bottom => (r.size.y - th).max(0.0),
-                };
-                for q in &mut quads {
-                    q.rect.origin.x += dx;
-                    q.rect.origin.y += dy;
-                }
-            }
-            quads
-        };
-
         self.devtools_undocked_focus_tree.clear();
         populate_devtools_focus_tree(&mut self.devtools_undocked_focus_tree);
         let _ = self
             .devtools_undocked_focus
             .reconcile(&self.devtools_undocked_focus_tree);
         self.sync_devtools_focus_mirrors();
-        let mut panel_out = unbound_devtools::emit_devtools_panel_with_shaper(
-            &snapshot,
-            self.inspector.devtools(),
-            &mut shape_text,
-        );
-        drop(shape_text);
         let mut text_ctx = unbound_widgets::TextCtx {
             engine: text_engine,
             cache: glyph_cache,
@@ -2987,6 +3044,11 @@ impl<A: Application> AppRuntime<A> {
             raster_scale: safe_scale,
             caret_blink_visible: true,
         };
+        let mut panel_out = unbound_devtools::emit_devtools_panel_with_text_ctx(
+            &snapshot,
+            self.inspector.devtools(),
+            &mut text_ctx,
+        );
         crate::resolve_widget_output_icons(
             &mut panel_out.output,
             icon_atlas,
@@ -2995,63 +3057,30 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
-        let mut clips = Vec::new();
-        let tree_clip_idx =
-            if panel_out.tree_clip_rect.size.x > 0.0 && panel_out.tree_clip_rect.size.y > 0.0 {
-                let r = panel_out.tree_clip_rect;
-                let idx = clips.len() as u32;
-                clips.push(GpuClipNode::from_aabb([
-                    r.origin.x,
-                    r.origin.y,
-                    r.max().x,
-                    r.max().y,
-                ]));
-                idx
-            } else {
-                CLIP_NONE
-            };
-        let detail_clip_idx =
-            if panel_out.detail_clip_rect.size.x > 0.0 && panel_out.detail_clip_rect.size.y > 0.0 {
-                let r = panel_out.detail_clip_rect;
-                let idx = clips.len() as u32;
-                clips.push(GpuClipNode::from_aabb([
-                    r.origin.x,
-                    r.origin.y,
-                    r.max().x,
-                    r.max().y,
-                ]));
-                idx
-            } else {
-                CLIP_NONE
-            };
-
         let mut primitives = Vec::with_capacity(panel_out.output.primitives.len());
-        for (idx, mut prim) in panel_out.output.primitives.into_iter().enumerate() {
-            if panel_out.tree_primitive_range.contains(&idx) {
-                prim.clip_idx = tree_clip_idx;
-            } else if panel_out.detail_primitive_range.contains(&idx) {
-                prim.clip_idx = detail_clip_idx;
-            }
-            primitives.push(prim);
-        }
-
+        let mut payloads = Vec::with_capacity(panel_out.output.payloads.len());
+        let mut clips = Vec::new();
         let mut undocked_regions = Vec::new();
-        if let Some(hit) = panel_out.output.hit {
-            undocked_regions.push(hit);
-        }
-        undocked_regions.extend(panel_out.output.sub_hits);
+        let merged = merge_devtools_panel_output(
+            panel_out,
+            &mut primitives,
+            &mut payloads,
+            &mut clips,
+            &mut undocked_regions,
+        );
         self.devtools_undocked_router.set_regions(undocked_regions);
 
         self.inspector.set_last_frame_state(
             snapshot,
-            panel_out.layout,
-            panel_out.tree_content_height,
-            panel_out.detail_content_height,
+            merged.layout,
+            merged.tree_content_height,
+            merged.detail_content_height,
         );
+        self.inspector.set_last_scroll_areas(merged.scroll_areas);
         self.inspector.sync_emitted_panel_state(
-            panel_out.selectable_spans,
-            panel_out.context_menu_rect,
-            panel_out.context_menu_item_rects,
+            merged.selectable_spans,
+            merged.context_menu_rect,
+            merged.context_menu_item_rects,
         );
         self.inspector.devtools_mut().decay_copy_feedback_on_frame();
 
@@ -3091,11 +3120,11 @@ impl<A: Application> AppRuntime<A> {
         }
         DevToolsUndockedFrame {
             primitives,
-            payloads: panel_out.output.payloads,
+            payloads,
             clips,
             atlas_uploads,
-            vram_preview_binding: panel_out.vram_preview_binding,
-            vram_preview_primitive_index: panel_out.vram_preview_primitive_index,
+            vram_preview_binding: merged.vram_preview_binding,
+            vram_preview_primitive_index: merged.vram_preview_primitive_index,
         }
     }
 
@@ -3145,6 +3174,9 @@ impl<A: Application> AppRuntime<A> {
                     let next_ratio = start_ratio + (pos.x - origin.x) / avail_w;
                     self.inspector.devtools_mut().set_split_ratio(next_ratio);
                     return true;
+                }
+                if self.inspector.is_dragging_scrollbar() {
+                    return self.update_devtools_scrollbar_drag(pos);
                 }
                 if let Some(last_pos) = self.vram_pan_last_pos {
                     let delta = pos - last_pos;
@@ -3228,7 +3260,8 @@ impl<A: Application> AppRuntime<A> {
                     }
                     if ptr_btn == PointerButton::Left
                         && (self.inspector.devtools().resizing
-                            || self.inspector.is_dragging_splitter())
+                            || self.inspector.is_dragging_splitter()
+                            || self.inspector.is_dragging_scrollbar())
                     {
                         self.inspector.cancel_drags();
                         return true;
@@ -3251,10 +3284,8 @@ impl<A: Application> AppRuntime<A> {
                 if !self.devtools_panel_has_focus() {
                     self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Pointer);
                 }
-                let target = self
-                    .devtools_undocked_router
-                    .pick(pos)
-                    .and_then(|r| unbound_devtools::decode_devtools_key(r.node));
+                let raw_hit_key = self.devtools_undocked_router.pick(pos).map(|r| r.node);
+                let target = raw_hit_key.and_then(unbound_devtools::decode_devtools_key);
 
                 if self.inspector.devtools().context_menu.open {
                     match ptr_btn {
@@ -3296,6 +3327,11 @@ impl<A: Application> AppRuntime<A> {
                 }
                 if ptr_btn != PointerButton::Left {
                     return false;
+                }
+                if let Some(hit_key) = raw_hit_key
+                    && self.try_handle_devtools_scrollbar_down(hit_key, pos)
+                {
+                    return true;
                 }
                 self.dispatch_devtools_panel_left_click(target, pos, devtools_viewport)
             }
@@ -3427,8 +3463,209 @@ fn update_text_selection_drag_state(
     true
 }
 
+/// 停靠与独立窗口合流 [`unbound_devtools::DevToolsPanelOutput`] 后提取的元数据与滚动区真源。
+pub(crate) struct MergedDevToolsPanel {
+    pub(crate) vram_preview_primitive_index: Option<usize>,
+    pub(crate) vram_preview_binding: Option<unbound_devtools::VramPreviewBinding>,
+    pub(crate) layout: unbound_devtools::DevToolsPanelLayout,
+    pub(crate) tree_content_height: f32,
+    pub(crate) detail_content_height: f32,
+    pub(crate) selectable_spans: Vec<unbound_devtools::DevToolsSelectableSpan>,
+    pub(crate) context_menu_rect: Rect,
+    pub(crate) context_menu_item_rects: Vec<Rect>,
+    pub(crate) scroll_areas: Vec<unbound_widgets::scroll::ScrollableArea>,
+}
+
+/// 将 [`unbound_devtools::DevToolsPanelOutput`] 统一合流至目标图元/载荷/裁剪/热区列表（停靠与独立窗口共用）：
+/// 1. 使用 `WidgetOutput::primitive_uses_payload` 重定位全部载荷索引（覆盖 `Glyph`/`GlyphColor`/`Image`/`CHECKERBOARD`/渐变等）；
+/// 2. 完整合流 `clips` 与 `overlays`，保留图元已有局部裁剪并仅对未裁剪的树/详情区图元注入区域裁剪；
+/// 3. 透传 `scroll_areas` 供统一 6 区滚轮与滚动条交互内核消费。
+pub(crate) fn merge_devtools_panel_output(
+    panel_out: unbound_devtools::DevToolsPanelOutput,
+    dst_primitives: &mut Vec<GpuPrimitiveInstance>,
+    dst_payloads: &mut Vec<unbound_gpu::GpuPayload>,
+    dst_clips: &mut Vec<GpuClipNode>,
+    dst_regions: &mut Vec<unbound_input::HitRegion>,
+) -> MergedDevToolsPanel {
+    let prim_base = dst_primitives.len();
+    let clip_base = u32::try_from(dst_clips.len()).unwrap_or(CLIP_NONE.saturating_sub(1));
+    dst_clips.extend(panel_out.output.clips);
+
+    let tree_clip_idx =
+        if panel_out.tree_clip_rect.size.x > 0.0 && panel_out.tree_clip_rect.size.y > 0.0 {
+            let r = panel_out.tree_clip_rect;
+            let idx = dst_clips.len() as u32;
+            dst_clips.push(GpuClipNode::from_aabb([
+                r.origin.x,
+                r.origin.y,
+                r.max().x,
+                r.max().y,
+            ]));
+            idx
+        } else {
+            CLIP_NONE
+        };
+    let detail_clip_idx =
+        if panel_out.detail_clip_rect.size.x > 0.0 && panel_out.detail_clip_rect.size.y > 0.0 {
+            let r = panel_out.detail_clip_rect;
+            let idx = dst_clips.len() as u32;
+            dst_clips.push(GpuClipNode::from_aabb([
+                r.origin.x,
+                r.origin.y,
+                r.max().x,
+                r.max().y,
+            ]));
+            idx
+        } else {
+            CLIP_NONE
+        };
+
+    let payload_base = u32::try_from(dst_payloads.len()).unwrap_or(u32::MAX);
+    dst_payloads.extend(panel_out.output.payloads);
+
+    for (idx, mut prim) in panel_out.output.primitives.into_iter().enumerate() {
+        if payload_base != 0 && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim) {
+            prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+        }
+        if prim.clip_idx != CLIP_NONE {
+            if clip_base != 0 {
+                prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
+            }
+        } else if panel_out.tree_primitive_range.contains(&idx) {
+            prim.clip_idx = tree_clip_idx;
+        } else if panel_out.detail_primitive_range.contains(&idx) {
+            prim.clip_idx = detail_clip_idx;
+        }
+        dst_primitives.push(prim);
+    }
+
+    if let Some(hit) = panel_out.output.hit {
+        dst_regions.push(hit);
+    }
+    dst_regions.extend(panel_out.output.sub_hits);
+
+    for ov in panel_out.output.overlays {
+        let ov_payload_base = u32::try_from(dst_payloads.len()).unwrap_or(u32::MAX);
+        dst_payloads.extend(ov.payloads);
+        for mut prim in ov.primitives {
+            if ov_payload_base != 0 && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+            {
+                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(ov_payload_base);
+            }
+            if clip_base != 0 && prim.clip_idx != CLIP_NONE {
+                prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
+            }
+            dst_primitives.push(prim);
+        }
+        dst_regions.extend(ov.hits);
+    }
+
+    MergedDevToolsPanel {
+        vram_preview_primitive_index: panel_out
+            .vram_preview_primitive_index
+            .map(|rel_idx| prim_base + rel_idx),
+        vram_preview_binding: panel_out.vram_preview_binding,
+        layout: panel_out.layout,
+        tree_content_height: panel_out.tree_content_height,
+        detail_content_height: panel_out.detail_content_height,
+        selectable_spans: panel_out.selectable_spans,
+        context_menu_rect: panel_out.context_menu_rect,
+        context_menu_item_rects: panel_out.context_menu_item_rects,
+        scroll_areas: panel_out.output.scroll_areas.into_vec(),
+    }
+}
+
+/// 读取 DevTools 6 个可滚动区域中指定 `owner_key` 的当前纵向偏移。
+fn devtools_scroll_offset_y(
+    devtools: &unbound_devtools::DevToolsState,
+    owner_key: u64,
+    max_scroll: f32,
+) -> Option<f32> {
+    if owner_key == unbound_devtools::devtools_tree_scroll_key() {
+        Some(devtools.tree_scroll.offset().y.clamp(0.0, max_scroll))
+    } else if owner_key == unbound_devtools::devtools_detail_scroll_key() {
+        Some(devtools.detail_scroll.offset().y.clamp(0.0, max_scroll))
+    } else if owner_key == unbound_devtools::devtools_console_scroll_key() {
+        Some(if devtools.console_follow_tail {
+            max_scroll
+        } else {
+            devtools.console_scroll.offset().y.clamp(0.0, max_scroll)
+        })
+    } else if owner_key == unbound_devtools::devtools_perf_scroll_key() {
+        let cur = if devtools.perf_scroll_y.is_finite() {
+            devtools.perf_scroll_y
+        } else {
+            0.0
+        };
+        Some(cur.clamp(0.0, max_scroll))
+    } else if owner_key == unbound_devtools::devtools_vram_list_scroll_key() {
+        Some(devtools.vram.list_scroll.offset().y.clamp(0.0, max_scroll))
+    } else if owner_key == unbound_devtools::devtools_vram_props_scroll_key() {
+        Some(devtools.vram.props_scroll.offset().y.clamp(0.0, max_scroll))
+    } else {
+        None
+    }
+}
+
+/// 写入 DevTools 6 个可滚动区域中指定 `owner_key` 的纵向偏移，并维护 Console 尾部跟随状态。
+fn set_devtools_scroll_offset_y(
+    devtools: &mut unbound_devtools::DevToolsState,
+    owner_key: u64,
+    next_y: f32,
+    max_scroll: f32,
+    step_y: Option<f32>,
+) -> bool {
+    let clamped = next_y.clamp(0.0, max_scroll);
+    if owner_key == unbound_devtools::devtools_tree_scroll_key() {
+        let changed = (devtools.tree_scroll.offset().y - clamped).abs() > 1e-3;
+        devtools
+            .tree_scroll
+            .set_offset_unclamped(Vec2::new(0.0, clamped));
+        changed
+    } else if owner_key == unbound_devtools::devtools_detail_scroll_key() {
+        let changed = (devtools.detail_scroll.offset().y - clamped).abs() > 1e-3;
+        devtools
+            .detail_scroll
+            .set_offset_unclamped(Vec2::new(0.0, clamped));
+        changed
+    } else if owner_key == unbound_devtools::devtools_console_scroll_key() {
+        let prev_follow = devtools.console_follow_tail;
+        let prev_y = devtools.console_scroll.offset().y;
+        devtools
+            .console_scroll
+            .set_offset_unclamped(Vec2::new(0.0, clamped));
+        if step_y.is_some_and(|s| s < 0.0) || (max_scroll - clamped) > 4.0 {
+            devtools.console_follow_tail = false;
+        } else if (max_scroll - clamped) <= 4.0 {
+            devtools.console_follow_tail = true;
+        }
+        (prev_y - clamped).abs() > 1e-3 || prev_follow != devtools.console_follow_tail
+    } else if owner_key == unbound_devtools::devtools_perf_scroll_key() {
+        let changed = (devtools.perf_scroll_y - clamped).abs() > 1e-3;
+        devtools.perf_scroll_y = clamped;
+        changed
+    } else if owner_key == unbound_devtools::devtools_vram_list_scroll_key() {
+        let changed = (devtools.vram.list_scroll.offset().y - clamped).abs() > 1e-3;
+        devtools
+            .vram
+            .list_scroll
+            .set_offset_unclamped(Vec2::new(0.0, clamped));
+        changed
+    } else if owner_key == unbound_devtools::devtools_vram_props_scroll_key() {
+        let changed = (devtools.vram.props_scroll.offset().y - clamped).abs() > 1e-3;
+        devtools
+            .vram
+            .props_scroll
+            .set_offset_unclamped(Vec2::new(0.0, clamped));
+        changed
+    } else {
+        false
+    }
+}
+
 /// 基于指定面板布局对 [`unbound_devtools::DevToolsState`] 的树区或详情区执行滚轮滚动；
 /// 返回 `true` 表示指针落于面板内且事件已被消费。
+#[cfg(test)]
 fn apply_devtools_wheel_to_state(
     devtools: &mut unbound_devtools::DevToolsState,
     pos: Vec2,
@@ -3436,6 +3673,28 @@ fn apply_devtools_wheel_to_state(
     layout: unbound_devtools::DevToolsPanelLayout,
     tree_content_height: f32,
     detail_content_height: f32,
+) -> bool {
+    apply_devtools_wheel_to_state_with_areas(
+        devtools,
+        pos,
+        delta,
+        layout,
+        tree_content_height,
+        detail_content_height,
+        &[],
+    )
+}
+
+/// 基于最近一帧发射的统一 `scroll_areas`（为空时按布局真源回退）执行 6 区滚轮滚动；
+/// 返回 `true` 表示指针落于面板内且事件已被消费。
+fn apply_devtools_wheel_to_state_with_areas(
+    devtools: &mut unbound_devtools::DevToolsState,
+    pos: Vec2,
+    delta: Vec2,
+    layout: unbound_devtools::DevToolsPanelLayout,
+    tree_content_height: f32,
+    detail_content_height: f32,
+    scroll_areas: &[unbound_widgets::scroll::ScrollableArea],
 ) -> bool {
     if !layout.panel_rect.contains_point(pos) {
         return false;
@@ -3445,52 +3704,100 @@ fn apply_devtools_wheel_to_state(
     if !step_y.is_finite() {
         return true;
     }
-    if devtools.active_panel == unbound_devtools::DevToolsPanel::Console {
-        if layout.detail_rect.contains_point(pos) {
-            let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);
-            let cur_y = if devtools.console_follow_tail {
-                max_scroll
-            } else {
-                devtools.console_scroll.offset().y.clamp(0.0, max_scroll)
-            };
-            let next_y = (cur_y + step_y).clamp(0.0, max_scroll);
-            devtools
-                .console_scroll
-                .set_offset_unclamped(Vec2::new(0.0, next_y));
-            if step_y < 0.0 {
-                devtools.console_follow_tail = false;
-            } else if (max_scroll - next_y) <= 4.0 {
-                devtools.console_follow_tail = true;
-            }
+
+    // 1. 优先消费最近一帧面板发射产出的统一 `scroll_areas` 真源（精准匹配 list_viewport / props_body_rect）。
+    if let Some(area) = scroll_areas
+        .iter()
+        .rev()
+        .find(|a| a.viewport.contains_point(pos))
+    {
+        let max_scroll = area.to_scroll_view_desc().max_offset().y;
+        if let Some(cur_y) = devtools_scroll_offset_y(devtools, area.id, max_scroll) {
+            let _ = set_devtools_scroll_offset_y(
+                devtools,
+                area.id,
+                cur_y + step_y,
+                max_scroll,
+                Some(step_y),
+            );
+            return true;
         }
-        return true;
     }
+
+    // 2. VRAM 面板特殊区处理：表头/属性标题条内滚轮仍路由至对应列表/属性区，预览画布区执行缩放。
     if devtools.active_panel == unbound_devtools::DevToolsPanel::Vram {
         let props_rect = unbound_devtools::vram_props_area_rect(&layout);
+        let props_body = unbound_devtools::vram_props_body_rect(&layout);
         if layout.tree_rect.contains_point(pos) {
-            let area = devtools.vram_list_scrollable_area(
+            let max_scroll = scroll_areas
+                .iter()
+                .find(|a| a.id == unbound_devtools::devtools_vram_list_scroll_key())
+                .map(|a| a.to_scroll_view_desc().max_offset().y)
+                .unwrap_or_else(|| {
+                    let header_h =
+                        if devtools.vram.view_mode == unbound_devtools::VramViewMode::List {
+                            22.0
+                        } else {
+                            0.0
+                        };
+                    let list_vp = Rect::new(
+                        layout.tree_rect.origin.x,
+                        layout.tree_rect.origin.y + header_h,
+                        layout.tree_rect.size.x,
+                        (layout.tree_rect.size.y - header_h).max(0.0),
+                    );
+                    devtools
+                        .vram_list_scrollable_area(
+                            unbound_devtools::devtools_vram_list_scroll_key(),
+                            list_vp,
+                            tree_content_height,
+                        )
+                        .to_scroll_view_desc()
+                        .max_offset()
+                        .y
+                });
+            if let Some(cur_y) = devtools_scroll_offset_y(
+                devtools,
                 unbound_devtools::devtools_vram_list_scroll_key(),
-                layout.tree_rect,
-                tree_content_height,
-            );
-            let desc = area.to_scroll_view_desc();
-            let before = devtools.vram.list_scroll.offset();
-            devtools
-                .vram
-                .list_scroll
-                .jump_to(&desc, before + Vec2::new(0.0, step_y));
+                max_scroll,
+            ) {
+                let _ = set_devtools_scroll_offset_y(
+                    devtools,
+                    unbound_devtools::devtools_vram_list_scroll_key(),
+                    cur_y + step_y,
+                    max_scroll,
+                    Some(step_y),
+                );
+            }
         } else if props_rect.contains_point(pos) {
-            let area = devtools.vram_props_scrollable_area(
+            let max_scroll = scroll_areas
+                .iter()
+                .find(|a| a.id == unbound_devtools::devtools_vram_props_scroll_key())
+                .map(|a| a.to_scroll_view_desc().max_offset().y)
+                .unwrap_or_else(|| {
+                    devtools
+                        .vram_props_scrollable_area(
+                            unbound_devtools::devtools_vram_props_scroll_key(),
+                            props_body,
+                            detail_content_height,
+                        )
+                        .to_scroll_view_desc()
+                        .max_offset()
+                        .y
+                });
+            if let Some(cur_y) = devtools_scroll_offset_y(
+                devtools,
                 unbound_devtools::devtools_vram_props_scroll_key(),
-                props_rect,
-                detail_content_height,
-            );
-            let desc = area.to_scroll_view_desc();
-            let before = devtools.vram.props_scroll.offset();
-            devtools
-                .vram
-                .props_scroll
-                .jump_to(&desc, before + Vec2::new(0.0, step_y));
+                max_scroll,
+            ) {
+                let _ = set_devtools_scroll_offset_y(
+                    devtools,
+                    unbound_devtools::devtools_vram_props_scroll_key(),
+                    cur_y + step_y,
+                    max_scroll,
+                    Some(step_y),
+                );
+            }
         } else if layout.detail_rect.contains_point(pos) {
             let preview_h = (layout.detail_rect.size.y - props_rect.size.y).max(1.0);
             let canvas_center = Vec2::new(
@@ -3510,40 +3817,92 @@ fn apply_devtools_wheel_to_state(
         }
         return true;
     }
+
+    // 3. 无 `scroll_areas` 缓存时的布局回退（如单元测试直接调用 `apply_devtools_wheel_to_state`）。
+    if devtools.active_panel == unbound_devtools::DevToolsPanel::Console {
+        if layout.detail_rect.contains_point(pos) {
+            let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);
+            if let Some(cur_y) = devtools_scroll_offset_y(
+                devtools,
+                unbound_devtools::devtools_console_scroll_key(),
+                max_scroll,
+            ) {
+                let _ = set_devtools_scroll_offset_y(
+                    devtools,
+                    unbound_devtools::devtools_console_scroll_key(),
+                    cur_y + step_y,
+                    max_scroll,
+                    Some(step_y),
+                );
+            }
+        }
+        return true;
+    }
     if devtools.active_panel == unbound_devtools::DevToolsPanel::Performance {
         if layout.detail_rect.contains_point(pos) {
             let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);
-            let cur = if devtools.perf_scroll_y.is_finite() {
-                devtools.perf_scroll_y
-            } else {
-                0.0
-            };
-            devtools.perf_scroll_y = (cur + step_y).clamp(0.0, max_scroll);
+            if let Some(cur_y) = devtools_scroll_offset_y(
+                devtools,
+                unbound_devtools::devtools_perf_scroll_key(),
+                max_scroll,
+            ) {
+                let _ = set_devtools_scroll_offset_y(
+                    devtools,
+                    unbound_devtools::devtools_perf_scroll_key(),
+                    cur_y + step_y,
+                    max_scroll,
+                    Some(step_y),
+                );
+            }
         }
         return true;
     }
     if layout.tree_rect.contains_point(pos) {
-        let area = devtools.tree_scrollable_area(
+        let max_scroll = devtools
+            .tree_scrollable_area(
+                unbound_devtools::devtools_tree_scroll_key(),
+                layout.tree_rect,
+                tree_content_height,
+            )
+            .to_scroll_view_desc()
+            .max_offset()
+            .y;
+        if let Some(cur_y) = devtools_scroll_offset_y(
+            devtools,
             unbound_devtools::devtools_tree_scroll_key(),
-            layout.tree_rect,
-            tree_content_height,
-        );
-        let desc = area.to_scroll_view_desc();
-        let before = devtools.tree_scroll.offset();
-        devtools
-            .tree_scroll
-            .jump_to(&desc, before + Vec2::new(0.0, step_y));
+            max_scroll,
+        ) {
+            let _ = set_devtools_scroll_offset_y(
+                devtools,
+                unbound_devtools::devtools_tree_scroll_key(),
+                cur_y + step_y,
+                max_scroll,
+                Some(step_y),
+            );
+        }
     } else if layout.detail_rect.contains_point(pos) {
-        let area = devtools.detail_scrollable_area(
+        let max_scroll = devtools
+            .detail_scrollable_area(
+                unbound_devtools::devtools_detail_scroll_key(),
+                layout.detail_rect,
+                detail_content_height,
+            )
+            .to_scroll_view_desc()
+            .max_offset()
+            .y;
+        if let Some(cur_y) = devtools_scroll_offset_y(
+            devtools,
             unbound_devtools::devtools_detail_scroll_key(),
-            layout.detail_rect,
-            detail_content_height,
-        );
-        let desc = area.to_scroll_view_desc();
-        let before = devtools.detail_scroll.offset();
-        devtools
-            .detail_scroll
-            .jump_to(&desc, before + Vec2::new(0.0, step_y));
+            max_scroll,
+        ) {
+            let _ = set_devtools_scroll_offset_y(
+                devtools,
+                unbound_devtools::devtools_detail_scroll_key(),
+                cur_y + step_y,
+                max_scroll,
+                Some(step_y),
+            );
+        }
     }
     true
 }
@@ -3591,8 +3950,11 @@ mod tests {
     use unbound_math::{Rect, Vec2};
     use unbound_platform::PlatformKey;
 
+    use unbound_gpu::{GpuClipNode, GpuPrimitiveInstance, ManagedExternalTextureDesc};
+
     use super::{
-        apply_devtools_wheel_to_state, translate_platform_key_for_devtools,
+        apply_devtools_wheel_to_state, apply_devtools_wheel_to_state_with_areas,
+        merge_devtools_panel_output, translate_platform_key_for_devtools,
         update_text_selection_drag_state,
     };
     use crate::AppKey;
@@ -3792,5 +4154,170 @@ mod tests {
             })
         );
         assert!(state.last_span_click.is_none());
+    }
+
+    #[test]
+    fn single_channel_r8_format_rejects_rgba8_and_accepts_r8() {
+        assert!(unbound_gpu::vram_format_is_single_channel_r8("R8_UNORM"));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8(
+            "VK_FORMAT_R8_UNORM"
+        ));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8("R8_SRGB"));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8("r8_unorm"));
+        assert!(unbound_gpu::vram_format_is_single_channel_r8("R8"));
+        assert!(!unbound_gpu::vram_format_is_single_channel_r8(
+            "R8G8B8A8_UNORM"
+        ));
+        assert!(!unbound_gpu::vram_format_is_single_channel_r8(
+            "VK_FORMAT_R8G8B8A8_SRGB"
+        ));
+        assert!(!unbound_gpu::vram_format_is_single_channel_r8("R8G8_UNORM"));
+        assert!(!unbound_gpu::vram_format_is_single_channel_r8(
+            "B8G8R8A8_UNORM"
+        ));
+    }
+
+    #[test]
+    fn merge_devtools_panel_output_relocates_image_payloads_clips_overlays_and_scroll_areas() {
+        let mut out = unbound_widgets::WidgetOutput::default();
+        // 插入一个 Image 图元与 1 条载荷，模拟显存预览/棋盘格载荷重定位。
+        let mut img_prim = GpuPrimitiveInstance::default();
+        img_prim.prim_type_and_flags =
+            (img_prim.prim_type_and_flags & 0xFFFF_0000) | (unbound_gpu::PrimType::Image as u32);
+        img_prim.extra_payload_idx = 0;
+        img_prim.clip_idx = 0;
+        out.primitives.push(img_prim);
+        out.payloads.push(unbound_gpu::GpuPayload::default());
+        out.clips
+            .push(GpuClipNode::from_aabb([0.0, 0.0, 100.0, 100.0]));
+
+        // 插入一个浮层（带自有 Image 图元与载荷）。
+        let mut ov_prim = GpuPrimitiveInstance::default();
+        ov_prim.prim_type_and_flags =
+            (ov_prim.prim_type_and_flags & 0xFFFF_0000) | (unbound_gpu::PrimType::Image as u32);
+        ov_prim.extra_payload_idx = 0;
+        let mut ov = unbound_widgets::OverlaySurface::default();
+        ov.primitives.push(ov_prim);
+        ov.payloads.push(unbound_gpu::GpuPayload::default());
+        out.overlays.push(ov);
+
+        let area = unbound_widgets::scroll::ScrollableArea::vertical(
+            unbound_devtools::devtools_vram_list_scroll_key(),
+            Rect::new(0.0, 22.0, 300.0, 178.0),
+            600.0,
+            unbound_widgets::scroll::ScrollPersistence::Ephemeral,
+        );
+        out.scroll_areas.push(area.clone());
+
+        let panel_out = unbound_devtools::DevToolsPanelOutput {
+            output: out,
+            layout: unbound_devtools::DevToolsPanelLayout::default(),
+            tree_clip_rect: Rect::ZERO,
+            detail_clip_rect: Rect::ZERO,
+            tree_primitive_range: 0..0,
+            detail_primitive_range: 0..0,
+            tree_content_height: 600.0,
+            detail_content_height: 0.0,
+            selectable_spans: Vec::new(),
+            context_menu_rect: Rect::ZERO,
+            context_menu_item_rects: Vec::new(),
+            vram_preview_binding: None,
+            vram_preview_primitive_index: Some(0),
+        };
+
+        let mut dst_prims = vec![GpuPrimitiveInstance::default(); 2];
+        let mut dst_payloads = vec![unbound_gpu::GpuPayload::default(); 5];
+        let mut dst_clips = vec![GpuClipNode::from_aabb([0.0, 0.0, 10.0, 10.0]); 3];
+        let mut dst_regions = Vec::new();
+
+        let merged = merge_devtools_panel_output(
+            panel_out,
+            &mut dst_prims,
+            &mut dst_payloads,
+            &mut dst_clips,
+            &mut dst_regions,
+        );
+
+        assert_eq!(merged.vram_preview_primitive_index, Some(2));
+        assert_eq!(dst_prims.len(), 4);
+        assert_eq!(dst_prims[2].extra_payload_idx, 5);
+        assert_eq!(dst_prims[2].clip_idx, 3);
+        assert_eq!(dst_prims[3].extra_payload_idx, 6);
+        assert_eq!(merged.scroll_areas.len(), 1);
+        assert_eq!(merged.scroll_areas[0].id, area.id);
+        assert_eq!(
+            merged.scroll_areas[0].persistence,
+            unbound_widgets::scroll::ScrollPersistence::Ephemeral
+        );
+    }
+
+    #[test]
+    fn vram_list_wheel_uses_list_viewport_and_props_uses_body_rect() {
+        let mut dt = unbound_devtools::DevToolsState::new();
+        dt.open = true;
+        dt.active_panel = unbound_devtools::DevToolsPanel::Vram;
+        dt.vram.view_mode = unbound_devtools::VramViewMode::List;
+        let layout = unbound_devtools::compute_panel_layout(&dt, Vec2::new(1200.0, 800.0));
+
+        // 内容高度刚好超过减去 22px 表头后的 list_viewport 10px，但小于完整 tree_rect.size.y。
+        let list_vp_h = (layout.tree_rect.size.y - 22.0).max(1.0);
+        let list_area = dt.vram_list_scrollable_area(
+            unbound_devtools::devtools_vram_list_scroll_key(),
+            Rect::new(
+                layout.tree_rect.origin.x,
+                layout.tree_rect.origin.y + 22.0,
+                layout.tree_rect.size.x,
+                list_vp_h,
+            ),
+            list_vp_h + 10.0,
+        );
+        let props_body = unbound_devtools::vram_props_body_rect(&layout);
+        let props_area = dt.vram_props_scrollable_area(
+            unbound_devtools::devtools_vram_props_scroll_key(),
+            props_body,
+            props_body.size.y + 20.0,
+        );
+        let areas = vec![list_area, props_area];
+
+        let list_pos = Vec2::new(
+            layout.tree_rect.origin.x + 20.0,
+            layout.tree_rect.origin.y + 40.0,
+        );
+        assert!(apply_devtools_wheel_to_state_with_areas(
+            &mut dt,
+            list_pos,
+            Vec2::new(0.0, -1.0),
+            layout,
+            list_vp_h + 10.0,
+            props_body.size.y + 20.0,
+            &areas,
+        ));
+        assert!(
+            (dt.vram.list_scroll.offset().y - 10.0).abs() < 1e-3,
+            "vram list must scroll full 10px overflow past 22px header"
+        );
+
+        let props_pos = Vec2::new(props_body.origin.x + 20.0, props_body.origin.y + 16.0);
+        assert!(apply_devtools_wheel_to_state_with_areas(
+            &mut dt,
+            props_pos,
+            Vec2::new(0.0, -1.0),
+            layout,
+            list_vp_h + 10.0,
+            props_body.size.y + 20.0,
+            &areas,
+        ));
+        assert!(
+            (dt.vram.props_scroll.offset().y - 20.0).abs() < 1e-3,
+            "vram props must scroll full 20px overflow using body_rect"
+        );
+    }
+
+    #[test]
+    fn upload_external_texture_labeled_sets_debug_label() {
+        let mut hub = crate::assets::AssetHub::new();
+        let desc = ManagedExternalTextureDesc::new(2, 2, true);
+        let handle = hub.upload_external_texture_labeled("Hero Banner", desc, vec![255; 16]);
+        assert_eq!(hub.external_texture_label(handle), Some("Hero Banner"));
     }
 }
