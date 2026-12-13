@@ -907,6 +907,8 @@ impl<A: Application> WindowContext<A> {
 
     pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
         self.drag_proxy_bound_snapshot = None;
+        self.splash_icon_light_slot = None;
+        self.splash_icon_dark_slot = None;
         self.external_gpu_slots.clear();
         self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
         self.bc7_fallback_pages.clear();
@@ -1039,6 +1041,12 @@ pub type WindowCreatedHook = Box<dyn FnMut(WindowId, &NativeWindow) + 'static>;
 /// 并需要触发视图失效与下一帧唤醒。
 pub type BeforeRenderHook<A> = Box<dyn FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static>;
 
+/// 共享 GPU 发生设备丢失并即将销毁旧 `VkDevice` 前执行的可选宿主预清理钩子。
+///
+/// 应用层可在此回调中主动释放所有外部持有的共享 [`Arc<Gpu>`] 派生资源（如 3D 视口、
+/// 视频管线或后台渲染任务引用），确保框架随后调用 `Arc::try_unwrap` 时强引用计数归 `1`。
+pub type BeforeGpuRecoveryHook = Box<dyn FnMut() + 'static>;
+
 /// 多窗口运行器配置。
 pub struct MultiWindowConfig<A: Application> {
     /// 主窗口初始配置。
@@ -1047,6 +1055,8 @@ pub struct MultiWindowConfig<A: Application> {
     pub on_window_created: Option<WindowCreatedHook>,
     /// 每扇窗口每帧渲染前的可选回调钩子（用于外部纹理上传与帧前资产同步）。
     pub on_before_render: Option<BeforeRenderHook<A>>,
+    /// 共享 GPU 发生设备丢失、销毁旧设备前的可选预清理钩子。
+    pub on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
     /// 可选的浅/深双态应用图标（未提供时自动使用框架默认双态图标）。
     pub app_icon: Option<crate::icon::AppIcon>,
     /// 主窗口单窗口同宿启动画面配置（默认关闭以保持既有调用方零变化；开启后自动零白屏冷启动）。
@@ -1083,6 +1093,7 @@ impl<A: Application> MultiWindowConfig<A> {
             primary_config,
             on_window_created: None,
             on_before_render: None,
+            on_before_gpu_recovery: None,
             app_icon: None,
             splash: crate::splash::SplashConfig::disabled(),
             startup_handle: None,
@@ -1115,6 +1126,13 @@ impl<A: Application> MultiWindowConfig<A> {
         hook: impl FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static,
     ) -> Self {
         self.on_before_render = Some(Box::new(hook));
+        self
+    }
+
+    /// 绑定共享 GPU 设备丢失前的预清理回调钩子（用于在销毁旧设备前释放应用层持有的共享 GPU 引用）。
+    #[must_use]
+    pub fn with_on_before_gpu_recovery(mut self, hook: impl FnMut() + 'static) -> Self {
+        self.on_before_gpu_recovery = Some(Box::new(hook));
         self
     }
 
@@ -1391,6 +1409,7 @@ pub struct MultiWindowCoordinator<A: Application> {
     factory: Box<dyn MultiWindowFactory<A>>,
     on_window_created: Option<WindowCreatedHook>,
     pub(crate) on_before_render: Option<BeforeRenderHook<A>>,
+    pub(crate) on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
     app_icon: crate::icon::AppIcon,
     primary_splash: crate::splash::SplashConfig,
     primary_startup_handle: Option<crate::splash::StartupHandle>,
@@ -1481,7 +1500,9 @@ pub struct MultiWindowCoordinator<A: Application> {
     pending_devtools_creations: VecDeque<WindowId>,
     /// 多窗共享 GPU 设备丢失恢复熔断器（ADR-0069）。
     gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker,
-    /// 一旦在存在活跃视频表面时发生 `DeviceLost`，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
+    /// 共享 GPU 恢复是否已触发不可恢复熔断（置位后严禁再调用 `vkCreateDevice`）。
+    gpu_recovery_aborted: bool,
+    /// 一旦发生共享 GPU 设备丢失，后续恢复会话强制降级视频上传为安全的 Tier 2 `AsyncStaging`。
     video_zero_copy_demoted: bool,
     /// 上次触发全局资源协调器空闲回收的单调时钟时刻（每秒低频轮询一次）。
     last_resource_reclaim_tick: Instant,
@@ -1552,6 +1573,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             factory: Box::new(factory),
             on_window_created: None,
             on_before_render: None,
+            on_before_gpu_recovery: None,
             app_icon: crate::icon::AppIcon::framework_default(),
             primary_splash: crate::splash::SplashConfig::disabled(),
             primary_startup_handle: None,
@@ -1603,6 +1625,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             devtools_window_to_target: FxHashMap::default(),
             pending_devtools_creations: VecDeque::new(),
             gpu_recovery_breaker: crate::crash::GpuRecoveryBreaker::default(),
+            gpu_recovery_aborted: false,
             video_zero_copy_demoted: false,
             last_resource_reclaim_tick: Instant::now(),
         }
@@ -1634,6 +1657,18 @@ impl<A: Application> MultiWindowCoordinator<A> {
         hook: impl FnMut(WindowId, &mut AppRuntime<A>) -> DirtyFlags + 'static,
     ) {
         self.on_before_render = Some(Box::new(hook));
+    }
+
+    /// 绑定共享 GPU 设备丢失前的预清理回调钩子。
+    #[must_use]
+    pub fn with_on_before_gpu_recovery(mut self, hook: impl FnMut() + 'static) -> Self {
+        self.on_before_gpu_recovery = Some(Box::new(hook));
+        self
+    }
+
+    /// 运行期替换共享 GPU 设备丢失前的预清理回调钩子。
+    pub fn set_on_before_gpu_recovery(&mut self, hook: impl FnMut() + 'static) {
+        self.on_before_gpu_recovery = Some(Box::new(hook));
     }
 
     /// 覆盖多窗口控制面网关启动配置。
@@ -5118,6 +5153,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         state: &mut PlatformState,
         window: &NativeWindow,
     ) -> Result<(), String> {
+        if self.gpu_recovery_aborted {
+            return Err(
+                "shared GPU recovery was aborted by circuit breaker; refusing vkCreateDevice"
+                    .to_string(),
+            );
+        }
         let id = platform_window_id(window);
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
@@ -5126,24 +5167,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
             Arc::clone(existing)
         } else {
             let instance_extensions = window_instance_extensions(window)?;
-            let gpu_config = GpuConfig {
-                app_name: "Unbound App (Recovered)".to_string(),
+            let gpu_config = conservative_recovery_gpu_config(
                 instance_extensions,
-                device_extensions: vec![
-                    "VK_KHR_swapchain".to_string(),
-                    "VK_EXT_swapchain_maintenance1".to_string(),
-                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                    "VK_KHR_present_wait".to_string(),
-                    "VK_KHR_dynamic_rendering".to_string(),
-                    "VK_KHR_synchronization2".to_string(),
-                ],
-                pipeline_cache_path: self.pipeline_cache_path.clone(),
-                ..Default::default()
-            };
-            let (gpu, _attempts) =
-                recover_with(RecoveryPolicy::default(), || Gpu::new(gpu_config.clone()))
-                    .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
+                self.pipeline_cache_path.clone(),
+            );
+            let (gpu, _attempts) = recover_with(conservative_recovery_policy(), || {
+                Gpu::new(gpu_config.clone())
+            })
+            .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
             let shared = Arc::new(gpu);
             self.shared_gpu = Some(Arc::clone(&shared));
             shared
@@ -5245,13 +5276,24 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Ok(())
     }
 
-    /// 共享设备丢失时清理全部窗口的失效 Vulkan 资源并重建当前窗口设备，其余窗口在下次重绘时惰性重绑（ADR-0069）。
-    fn recover_shared_gpu(
-        &mut self,
-        state: &mut PlatformState,
-        window: &NativeWindow,
-    ) -> Result<(), String> {
-        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_device_lost");
+    /// 在共享 GPU 设备丢失恢复前全量清理所有框架侧 `Arc<Gpu>` 持有者并调用应用预清理钩子。
+    ///
+    /// 返回清理前后的 `Arc::strong_count(&shared_gpu)` 快照，供诊断日志与零叠建准入判定使用。
+    pub(crate) fn cleanup_all_shared_gpu_holders(&mut self) -> (usize, usize) {
+        let strong_before = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
+        eprintln!(
+            "[unbound-app] Shared GPU recovery cleanup starting (strong_count_before={strong_before})."
+        );
+
+        self.devtools_window_to_target.clear();
+        self.pending_devtools_creations.clear();
+        for (_, mut surf) in self.devtools_windows.drain() {
+            surf.wait_all_in_flight_and_unbind_preview();
+            let dt_wid = surf.window_id();
+            surf.destroy();
+            self.pending_window_close_requests.push(dt_wid);
+        }
+
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
@@ -5264,9 +5306,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.tray_menu_shown = false;
         self.tray_menu_last_rect = None;
         self.tray_menu_dirty = false;
+        self.tray_menu_last_surface_ctx = None;
+
         self.active_drag_proxy_shared_snapshot = None;
         self.active_drag_proxy_source_snapshot = None;
         self.active_drag_composite = None;
+        self.active_drag_proxy_content = None;
 
         for slot in self.registry.iter_mut() {
             let ctx = &mut slot.context;
@@ -5283,19 +5328,72 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     surface.destroy(&renderer.gpu);
                 }
                 renderer.destroy();
+            } else if let Some(shared_gpu) = &self.shared_gpu {
+                if let Some(swapchain) = swapchain {
+                    swapchain.destroy(shared_gpu);
+                }
+                if let Some(surface) = surface {
+                    surface.destroy(shared_gpu);
+                }
             }
         }
 
-        if let Some(gpu) = self.shared_gpu.take() {
-            gpu.wait_idle();
-            if let Ok(owned) = Arc::try_unwrap(gpu) {
+        if let Some(hook) = self.on_before_gpu_recovery.as_mut() {
+            hook();
+        }
+
+        let strong_after = self.shared_gpu.as_ref().map_or(0, Arc::strong_count);
+        eprintln!(
+            "[unbound-app] Shared GPU recovery cleanup finished (strong_count_before={strong_before}, strong_count_after={strong_after})."
+        );
+        (strong_before, strong_after)
+    }
+
+    /// 共享设备丢失时清理全部窗口与附加表面的失效 Vulkan 资源，通过准入熔断后以保守配置重建当前窗口设备，
+    /// 其余窗口在下次重绘时惰性重绑（ADR-0069）。
+    fn recover_shared_gpu(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+    ) -> Result<(), SharedGpuRecoveryError> {
+        let _heartbeat_guard =
+            unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
+        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_device_lost");
+
+        // 无论是否存在活跃视频表面，共享设备恢复后一律强制降级视频零拷贝上传为异步 staging。
+        self.video_zero_copy_demoted = true;
+
+        let (strong_before, strong_after) = self.cleanup_all_shared_gpu_holders();
+        let rtss_loaded = detect_rtss_vulkan_layer_loaded();
+        if rtss_loaded {
+            eprintln!(
+                "[unbound-app] Detected {RTSS_VULKAN_LAYER_MODULE} during GPU recovery (strong_count_before={strong_before}, strong_count_after={strong_after}); aborting vkCreateDevice."
+            );
+            crate::crash::record_breadcrumb(0, "gpu_recovery", "abort_rtss_layer_conflict");
+        }
+
+        let old_gpu = self.shared_gpu.take();
+        let result = run_gpu_recovery_gate(
+            old_gpu,
+            rtss_loaded,
+            |owned| {
+                owned.wait_idle();
                 owned.destroy();
-            }
-        }
+            },
+            || self.reattach_window_gpu_resources(state, window),
+        );
 
-        self.reattach_window_gpu_resources(state, window)?;
-        crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_recovered");
-        Ok(())
+        match &result {
+            Ok(()) => {
+                crate::crash::record_breadcrumb(0, "gpu_recovery", "multi_window_recovered");
+            }
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { .. }) => {
+                self.gpu_recovery_aborted = true;
+                crate::crash::record_breadcrumb(0, "gpu_recovery", "circuit_breaker_aborted");
+            }
+            Err(SharedGpuRecoveryError::RecoverableFailed(_)) => {}
+        }
+        result
     }
 
     fn attach_window_gpu(
@@ -6477,6 +6575,195 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
         }
         self.release_shared_gpu();
     }
+}
+
+/// Windows 上已知会与 NVIDIA 驱动在二次 `vkCreateDevice` 时产生死锁的隐式层模块名。
+pub(crate) const RTSS_VULKAN_LAYER_MODULE: &str = "RTSSVkLayer64.dll";
+
+/// 共享 GPU 设备丢失后的恢复准入决策。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GpuRecoveryAdmission {
+    /// 未检测到冲突隐式层且旧设备无外部强引用残留，允许执行单次保守重建。
+    AllowConservativeRebuild,
+    /// 检测到 `RTSSVkLayer64.dll` 注入，严禁调用 `vkCreateDevice`，立即安全熔断。
+    AbortRtssLayerConflict,
+    /// 清理全部已知持有者后共享 `Arc<Gpu>` 仍残留外部强引用，严禁叠建新设备，立即安全熔断。
+    AbortResidualStrongRefs {
+        /// 清理后仍残留的 `Arc::strong_count`（必然 `> 1`）。
+        remaining_strong_count: usize,
+    },
+}
+
+/// 共享 GPU 恢复失败的分类错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SharedGpuRecoveryError {
+    /// 命中零叠建或 RTSS 冲突硬熔断，必须立即终止恢复流程并上报不可恢复故障。
+    UnrecoverableCircuitBreaker { summary: String, detail: String },
+    /// 合法重建阶段发生错误，交由外层熔断器按连续失败计数处理。
+    RecoverableFailed(String),
+}
+
+/// 基于 RTSS 隐式层探测状态与清理后的 `Arc::strong_count`，判定是否允许调用 `vkCreateDevice`。
+#[must_use]
+pub(crate) const fn evaluate_gpu_recovery_admission(
+    rtss_layer_loaded: bool,
+    remaining_strong_count: usize,
+) -> GpuRecoveryAdmission {
+    if rtss_layer_loaded {
+        return GpuRecoveryAdmission::AbortRtssLayerConflict;
+    }
+    if remaining_strong_count > 1 {
+        return GpuRecoveryAdmission::AbortResidualStrongRefs {
+            remaining_strong_count,
+        };
+    }
+    GpuRecoveryAdmission::AllowConservativeRebuild
+}
+
+/// 返回非 RTSS 场景保守单次重建使用的重试策略（`max_attempts = 1`）。
+#[must_use]
+pub(crate) const fn conservative_recovery_policy() -> RecoveryPolicy {
+    RecoveryPolicy {
+        max_attempts: 1,
+        backoff_ms: 0,
+    }
+}
+
+/// 构造设备丢失保守恢复用的 [`GpuConfig`]，显式剥离全部 4 项非必需呈现扩展。
+#[must_use]
+pub(crate) fn conservative_recovery_gpu_config(
+    instance_extensions: Vec<String>,
+    pipeline_cache_path: Option<std::path::PathBuf>,
+) -> GpuConfig {
+    GpuConfig {
+        app_name: "Unbound App (Recovered)".to_string(),
+        instance_extensions,
+        device_extensions: vec![
+            "VK_KHR_swapchain".to_string(),
+            "VK_EXT_swapchain_maintenance1".to_string(),
+            "VK_KHR_present_mode_fifo_latest_ready".to_string(),
+            "VK_EXT_present_mode_fifo_latest_ready".to_string(),
+            "VK_KHR_present_wait".to_string(),
+            "VK_KHR_dynamic_rendering".to_string(),
+            "VK_KHR_synchronization2".to_string(),
+        ],
+        pipeline_cache_path,
+        ..Default::default()
+    }
+    .without_optional_present_extensions()
+}
+
+/// Windows 下通过 `GetModuleHandleW("RTSSVkLayer64.dll")` 探测进程是否被注入 RTSS Vulkan 隐式层。
+#[cfg(windows)]
+#[must_use]
+pub(crate) fn detect_rtss_vulkan_layer_loaded() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut core::ffi::c_void;
+    }
+
+    const RTSS_MODULE_UTF16: &[u16] = &[
+        b'R' as u16,
+        b'T' as u16,
+        b'S' as u16,
+        b'S' as u16,
+        b'V' as u16,
+        b'k' as u16,
+        b'L' as u16,
+        b'a' as u16,
+        b'y' as u16,
+        b'e' as u16,
+        b'r' as u16,
+        b'6' as u16,
+        b'4' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+
+    // SAFETY: `RTSS_MODULE_UTF16` 为以 NUL 结尾的静态 UTF-16 字符串；
+    // `GetModuleHandleW` 只读查询当前进程已加载模块表，不改变模块引用计数。
+    let handle = unsafe { GetModuleHandleW(RTSS_MODULE_UTF16.as_ptr()) };
+    !handle.is_null()
+}
+
+/// 非 Windows 平台不存在 `RTSSVkLayer64.dll`，恒返回 `false`。
+#[cfg(not(windows))]
+#[must_use]
+pub(crate) const fn detect_rtss_vulkan_layer_loaded() -> bool {
+    false
+}
+
+/// 执行共享 GPU 恢复准入与旧设备唯一释放门控。
+///
+/// 硬不变量：
+/// - 若 `rtss_layer_loaded` 为 `true`，`rebuild` 调用次数严格为 `0`；
+/// - 若清理后 `Arc::try_unwrap(shared_gpu)` 失败（`strong_count > 1`），`rebuild` 调用次数严格为 `0`；
+/// - 仅在非 RTSS 且旧设备彻底释放后，才调用 `destroy_old` 与 `rebuild`。
+pub(crate) fn run_gpu_recovery_gate<G, T, D, R>(
+    shared_gpu: Option<Arc<G>>,
+    rtss_layer_loaded: bool,
+    mut destroy_old: D,
+    mut rebuild: R,
+) -> Result<T, SharedGpuRecoveryError>
+where
+    D: FnMut(G),
+    R: FnMut() -> Result<T, String>,
+{
+    let remaining_strong_count = shared_gpu.as_ref().map_or(0, Arc::strong_count);
+    match evaluate_gpu_recovery_admission(rtss_layer_loaded, remaining_strong_count) {
+        GpuRecoveryAdmission::AbortRtssLayerConflict => {
+            if let Some(gpu) = shared_gpu
+                && let Ok(owned) = Arc::try_unwrap(gpu)
+            {
+                destroy_old(owned);
+            }
+            return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                summary: format!(
+                    "Unrecoverable GPU device lost with {RTSS_VULKAN_LAYER_MODULE} loaded; refusing vkCreateDevice."
+                ),
+                detail: format!(
+                    "Detected {RTSS_VULKAN_LAYER_MODULE} during VK_ERROR_DEVICE_LOST recovery (strong_count={remaining_strong_count}); aborting rebuild to prevent driver deadlock."
+                ),
+            });
+        }
+        GpuRecoveryAdmission::AbortResidualStrongRefs {
+            remaining_strong_count,
+        } => {
+            drop(shared_gpu);
+            return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                summary: format!(
+                    "Unrecoverable GPU device lost: shared GPU still has {remaining_strong_count} strong references after cleanup."
+                ),
+                detail: format!(
+                    "Arc::try_unwrap(shared_gpu) failed with strong_count={remaining_strong_count}; refusing vkCreateDevice to prevent concurrent VkDevice deadlock."
+                ),
+            });
+        }
+        GpuRecoveryAdmission::AllowConservativeRebuild => {}
+    }
+
+    if let Some(gpu) = shared_gpu {
+        match Arc::try_unwrap(gpu) {
+            Ok(owned) => destroy_old(owned),
+            Err(still_shared) => {
+                let remaining = Arc::strong_count(&still_shared);
+                drop(still_shared);
+                return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                    summary: format!(
+                        "Unrecoverable GPU device lost: shared GPU still has {remaining} strong references after cleanup."
+                    ),
+                    detail: format!(
+                        "Arc::try_unwrap(shared_gpu) failed with strong_count={remaining}; refusing vkCreateDevice to prevent concurrent VkDevice deadlock."
+                    ),
+                });
+            }
+        }
+    }
+
+    rebuild().map_err(SharedGpuRecoveryError::RecoverableFailed)
 }
 
 /// 将多窗上下文节拍器状态同步到平台主循环持有的 `state.pacer`。
@@ -7865,18 +8152,33 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 );
                 return Flow::Exit;
             }
-            if let Err(err) = self.recover_shared_gpu(state, window) {
-                eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
-                if self.gpu_recovery_breaker.record_failure(Instant::now()) {
-                    let failures = self.gpu_recovery_breaker.consecutive_failures();
+            match self.recover_shared_gpu(state, window) {
+                Ok(()) => {}
+                Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
+                    eprintln!("[unbound-app] {summary} ({detail})");
+                    let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
                     let _ = crate::crash::report_runtime_fault(
                         crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
                             consecutive_failures: failures,
                         },
-                        format!("Shared GPU recovery failed after {failures} attempts."),
-                        err,
+                        summary,
+                        detail,
                     );
                     return Flow::Exit;
+                }
+                Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
+                    eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
+                    if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                        let failures = self.gpu_recovery_breaker.consecutive_failures();
+                        let _ = crate::crash::report_runtime_fault(
+                            crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                                consecutive_failures: failures,
+                            },
+                            format!("Shared GPU recovery failed after {failures} attempts."),
+                            err,
+                        );
+                        return Flow::Exit;
+                    }
                 }
             }
             self.flush_deferred_reveal_fallback(id, state, window);
@@ -8443,18 +8745,33 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 );
                 return Flow::Exit;
             }
-            if let Err(err) = self.recover_shared_gpu(state, window) {
-                eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
-                if self.gpu_recovery_breaker.record_failure(Instant::now()) {
-                    let failures = self.gpu_recovery_breaker.consecutive_failures();
+            match self.recover_shared_gpu(state, window) {
+                Ok(()) => {}
+                Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
+                    eprintln!("[unbound-app] {summary} ({detail})");
+                    let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
                     let _ = crate::crash::report_runtime_fault(
                         crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
                             consecutive_failures: failures,
                         },
-                        format!("Shared GPU recovery failed after {failures} attempts."),
-                        err,
+                        summary,
+                        detail,
                     );
                     return Flow::Exit;
+                }
+                Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
+                    eprintln!("[unbound-app] Shared GPU recovery failed: {err}");
+                    if self.gpu_recovery_breaker.record_failure(Instant::now()) {
+                        let failures = self.gpu_recovery_breaker.consecutive_failures();
+                        let _ = crate::crash::report_runtime_fault(
+                            crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                                consecutive_failures: failures,
+                            },
+                            format!("Shared GPU recovery failed after {failures} attempts."),
+                            err,
+                        );
+                        return Flow::Exit;
+                    }
                 }
             }
             return Flow::Continue;
@@ -8624,6 +8941,7 @@ where
     let mut coordinator = MultiWindowCoordinator::new(primary_config.clone(), factory);
     coordinator.on_window_created = config.on_window_created;
     coordinator.on_before_render = config.on_before_render;
+    coordinator.on_before_gpu_recovery = config.on_before_gpu_recovery;
     coordinator.app_icon = resolved_icon;
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
@@ -13362,5 +13680,161 @@ mod tests {
         let cfg =
             MultiWindowConfig::<TaggedApp>::default().with_pipeline_cache_path(custom.clone());
         assert_eq!(cfg.pipeline_cache_path, Some(custom));
+    }
+
+    #[test]
+    fn gpu_recovery_admission_aborts_on_rtss_or_residual_strong_refs() {
+        assert_eq!(
+            evaluate_gpu_recovery_admission(false, 1),
+            GpuRecoveryAdmission::AllowConservativeRebuild
+        );
+        assert_eq!(
+            evaluate_gpu_recovery_admission(false, 0),
+            GpuRecoveryAdmission::AllowConservativeRebuild
+        );
+        assert_eq!(
+            evaluate_gpu_recovery_admission(true, 1),
+            GpuRecoveryAdmission::AbortRtssLayerConflict
+        );
+        assert_eq!(
+            evaluate_gpu_recovery_admission(true, 3),
+            GpuRecoveryAdmission::AbortRtssLayerConflict
+        );
+        assert_eq!(
+            evaluate_gpu_recovery_admission(false, 2),
+            GpuRecoveryAdmission::AbortResidualStrongRefs {
+                remaining_strong_count: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn gpu_recovery_gate_never_invokes_rebuild_when_rtss_loaded_or_refs_remain() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. RTSS 注入态：即便旧设备仅剩唯一引用，也严禁调用 rebuild（vkCreateDevice 次数严格为 0）。
+        let destroyed = AtomicUsize::new(0);
+        let rebuilds = AtomicUsize::new(0);
+        let rtss_res = run_gpu_recovery_gate(
+            Some(Arc::new(42_u32)),
+            true,
+            |_| {
+                destroyed.fetch_add(1, Ordering::SeqCst);
+            },
+            || -> Result<(), String> {
+                rebuilds.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+        assert_eq!(destroyed.load(Ordering::SeqCst), 1);
+        match rtss_res {
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
+                assert!(summary.contains(RTSS_VULKAN_LAYER_MODULE));
+                assert!(detail.contains(RTSS_VULKAN_LAYER_MODULE));
+            }
+            other => panic!("expected RTSS circuit breaker error, got {other:?}"),
+        }
+
+        // 2. 清理后仍残留外部强引用（strong_count == 2）：严禁销毁旧设备，也严禁调用 rebuild。
+        let leaked = Arc::new(99_u32);
+        let held_by_caller = Arc::clone(&leaked);
+        let destroyed_refs = AtomicUsize::new(0);
+        let rebuilds_refs = AtomicUsize::new(0);
+        let refs_res = run_gpu_recovery_gate(
+            Some(leaked),
+            false,
+            |_| {
+                destroyed_refs.fetch_add(1, Ordering::SeqCst);
+            },
+            || -> Result<(), String> {
+                rebuilds_refs.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert_eq!(rebuilds_refs.load(Ordering::SeqCst), 0);
+        assert_eq!(destroyed_refs.load(Ordering::SeqCst), 0);
+        assert_eq!(Arc::strong_count(&held_by_caller), 1);
+        assert!(matches!(
+            refs_res,
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { .. })
+        ));
+        drop(held_by_caller);
+
+        // 3. 非 RTSS 且旧设备唯一引用：先彻底销毁旧设备，再精确执行 1 次保守重建。
+        let events = std::cell::RefCell::new(Vec::new());
+        let ok_res = run_gpu_recovery_gate(
+            Some(Arc::new(7_u32)),
+            false,
+            |old| {
+                events.borrow_mut().push(format!("destroy:{old}"));
+            },
+            || {
+                events.borrow_mut().push("rebuild".to_string());
+                Ok("rebuilt")
+            },
+        );
+        assert_eq!(ok_res, Ok("rebuilt"));
+        assert_eq!(*events.borrow(), vec!["destroy:7", "rebuild"]);
+    }
+
+    #[test]
+    fn conservative_recovery_policy_and_gpu_config_enforce_single_attempt_and_strip_present_exts() {
+        let policy = conservative_recovery_policy();
+        assert_eq!(policy.max_attempts, 1);
+
+        let cfg = conservative_recovery_gpu_config(
+            vec!["VK_KHR_surface".to_string()],
+            Some(std::path::PathBuf::from("cache.bin")),
+        );
+        assert_eq!(
+            cfg.pipeline_cache_path,
+            Some(std::path::PathBuf::from("cache.bin"))
+        );
+        for stripped in unbound_gpu::device::CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS {
+            assert!(
+                !cfg.device_extensions.iter().any(|e| e == stripped),
+                "recovery config must omit {stripped}"
+            );
+        }
+        assert!(
+            cfg.device_extensions
+                .iter()
+                .any(|e| e == "VK_KHR_swapchain")
+        );
+    }
+
+    #[test]
+    fn pre_gpu_recovery_hook_runs_during_cleanup_and_clears_framework_holders() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls_clone = Arc::clone(&hook_calls);
+
+        let cfg =
+            MultiWindowConfig::<TaggedApp>::default().with_on_before_gpu_recovery(move || {
+                hook_calls_clone.fetch_add(1, Ordering::SeqCst);
+            });
+        assert!(cfg.on_before_gpu_recovery.is_some());
+
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |id: WindowId, _: &WindowConfig| TaggedApp {
+                window_id: id,
+                events: Vec::new(),
+            },
+        );
+        coord.on_before_gpu_recovery = cfg.on_before_gpu_recovery;
+        coord.tray_menu_shown = true;
+        coord.tray_menu_dirty = true;
+        coord.pending_devtools_creations.push_back(WindowId(1));
+
+        let (before, after) = coord.cleanup_all_shared_gpu_holders();
+        assert_eq!(before, 0);
+        assert_eq!(after, 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        assert!(!coord.tray_menu_shown);
+        assert!(!coord.tray_menu_dirty);
+        assert!(coord.pending_devtools_creations.is_empty());
     }
 }

@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use unbound_asset::{AssetId, AtlasPageId};
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::data::PassLayer;
-use unbound_gpu::debug::{RecoveryPolicy, is_device_lost, recover_with};
+use unbound_gpu::debug::{is_device_lost, recover_with};
 use unbound_gpu::device::{Gpu, GpuConfig};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
@@ -2113,7 +2113,17 @@ impl<A: Application> WindowedRunner<A> {
             );
             return Flow::Exit;
         }
-        self.recover_gpu(window);
+        if let Err(unrecoverable) = self.recover_gpu(window) {
+            let failures = self.gpu_recovery_breaker.consecutive_failures().max(1);
+            let _ = crate::crash::report_runtime_fault(
+                crate::crash::RuntimeFaultKind::GpuDeviceLostCircuitBreaker {
+                    consecutive_failures: failures,
+                },
+                format!("Unrecoverable GPU device lost: {unrecoverable}"),
+                unrecoverable,
+            );
+            return Flow::Exit;
+        }
         if self.renderer.is_none() && self.gpu_recovery_breaker.record_failure(Instant::now()) {
             let failures = self.gpu_recovery_breaker.consecutive_failures();
             let _ = crate::crash::report_runtime_fault(
@@ -2154,7 +2164,16 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime.request_full_rebuild();
     }
 
-    fn recover_gpu(&mut self, window: &NativeWindow) {
+    fn recover_gpu(&mut self, window: &NativeWindow) -> Result<(), String> {
+        let _heartbeat_guard =
+            unbound_platform::MainLoopHeartbeat::global().enter_gpu_recovery_guard();
+        self.devtools_window_pending = false;
+        if let Some(mut devtools_surface) = self.devtools_window.take() {
+            devtools_surface.wait_all_in_flight_and_unbind_preview();
+            let wid = devtools_surface.window_id();
+            devtools_surface.destroy();
+            self.pending_devtools_close = Some(wid);
+        }
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
         }
@@ -2188,32 +2207,29 @@ impl<A: Application> WindowedRunner<A> {
             renderer.destroy();
         }
 
+        if crate::multi_window::detect_rtss_vulkan_layer_loaded() {
+            let msg = format!(
+                "Detected {} during VK_ERROR_DEVICE_LOST recovery; refusing vkCreateDevice.",
+                crate::multi_window::RTSS_VULKAN_LAYER_MODULE
+            );
+            eprintln!("[unbound-app] {msg}");
+            return Err(msg);
+        }
+
         let instance_extensions = match window_instance_extensions(window) {
             Ok(extensions) => extensions,
             Err(error) => {
                 eprintln!("[unbound-app] GPU recovery cannot continue: {error}");
-                return;
+                return Ok(());
             }
         };
 
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
-        let policy = RecoveryPolicy::default();
+        let policy = crate::multi_window::conservative_recovery_policy();
         let requested_alpha = self.surface_alpha;
-        let device_config = GpuConfig {
-            app_name: "Unbound App (Recovered)".to_string(),
-            instance_extensions,
-            device_extensions: vec![
-                "VK_KHR_swapchain".to_string(),
-                "VK_EXT_swapchain_maintenance1".to_string(),
-                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                "VK_KHR_present_wait".to_string(),
-                "VK_KHR_dynamic_rendering".to_string(),
-                "VK_KHR_synchronization2".to_string(),
-            ],
-            ..Default::default()
-        };
+        let device_config =
+            crate::multi_window::conservative_recovery_gpu_config(instance_extensions, None);
 
         let recovered = recover_with(policy, || {
             let gpu = Gpu::new(device_config.clone())?;
@@ -2265,8 +2281,9 @@ impl<A: Application> WindowedRunner<A> {
         });
 
         match recovered {
-            Ok(((renderer, swapchain, surface, atlases, premultiplied), attempts)) => {
+            Ok(((mut renderer, swapchain, surface, atlases, premultiplied), attempts)) => {
                 eprintln!("[unbound-app] GPU recovered successfully after {attempts} attempt(s).");
+                renderer.demote_video_upload_to_async_staging();
                 let video_tier = renderer.video_upload_capabilities().active_tier;
                 self.runtime
                     .asset_hub_mut()
@@ -2294,6 +2311,7 @@ impl<A: Application> WindowedRunner<A> {
                 eprintln!("[unbound-app] GPU recovery failed: {e:?}");
             }
         }
+        Ok(())
     }
 }
 
