@@ -24,8 +24,8 @@ use unbound_platform::{
 use unbound_widgets::button::emit_button;
 use unbound_widgets::{ButtonDesc, ButtonVariant, DragHudTone, SplitPane};
 use unbound_workspace::{
-    ContentId, LayoutRect, LevelStep, Point2D, SlotId, SnapshotLayoutMetrics,
-    SplitDirection, WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
+    ContentId, LayoutRect, LevelStep, Point2D, SlotId, SnapshotLayoutMetrics, SplitDirection,
+    WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
 };
 
 const SPLIT_KEY: u64 = 40501;
@@ -529,7 +529,9 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
     let primary_id = harness.primary_window_id();
 
     use rustc_hash::FxHashMap;
-    use unbound_workspace::{DragPolicy, LiveTabDragAction, LiveTabDragStartParams, LiveWindowEntry};
+    use unbound_workspace::{
+        DragPolicy, LiveTabDragAction, LiveTabDragStartParams, LiveWindowEntry,
+    };
 
     let (ws_main, main_slots) = make_workspace(primary_id.0, true, &[10, 20, 30]);
     let main_entry = LiveWindowEntry::new(

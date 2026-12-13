@@ -1,5 +1,5 @@
 //! L2 无头多窗与真实指针坐标流集成测试：验证 Issue #382 三阶段 Tab 实时布局预览、
-//! 修饰键与嵌套层级导航、副窗 `0.55` 半透明与 `500ms/12dp` 防抖回靠、
+//! 修饰键与嵌套层级导航、副窗 `1.0` 不透明整窗跟随与即时回靠、
 //! `16ms` 异常中断看门狗全部 8 类回滚、`Alt+Tab` 双分流、降噪抑制与 `reduced_motion` 瞬切。
 
 use std::cell::RefCell;
@@ -513,7 +513,8 @@ fn secondary_window_translucent_debounce_and_single_vs_multi_packaging() {
         .split_group(g, SplitDirection::Down, ContentId::new(90))
         .expect("split secondary");
 
-    let mut shell_main = WorkspaceWindowShell::new(ws_main.clone(), WorkspaceShellConfig::default());
+    let mut shell_main =
+        WorkspaceWindowShell::new(ws_main.clone(), WorkspaceShellConfig::default());
     let mut shell_sec =
         WorkspaceWindowShell::new(ws_sec_single.clone(), WorkspaceShellConfig::default());
     // 唯一真源 resolve_title_bar_drag_mode：单窗均走 OS 原生移动，多窗统一走 100% 不透明整窗停靠拖拽。
@@ -1278,7 +1279,6 @@ fn regression_589_whole_window_drag_self_exclusion_commit_sync_and_geometry_dedu
     );
 }
 
-
 #[test]
 fn workspace_shell_standalone_live_tab_drag_zero_ghost_zero_hud_and_real_scale_factor() {
     use unbound_widgets::workspace_tab_card_node;
@@ -1299,11 +1299,12 @@ fn workspace_shell_standalone_live_tab_drag_zero_ghost_zero_hud_and_real_scale_f
     let group_key = rt.app().shell.borrow().group_node_key(gid);
     let tab0_key = workspace_tab_card_node(group_key, slots[0].raw());
     let tab0_rect = rt
-        .hit_regions()
+        .router()
+        .regions()
         .iter()
         .find(|r| r.node == tab0_key)
         .expect("tab 0 hit region")
-        .rect;
+        .bounds;
     let start = Vec2::new(
         tab0_rect.origin.x + tab0_rect.width() * 0.5,
         tab0_rect.origin.y + tab0_rect.height() * 0.5,
@@ -1329,7 +1330,10 @@ fn workspace_shell_standalone_live_tab_drag_zero_ghost_zero_hud_and_real_scale_f
     rt.pointer_down(Vec2::new(start.x + 140.0, start.y), PointerButton::Right);
     rt.frame(1.0 / 60.0);
     assert!(!coord.lock().unwrap().is_browser_live_tab_drag_active());
-    assert_eq!(rt.app().shell.borrow().workspace().total_leaf_tab_count(), 3);
+    assert_eq!(
+        rt.app().shell.borrow().workspace().total_leaf_tab_count(),
+        3
+    );
     assert!(rt.app().shell.borrow().active_drag_hud().is_none());
 
     // 3. 拖出窗口外自由空间并松手：直通 LiveTabDragSession 拆出真实新窗口快照，零幽灵窗/零 HUD。
@@ -1345,7 +1349,10 @@ fn workspace_shell_standalone_live_tab_drag_zero_ghost_zero_hud_and_real_scale_f
     let detached = rt.app().shell.borrow_mut().drain_detached_live_windows();
     assert_eq!(detached.len(), 1);
     assert_eq!(detached[0].workspace.total_leaf_tab_count(), 1);
-    assert_eq!(rt.app().shell.borrow().workspace().total_leaf_tab_count(), 2);
+    assert_eq!(
+        rt.app().shell.borrow().workspace().total_leaf_tab_count(),
+        2
+    );
     assert!(rt.app().shell.borrow().active_drag_hud().is_none());
 }
 
@@ -1377,11 +1384,12 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
     let group_key = rt_a.app().shell.borrow().group_node_key(gid_a);
     let tab0_key = workspace_tab_card_node(group_key, slots_a[0].raw());
     let tab0_rect = rt_a
-        .hit_regions()
+        .router()
+        .regions()
         .iter()
         .find(|r| r.node == tab0_key)
         .expect("tab 0 hit region")
-        .rect;
+        .bounds;
     let start = Vec2::new(
         tab0_rect.origin.x + tab0_rect.width() * 0.5,
         tab0_rect.origin.y + tab0_rect.height() * 0.5,
@@ -1389,6 +1397,8 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
 
     // 壳层仅上抛 Begin / Update / Commit 指令，不直接自建幽灵窗或 HUD。
     rt_a.pointer_down(start, PointerButton::Left);
+    rt_a.pointer_move(Vec2::new(start.x + 12.0, start.y + 4.0));
+    rt_a.pointer_move(Vec2::new(960.0, 22.0));
     rt_a.pointer_move(Vec2::new(980.0, 22.0));
     rt_a.pointer_up(Vec2::new(980.0, 22.0), PointerButton::Left);
     rt_a.frame(1.0 / 60.0);
@@ -1439,11 +1449,11 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
                 scale_factor,
                 ..
             } => {
-                let entry_a =
-                    rt_a.app()
-                        .shell
-                        .borrow()
-                        .build_live_window_entry(bounds_a, bounds_a, None);
+                let entry_a = rt_a
+                    .app()
+                    .shell
+                    .borrow()
+                    .build_live_window_entry(bounds_a, bounds_a, None);
                 let entry_b = shell_b.build_live_window_entry(bounds_b, bounds_b, None);
                 let _ = coord
                     .begin_live_tab_drag(
@@ -1497,10 +1507,11 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
                     );
                     for entry in windows {
                         if entry.window_id == WorkspaceWindowId::new(1) {
-                            rt_a.app()
-                                .shell
-                                .borrow_mut()
-                                .sync_workspace_from_live_drag(entry.workspace, None, false);
+                            rt_a.app().shell.borrow_mut().sync_workspace_from_live_drag(
+                                entry.workspace,
+                                None,
+                                false,
+                            );
                         } else if entry.window_id == WorkspaceWindowId::new(2) {
                             shell_b.sync_workspace_from_live_drag(entry.workspace, None, false);
                         }
@@ -1513,9 +1524,15 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
         }
     }
 
-    assert!(mw.ghosts_by_purpose(GhostPurpose::TearOutPreview).is_empty());
+    assert!(
+        mw.ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
     assert!(rt_a.app().shell.borrow().active_drag_hud().is_none());
     assert!(shell_b.active_drag_hud().is_none());
-    assert_eq!(rt_a.app().shell.borrow().workspace().total_leaf_tab_count(), 1);
+    assert_eq!(
+        rt_a.app().shell.borrow().workspace().total_leaf_tab_count(),
+        1
+    );
     assert_eq!(shell_b.workspace().total_leaf_tab_count(), 2);
 }

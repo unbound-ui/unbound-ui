@@ -1242,10 +1242,6 @@ pub fn emit_drag_proxy(
     emit_drag_proxy_with_text(proxy, viewport, tokens, label_glyphs, None, z)
 }
 
-/// 发射外部拖拽代理卡片图元，并在未提供预塑形字形时使用框架共享 [`TextCtx`] 兜底塑形标题、角标与方向提示文本。
-///
-/// 严格非交互穿透，当尺寸或视口 `<= 0` 时安全返回空输出。
-#[must_use]
 /// 结合字体真实测量高度与 CJK 安全倍率计算单行最小排版高度。
 fn proxy_measured_line_height(
     ctx: &mut TextCtx<'_>,
@@ -1260,7 +1256,8 @@ fn proxy_measured_line_height(
 /// 发射外部拖拽代理卡片图元，并在未提供预塑形字形时使用框架共享 [`TextCtx`] 兜底塑形标题、角标与提示文本。
 ///
 /// 基于真实字体行高（含 CJK 行高余量）与上下内边距动态撑高首选高度；当视口高度受限无法容纳两行时，
-/// 自动折叠次要提示行并居中保留主标题完整可读，杜绝纵向半截裁切。
+/// 自动折叠次要提示行并居中保留主标题完整可读，杜绝纵向半截裁切；严格非交互穿透，当尺寸或视口 `<= 0` 时安全返回空输出。
+#[must_use]
 pub fn emit_drag_proxy_with_text(
     proxy: &DockDragProxy,
     viewport: Rect,
@@ -1977,9 +1974,9 @@ mod tests {
         };
 
         // 1. 充裕视口下即使外部传入较矮 44dp 期望尺寸，也应按 CJK 真实行高动态撑高且零裁切。
-        let cjk_proxy = DockDragProxy::new("资源管理器标签页", Vec2::new(40.0, 40.0)) // lang-ok
-            .with_badge("3 项") // lang-ok
-            .with_hint("拖放到目标目录") // lang-ok
+        let cjk_proxy = DockDragProxy::new("资源管理器标签页", Vec2::new(40.0, 40.0)) // lang-ok: CJK layout test fixture
+            .with_badge("3 项") // lang-ok: CJK layout test fixture
+            .with_hint("拖放到目标目录") // lang-ok: CJK layout test fixture
             .with_size(Vec2::new(220.0, 44.0));
         let spacious = emit_drag_proxy_with_text(
             &cjk_proxy,

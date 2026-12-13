@@ -1288,20 +1288,22 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
         "SlotTransferRequest.content_ids must recursively carry all split leaf ContentIds"
     );
 
-    // 从主窗拆离并解包为真实独立副窗 Workspace，挂载至第二个真实 WorkspaceWindowShell。
-    let (detached_slot, _, _) = rt_main
+    // 实时拆窗提交后已由主窗拆离并自动解包为独立副窗 Workspace，直接挂载至第二个真实 WorkspaceWindowShell。
+    let detached_windows = rt_main
         .app()
         .shell
         .borrow_mut()
-        .workspace_mut()
-        .detach_tab_for_transfer(req.slot_id)
-        .expect("detach nested split slot from main shell");
-    let ws_sec = Workspace::from_detached_slot(
-        WorkspaceWindowId::new(2),
-        detached_slot,
-        WorkspacePolicy::default(),
-    )
-    .expect("from_detached_slot must unwrap nested split");
+        .drain_detached_live_windows();
+    assert_eq!(
+        detached_windows.len(),
+        1,
+        "live tear-out must yield 1 detached live window workspace"
+    );
+    let ws_sec = detached_windows
+        .into_iter()
+        .next()
+        .expect("detached window")
+        .workspace;
     assert!(matches!(ws_sec.root(), LayoutNode::Split(_)));
 
     let sec_bounds = req
@@ -1508,13 +1510,10 @@ fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero
 
     let cfg_b = make_window_config("MainB", 800, 600);
     let cfg_a = make_window_config("SecA", 600, 480);
-    let mut mw = MultiWindowCoordinator::new(cfg_b.clone(), |_, _| {
-        struct NoopApp;
-        impl unbound_app::Application for NoopApp {
-            fn ui(&mut self, _ui: &mut unbound_app::ViewBuilder<'_>) {}
-        }
-        NoopApp
-    });
+    let mut mw =
+        MultiWindowCoordinator::new(cfg_b.clone(), |_: PlatformWindowId, _: &WindowConfig| {
+            EmptyHostApp
+        });
     let plat_b = PlatformWindowId(2);
     let plat_a = PlatformWindowId(1);
     mw.register_headless_window(plat_b, cfg_b);
@@ -1595,7 +1594,10 @@ fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero
     assert_eq!(mw.window_visible(plat_a), Some(false));
     assert!(window_map.contains_key(&WorkspaceWindowId::new(1)));
     assert!(mw.drain_deferred_window_closes().is_empty());
-    assert!(mw.ghosts_by_purpose(GhostPurpose::TearOutPreview).is_empty());
+    assert!(
+        mw.ghosts_by_purpose(unbound_app::GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
 
     // 3. 松手提交：必须消费 step.destroyed_windows，从 window_map 移除 A 并排入 schedule_deferred_window_close。
     let commit_step = coord.commit_live_tab_drag().expect("commit reattached tab");
@@ -1627,5 +1629,8 @@ fn gate_06_single_tab_source_reattach_commit_consumes_destroyed_windows_and_zero
         vec![plat_a],
         "commit must schedule deferred close for destroyed hidden single-tab source window"
     );
-    assert!(mw.ghosts_by_purpose(GhostPurpose::TearOutPreview).is_empty());
+    assert!(
+        mw.ghosts_by_purpose(unbound_app::GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
 }

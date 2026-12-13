@@ -518,8 +518,7 @@ pub use workspace_drag::{
     DragCancelReason, DragCoordinatorUpdate, DragDpiConverter, DragUpgradeMode, DragWatchdog,
     FocusSwitchTarget, GhostWindowDirective, LivePreviewRenderMode, MAX_TEAR_OUT_WORK_AREA_RATIO,
     MIN_TEAR_OUT_PREVIEW_SIZE, MonitorDpiMapping, SecondaryDockPackaging, SlotTransferRequest,
-    TabDragPhase,
-    TabDragStartParams, TearOutFrameSnapshot, TitleBarDragAction, WatchdogTickInput,
+    TabDragPhase, TabDragStartParams, TearOutFrameSnapshot, TitleBarDragAction, WatchdogTickInput,
     WatchdogVerdict, WindowDragStartParams, WorkspaceDragCommit, WorkspaceDragCoordinator,
     WorkspaceDragModifiers, WorkspaceDragStartError, WorkspaceWindowDescriptor,
 };

@@ -9958,7 +9958,11 @@ mod tests {
             "workspace tab tear-out must NOT queue GhostPurpose::TearOutPreview"
         );
         assert!(coord.drag_proxy_ghost().is_none());
-        assert!(coord.ghosts_by_purpose(GhostPurpose::TearOutPreview).is_empty());
+        assert!(
+            coord
+                .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+                .is_empty()
+        );
 
         // 结束工作区跨窗拖拽后，验证 ADR-0105 数据拖拽代理（GhostPurpose::DragProxy）仍可跨负坐标屏正常跟随并池化回收。
         coord

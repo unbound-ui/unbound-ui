@@ -14,7 +14,7 @@
 //!    - 滚轮及 `↑`/`←`/`↓`/`→` 实时切换嵌套层级并更新胶囊面包屑（超 `72dp` 自动复位）。
 //! 3. **主/副窗标题栏移动分流**：
 //!    - 主窗空白标题区走 OS 原生移动；
-//!    - 副窗走 `~0.55` 半透明跟随 + `12dp` 容差内原地悬停 `500ms` 武装整窗回靠（武装后微调不重置；
+//!    - 副窗保持 `1.0` 不透明整窗跟随，进入目标窗即刻武装整窗回靠；
 //!      单 Tab 副窗自动拆包为单页，多 Tab/分屏副窗自动包成 `Nested` 工作台）。
 //! 4. **`16ms` 异常中断看门狗（[`DragWatchdog`]）**：
 //!    - 覆盖 `Esc`、左键拖动中点击右键取消、`WM_CAPTURECHANGED`、左键物理松手补漏、
@@ -120,10 +120,7 @@ impl DragDpiConverter {
             return Self::default();
         }
         let n = monitors.len();
-        let primary_idx = monitors
-            .iter()
-            .position(|m| m.is_primary)
-            .unwrap_or(0);
+        let primary_idx = monitors.iter().position(|m| m.is_primary).unwrap_or(0);
         let mut placed: Vec<Option<MonitorDpiMapping>> = vec![None; n];
 
         let primary = monitors[primary_idx];
@@ -306,10 +303,7 @@ impl DragDpiConverter {
         }
         if let Some(hit) = self.monitors.iter().find(|m| {
             let r = m.logical_bounds;
-            pt.x >= r.x
-                && pt.x < r.x + r.width
-                && pt.y >= r.y
-                && pt.y < r.y + r.height
+            pt.x >= r.x && pt.x < r.x + r.width && pt.y >= r.y && pt.y < r.y + r.height
         }) {
             return Some(hit);
         }
@@ -452,24 +446,47 @@ impl DragDpiConverter {
 }
 
 /// 从 [`MultiWindowCoordinator`] 构造当前帧有效的混合 DPI 坐标换算器。
+///
+/// 当真实桌面未注入 `headless_work_areas` 时，优先采用 `preferred_window` 的真实缩放系数，
+/// 其次按最小 `WorkspaceWindowId` 确定性回退（杜绝 `FxHashMap` 遍历随机性），并为尚未注册的
+/// `new_window_id` 显式绑定该缩放系数。
 fn build_dpi_converter_from_coordinator<A: Application>(
     coordinator: &MultiWindowCoordinator<A>,
     window_map: &FxHashMap<WorkspaceWindowId, PlatformWindowId>,
+    preferred_window: Option<WorkspaceWindowId>,
+    new_window_id: Option<WorkspaceWindowId>,
 ) -> DragDpiConverter {
     let monitors = coordinator.headless_work_areas();
+    let fallback_scale = preferred_window
+        .and_then(|wid| window_map.get(&wid).copied())
+        .and_then(|plat_id| coordinator.window_os_scale(plat_id))
+        .or_else(|| {
+            window_map
+                .iter()
+                .filter_map(|(&ws_id, &plat_id)| {
+                    coordinator
+                        .window_os_scale(plat_id)
+                        .map(|scale| (ws_id.raw(), scale))
+                })
+                .min_by_key(|(raw_id, _)| *raw_id)
+                .map(|(_, scale)| scale)
+        })
+        .map_or(1.0, f64::from);
     let mut converter = if !monitors.is_empty() {
         DragDpiConverter::from_monitors(monitors)
     } else {
-        let default_scale = window_map
-            .values()
-            .find_map(|&plat_id| coordinator.window_os_scale(plat_id))
-            .map_or(1.0, f64::from);
-        DragDpiConverter::from_uniform_scale(default_scale)
+        DragDpiConverter::from_uniform_scale(fallback_scale)
     };
     for (&ws_id, &plat_id) in window_map {
         if let Some(scale) = coordinator.window_os_scale(plat_id) {
             converter.set_window_scale(ws_id, f64::from(scale));
         }
+    }
+    if let Some(new_ws_id) = new_window_id
+        && !window_map.contains_key(&new_ws_id)
+        && monitors.is_empty()
+    {
+        converter.set_window_scale(new_ws_id, fallback_scale);
     }
     converter
 }
@@ -524,9 +541,9 @@ pub enum DragUpgradeMode {
         window_id: WorkspaceWindowId,
         /// 窗口目标左上角逻辑坐标（dp）。
         target_origin: Point2D,
-        /// 是否为副窗（副窗启用 `0.55` 半透明跟随与 `500ms / 12dp` 悬停回靠）。
+        /// 是否为副窗（副窗保持 `1.0` 不透明整窗跟随并支持进入目标窗即刻回靠）。
         is_secondary: bool,
-        /// 当前窗口拖动不透明度（主窗 `1.0`，副窗 `0.55`）。
+        /// 当前窗口拖动不透明度（主窗与副窗均默认 `1.0`）。
         opacity: f32,
         /// 副窗整窗回靠是否已通过 `500ms / 12dp` 驻留武装。
         dock_armed: bool,
@@ -692,7 +709,7 @@ pub enum TabDragPhase {
         window_id: WorkspaceWindowId,
         /// 窗口目标左上角逻辑坐标（dp）。
         target_origin: Point2D,
-        /// 当前窗口拖动不透明度（主窗 `1.0`，副窗 `0.55`）。
+        /// 当前窗口拖动不透明度（主窗与副窗均默认 `1.0`）。
         opacity: f32,
         /// 副窗整窗回靠是否已通过 `500ms / 12dp` 驻留武装。
         dock_armed: bool,
@@ -1144,7 +1161,7 @@ pub struct DragCoordinatorUpdate {
     pub layout_recomputed: bool,
     /// 自本次拖拽开始以来的累计 `simulate_drop` 重算次数。
     pub recompute_count: u64,
-    /// 副窗拖动期间的不透明度（未拖动副窗时为 `1.0`，副窗拖动中为 `0.55`）。
+    /// 副窗拖动期间的不透明度（ADR-0067：默认全程 `1.0` 不透明跟随）。
     pub secondary_window_opacity: f32,
     /// 副窗整窗回靠防抖是否已武装。
     pub secondary_dock_armed: bool,
@@ -2193,7 +2210,7 @@ impl WorkspaceDragCoordinator {
     pub fn update_window_drag(
         &mut self,
         cursor: Point2D,
-        _dt_ms: u64,
+        dt_ms: u64,
     ) -> Option<DragCoordinatorUpdate> {
         let session = self.window_drag.as_mut()?;
         session.current_cursor = cursor;
@@ -2882,13 +2899,21 @@ impl WorkspaceDragCoordinator {
         coordinator.clear_drag_feedback_hud();
         match action {
             LiveTabDragAction::DetachedToNewLiveWindow {
+                source_window,
                 new_window_id,
                 new_window_bounds,
                 ..
             } => {
-                let converter = build_dpi_converter_from_coordinator(coordinator, window_map);
-                let screen_rect = converter
-                    .logical_rect_to_screen_rect_for_window(Some(*new_window_id), *new_window_bounds);
+                let converter = build_dpi_converter_from_coordinator(
+                    coordinator,
+                    window_map,
+                    Some(*source_window),
+                    Some(*new_window_id),
+                );
+                let screen_rect = converter.logical_rect_to_screen_rect_for_window(
+                    Some(*new_window_id),
+                    *new_window_bounds,
+                );
                 let x = screen_rect.x;
                 let y = screen_rect.y;
                 self.detached_temp_workspace_window = Some(*new_window_id);
@@ -2920,7 +2945,12 @@ impl WorkspaceDragCoordinator {
                 ..
             } => {
                 if let Some(&plat_id) = window_map.get(window_id) {
-                    let converter = build_dpi_converter_from_coordinator(coordinator, window_map);
+                    let converter = build_dpi_converter_from_coordinator(
+                        coordinator,
+                        window_map,
+                        Some(*window_id),
+                        None,
+                    );
                     let screen_rect = converter
                         .logical_rect_to_screen_rect_for_window(Some(*window_id), *window_bounds);
                     let _ = coordinator.set_target_window_outer_position(

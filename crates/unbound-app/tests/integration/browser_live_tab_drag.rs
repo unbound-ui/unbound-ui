@@ -15,21 +15,43 @@
 
 use std::collections::HashMap;
 
+use rustc_hash::FxHashMap;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::testing::VirtualDesktopHarness;
 use unbound_app::{
-    AppContext, AppEvent, Application, DirtyFlags, DragCancelReason, EventOutcome,
+    AppContext, AppEvent, Application, DirtyFlags, DragCancelReason, DropEffect, EventOutcome,
     LiveDockIndicator, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams,
-    LiveWindowEntry, TitleBarDragAction, ViewBuilder, WatchdogTickInput, WatchdogVerdict,
-    WorkspaceDragCoordinator, WorkspaceDragModifiers,
+    LiveWindowEntry, ViewBuilder, WatchdogTickInput, WatchdogVerdict, WorkspaceDragCoordinator,
+    WorkspaceDragModifiers,
 };
-use unbound_platform::{GhostPurpose, WindowConfig, WindowId as PlatformWindowId, WindowRole};
+use unbound_platform::{
+    GhostPurpose, PlatformApp, WindowConfig, WindowId as PlatformWindowId, WindowRole,
+};
 use unbound_theme::Token;
 use unbound_workspace::{
     ContentId, DockCandidate, DockEdge, DragPolicy, LayoutRect, NodeId, Point2D, SlotId,
     SnapshotLayoutMetrics, TabGroupNode, TabSlot, WindowId as WorkspaceWindowId, Workspace,
     WorkspacePolicy,
 };
+
+fn make_workspace(win_id: u64, is_main: bool, contents: &[u64]) -> (Workspace, Vec<SlotId>) {
+    let mut ws = Workspace::new(
+        WorkspaceWindowId::new(win_id),
+        is_main,
+        ContentId::new(contents[0]),
+        WorkspacePolicy::default(),
+    );
+    let gid = ws.focused_group_id();
+    let first_slot = ws.root().find_group(gid).expect("root group").slots[0].id;
+    let mut slots = vec![first_slot];
+    for &cid in &contents[1..] {
+        let sid = ws
+            .add_tab(gid, ContentId::new(cid), false)
+            .expect("add tab");
+        slots.push(sid);
+    }
+    (ws, slots)
+}
 
 #[derive(Default)]
 struct BrowserWindowApp {
@@ -647,14 +669,14 @@ fn mixed_dpi_100_125_150_200_and_cross_monitor_outer_frame_anchor_within_one_pix
     }
 
     // 2. 端到端 100% -> 200% 跨屏拆窗并拖动：校验物理外框原点与光标抓握偏移误差 <= 1px。
-    let primary_cfg = make_secondary_config(WorkspaceWindowId::new(1), LayoutRect::new(0.0, 0.0, 800.0, 600.0));
-    let mut mw = unbound_app::MultiWindowCoordinator::new(primary_cfg.clone(), |_, _| {
-        struct DummyApp;
-        impl unbound_app::Application for DummyApp {
-            fn ui(&mut self, _ui: &mut unbound_app::ViewBuilder<'_>) {}
-        }
-        DummyApp
-    });
+    let primary_cfg = make_secondary_config(
+        WorkspaceWindowId::new(1),
+        LayoutRect::new(0.0, 0.0, 800.0, 600.0),
+    );
+    let mut mw = unbound_app::MultiWindowCoordinator::new(
+        primary_cfg.clone(),
+        |_: PlatformWindowId, _: &WindowConfig| BrowserWindowApp::default(),
+    );
     mw.set_headless_work_areas(vec![monitors[0], monitors[1]]);
     let plat_main = unbound_platform::WindowId(1);
     mw.register_headless_window(plat_main, primary_cfg);
@@ -689,7 +711,10 @@ fn mixed_dpi_100_125_150_200_and_cross_monitor_outer_frame_anchor_within_one_pix
 
     // 先在 100% 主屏越过 36dp 拆出真窗，再拖入 200% 副屏物理点 (2520, 400)。
     let detach_step = coord
-        .update_live_tab_drag(Point2D::new(260.0, 140.0), WorkspaceDragModifiers::default())
+        .update_live_tab_drag(
+            Point2D::new(260.0, 140.0),
+            WorkspaceDragModifiers::default(),
+        )
         .expect("detach live window");
     let mut window_map = FxHashMap::default();
     window_map.insert(WorkspaceWindowId::new(1), plat_main);
@@ -724,7 +749,9 @@ fn mixed_dpi_100_125_150_200_and_cross_monitor_outer_frame_anchor_within_one_pix
         make_secondary_config,
     );
 
-    let outer = mw.outer_bounds(plat_live).expect("live window outer bounds");
+    let outer = mw
+        .outer_bounds(plat_live)
+        .expect("live window outer bounds");
     let expected_origin_x = cursor_200_px.x - grab_dp.x * 2.0;
     let expected_origin_y = cursor_200_px.y - grab_dp.y * 2.0;
     assert!(
@@ -785,21 +812,32 @@ fn live_tab_drag_watchdog_rolls_back_when_source_detached_or_trial_target_closes
 
         // 拆出活窗(3)并移入窗口 B(2) 右边缘触发试停目标锁定。
         let _ = coord
-            .update_live_tab_drag_at(Point2D::new(300.0, 140.0), WorkspaceDragModifiers::default(), 16)
+            .update_live_tab_drag_at(
+                Point2D::new(300.0, 140.0),
+                WorkspaceDragModifiers::default(),
+                16,
+            )
             .expect("detach win 3");
         let _ = coord
-            .update_live_tab_drag_at(Point2D::new(1650.0, 300.0), WorkspaceDragModifiers::default(), 32)
+            .update_live_tab_drag_at(
+                Point2D::new(1650.0, 300.0),
+                WorkspaceDragModifiers::default(),
+                32,
+            )
             .expect("hover win 2 right edge");
         let _ = coord
-            .update_live_tab_drag_at(Point2D::new(1650.0, 300.0), WorkspaceDragModifiers::default(), 130)
+            .update_live_tab_drag_at(
+                Point2D::new(1650.0, 300.0),
+                WorkspaceDragModifiers::default(),
+                130,
+            )
             .expect("arm trial dock on win 2");
 
         // 无关窗口(99)关闭必须 KeepAlive。
         assert_eq!(
             coord.tick_watchdog(WatchdogTickInput {
-                now_ms: 146,
                 closed_window: Some(WorkspaceWindowId::new(99)),
-                ..WatchdogTickInput::default()
+                ..WatchdogTickInput::healthy(146)
             }),
             WatchdogVerdict::KeepAlive
         );
@@ -807,9 +845,8 @@ fn live_tab_drag_watchdog_rolls_back_when_source_detached_or_trial_target_closes
 
         // 任一关联窗口关闭必须准确触发 TargetWindowClosed 并产出原子回滚步骤。
         let verdict = coord.tick_watchdog(WatchdogTickInput {
-            now_ms: 162,
             closed_window: Some(closed_target),
-            ..WatchdogTickInput::default()
+            ..WatchdogTickInput::healthy(162)
         });
         assert_eq!(
             verdict,
@@ -819,7 +856,10 @@ fn live_tab_drag_watchdog_rolls_back_when_source_detached_or_trial_target_closes
         let rollback = coord
             .take_last_live_rollback()
             .expect("TargetWindowClosed must produce atomic rollback step");
-        assert!(matches!(rollback.action, LiveTabDragAction::RolledBack { .. }));
+        assert!(matches!(
+            rollback.action,
+            LiveTabDragAction::RolledBack { .. }
+        ));
     }
 }
 
@@ -831,27 +871,43 @@ fn cjk_drag_feedback_hud_in_compact_viewport_folds_without_bottom_clipping() {
 
     struct EmptyProxyApp;
     impl Application for EmptyProxyApp {
-        fn ui(&mut self, _ui: &mut unbound_app::ViewBuilder<'_>) {}
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
     }
 
     let cjk_spec = DragFeedbackHudSpec::InAppFileDrag {
         item_count: 3,
-        target_name: Some("项目资产目录/纹理资源".to_owned()), // lang-ok
-        effect: unbound_widgets::DropEffect::Copy,
-        reject_reason: Some("目标分组已锁定，无法直接投递".to_owned()), // lang-ok
+        target_label: Some("项目资产目录/纹理资源".to_owned()), // lang-ok: CJK layout test fixture
+        effect: DropEffect::Copy,
+        hold_progress: None,
+        reject_reason: Some("目标分组已锁定，无法直接投递".to_owned()), // lang-ok: CJK layout test fixture
     };
 
     // 1. 紧凑视口（36dp）：外层不强行压扁至静态裁切，协同控件层逐级折叠且全部图元不超出视口底边。
     let compact_vp = Vec2::new(260.0, 36.0);
     let mut rt_compact = AppRuntime::new(EmptyProxyApp, compact_vp);
     rt_compact.set_drag_proxy_content(Some(DragProxyContent::hud_only(cjk_spec.clone())));
-    let frame_compact = rt_compact.frame(0.0);
-    assert!(!frame_compact.primitives.is_empty());
-    for prim in &frame_compact.primitives {
+    let _ = rt_compact.frame(0.0);
+    let compact_prims = &rt_compact.scene().primitives;
+    assert!(!compact_prims.is_empty());
+    for prim in compact_prims {
         assert!(
-            prim.rect[1] + prim.rect[3] <= compact_vp.y + 1.0,
-            "compact CJK HUD primitive overflowed viewport bottom: rect={:?}, vp_h={}",
-            prim.rect,
+            prim.local_pos[1] + prim.size[1] <= compact_vp.y + 1.0,
+            "compact CJK HUD primitive overflowed viewport bottom: pos={:?}, size={:?}, vp_h={}",
+            prim.local_pos,
+            prim.size,
             compact_vp.y
         );
     }
@@ -860,13 +916,15 @@ fn cjk_drag_feedback_hud_in_compact_viewport_folds_without_bottom_clipping() {
     let roomy_vp = Vec2::new(360.0, 120.0);
     let mut rt_roomy = AppRuntime::new(EmptyProxyApp, roomy_vp);
     rt_roomy.set_drag_proxy_content(Some(DragProxyContent::hud_only(cjk_spec)));
-    let frame_roomy = rt_roomy.frame(0.0);
-    assert!(!frame_roomy.primitives.is_empty());
-    for prim in &frame_roomy.primitives {
+    let _ = rt_roomy.frame(0.0);
+    let roomy_prims = &rt_roomy.scene().primitives;
+    assert!(!roomy_prims.is_empty());
+    for prim in roomy_prims {
         assert!(
-            prim.rect[1] + prim.rect[3] <= roomy_vp.y + 1.0,
-            "roomy CJK HUD primitive overflowed viewport bottom: rect={:?}, vp_h={}",
-            prim.rect,
+            prim.local_pos[1] + prim.size[1] <= roomy_vp.y + 1.0,
+            "roomy CJK HUD primitive overflowed viewport bottom: pos={:?}, size={:?}, vp_h={}",
+            prim.local_pos,
+            prim.size,
             roomy_vp.y
         );
     }

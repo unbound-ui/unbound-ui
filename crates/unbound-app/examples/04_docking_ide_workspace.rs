@@ -594,7 +594,8 @@ impl IdeWorkspaceApp {
             .map(|entry| entry.workspace.clone());
         let insert_ind = self.coordinator.live_insert_indicator();
         if let Some(ws) = synced {
-            self.shell.sync_workspace_from_live_drag(ws, insert_ind, false);
+            self.shell
+                .sync_workspace_from_live_drag(ws, insert_ind, false);
         }
         let active = self.coordinator.is_browser_live_tab_drag_active();
         self.shell.set_hover_preview_suppressed(active);
@@ -913,9 +914,7 @@ impl IdeWorkspaceApp {
                 self.clock_ms,
             );
             if let Some((_step, windows)) = self.coordinator.commit_live_tab_drag_with_windows() {
-                if let Some(updated_main) =
-                    windows.iter().find(|w| w.window_id == MAIN_WINDOW_ID)
-                {
+                if let Some(updated_main) = windows.iter().find(|w| w.window_id == MAIN_WINDOW_ID) {
                     self.shell.sync_workspace_from_live_drag(
                         updated_main.workspace.clone(),
                         None,

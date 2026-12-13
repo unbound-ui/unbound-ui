@@ -17,9 +17,9 @@ use unbound_app::{
     DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, EventOutcome, GhostPurpose,
     LivePreviewRenderMode, MultiWindowCoordinator, StandardPayload, TabDragStartParams,
     ViewBuilder, WindowCommand, WorkspaceContentRenderContext, WorkspaceDelegate,
-    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig,
-    WorkspaceTabMeta, WorkspaceWindowDescriptor, WorkspaceWindowShell, emit_drag_feedback_hud,
-    negotiate_drop_target, resolve_file_drop_effect,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
+    WorkspaceWindowDescriptor, WorkspaceWindowShell, emit_drag_feedback_hud, negotiate_drop_target,
+    resolve_file_drop_effect,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -1002,7 +1002,10 @@ fn l2_multi_window_arbitrator_ghost_routing_and_six_layer_z_occlusion() {
         |_, _| WindowConfig::default(),
     );
     assert!(launch_token.is_some());
-    assert!(mw.ghosts_by_purpose(GhostPurpose::TearOutPreview).is_empty());
+    assert!(
+        mw.ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
     assert!(mw.active_drag_hud().is_none());
     assert!(coord.ghost_directive().is_none());
     let committed = coord.commit_live_tab_drag().expect("commit live drag");

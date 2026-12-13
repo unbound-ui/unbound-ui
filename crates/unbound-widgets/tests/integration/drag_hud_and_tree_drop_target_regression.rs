@@ -647,8 +647,8 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
     // 1. CJK 多行反馈胶囊：首选高度、56dp（折叠按键提示）、44dp（仅主行）与 28dp 紧凑视口均零裁切。
     let labels = zh_cn_labels();
     let hud_spec = DragFeedbackHudSpec::TabDrag {
-        intent_label: "拖放到目标素材库".to_owned(),
-        hierarchy_breadcrumb: vec!["主工作区".to_owned(), "纹理目录".to_owned()],
+        intent_label: "拖放到目标素材库".to_owned(), // lang-ok: CJK layout test fixture
+        hierarchy_breadcrumb: vec!["主工作区".to_owned(), "纹理目录".to_owned()], // lang-ok: CJK layout test fixture
         duplicate_copy: true,
         nest_mode: false,
         blocked: false,
@@ -706,9 +706,9 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
     );
 
     // 2. CJK 拖拽代理：充裕视口自动撑高，56dp 完整两行，44dp 与 28dp 折叠次要提示行且零裁切。
-    let proxy = DockDragProxy::new("属性检查器面板", Vec2::new(20.0, 20.0))
-        .with_badge("2 项")
-        .with_hint("拖放到目标容器")
+    let proxy = DockDragProxy::new("属性检查器面板", Vec2::new(20.0, 20.0)) // lang-ok: CJK layout test fixture
+        .with_badge("2 项") // lang-ok: CJK layout test fixture
+        .with_hint("拖放到目标容器") // lang-ok: CJK layout test fixture
         .with_size(Vec2::new(220.0, 44.0));
     assert_eq!(
         DockDragProxy::new("A", Vec2::ZERO).size.y,

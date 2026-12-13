@@ -242,6 +242,8 @@ pub struct LiveTabDragStep {
     pub shown_windows: Vec<WindowId>,
     /// 本步提交后应由宿主权威销毁回收的隐藏窗口标识列表（默认为空）。
     pub destroyed_windows: Vec<WindowId>,
+    /// 本步提交时由 `Ctrl` 复制产生的 `(占位 ContentId, 源 ContentId)` 映射表，供壳层经 `CloneProvider` 回填真实克隆 ID。
+    pub cloned_content_origins: Vec<(ContentId, ContentId)>,
     /// 本步是否已处于或刚刚触发目标窗口真实 `Workspace` 实时试停改树。
     pub live_dock_applied: bool,
 }
@@ -259,6 +261,7 @@ impl LiveTabDragStep {
             hidden_windows: Vec::new(),
             shown_windows: Vec::new(),
             destroyed_windows: Vec::new(),
+            cloned_content_origins: Vec::new(),
             live_dock_applied: false,
         }
     }
@@ -380,6 +383,8 @@ pub struct LiveTabDragSession {
     next_window_id: u64,
     /// 下一个可分配的克隆内容/槽位 ID（若需纯逻辑克隆）。
     next_cloned_id: u64,
+    /// 本次会话 `Ctrl` 复制产生的 `(占位 ContentId, 源 ContentId)` 映射记录。
+    cloned_content_origins: Vec<(ContentId, ContentId)>,
     /// 若本次拖拽的是整个标签色彩组标题头，记录当前窗口内对应的色彩组 ID。
     dragged_color_group: Option<ColorGroupId>,
     /// 若当前拆出的独立窗由 `TabSlotKind::Nested` 拆包而来，记录外层元信息。
@@ -398,6 +403,8 @@ pub struct LiveTabDragSession {
     active_live_dock: Option<ActiveLiveDockState>,
     /// 上一帧的 `alt_held` 状态，用于修饰键切换时立即解除旧候选滞回。
     last_alt_held: bool,
+    /// 最近一次更新时的指针全局逻辑坐标（用于提交时判定是否在目标窗内取消未生效的 `Alt` 嵌套）。
+    last_cursor: Point2D,
 }
 
 impl LiveTabDragSession {
@@ -520,6 +527,7 @@ impl LiveTabDragSession {
             duplicate_performed: false,
             next_window_id,
             next_cloned_id: 900_000,
+            cloned_content_origins: Vec::new(),
             dragged_color_group: None,
             unwrapped_nested_meta: None,
             os_topmost_hint: OsTopmostWindowHint::Unconstrained,
@@ -529,6 +537,7 @@ impl LiveTabDragSession {
             pending_dwell: None,
             active_live_dock: None,
             last_alt_held: false,
+            last_cursor: params.press_cursor,
         })
     }
 
@@ -806,6 +815,7 @@ impl LiveTabDragSession {
             ),
         };
         self.last_alt_held = alt_held;
+        self.last_cursor = cursor;
         result
     }
 
@@ -830,7 +840,10 @@ impl LiveTabDragSession {
                                 g.slots.len() == g.color_group_slot_ids(cg_id).len()
                             })
                     } else {
-                        w.is_single_tab_window()
+                        matches!(
+                            w.workspace.root(),
+                            LayoutNode::TabGroup(g) if g.id == group_id && g.slots.len() == 1
+                        )
                     }
                 })
                 .unwrap_or(false);
@@ -1071,7 +1084,7 @@ impl LiveTabDragSession {
         let source_metrics = self.windows[src_idx].metrics;
         let source_policy = self.windows[src_idx].workspace.policy().clone();
 
-        let (detached_slots, detached_cg, lifecycle_events, source_became_empty) =
+        let (detached_slots, detached_cg, mut lifecycle_events, source_became_empty) =
             if let Some(cg_id) = self.dragged_color_group {
                 let src_group_id = self.windows[src_idx]
                     .workspace
@@ -1158,6 +1171,7 @@ impl LiveTabDragSession {
                 .next()
                 .ok_or(LiveTabDragError::SlotNotFound(slot_id))?;
             let orig_sid = only_slot.id;
+            let was_pinned = only_slot.pinned;
             if matches!(only_slot.kind, TabSlotKind::Nested(_)) {
                 self.unwrapped_nested_meta = Some(UnwrappedNestedMeta {
                     original_slot_id: orig_sid,
@@ -1175,6 +1189,14 @@ impl LiveTabDragSession {
                 .find_group(focused_gid)
                 .and_then(|g| g.active_slot)
                 .unwrap_or(orig_sid);
+            if was_pinned {
+                lifecycle_events.push(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                    slot_id: orig_sid,
+                    content_ids: content_ids.clone(),
+                    window_id: new_window_id,
+                    group_id: focused_gid,
+                });
+            }
             (ws, focused_gid, active_sid)
         };
 
@@ -2115,6 +2137,7 @@ impl LiveTabDragSession {
         self.frozen_target = None;
         self.pending_dwell = None;
         let hidden_windows = std::mem::take(&mut self.hidden_windows);
+        let cloned_content_origins = std::mem::take(&mut self.cloned_content_origins);
         self.unwrapped_nested_meta = None;
 
         let collect_destroyed = |active_window_id: WindowId| -> Vec<WindowId> {
@@ -2141,13 +2164,15 @@ impl LiveTabDragSession {
                 Vec::new(),
             );
             step.destroyed_windows = collect_destroyed(active.indicator.target_window_id);
+            step.cloned_content_origins = cloned_content_origins;
             return Ok(step);
         }
 
-        match phase {
+        match &phase {
             LiveTabDragPhase::AttachedInTabStrip {
                 window_id, slot_id, ..
             } => {
+                let (window_id, slot_id) = (*window_id, *slot_id);
                 self.record_commit_topology_undo(window_id, TopologyChangeKind::DockWithinWindow);
                 let mut step = LiveTabDragStep::new(
                     LiveTabDragAction::CommittedInPlace {
@@ -2158,13 +2183,27 @@ impl LiveTabDragSession {
                     Vec::new(),
                 );
                 step.destroyed_windows = collect_destroyed(window_id);
+                step.cloned_content_origins = cloned_content_origins;
                 Ok(step)
             }
             LiveTabDragPhase::DetachedLiveWindow {
                 live_window_id,
                 slot_id,
+                is_ephemeral_window,
                 ..
             } => {
+                let (live_window_id, slot_id, is_ephemeral_window) =
+                    (*live_window_id, *slot_id, *is_ephemeral_window);
+                if self.last_alt_held
+                    && is_ephemeral_window
+                    && self
+                        .find_hover_target_window(live_window_id, self.last_cursor, true)
+                        .is_some()
+                {
+                    self.hidden_windows = hidden_windows;
+                    self.phase = Some(phase);
+                    return Ok(self.cancel());
+                }
                 let mut step = LiveTabDragStep::new(
                     LiveTabDragAction::CommittedInPlace {
                         active_window_id: live_window_id,
@@ -2174,6 +2213,7 @@ impl LiveTabDragSession {
                     Vec::new(),
                 );
                 step.destroyed_windows = collect_destroyed(live_window_id);
+                step.cloned_content_origins = cloned_content_origins;
                 Ok(step)
             }
         }
@@ -2277,12 +2317,23 @@ impl LiveTabDragSession {
         let new_slot_id = SlotId::new(self.next_cloned_id);
         self.next_cloned_id = self.next_cloned_id.saturating_add(1);
         let new_kind = match &orig.kind {
-            TabSlotKind::Page(_) => {
+            TabSlotKind::Page(orig_cid) => {
                 let new_content = ContentId::new(self.next_cloned_id);
                 self.next_cloned_id = self.next_cloned_id.saturating_add(1);
+                self.cloned_content_origins.push((new_content, *orig_cid));
                 TabSlotKind::Page(new_content)
             }
-            TabSlotKind::Nested(sub) => TabSlotKind::Nested(sub.clone()),
+            TabSlotKind::Nested(sub) => {
+                let mut cloned_sub = sub.clone();
+                for orig_cid in sub.collect_content_ids() {
+                    let new_content = ContentId::new(self.next_cloned_id);
+                    self.next_cloned_id = self.next_cloned_id.saturating_add(1);
+                    if cloned_sub.replace_content_id(orig_cid, new_content) {
+                        self.cloned_content_origins.push((new_content, orig_cid));
+                    }
+                }
+                TabSlotKind::Nested(cloned_sub)
+            }
         };
         TabSlot {
             id: new_slot_id,

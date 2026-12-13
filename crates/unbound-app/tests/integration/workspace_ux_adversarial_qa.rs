@@ -876,11 +876,17 @@ fn qa_05_live_tear_out_never_spawns_ghost_preview_and_rolls_back_on_esc() {
         coord.sync_ghost_to_multi_window(main_plat_id, &mut mw);
     }
     assert!(mw.active_tear_out_snapshot().is_none());
-    assert!(mw.ghosts_by_purpose(GhostPurpose::TearOutPreview).is_empty());
+    assert!(
+        mw.ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
 
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.app().shell.borrow().workspace().total_leaf_tab_count(), 2);
+    assert_eq!(
+        rt.app().shell.borrow().workspace().total_leaf_tab_count(),
+        2
+    );
 }
 
 // ============================================================================
@@ -896,6 +902,7 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
     let right_edge = Vec2::new(920.0, 320.0);
     let dwell_over_80ms = |rt: &mut AppRuntime<QaShellApp>| {
         for _ in 0..8 {
+            rt.tick(1.0 / 60.0);
             rt.frame(1.0 / 60.0);
         }
     };
@@ -1154,6 +1161,7 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
     let right_edge = Vec2::new(920.0, 320.0);
     real_drag_to(&mut rt, pin0_start, right_edge);
     for _ in 0..8 {
+        rt.tick(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
     }
     assert!(
@@ -1262,19 +1270,45 @@ fn qa_09_unnamed_nested_dynamic_titles_vs_custom_title_collapse_boundary() {
     assert_eq!(format_unnamed_nested_title(Some("Delta"), 2), "Delta +1");
 
     let probe_drag_title = |rt: &mut AppRuntime<QaShellApp>, slot: SlotId| -> String {
+        let title = {
+            let shell = rt.app().shell.borrow();
+            let delegate = rt.app().delegate.borrow();
+            let slot_ref = shell
+                .workspace()
+                .root()
+                .find_group(root_gid)
+                .and_then(|g| g.find_slot(slot))
+                .expect("nested slot");
+            match &slot_ref.kind {
+                TabSlotKind::Nested(sub_tree) => {
+                    slot_ref.custom_title.clone().unwrap_or_else(|| {
+                        let first_title = sub_tree
+                            .collect_content_ids()
+                            .into_iter()
+                            .next()
+                            .map(|cid| delegate.tab_meta(cid).title);
+                        format_unnamed_nested_title(
+                            first_title.as_deref(),
+                            sub_tree.total_leaf_tab_count(),
+                        )
+                    })
+                }
+                TabSlotKind::Page(cid) => delegate.tab_meta(*cid).title,
+            }
+        };
         let start = tab_body_point(rt, root_gid, slot);
         real_drag_to(rt, start, Vec2::new(-120.0, 220.0));
-        let title = rt
-            .app()
-            .shell
-            .borrow()
-            .drag_coordinator()
-            .lock()
-            .expect("coord")
-            .ghost_directive()
-            .expect("ghost directive")
-            .title
-            .clone();
+        assert!(
+            rt.app()
+                .shell
+                .borrow()
+                .drag_coordinator()
+                .lock()
+                .expect("coord")
+                .ghost_directive()
+                .is_none(),
+            "live tab drag must not emit TearOutPreview ghost directive"
+        );
         rt.key(AppKey::Escape, true, Modifiers::default());
         rt.frame(1.0 / 60.0);
         title
@@ -1405,8 +1439,9 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
 
-    // 2. 按住 Ctrl 拖起普通 Tab 0 至右边缘驻留 >80ms 后松手 -> 实时复制，总叶数 +1。
+    // 2. 按住 Ctrl 拖起普通 Tab 0 至右边缘驻留 >80ms 后松手 -> 实时复制，总叶数 +1 且调用 delegate.clone_content。
     let leaf_before = rt.app().shell.borrow().workspace().total_leaf_tab_count();
+    let cloned_before_copy = handles.cloned.lock().expect("cloned lock").len();
     rt.key(
         AppKey::Character('\0'),
         true,
@@ -1420,6 +1455,7 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
     let right_edge = Vec2::new(920.0, 320.0);
     real_drag_to(&mut rt, start_copy, right_edge);
     for _ in 0..8 {
+        rt.tick(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.app().shell.borrow().active_drag_hud().is_none());
@@ -1430,6 +1466,11 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
         rt.app().shell.borrow().workspace().total_leaf_tab_count(),
         leaf_before + 1,
         "Ctrl+Drop live split must increase total leaf tab count by 1"
+    );
+    assert_eq!(
+        handles.cloned.lock().expect("cloned lock").len(),
+        cloned_before_copy + 1,
+        "Ctrl+Drop live split must invoke WorkspaceDelegate::clone_content"
     );
 
     // 3. 全单例嵌套按住 Ctrl 拖至左边缘松手 -> 退化为移动，绝不调用 clone_content，总叶数不变。
@@ -1455,6 +1496,7 @@ fn qa_10_modifier_and_level_step_combo_alt_wheel_72dp_reset_ctrl_clone_and_singl
     );
     real_drag_to(&mut rt, s_start, left_edge);
     for _ in 0..8 {
+        rt.tick(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
     }
     rt.pointer_up(left_edge, PointerButton::Left);
@@ -1614,7 +1656,13 @@ fn qa_13_sequential_tear_outs_maintain_unique_content_ids_across_windows() {
         assert_eq!(detached_windows.len(), 1);
         rt.invalidate();
         rt.frame(1.0 / 60.0);
-        secondary_windows.push(detached_windows.into_iter().next().expect("detached").workspace);
+        secondary_windows.push(
+            detached_windows
+                .into_iter()
+                .next()
+                .expect("detached")
+                .workspace,
+        );
     }
 
     let mut all_cids: Vec<ContentId> = rt
