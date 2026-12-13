@@ -531,7 +531,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                         Role::Button,
                         format!("Delete workspace {}", entry.name),
                         del_r,
-                    ),
+                    )
+                    .clickable(),
                 ));
                 right_cursor -= 2.0;
             }
@@ -555,7 +556,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     Role::Button,
                     format!("Edit workspace {}", entry.name),
                     edit_r,
-                ),
+                )
+                .clickable(),
             ));
             right_cursor -= 2.0;
 
@@ -577,7 +579,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     Role::Button,
                     format!("Open workspace {} in new window", entry.name),
                     win_r,
-                ),
+                )
+                .clickable(),
             ));
             right_cursor -= 4.0;
 
@@ -663,7 +666,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     Role::MenuItem,
                     format!("Switch to workspace {}", entry.name),
                     row_main_r,
-                ),
+                )
+                .clickable(),
             ));
             overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
                 item_node,
@@ -758,7 +762,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 );
                 overlay.a11y.push((
                     icon_node,
-                    A11yNode::new(Role::Button, format!("Icon {}", icon.label()), icon_btn_r),
+                    A11yNode::new(Role::Button, format!("Icon {}", icon.label()), icon_btn_r)
+                        .clickable(),
                 ));
             }
 
@@ -817,7 +822,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             overlay.a11y.push((
                 save_node,
-                A11yNode::new(Role::Button, save_label.to_owned(), save_r),
+                A11yNode::new(Role::Button, save_label.to_owned(), save_r).clickable(),
             ));
 
             overlay.primitives.push(outlined(
@@ -851,7 +856,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             overlay.a11y.push((
                 cancel_node,
-                A11yNode::new(Role::Button, "Cancel".to_owned(), cancel_r),
+                A11yNode::new(Role::Button, "Cancel".to_owned(), cancel_r).clickable(),
             ));
         }
 
@@ -909,7 +914,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 Role::Button,
                 "New workspace".to_owned(),
                 geom.new_space_rect,
-            ),
+            )
+            .clickable(),
         ));
         overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
             new_btn_node,

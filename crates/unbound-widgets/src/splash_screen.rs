@@ -3,7 +3,7 @@
 //! 对齐 WinUIEx `SplashScreen`：呈现品牌徽标占位、应用标题与启动进度条，
 //! 并在 24 态下维持恒定图元数。
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
@@ -264,7 +264,7 @@ pub fn emit_splash_screen_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Group, desc.title.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(A11yNode::new(Role::Status, if desc.title.trim().is_empty() { "Splash screen".to_owned() } else { desc.title.clone() }, desc.rect).with_live(Live::Polite).disabled(disabled)),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

@@ -5,7 +5,7 @@
 //! （ADR-0060 / ADR-0069 / ADR-0070 / Spec #1143）。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
@@ -824,7 +824,9 @@ impl VerticalTabStripWidget {
             }
             a11y_children.push((
                 menu_key,
-                A11yNode::new(Role::Button, "Tab Actions".to_owned(), menu_r),
+                A11yNode::new(Role::Button, "Tab Actions".to_owned(), menu_r)
+                    .clickable()
+                    .disabled(self.interaction_blocked),
             ));
         }
 
@@ -857,7 +859,9 @@ impl VerticalTabStripWidget {
             }
             a11y_children.push((
                 pin_key,
-                A11yNode::new(Role::Button, pin_label.to_owned(), pin_r),
+                A11yNode::new(Role::Button, pin_label.to_owned(), pin_r)
+                    .clickable()
+                    .disabled(self.interaction_blocked),
             ));
         }
 
@@ -978,7 +982,18 @@ impl VerticalTabStripWidget {
                 } else {
                     header.title.clone()
                 };
-                a11y_children.push((h_key, A11yNode::new(Role::Button, group_a11y_label, pill_r)));
+                let mut group_a11y = A11yNode::new(Role::Button, group_a11y_label, pill_r)
+                    .clickable()
+                    .disabled(self.interaction_blocked)
+                    .expanded(!header.collapsed);
+                if !self.interaction_blocked {
+                    group_a11y.actions.insert(if header.collapsed {
+                        A11yAction::Expand
+                    } else {
+                        A11yAction::Collapse
+                    });
+                }
+                a11y_children.push((h_key, group_a11y));
             }
 
             // 右侧快捷操作按钮：组内新建 (`+`) 与编辑分组 (`✎`)。
@@ -1001,7 +1016,9 @@ impl VerticalTabStripWidget {
                 }
                 a11y_children.push((
                     add_key,
-                    A11yNode::new(Role::Button, "Add tab to group".to_owned(), add_r),
+                    A11yNode::new(Role::Button, "Add tab to group".to_owned(), add_r)
+                        .clickable()
+                        .disabled(self.interaction_blocked),
                 ));
             }
             if let Some(edit_r) = ctrl.edit_button_rect {
@@ -1024,7 +1041,9 @@ impl VerticalTabStripWidget {
                 }
                 a11y_children.push((
                     edit_key,
-                    A11yNode::new(Role::Button, "Edit tab group".to_owned(), edit_r),
+                    A11yNode::new(Role::Button, "Edit tab group".to_owned(), edit_r)
+                        .clickable()
+                        .disabled(self.interaction_blocked),
                 ));
             }
         }
@@ -1205,7 +1224,19 @@ impl VerticalTabStripWidget {
                 );
                 focus_order.push(card_key);
             }
-            a11y_children.push((card_key, A11yNode::new(Role::Tab, item.title.clone(), rect)));
+            let tab_label = if item.title.trim().is_empty() {
+                format!("Tab {}", idx + 1)
+            } else {
+                item.title.clone()
+            };
+            a11y_children.push((
+                card_key,
+                A11yNode::new(Role::Tab, tab_label, rect)
+                    .clickable()
+                    .selected(item.active)
+                    .disabled(self.interaction_blocked)
+                    .with_position_in_set(idx + 1, self.items.len()),
+            ));
 
             if show_close_btn
                 && let Some(close_r) = layout.close_rects[idx]
@@ -1229,7 +1260,9 @@ impl VerticalTabStripWidget {
                 }
                 a11y_children.push((
                     close_key,
-                    A11yNode::new(Role::Button, format!("Close {}", item.title), close_r),
+                    A11yNode::new(Role::Button, format!("Close {}", item.title), close_r)
+                        .clickable()
+                        .disabled(self.interaction_blocked),
                 ));
             }
         }
@@ -1325,7 +1358,9 @@ impl VerticalTabStripWidget {
             }
             a11y_children.push((
                 add_key,
-                A11yNode::new(Role::Button, "New Tab".to_owned(), add_r),
+                A11yNode::new(Role::Button, "New Tab".to_owned(), add_r)
+                    .clickable()
+                    .disabled(self.interaction_blocked),
             ));
         }
 
@@ -1425,10 +1460,22 @@ impl UiWidget for VerticalTabStripWidget {
             &mut focus_order,
         );
 
+        let mut strip_a11y = A11yNode::new(Role::TabList, "Vertical tabs", rect)
+            .disabled(self.interaction_blocked)
+            .with_focusable(!self.interaction_blocked)
+            .with_size_of_set(self.items.len());
+        if let Some(active_item) = self.items.iter().find(|it| it.active) {
+            strip_a11y = strip_a11y.with_active_descendant(workspace_tab_card_node(
+                self.group_key,
+                active_item.slot_id,
+            ));
+        }
+
         let mut out = WidgetOutput {
             primitives,
             payloads,
             icons,
+            a11y: Some(strip_a11y),
             sub_hits: hits.into(),
             sub_a11y: a11y_children.into(),
             ..Default::default()

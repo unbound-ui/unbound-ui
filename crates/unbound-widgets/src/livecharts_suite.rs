@@ -317,7 +317,7 @@ pub fn emit_livecharts_suite_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Group, "LiveChartsSuite", desc.rect).disabled(disabled)),
+        a11y: Some(A11yNode::new(Role::Figure, "LiveCharts suite", desc.rect).disabled(disabled)),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

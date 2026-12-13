@@ -261,6 +261,50 @@ pub fn emit_table_view_wasdk_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
     let focus_visual = (state.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, TABLE_RADIUS));
 
+    let mut table_a11y = A11yNode::new(Role::Table, "Table view", desc.rect)
+        .disabled(disabled)
+        .with_focusable(!disabled)
+        .with_size_of_set(desc.rows.len());
+    let mut sub_a11y = Vec::new();
+    if !disabled {
+        for (col_idx, title) in desc.columns.iter().take(col_count).enumerate() {
+            let cx = inner_x + col_idx as f32 * col_w;
+            let header_r = Rect::new(cx, inner_y, col_w, header_h);
+            let h_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5400 + col_idx as u64);
+            let h_label = if title.trim().is_empty() {
+                format!("Column {}", col_idx + 1)
+            } else {
+                title.clone()
+            };
+            sub_a11y.push((
+                h_key,
+                A11yNode::new(Role::ColumnHeader, h_label, header_r)
+                    .with_position_in_set(col_idx + 1, col_count),
+            ));
+        }
+        let total_rows = desc.rows.len();
+        for (row_idx, row) in desc.rows.iter().enumerate() {
+            let ry = body_y + row_idx as f32 * row_h;
+            let row_r = Rect::new(inner_x, ry, inner_w, row_h);
+            let row_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x5500 + row_idx as u64);
+            if row_idx == 0 {
+                table_a11y = table_a11y.with_active_descendant(row_key);
+            }
+            let row_label = row
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .map_or_else(|| format!("Row {}", row_idx + 1), str::to_owned);
+            sub_a11y.push((
+                row_key,
+                A11yNode::new(Role::Row, row_label, row_r)
+                    .clickable()
+                    .with_position_in_set(row_idx + 1, total_rows),
+            ));
+        }
+    }
+
     WidgetOutput {
         primitives,
         payloads,
@@ -272,7 +316,8 @@ pub fn emit_table_view_wasdk_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Table, "TableViewWasdk", desc.rect).disabled(disabled)),
+        a11y: Some(table_a11y),
+        sub_a11y: sub_a11y.into(),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

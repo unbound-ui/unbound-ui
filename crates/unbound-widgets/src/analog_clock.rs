@@ -303,7 +303,7 @@ pub fn emit_analog_clock_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>
             )
         }),
         a11y: Some(
-            A11yNode::new(Role::Group, desc.digital_label.clone(), desc.rect).disabled(disabled),
+            A11yNode::new(Role::Status, if desc.digital_label.trim().is_empty() { "Analog clock".to_owned() } else { desc.digital_label.clone() }, desc.rect).disabled(disabled),
         ),
         focusable: !disabled,
         focus_visual,

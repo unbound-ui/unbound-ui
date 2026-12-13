@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
@@ -962,9 +962,21 @@ pub fn emit_hex_view(
             .with_cursor(CursorKind::Text)
     });
 
-    let mut a11y = A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect)
+    let hex_label = if desc.label.trim().is_empty() {
+        "Hex view".to_owned()
+    } else {
+        desc.label.clone()
+    };
+    let mut a11y = A11yNode::new(Role::TextInput, hex_label, desc.rect)
         .read_only(true)
-        .disabled(state.disabled);
+        .disabled(state.disabled)
+        .with_focusable(!state.disabled);
+    if !state.disabled {
+        a11y = a11y.with_actions(A11yActions::from_iter([
+            A11yAction::Click,
+            A11yAction::Focus,
+        ]));
+    }
     a11y.description = format!("{total_len} bytes, {} rows", desc.row_count());
 
     if first_row < end_row && total_len > 0 {

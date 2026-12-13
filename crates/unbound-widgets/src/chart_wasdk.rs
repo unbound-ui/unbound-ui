@@ -231,7 +231,7 @@ pub fn emit_chart_wasdk_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
                 },
             )
         }),
-        a11y: Some(A11yNode::new(Role::Group, desc.title.clone(), desc.rect).disabled(disabled)),
+        a11y: Some(A11yNode::new(Role::Figure, if desc.title.trim().is_empty() { "Chart".to_owned() } else { desc.title.clone() }, desc.rect).disabled(disabled)),
         focusable: !disabled,
         focus_visual,
         ..Default::default()

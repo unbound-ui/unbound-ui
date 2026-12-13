@@ -4,7 +4,7 @@
 //! 通过拖拽实时调节目标容器的宽/高（支持 `orientation` 与 `is_drag_inverted`）。
 
 use accesskit::Role;
-use unbound_a11y::A11yNode;
+use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -162,10 +162,25 @@ pub fn emit_content_sizer(
             .with_shape(Shape::Rect)
             .with_cursor(cursor)
     });
-    let a11y = Some(
-        A11yNode::new(Role::Splitter, desc.label.clone(), desc.rect)
-            .disabled(disabled),
-    );
+    let mut sizer_a11y = A11yNode::new(
+        Role::Splitter,
+        if desc.label.trim().is_empty() {
+            "Resize handle".to_owned()
+        } else {
+            desc.label.clone()
+        },
+        desc.rect,
+    )
+    .disabled(disabled)
+    .with_focusable(!disabled);
+    if !disabled {
+        sizer_a11y = sizer_a11y.with_actions(A11yActions::from_iter([
+            A11yAction::Focus,
+            A11yAction::Increment,
+            A11yAction::Decrement,
+        ]));
+    }
+    let a11y = Some(sizer_a11y);
 
     WidgetOutput {
         primitives,

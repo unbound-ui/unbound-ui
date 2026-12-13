@@ -8,7 +8,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use accesskit::Role;
+use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
@@ -282,7 +282,10 @@ pub fn emit_update_status_badge(
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
             .with_cursor(CursorKind::Pointer)
     });
-    let a11y = A11yNode::new(Role::Status, desc.a11y_label(), desc.rect).disabled(state.disabled);
+    let a11y = A11yNode::new(Role::Status, desc.a11y_label(), desc.rect)
+        .with_live(Live::Polite)
+        .clickable()
+        .disabled(state.disabled);
 
     WidgetOutput {
         primitives,
