@@ -1,0 +1,115 @@
+# 控件选型决策树与近似控件对比（Control Selection）
+
+> 本分片按**交互意图**索引 `crates/unbound-widgets/src/canonical.rs` 中的规范目录控件，并由 `scripts/check_design_guide_sync.py` 在 CI 中自动对账，确保所有控件名与框架源码实时一致。
+
+## 1. 近似控件选型对比（高频易混边界）
+
+### 布尔开关与即时动作
+
+| 控件 | 适用意图 | 生效时机 | 反模式 |
+| :--- | :--- | :--- | :--- |
+| `ToggleSwitch` | 立即生效的物理开关语义（开启/关闭某项功能或模式） | 切换即刻生效 | 需要点击「保存/确定」才提交的表单项 |
+| `CheckBox` | 表单多选、协议勾选、列表项批量勾选或三态父子勾选 | 随表单提交或组合过滤生效 | 拿它替代设置页即时总开关 |
+| `CheckBoxWithDescription` | 需要副标题解释后果的勾选框 | 同 `CheckBox` | 空间紧张的 `Compact` 工具条 |
+| `ToggleButton` | 工具栏/面板上的模式锁定（如加粗、网格吸附、同步滚动） | 切换即刻生效，靠凹陷/强调底板反馈 | 长表单中的普通布尔选项 |
+| `RadioButton` / `RadioButtons` | 2–5 个互斥选项且需要同屏直接对比 | 选中即切换 | 超过 6 项仍铺开（应改用 `ComboBox`） |
+| `Segmented` | 2–4 个同级视图模式或过滤态切换（如 列表/网格/详情） | 切换即刻生效 | 选项文案过长导致按钮挤压截断 |
+
+### 按钮家族与命令入口
+
+| 控件 | 适用意图 | 典型位置 |
+| :--- | :--- | :--- |
+| `Button` | 常规主/次要单步操作（主操作每区块最多 1 个 Accent 态） | 对话框底栏、表单、卡片右侧 |
+| `HyperlinkButton` | 跳转文档、外链或非破坏性辅助引导 | 页脚、说明文案旁、关于页 |
+| `RepeatButton` | 按住连续递增/步进（如微调步进、缩放长按） | 数值微调器、帧步进 |
+| `DropDownButton` | 按钮本身不执行动作，点击仅展开一组相关动作菜单 | 工具栏分类操作（如「新建 ▾」） |
+| `SplitButton` | 左侧点击直接执行默认高频动作，右侧 `▾` 展开备选动作 | 「保存 / 另存为」、「运行 / 选择配置」 |
+| `ToggleSplitButton` | 可锁定的主操作 + 右侧参数/变体菜单 | 列表样式切换、画笔/滤镜开关 |
+
+### 菜单、工具栏与快捷指令
+
+| 控件 | 适用意图 | 选用边界 |
+| :--- | :--- | :--- |
+| `CommandBar` | 页面/面板顶部的核心操作栏，窄窗自动溢出至 `...` 菜单 | 配合 `AppBarButton`、`AppBarToggleButton`、`AppBarSeparator`、`AppBarElementContainer` 使用 |
+| `TabbedCommandBar` | 专业创作软件的多分类 Ribbon 式分组命令栏 | 仅当命令超过 20+ 且天然分功能域时使用 |
+| `MenuBar` | 经典桌面应用顶栏菜单（文件/编辑/视图/帮助） | 适合 `Compact` 工程工具或快捷键密集型软件 |
+| `MenuFlyout` | 右键上下文菜单、三点溢出菜单（含嵌套子菜单与 `SplitMenuFlyoutItem`） | 瞬态弹出，不常驻占空间 |
+| `CommandBarFlyout` | 选中对象后浮现的紧凑图标栏 + 展开菜单（如图片/文本选中浮条） | 兼顾 3–5 个高频图标与低频菜单项 |
+| `CanvasToolbar` | 悬浮在 2D/3D 视口边缘的 `8px` 圆角工具条 | 视口内工具切换（平移/选择/标注） |
+| `CommandPalette` | `Ctrl+K` / `Ctrl+P` 键盘驱动全局命令与跳转检索 | 高级用户加速入口，不替代可见主导航 |
+| `ShortcutBar` / `ShortcutHint` / `ShortcutManager` | 快捷键提示条、键帽提示与全局快捷键配置管理 | 辅助发现与自定义绑定 |
+| `StatusBar` | 窗口底部 `24px` 常驻状态条（选中数、缩放、编码、状态灯） | 仅放只读指标与极轻量视图开关 |
+
+### 反馈、提示与浮层（打断程度从低到高）
+
+| 控件 | 打断程度 | 适用意图 | 反模式 |
+| :--- | :--- | :--- | :--- |
+| `ToolTip` | 零打断（悬停） | 图标按钮名称、快捷键提示、截断文本全称 | 塞入可点击链接或长段落 |
+| `InfoBadge` | 零打断（角标） | 导航项未读数、状态小圆点 | 替代完整错误说明 |
+| `InfoBar` | 低打断（页内横幅） | 页面或面板级非阻断通知、警告、错误与 1 个修复动作 | 频繁弹出覆盖内容 |
+| `Banner` | 低打断（全局横幅） | 跨页面全局横幅公告（如离线模式、更新就绪） | 局部表单校验错误 |
+| `Growl` / `NotificationCenter` / `StackedNotificationsBehavior` | 低打断（瞬时吐司/收件箱） | 异步任务完成、导出成功等非阻断事件流 | 必须用户做二选一决策的确认 |
+| `TeachingTip` / `Callout` / `Tour` | 中打断（锚点引导） | 锚定在具体控件旁的上下文引导、新功能导览或轻量说明 | 当作破坏性删除确认框 |
+| `Flyout` / `Popup` | 中打断（轻量失焦关闭） | 临时设置面板、筛选器、快速预览卡片（点外部即关） | 复杂多步向导或不可丢弃的表单 |
+| `Popconfirm` | 中打断（锚点二次确认） | 列表行内轻量删除/重置的就地二次确认 | 高危不可逆全局操作（应用 `ContentDialog`） |
+| `ContentDialog` / `Overlay` | 高打断（模态阻断） | 不可逆危险操作确认、必须立即决策的阻塞流程 | 常规成功提示或非关键信息 |
+
+### 导航与多视图组织
+
+| 控件 | 适用意图 | 典型场景 |
+| :--- | :--- | :--- |
+| `NavigationView` | 应用级主导航（左侧可折叠导航轨或顶部导航栏） | 设置中心、多模块工具主壳层 |
+| `TabView` | 同构多文档/多目录并行工作区（支持新建/关闭/拖拽） | 浏览器式多标签工作台、多文件编辑器 |
+| `SelectorBar` / `Pivot` | 同一页面内 2–6 个平级视图分片切换（不可关闭） | 详情面板的「属性 / 元数据 / 历史」分栏 |
+| `BreadcrumbBar` / `AddressBar` | 层级路径展示与快速回溯（`AddressBar` 支持编辑直输路径） | 文件管理器、嵌套分类钻取 |
+| `Frame` | 支持前进/后退栈的页面路由容器 | 二级设置页钻入、向导流程 |
+| `PipsPager` | 少量分页指示圆点（配合 `FlipView`） | 轮播图、引导卡片页码 |
+| `TitleBar` | 自定义窗口标题栏（集成搜索框、标签条或返回按钮） | 现代 Fluent 无边框窗口 |
+| `StepBar / MorphingWizard` | 多步骤顺序向导进度与切换 | 安装器、导入向导、初始化配置 |
+
+### 集合、表格与层次数据
+
+| 控件 | 适用意图 | 选型边界 |
+| :--- | :--- | :--- |
+| `ListView` / `ListBox` | 单列垂直条目列表（支持单选/多选/虚拟化） | 文件详情行、搜索结果、侧栏列表 |
+| `GridView` / `AdaptiveGridView` / `StaggeredPanel` / `StaggeredLayout` | 缩略图/卡片二维网格（瀑布流选 `StaggeredPanel` / `StaggeredLayout`） | 相册、素材库、图标库 |
+| `ItemsView` / `ItemsRepeater` / `ItemsControl` | 自定义布局委托的高性能通用虚拟化集合 | 需自由切换列表/网格/瀑布流布局时 |
+| `TreeView` / `HeaderedTreeView` | 层次化折叠目录树 | 左侧文件夹树、场景大纲、组件层级 |
+| `DataGrid` / `TableView` / `DataTable` / `ExcelColumnFilterTable` | 多列结构化表格（排序、列宽调整、表头筛选） | 详表视图、日志表、数据检视；需 Excel 风格列筛选选 `ExcelColumnFilterTable` |
+| `TreeTable` | 兼具树形展开与多列属性的数据表 | 性能剖析树、依赖树、带指标的资源层次表 |
+| `SemanticZoom` | 分组数据宏观索引与微观列表快速缩放跳转 | 按首字母/月份分组的超长索引 |
+| `FlipView` | 单项整页左右翻页浏览 | 图片灯箱、引导幻灯片 |
+| `Timeline` / `PipelineView` / `OrbitView` | 事件时间线、流水线阶段图、环形轨道展示 | 构建阶段、版本历史、关系展示 |
+| `Chart` / `Cartesian / Polar / Pie Chart Suite` | 折线/柱状/极坐标/饼图等数据可视化 | 统计面板、趋势与分布分析 |
+
+## 2. 全分类快速索引（按交互意图反查）
+
+- **基础输入（Basic Input）**：
+  - 动作与选择：`Button`、`HyperlinkButton`、`RepeatButton`、`DropDownButton`、`SplitButton`、`ToggleSplitButton`、`ToggleButton`、`ToggleSwitch`、`CheckBox`、`CheckBoxWithDescription`、`RadioButton`、`RadioButtons`、`ComboBox`、`Segmented`、`Chip`、`TokenView`、`SwipeControl`
+  - 数值、评分与取色：`Slider`、`RangeSelector`、`Stepper`、`RatingControl`、`ColorPicker`、`ColorPalette`、`ColorPickerButton`、`Eyedropper`、`ShortcutControl / KeyVisual`
+- **文本与表单（Text & Form）**：
+  - 文本展示：`TextBlock`、`HeaderedTextBlock`、`RichTextBlock`、`RichTextBlockOverflow`、`RichTextLine`、`MarkdownTextBlock`
+  - 文本与结构化输入：`TextBox`、`PasswordBox`、`RichEditBox`、`AutoSuggestBox`、`RichSuggestBox`、`TokenizingTextBox`、`NumberBox`、`ExpressionNumberBox`、`PinInput`、`HotkeyInput`
+  - 复合表单与设置项：`SettingsCard`、`SettingsExpander`、`PropertyGrid`、`Cascader`、`QueryBuilder`、`Transfer`、`FileDrop`
+- **日期与时间（Date & Time）**：
+  - 单日期/范围：`DatePicker`（滚轮式，适合生日/固定日期）、`CalendarDatePicker`（带日历弹窗，适合近期日程）、`CalendarView`（内联月历）、`DateRangePicker`（起止区间）
+  - 时间：`TimePicker`、`AnalogClock`
+- **布局与容器（Layout & Containers）**：
+  - 基础排版：`StackPanel`、`Grid`、`WrapPanel`、`WrapLayout`、`UniformGrid`、`UniformGridLayout`、`VariableSizedWrapGrid`、`RelativePanel`、`Canvas`、`CanvasLayout`、`CanvasView`、`DockPanel`、`DockLayout`、`Viewbox`、`AspectRatioBox`、`ConstrainedBox`、`Border`、`Divider`、`ContentPresenter`、`HeaderedContentControl`、`SwitchPresenter`、`LayoutTransformControl`
+  - 分栏、折叠与停靠：`SplitView`、`TwoPaneView`、`GridSplitter`、`ContentSizer`、`PropertySizer`、`Dock`、`Expander`、`BladeView`、`FlipSide`
+  - 装饰与空态：`EmptyState`、`Watermark`、`NinePatch`、`Shadow`、`DropShadowPanel`、`OpacityMaskView`、`AppWindow`
+- **状态、媒体与滚动（Status, Media & Scrolling）**：
+  - 进度与负载：`ProgressBar`（确定/不确定线性进度）、`ProgressRing`（紧凑圆形等待）、`Shimmer`（骨架屏占位）、`RadialGauge`、`PerformanceMonitor`、`TaskHud`、`Shield`、`MarqueeText`、`SplashScreen`
+  - 图像与图标：`Image`、`ImageEx`、`ImageCropper`、`PersonPicture`、`AvatarGroup`、`FontIcon`、`SymbolIcon`、`BitmapIcon`、`PathIcon`、`ImageIcon`、`AnimatedIcon`、`AnimatedVisualPlayer`、`LottieVisualSource`、`RivePlayer`、`RadialGradientBrush`、`TileControl`
+  - 媒体与外部宿主：`MediaPlayerElement`、`MediaTransportControls`、`CameraPreview`、`CaptureElement`、`WebView2`、`MapControl`
+  - 滚动：`ScrollView`（首选现代滚动容器，配合 `ScrollPersistence`）、`ScrollViewer`、`ScrollPresenter`、`AnnotatedScrollBar`、`RefreshContainer`、`ParallaxView`
+- **画布、节点图与专业工具（Canvas, Graph & DevTools）**：
+  - 图形与视口：`Viewport2D`、`CustomViewport`、`SwapChainPanel`、`Minimap`、`Ruler`、`Gizmo`、`Magnifier`、`PixelInspector`、`InkCanvas`、`InkPresenter`、`GradientEditor`、`CurveEditor`、`NodeGraph`
+  - 开发者与检视器：`CodeBlock`、`CodeEditor`、`TerminalView`、`HexView`、`TimelineTrack`、`MetadataControl`、`PipelineVisual`
+  - 过渡与辅助：`TransitionHelper`、`HeaderedItemsControl`
+
+## 3. 选型收尾自检
+
+1. 若需要**自定义 2D/3D GPU 渲染画布**，选 `CustomViewport` / `Viewport2D` / `SwapChainPanel`，不要用普通 `Image` 逐帧重传。
+2. 若需要**设置页条目**，统一选 `SettingsCard` / `SettingsExpander`，不要用 `Border` + `StackPanel` 手拼。
+3. 若控件内部有溢出或滚动行为，检查 `canonical.rs` 中对应的 `OverflowStrategy` 并按 `<unbound-ui-root>/docs/persistence-guide.md` 决定是否持久化滚动位置。
