@@ -768,6 +768,13 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
         WidgetTickOutcome::IDLE
     }
 
+    /// 声明该控件在当前配置下是否满足 CPU Tier 2 原语槽位直写契约（ADR-0107）。
+    ///
+    /// 仅当控件满足「恒定图元数 + 恒定载荷数 + 纯视觉自驱推进（无布局/浮层/热区结构变化）」时返回 `true`。
+    fn supports_tier2_direct_patch(&self) -> bool {
+        false
+    }
+
     /// 将已布局的图元、载荷、命中区域与无障碍节点发射到 `rect` 中。
     fn emit_laid_out(
         &self,
@@ -2388,6 +2395,10 @@ impl UiWidget for ProgressDesc {
             relayout: false,
             keep_animating: true,
         }
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.value.is_none()
     }
 
     fn emit_laid_out(

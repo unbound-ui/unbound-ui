@@ -158,16 +158,17 @@ impl<A: Application> AppRuntime<A> {
         let scrolled_rect = rect.translate(self.collector.active_offset());
         self.mounted_widgets
             .insert(entry.key, (scrolled_rect, Arc::clone(widget)));
-        {
+        let is_active_tick = {
             let mut store_mut = self.widget_state.borrow_mut();
             widget.ensure_state_erased(entry.key, &mut store_mut);
-            if widget
+            let active = widget
                 .tick_erased(entry.key, 0.0, self.ctx.motion_policy, &mut store_mut)
-                .keep_animating
-            {
+                .keep_animating;
+            if active {
                 self.active_tick_widgets.push(entry.key);
             }
-        }
+            active
+        };
         if let Some(tv_desc) = widget
             .as_any()
             .downcast_ref::<unbound_widgets::TerminalViewDesc>()
@@ -421,6 +422,25 @@ impl<A: Application> AppRuntime<A> {
                 sub_hit.z = u32::from(scrim_z);
             }
         }
+        let can_record_tier2 = is_active_tick
+            && widget.supports_tier2_direct_patch_erased()
+            && output.pass_layer == unbound_gpu::data::PassLayer::Ui
+            && output.surfaces.is_empty()
+            && output.transforms.is_empty()
+            && output.clips.is_empty()
+            && output.overlays.is_empty()
+            && output.inspector_params.is_empty()
+            && output.focus_visual.is_none();
+        let tier2_meta = can_record_tier2.then(|| {
+            (
+                self.collector.primitives.len(),
+                self.collector.payloads.len(),
+                self.collector.active_clip_index(),
+                self.collector.active_transform_index(),
+                self.collector.active_opacity(),
+                self.collector.active_z_guard(),
+            )
+        });
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,
@@ -430,6 +450,24 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
+        if let Some((prim_start, payload_start, clip_idx, transform_idx, active_opacity, z_guard)) =
+            tier2_meta
+        {
+            let prim_end = self.collector.primitives.len();
+            let payload_end = self.collector.payloads.len();
+            self.retained_anim_slots.push(crate::RetainedAnimSlot {
+                key: entry.key,
+                rect,
+                control_state: state,
+                z_base: entry.z_base,
+                prim_range: (prim_start, prim_end),
+                payload_range: (payload_start, payload_end),
+                clip_idx,
+                transform_idx,
+                active_opacity,
+                z_guard,
+            });
+        }
     }
 
     /// 发射扁平按钮控件。

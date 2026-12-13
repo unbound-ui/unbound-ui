@@ -139,6 +139,10 @@ impl UiWidget for SpinnerDesc {
         }
     }
 
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.is_spinning()
+    }
+
     fn emit_laid_out(
         &self,
         _node: u64,

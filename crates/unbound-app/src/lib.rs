@@ -52,7 +52,7 @@ use unbound_widgets::alert::AlertDesc;
 use unbound_widgets::badge::BadgeDesc;
 use unbound_widgets::button::ButtonDesc;
 use unbound_widgets::checkbox::CheckboxDesc;
-use unbound_widgets::diff::{SceneDiff, diff_primitives};
+use unbound_widgets::diff::{SceneDiff, diff_primitives_with_damage};
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::progress::{ProgressDesc, ProgressState};
 use unbound_widgets::slider::SliderDesc;
@@ -933,6 +933,8 @@ pub trait ErasedUiWidget: Send + Sync + core::fmt::Debug {
         policy: unbound_anim::MotionPolicy,
         store: &mut WidgetStateStore,
     ) -> unbound_widgets::WidgetTickOutcome;
+    /// 声明该控件在当前配置下是否满足 CPU Tier 2 原语直写契约（ADR-0107）。
+    fn supports_tier2_direct_patch_erased(&self) -> bool;
     /// 使用已解析的布局矩形与类型化状态发出图元。
     fn emit_laid_out_erased(
         &self,
@@ -980,6 +982,10 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
     ) -> unbound_widgets::WidgetTickOutcome {
         let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
         self.tick(state, dt, policy)
+    }
+
+    fn supports_tier2_direct_patch_erased(&self) -> bool {
+        self.supports_tier2_direct_patch()
     }
 
     fn emit_laid_out_erased(
@@ -8022,30 +8028,10 @@ impl<'a> ViewBuilder<'a> {
             self.registered_selects
                 .push((effective_key, select_desc.clone()));
         }
-        if !self.ctx.motion_policy.reduced_motion {
-            let any_widget = &widget as &dyn Any;
-            let wants_continuous = any_widget
-                .downcast_ref::<ProgressDesc>()
-                .is_some_and(|p| p.value.is_none())
-                || any_widget
-                    .downcast_ref::<unbound_widgets::SpinnerDesc>()
-                    .is_some_and(unbound_widgets::SpinnerDesc::is_spinning)
-                || any_widget
-                    .downcast_ref::<unbound_widgets::AnimatedIconDesc>()
-                    .is_some_and(unbound_widgets::AnimatedIconDesc::is_continuous_animation)
-                || any_widget
-                    .downcast_ref::<unbound_widgets::SettingsIconSlotWidget>()
-                    .is_some_and(|slot| {
-                        matches!(
-                            slot.slot,
-                            unbound_widgets::SettingsIconSlot::Animated(src)
-                                if src.preset.is_continuous() && !src.reduced_motion
-                        )
-                    });
-            if wants_continuous {
-                self.request_animation_demand(AnimationDemand::Continuous);
-            }
-        }
+        // 内置自驱动画控件（ProgressDesc::indeterminate / SpinnerDesc / AnimatedIconDesc /
+        // SettingsIconSlotWidget）统一经 `UiWidget::tick` 登记到 `active_tick_widgets` 保活，
+        // 不再向 `animation_demand` 注入应用级 `Continuous` 需求，避免强制每帧重跑 `app.view()`
+        // 而阻断 CPU Tier 2 原语直写快路径（ADR-0107）。
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
@@ -14172,10 +14158,43 @@ pub(crate) enum ViewportPassOp {
 }
 
 /// 重建单帧的结果。
+/// CPU 侧帧重建快路径分级（ADR-0107）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum CpuRedrawTier {
+    /// 无脏标记空操作帧。
+    #[default]
+    Skipped,
+    /// Tier 2：仅内置自驱动画槽位原地直写图元切片（跳过 `app.view()`、Taffy 布局与 `HitRouter`）。
+    Tier2DirectPatch,
+    /// Tier 1：通用零布局纯重绘（跳过 Taffy 布局；热区未变时跳过 `HitRouter` 重建）。
+    Tier1ZeroLayout,
+    /// 完整布局/全帧重建路径。
+    FullRebuild,
+}
+
+/// CPU Tier 2 内置自驱动画槽位的持久化切片元信息（ADR-0107）。
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct RetainedAnimSlot {
+    pub(crate) key: u64,
+    pub(crate) rect: Rect,
+    pub(crate) control_state: ControlState,
+    pub(crate) z_base: u16,
+    pub(crate) prim_range: (usize, usize),
+    pub(crate) payload_range: (usize, usize),
+    pub(crate) clip_idx: u32,
+    pub(crate) transform_idx: u32,
+    pub(crate) active_opacity: f32,
+    pub(crate) z_guard: Option<(u16, unbound_abi::ZBand)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct FrameReport {
     /// 渲染器必须上传的差异。
     pub diff: SceneDiff,
+    /// 自动推导出的物理像素脏区并集（`None` 表示全帧回退，`Some(EMPTY)` 表示无像素变更）。
+    pub damage_rect: Option<unbound_gpu::damage::DamageRect>,
+    /// 本帧实际命中的 CPU 重建路径分级。
+    pub cpu_redraw_tier: CpuRedrawTier,
     /// 自上一帧以来累积的脏标志。
     pub dirty: DirtyFlags,
     /// 新帧中的图元数量。
@@ -14251,6 +14270,8 @@ impl FrameReport {
     pub fn empty() -> Self {
         Self {
             diff: SceneDiff::Identical,
+            damage_rect: Some(unbound_gpu::damage::DamageRect::EMPTY),
+            cpu_redraw_tier: CpuRedrawTier::Skipped,
             dirty: DirtyFlags::NONE,
             primitives: 0,
             bytes: 0,
@@ -14520,6 +14541,24 @@ pub struct AppRuntime<A: Application> {
     mounted_widgets: FxHashMap<u64, (Rect, Arc<dyn ErasedUiWidget>)>,
     /// 本帧活跃可步进控件键索引表（仅收录 `tick(0.0)` 声明保活的控件，ADR-0107）。
     active_tick_widgets: Vec<u64>,
+    /// CPU Tier 2 可原地直写的内置自驱动画槽位表（ADR-0107）。
+    retained_anim_slots: Vec<RetainedAnimSlot>,
+    /// 本帧脏标记是否**仅**来源于内置 Tier 2 动画槽位 tick（用于判定能否跳过 `app.view()`）。
+    only_builtin_anim_dirty: bool,
+    /// 上一帧 `layout_pending` 是否实际执行了 Taffy 布局求解。
+    last_frame_ran_layout: bool,
+    /// 最近一帧自动推导出的物理像素脏区（`None` 表示全帧回退）。
+    last_damage_rect: Option<unbound_gpu::damage::DamageRect>,
+    /// 最近一帧命中的 CPU 重建快路径分级。
+    last_cpu_redraw_tier: CpuRedrawTier,
+    /// 累计命中 CPU Tier 1（零布局纯重绘）的帧数。
+    tier1_zero_layout_frames: u64,
+    /// 累计命中 CPU Tier 2（跳过 `app.view()` 原语直写）的帧数。
+    tier2_direct_patch_frames: u64,
+    /// 累计因图元数/结构变化从 Tier 2 自动回退至 Tier 1 / 全帧的次数。
+    tier2_fallback_count: u64,
+    /// 累计跳过 `HitRouter::set_regions` 重建的帧数。
+    hit_router_skipped_frames: u64,
     /// 上一次 `advance_with_clock` 是否存在未收敛的内置动画/滚动条淡出/展开过渡。
     last_tick_keep_animating: bool,
     /// 上一次 `tick_with_clock` 派发 `AppEvent::Tick` 是否由应用返回非空脏标记。
@@ -14844,6 +14883,15 @@ impl<A: Application> AppRuntime<A> {
             pending: Vec::new(),
             mounted_widgets: FxHashMap::default(),
             active_tick_widgets: Vec::new(),
+            retained_anim_slots: Vec::new(),
+            only_builtin_anim_dirty: false,
+            last_frame_ran_layout: false,
+            last_damage_rect: None,
+            last_cpu_redraw_tier: CpuRedrawTier::Skipped,
+            tier1_zero_layout_frames: 0,
+            tier2_direct_patch_frames: 0,
+            tier2_fallback_count: 0,
+            hit_router_skipped_frames: 0,
             last_tick_keep_animating: false,
             last_tick_app_animating: false,
             focusable_containers: FxHashSet::default(),
@@ -17617,6 +17665,43 @@ impl<A: Application> AppRuntime<A> {
     /// 仅将下一帧标记为像素重绘，不触发整树布局重建与命中表刷新。
     pub fn invalidate_paint(&mut self) {
         self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+        self.only_builtin_anim_dirty = false;
+    }
+
+    /// 返回最近一帧自动推导出的物理像素脏区（`None` 表示全帧回退）。
+    #[must_use]
+    pub const fn last_damage_rect(&self) -> Option<unbound_gpu::damage::DamageRect> {
+        self.last_damage_rect
+    }
+
+    /// 返回最近一帧实际命中的 CPU 重建路径分级（ADR-0107）。
+    #[must_use]
+    pub const fn last_cpu_redraw_tier(&self) -> CpuRedrawTier {
+        self.last_cpu_redraw_tier
+    }
+
+    /// 累计命中 CPU Tier 1（零布局纯重绘）的帧数。
+    #[must_use]
+    pub const fn tier1_zero_layout_frames(&self) -> u64 {
+        self.tier1_zero_layout_frames
+    }
+
+    /// 累计命中 CPU Tier 2（跳过 `app.view()` 的内置动画原语直写）的帧数。
+    #[must_use]
+    pub const fn tier2_direct_patch_frames(&self) -> u64 {
+        self.tier2_direct_patch_frames
+    }
+
+    /// 累计因图元数/结构变化从 Tier 2 自动回退至 Tier 1 / 全帧的次数。
+    #[must_use]
+    pub const fn tier2_fallback_count(&self) -> u64 {
+        self.tier2_fallback_count
+    }
+
+    /// 累计跳过 `HitRouter::set_regions` 重建的帧数。
+    #[must_use]
+    pub const fn hit_router_skipped_frames(&self) -> u64 {
+        self.hit_router_skipped_frames
     }
 
     /// 返回当前运行时是否处于需要实时响应修饰键变化的拖拽或悬停协商态。
@@ -20100,12 +20185,18 @@ impl<A: Application> AppRuntime<A> {
             let policy = self.ctx.motion_policy;
             let mut any_repaint = false;
             let mut any_relayout = false;
+            let mut all_repainted_are_tier2 = true;
             let mut next_active = Vec::with_capacity(self.active_tick_widgets.len());
             {
                 let mut store = self.widget_state.borrow_mut();
                 for &key in &self.active_tick_widgets {
                     if let Some((_, widget)) = self.mounted_widgets.get(&key) {
                         let outcome = widget.tick_erased(key, step, policy, &mut store);
+                        if outcome.repaint
+                            && !self.retained_anim_slots.iter().any(|slot| slot.key == key)
+                        {
+                            all_repainted_are_tier2 = false;
+                        }
                         any_repaint |= outcome.repaint;
                         any_relayout |= outcome.relayout;
                         if outcome.keep_animating {
@@ -20122,7 +20213,17 @@ impl<A: Application> AppRuntime<A> {
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             } else if any_repaint {
-                self.mark(DirtyFlags::PAINT);
+                let can_keep_tier2 = all_repainted_are_tier2
+                    && !self.force_rebuild
+                    && !self.retained_anim_slots.is_empty()
+                    && (self.dirty == DirtyFlags::NONE
+                        || (self.dirty == DirtyFlags::PAINT && self.only_builtin_anim_dirty));
+                if can_keep_tier2 {
+                    self.dirty = DirtyFlags::PAINT;
+                    self.only_builtin_anim_dirty = true;
+                } else {
+                    self.mark(DirtyFlags::PAINT);
+                }
             }
         }
         if step > 0.0 && self.animation_demand.borrow().has_continuous() {
@@ -20334,6 +20435,9 @@ impl<A: Application> AppRuntime<A> {
         let _ = self.sync_devtools_content_viewport();
         // 已解码的资产以与归约相同的方式触发失效。
         let asset_dirty = self.asset_hub.poll(&mut self.text_engine);
+        if asset_dirty != DirtyFlags::NONE {
+            self.only_builtin_anim_dirty = false;
+        }
         self.dirty = self.dirty.merge(asset_dirty);
         if self.ctx.take_scale_osd_dirty() {
             self.force_rebuild = true;
@@ -20377,9 +20481,14 @@ impl<A: Application> AppRuntime<A> {
                 core::mem::take(&mut self.custom_viewport_pending_dispatches);
             if self.asset_hub.finish_bc7_frame_lru() {
                 self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+                self.only_builtin_anim_dirty = false;
             }
+            self.last_damage_rect = Some(unbound_gpu::damage::DamageRect::EMPTY);
+            self.last_cpu_redraw_tier = CpuRedrawTier::Skipped;
             return FrameReport {
                 diff: SceneDiff::Identical,
+                damage_rect: Some(unbound_gpu::damage::DamageRect::EMPTY),
+                cpu_redraw_tier: CpuRedrawTier::Skipped,
                 dirty,
                 primitives: self.collector.primitives.len(),
                 bytes: 0,
@@ -20409,6 +20518,27 @@ impl<A: Application> AppRuntime<A> {
                 bc7_ops: self.take_bc7_ops_merged(),
                 tile_atlas_ops: self.take_tile_atlas_ops_merged(),
             };
+        }
+
+        // CPU Tier 2 快路径：当本帧仅由内置自驱动画槽位 tick 触发且无任何外部脏标记/覆盖层时，
+        // 跳过整棵 `app.view()`、Taffy 布局与 `HitRouter` 重建，直接原地修补活跃动画槽位图元切片。
+        let only_builtin_anim = core::mem::replace(&mut self.only_builtin_anim_dirty, false);
+        let tier2_eligible = only_builtin_anim
+            && dirty == DirtyFlags::PAINT
+            && !self.force_rebuild
+            && self.layout_initialized
+            && !self.retained_anim_slots.is_empty()
+            && !self.inspector.enabled()
+            && !self.debug_sanitizers
+            && !(self.performance.managed_overlay && self.performance.is_overlay_visible())
+            && self.last_host_offset == Vec2::ZERO
+            && !self.ctx.is_scale_osd_visible()
+            && !self.animation_demand.borrow().has_continuous();
+        if tier2_eligible {
+            if let Some(report) = self.try_tier2_direct_patch_frame(dirty) {
+                return report;
+            }
+            self.tier2_fallback_count = self.tier2_fallback_count.saturating_add(1);
         }
 
         // 焦点顺序在重建完成后（见下方 `set_order`）统一发布：此处不得提前用上一帧的
@@ -21052,7 +21182,15 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        self.router.set_regions(regions);
+        let skip_hit_router = !self.last_frame_ran_layout
+            && !self.force_rebuild
+            && !inspector_active
+            && regions.as_slice() == self.router.regions();
+        if skip_hit_router {
+            self.hit_router_skipped_frames = self.hit_router_skipped_frames.saturating_add(1);
+        } else {
+            self.router.set_regions(regions);
+        }
         // 帧末命中区域更新后立即同步路由悬停态，避免 `ctx.hovered` 与 `router.hover()` 出现 1 帧相位差闪烁。
         self.sync_router_context();
         self.sync_focus_context();
@@ -21071,16 +21209,45 @@ impl<A: Application> AppRuntime<A> {
             for (idx, _, _) in &mut self.last_blur_primitive_targets {
                 *idx += canvas_count;
             }
+            for slot in &mut self.retained_anim_slots {
+                slot.prim_range.0 = slot.prim_range.0.saturating_add(canvas_count);
+                slot.prim_range.1 = slot.prim_range.1.saturating_add(canvas_count);
+            }
         }
         let structure_changed = self.collector.transforms != self.previous_transforms
             || self.collector.clips != self.previous_clips;
-        let aux_changed = self.collector.payloads != self.previous_payloads
-            || self.collector.inspector_params != self.previous_inspector_params;
-        let diff = diff_primitives(
+        let inspector_params_changed =
+            self.collector.inspector_params != self.previous_inspector_params;
+        let aux_changed =
+            self.collector.payloads != self.previous_payloads || inspector_params_changed;
+        let phys_vp = self.ctx.physical_viewport();
+        let phys_w = phys_vp.x.max(1.0).round() as u32;
+        let phys_h = phys_vp.y.max(1.0).round() as u32;
+        let diff_with_damage = diff_primitives_with_damage(
             &self.previous_primitives,
             &self.collector.primitives,
+            &self.previous_payloads,
+            &self.collector.payloads,
+            &self.collector.transforms,
+            &self.collector.clips,
             structure_changed || self.force_rebuild,
+            self.ctx.effective_scale(),
+            phys_w,
+            phys_h,
         );
+        let diff = diff_with_damage.diff;
+        let damage_rect = if inspector_params_changed {
+            None
+        } else {
+            diff_with_damage.damage
+        };
+        let cpu_redraw_tier =
+            if !self.last_frame_ran_layout && !self.force_rebuild && !dirty.needs_rebuild() {
+                self.tier1_zero_layout_frames = self.tier1_zero_layout_frames.saturating_add(1);
+                CpuRedrawTier::Tier1ZeroLayout
+            } else {
+                CpuRedrawTier::FullRebuild
+            };
         let bytes = diff.bytes(self.collector.primitives.len());
 
         self.previous_primitives.clear();
@@ -21118,13 +21285,18 @@ impl<A: Application> AppRuntime<A> {
         let viewport_resize_count = core::mem::take(&mut self.custom_viewport_frame_resize_count);
         if self.asset_hub.finish_bc7_frame_lru() {
             self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+            self.only_builtin_anim_dirty = false;
         }
         if self.scene_revision == 0 || !matches!(diff, SceneDiff::Identical) || aux_changed {
             self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
         }
+        self.last_damage_rect = damage_rect;
+        self.last_cpu_redraw_tier = cpu_redraw_tier;
 
         FrameReport {
             diff,
+            damage_rect,
+            cpu_redraw_tier,
             dirty,
             primitives: self.collector.primitives.len(),
             bytes,
@@ -21154,6 +21326,164 @@ impl<A: Application> AppRuntime<A> {
             bc7_ops: self.take_bc7_ops_merged(),
             tile_atlas_ops: self.take_tile_atlas_ops_merged(),
         }
+    }
+
+    /// 尝试执行 CPU Tier 2 内置动画槽位原语直写快路径（跳过 `app.view()`、布局与 `HitRouter`）。
+    ///
+    /// 若所有活跃动画槽位均按恒定图元数与载荷数原地修补成功，直接产出增量 `FrameReport`；
+    /// 一旦检测到任一槽位图元数/载荷数/结构变化，完整恢复缓冲并返回 `None`，由调用方无感退回 Tier 1 / 全帧。
+    fn try_tier2_direct_patch_frame(&mut self, dirty: DirtyFlags) -> Option<FrameReport> {
+        let upload_prep_started = Instant::now();
+        let scale = self.ctx.effective_scale();
+        let high_contrast = self.ctx.theme == ThemeKind::HighContrast;
+        let slots = self.retained_anim_slots.clone();
+        let mut patched_ok = true;
+
+        {
+            let store = self.widget_state.borrow();
+            for slot in &slots {
+                let Some((_, widget)) = self.mounted_widgets.get(&slot.key) else {
+                    patched_ok = false;
+                    break;
+                };
+                let mut text_ctx = unbound_widgets::TextCtx {
+                    engine: &mut self.text_engine,
+                    cache: &mut self.glyph_cache,
+                    atlas_clock: self.frame_count,
+                    raster_scale: scale,
+                    caret_blink_visible: true,
+                };
+                let raw_output = widget.emit_laid_out_erased(
+                    slot.key,
+                    slot.rect,
+                    slot.control_state,
+                    &store,
+                    &mut text_ctx,
+                );
+                let mut output = layout_pending::apply_z_base(raw_output, slot.z_base);
+                resolve_widget_output_icons(
+                    &mut output,
+                    &mut self.icon_atlas,
+                    &mut text_ctx,
+                    scale,
+                    high_contrast,
+                );
+                if !self.collector.patch_retained_slot(
+                    slot.key,
+                    slot.prim_range,
+                    slot.payload_range,
+                    slot.clip_idx,
+                    slot.transform_idx,
+                    slot.active_opacity,
+                    slot.z_guard,
+                    output,
+                ) {
+                    patched_ok = false;
+                    break;
+                }
+            }
+        }
+
+        if !patched_ok {
+            self.collector.primitives.clear();
+            self.collector
+                .primitives
+                .extend_from_slice(&self.previous_primitives);
+            self.collector.payloads.clear();
+            self.collector
+                .payloads
+                .extend_from_slice(&self.previous_payloads);
+            return None;
+        }
+
+        let aux_changed = self.collector.payloads != self.previous_payloads;
+        let phys_vp = self.ctx.physical_viewport();
+        let phys_w = phys_vp.x.max(1.0).round() as u32;
+        let phys_h = phys_vp.y.max(1.0).round() as u32;
+        let diff_with_damage = diff_primitives_with_damage(
+            &self.previous_primitives,
+            &self.collector.primitives,
+            &self.previous_payloads,
+            &self.collector.payloads,
+            &self.collector.transforms,
+            &self.collector.clips,
+            false,
+            scale,
+            phys_w,
+            phys_h,
+        );
+        let diff = diff_with_damage.diff;
+        let damage_rect = diff_with_damage.damage;
+        let bytes = diff.bytes(self.collector.primitives.len());
+
+        for slot in &slots {
+            self.previous_primitives[slot.prim_range.0..slot.prim_range.1]
+                .copy_from_slice(&self.collector.primitives[slot.prim_range.0..slot.prim_range.1]);
+            self.previous_payloads[slot.payload_range.0..slot.payload_range.1]
+                .copy_from_slice(&self.collector.payloads[slot.payload_range.0..slot.payload_range.1]);
+        }
+
+        let upload_prep_ms = upload_prep_started.elapsed().as_secs_f32() * 1000.0;
+        self.last_frame_cpu_timing.view_ms = 0.0;
+        self.last_frame_cpu_timing.layout_ms = 0.0;
+        self.last_frame_cpu_timing.upload_ms = upload_prep_ms;
+        self.last_layout_stats = LayoutStats::default();
+        self.last_frame_ran_layout = false;
+
+        self.diff = diff.clone();
+        self.last_damage_rect = damage_rect;
+        self.last_cpu_redraw_tier = CpuRedrawTier::Tier2DirectPatch;
+        self.tier2_direct_patch_frames = self.tier2_direct_patch_frames.saturating_add(1);
+        self.hit_router_skipped_frames = self.hit_router_skipped_frames.saturating_add(1);
+
+        let video_surface_ops = self.asset_hub.drain_video_surface_ops(self.frame_count);
+        let video_metrics = self.asset_hub.video_surface_metrics();
+        let custom_viewports = self.custom_viewport_last_entries.clone();
+        let active_custom_viewports = custom_viewports.len();
+        let viewport_pass_dispatches =
+            core::mem::take(&mut self.custom_viewport_pending_dispatches);
+        let viewport_resize_count = core::mem::take(&mut self.custom_viewport_frame_resize_count);
+        if self.asset_hub.finish_bc7_frame_lru() {
+            self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+            self.only_builtin_anim_dirty = false;
+        }
+        if self.scene_revision == 0 || !matches!(diff, SceneDiff::Identical) || aux_changed {
+            self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
+        }
+
+        Some(FrameReport {
+            diff,
+            damage_rect,
+            cpu_redraw_tier: CpuRedrawTier::Tier2DirectPatch,
+            dirty,
+            primitives: self.collector.primitives.len(),
+            bytes,
+            aux_changed,
+            backdrops: self.backdrops.clone(),
+            atlas_uploads: self.collect_atlas_uploads(),
+            external_texture_ops: self.take_external_texture_ops_merged(),
+            managed_external_texture_ops: self.take_managed_external_texture_ops_merged(),
+            video_surface_ops,
+            texture_blurs: self.last_texture_blurs.clone(),
+            video_frame_upload_count: video_metrics.frame_upload_count,
+            video_frame_dropped_count: video_metrics.frame_dropped_count,
+            active_video_surfaces: video_metrics.active_surfaces,
+            video_vram_bytes: video_metrics.vram_bytes,
+            video_eviction_count: video_metrics.eviction_count,
+            video_upload_tier: video_metrics.upload_tier,
+            custom_viewports,
+            active_custom_viewports,
+            viewport_pass_dispatches,
+            viewport_resize_count,
+            bc7_active_pages: self.asset_hub.bc7_active_pages(),
+            bc7_vram_bytes: self.asset_hub.bc7_vram_bytes(),
+            bc7_uploads_this_frame: self.asset_hub.bc7_uploads_this_frame(),
+            bc7_pending_uploads: self.asset_hub.bc7_pending_uploads(),
+            bc7_eviction_count: self.asset_hub.bc7_eviction_count(),
+            bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
+            bc7_ops: self.take_bc7_ops_merged(),
+            tile_atlas_ops: self.take_tile_atlas_ops_merged(),
+        })
     }
 
     /// 资产中心，用于提交图像与字体。
@@ -26038,6 +26368,9 @@ impl<A: Application> AppRuntime<A> {
 
     pub(crate) fn mark(&mut self, flags: DirtyFlags) {
         self.dirty = self.dirty.merge(flags);
+        if flags != DirtyFlags::NONE {
+            self.only_builtin_anim_dirty = false;
+        }
         if flags.needs_rebuild() {
             self.force_rebuild = true;
         }

@@ -382,7 +382,7 @@ impl SettingsIconSlotWidget {
 }
 
 impl UiWidget for SettingsIconSlotWidget {
-    type State = ();
+    type State = crate::AnimatedIconState;
 
     fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
         self.slot_size.unwrap_or_else(|| {
@@ -395,20 +395,24 @@ impl UiWidget for SettingsIconSlotWidget {
 
     fn tick(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         dt: f32,
         policy: unbound_anim::MotionPolicy,
     ) -> crate::ergonomics::WidgetTickOutcome {
-        if let SettingsIconSlot::Animated(src) = self.slot {
-            if src.preset.is_continuous() && !src.reduced_motion && !policy.reduced_motion {
-                return crate::ergonomics::WidgetTickOutcome {
-                    repaint: dt > 0.0,
-                    relayout: false,
-                    keep_animating: true,
-                };
-            }
+        if let SettingsIconSlot::Animated(src) = self.slot
+            && src.preset.is_continuous()
+            && !src.reduced_motion
+        {
+            return state.tick(dt, policy);
         }
         crate::ergonomics::WidgetTickOutcome::IDLE
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        matches!(
+            self.slot,
+            SettingsIconSlot::Animated(src) if src.preset.is_continuous() && !src.reduced_motion
+        )
     }
 
     fn emit_laid_out(
@@ -416,7 +420,7 @@ impl UiWidget for SettingsIconSlotWidget {
         _node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         _text: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut primitives = Vec::with_capacity(2);
@@ -426,7 +430,23 @@ impl UiWidget for SettingsIconSlotWidget {
         } else {
             self.ink
         };
-        emit_settings_icon_slot(&self.slot, rect, ink, control.disabled, self.z, &mut primitives, &mut icons);
+        let resolved_slot = match &self.slot {
+            SettingsIconSlot::Animated(src) if src.preset.is_continuous() && !src.reduced_motion => {
+                let mut updated = *src;
+                updated.progress = (updated.progress + state.phase()).rem_euclid(1.0);
+                SettingsIconSlot::Animated(updated)
+            }
+            other => other.clone(),
+        };
+        emit_settings_icon_slot(
+            &resolved_slot,
+            rect,
+            ink,
+            control.disabled,
+            self.z,
+            &mut primitives,
+            &mut icons,
+        );
         WidgetOutput {
             primitives,
             icons,

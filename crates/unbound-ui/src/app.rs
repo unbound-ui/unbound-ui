@@ -1568,6 +1568,11 @@ struct RunnerHost<A: UnboundApp> {
     gpu: Option<GpuResources>,
     init_error: Arc<Mutex<Option<String>>>,
     scene_generation: u64,
+    previous_primitives: Vec<unbound_gpu::GpuPrimitiveInstance>,
+    previous_transforms: Vec<unbound_gpu::GpuTransform>,
+    previous_clips: Vec<unbound_gpu::GpuClipNode>,
+    previous_payloads: Vec<unbound_gpu::GpuPayload>,
+    previous_inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
     swapchain_dirty: bool,
     last_title_press: Option<(Instant, Vec2)>,
     modifiers: Modifiers,
@@ -3704,7 +3709,6 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         // 批量上传新光栅化的字形到 GPU AtlasSet。
         self.upload_pending_glyphs();
-        self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
         self.ctx.dirty = false;
 
         let Some(gpu_res) = self.gpu.as_mut() else {
@@ -3760,6 +3764,40 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             self.theme_set.palette(self.ctx.theme),
             self.ctx.transparency_enabled,
         );
+        let structure_changed =
+            transforms != self.previous_transforms || clips != self.previous_clips;
+        let inspector_changed = inspector_params != self.previous_inspector_params;
+        let aux_changed = payloads != self.previous_payloads || inspector_changed;
+        let force_whole = self.scene_generation == 0
+            || self.swapchain_dirty
+            || !matches!(self.splash.phase(), SplashPhase::Done);
+        let diff_res = unbound_widgets::diff::diff_primitives_with_damage(
+            &self.previous_primitives,
+            &primitives,
+            &self.previous_payloads,
+            &payloads,
+            &transforms,
+            &clips,
+            structure_changed || force_whole,
+            scale,
+            width,
+            height,
+        );
+        let bumps_gen = self.scene_generation == 0 || diff_res.diff.bumps_generation();
+        if bumps_gen {
+            self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
+        }
+        let dirty_ranges = if bumps_gen {
+            &[][..]
+        } else {
+            diff_res.diff.ranges()
+        };
+        let frame_damage = if bumps_gen || inspector_changed {
+            None
+        } else {
+            diff_res.damage
+        };
+
         let upload = SceneUpload {
             primitives: &primitives,
             transforms: &transforms,
@@ -3768,8 +3806,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             generation: self.scene_generation,
             camera: Camera::ui((width as f32, height as f32), scale),
             key_prefix: (PassLayer::Ui as u64) << 56,
-            dirty_ranges: &[],
-            aux_changed: true,
+            dirty_ranges,
+            aux_changed: aux_changed || bumps_gen,
             backdrops: &gpu_backdrops,
             canvas_camera: None,
             canvas_primitive_count: 0,
@@ -3780,13 +3818,34 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         } else {
             renderer.write_inspector_params(&inspector_params);
         }
-        if let Err(err) = renderer.render_into_swapchain(&upload, &image, width, height) {
-            eprintln!("warning: render_into_swapchain failed: {err}");
-            self.swapchain_dirty = true;
-            return Flow::Continue;
-        }
+        let present_damage =
+            match renderer.render_into_swapchain_ring(&upload, swapchain, &image, frame_damage) {
+                Ok((_, dmg)) => dmg,
+                Err(err) => {
+                    eprintln!("warning: render_into_swapchain failed: {err}");
+                    self.swapchain_dirty = true;
+                    return Flow::Continue;
+                }
+            };
 
-        match swapchain.present_outcome(&renderer.gpu, image.index, image.render_finished) {
+        self.previous_primitives.clear();
+        self.previous_primitives.extend_from_slice(&primitives);
+        self.previous_transforms.clear();
+        self.previous_transforms.extend_from_slice(&transforms);
+        self.previous_clips.clear();
+        self.previous_clips.extend_from_slice(&clips);
+        self.previous_payloads.clear();
+        self.previous_payloads.extend_from_slice(&payloads);
+        self.previous_inspector_params.clear();
+        self.previous_inspector_params
+            .extend_from_slice(&inspector_params);
+
+        match swapchain.present_outcome_with_damage(
+            &renderer.gpu,
+            image.index,
+            image.render_finished,
+            present_damage,
+        ) {
             Ok(PresentOutcome::Optimal) => {}
             Ok(PresentOutcome::Recreate) => {
                 self.swapchain_dirty = true;
@@ -4276,6 +4335,11 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         gpu: None,
         init_error: Arc::clone(&init_error),
         scene_generation: 0,
+        previous_primitives: Vec::new(),
+        previous_transforms: Vec::new(),
+        previous_clips: Vec::new(),
+        previous_payloads: Vec::new(),
+        previous_inspector_params: Vec::new(),
         swapchain_dirty: false,
         last_title_press: None,
         modifiers: Modifiers::default(),

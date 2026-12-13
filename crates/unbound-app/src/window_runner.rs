@@ -436,17 +436,23 @@ impl TrayMenuWindowSurface {
                 };
                 self.renderer.clear_inspector_params();
                 self.renderer.set_clear_alpha(0.0);
-                if let Err(err) = self
-                    .renderer
-                    .render_into_swapchain(&scene, &image, actual_w, actual_h)
-                {
-                    self.swapchain_dirty = true;
-                    return Err(format!("tray menu render failed: {err:?}"));
-                }
-                match self.swapchain.present_outcome(
+                let present_damage = match self.renderer.render_into_swapchain_ring(
+                    &scene,
+                    &mut self.swapchain,
+                    &image,
+                    None,
+                ) {
+                    Ok((_, dmg)) => dmg,
+                    Err(err) => {
+                        self.swapchain_dirty = true;
+                        return Err(format!("tray menu render failed: {err:?}"));
+                    }
+                };
+                match self.swapchain.present_outcome_with_damage(
                     &self.renderer.gpu,
                     image.index,
                     image.render_finished,
+                    present_damage,
                 ) {
                     Ok(unbound_gpu::surface::PresentOutcome::Optimal) => Ok(()),
                     Ok(unbound_gpu::surface::PresentOutcome::Recreate) => {
@@ -3487,50 +3493,63 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         crate::sync_scene_inspector_params(renderer, scene_data);
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
-                        let render_started = Instant::now();
-                        let render_ok = if let Err(ref err) =
-                            renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
-                        {
-                            self.frame_dropped = true;
-                            if is_device_lost(err) {
-                                eprintln!(
-                                    "[unbound-app] GPU device lost during render. Triggering recovery..."
-                                );
-                                let _ = self.finish_deferred_reveal(state, window, true);
-                                let _ = self.finish_deferred_hide(state, window, true);
-                                return self.recover_gpu_or_trip_breaker(
-                                    window,
-                                    "render_into_swapchain: DeviceLost",
-                                );
-                            }
-                            eprintln!("[unbound-app] render failed: {err:?}");
-                            // 渲染失败时 `image.render_finished` 未被置位，严禁调用 present 造成队列死锁。
-                            self.swapchain_dirty = true;
-                            false
+                        let frame_damage = if self.frame_dropped || blur_backfilled {
+                            None
                         } else {
-                            self.frame_dropped = false;
-                            let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
-                            let incremental_upload =
-                                !matches!(report.diff, crate::SceneDiff::Whole);
-                            self.runtime.finish_gpu_frame_telemetry(
-                                renderer,
-                                swapchain.estimated_vram_bytes(),
-                                render_ms,
-                                incremental_upload,
-                            );
-                            if self
-                                .runtime
-                                .sync_vram_inspector(renderer, swapchain.vram_meta())
-                            {
-                                window.request_redraw();
-                                if let Some(surf) = self.devtools_window.as_mut() {
-                                    surf.mark_dirty();
+                            report.damage_rect
+                        };
+                        let render_started = Instant::now();
+                        let mut present_damage = None;
+                        let render_ok = match renderer.render_into_swapchain_ring(
+                            &scene,
+                            swapchain,
+                            &image,
+                            frame_damage,
+                        ) {
+                            Err(ref err) => {
+                                self.frame_dropped = true;
+                                if is_device_lost(err) {
+                                    eprintln!(
+                                        "[unbound-app] GPU device lost during render. Triggering recovery..."
+                                    );
+                                    let _ = self.finish_deferred_reveal(state, window, true);
+                                    let _ = self.finish_deferred_hide(state, window, true);
+                                    return self.recover_gpu_or_trip_breaker(
+                                        window,
+                                        "render_into_swapchain: DeviceLost",
+                                    );
                                 }
+                                eprintln!("[unbound-app] render failed: {err:?}");
+                                // 渲染失败时 `image.render_finished` 未被置位，严禁调用 present 造成队列死锁。
+                                self.swapchain_dirty = true;
+                                false
                             }
-                            if self.runtime.has_active_vram_export() {
-                                window.request_redraw();
+                            Ok((_, dmg)) => {
+                                present_damage = dmg;
+                                self.frame_dropped = false;
+                                let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
+                                let incremental_upload =
+                                    !matches!(report.diff, crate::SceneDiff::Whole);
+                                self.runtime.finish_gpu_frame_telemetry(
+                                    renderer,
+                                    swapchain.estimated_vram_bytes(),
+                                    render_ms,
+                                    incremental_upload,
+                                );
+                                if self
+                                    .runtime
+                                    .sync_vram_inspector(renderer, swapchain.vram_meta())
+                                {
+                                    window.request_redraw();
+                                    if let Some(surf) = self.devtools_window.as_mut() {
+                                        surf.mark_dirty();
+                                    }
+                                }
+                                if self.runtime.has_active_vram_export() {
+                                    window.request_redraw();
+                                }
+                                true
                             }
-                            true
                         };
 
                         if !render_ok {
@@ -3544,10 +3563,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             return Flow::Continue;
                         }
 
-                        let present_ok = match swapchain.present_outcome(
+                        let present_ok = match swapchain.present_outcome_with_damage(
                             &renderer.gpu,
                             image.index,
                             image.render_finished,
+                            present_damage,
                         ) {
                             Ok(unbound_gpu::surface::PresentOutcome::Optimal) => true,
                             Ok(unbound_gpu::surface::PresentOutcome::Recreate) => {

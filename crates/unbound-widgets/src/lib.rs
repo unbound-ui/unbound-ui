@@ -2522,6 +2522,7 @@ impl WidgetOutput {
                 | unbound_gpu::data::PrimType::Curve
                 | unbound_gpu::data::PrimType::ProceduralGrid
                 | unbound_gpu::data::PrimType::Triangle
+                | unbound_gpu::data::PrimType::Arc
         );
         let flags = (prim.prim_type_and_flags >> 16) as u16;
         let has_payload_flag = (flags
@@ -3807,6 +3808,119 @@ impl SceneCollector {
         if !out.primitives.is_empty() {
             self.push(key, out);
         }
+    }
+
+    /// 当前激活裁剪栈顶的裁剪表索引（无裁剪时返回 `CLIP_NONE`）。
+    #[must_use]
+    pub fn active_clip_index(&self) -> u32 {
+        self.clip_stack
+            .last()
+            .map_or(CLIP_NONE, |entry| entry.index)
+    }
+
+    /// 当前激活变换栈顶的变换表索引（无变换时返回 `0`，即单位变换）。
+    #[must_use]
+    pub fn active_transform_index(&self) -> u32 {
+        self.transform_stack.last().map_or(0, |&(idx, _)| idx)
+    }
+
+    /// 当前激活不透明度栈的累乘不透明度。
+    #[must_use]
+    pub fn active_opacity(&self) -> f32 {
+        self.current_opacity()
+    }
+
+    /// 当前激活的 `ZBand` 上界守卫（若有）。
+    #[must_use]
+    pub const fn active_z_guard(&self) -> Option<(u16, unbound_abi::ZBand)> {
+        self.active_z_guard
+    }
+
+    /// 原地修补已有动画槽位对应的图元与载荷切片（CPU Tier 2 零 `view()` 快路径，ADR-0107）。
+    ///
+    /// 当且仅当新发射的 `output` 与既定切片长度完全匹配（且不含外部变换/裁剪/浮层/表面/聚焦环等结构变化）时，
+    /// 按记录时的 `clip_idx`、`transform_idx`、`opacity`、`z_guard`、`corner_context` 与 `payload_range`
+    /// 原地覆写并返回 `true`；否则不修改任何缓冲并返回 `false`，由调用方无感退回 Tier 1 / 全帧重建。
+    #[expect(clippy::too_many_arguments)]
+    pub fn patch_retained_slot(
+        &mut self,
+        span_key: u64,
+        prim_range: (usize, usize),
+        payload_range: (usize, usize),
+        clip_idx: u32,
+        transform_idx: u32,
+        opacity: f32,
+        z_guard: Option<(u16, unbound_abi::ZBand)>,
+        mut output: WidgetOutput,
+    ) -> bool {
+        if output.pass_layer != PassLayer::Ui
+            || !output.surfaces.is_empty()
+            || !output.transforms.is_empty()
+            || !output.clips.is_empty()
+            || !output.overlays.is_empty()
+            || !output.inspector_params.is_empty()
+            || output.focus_visual.is_some()
+        {
+            return false;
+        }
+        if prim_range.1 < prim_range.0
+            || prim_range.1 > self.primitives.len()
+            || payload_range.1 < payload_range.0
+            || payload_range.1 > self.payloads.len()
+        {
+            return false;
+        }
+        if output.primitives.len() != (prim_range.1 - prim_range.0)
+            || output.payloads.len() != (payload_range.1 - payload_range.0)
+        {
+            return false;
+        }
+
+        for primitive in &mut output.primitives {
+            apply_corner_to_primitive(primitive, self.corner_context);
+        }
+        if opacity < 0.9999 {
+            for primitive in &mut output.primitives {
+                let scaled = (primitive.opacity() * opacity).clamp(0.0, 1.0);
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+            }
+        }
+        if transform_idx != 0 {
+            for primitive in &mut output.primitives {
+                if primitive.transform_idx == 0 {
+                    primitive.transform_idx = transform_idx;
+                }
+            }
+        }
+        if clip_idx != CLIP_NONE {
+            for primitive in &mut output.primitives {
+                if primitive.clip_idx == CLIP_NONE {
+                    primitive.clip_idx = clip_idx;
+                }
+            }
+        }
+        if let Some((z_base, band)) = z_guard {
+            for primitive in &mut output.primitives {
+                let raw_z = primitive.depth_u16();
+                let clamped_z = self.clamp_z_for_guard(span_key, z_base, band, raw_z);
+                if clamped_z != raw_z {
+                    primitive.z_and_opacity =
+                        GpuPrimitiveInstance::pack_z_opacity(clamped_z, primitive.opacity());
+                }
+            }
+        }
+        let payload_base = u32::try_from(payload_range.0).unwrap_or(u32::MAX);
+        if payload_base != 0 {
+            for primitive in &mut output.primitives {
+                primitive.extra_payload_idx =
+                    primitive.extra_payload_idx.saturating_add(payload_base);
+            }
+        }
+
+        self.primitives[prim_range.0..prim_range.1].copy_from_slice(&output.primitives);
+        self.payloads[payload_range.0..payload_range.1].copy_from_slice(&output.payloads);
+        true
     }
 
     /// 将暂存的 [`PassLayer::Canvas`] 图元合入 `primitives` 头部，并返回其数量。

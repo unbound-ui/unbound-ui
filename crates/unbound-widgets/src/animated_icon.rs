@@ -120,6 +120,29 @@ impl AnimatedIconState {
     pub const fn phase(&self) -> f32 {
         self.phase
     }
+
+    /// 按时间步长 `dt`（秒）与全局动效策略推进自驱循环相位（周期 1.2s）。
+    pub fn tick(&mut self, dt: f32, policy: MotionPolicy) -> WidgetTickOutcome {
+        if policy.reduced_motion {
+            if self.phase.abs() > f32::EPSILON {
+                self.phase = 0.0;
+                return WidgetTickOutcome::repaint_once();
+            }
+            return WidgetTickOutcome::IDLE;
+        }
+        let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
+        let changed = if effective_dt > 0.0 {
+            self.phase = (self.phase + effective_dt / 1.2).rem_euclid(1.0);
+            true
+        } else {
+            false
+        };
+        WidgetTickOutcome {
+            repaint: changed,
+            relayout: false,
+            keep_animating: true,
+        }
+    }
 }
 
 impl UiWidget for AnimatedIconDesc {
@@ -133,25 +156,11 @@ impl UiWidget for AnimatedIconDesc {
         if !self.is_continuous_animation() {
             return WidgetTickOutcome::IDLE;
         }
-        if policy.reduced_motion {
-            if state.phase.abs() > f32::EPSILON {
-                state.phase = 0.0;
-                return WidgetTickOutcome::repaint_once();
-            }
-            return WidgetTickOutcome::IDLE;
-        }
-        let effective_dt = (dt * policy.speed_scale.max(0.0)).max(0.0);
-        let changed = if effective_dt > 0.0 {
-            state.phase = (state.phase + effective_dt / 1.2).rem_euclid(1.0);
-            true
-        } else {
-            false
-        };
-        WidgetTickOutcome {
-            repaint: changed,
-            relayout: false,
-            keep_animating: true,
-        }
+        state.tick(dt, policy)
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.is_continuous_animation()
     }
 
     fn emit_laid_out(

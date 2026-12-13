@@ -7933,11 +7933,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             let _ = renderer
                                 .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
-                            renderer.render_into_swapchain(
+                            renderer.render_into_swapchain_ring(
                                 &splash_scene,
+                                swapchain,
                                 &image,
-                                actual_w,
-                                actual_h,
+                                None,
                             )
                         } else {
                             let scene = crate::scene_upload_with_canvas_camera(
@@ -7953,52 +7953,68 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             let _ = renderer
                                 .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
-                            renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
-                        };
-                        let render_ok = if let Err(ref err) = render_result {
-                            ctx.frame_dropped = true;
-                            if is_device_lost(err) {
-                                eprintln!(
-                                    "[unbound-app] Shared GPU device lost during render on {id:?}"
-                                );
-                                device_lost = true;
+                            let frame_damage = if ctx.frame_dropped || blur_backfilled {
+                                None
                             } else {
-                                eprintln!("[unbound-app] multi-window render failed: {err:?}");
-                                // 渲染提交前失败时 `image.render_finished` 未被置位，严禁调用 present，
-                                // 并标记交换链重建以回收已获取的图像与 `image.available` 信号量。
-                                ctx.swapchain_dirty = true;
-                            }
-                            false
-                        } else {
-                            ctx.frame_dropped = false;
-                            let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
-                            let incremental_upload =
-                                !matches!(report.diff, crate::SceneDiff::Whole);
-                            ctx.runtime.finish_gpu_frame_telemetry(
-                                renderer,
-                                swapchain.estimated_vram_bytes(),
-                                render_ms,
-                                incremental_upload,
-                            );
-                            if ctx
-                                .runtime
-                                .sync_vram_inspector(renderer, swapchain.vram_meta())
-                            {
-                                window.request_redraw();
-                                if let Some(surf) = self.devtools_windows.get_mut(&id) {
-                                    surf.mark_dirty();
+                                report.damage_rect
+                            };
+                            renderer.render_into_swapchain_ring(
+                                &scene,
+                                swapchain,
+                                &image,
+                                frame_damage,
+                            )
+                        };
+                        let mut present_damage = None;
+                        let render_ok = match render_result {
+                            Err(ref err) => {
+                                ctx.frame_dropped = true;
+                                if is_device_lost(err) {
+                                    eprintln!(
+                                        "[unbound-app] Shared GPU device lost during render on {id:?}"
+                                    );
+                                    device_lost = true;
+                                } else {
+                                    eprintln!("[unbound-app] multi-window render failed: {err:?}");
+                                    // 渲染提交前失败时 `image.render_finished` 未被置位，严禁调用 present，
+                                    // 并标记交换链重建以回收已获取的图像与 `image.available` 信号量。
+                                    ctx.swapchain_dirty = true;
                                 }
+                                false
                             }
-                            if ctx.runtime.has_active_vram_export() {
-                                window.request_redraw();
+                            Ok((_, dmg)) => {
+                                present_damage = dmg;
+                                ctx.frame_dropped = false;
+                                let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
+                                let incremental_upload =
+                                    !matches!(report.diff, crate::SceneDiff::Whole);
+                                ctx.runtime.finish_gpu_frame_telemetry(
+                                    renderer,
+                                    swapchain.estimated_vram_bytes(),
+                                    render_ms,
+                                    incremental_upload,
+                                );
+                                if ctx
+                                    .runtime
+                                    .sync_vram_inspector(renderer, swapchain.vram_meta())
+                                {
+                                    window.request_redraw();
+                                    if let Some(surf) = self.devtools_windows.get_mut(&id) {
+                                        surf.mark_dirty();
+                                    }
+                                }
+                                if ctx.runtime.has_active_vram_export() {
+                                    window.request_redraw();
+                                }
+                                true
                             }
-                            true
                         };
                         if render_ok && !device_lost {
-                            let present_ok = match swapchain.present_outcome(
+                            let present_ok = match swapchain.present_outcome_with_damage(
                                 &renderer.gpu,
                                 image.index,
                                 image.render_finished,
+                                present_damage,
                             ) {
                                 Ok(PresentOutcome::Optimal) => true,
                                 Ok(PresentOutcome::Recreate) => {
