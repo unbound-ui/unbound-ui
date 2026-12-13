@@ -215,6 +215,10 @@ fn panel_widgets_emit_pane_blur_in_acrylic_and_degrade_without_mutating_style() 
     let backdrops = &rt.scene().backdrops;
     assert_eq!(backdrops.len(), 2);
     assert!(!backdrops.iter().any(|b| b.node == NAV_VIEW_DOCKED_KEY));
+    assert_eq!(
+        node_primitives(&rt, NAV_VIEW_DOCKED_KEY)[0].fill_token_or_uv,
+        u32::from(Token::NONE.raw())
+    );
     assert!(
         backdrops
             .iter()
@@ -246,6 +250,7 @@ fn panel_widgets_emit_pane_blur_in_acrylic_and_degrade_without_mutating_style() 
     rt.frame(0.016);
     assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
     assert!(rt.scene().backdrops.is_empty());
+    assert_eq!(node_primitives(&rt, NAV_VIEW_OVERLAY_KEY)[0].opacity(), 1.0);
     assert_eq!(node_primitives(&rt, WORKSPACE_PANE_KEY)[0].opacity(), 1.0);
 }
 
