@@ -13,13 +13,14 @@ use unbound_gpu::data::{
 };
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FillRule, FluentColorIcon,
-    FluentIcon, FontIconSource, IconAtlas, IconCacheKey, IconFilterMode, IconImageData,
-    IconLayerColor, IconLayerSource, IconObjectFit, IconRasterMode, IconRenderOptions, IconSource,
-    IconVariant, ImageIconSource, LayeredIconSource, LineCap, LineJoin, PathIconSource, PathPaint,
-    SvgColorMode, SvgIconSource, SymbolIconSource, SystemIconKind, SystemIconSource,
-    decode_png_rgba8, hash_bytes_fnv1a64, hash_extend_fnv1a64, pack_rgba_alpha_mask_padded,
-    pack_rgba_straight_padded_bleed, physical_icon_size, rasterize_path_r8, rasterize_svg_r8,
-    rasterize_svg_rgba8, resize_rgba8_bilinear, split_semantic_svg_layers,
+    FluentIcon, FontIconSource, IconAtlas, IconAtlasStats, IconCacheKey, IconFilterMode,
+    IconImageData, IconLayerColor, IconLayerSource, IconObjectFit, IconRasterMode,
+    IconRenderOptions, IconSource, IconVariant, ImageIconSource, LayeredIconSource, LineCap,
+    LineJoin, PathIconSource, PathPaint, SvgColorMode, SvgIconSource, SymbolIconSource,
+    SystemIconKind, SystemIconSource, decode_png_rgba8, hash_bytes_fnv1a64, hash_extend_fnv1a64,
+    pack_rgba_alpha_mask_padded, pack_rgba_straight_padded_bleed, physical_icon_size,
+    rasterize_path_r8, rasterize_svg_r8, rasterize_svg_rgba8, resize_rgba8_bilinear,
+    split_semantic_svg_layers,
 };
 use unbound_math::color::{Color, linear_to_srgb};
 use unbound_math::{Rect, Vec2};
@@ -375,6 +376,25 @@ impl<'a> IconEmitContext<'a> {
         for overlay in &mut output.overlays {
             self.resolve_overlay(overlay);
         }
+    }
+
+    /// 读取当前共享 [`IconAtlas`] 的轻量只读统计快照（含物理槽位数、GPU 上传次数与去重率）。
+    #[must_use]
+    pub fn atlas_stats(&self) -> IconAtlasStats {
+        self.atlas.stats()
+    }
+
+    /// 释放指定系统图标在当前缩放比与目标矩形下对应的一级请求键引用；
+    /// 当关联物理槽位引用归零时，对应图集槽位立即回收并可供后续复用。
+    pub fn release_system_icon(
+        &mut self,
+        kind: &SystemIconKind,
+        rect: Rect,
+        explicit_size: Option<f32>,
+    ) -> bool {
+        let target = centered_icon_rect(rect, explicit_size);
+        let key = system_icon_cache_key(kind, target, self.scale);
+        self.atlas.release_rgba8(key)
     }
 }
 
@@ -1417,6 +1437,18 @@ fn hash_system_kind(kind: &SystemIconKind) -> u64 {
     }
 }
 
+/// 构造系统图标在指定目标矩形与 DPI 缩放比下的一级请求缓存键。
+#[must_use]
+pub fn system_icon_cache_key(kind: &SystemIconKind, rect: Rect, scale: f32) -> IconCacheKey {
+    let phys = physical_icon_size(rect.width().min(rect.height()), scale);
+    IconCacheKey {
+        source_hash: hash_system_kind(kind),
+        phys_w: phys as u16,
+        phys_h: phys as u16,
+        mode: IconRasterMode::Multicolor,
+    }
+}
+
 #[expect(clippy::too_many_arguments)]
 fn emit_system_icon_source(
     sys: &SystemIconSource,
@@ -1432,12 +1464,7 @@ fn emit_system_icon_source(
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
     let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
     if let Some(extractor) = system_extractor {
-        let key = IconCacheKey {
-            source_hash: hash_system_kind(&sys.kind),
-            phys_w: phys as u16,
-            phys_h: phys as u16,
-            mode: IconRasterMode::Multicolor,
-        };
+        let key = system_icon_cache_key(&sys.kind, rect, scale);
         if let Some(slot) = atlas.get_or_insert_rgba8(key, || {
             let rgba = extractor(&sys.kind, phys)?;
             if rgba.len() != (phys as usize) * (phys as usize) * 4 {
@@ -2400,5 +2427,125 @@ mod tests {
         assert_eq!(payloads[1].image_filter(), ExternalTextureFilter::Bilinear);
         assert_eq!(payloads[2].image_filter(), ExternalTextureFilter::Nearest);
         assert_eq!(payloads[3].image_filter(), ExternalTextureFilter::Bilinear);
+    }
+
+    #[test]
+    fn system_file_path_icons_dedup_500_identical_bitmaps_and_recycle_on_release() {
+        use std::path::PathBuf;
+
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::{SystemIconKind, SystemIconSource};
+
+        use crate::icon_renderer::IconEmitContext;
+
+        let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let shared_pixel = [0x18u8, 0x64, 0xD2, 0xFF];
+        let extractor = |kind: &SystemIconKind, phys: u32| -> Option<Vec<u8>> {
+            match kind {
+                SystemIconKind::FilePath(_) => {
+                    let count = (phys as usize) * (phys as usize);
+                    let mut rgba = Vec::with_capacity(count * 4);
+                    for _ in 0..count {
+                        rgba.extend_from_slice(&shared_pixel);
+                    }
+                    Some(rgba)
+                }
+                _ => None,
+            }
+        };
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut prims = Vec::new();
+        let mut payloads = Vec::new();
+
+        {
+            let mut ctx = IconEmitContext::new(&mut atlas, 1.0).with_system_extractor(&extractor);
+            for idx in 0..500usize {
+                let path = PathBuf::from(format!("/packages/installer_{idx:04}.msi"));
+                let src = IconSource::System(SystemIconSource::file_path(path));
+                ctx.emit_icon(
+                    &src,
+                    rect,
+                    IconRenderOptions::default(),
+                    &mut prims,
+                    &mut payloads,
+                );
+            }
+
+            let stats = ctx.atlas_stats();
+            assert_eq!(stats.rgba8_entries, 500);
+            assert_eq!(stats.rgba8_physical_slots, 1);
+            assert_eq!(stats.physical_slots(), 1);
+            assert_eq!(stats.gpu_uploads, 1);
+            assert_eq!(stats.dedup_hits, 499);
+            assert_eq!(stats.page_resets, 0);
+            assert!(
+                stats.dedup_ratio() >= 0.99,
+                "system icon dedup ratio must be >= 0.99, got {}",
+                stats.dedup_ratio()
+            );
+        }
+
+        assert_eq!(prims.len(), 500);
+        assert_eq!(atlas.take_pending_uploads().len(), 1);
+        let first_layer = prims[0].border_token_or_tex;
+        let first_p0 = payloads[prims[0].extra_payload_idx as usize].p0;
+        let first_p1 = payloads[prims[0].extra_payload_idx as usize].p1;
+        for prim in &prims {
+            assert_eq!(prim.prim_type(), PrimType::Image);
+            assert_eq!(prim.border_token_or_tex, first_layer);
+            let pl = payloads[prim.extra_payload_idx as usize];
+            assert_eq!(pl.p0, first_p0);
+            assert_eq!(pl.p1, first_p1);
+        }
+
+        // 释放全部 500 个 FilePath 请求引用后，物理槽归零并可被新像素图标原地复用。
+        {
+            let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
+            for idx in 0..500usize {
+                let kind = SystemIconKind::FilePath(PathBuf::from(format!(
+                    "/packages/installer_{idx:04}.msi"
+                )));
+                assert!(ctx.release_system_icon(&kind, rect, None));
+            }
+            let stats = ctx.atlas_stats();
+            assert_eq!(stats.rgba8_entries, 0);
+            assert_eq!(stats.rgba8_physical_slots, 0);
+        }
+
+        let new_pixel = [0xF0u8, 0x44, 0x22, 0xFF];
+        let new_extractor = |_kind: &SystemIconKind, phys: u32| -> Option<Vec<u8>> {
+            let count = (phys as usize) * (phys as usize);
+            let mut rgba = Vec::with_capacity(count * 4);
+            for _ in 0..count {
+                rgba.extend_from_slice(&new_pixel);
+            }
+            Some(rgba)
+        };
+        let mut reused_prims = Vec::new();
+        let mut reused_payloads = Vec::new();
+        {
+            let mut ctx =
+                IconEmitContext::new(&mut atlas, 1.0).with_system_extractor(&new_extractor);
+            let src = IconSource::System(SystemIconSource::file_path(PathBuf::from(
+                "/packages/fresh_app.exe",
+            )));
+            ctx.emit_icon(
+                &src,
+                rect,
+                IconRenderOptions::default(),
+                &mut reused_prims,
+                &mut reused_payloads,
+            );
+            let stats = ctx.atlas_stats();
+            assert_eq!(stats.rgba8_physical_slots, 1);
+            assert_eq!(stats.page_resets, 0);
+        }
+        assert_eq!(reused_prims.len(), 1);
+        assert_eq!(reused_prims[0].border_token_or_tex, first_layer);
+        let reused_pl = reused_payloads[reused_prims[0].extra_payload_idx as usize];
+        assert_eq!(reused_pl.p0, first_p0);
+        assert_eq!(reused_pl.p1, first_p1);
     }
 }
