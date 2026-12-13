@@ -5730,7 +5730,10 @@ pub(crate) struct CustomViewportNodePolicy {
     pub consume_wheel: bool,
 }
 
-fn build_custom_viewport_spec(desc: &unbound_widgets::CustomViewportDesc<'_>) -> WidgetSpec {
+fn build_custom_viewport_spec(
+    desc: &unbound_widgets::CustomViewportDesc<'_>,
+    effective_z: u16,
+) -> WidgetSpec {
     WidgetSpec::CustomViewport {
         viewport_id: desc.viewport_id,
         size: desc.size,
@@ -5748,7 +5751,7 @@ fn build_custom_viewport_spec(desc: &unbound_widgets::CustomViewportDesc<'_>) ->
         consume_wheel: desc.consume_wheel,
         cursor: desc.cursor,
         alt: desc.alt.to_owned(),
-        z: desc.z,
+        z: effective_z,
     }
 }
 
@@ -9200,6 +9203,20 @@ impl<'a> ViewBuilder<'a> {
         self.custom_viewport_with_layout(key, node_desc, desc)
     }
 
+    /// 计算 `CustomViewport` 在当前节点深度与所属 `ZBand` 下的有效相对 Z 偏移。
+    ///
+    /// 以当前节点深度对应的祖先容器 `InteractiveHit` 深度上限（`base_depth_z + 1`）作为
+    /// 相对 Z 保底下限，从框架层杜绝带填充色或 `NodeFlags::INTERACTIVE` 的祖先容器反杀
+    /// 子 `CustomViewport`；同时将其绝对深度封顶于所属 `ZBand` 上界之内（预留 1 档给
+    /// 视口边框图元 `z + 1`），严禁跨带越界压过更高层级。
+    fn effective_custom_viewport_z(&self, requested_z: u16) -> u16 {
+        let base_depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        let min_rel_z = base_depth_z.saturating_add(1);
+        let band_max = z_band_for_base(self.z_base).max();
+        let max_rel_z = band_max.saturating_sub(1).saturating_sub(self.z_base);
+        requested_z.max(min_rel_z).min(max_rel_z)
+    }
+
     /// 带自定义容器布局约束的声明式外部 GPU 视口控件。
     #[track_caller]
     pub fn custom_viewport_with_layout(
@@ -9209,15 +9226,17 @@ impl<'a> ViewBuilder<'a> {
         desc: unbound_widgets::CustomViewportDesc<'_>,
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let spec = build_custom_viewport_spec(&desc);
+        let effective_z = self.effective_custom_viewport_z(desc.z);
+        let spec = build_custom_viewport_spec(&desc, effective_z);
         self.widget(raw_key, node_desc, spec)
     }
 
     /// 统一单容器外部 GPU 视口，支持在同一布局容器内挂载任意覆盖层子控件。
     ///
-    /// 容器本身负责承载离屏 GPU 表面与命中边界，同时将 `overlay` 子树的绘制与命中顺序
-    /// 统一抬升至视口表面之上（保持在 `PORTAL_Z_BASE` 以下），确保上层 HUD 按钮与控件
-    /// 优先拦截指针点击而不被底层视口抢占。
+    /// 容器本身负责承载离屏 GPU 表面与命中边界（自动以祖先 `InteractiveHit` 深度上限为
+    /// 保底下限并在当前 `ZBand` 内封顶），同时将同 `ZBand` 内的 `overlay` 子树绘制与命中
+    /// 顺序相对抬升至视口表面之上并严格封顶于当前 `ZBand` 上界，确保上层 HUD 按钮与控件
+    /// 恒定高于视口表面且绝不跨带压过更高层级。
     #[track_caller]
     pub fn custom_viewport_with_overlay(
         &mut self,
@@ -9227,7 +9246,8 @@ impl<'a> ViewBuilder<'a> {
         overlay: impl FnOnce(&mut Self),
     ) -> NodeId {
         let raw_key = key.into_u64();
-        let vp_abs_z = self.z_base.saturating_add(desc.z);
+        let effective_z = self.effective_custom_viewport_z(desc.z);
+        let vp_abs_z = self.z_base.saturating_add(effective_z);
         node_desc.key = raw_key;
         if node_desc.width == Dim::AUTO && desc.size.x.is_finite() && desc.size.x > 0.0 {
             node_desc.width = Dim::px(desc.size.x);
@@ -9235,7 +9255,7 @@ impl<'a> ViewBuilder<'a> {
         if node_desc.height == Dim::AUTO && desc.size.y.is_finite() && desc.size.y > 0.0 {
             node_desc.height = Dim::px(desc.size.y);
         }
-        let spec = build_custom_viewport_spec(&desc);
+        let spec = build_custom_viewport_spec(&desc, effective_z);
         let (effective_key, node) =
             self.reconcile_node(raw_key, node_desc, core::panic::Location::caller());
         if desc.size.x.is_finite()
@@ -9289,13 +9309,14 @@ impl<'a> ViewBuilder<'a> {
         self.widget(raw_key, node_desc, spec)
     }
 
-    /// 将自定义视口叠加子控件提升至 `vp_abs_z` 之上，同时保持在常规流 Z 区间内。
+    /// 将自定义视口同 `ZBand` 内的叠加子控件提升至 `vp_abs_z` 之上，并严格封顶于当前 `ZBand` 上界。
     fn lift_custom_viewport_overlay_z(&mut self, start_idx: usize, vp_abs_z: u16) {
-        let max_flow_z = (PORTAL_Z_BASE as u16).saturating_sub(1);
-        let surface_floor = vp_abs_z.saturating_add(3).min(max_flow_z);
-        let control_floor = vp_abs_z.saturating_add(10).min(max_flow_z);
+        let vp_band = z_band_for_base(self.z_base);
+        let band_max = vp_band.max();
+        let surface_floor = vp_abs_z.saturating_add(3).min(band_max);
+        let control_floor = vp_abs_z.saturating_add(10).min(band_max);
         for entry in &mut self.pending[start_idx..] {
-            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+            if z_band_for_base(entry.z_base) != vp_band {
                 continue;
             }
             let z_base = entry.z_base;
@@ -9305,7 +9326,7 @@ impl<'a> ViewBuilder<'a> {
                 | WidgetSpec::BoxOutline { z, .. } => {
                     if *z < surface_floor {
                         let rel = (z.saturating_sub(z_base).saturating_sub(80) / 6).min(6);
-                        *z = surface_floor.saturating_add(rel).min(max_flow_z);
+                        *z = surface_floor.saturating_add(rel).min(band_max);
                     }
                 }
                 WidgetSpec::Button(b) => {
@@ -9365,14 +9386,17 @@ impl<'a> ViewBuilder<'a> {
                 }
                 WidgetSpec::RawOutput(out) => {
                     for prim in &mut out.primitives {
-                        let cur_z = prim.depth_u16();
-                        if z_base.saturating_add(cur_z) < control_floor {
-                            let lifted = control_floor.saturating_sub(z_base);
+                        if prim.depth_u16() < control_floor {
                             prim.z_and_opacity =
                                 unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(
-                                    lifted,
+                                    control_floor,
                                     prim.opacity(),
                                 );
+                        }
+                    }
+                    for cmd in &mut out.icons {
+                        if cmd.options.z < control_floor {
+                            cmd.options.z = control_floor;
                         }
                     }
                     if let Some(hit) = out.hit.as_mut() {

@@ -20,6 +20,7 @@ mod control_plane;
 mod control_plane_l3;
 #[cfg(feature = "control-plane")]
 mod ctl_cli;
+mod custom_viewport_portal_z_and_depth;
 mod custom_viewport_primitives;
 mod declarative_ergonomics;
 mod devtools_inspector_l2;
