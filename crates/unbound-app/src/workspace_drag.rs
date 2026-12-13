@@ -768,16 +768,13 @@ pub struct GhostWindowDirective {
     pub snapshot: Option<TearOutFrameSnapshot>,
 }
 
-/// 主窗与副窗标题栏空白区拖动的分流结论。
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// 标题栏空白区拖动的分流结论（与 [`crate::resolve_title_bar_drag_mode`] 唯一真源对齐）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TitleBarDragAction {
-    /// 主窗口空白标题区：交由 OS 原生移动，保留系统贴边分屏与 Snap Layout。
+    /// 仅存单个存活工作区窗口（`live_window_count <= 1`）：交由 OS 原生移动，保留系统贴边分屏与 Snap Layout。
     OsNativeMove,
-    /// 副窗口空白标题区：走半透明自绘跟随与 `500ms / 12dp` 防抖整窗回靠。
-    SecondaryTranslucentFollow {
-        /// 副窗拖动期间的不透明度（默认 `0.55`）。
-        opacity: f32,
-    },
+    /// 存在多个存活工作区窗口（`live_window_count >= 2`）：走 100% 不透明整窗停靠拖拽（ADR-0067）。
+    WholeWindowDockDrag,
 }
 
 /// 跨窗迁移或自由空间撕出成窗时发出的 `SlotTransfer` 请求。
@@ -1400,6 +1397,7 @@ pub struct WorkspaceDragCoordinator {
     tab_drag: Option<ActiveTabDragSession>,
     live_tab_drag: Option<LiveTabDragSession>,
     last_live_rollback: Option<LiveTabDragStep>,
+    last_live_windows: Vec<LiveWindowEntry>,
     window_drag: Option<ActiveSecondaryWindowDragSession>,
     split_resize: Option<ActiveSplitResizeSession>,
     animator: LayoutPreviewAnimator,
@@ -1456,6 +1454,7 @@ impl WorkspaceDragCoordinator {
             tab_drag: None,
             live_tab_drag: None,
             last_live_rollback: None,
+            last_live_windows: Vec::new(),
             window_drag: None,
             split_resize: None,
             animator: LayoutPreviewAnimator::default(),
@@ -2107,9 +2106,9 @@ impl WorkspaceDragCoordinator {
         }
     }
 
-    /// 发起标题栏空白区拖拽并按主/副窗自动分流：
-    /// - 主窗口直接返回 [`TitleBarDragAction::OsNativeMove`]；
-    /// - 副窗口进入 `0.55` 半透明跟随 + `500ms / 12dp` 防抖整窗回靠会话。
+    /// 发起标题栏空白区拖拽并按 [`crate::resolve_title_bar_drag_mode`] 唯一真源自动分流：
+    /// - 仅存单窗（`windows.len() <= 1`）直接返回 [`TitleBarDragAction::OsNativeMove`]；
+    /// - 多窗场景（`windows.len() >= 2`）进入 100% 不透明整窗停靠拖拽会话（ADR-0067）。
     pub fn begin_window_drag(
         &mut self,
         params: WindowDragStartParams,
@@ -2122,8 +2121,8 @@ impl WorkspaceDragCoordinator {
                 params.source_window,
             ))?;
 
-        // 主窗口空白标题区交由 OS 原生移动，保留 Aero Snap / Snap Layout。
-        if source_desc.is_main_window {
+        // 单窗空白标题区交由 OS 原生移动，保留 Aero Snap / Snap Layout；多窗统一走软件整窗停靠拖拽。
+        if !crate::resolve_title_bar_drag_mode(windows.len()).uses_software_drag() {
             return Ok(TitleBarDragAction::OsNativeMove);
         }
 
@@ -2187,9 +2186,7 @@ impl WorkspaceDragCoordinator {
             recompute_count: 0,
         });
 
-        Ok(TitleBarDragAction::SecondaryTranslucentFollow {
-            opacity: DEFAULT_SECONDARY_DRAG_OPACITY,
-        })
+        Ok(TitleBarDragAction::WholeWindowDockDrag)
     }
 
     /// 推进整窗拖拽与实时回靠状态机（已移除旧 `500ms / 12dp` 驻留门控，进入目标窗即刻响应）。
@@ -2560,6 +2557,7 @@ impl WorkspaceDragCoordinator {
         self.last_live_preview = None;
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
+        self.last_live_windows.clear();
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
         Ok(initial_phase)
@@ -2626,6 +2624,7 @@ impl WorkspaceDragCoordinator {
         self.last_live_preview = None;
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
+        self.last_live_windows.clear();
         self.watchdog.arm(now_ms, dpi_scale);
         self.live_tab_drag = Some(session);
         Ok(initial_phase)
@@ -2722,7 +2721,23 @@ impl WorkspaceDragCoordinator {
         let _ = self.arbitrator.force_cancel();
         self.watchdog.disarm();
         self.last_ghost_directive = None;
-        session.commit().ok()
+        let step = session.commit().ok()?;
+        self.last_live_windows = session.windows().to_vec();
+        Some(step)
+    }
+
+    /// 正常松手提交浏览器式实时 Tab 拖拽并返回提交后的全部存活窗口快照（供多窗宿主回写 `Workspace`）。
+    pub fn commit_live_tab_drag_with_windows(
+        &mut self,
+    ) -> Option<(LiveTabDragStep, Vec<LiveWindowEntry>)> {
+        let step = self.commit_live_tab_drag()?;
+        let windows = std::mem::take(&mut self.last_live_windows);
+        Some((step, windows))
+    }
+
+    /// 取出最近一次实时 Tab 拖拽提交或回滚后的窗口快照列表（供单窗壳层与多窗宿主回写 `Workspace`）。
+    pub fn take_last_live_windows(&mut self) -> Vec<LiveWindowEntry> {
+        std::mem::take(&mut self.last_live_windows)
     }
 
     /// 主动取消浏览器式实时 Tab 拖拽并原子回滚到起拖前完整多窗拓扑快照。
@@ -2998,6 +3013,7 @@ impl WorkspaceDragCoordinator {
         self.tab_drag = None;
         if let Some(mut live) = self.live_tab_drag.take() {
             self.last_live_rollback = Some(live.cancel());
+            self.last_live_windows = live.windows().to_vec();
         }
         self.window_drag = None;
         self.split_resize = None;
@@ -4079,8 +4095,8 @@ mod tests {
             make_single_window(2, false, LayoutRect::new(1100.0, 0.0, 600.0, 500.0), &[99]);
 
         let mut coord = WorkspaceDragCoordinator::new();
-        // 主窗口标题栏返回 OS 原生移动。
-        let main_action = coord
+        // 单窗场景标题栏返回 OS 原生移动（遵循 resolve_title_bar_drag_mode 唯一真源）。
+        let single_action = coord
             .begin_window_drag(
                 WindowDragStartParams {
                     source_window: WorkspaceWindowId::new(1),
@@ -4089,12 +4105,12 @@ mod tests {
                     now_ms: 0,
                     dpi_scale: 1.0,
                 },
-                vec![main_win.clone(), sec_single.clone()],
+                vec![main_win.clone()],
             )
-            .expect("main drag");
-        assert_eq!(main_action, TitleBarDragAction::OsNativeMove);
+            .expect("single window drag");
+        assert_eq!(single_action, TitleBarDragAction::OsNativeMove);
 
-        // 副窗口标题栏返回 0.55 半透明跟随。
+        // 多窗场景下主/副窗口标题栏统一返回 100% 不透明整窗停靠拖拽。
         let sec_action = coord
             .begin_window_drag(
                 WindowDragStartParams {
@@ -4107,12 +4123,7 @@ mod tests {
                 vec![main_win.clone(), sec_single],
             )
             .expect("secondary drag");
-        assert_eq!(
-            sec_action,
-            TitleBarDragAction::SecondaryTranslucentFollow {
-                opacity: DEFAULT_SECONDARY_DRAG_OPACITY
-            }
-        );
+        assert_eq!(sec_action, TitleBarDragAction::WholeWindowDockDrag);
 
         // 已移除旧 500ms / 12dp 驻留门控：进入目标窗口即刻武装回靠。
         let u1 = coord

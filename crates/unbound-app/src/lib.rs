@@ -526,7 +526,8 @@ pub use workspace_drag::{
 pub use workspace_shell::{
     MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP, MaximizedDragRestoreBounds, MultiWindowTitleBarDragMode,
     ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
-    WholeWindowDockRequest, WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
+    WholeWindowDockRequest, WorkspaceShellConfig, WorkspaceShellDragBridgeMode,
+    WorkspaceShellDragCommand, WorkspaceShellEventOutcome, WorkspaceWindowShell,
     compute_maximized_drag_restore, resolve_title_bar_drag_mode,
 };
 

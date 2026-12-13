@@ -12,7 +12,8 @@ use unbound_app::{
     LivePreviewRenderMode, MultiWindowCoordinator, SecondaryDockPackaging, TabDragPhase,
     TabDragStartParams, TitleBarDragAction, ViewBuilder, WatchdogTickInput, WatchdogVerdict,
     WindowDragStartParams, WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceDragCommit,
-    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig, WorkspaceTabMeta,
+    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceShellConfig,
+    WorkspaceShellDragBridgeMode, WorkspaceShellDragCommand, WorkspaceTabMeta,
     WorkspaceWindowDescriptor, WorkspaceWindowShell,
 };
 use unbound_input::PointerButton;
@@ -512,18 +513,27 @@ fn secondary_window_translucent_debounce_and_single_vs_multi_packaging() {
         .split_group(g, SplitDirection::Down, ContentId::new(90))
         .expect("split secondary");
 
-    let shell_main = WorkspaceWindowShell::new(ws_main.clone(), WorkspaceShellConfig::default());
-    let shell_sec =
+    let mut shell_main = WorkspaceWindowShell::new(ws_main.clone(), WorkspaceShellConfig::default());
+    let mut shell_sec =
         WorkspaceWindowShell::new(ws_sec_single.clone(), WorkspaceShellConfig::default());
+    // 唯一真源 resolve_title_bar_drag_mode：单窗均走 OS 原生移动，多窗统一走 100% 不透明整窗停靠拖拽。
     assert_eq!(
         shell_main.title_bar_drag_action(),
         TitleBarDragAction::OsNativeMove
     );
     assert_eq!(
         shell_sec.title_bar_drag_action(),
-        TitleBarDragAction::SecondaryTranslucentFollow {
-            opacity: DEFAULT_SECONDARY_DRAG_OPACITY
-        }
+        TitleBarDragAction::OsNativeMove
+    );
+    shell_main.set_live_window_count(2);
+    shell_sec.set_live_window_count(2);
+    assert_eq!(
+        shell_main.title_bar_drag_action(),
+        TitleBarDragAction::WholeWindowDockDrag
+    );
+    assert_eq!(
+        shell_sec.title_bar_drag_action(),
+        TitleBarDragAction::WholeWindowDockDrag
     );
 
     let main_desc = WorkspaceWindowDescriptor::new(
@@ -1266,4 +1276,246 @@ fn regression_589_whole_window_drag_self_exclusion_commit_sync_and_geometry_dedu
             .take_committed_cross_window_drag()
             .is_none()
     );
+}
+
+
+#[test]
+fn workspace_shell_standalone_live_tab_drag_zero_ghost_zero_hud_and_real_scale_factor() {
+    use unbound_widgets::workspace_tab_card_node;
+
+    let (ws, slots) = make_workspace(1, true, &[101, 102, 103]);
+    let gid = ws.focused_group_id();
+    let shell = WorkspaceWindowShell::new(ws, WorkspaceShellConfig::default());
+    let coord = shell.drag_coordinator().clone();
+    let app = ShellHostApp {
+        shell: RefCell::new(shell),
+        delegate: RefCell::new(TestDelegate),
+    };
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.context_mut().os_scale = 1.5;
+    rt.frame(0.0);
+
+    // 命中第 0 个标签页并确认壳层已注入真实 scale_factor（非硬编码 1.0）。
+    let group_key = rt.app().shell.borrow().group_node_key(gid);
+    let tab0_key = workspace_tab_card_node(group_key, slots[0].raw());
+    let tab0_rect = rt
+        .hit_regions()
+        .iter()
+        .find(|r| r.node == tab0_key)
+        .expect("tab 0 hit region")
+        .rect;
+    let start = Vec2::new(
+        tab0_rect.origin.x + tab0_rect.width() * 0.5,
+        tab0_rect.origin.y + tab0_rect.height() * 0.5,
+    );
+
+    // 1. 按下并沿标签栏横向拖动：直通 LiveTabDragSession，零 HUD、零 TearOutPreview。
+    rt.pointer_down(start, PointerButton::Left);
+    rt.pointer_move(Vec2::new(start.x + 140.0, start.y));
+    rt.frame(1.0 / 60.0);
+    {
+        let shell_ref = rt.app().shell.borrow();
+        assert!((shell_ref.window_scale_factor() - 1.5).abs() < 1e-4);
+        assert!(shell_ref.active_drag_hud().is_none());
+        assert!(shell_ref.live_preview_mode().is_none());
+    }
+    {
+        let c = coord.lock().unwrap();
+        assert!(c.is_browser_live_tab_drag_active());
+        assert!(c.ghost_directive().is_none());
+    }
+
+    // 2. 右键取消：LiveTabDragSession 原子回滚，零 HUD 残留。
+    rt.pointer_down(Vec2::new(start.x + 140.0, start.y), PointerButton::Right);
+    rt.frame(1.0 / 60.0);
+    assert!(!coord.lock().unwrap().is_browser_live_tab_drag_active());
+    assert_eq!(rt.app().shell.borrow().workspace().total_leaf_tab_count(), 3);
+    assert!(rt.app().shell.borrow().active_drag_hud().is_none());
+
+    // 3. 拖出窗口外自由空间并松手：直通 LiveTabDragSession 拆出真实新窗口快照，零幽灵窗/零 HUD。
+    rt.pointer_down(start, PointerButton::Left);
+    let outside = Vec2::new(1240.0, 320.0);
+    rt.pointer_move(outside);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.app().shell.borrow().active_drag_hud().is_none());
+    assert!(coord.lock().unwrap().ghost_directive().is_none());
+    rt.pointer_up(outside, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    let detached = rt.app().shell.borrow_mut().drain_detached_live_windows();
+    assert_eq!(detached.len(), 1);
+    assert_eq!(detached[0].workspace.total_leaf_tab_count(), 1);
+    assert_eq!(rt.app().shell.borrow().workspace().total_leaf_tab_count(), 2);
+    assert!(rt.app().shell.borrow().active_drag_hud().is_none());
+}
+
+#[test]
+fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace() {
+    use rustc_hash::FxHashMap;
+    use unbound_widgets::workspace_tab_card_node;
+    use unbound_workspace::{DragPolicy, LiveTabDragStartParams};
+
+    let (ws_a, slots_a) = make_workspace(1, true, &[201, 202]);
+    let (ws_b, _) = make_workspace(2, false, &[203]);
+    let gid_a = ws_a.focused_group_id();
+
+    let mut shell_a = WorkspaceWindowShell::new(ws_a, WorkspaceShellConfig::default());
+    shell_a.set_live_window_count(2);
+    shell_a.set_drag_bridge_mode(WorkspaceShellDragBridgeMode::MultiWindowHostBridge);
+    let mut shell_b = WorkspaceWindowShell::new(ws_b, WorkspaceShellConfig::default());
+    shell_b.set_live_window_count(2);
+    shell_b.set_drag_bridge_mode(WorkspaceShellDragBridgeMode::MultiWindowHostBridge);
+
+    let app_a = ShellHostApp {
+        shell: RefCell::new(shell_a),
+        delegate: RefCell::new(TestDelegate),
+    };
+    let mut rt_a = AppRuntime::new(app_a, Vec2::new(800.0, 500.0));
+    rt_a.context_mut().os_scale = 2.0;
+    rt_a.frame(0.0);
+
+    let group_key = rt_a.app().shell.borrow().group_node_key(gid_a);
+    let tab0_key = workspace_tab_card_node(group_key, slots_a[0].raw());
+    let tab0_rect = rt_a
+        .hit_regions()
+        .iter()
+        .find(|r| r.node == tab0_key)
+        .expect("tab 0 hit region")
+        .rect;
+    let start = Vec2::new(
+        tab0_rect.origin.x + tab0_rect.width() * 0.5,
+        tab0_rect.origin.y + tab0_rect.height() * 0.5,
+    );
+
+    // 壳层仅上抛 Begin / Update / Commit 指令，不直接自建幽灵窗或 HUD。
+    rt_a.pointer_down(start, PointerButton::Left);
+    rt_a.pointer_move(Vec2::new(980.0, 22.0));
+    rt_a.pointer_up(Vec2::new(980.0, 22.0), PointerButton::Left);
+    rt_a.frame(1.0 / 60.0);
+
+    let cmds = rt_a.app().shell.borrow_mut().drain_drag_commands();
+    assert!(cmds.len() >= 2);
+    assert!(matches!(
+        cmds[0],
+        WorkspaceShellDragCommand::Begin {
+            source_window,
+            scale_factor,
+            ..
+        } if source_window == WorkspaceWindowId::new(1) && (scale_factor - 2.0).abs() < 1e-4
+    ));
+    assert!(matches!(
+        cmds.last(),
+        Some(WorkspaceShellDragCommand::Commit { source_window })
+            if *source_window == WorkspaceWindowId::new(1)
+    ));
+
+    // 多窗宿主消费桥接指令：汇聚全量 LiveWindowEntry -> sync_live_tab_drag_step_to_multi_window -> 回写 Workspace。
+    let bounds_a = LayoutRect::new(0.0, 0.0, 800.0, 500.0);
+    let bounds_b = LayoutRect::new(900.0, 0.0, 800.0, 500.0);
+    let mut mw = MultiWindowCoordinator::new(
+        WindowConfig::default(),
+        |_: PlatformWindowId, _: &WindowConfig| EmptyDummyApp,
+    );
+    let plat_a = PlatformWindowId(1);
+    let plat_b = PlatformWindowId(2);
+    mw.register_headless_window(plat_a, WindowConfig::default());
+    mw.register_headless_window(plat_b, WindowConfig::default());
+
+    let mut window_map: FxHashMap<WorkspaceWindowId, PlatformWindowId> = FxHashMap::default();
+    window_map.insert(WorkspaceWindowId::new(1), plat_a);
+    window_map.insert(WorkspaceWindowId::new(2), plat_b);
+
+    let mut coord = WorkspaceDragCoordinator::new();
+    for cmd in cmds {
+        match cmd {
+            WorkspaceShellDragCommand::Begin {
+                source_window,
+                slot_id,
+                is_singleton,
+                press_cursor_local,
+                current_cursor_local,
+                modifiers,
+                now_ms,
+                scale_factor,
+                ..
+            } => {
+                let entry_a =
+                    rt_a.app()
+                        .shell
+                        .borrow()
+                        .build_live_window_entry(bounds_a, bounds_a, None);
+                let entry_b = shell_b.build_live_window_entry(bounds_b, bounds_b, None);
+                let _ = coord
+                    .begin_live_tab_drag(
+                        vec![entry_a, entry_b],
+                        LiveTabDragStartParams {
+                            source_window,
+                            slot_id,
+                            press_cursor: press_cursor_local,
+                            duplicate_requested: modifiers.ctrl,
+                            is_singleton,
+                            next_window_id: 100,
+                        },
+                        DragPolicy::default(),
+                        now_ms,
+                        scale_factor,
+                    )
+                    .expect("host begin_live_tab_drag");
+                if let Some(step) =
+                    coord.update_live_tab_drag_at(current_cursor_local, modifiers, now_ms)
+                {
+                    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+                        &step,
+                        &mut mw,
+                        &mut window_map,
+                        |_, _| WindowConfig::default(),
+                    );
+                }
+            }
+            WorkspaceShellDragCommand::Update {
+                cursor_local,
+                modifiers,
+                now_ms,
+                ..
+            } => {
+                if let Some(step) = coord.update_live_tab_drag_at(cursor_local, modifiers, now_ms) {
+                    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+                        &step,
+                        &mut mw,
+                        &mut window_map,
+                        |_, _| WindowConfig::default(),
+                    );
+                }
+            }
+            WorkspaceShellDragCommand::Commit { .. } => {
+                if let Some((step, windows)) = coord.commit_live_tab_drag_with_windows() {
+                    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+                        &step,
+                        &mut mw,
+                        &mut window_map,
+                        |_, _| WindowConfig::default(),
+                    );
+                    for entry in windows {
+                        if entry.window_id == WorkspaceWindowId::new(1) {
+                            rt_a.app()
+                                .shell
+                                .borrow_mut()
+                                .sync_workspace_from_live_drag(entry.workspace, None, false);
+                        } else if entry.window_id == WorkspaceWindowId::new(2) {
+                            shell_b.sync_workspace_from_live_drag(entry.workspace, None, false);
+                        }
+                    }
+                }
+            }
+            WorkspaceShellDragCommand::Cancel { reason, .. } => {
+                let _ = coord.cancel_live_tab_drag(reason);
+            }
+        }
+    }
+
+    assert!(mw.ghosts_by_purpose(GhostPurpose::TearOutPreview).is_empty());
+    assert!(rt_a.app().shell.borrow().active_drag_hud().is_none());
+    assert!(shell_b.active_drag_hud().is_none());
+    assert_eq!(rt_a.app().shell.borrow().workspace().total_leaf_tab_count(), 1);
+    assert_eq!(shell_b.workspace().total_leaf_tab_count(), 2);
 }

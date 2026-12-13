@@ -1,6 +1,6 @@
 //! L2/L3 端到端集成测试：多窗虚拟桌面测试宿主（[`VirtualDesktopHarness`]）、
 //! 多屏 DPI 协调、分屏中线拖拽与磁吸、Tab 拖拽 `Alt` 嵌套与滚轮/方向键层级切换、
-//! `TearOutPreview` 幽灵窗与建窗、副窗 `500ms` 悬停回靠与空副窗回收、
+//! 浏览器式实时拆窗与建窗、副窗即时回靠与空副窗回收、
 //! `VirtualPlatformDnD` 跨权限/遮挡/中断回滚，以及 L3 虚拟桌面 Z 序合成图与手势取证包。
 
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use unbound_abi::RawNodeDesc;
 use unbound_app::testing::{GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor};
 use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, GhostPurpose, Modifiers,
-    SemanticAnchorTarget, TabDragPhase, TabDragStartParams, ViewBuilder, WindowDragStartParams,
+    SemanticAnchorTarget, TabDragStartParams, ViewBuilder, WindowDragStartParams,
     WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
     WorkspaceWindowDescriptor,
 };
@@ -24,7 +24,7 @@ use unbound_platform::{
 use unbound_widgets::button::emit_button;
 use unbound_widgets::{ButtonDesc, ButtonVariant, DragHudTone, SplitPane};
 use unbound_workspace::{
-    ContentId, DockCandidate, LayoutRect, LevelStep, Point2D, SlotId, SnapshotLayoutMetrics,
+    ContentId, LayoutRect, LevelStep, Point2D, SlotId, SnapshotLayoutMetrics,
     SplitDirection, WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
 };
 
@@ -528,8 +528,11 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
     let _ = harness.step_frame(0.0);
     let primary_id = harness.primary_window_id();
 
+    use rustc_hash::FxHashMap;
+    use unbound_workspace::{DragPolicy, LiveTabDragAction, LiveTabDragStartParams, LiveWindowEntry};
+
     let (ws_main, main_slots) = make_workspace(primary_id.0, true, &[10, 20, 30]);
-    let main_desc = WorkspaceWindowDescriptor::new(
+    let main_entry = LiveWindowEntry::new(
         WorkspaceWindowId::new(primary_id.0),
         true,
         LayoutRect::new(0.0, 0.0, 1000.0, 600.0),
@@ -539,31 +542,30 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
 
     let mut coord = WorkspaceDragCoordinator::new();
     coord.set_monitor_bounds(vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)]);
+    let mut window_map: FxHashMap<WorkspaceWindowId, PlatformWindowId> = FxHashMap::default();
+    window_map.insert(WorkspaceWindowId::new(primary_id.0), primary_id);
 
     let _ = harness
         .gesture_begin(SemanticAnchorTarget::node(PRIMARY_BTN_KEY))
-        .expect("begin tear-out drag");
+        .expect("begin live tear-out drag");
     let _ = coord
-        .begin_tab_drag(
-            TabDragStartParams {
+        .begin_live_tab_drag(
+            vec![main_entry],
+            LiveTabDragStartParams {
                 source_window: WorkspaceWindowId::new(primary_id.0),
                 slot_id: main_slots[0],
-                tab_title: "Doc 10".to_owned(),
-                is_singleton: false,
-                all_singletons: false,
-                pinned: false,
                 press_cursor: Point2D::new(80.0, 18.0),
-                current_cursor: Point2D::new(120.0, 40.0),
-                modifiers: WorkspaceDragModifiers::default(),
-                tear_out_size: Some((720.0, 480.0)),
-                now_ms: harness.clock().now_ms(),
-                dpi_scale: 1.0,
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 200,
             },
-            vec![main_desc],
+            DragPolicy::default(),
+            harness.clock().now_ms(),
+            1.0,
         )
-        .expect("begin tab drag");
+        .expect("begin live tab drag");
 
-    // 使用窗外相对坐标拖至主窗右侧自由空间。
+    // 使用窗外相对坐标拖至主窗右侧自由空间：立即拆出 100% 不透明独立真窗口（零 TearOutPreview 幽灵窗）。
     let moved = harness
         .gesture_move(
             SemanticAnchorTarget::outside_window(primary_id.0, 180.0, 0.0),
@@ -572,72 +574,65 @@ fn tear_out_outside_window_spawns_ghost_and_commits_new_window() {
         .expect("move outside window");
     assert_eq!(moved.snapshot.hit_window, None);
 
-    let stage3 = coord
-        .update_tab_drag(
+    let detached_step = coord
+        .update_live_tab_drag_at(
             Point2D::new(
                 f64::from(moved.snapshot.pointer_screen[0]),
                 f64::from(moved.snapshot.pointer_screen[1]),
             ),
             WorkspaceDragModifiers::default(),
-            1.0 / 60.0,
+            harness.clock().now_ms() + 16,
         )
-        .expect("stage 3 tear-out");
-    assert!(matches!(
-        stage3.tab_phase,
-        Some(TabDragPhase::TearOutPreview { .. })
-    ));
+        .expect("live detach step");
+    let new_ws_win_id = match detached_step.action {
+        LiveTabDragAction::DetachedToNewLiveWindow { new_window_id, .. } => new_window_id,
+        ref other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
+    };
 
-    // 将幽灵窗指令同步至真实 MultiWindowCoordinator 并具象化 TearOutPreview 幽灵窗。
-    coord.sync_ghost_to_multi_window(primary_id, harness.coordinator_mut());
+    // 同步至 MultiWindowCoordinator：直接排队创建真实 Standard 副窗，绝不产生 TearOutPreview 幽灵窗。
+    let launch_token = coord.sync_live_tab_drag_step_to_multi_window(
+        &detached_step,
+        harness.coordinator_mut(),
+        &mut window_map,
+        |_, bounds| WindowConfig {
+            title: "Doc 10".to_owned(),
+            width: bounds.width.round().max(1.0) as u32,
+            height: bounds.height.round().max(1.0) as u32,
+            ..WindowConfig::default()
+        },
+    );
+    assert!(launch_token.is_some());
     let spawned = harness.pump_pending_windows();
     assert_eq!(spawned.len(), 1);
-    assert_eq!(
-        harness.drag_proxy_ghost().map(|g| g.purpose),
-        Some(GhostPurpose::TearOutPreview)
-    );
-    assert_eq!(
-        harness.ghosts_by_purpose(GhostPurpose::TearOutPreview),
-        spawned
-    );
-
-    harness.sync_workspace_drag_update(&stage3);
-    let snap = harness.drag_snapshot();
-    assert_eq!(
-        snap.dock_candidate.as_ref().map(|c| c.zone.as_str()),
-        Some("tearOut")
+    let new_plat_id = spawned[0];
+    window_map.insert(new_ws_win_id, new_plat_id);
+    assert_eq!(harness.window_role(new_plat_id), Some(WindowRole::Standard));
+    assert!(
+        harness
+            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .is_empty(),
+        "live tab detach must NEVER spawn GhostPurpose::TearOutPreview"
     );
 
-    // 松手提交：关闭幽灵窗并按 launch_token 创建真实新副窗。
+    // 松手提交：确认新副窗落定且全程零 TearOutPreview 残留。
     let _ = harness.gesture_commit().expect("commit tear-out");
-    let commit = coord.commit_tab_drag();
-    harness.coordinator_mut().close_drag_proxy_ghost_window();
-    match commit {
-        WorkspaceDragCommit::TearOutNewWindow(req) => {
-            assert_eq!(req.candidate, DockCandidate::TearOut);
-            let token = req.launch_token.expect("tear-out launch token");
-            let bounds = req.desired_window_bounds.expect("desired bounds");
-            let new_cfg = WindowConfig {
-                title: "Doc 10".to_owned(),
-                width: bounds.width.round().max(1.0) as u32,
-                height: bounds.height.round().max(1.0) as u32,
-                position: WindowPosition::Physical {
-                    x: bounds.x.round() as i32,
-                    y: bounds.y.round() as i32,
-                },
-                launch_token: Some(token),
-                ..WindowConfig::default()
-            };
-            let (new_win_id, paired_token) = harness.open_window_with_token(new_cfg);
-            assert_eq!(paired_token, token);
-            assert_eq!(harness.window_role(new_win_id), Some(WindowRole::Standard));
-            assert!(
-                harness
-                    .ghosts_by_purpose(GhostPurpose::TearOutPreview)
-                    .is_empty()
-            );
-        }
-        other => panic!("expected TearOutNewWindow commit, got {other:?}"),
-    }
+    let commit = coord.commit_live_tab_drag().expect("commit live drag");
+    let _ = coord.sync_live_tab_drag_step_to_multi_window(
+        &commit,
+        harness.coordinator_mut(),
+        &mut window_map,
+        |_, _| WindowConfig::default(),
+    );
+    assert!(matches!(
+        commit.action,
+        LiveTabDragAction::CommittedInPlace { active_window_id, .. }
+            if active_window_id == new_ws_win_id
+    ));
+    assert!(
+        harness
+            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .is_empty()
+    );
 }
 
 #[test]

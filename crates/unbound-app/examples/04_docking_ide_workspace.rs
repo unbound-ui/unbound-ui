@@ -7,8 +7,7 @@
 //! - N 路同向展平分屏拖动、等分磁吸与双击复位；
 //! - 单窗格壳层融合与 `allow_chrome_collapse` 沉浸顶栏折叠切换；
 //! - 多层嵌套工作台与滚轮 / 四方向键层级切换；
-//! - 冻结基准树实时布局预览；
-//! - Tab 撕出独立副窗与 `500ms / 12dp` 防抖回靠演示；
+//! - `LiveTabDragSession` 浏览器式实时拆窗、无预览实时分屏与标签栏即时吸回；
 //! - `Ctrl` 复制与 `Settings` 全局单例标签保护；
 //! - 4 态关闭历史恢复（`Ctrl+Shift+T` / 恢复按钮）；
 //! - 内置 `Files` / `Text` / `Url` 与 `Custom` 多形态拖拽及 `DragFeedbackHud` 实时胶囊提示；
@@ -28,9 +27,10 @@ use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_workspace::{
     AllowAllCloseHook, CloneOutcome, CloseTabOutcome, ClosedTabHistory, ClosedTabPayload,
-    ContentId, ExistingTabLocation, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, Point2D,
-    RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection,
-    TabSlotKind, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
+    ContentId, DragPolicy, ExistingTabLocation, LayoutRect, LiveTabDragStartParams,
+    LiveWindowEntry, NodeId as WorkspaceNodeId, Point2D, RestoreAnchor, RestoreContext,
+    RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection, TabSlotKind,
+    WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceLifecycleEvent,
     WorkspacePolicy, resolve_restore_plan,
 };
 
@@ -586,16 +586,21 @@ impl IdeWorkspaceApp {
         state.closed_history_len = self.closed_history.len();
     }
 
-    fn apply_drag_update(&mut self, state: &mut IdeShowcaseState, update: &DragCoordinatorUpdate) {
-        self.shell
-            .set_live_preview_mode(update.live_preview.clone());
-        self.shell
-            .set_hover_preview_suppressed(update.hover_preview_suppressed);
-        state.live_preview_active = update.live_preview.is_some();
-        state.active_hud = update
-            .ghost_directive
-            .as_ref()
-            .and_then(|directive| directive.hud_layout.clone());
+    fn sync_live_drag_workspace(&mut self, state: &mut IdeShowcaseState) {
+        let synced = self
+            .coordinator
+            .live_tab_drag_session()
+            .and_then(|session| session.window(MAIN_WINDOW_ID))
+            .map(|entry| entry.workspace.clone());
+        let insert_ind = self.coordinator.live_insert_indicator();
+        if let Some(ws) = synced {
+            self.shell.sync_workspace_from_live_drag(ws, insert_ind, false);
+        }
+        let active = self.coordinator.is_browser_live_tab_drag_active();
+        self.shell.set_hover_preview_suppressed(active);
+        state.live_preview_active = active;
+        // 工作区实时拖拽严格零 HUD（ADR-0067）。
+        state.active_hud = None;
     }
 
     fn active_slot_and_content(&self) -> Option<(WorkspaceNodeId, SlotId, Option<ContentId>)> {
@@ -683,48 +688,64 @@ impl IdeWorkspaceApp {
     }
 
     fn handle_toggle_live_preview(&mut self, state: &mut IdeShowcaseState) {
-        if self.coordinator.active_drag_kind().is_active() {
+        if self.coordinator.is_browser_live_tab_drag_active()
+            || self.coordinator.active_drag_kind().is_active()
+        {
             let _ = self
                 .coordinator
-                .cancel_active_drag(DragCancelReason::EscapeKey);
-            self.shell.set_live_preview_mode(None);
+                .cancel_live_tab_drag(DragCancelReason::EscapeKey);
+            if let Some(restored) = self
+                .coordinator
+                .take_last_live_windows()
+                .into_iter()
+                .find(|w| w.window_id == MAIN_WINDOW_ID)
+            {
+                self.shell
+                    .sync_workspace_from_live_drag(restored.workspace, None, false);
+            }
             self.shell.set_hover_preview_suppressed(false);
             state.live_preview_active = false;
             state.active_hud = None;
-            state.last_status = "Live dock preview cancelled".to_owned();
+            state.last_status = "Live tab drag cancelled and rolled back".to_owned();
             return;
         }
         let Some((_group_id, slot_id, content_id)) = self.active_slot_and_content() else {
             return;
         };
         let is_singleton = content_id.is_some_and(|cid| self.delegate.is_singleton(cid));
-        let tab_title = content_id
-            .map(|cid| self.delegate.tab_meta(cid).title)
-            .unwrap_or_else(|| "Workbench".to_owned());
-        let main_desc = self
+        let main_bounds = LayoutRect::new(0.0, 0.0, 1280.0, 800.0);
+        let main_entry = self
             .shell
-            .window_snapshot_descriptor(LayoutRect::new(0.0, 0.0, 1280.0, 800.0));
+            .build_live_window_entry(main_bounds, main_bounds, None);
+        let scale_factor = self.shell.window_scale_factor();
         self.clock_ms += 16;
-        if let Ok(update) = self.coordinator.begin_tab_drag(
-            TabDragStartParams {
-                source_window: MAIN_WINDOW_ID,
-                slot_id,
-                tab_title,
-                is_singleton,
-                all_singletons: is_singleton,
-                pinned: false,
-                press_cursor: Point2D::new(120.0, 20.0),
-                current_cursor: Point2D::new(1180.0, 400.0),
-                modifiers: WorkspaceDragModifiers::default(),
-                tear_out_size: Some((720.0, 480.0)),
-                now_ms: self.clock_ms,
-                dpi_scale: 1.0,
-            },
-            vec![main_desc],
-        ) {
-            self.apply_drag_update(state, &update);
+        if self
+            .coordinator
+            .begin_live_tab_drag(
+                vec![main_entry],
+                LiveTabDragStartParams {
+                    source_window: MAIN_WINDOW_ID,
+                    slot_id,
+                    press_cursor: Point2D::new(120.0, 20.0),
+                    duplicate_requested: false,
+                    is_singleton,
+                    next_window_id: SECONDARY_WINDOW_ID.raw(),
+                },
+                DragPolicy::default(),
+                self.clock_ms,
+                scale_factor,
+            )
+            .is_ok()
+        {
+            self.clock_ms += 100;
+            let _ = self.coordinator.update_live_tab_drag_at(
+                Point2D::new(1180.0, 400.0),
+                WorkspaceDragModifiers::default(),
+                self.clock_ms,
+            );
+            self.sync_live_drag_workspace(state);
             state.last_status =
-                "Frozen baseline live preview active (use Wheel or Arrow keys)".to_owned();
+                "Live tab drag session active (zero preview box, zero HUD)".to_owned();
         }
     }
 
@@ -782,126 +803,135 @@ impl IdeWorkspaceApp {
     }
 
     fn handle_tear_out_or_dock_back(&mut self, state: &mut IdeShowcaseState) {
-        // 若已有副窗，演示 500ms / 12dp 防抖武装后回靠主窗。
+        let main_bounds = LayoutRect::new(0.0, 0.0, 1280.0, 800.0);
+        let scale_factor = self.shell.window_scale_factor();
+
+        // 若已有副窗，演示单标签副窗拖入主窗标签栏 0ms 即时吸回与权威回收（ADR-0067）。
         if let Some(sec_ws) = self.secondary_workspace.clone() {
-            let main_desc = self
+            let main_entry = self
                 .shell
-                .window_snapshot_descriptor(LayoutRect::new(0.0, 0.0, 1280.0, 800.0));
-            let sec_desc = WorkspaceWindowDescriptor::new(
+                .build_live_window_entry(main_bounds, main_bounds, None);
+            let sec_bounds = LayoutRect::new(1320.0, 60.0, 640.0, 480.0);
+            let sec_slot_id = sec_ws
+                .root()
+                .find_group(sec_ws.focused_group_id())
+                .and_then(|g| g.slots.first().map(|s| s.id));
+            let Some(sec_slot_id) = sec_slot_id else {
+                return;
+            };
+            let sec_entry = LiveWindowEntry::new(
                 SECONDARY_WINDOW_ID,
                 false,
-                LayoutRect::new(1320.0, 60.0, 640.0, 480.0),
+                sec_bounds,
                 sec_ws,
                 SnapshotLayoutMetrics::default(),
             );
             self.clock_ms += 100;
             if self
                 .coordinator
-                .begin_window_drag(
-                    WindowDragStartParams {
+                .begin_live_tab_drag(
+                    vec![main_entry, sec_entry],
+                    LiveTabDragStartParams {
                         source_window: SECONDARY_WINDOW_ID,
-                        cursor: Point2D::new(1360.0, 80.0),
-                        window_title: "Detached Window".to_owned(),
-                        now_ms: self.clock_ms,
-                        dpi_scale: 1.0,
+                        slot_id: sec_slot_id,
+                        press_cursor: Point2D::new(1360.0, 80.0),
+                        duplicate_requested: false,
+                        is_singleton: false,
+                        next_window_id: SECONDARY_WINDOW_ID.raw() + 10,
                     },
-                    vec![main_desc, sec_desc],
+                    DragPolicy::default(),
+                    self.clock_ms,
+                    scale_factor,
                 )
                 .is_ok()
             {
-                let _ = self
-                    .coordinator
-                    .update_window_drag(Point2D::new(600.0, 360.0), 0);
-                let _ = self
-                    .coordinator
-                    .update_window_drag(Point2D::new(604.0, 362.0), 500);
-                if let WorkspaceDragCommit::SecondaryWindowDock { packaging, .. } =
-                    self.coordinator.commit_window_drag()
+                // 拖入主窗标签栏磁吸带中心（兼容融合单窗格与分屏内嵌标签栏，0ms 即时吸回）。
+                let target_tab_bar_y = if self.shell.is_shell_fused() {
+                    f64::from(self.shell.config().fused_title_bar_height * 0.5)
+                } else {
+                    f64::from(
+                        self.shell.config().split_title_bar_height
+                            + self.shell.config().embedded_tab_bar_height * 0.5,
+                    )
+                };
+                self.clock_ms += 16;
+                let _ = self.coordinator.update_live_tab_drag_at(
+                    Point2D::new(220.0, target_tab_bar_y),
+                    WorkspaceDragModifiers::default(),
+                    self.clock_ms,
+                );
+                if let Some((_step, windows)) = self.coordinator.commit_live_tab_drag_with_windows()
                 {
-                    let target_group = self.shell.workspace().focused_group_id();
-                    let docked = match packaging {
-                        SecondaryDockPackaging::UnwrappedSingleTab(s) => match s.kind {
-                            TabSlotKind::Page(cid) => self
-                                .shell
-                                .workspace_mut()
-                                .add_tab(target_group, cid, s.pinned)
-                                .is_ok(),
-                            TabSlotKind::Nested(_) => self
-                                .shell
-                                .workspace_mut()
-                                .attach_tab_from_transfer(s, target_group, None)
-                                .is_ok(),
-                        },
-                        SecondaryDockPackaging::WrappedNestedWorkbench(s) => self
-                            .shell
-                            .workspace_mut()
-                            .attach_tab_from_transfer(s, target_group, None)
-                            .is_ok(),
-                    };
-                    if docked {
+                    if let Some(updated_main) =
+                        windows.into_iter().find(|w| w.window_id == MAIN_WINDOW_ID)
+                    {
+                        self.shell.sync_workspace_from_live_drag(
+                            updated_main.workspace,
+                            None,
+                            false,
+                        );
                         self.secondary_workspace = None;
                         state.has_secondary_window = false;
                         state.last_status =
-                            "Secondary window docked back after 500ms debounce".to_owned();
+                            "Secondary window re-attached live into main tab strip".to_owned();
                     }
                 }
             }
             return;
         }
 
-        // 否则演示阶段 3 自由空间撕出成独立副窗。
+        // 否则演示浏览器式实时拆窗拖出（超 36dp 立即拆出 100% 不透明独立真窗口）。
         let Some((_group_id, slot_id, content_id)) = self.active_slot_and_content() else {
             return;
         };
-        let tab_title = content_id
-            .map(|cid| self.delegate.tab_meta(cid).title)
-            .unwrap_or_else(|| "Tab".to_owned());
-        let main_desc = self
+        let main_entry = self
             .shell
-            .window_snapshot_descriptor(LayoutRect::new(0.0, 0.0, 1280.0, 800.0));
+            .build_live_window_entry(main_bounds, main_bounds, None);
         self.clock_ms += 100;
         if self
             .coordinator
-            .begin_tab_drag(
-                TabDragStartParams {
+            .begin_live_tab_drag(
+                vec![main_entry],
+                LiveTabDragStartParams {
                     source_window: MAIN_WINDOW_ID,
                     slot_id,
-                    tab_title,
-                    is_singleton: content_id.is_some_and(|cid| self.delegate.is_singleton(cid)),
-                    all_singletons: false,
-                    pinned: false,
                     press_cursor: Point2D::new(120.0, 20.0),
-                    current_cursor: Point2D::new(1600.0, 320.0),
-                    modifiers: WorkspaceDragModifiers::default(),
-                    tear_out_size: Some((640.0, 480.0)),
-                    now_ms: self.clock_ms,
-                    dpi_scale: 1.0,
+                    duplicate_requested: false,
+                    is_singleton: content_id.is_some_and(|cid| self.delegate.is_singleton(cid)),
+                    next_window_id: SECONDARY_WINDOW_ID.raw(),
                 },
-                vec![main_desc],
+                DragPolicy::default(),
+                self.clock_ms,
+                scale_factor,
             )
             .is_ok()
         {
-            if let WorkspaceDragCommit::TearOutNewWindow(req) = self.coordinator.commit_tab_drag() {
-                if let Ok((detached_slot, _events, became_empty)) = self
-                    .shell
-                    .workspace_mut()
-                    .detach_tab_for_transfer(req.slot_id)
+            self.clock_ms += 16;
+            let _ = self.coordinator.update_live_tab_drag_at(
+                Point2D::new(1600.0, 320.0),
+                WorkspaceDragModifiers::default(),
+                self.clock_ms,
+            );
+            if let Some((_step, windows)) = self.coordinator.commit_live_tab_drag_with_windows() {
+                if let Some(updated_main) =
+                    windows.iter().find(|w| w.window_id == MAIN_WINDOW_ID)
                 {
-                    if !became_empty {
-                        if let Ok(sec_ws) = Workspace::from_detached_slot(
-                            SECONDARY_WINDOW_ID,
-                            detached_slot,
-                            WorkspacePolicy::default(),
-                        ) {
-                            let leaf_count =
-                                req.content_ids.len().max(sec_ws.total_leaf_tab_count());
-                            self.secondary_workspace = Some(sec_ws);
-                            state.has_secondary_window = true;
-                            state.last_status = format!(
-                                "Slot torn out into detached secondary window ({leaf_count} leaf tabs)"
-                            );
-                        }
-                    }
+                    self.shell.sync_workspace_from_live_drag(
+                        updated_main.workspace.clone(),
+                        None,
+                        false,
+                    );
+                }
+                if let Some(detached) = windows
+                    .into_iter()
+                    .find(|w| w.window_id == SECONDARY_WINDOW_ID)
+                {
+                    let leaf_count = detached.workspace.total_leaf_tab_count();
+                    self.secondary_workspace = Some(detached.workspace);
+                    state.has_secondary_window = true;
+                    state.last_status = format!(
+                        "Slot detached live into independent window ({leaf_count} leaf tabs)"
+                    );
                 }
             }
         }
@@ -1111,45 +1141,35 @@ impl Application for IdeWorkspaceApp {
             }
         }
 
-        // 2. 实时停靠预览激活时，拦截方向键与滚轮用于嵌套层级切换。
-        if self.coordinator.active_drag_kind().is_active() {
-            match &event {
-                AppEvent::Key {
-                    key: AppKey::Up | AppKey::Down | AppKey::Left | AppKey::Right,
-                    pressed: true,
-                    ..
-                } => {
-                    let step = match event {
-                        AppEvent::Key {
-                            key: AppKey::Up, ..
-                        } => LevelStep::ArrowUp,
-                        AppEvent::Key {
-                            key: AppKey::Down, ..
-                        } => LevelStep::ArrowDown,
-                        AppEvent::Key {
-                            key: AppKey::Left, ..
-                        } => LevelStep::ArrowLeft,
-                        _ => LevelStep::ArrowRight,
-                    };
-                    if let Some(update) = self.coordinator.step_level(step, 1.0 / 60.0) {
-                        self.apply_drag_update(state, &update);
-                        self.delegate.sync_status(state);
-                    }
-                    return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-                }
-                AppEvent::Wheel { delta, .. } => {
-                    let step = if delta.y >= 0.0 {
-                        LevelStep::WheelUp
-                    } else {
-                        LevelStep::WheelDown
-                    };
-                    if let Some(update) = self.coordinator.step_level(step, 1.0 / 60.0) {
-                        self.apply_drag_update(state, &update);
-                        self.delegate.sync_status(state);
-                    }
-                    return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-                }
-                _ => {}
+        // 2. 实时标签拖拽激活时，方向键驱动目标落点微调并保持零 HUD。
+        if self.coordinator.is_browser_live_tab_drag_active() {
+            if let AppEvent::Key {
+                key: AppKey::Up | AppKey::Down | AppKey::Left | AppKey::Right,
+                pressed: true,
+                ..
+            } = &event
+            {
+                let target = match event {
+                    AppEvent::Key {
+                        key: AppKey::Up, ..
+                    } => Point2D::new(640.0, 22.0),
+                    AppEvent::Key {
+                        key: AppKey::Down, ..
+                    } => Point2D::new(640.0, 740.0),
+                    AppEvent::Key {
+                        key: AppKey::Left, ..
+                    } => Point2D::new(60.0, 400.0),
+                    _ => Point2D::new(1220.0, 400.0),
+                };
+                self.clock_ms += 100;
+                let _ = self.coordinator.update_live_tab_drag_at(
+                    target,
+                    WorkspaceDragModifiers::default(),
+                    self.clock_ms,
+                );
+                self.sync_live_drag_workspace(state);
+                self.delegate.sync_status(state);
+                return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
         }
 
@@ -1279,7 +1299,7 @@ pub fn run_headless_check() {
         assert!(runtime.state().active_hud.is_some());
     }
 
-    // 6. Tab 撕出独立副窗与 500ms 防抖回靠。
+    // 6. 浏览器式实时拆窗拖出独立真窗口与标签栏 0ms 即时吸回。
     click_button(&mut runtime, BTN_TEAR_OUT_DOCK);
     assert!(runtime.state().has_secondary_window);
     click_button(&mut runtime, BTN_TEAR_OUT_DOCK);
