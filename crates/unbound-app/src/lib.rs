@@ -14351,6 +14351,17 @@ struct ActiveVramEncodeTask {
     rx: Receiver<Result<std::path::PathBuf, String>>,
 }
 
+/// 原生弹出窗关闭后对同一触发锚点防重开点击的抑制窗口（秒，250ms）。
+const NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC: f64 = 0.25;
+
+/// 原生弹出窗关闭后的锚点短期防重开抑制记录。
+#[derive(Copy, Clone, Debug)]
+struct NativePopupAnchorSuppress {
+    geometry_anchor: Option<u64>,
+    lifecycle_anchor: Option<u64>,
+    dismissed_at: f64,
+}
+
 pub struct AppRuntime<A: Application> {
     app: A,
     state: A::State,
@@ -14604,8 +14615,12 @@ pub struct AppRuntime<A: Application> {
     has_active_avoidance_animations: bool,
     /// 窗口连续缩放结束后的自动静默解锁时间戳（毫秒；到期后自动调用 `set_resizing(false)`）。
     resize_settle_deadline_ms: Option<u64>,
+    /// 原生弹出窗关闭后针对原锚点的短期防重开抑制记录（窗口 ~250ms）。
+    native_popup_dismiss_suppress: Option<NativePopupAnchorSuppress>,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
+    /// 本帧新打开且启用 `auto_focus_on_open` 的 Flyout 焦点作用域列表（在 `reconcile_focus_tree` 中入焦）。
+    pending_flyout_auto_focus_scopes: Vec<(u64, ScopeId)>,
     /// 本帧因可用空间不足触发局部子树重排的 Flyout 确定性计数器（快路径为 0，单压缩为 1）。
     flyout_subtree_relayout_count: usize,
     /// 本帧最终提交至 GPU 的唯一 split_z 分段数（供非重叠同级合批确定性门禁断言）。
@@ -14832,7 +14847,9 @@ impl<A: Application> AppRuntime<A> {
             pending_avoidance_dt_sec: 0.0,
             has_active_avoidance_animations: false,
             resize_settle_deadline_ms: None,
+            native_popup_dismiss_suppress: None,
             pending_flyout_placements: Vec::new(),
+            pending_flyout_auto_focus_scopes: Vec::new(),
             flyout_subtree_relayout_count: 0,
             last_frame_split_z_tiers: 0,
             managed_tooltip: ManagedTooltipState::default(),
@@ -17869,6 +17886,29 @@ impl<A: Application> AppRuntime<A> {
             return flags.merge(DirtyFlags::PAINT);
         }
         let mut flags = self.reset_caret_blink_on_interaction();
+        if let Some(suppress) = self.native_popup_dismiss_suppress {
+            let elapsed = self.time - suppress.dismissed_at;
+            if !(0.0..=NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC).contains(&elapsed) {
+                self.native_popup_dismiss_suppress = None;
+            } else if let Some(hit) = self.router.pick(pos) {
+                let hit_anchor = suppress
+                    .geometry_anchor
+                    .is_some_and(|anchor| self.is_node_within_subtree(hit.node, anchor))
+                    || suppress
+                        .lifecycle_anchor
+                        .is_some_and(|anchor| self.is_node_within_subtree(hit.node, anchor));
+                self.native_popup_dismiss_suppress = None;
+                if hit_anchor {
+                    self.ctx.pointer = pos;
+                    self.suppress_pointer_up_button = Some(button);
+                    self.suppress_next_double_click = true;
+                    self.mark(flags);
+                    return flags;
+                }
+            } else {
+                self.native_popup_dismiss_suppress = None;
+            }
+        }
         if self.ctx.scale_osd.is_interactive() {
             let host_pos = self.to_host_pointer(pos);
             let (inside_pill, hit_btn) = self.ctx.hit_test_scale_osd(host_pos);
@@ -19273,6 +19313,48 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         contexts
+    }
+
+    /// 判断命中节点 `node_key` 是否等于 `ancestor_key` 或位于其逻辑子树内。
+    fn is_node_within_subtree(&self, node_key: u64, ancestor_key: u64) -> bool {
+        if node_key == ancestor_key {
+            return true;
+        }
+        let owner_key = self.hit_owners.get(&node_key).copied();
+        if owner_key == Some(ancestor_key) {
+            return true;
+        }
+        let target_node_id = self
+            .node_keys
+            .get(&ancestor_key)
+            .copied()
+            .or_else(|| self.world.find_key(ancestor_key));
+        let mut curr_id = self
+            .node_keys
+            .get(&node_key)
+            .copied()
+            .or_else(|| owner_key.and_then(|k| self.node_keys.get(&k).copied()))
+            .or_else(|| self.world.find_key(node_key))
+            .or_else(|| owner_key.and_then(|k| self.world.find_key(k)));
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(id) = curr_id else {
+                break;
+            };
+            if target_node_id == Some(id) {
+                return true;
+            }
+            let Some(data) = self.world.get(id) else {
+                break;
+            };
+            if data.desc.key == ancestor_key {
+                return true;
+            }
+            if data.parent == id {
+                break;
+            }
+            curr_id = Some(data.parent);
+        }
+        false
     }
 
     /// 判断节点 `node_key` 是否位于指定浮层 `overlay_key` 的子树（或显式焦点作用域）内。
@@ -22013,6 +22095,27 @@ impl<A: Application> AppRuntime<A> {
 
     /// 将平台侧越界原生弹出窗关闭信号回流给应用运行时并同步关闭对应浮层。
     pub fn notify_native_popup_dismissed(&mut self, id: u64) -> DirtyFlags {
+        // 必须在 `overlays.close` 移除栈条目之前提取锚点键，用于 250ms 窗口内防重开抑制。
+        let suppress_anchors = self
+            .overlays
+            .stack()
+            .entries()
+            .iter()
+            .rev()
+            .find(|entry| entry.node == id)
+            .and_then(|entry| {
+                let geometry_anchor = entry.geometry_anchor.filter(|&k| k != 0);
+                let lifecycle_anchor = entry.lifecycle_anchor.filter(|&k| k != 0);
+                (geometry_anchor.is_some() || lifecycle_anchor.is_some())
+                    .then_some((geometry_anchor, lifecycle_anchor))
+            });
+        if let Some((geometry_anchor, lifecycle_anchor)) = suppress_anchors {
+            self.native_popup_dismiss_suppress = Some(NativePopupAnchorSuppress {
+                geometry_anchor,
+                lifecycle_anchor,
+                dismissed_at: self.time,
+            });
+        }
         self.active_native_popups.remove(&id);
         self.detached_native_popup_overlays.remove(&id);
         let _ = self
@@ -25937,8 +26040,28 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 返回 `true` 表示焦点发生变更（需要触发同帧 `DirtyFlags::PAINT` 收敛重绘）。
     fn reconcile_focus_tree(&mut self) -> bool {
+        let auto_focus_scopes = core::mem::take(&mut self.pending_flyout_auto_focus_scopes);
         if let Some((key, cause)) = self.pending_focus_request.take() {
             self.focus.request_focus(FocusId::new(key), cause);
+        } else if !auto_focus_scopes.is_empty() {
+            let tree = self.collector.focus_tree();
+            if let Some(target) =
+                auto_focus_scopes
+                    .into_iter()
+                    .rev()
+                    .find_map(|(overlay_key, scope_id)| {
+                        if !self.overlays.stack().contains(overlay_key) {
+                            return None;
+                        }
+                        if self.focus.is_focus_within(tree, scope_id) {
+                            return None;
+                        }
+                        tree.first_focusable_in_scope(scope_id)
+                            .filter(|&fid| self.focus.is_allowed_by_trap(tree, fid))
+                    })
+            {
+                self.focus.request_focus(target, FocusCause::Programmatic);
+            }
         }
         let changed = self.focus.reconcile(self.collector.focus_tree());
         self.sync_focus_context();

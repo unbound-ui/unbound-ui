@@ -548,7 +548,7 @@ impl FocusTree {
 
     /// 查找作用域内首个可聚焦目标（按局部 `tab_index` 顺序深度优先；无子节点时回退到自聚焦自身）。
     #[must_use]
-    pub(crate) fn first_focusable_in_scope(&self, scope: ScopeId) -> Option<FocusId> {
+    pub fn first_focusable_in_scope(&self, scope: ScopeId) -> Option<FocusId> {
         let &scope_idx = self.scope_map.get(&scope)?;
         self.first_focusable_in_scope_idx(scope_idx, true)
     }
