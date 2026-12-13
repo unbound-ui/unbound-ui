@@ -416,6 +416,25 @@ fn alert_inside_col_stretch_and_settings_card_wraps_without_collapsing_or_overla
         !glyph_prims.is_empty(),
         "wrapped alert must emit visible glyph primitives"
     );
+    // AppRuntime 会将 Copy 按钮自身的 icons 栅格化进同一 node_span 的 Glyph 图元，需排除严格落于 copy_rect 内的按钮图标。
+    let text_glyph_prims: Vec<_> = glyph_prims
+        .iter()
+        .copied()
+        .filter(|p| {
+            !(p.local_pos[0] >= copy_rect.origin.x - 0.5
+                && p.local_pos[0] + p.size[0] <= copy_rect.max().x + 0.5
+                && p.local_pos[1] >= copy_rect.origin.y - 0.5
+                && p.local_pos[1] + p.size[1] <= copy_rect.max().y + 0.5)
+        })
+        .collect();
+    assert!(
+        !text_glyph_prims.is_empty(),
+        "wrapped alert must emit visible text glyph primitives"
+    );
+    let max_text_glyph_x = text_glyph_prims
+        .iter()
+        .map(|p| p.local_pos[0] + p.size[0])
+        .fold(f32::NEG_INFINITY, f32::max);
     let max_glyph_x = glyph_prims
         .iter()
         .map(|p| p.local_pos[0] + p.size[0])
@@ -425,8 +444,8 @@ fn alert_inside_col_stretch_and_settings_card_wraps_without_collapsing_or_overla
         .map(|p| p.local_pos[1] + p.size[1])
         .fold(f32::NEG_INFINITY, f32::max);
     assert!(
-        max_glyph_x < copy_rect.origin.x,
-        "alert glyphs max_x ({max_glyph_x}) must stay strictly left of Copy button ({})",
+        max_text_glyph_x < copy_rect.origin.x,
+        "alert text glyphs max_x ({max_text_glyph_x}) must stay strictly left of Copy button ({})",
         copy_rect.origin.x
     );
     assert!(
