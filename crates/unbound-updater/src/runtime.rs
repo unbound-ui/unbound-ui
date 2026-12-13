@@ -17,6 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pengj_updater::ManifestSignatureVerifier;
+
+use crate::signature::Ed25519ManifestVerifier;
 use unbound_settings::{
     MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView,
     NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
@@ -124,7 +126,9 @@ impl AppUpdaterConfig {
             current_version: current_version.into(),
             channel: UpdateChannel::Stable,
             external_updater_name: external_updater_name.into(),
-            signature_verifier: None,
+            signature_verifier: Ed25519ManifestVerifier::from_configured_release_key().map(
+                |verifier| Arc::new(verifier) as Arc<dyn ManifestSignatureVerifier + Send + Sync>,
+            ),
             target_platform: None,
             app_dir: None,
             updates_dir: None,
@@ -155,6 +159,25 @@ impl AppUpdaterConfig {
         verifier: Arc<dyn ManifestSignatureVerifier + Send + Sync>,
     ) -> Self {
         self.signature_verifier = Some(verifier);
+        self
+    }
+
+    /// Configures the built-in Ed25519 manifest signature verifier from an optional
+    /// 64-character hex public key.
+    ///
+    /// Invalid keys, empty strings, or the RFC 8032 all-zero seed public key clear
+    /// the verifier (`None`) rather than trusting an invalid key.
+    #[must_use]
+    pub fn with_ed25519_public_key_hex(mut self, raw_hex: Option<&str>) -> Self {
+        self.signature_verifier = Ed25519ManifestVerifier::from_public_key_hex(raw_hex)
+            .map(|verifier| Arc::new(verifier) as Arc<dyn ManifestSignatureVerifier + Send + Sync>);
+        self
+    }
+
+    /// Explicitly disables manifest signature verification (primarily for tests or unsigned builds).
+    #[must_use]
+    pub fn without_signature_verifier(mut self) -> Self {
+        self.signature_verifier = None;
         self
     }
 
