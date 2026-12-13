@@ -1,30 +1,36 @@
 //! 内置全局设置搜索引擎。
 //!
-//! 面向 [`SettingsRegistry`] 中的全部已注册模块（内置与自定义扩展）及全部设置项，
+//! 面向 [`SettingsRegistry`] 中的全部已注册模块（内置单模块、原生复合模块与自定义扩展）及全部设置项，
 //! 统一接入 [`unbound_text::search::SearchMatcher`]，提供多字段加权评分、多词空格分词 `AND` 匹配、
-//! 中英双语兜底、全拼、6 套双拼、全拼/双拼首字母、连接符容错与短字段模糊子序列检索，
+//! 全已注册语种兜底、全拼、6 套双拼、全拼/双拼首字母、连接符容错与短字段模糊子序列检索，
 //! 并实时跟随全局拼音配置（[`unbound_text::pinyin::global_pinyin_epoch`]）变更，
 //! 按相关度得分降序、再按模块注册顺序稳定返回命中结果。
+
+use std::collections::BTreeSet;
 
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{PROMPT_ID_WINDOW_CLOSE, PromptDescriptor};
 use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 
-use super::module::{BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsRegistry};
+use super::i18n::LocalizedText;
+use super::module::{
+    BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsModuleKind,
+    SettingsRegistry, builtin_module_descriptor,
+};
 
 /// 标题字段权重（当前界面语种）。
 const WEIGHT_TITLE_PRIMARY: u32 = 120;
-/// 标题字段权重（另一语种）。
+/// 标题字段权重（其他已注册语种）。
 const WEIGHT_TITLE_ALT: u32 = 110;
-/// 双语关键词字段权重。
+/// 多语种关键词字段权重。
 const WEIGHT_KEYWORD: u32 = 60;
 /// 描述字段权重（当前界面语种）。
 const WEIGHT_DESC_PRIMARY: u32 = 35;
-/// 描述字段权重（另一语种）。
+/// 描述字段权重（其他已注册语种）。
 const WEIGHT_DESC_ALT: u32 = 28;
 /// 模块标题字段权重（当前界面语种）。
 const WEIGHT_MODULE_TITLE_PRIMARY: u32 = 22;
-/// 模块标题字段权重（另一语种）。
+/// 模块标题字段权重（其他已注册语种或复合所含内置模块标题）。
 const WEIGHT_MODULE_TITLE_ALT: u32 = 20;
 /// 设置项稳定 ID 字段权重。
 const WEIGHT_ITEM_ID: u32 = 15;
@@ -38,7 +44,7 @@ const BONUS_FULL_QUERY_TITLE_CONTAINS: u32 = 20_000;
 /// 全局设置搜索单条命中结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsSearchHit {
-    /// 命中项所属模块标识。
+    /// 命中项所属模块标识（复合模块聚合命中归属至该复合模块入口）。
     pub module_id: SettingsModuleId,
     /// 可选所属子页面标识（用于钻入跳转）。
     pub subpage_id: Option<String>,
@@ -74,8 +80,9 @@ impl SettingsSearchIndex {
     /// 1. 若 `registry.search_enabled()` 为 `false`、`max_results == 0` 或查询为空白，返回空列表；
     /// 2. 委托 [`SearchMatcher`] 执行多字段加权与空白分词 `AND` 匹配，默认实时跟随全局拼音配置
     ///    （支持中文原文、全拼、6 套双拼、首字母、连接符容错及短标识字段模糊子序列）；
-    /// 3. 无论当前 `locale` 是中文还是英文，中英双语标题、描述、模块标题与关键词均参与检索；
-    /// 4. 结果按 `score` 降序、再按模块注册顺序与模块内项顺序稳定排序，并截断至 `max_results`。
+    /// 3. 无论当前 `locale` 为何语种，全部已注册语种的标题、描述、模块标题与关键词均参与检索；
+    /// 4. 复合模块自动聚合所含全部内置模块的设置项与动态弹窗决策，并将其命中归属至该复合模块入口；
+    /// 5. 结果按 `score` 降序、再按模块注册顺序与模块内项顺序稳定排序，并截断至 `max_results`。
     #[must_use]
     pub fn search(
         registry: &SettingsRegistry,
@@ -121,15 +128,54 @@ impl SettingsSearchIndex {
 
         for (module_idx, module) in registry.modules().iter().enumerate() {
             let mod_title_primary = module.title_for(locale);
-            let mod_title_alt = locale.pick(module.title_zh.as_str(), module.title_en.as_str());
+            let mut next_item_idx = 0usize;
 
-            for (item_idx, item) in module.items.iter().enumerate() {
-                if let Some(score) = score_item(item, mod_title_primary, mod_title_alt, &ctx) {
+            // 复合模块：按声明顺序聚合所含内置模块的全部设置项，并归属至当前复合模块入口。
+            if let SettingsModuleKind::Composite { builtins } = &module.kind {
+                let explicit_ids: BTreeSet<&str> = module
+                    .items
+                    .iter()
+                    .map(|item| item.item_id.as_str())
+                    .collect();
+                for &builtin in builtins {
+                    let builtin_desc = builtin_module_descriptor(builtin);
+                    for item in &builtin_desc.items {
+                        if explicit_ids.contains(item.item_id.as_str()) {
+                            continue;
+                        }
+                        let item_idx = next_item_idx;
+                        next_item_idx += 1;
+                        if let Some(score) =
+                            score_item(item, &module.title, Some(&builtin_desc.title), &ctx)
+                        {
+                            scored.push((
+                                module_idx,
+                                item_idx,
+                                SettingsSearchHit {
+                                    module_id: module.id.clone(),
+                                    subpage_id: item.subpage_id.clone(),
+                                    item_id: item.item_id.clone(),
+                                    title: item.title_for(locale).to_owned(),
+                                    description: item.description_for(locale).to_owned(),
+                                    module_title: mod_title_primary.to_owned(),
+                                    score,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // 当前模块自身注册的设置项（单内置模块内置项、自定义模块项或复合模块额外扩展项）。
+            for item in &module.items {
+                let item_idx = next_item_idx;
+                next_item_idx += 1;
+                if let Some(score) = score_item(item, &module.title, None, &ctx) {
                     scored.push((
                         module_idx,
                         item_idx,
                         SettingsSearchHit {
-                            module_id: item.module_id.clone(),
+                            module_id: module.id.clone(),
                             subpage_id: item.subpage_id.clone(),
                             item_id: item.item_id.clone(),
                             title: item.title_for(locale).to_owned(),
@@ -141,19 +187,28 @@ impl SettingsSearchIndex {
                 }
             }
 
-            // 「提示与行为」模块存在时，动态将宿主已注册的 PromptDescriptor 纳入双语全局搜索。
-            if module.id == SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior) {
-                let base_idx = module.items.len();
-                for (desc_idx, desc) in registry.prompt_decisions().descriptors().iter().enumerate()
-                {
+            // 「提示与行为」模块存在（含被聚合进复合模块）时，动态将宿主已注册的 PromptDescriptor 纳入全局搜索。
+            if module
+                .kind
+                .contains_builtin(BuiltinSettingsModule::PromptsAndBehavior)
+            {
+                let extra_mod_title = matches!(module.kind, SettingsModuleKind::Composite { .. })
+                    .then(|| {
+                        builtin_module_descriptor(BuiltinSettingsModule::PromptsAndBehavior).title
+                    });
+                for desc in registry.prompt_decisions().descriptors() {
                     if desc.prompt_id == PROMPT_ID_WINDOW_CLOSE {
                         continue;
                     }
-                    let meta = prompt_descriptor_to_item_meta(desc);
-                    if let Some(score) = score_item(&meta, mod_title_primary, mod_title_alt, &ctx) {
+                    let item_idx = next_item_idx;
+                    next_item_idx += 1;
+                    let meta = prompt_descriptor_to_item_meta(desc, module.id.clone());
+                    if let Some(score) =
+                        score_item(&meta, &module.title, extra_mod_title.as_ref(), &ctx)
+                    {
                         scored.push((
                             module_idx,
-                            base_idx + desc_idx,
+                            item_idx,
                             SettingsSearchHit {
                                 module_id: meta.module_id,
                                 subpage_id: meta.subpage_id,
@@ -181,7 +236,10 @@ impl SettingsSearchIndex {
 }
 
 /// 将已注册 [`PromptDescriptor`] 投影为可搜索的 [`SettingsItemMeta`]。
-fn prompt_descriptor_to_item_meta(desc: &PromptDescriptor) -> SettingsItemMeta {
+fn prompt_descriptor_to_item_meta(
+    desc: &PromptDescriptor,
+    module_id: SettingsModuleId,
+) -> SettingsItemMeta {
     let mut keywords = desc.keywords.clone();
     keywords.push(desc.prompt_id.clone());
     for opt in &desc.actions {
@@ -191,40 +249,40 @@ fn prompt_descriptor_to_item_meta(desc: &PromptDescriptor) -> SettingsItemMeta {
     }
     SettingsItemMeta {
         item_id: format!("prompts_and_behavior.decision.{}", desc.prompt_id),
-        module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
+        module_id,
         subpage_id: None,
-        title_en: desc.title_en.clone(),
-        title_zh: desc.title_zh.clone(),
-        description_en: desc.description_en.clone(),
-        description_zh: desc.description_zh.clone(),
+        title: LocalizedText::bilingual(desc.title_en.clone(), desc.title_zh.clone()),
+        description: LocalizedText::bilingual(
+            desc.description_en.clone(),
+            desc.description_zh.clone(),
+        ),
         keywords,
     }
 }
 
 /// 计算单个设置项对查询的相关度得分；任一分词未命中则返回 `None`。
 ///
-/// 第一阶段使用关闭离散子序列回退的 [`SearchMatcher`] 在全部字段（标题、关键词、模块标题、ID、描述）
-/// 上执行精确、连续子串、连接符容错、全拼、6 套双拼与首字母匹配；
+/// 第一阶段使用关闭离散子序列回退的 [`SearchMatcher`] 在全部字段（全语种标题、关键词、全语种模块标题、
+/// ID、全语种描述）上执行精确、连续子串、连接符容错、全拼、6 套双拼与首字母匹配；
 /// 仅当第一阶段未命中且配置启用了模糊子序列时，在短标识字段（标题、关键词、模块标题、ID）上执行
 /// 模糊子序列回退，避免长描述句子产生跨词噪声误命中。
 fn score_item(
     item: &SettingsItemMeta,
-    mod_title_primary: &str,
-    mod_title_alt: &str,
+    module_title: &LocalizedText,
+    extra_module_title: Option<&LocalizedText>,
     ctx: &SearchQueryContext<'_>,
 ) -> Option<u32> {
     let title_primary = item.title_for(ctx.locale);
-    let title_alt = ctx
-        .locale
-        .pick(item.title_zh.as_str(), item.title_en.as_str());
     let desc_primary = item.description_for(ctx.locale);
-    let desc_alt = ctx
-        .locale
-        .pick(item.description_zh.as_str(), item.description_en.as_str());
+    let mod_title_primary = module_title.resolve(ctx.locale);
 
-    let mut fields = Vec::with_capacity(7 + item.keywords.len());
+    let mut fields = Vec::with_capacity(16 + item.keywords.len());
     fields.push(SearchField::new(title_primary, WEIGHT_TITLE_PRIMARY));
-    fields.push(SearchField::new(title_alt, WEIGHT_TITLE_ALT));
+    for alt in item.title.all_texts() {
+        if alt != title_primary {
+            fields.push(SearchField::new(alt, WEIGHT_TITLE_ALT));
+        }
+    }
     for kw in &item.keywords {
         fields.push(SearchField::new(kw.as_str(), WEIGHT_KEYWORD));
     }
@@ -232,11 +290,26 @@ fn score_item(
         mod_title_primary,
         WEIGHT_MODULE_TITLE_PRIMARY,
     ));
-    fields.push(SearchField::new(mod_title_alt, WEIGHT_MODULE_TITLE_ALT));
+    for alt in module_title.all_texts() {
+        if alt != mod_title_primary {
+            fields.push(SearchField::new(alt, WEIGHT_MODULE_TITLE_ALT));
+        }
+    }
+    if let Some(extra) = extra_module_title {
+        for alt in extra.all_texts() {
+            if alt != mod_title_primary {
+                fields.push(SearchField::new(alt, WEIGHT_MODULE_TITLE_ALT));
+            }
+        }
+    }
     fields.push(SearchField::new(item.item_id.as_str(), WEIGHT_ITEM_ID));
     let short_fields_len = fields.len();
     fields.push(SearchField::new(desc_primary, WEIGHT_DESC_PRIMARY));
-    fields.push(SearchField::new(desc_alt, WEIGHT_DESC_ALT));
+    for alt in item.description.all_texts() {
+        if alt != desc_primary {
+            fields.push(SearchField::new(alt, WEIGHT_DESC_ALT));
+        }
+    }
 
     let outcome = ctx
         .primary_matcher
@@ -249,17 +322,21 @@ fn score_item(
 
     let mut total_score = outcome.score;
 
-    // 整句短语直接命中标题时给予额外排序加权，确保精确标题短语稳定排在多词分散命中之上。
-    let title_primary_lower = title_primary.to_lowercase();
-    let title_alt_lower = title_alt.to_lowercase();
+    // 整句短语直接命中任一已注册语种标题时给予额外排序加权，确保精确标题短语稳定排在多词分散命中之上。
     let full = ctx.full_query_lower.as_str();
-    if title_primary_lower == full || title_alt_lower == full {
-        total_score = total_score.saturating_add(BONUS_FULL_QUERY_TITLE_EXACT);
-    } else if title_primary_lower.starts_with(full) || title_alt_lower.starts_with(full) {
-        total_score = total_score.saturating_add(BONUS_FULL_QUERY_TITLE_PREFIX);
-    } else if title_primary_lower.contains(full) || title_alt_lower.contains(full) {
-        total_score = total_score.saturating_add(BONUS_FULL_QUERY_TITLE_CONTAINS);
+    let mut best_title_bonus = 0u32;
+    for candidate in item.title.all_texts() {
+        let lower = candidate.to_lowercase();
+        if lower == full {
+            best_title_bonus = BONUS_FULL_QUERY_TITLE_EXACT;
+            break;
+        } else if lower.starts_with(full) {
+            best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_PREFIX);
+        } else if lower.contains(full) {
+            best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_CONTAINS);
+        }
     }
+    total_score = total_score.saturating_add(best_title_bonus);
 
     Some(total_score)
 }
@@ -276,6 +353,7 @@ mod tests {
     use unbound_text::search::SearchConfig;
 
     use super::SettingsSearchIndex;
+    use crate::i18n::LocalizedText;
     use crate::module::{
         BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsRegistry,
     };
@@ -360,10 +438,11 @@ mod tests {
                 item_id: "appearance.security_policy".to_owned(),
                 module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
                 subpage_id: None,
-                title_en: "Security policy".to_owned(),
-                title_zh: "安全策略".to_owned(), // lang-ok: 中文拼音检索测试样本
-                description_en: "Configure security policy presets".to_owned(),
-                description_zh: "配置安全策略预设".to_owned(), // lang-ok: 中文拼音检索测试样本
+                title: LocalizedText::bilingual("Security policy", "安全策略"), // lang-ok: 中文拼音检索测试样本
+                description: LocalizedText::bilingual(
+                    "Configure security policy presets",
+                    "配置安全策略预设", // lang-ok: 中文拼音检索测试样本
+                ),
                 keywords: vec!["security".to_owned(), "策略".to_owned()], // lang-ok: 中文拼音检索测试样本
             }],
         );

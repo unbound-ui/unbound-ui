@@ -641,63 +641,74 @@ impl SettingsActionDecoder {
         )
     }
 
-    /// 从 [`AppContext`] 同步设置视图内文本输入框（搜索框、Hex 颜色输入框）的最新编辑值到 `view_state`。
-    pub fn sync_text_inputs(ctx: &AppContext, view_state: &mut SettingsViewState) {
+    /// 从 [`AppContext`] 同步设置视图内文本输入框（搜索框、Hex 颜色输入框、路径与代理输入框）
+    /// 的最新编辑值到 `view_state`（统一通过 [`SettingsRegistry::module_contains_builtin`] 识别单模块与复合模块）。
+    pub fn sync_text_inputs(
+        ctx: &AppContext,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+    ) {
         if let Some(query) = ctx.text_input_value(SETTINGS_SEARCH_INPUT_KEY) {
             if view_state.search_query != query {
                 view_state.search_query = query;
                 view_state.search_dropdown_open = !view_state.search_query.trim().is_empty();
             }
         }
-        let active_hex_key = match view_state.active_module {
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Background) => {
-                Some(SETTINGS_BG_HEX_INPUT_KEY)
-            }
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance) => {
-                Some(SETTINGS_ACCENT_HEX_INPUT_KEY)
-            }
-            _ => None,
-        };
-        if let Some(hex_key) = active_hex_key {
-            let mut text_changed = false;
-            if let Some(hex) = ctx.text_input_value(hex_key) {
+
+        let has_appearance = registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Appearance);
+        let has_background = registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Background);
+        let has_network = registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Network);
+        let has_updates = registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Updates);
+
+        let mut accent_hex_changed = false;
+        let mut bg_hex_changed = false;
+        if has_appearance {
+            if let Some(hex) = ctx.text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY) {
                 if view_state.hex_input != hex {
                     view_state.hex_input = hex;
-                    text_changed = true;
-                }
-            }
-            if view_state.active_module
-                == SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
-            {
-                if text_changed {
-                    if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
-                        let mut store = ctx.state_store_mut();
-                        let picker =
-                            store.entry::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY);
-                        if picker.active().is_none() {
-                            picker.set_color(Color::from_hex(rgb));
-                        }
-                    }
-                } else {
-                    let picker_rgb = ctx
-                        .state_store()
-                        .get::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY)
-                        .map(|picker| color_to_hex_rgb(picker.color()));
-                    if let Some(rgb) = picker_rgb {
-                        let formatted = format_hex_rgb(rgb);
-                        if view_state.hex_input != formatted {
-                            view_state.hex_input = formatted.clone();
-                            ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, formatted);
-                        }
-                    }
-                }
-                if let Some(n) = ctx.slider_value(SETTINGS_SLIDER_CORNER_N_KEY) {
-                    view_state.corner_custom_n_input = n;
+                    accent_hex_changed = true;
                 }
             }
         }
-        if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
-        {
+        if has_background && !accent_hex_changed {
+            if let Some(hex) = ctx.text_input_value(SETTINGS_BG_HEX_INPUT_KEY) {
+                if view_state.hex_input != hex {
+                    view_state.hex_input = hex;
+                    bg_hex_changed = true;
+                }
+            }
+        }
+        if has_appearance {
+            if accent_hex_changed {
+                if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
+                    let mut store = ctx.state_store_mut();
+                    let picker = store.entry::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY);
+                    if picker.active().is_none() {
+                        picker.set_color(Color::from_hex(rgb));
+                    }
+                }
+            } else if !bg_hex_changed {
+                let picker_rgb = ctx
+                    .state_store()
+                    .get::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY)
+                    .map(|picker| color_to_hex_rgb(picker.color()));
+                if let Some(rgb) = picker_rgb {
+                    let formatted = format_hex_rgb(rgb);
+                    if view_state.hex_input != formatted {
+                        view_state.hex_input = formatted.clone();
+                        ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, formatted);
+                    }
+                }
+            }
+            if let Some(n) = ctx.slider_value(SETTINGS_SLIDER_CORNER_N_KEY) {
+                view_state.corner_custom_n_input = n;
+            }
+        }
+        if has_background {
             if let Some(path) = ctx.path_picker_value(SETTINGS_BG_PICTURE_PICKER_KEY) {
                 if view_state.background_picture_path_input != path {
                     view_state.background_picture_path_input = path;
@@ -717,7 +728,7 @@ impl SettingsActionDecoder {
                 view_state.backdrop_strength_input = sanitize_backdrop_strength(strength);
             }
         }
-        if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Network) {
+        if has_network {
             if let Some(host) = ctx.text_input_value(SETTINGS_PROXY_HOST_INPUT_KEY) {
                 if view_state.proxy_host_input != host {
                     view_state.proxy_host_input = host;
@@ -734,7 +745,7 @@ impl SettingsActionDecoder {
                 }
             }
         }
-        if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Updates) {
+        if has_updates {
             if let Some(path) = ctx.path_picker_value(SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY) {
                 if view_state.local_package_path_input != path {
                     view_state.local_package_path_input = path;
@@ -2014,12 +2025,12 @@ fn render_content_pane(
         };
     let use_sticky_preview = config.show_preview_card
         && config.sticky_preview_card
-        && matches!(
-            view_state.active_module,
-            SettingsModuleId::Builtin(
-                BuiltinSettingsModule::Appearance | BuiltinSettingsModule::Background
-            )
-        );
+        && (registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Appearance)
+            || registry.module_contains_builtin(
+                &view_state.active_module,
+                BuiltinSettingsModule::Background,
+            ));
     let mut inline_config = config.clone();
     if use_sticky_preview {
         inline_config.show_preview_card = false;

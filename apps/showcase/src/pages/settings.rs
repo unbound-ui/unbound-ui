@@ -15,8 +15,8 @@ use unbound_icons::FluentColorIcon;
 use unbound_math::{Color, Rect};
 use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
-    BackdropPreferenceKind, BuiltinSettingsModule, SettingsActionDecoder, SettingsEvent,
-    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+    BackdropPreferenceKind, BuiltinSettingsModule, LocalizedText, SettingsActionDecoder,
+    SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
     SettingsRenderHooks, SettingsState, SettingsViewBuilderExt, SettingsViewConfig, apply_event,
 };
 use unbound_theme::{
@@ -74,11 +74,14 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 item_id: "appearance.showcase_pixel_snap".to_owned(),
                 module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
                 subpage_id: None,
-                title_en: "Pixel Snap alignment".to_owned(),
-                title_zh: "像素网格对齐（Pixel Snap）".to_owned(),
-                description_en: "Snap layout geometry to physical device pixels for crisp edges."
-                    .to_owned(),
-                description_zh: "将布局边界贴合物理像素网格，保持边缘锐利清晰。".to_owned(),
+                title: LocalizedText::bilingual(
+                    "Pixel Snap alignment",
+                    "像素网格对齐（Pixel Snap）",
+                ),
+                description: LocalizedText::bilingual(
+                    "Snap layout geometry to physical device pixels for crisp edges.",
+                    "将布局边界贴合物理像素网格，保持边缘锐利清晰。",
+                ),
                 keywords: vec![
                     "pixel".to_owned(),
                     "snap".to_owned(),
@@ -90,11 +93,11 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 item_id: "appearance.showcase_hud_overlay".to_owned(),
                 module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
                 subpage_id: None,
-                title_en: "Live FPS HUD overlay".to_owned(),
-                title_zh: "实时帧率 HUD 浮窗".to_owned(),
-                description_en: "Show floating frame-rate and primitive count telemetry overlay."
-                    .to_owned(),
-                description_zh: "在窗口右上角叠加显示实时帧率、图元数与帧耗时面板。".to_owned(),
+                title: LocalizedText::bilingual("Live FPS HUD overlay", "实时帧率 HUD 浮窗"),
+                description: LocalizedText::bilingual(
+                    "Show floating frame-rate and primitive count telemetry overlay.",
+                    "在窗口右上角叠加显示实时帧率、图元数与帧耗时面板。",
+                ),
                 keywords: vec![
                     "hud".to_owned(),
                     "fps".to_owned(),
@@ -107,26 +110,29 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
 
     // 注册 1 个自定义示例模块，演示下游业务如何零样板接入设置导航与全局搜索。
     let custom_module_id = SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned());
-    registry.register_module(SettingsModuleDescriptor {
-        id: custom_module_id.clone(),
-        title_en: "Showcase Demo".to_owned(),
-        title_zh: "展厅自定义模块".to_owned(),
-        description_en:
-            "Example custom business module registered via SettingsRegistry without boilerplate."
-                .to_owned(),
-        description_zh: "通过 SettingsRegistry 零样板注册的自定义业务模块示例，支持全局搜索直达。"
-            .to_owned(),
-        icon: FluentColorIcon::Apps.into(),
-        items: vec![
+    registry.register_module(
+        SettingsModuleDescriptor::new(
+            custom_module_id.clone(),
+            LocalizedText::bilingual("Showcase Demo", "展厅自定义模块"),
+            LocalizedText::bilingual(
+                "Example custom business module registered via SettingsRegistry without boilerplate.",
+                "通过 SettingsRegistry 零样板注册的自定义业务模块示例，支持全局搜索直达。",
+            ),
+            FluentColorIcon::Apps,
+        )
+        .with_items(vec![
             SettingsItemMeta {
                 item_id: "showcase_custom.telemetry_opt_in".to_owned(),
                 module_id: custom_module_id.clone(),
                 subpage_id: None,
-                title_en: "Diagnostics telemetry opt-in".to_owned(),
-                title_zh: "诊断遥测采集开关".to_owned(),
-                description_en: "Collect local frame-time histograms for Showcase diagnostics."
-                    .to_owned(),
-                description_zh: "在本地收集帧耗时分布直方图用于展厅性能分析。".to_owned(),
+                title: LocalizedText::bilingual(
+                    "Diagnostics telemetry opt-in",
+                    "诊断遥测采集开关",
+                ),
+                description: LocalizedText::bilingual(
+                    "Collect local frame-time histograms for Showcase diagnostics.",
+                    "在本地收集帧耗时分布直方图用于展厅性能分析。",
+                ),
                 keywords: vec![
                     "telemetry".to_owned(),
                     "diagnostics".to_owned(),
@@ -138,10 +144,11 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 item_id: "showcase_custom.compact_cards".to_owned(),
                 module_id: custom_module_id,
                 subpage_id: None,
-                title_en: "Compact demo card density".to_owned(),
-                title_zh: "紧凑示例卡片密度".to_owned(),
-                description_en: "Use tighter vertical spacing across custom demo cards.".to_owned(),
-                description_zh: "在自定义演示卡片之间采用更紧凑的纵向间距。".to_owned(),
+                title: LocalizedText::bilingual("Compact demo card density", "紧凑示例卡片密度"),
+                description: LocalizedText::bilingual(
+                    "Use tighter vertical spacing across custom demo cards.",
+                    "在自定义演示卡片之间采用更紧凑的纵向间距。",
+                ),
                 keywords: vec![
                     "compact".to_owned(),
                     "density".to_owned(),
@@ -149,8 +156,8 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                     "紧凑".to_owned(),
                 ],
             },
-        ],
-    });
+        ]),
+    );
 
     registry
 }
@@ -606,7 +613,11 @@ pub fn sync_settings_text_inputs(ctx: &AppContext, state: &mut GalleryState) -> 
     let prev_local_path = state.settings_view_state.local_package_path_input.clone();
     let prev_local_sha = state.settings_view_state.local_package_sha256_input.clone();
 
-    SettingsActionDecoder::sync_text_inputs(ctx, &mut state.settings_view_state);
+    SettingsActionDecoder::sync_text_inputs(
+        ctx,
+        &mut state.settings_view_state,
+        &state.settings_registry,
+    );
 
     if state.settings_view_state.local_package_path_input != prev_local_path {
         state.settings_state.updates.local_package_path =
@@ -688,7 +699,7 @@ pub fn handle_settings_click(
     }
 
     // 先拉取最新滑块与文本输入瞬态缓冲，确保点击或拖拽滑块时解码读到当前帧数值。
-    SettingsActionDecoder::sync_text_inputs(ctx, &mut state.settings_view_state);
+    SettingsActionDecoder::sync_text_inputs(ctx, &mut state.settings_view_state, &state.settings_registry);
 
     let decoded = if state.locale == Locale::EnUs {
         SettingsActionDecoder::decode(

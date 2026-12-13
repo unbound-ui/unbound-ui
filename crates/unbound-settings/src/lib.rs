@@ -25,7 +25,7 @@ pub use event::{
 pub use i18n::{LocalizedText, SettingsStrings};
 pub use module::{
     BuiltinSettingsModule, LocaleOption, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsRegistry,
+    SettingsModuleId, SettingsModuleKind, SettingsModulePlacement, SettingsRegistry,
 };
 pub use release_notes::{
     sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,

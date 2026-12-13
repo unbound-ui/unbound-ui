@@ -1,9 +1,11 @@
-//! lang-allow: 内置中英双语设置元数据与语种自称
+//! lang-allow: 内置五语种设置元数据与语种自称
 //! 模块化设置注册表与开放扩展契约。
 //!
-//! 提供五大内置设置模块（Appearance、Background、Display、Language、Motion）的
-//! 标准化描述符、开放多语种列表 [`LocaleOption`]，以及允许宿主应用一行裁剪内置模块、
-//! 注册自定义业务模块、重排导航顺序或向内置模块追加可搜索行插槽的 [`SettingsRegistry`]。
+//! 提供八大内置设置模块（Appearance、Background、Display、Language、Motion、Network、
+//! Updates、PromptsAndBehavior）的五语种标准化描述符、原生复合模块（[`SettingsModuleKind::Composite`]）、
+//! 侧栏轻量分组头与置底定位（[`SettingsModulePlacement`]）、开放多语种列表 [`LocaleOption`]，
+//! 以及允许宿主应用一行裁剪内置模块、注册自定义或复合业务模块、重排导航顺序或向模块追加
+//! 可搜索行插槽的 [`SettingsRegistry`]。
 
 use serde::{Deserialize, Serialize};
 use unbound_icons::{FluentColorIcon, FluentIcon};
@@ -12,7 +14,7 @@ use unbound_widgets::WidgetIcon;
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{PromptDecisionRegistry, PromptDescriptor};
 
-use super::i18n::SettingsStrings;
+use super::i18n::{LocalizedText, SettingsStrings};
 
 /// 八大内置设置模块枚举。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -110,12 +112,12 @@ impl BuiltinSettingsModule {
     }
 }
 
-/// 统一设置模块标识（内置模块或宿主注册的自定义模块）。
+/// 统一设置模块标识（内置模块或宿主注册的自定义/复合模块）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsModuleId {
-    /// 框架内置五大标准模块之一。
+    /// 框架内置八大标准模块之一。
     Builtin(BuiltinSettingsModule),
-    /// 宿主应用扩展的自定义模块标识。
+    /// 宿主应用扩展的自定义或复合模块标识。
     Custom(String),
 }
 
@@ -169,6 +171,52 @@ impl From<String> for SettingsModuleId {
     }
 }
 
+/// 设置模块的类别语义（单内置模块、原生复合聚合模块或自定义业务模块）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsModuleKind {
+    /// 单个框架内置标准模块。
+    Builtin(BuiltinSettingsModule),
+    /// 按声明顺序聚合多个内置模块的复合模块（共享单一侧栏入口、搜索聚合与吸顶预览）。
+    Composite {
+        /// 按渲染与聚合顺序排列的内置模块集合。
+        builtins: Vec<BuiltinSettingsModule>,
+    },
+    /// 宿主应用自定义业务模块。
+    Custom,
+}
+
+impl SettingsModuleKind {
+    /// 判断该模块类别是否包含指定内置模块。
+    #[must_use]
+    pub fn contains_builtin(&self, builtin: BuiltinSettingsModule) -> bool {
+        match self {
+            Self::Builtin(b) => *b == builtin,
+            Self::Composite { builtins } => builtins.contains(&builtin),
+            Self::Custom => false,
+        }
+    }
+
+    /// 按声明顺序返回该模块包含的内置模块切片（自定义模块返回空切片）。
+    #[must_use]
+    pub fn builtins(&self) -> &[BuiltinSettingsModule] {
+        match self {
+            Self::Builtin(b) => core::slice::from_ref(b),
+            Self::Composite { builtins } => builtins.as_slice(),
+            Self::Custom => &[],
+        }
+    }
+}
+
+/// 设置模块在侧边导航栏中的布局位置。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SettingsModulePlacement {
+    /// 主导航滚动区（默认）。
+    #[default]
+    Primary,
+    /// 固定置底区域（位于侧栏底部，与主列表视觉分隔）。
+    PinnedBottom,
+}
+
 /// 可选语种元数据项（支持宿主任意替换或扩展多语种列表）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocaleOption {
@@ -217,7 +265,7 @@ impl LocaleOption {
     }
 }
 
-/// 单个可搜索设置项的元数据（供全局搜索索引与跳转高亮定位）。
+/// 单个可搜索设置项的元数据（供全局多语种搜索索引与跳转高亮定位）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsItemMeta {
     /// 设置项稳定唯一键（如 `"appearance.backdrop"`）。
@@ -226,19 +274,33 @@ pub struct SettingsItemMeta {
     pub module_id: SettingsModuleId,
     /// 可选所属子页面标识（用于面包屑钻入跳转）。
     pub subpage_id: Option<String>,
-    /// 英文标题。
-    pub title_en: String,
-    /// 简体中文标题。
-    pub title_zh: String,
-    /// 英文说明。
-    pub description_en: String,
-    /// 简体中文说明。
-    pub description_zh: String,
-    /// 中英双语检索关键词（无论当前界面语种如何，均参与搜索匹配）。
+    /// 多语种标题（必含英文回退）。
+    pub title: LocalizedText,
+    /// 多语种说明（必含英文回退）。
+    pub description: LocalizedText,
+    /// 多语种检索关键词（无论当前界面语种如何，均参与搜索匹配）。
     pub keywords: Vec<String>,
 }
 
 impl SettingsItemMeta {
+    /// 构造单个可搜索设置项元数据。
+    #[must_use]
+    pub fn new(
+        item_id: impl Into<String>,
+        module_id: impl Into<SettingsModuleId>,
+        title: impl Into<LocalizedText>,
+        description: impl Into<LocalizedText>,
+    ) -> Self {
+        Self {
+            item_id: item_id.into(),
+            module_id: module_id.into(),
+            subpage_id: None,
+            title: title.into(),
+            description: description.into(),
+            keywords: Vec::new(),
+        }
+    }
+
     /// 为设置项绑定所属子页面标识（用于面包屑钻入定位）。
     #[must_use]
     pub fn with_subpage(mut self, subpage_id: impl Into<String>) -> Self {
@@ -246,16 +308,23 @@ impl SettingsItemMeta {
         self
     }
 
+    /// 链式附加检索关键词列表。
+    #[must_use]
+    pub fn with_keywords(mut self, keywords: Vec<String>) -> Self {
+        self.keywords = keywords;
+        self
+    }
+
     /// 按当前界面语言返回对应标题。
     #[must_use]
     pub fn title_for(&self, locale: Locale) -> &str {
-        locale.pick(&self.title_en, &self.title_zh)
+        self.title.resolve(locale)
     }
 
     /// 按当前界面语言返回对应说明文本。
     #[must_use]
     pub fn description_for(&self, locale: Locale) -> &str {
-        locale.pick(&self.description_en, &self.description_zh)
+        self.description.resolve(locale)
     }
 }
 
@@ -264,17 +333,19 @@ impl SettingsItemMeta {
 pub struct SettingsModuleDescriptor {
     /// 模块唯一标识。
     pub id: SettingsModuleId,
-    /// 英文模块标题。
-    pub title_en: String,
-    /// 简体中文模块标题。
-    pub title_zh: String,
-    /// 英文模块简介。
-    pub description_en: String,
-    /// 简体中文模块简介。
-    pub description_zh: String,
+    /// 模块类别语义（单内置模块、复合模块或自定义模块）。
+    pub kind: SettingsModuleKind,
+    /// 多语种模块标题（必含英文回退）。
+    pub title: LocalizedText,
+    /// 多语种模块简介（必含英文回退）。
+    pub description: LocalizedText,
     /// 模块侧边栏图标单槽（支持 `FluentColorIcon`、`DuotonePreset`、`FluentIcon` 等）。
     pub icon: WidgetIcon,
-    /// 该模块下可供全局搜索索引的设置项清单。
+    /// 可选侧栏轻量分组头（视觉分组标题，不强制手风琴折叠）。
+    pub group_header: Option<LocalizedText>,
+    /// 侧边栏布局位置（默认 [`SettingsModulePlacement::Primary`]）。
+    pub placement: SettingsModulePlacement,
+    /// 该模块下可供全局搜索索引的设置项清单（复合模块除内置聚合项外可附加自定义扩展项）。
     pub items: Vec<SettingsItemMeta>,
 }
 
@@ -283,19 +354,52 @@ impl SettingsModuleDescriptor {
     #[must_use]
     pub fn new(
         id: impl Into<SettingsModuleId>,
-        title_en: impl Into<String>,
-        title_zh: impl Into<String>,
-        description_en: impl Into<String>,
-        description_zh: impl Into<String>,
+        title: impl Into<LocalizedText>,
+        description: impl Into<LocalizedText>,
         icon: impl Into<WidgetIcon>,
     ) -> Self {
+        let id = id.into();
+        let kind = match &id {
+            SettingsModuleId::Builtin(builtin) => SettingsModuleKind::Builtin(*builtin),
+            SettingsModuleId::Custom(_) => SettingsModuleKind::Custom,
+        };
+        Self {
+            id,
+            kind,
+            title: title.into(),
+            description: description.into(),
+            icon: icon.into(),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
+            items: Vec::new(),
+        }
+    }
+
+    /// 构造按声明顺序聚合多个内置模块的复合设置模块描述符（自动去重并保留声明顺序）。
+    #[must_use]
+    pub fn composite(
+        id: impl Into<SettingsModuleId>,
+        builtins: Vec<BuiltinSettingsModule>,
+        title: impl Into<LocalizedText>,
+        description: impl Into<LocalizedText>,
+        icon: impl Into<WidgetIcon>,
+    ) -> Self {
+        let mut unique_builtins = Vec::with_capacity(builtins.len());
+        for builtin in builtins {
+            if !unique_builtins.contains(&builtin) {
+                unique_builtins.push(builtin);
+            }
+        }
         Self {
             id: id.into(),
-            title_en: title_en.into(),
-            title_zh: title_zh.into(),
-            description_en: description_en.into(),
-            description_zh: description_zh.into(),
+            kind: SettingsModuleKind::Composite {
+                builtins: unique_builtins,
+            },
+            title: title.into(),
+            description: description.into(),
             icon: icon.into(),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: Vec::new(),
         }
     }
@@ -307,22 +411,43 @@ impl SettingsModuleDescriptor {
         self
     }
 
+    /// 链式附加可选侧栏轻量分组头。
+    #[must_use]
+    pub fn with_group_header(mut self, header: impl Into<LocalizedText>) -> Self {
+        self.group_header = Some(header.into());
+        self
+    }
+
+    /// 链式设置模块在侧边栏中的布局位置（主导航区或置底固定区）。
+    #[must_use]
+    pub const fn with_placement(mut self, placement: SettingsModulePlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
     /// 链式附加模块内可搜索设置项清单。
     #[must_use]
     pub fn with_items(mut self, items: Vec<SettingsItemMeta>) -> Self {
         self.items = items;
         self
     }
+
     /// 按当前界面语言返回对应模块标题。
     #[must_use]
     pub fn title_for(&self, locale: Locale) -> &str {
-        locale.pick(&self.title_en, &self.title_zh)
+        self.title.resolve(locale)
     }
 
     /// 按当前界面语言返回对应模块简介。
     #[must_use]
     pub fn description_for(&self, locale: Locale) -> &str {
-        locale.pick(&self.description_en, &self.description_zh)
+        self.description.resolve(locale)
+    }
+
+    /// 按当前界面语言返回可选侧栏轻量分组头文本。
+    #[must_use]
+    pub fn group_header_for(&self, locale: Locale) -> Option<&str> {
+        self.group_header.as_ref().map(|h| h.resolve(locale))
     }
 }
 
@@ -342,6 +467,17 @@ impl Default for SettingsRegistry {
 }
 
 impl SettingsRegistry {
+    /// 创建空白模块注册表（不含内置平铺模块，便于宿主从零组装复合模块与自定义模块）。
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            modules: Vec::new(),
+            locales: LocaleOption::default_locales(),
+            search_enabled: true,
+            prompt_decisions: PromptDecisionRegistry::with_builtins(),
+        }
+    }
+
     /// 创建默认配置：开启全部 8 大内置模块、启用全局搜索、注册默认语种表、内置弹窗决策注册表与全部可搜索设置项。
     #[must_use]
     pub fn with_default_modules() -> Self {
@@ -396,16 +532,31 @@ impl SettingsRegistry {
         self
     }
 
-    /// 向指定已注册模块追加额外可搜索设置项（供宿主向内置模块注入扩展行插槽时同步纳入搜索）。
+    /// 向指定已注册模块追加额外可搜索设置项（供宿主向内置或复合模块注入扩展行插槽时同步纳入搜索）。
+    ///
+    /// 若传入 [`BuiltinSettingsModule`] 且注册表中不存在对应的平铺单模块，将自动匹配包含该内置模块的复合模块。
     pub fn register_extra_items(
         &mut self,
         module_id: impl Into<SettingsModuleId>,
         items: Vec<SettingsItemMeta>,
     ) -> &mut Self {
         let target = module_id.into();
-        if let Some(module) = self.modules.iter_mut().find(|m| m.id == target) {
+        let target_index =
+            self.modules
+                .iter()
+                .position(|m| m.id == target)
+                .or_else(|| match &target {
+                    SettingsModuleId::Builtin(builtin) => self
+                        .modules
+                        .iter()
+                        .position(|m| m.kind.contains_builtin(*builtin)),
+                    SettingsModuleId::Custom(_) => None,
+                });
+        if let Some(idx) = target_index {
+            let module = &mut self.modules[idx];
+            let owner_id = module.id.clone();
             for mut item in items {
-                item.module_id = target.clone();
+                item.module_id = owner_id.clone();
                 if let Some(existing) = module
                     .items
                     .iter_mut()
@@ -444,6 +595,17 @@ impl SettingsRegistry {
         self.modules.iter().find(|m| &m.id == id)
     }
 
+    /// 判断已注册模块是否表示或包含指定内置模块（统一兼容单内置模块与复合模块）。
+    #[must_use]
+    pub fn module_contains_builtin(
+        &self,
+        module_id: &SettingsModuleId,
+        builtin: BuiltinSettingsModule,
+    ) -> bool {
+        self.find_module(module_id)
+            .is_some_and(|module| module.kind.contains_builtin(builtin))
+    }
+
     /// 返回当前可选语种列表。
     #[must_use]
     pub fn locales(&self) -> &[LocaleOption] {
@@ -462,12 +624,12 @@ impl SettingsRegistry {
         &self.prompt_decisions
     }
 
-    /// 返回关联的弹窗决策元数据注册表可变引用（变更将自动同步参与全局双语搜索）。
+    /// 返回关联的弹窗决策元数据注册表可变引用（变更将自动同步参与全局多语种搜索）。
     pub fn prompt_decisions_mut(&mut self) -> &mut PromptDecisionRegistry {
         &mut self.prompt_decisions
     }
 
-    /// 注册或原地更新一条弹窗决策描述符（自动纳入「提示与行为」模块列表与双语全局搜索）。
+    /// 注册或原地更新一条弹窗决策描述符（自动纳入「提示与行为」模块列表与多语种全局搜索）。
     pub fn register_prompt_decision(&mut self, descriptor: PromptDescriptor) -> &mut Self {
         self.prompt_decisions.register(descriptor);
         self
@@ -485,49 +647,73 @@ impl SettingsRegistry {
     }
 }
 
+/// 从五语种 [`SettingsStrings`] 静态表构建完整五语种 [`LocalizedText`]。
+fn localized_from_strings(pick: fn(&SettingsStrings) -> &'static str) -> LocalizedText {
+    let mut text = LocalizedText::new(pick(&SettingsStrings::EN));
+    for locale in Locale::ALL {
+        if locale != Locale::EnUs {
+            text = text.with(locale, pick(&SettingsStrings::for_locale(locale)));
+        }
+    }
+    text
+}
+
+/// 构造包含全部五语种（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR`）的 [`LocalizedText`]。
+fn five_locale(en: &str, zh_cn: &str, zh_tw: &str, ja_jp: &str, ko_kr: &str) -> LocalizedText {
+    LocalizedText::new(en)
+        .with(Locale::ZhCn, zh_cn)
+        .with(Locale::ZhTw, zh_tw)
+        .with(Locale::JaJp, ja_jp)
+        .with(Locale::KoKr, ko_kr)
+}
+
 /// 构造单个内置设置项元数据的内部辅助函数。
 fn builtin_item(
     module: BuiltinSettingsModule,
     item_id: &str,
-    title_en: &str,
-    title_zh: &str,
-    description_en: &str,
-    description_zh: &str,
+    title: LocalizedText,
+    description: LocalizedText,
     keywords: &[&str],
 ) -> SettingsItemMeta {
     SettingsItemMeta {
         item_id: item_id.to_owned(),
         module_id: SettingsModuleId::Builtin(module),
         subpage_id: None,
-        title_en: title_en.to_owned(),
-        title_zh: title_zh.to_owned(),
-        description_en: description_en.to_owned(),
-        description_zh: description_zh.to_owned(),
+        title,
+        description,
         keywords: keywords.iter().map(|&kw| kw.to_owned()).collect(),
     }
 }
 
-/// 为五大内置模块构建标准描述符与完整双语搜索元数据。
-fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDescriptor {
-    let en = SettingsStrings::EN;
-    let zh = SettingsStrings::ZH;
-
+/// 为八大内置模块构建标准描述符与完整五语种搜索元数据（供默认注册表与复合模块搜索聚合复用）。
+pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDescriptor {
     match module {
         BuiltinSettingsModule::Appearance => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
-            title_en: en.appearance_title.to_owned(),
-            title_zh: zh.appearance_title.to_owned(),
-            description_en: en.appearance_description.to_owned(),
-            description_zh: zh.appearance_description.to_owned(),
+            kind: SettingsModuleKind::Builtin(module),
+            title: localized_from_strings(|s| s.appearance_title),
+            description: localized_from_strings(|s| s.appearance_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: vec![
                 builtin_item(
                     module,
                     "appearance.theme",
-                    "App theme",
-                    "应用主题",
-                    "Choose light, dark, high contrast, or follow system appearance",
-                    "选择浅色、深色、高对比度或跟随系统外观",
+                    five_locale(
+                        "App theme",
+                        "应用主题",
+                        "應用程式主題",
+                        "アプリテーマ",
+                        "앱 테마",
+                    ),
+                    five_locale(
+                        "Choose light, dark, high contrast, or follow system appearance",
+                        "选择浅色、深色、高对比度或跟随系统外观",
+                        "選擇淺色、深色、高對比度或跟隨系統外觀",
+                        "ライト、ダーク、ハイコントラスト、またはシステム外観に追従する設定を選択します",
+                        "라이트, 다크, 고대비 또는 시스템 외관 따르기를 선택합니다",
+                    ),
                     &[
                         "theme",
                         "dark",
@@ -545,10 +731,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "appearance.surface_style",
-                    "Surface material",
-                    "表面材质",
-                    "Choose Acrylic, Solid, Translucent, or Flat surface style for cards, panels, and overlays",
-                    "为卡片、侧栏面板与浮层选择毛玻璃、纯色、半透明薄纱或扁平表面材质",
+                    five_locale(
+                        "Surface material",
+                        "表面材质",
+                        "表面材質",
+                        "サーフェス質感",
+                        "표면 재질",
+                    ),
+                    five_locale(
+                        "Choose Acrylic, Solid, Translucent, or Flat surface style for cards, panels, and overlays",
+                        "为卡片、侧栏面板与浮层选择毛玻璃、纯色、半透明薄纱或扁平表面材质",
+                        "為卡片、側欄面板與浮層選擇毛玻璃、純色、半透明薄紗或扁平表面材質",
+                        "カード、パネル、オーバーレイにアクリル、ソリッド、半透明、フラット質感を選択します",
+                        "카드, 패널, 오버레이에 아크릴, 단색, 반투명 또는 플랫 표면 스타일을 선택합니다",
+                    ),
                     &[
                         "surface style",
                         "surface material",
@@ -573,10 +769,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "appearance.accent",
-                    "Accent color",
-                    "强调色",
-                    "Follow system accent, pick an OKLCH brand preset, or enter a custom hex color",
-                    "跟随系统强调色、选择 OKLCH 品牌预设或输入自定义十六进制颜色",
+                    five_locale(
+                        "Accent color",
+                        "强调色",
+                        "強調色",
+                        "アクセントカラー",
+                        "강조 색",
+                    ),
+                    five_locale(
+                        "Follow system accent, pick an OKLCH brand preset, or enter a custom hex color",
+                        "跟随系统强调色、选择 OKLCH 品牌预设或输入自定义十六进制颜色",
+                        "跟隨系統強調色、選擇 OKLCH 品牌預設或輸入自訂十六進位顏色",
+                        "システム強調色に追従、OKLCH ブランドプリセット選択、またはカスタム 16 進カラーを入力します",
+                        "시스템 강조 색 따르기, OKLCH 브랜드 프리셋 선택 또는 사용자 지정 16진수 색상을 입력합니다",
+                    ),
                     &[
                         "accent",
                         "color",
@@ -594,19 +800,39 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "appearance.title_bar_accent",
-                    "Show accent color on title bar",
-                    "在标题栏显示强调色",
-                    "Tint window title bars and borders with the active accent color",
-                    "使用当前强调色为窗口标题栏与边框着色",
+                    five_locale(
+                        "Show accent color on title bar",
+                        "在标题栏显示强调色",
+                        "在標題列顯示強調色",
+                        "タイトルバーにアクセントカラーを表示",
+                        "제목 표시줄에 강조 색 표시",
+                    ),
+                    five_locale(
+                        "Tint window title bars and borders with the active accent color",
+                        "使用当前强调色为窗口标题栏与边框着色",
+                        "使用目前強調色為視窗標題列與邊框著色",
+                        "現在のアクセントカラーでウィンドウのタイトルバーと境界線を着色します",
+                        "현재 강조 색으로 창 제목 표시줄과 테두리에 색상을 입힙니다",
+                    ),
                     &["title bar", "border", "tint", "标题栏", "边框", "强调色"],
                 ),
                 builtin_item(
                     module,
                     "appearance.corner_system",
-                    "Corner system",
-                    "圆角系统",
-                    "Configure global corner curve preset, radius scale, and superellipse curvature",
-                    "配置全局圆角曲率预设、圆角尺度与超椭圆连续曲率",
+                    five_locale(
+                        "Corner system",
+                        "圆角系统",
+                        "圓角系統",
+                        "角丸システム",
+                        "모서리 시스템",
+                    ),
+                    five_locale(
+                        "Configure global corner curve preset, radius scale, and superellipse curvature",
+                        "配置全局圆角曲率预设、圆角尺度与超椭圆连续曲率",
+                        "設定全域圓角曲率預設、圓角尺度與超橢圓連續曲率",
+                        "全体の角丸カーブプリセット、半径スケール、スーパー楕円曲率を設定します",
+                        "전역 모서리 곡선 프리셋, 반경 배율 및 초타원 곡률을 구성합니다",
+                    ),
                     &[
                         "corner",
                         "radius",
@@ -626,19 +852,30 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
         },
         BuiltinSettingsModule::Background => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
-            title_en: en.background_title.to_owned(),
-            title_zh: zh.background_title.to_owned(),
-            description_en: en.background_description.to_owned(),
-            description_zh: zh.background_description.to_owned(),
+            kind: SettingsModuleKind::Builtin(module),
+            title: localized_from_strings(|s| s.background_title),
+            description: localized_from_strings(|s| s.background_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: vec![
                 builtin_item(
                     module,
                     "background.mode",
-                    "Background mode",
-                    "背景模式",
-                    "Follow desktop backdrop or choose picture, solid color, slideshow, or live video",
-                    "跟随桌面后景，或选择自定义图片、纯色、幻灯片放映或动态视频",
+                    five_locale(
+                        "Background mode",
+                        "背景模式",
+                        "背景模式",
+                        "背景モード",
+                        "배경 모드",
+                    ),
+                    five_locale(
+                        "Follow desktop backdrop or choose picture, solid color, slideshow, or live video",
+                        "跟随桌面后景，或选择自定义图片、纯色、幻灯片放映或动态视频",
+                        "跟隨桌面背景，或選擇自訂圖片、純色、投影片放映或動態影片",
+                        "デスクトップ背景に追従するか、画像・単色・スライドショー・ライブ動画を選択します",
+                        "데스크톱 배경을 따르거나 사진, 단색, 슬라이드 쇼 또는 라이브 비디오를 선택합니다",
+                    ),
                     &[
                         "background",
                         "wallpaper",
@@ -660,10 +897,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "appearance.backdrop",
-                    "Window backdrop material",
-                    "窗口后景材质",
-                    "Switch between Mica, Tabbed, Acrylic, or theme neutral solid when following desktop",
-                    "跟随桌面时在云母、Tabbed、亚克力或跟随主题的中性纯色底之间切换",
+                    five_locale(
+                        "Window backdrop material",
+                        "窗口后景材质",
+                        "視窗背景材質",
+                        "ウィンドウ背景マテリアル",
+                        "창 배경 재질",
+                    ),
+                    five_locale(
+                        "Switch between Mica, Tabbed, Acrylic, or theme neutral solid when following desktop",
+                        "跟随桌面时在云母、Tabbed、亚克力或跟随主题的中性纯色底之间切换",
+                        "跟隨桌面時在雲母、Tabbed、壓克力或跟隨主題的中性純色底之間切換",
+                        "デスクトップ追従時に Mica、Tabbed、Acrylic、またはテーマ準拠の単色背景を切り替えます",
+                        "데스크톱 따르기 시 Mica, Tabbed, Acrylic 또는 테마 중립 단색 배경 간에 전환합니다",
+                    ),
                     &[
                         "backdrop",
                         "mica",
@@ -680,10 +927,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "appearance.backdrop_strength",
-                    "Window backdrop strength",
-                    "窗口后景效果强度",
-                    "Adjust the blend intensity of Mica, Tabbed, or Acrylic backdrop",
-                    "调节云母、Tabbed 或亚克力后景材质的透出强弱",
+                    five_locale(
+                        "Window backdrop strength",
+                        "窗口后景效果强度",
+                        "視窗後景效果強度",
+                        "ウィンドウ背景マテリアルの強さ",
+                        "창 배경 재질 강도",
+                    ),
+                    five_locale(
+                        "Adjust the blend intensity of Mica, Tabbed, or Acrylic backdrop",
+                        "调节云母、Tabbed 或亚克力后景材质的透出强弱",
+                        "調整雲母、Tabbed 或壓克力後景材質的透出強弱",
+                        "Mica、Tabbed、Acrylic 背景マテリアルのブレンド強度を調整します",
+                        "Mica, Tabbed 또는 Acrylic 배경 재질의 혼합 강도를 조절합니다",
+                    ),
                     &[
                         "backdrop",
                         "strength",
@@ -702,10 +959,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "background.picture",
-                    "Background picture",
-                    "背景图片",
-                    "Pick an image file or choose from recent pictures",
-                    "浏览选择图片文件或从最近使用图片中切换",
+                    five_locale(
+                        "Background picture",
+                        "背景图片",
+                        "背景圖片",
+                        "背景画像",
+                        "배경 사진",
+                    ),
+                    five_locale(
+                        "Pick an image file or choose from recent pictures",
+                        "浏览选择图片文件或从最近使用图片中切换",
+                        "瀏覽選擇圖片檔案或從最近使用的圖片切換",
+                        "画像ファイルを参照するか、最近使用した画像から選択します",
+                        "이미지 파일을 찾아보거나 최근 사용한 사진에서 선택합니다",
+                    ),
                     &[
                         "picture", "image", "photo", "browse", "图片", "壁纸", "浏览",
                     ],
@@ -714,10 +981,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "background.video",
-                    "Background video",
-                    "动态视频背景",
-                    "Select a local video file as a live looping window background",
-                    "选择本地视频文件作为实时循环的窗口动态背景",
+                    five_locale(
+                        "Background video",
+                        "动态视频背景",
+                        "動態影片背景",
+                        "背景動画",
+                        "배경 비디오",
+                    ),
+                    five_locale(
+                        "Select a local video file as a live looping window background",
+                        "选择本地视频文件作为实时循环的窗口动态背景",
+                        "選擇本機影片檔案作為即時循環的視窗動態背景",
+                        "ローカル動画ファイルをループ再生するライブウィンドウ背景として選択します",
+                        "로컬 비디오 파일을 실시간 반복 창 배경으로 선택합니다",
+                    ),
                     &[
                         "video",
                         "mp4",
@@ -734,10 +1011,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "background.fit",
-                    "Choose a fit for your background",
-                    "选择背景契合方式",
-                    "Adjust how background images fill, fit, stretch, tile, center, or span",
-                    "调整背景图片的填充、适应、拉伸、平铺、居中或跨区方式",
+                    five_locale(
+                        "Choose a fit for your background",
+                        "选择背景契合方式",
+                        "選擇背景契合方式",
+                        "背景の表示方法を選択",
+                        "배경 맞춤 방식 선택",
+                    ),
+                    five_locale(
+                        "Adjust how background images fill, fit, stretch, tile, center, or span",
+                        "调整背景图片的填充、适应、拉伸、平铺、居中或跨区方式",
+                        "調整背景圖片的填滿、符合、延展、並排、置中或跨距方式",
+                        "背景画像の塗りつぶし・フィット・拡大・タイル・中央・スパン配置を調整します",
+                        "배경 이미지의 채우기, 맞춤, 늘리기, 바둑판식, 가운데 또는 스팬 방식을 조정합니다",
+                    ),
                     &[
                         "fit", "fill", "stretch", "tile", "center", "span", "契合", "填充", "适应",
                         "拉伸", "平铺", "居中",
@@ -746,10 +1033,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "background.blur",
-                    "Background blur",
-                    "背景模糊强度",
-                    "Soften custom picture, slideshow, or live video backgrounds independently from window backdrop",
-                    "独立调节自定义图片、幻灯片或动态视频背景的模糊柔化强度（默认 0% 清晰直出）",
+                    five_locale(
+                        "Background blur",
+                        "背景模糊强度",
+                        "背景模糊強度",
+                        "背景のぼかし",
+                        "배경 흐림 효과",
+                    ),
+                    five_locale(
+                        "Soften custom picture, slideshow, or live video backgrounds independently from window backdrop",
+                        "独立调节自定义图片、幻灯片或动态视频背景的模糊柔化强度（默认 0% 清晰直出）",
+                        "獨立調整自訂圖片、投影片或動態影片背景的模糊柔化強度（預設 0% 清晰直出）",
+                        "ウィンドウ背景とは独立してカスタム画像・スライドショー・動画背景のぼかし強度を調整します",
+                        "창 배경과 독립적으로 사용자 지정 사진, 슬라이드 쇼 또는 라이브 비디오 배경의 흐림 강도를 조정합니다",
+                    ),
                     &[
                         "blur",
                         "soften",
@@ -766,10 +1063,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "background.scrim",
-                    "Readability scrim & opacity",
-                    "可读性薄纱与不透明度",
-                    "Balance custom wallpaper visibility with foreground text contrast",
-                    "调节自定义壁纸不透明度与前景文字可读性保护薄纱强度",
+                    five_locale(
+                        "Readability scrim & opacity",
+                        "可读性薄纱与不透明度",
+                        "可讀性薄紗與不透明度",
+                        "視認性スクリムと不透明度",
+                        "가독성 스크림 및 불투명도",
+                    ),
+                    five_locale(
+                        "Balance custom wallpaper visibility with foreground text contrast",
+                        "调节自定义壁纸不透明度与前景文字可读性保护薄纱强度",
+                        "調整自訂桌布不透明度與前景文字可讀性保護薄紗強度",
+                        "カスタム壁紙の見え方と前景テキストのコントラストのバランスを調整します",
+                        "사용자 지정 배경 화면 표시와 전경 텍스트 대비의 균형을 조정합니다",
+                    ),
                     &[
                         "scrim",
                         "opacity",
@@ -786,19 +1093,24 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
         },
         BuiltinSettingsModule::Display => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
-            title_en: en.display_title.to_owned(),
-            title_zh: zh.display_title.to_owned(),
-            description_en: en.display_description.to_owned(),
-            description_zh: zh.display_description.to_owned(),
+            kind: SettingsModuleKind::Builtin(module),
+            title: localized_from_strings(|s| s.display_title),
+            description: localized_from_strings(|s| s.display_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: vec![
                 builtin_item(
                     module,
                     "display.ui_scale",
-                    "UI scale",
-                    "界面缩放",
-                    "Scale interface controls and layout density between 25% and 500%",
-                    "在 25% 至 500% 范围内缩放界面控件与布局密度",
+                    five_locale("UI scale", "界面缩放", "介面縮放", "UI スケール", "UI 배율"),
+                    five_locale(
+                        "Scale interface controls and layout density between 25% and 500%",
+                        "在 25% 至 500% 范围内缩放界面控件与布局密度",
+                        "在 25% 至 500% 範圍內縮放介面控制項與版面密度",
+                        "25% から 500% の範囲で UI コントロールとレイアウト密度を拡大・縮小します",
+                        "25%에서 500% 사이로 인터페이스 컨트롤과 레이아웃 밀도를 조정합니다",
+                    ),
                     &[
                         "scale", "zoom", "dpi", "size", "缩放", "比例", "放大", "缩小",
                     ],
@@ -806,19 +1118,39 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "display.ui_font",
-                    "Interface font family",
-                    "界面字体",
-                    "Override the default sans-serif interface typeface",
-                    "自定义界面主字体族或跟随系统默认字体",
+                    five_locale(
+                        "Interface font family",
+                        "界面字体",
+                        "介面字型",
+                        "インターフェースフォント",
+                        "인터페이스 글꼴",
+                    ),
+                    five_locale(
+                        "Override the default sans-serif interface typeface",
+                        "自定义界面主字体族或跟随系统默认字体",
+                        "自訂介面主字型族或跟隨系統預設字型",
+                        "既定のサンセリフ系 UI フォントを上書きします",
+                        "기본 산세리프 인터페이스 글꼴을 재정의합니다",
+                    ),
                     &["font", "typeface", "ui font", "字体", "界面字体", "排版"],
                 ),
                 builtin_item(
                     module,
                     "display.mono_font",
-                    "Monospace font family",
-                    "等宽字体",
-                    "Choose the font family used for code blocks and numeric readouts",
-                    "选择用于代码块与等宽数值显示的字体族",
+                    five_locale(
+                        "Monospace font family",
+                        "等宽字体",
+                        "等寬字型",
+                        "等幅フォント",
+                        "고정폭 글꼴",
+                    ),
+                    five_locale(
+                        "Choose the font family used for code blocks and numeric readouts",
+                        "选择用于代码块与等宽数值显示的字体族",
+                        "選擇用於程式碼區塊與等寬數值顯示的字型族",
+                        "コードブロックや数値表示に使用する等幅フォントを選択します",
+                        "코드 블록과 숫자 표시에 사용할 고정폭 글꼴을 선택합니다",
+                    ),
                     &[
                         "mono",
                         "monospace",
@@ -831,28 +1163,49 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "display.font_scale",
-                    "Text size scale",
-                    "文字缩放",
-                    "Adjust global text size multiplier from 75% to 200%",
-                    "在 75% 至 200% 范围内调整全局文字大小倍率",
+                    five_locale(
+                        "Text size scale",
+                        "文字缩放",
+                        "文字縮放",
+                        "文字サイズ倍率",
+                        "텍스트 크기 배율",
+                    ),
+                    five_locale(
+                        "Adjust global text size multiplier from 75% to 200%",
+                        "在 75% 至 200% 范围内调整全局文字大小倍率",
+                        "在 75% 至 200% 範圍內調整全域文字大小倍率",
+                        "全体のテキストサイズ倍率を 75% から 200% の範囲で調整します",
+                        "전역 텍스트 크기 배율을 75%에서 200%까지 조정합니다",
+                    ),
                     &["text size", "font scale", "字号", "文字大小", "字体缩放"],
                 ),
             ],
         },
         BuiltinSettingsModule::Language => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
-            title_en: en.language_title.to_owned(),
-            title_zh: zh.language_title.to_owned(),
-            description_en: en.language_description.to_owned(),
-            description_zh: zh.language_description.to_owned(),
+            kind: SettingsModuleKind::Builtin(module),
+            title: localized_from_strings(|s| s.language_title),
+            description: localized_from_strings(|s| s.language_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: vec![builtin_item(
                 module,
                 "language.locale",
-                "Display language",
-                "显示语言",
-                "Select the language used for menus, labels, and formatting",
-                "选择界面菜单、标签与区域格式所使用的显示语言",
+                five_locale(
+                    "Display language",
+                    "显示语言",
+                    "顯示語言",
+                    "表示言語",
+                    "표시 언어",
+                ),
+                five_locale(
+                    "Select the language used for menus, labels, and formatting",
+                    "选择界面菜单、标签与区域格式所使用的显示语言",
+                    "選擇介面選單、標籤與區域格式所使用的顯示語言",
+                    "メニュー、ラベル、書式設定に使用する表示言語を選択します",
+                    "메뉴, 레이블 및 서식에 사용할 표시 언어를 선택합니다",
+                ),
                 &[
                     "language",
                     "locale",
@@ -870,28 +1223,49 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
         },
         BuiltinSettingsModule::Motion => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
-            title_en: en.motion_title.to_owned(),
-            title_zh: zh.motion_title.to_owned(),
-            description_en: en.motion_description.to_owned(),
-            description_zh: zh.motion_description.to_owned(),
+            kind: SettingsModuleKind::Builtin(module),
+            title: localized_from_strings(|s| s.motion_title),
+            description: localized_from_strings(|s| s.motion_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: vec![
                 builtin_item(
                     module,
                     "motion.animation_speed",
-                    "Animation speed",
-                    "动画速度",
-                    "Control transition speed multiplier or disable animations",
-                    "调节过渡动画速度倍率或关闭动画",
+                    five_locale(
+                        "Animation speed",
+                        "动画速度",
+                        "動畫速度",
+                        "アニメーション速度",
+                        "애니메이션 속도",
+                    ),
+                    five_locale(
+                        "Control transition speed multiplier or disable animations",
+                        "调节过渡动画速度倍率或关闭动画",
+                        "調整過渡動畫速度倍率或關閉動畫",
+                        "トランジション速度倍率を調整するかアニメーションを無効にします",
+                        "전환 속도 배율을 제어하거나 애니메이션을 비활성화합니다",
+                    ),
                     &["animation", "speed", "transition", "动画", "速度", "动效"],
                 ),
                 builtin_item(
                     module,
                     "motion.reduced_motion",
-                    "Reduced motion",
-                    "减弱动态效果",
-                    "Follow system accessibility preference or force reduced motion",
-                    "跟随系统无障碍设置或始终开启/关闭减弱动态效果",
+                    five_locale(
+                        "Reduced motion",
+                        "减弱动态效果",
+                        "減弱動態效果",
+                        "視差効果を減らす",
+                        "동작 줄이기",
+                    ),
+                    five_locale(
+                        "Follow system accessibility preference or force reduced motion",
+                        "跟随系统无障碍设置或始终开启/关闭减弱动态效果",
+                        "跟隨系統無障礙設定或始終開啟/關閉減弱動態效果",
+                        "システムのアクセシビリティ設定に追従するか、モーション軽減を強制します",
+                        "시스템 접근성 설정을 따르거나 동작 줄이기를 강제 적용합니다",
+                    ),
                     &[
                         "reduced motion",
                         "accessibility",
@@ -905,29 +1279,50 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "motion.smooth_scrolling",
-                    "Smooth scrolling",
-                    "平滑滚动",
-                    "Enable smooth wheel deceleration and animated scroll transitions",
-                    "启用平滑滚轮减速与惯性滚动过渡",
+                    five_locale(
+                        "Smooth scrolling",
+                        "平滑滚动",
+                        "平滑捲動",
+                        "スムーズスクロール",
+                        "부드러운 스크롤",
+                    ),
+                    five_locale(
+                        "Enable smooth wheel deceleration and animated scroll transitions",
+                        "启用平滑滚轮减速与惯性滚动过渡",
+                        "啟用平滑滾輪減速與慣性捲動過渡",
+                        "滑らかなホイール減速とアニメーション付きスクロール遷移を有効にします",
+                        "부드러운 휠 감속 및 애니메이션 스크롤 전환을 활성화합니다",
+                    ),
                     &["scroll", "smooth", "wheel", "滚动", "平滑滚动", "滚轮"],
                 ),
             ],
         },
         BuiltinSettingsModule::Network => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
-            title_en: en.network_title.to_owned(),
-            title_zh: zh.network_title.to_owned(),
-            description_en: en.network_description.to_owned(),
-            description_zh: zh.network_description.to_owned(),
+            kind: SettingsModuleKind::Builtin(module),
+            title: localized_from_strings(|s| s.network_title),
+            description: localized_from_strings(|s| s.network_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: vec![
                 builtin_item(
                     module,
                     "network.profile_mode",
-                    "Network profile source",
-                    "网络配置来源",
-                    "Inherit the shared cross-app network profile or override per application",
-                    "继承跨应用共享网络档案，或为当前应用启用独立覆盖配置",
+                    five_locale(
+                        "Network profile source",
+                        "网络配置来源",
+                        "網路設定來源",
+                        "ネットワークプロファイルソース",
+                        "네트워크 프로필 소스",
+                    ),
+                    five_locale(
+                        "Inherit the shared cross-app network profile or override per application",
+                        "继承跨应用共享网络档案，或为当前应用启用独立覆盖配置",
+                        "繼承跨應用程式共享網路設定檔，或為目前應用程式啟用獨立覆寫設定",
+                        "アプリ間で共有されるネットワークプロファイルを継承するか、アプリ単位で上書きします",
+                        "앱 간 공유 네트워크 프로필을 상속하거나 현재 앱에 대해 독립 재정의를 사용합니다",
+                    ),
                     &[
                         "network",
                         "profile",
@@ -946,10 +1341,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "network.proxy",
-                    "Proxy configuration",
-                    "代理配置",
-                    "Configure automatic system proxy, manual HTTP/HTTPS/SOCKS5 proxy, bypass list, and timeout",
-                    "配置自动系统代理、手动 HTTP/HTTPS/SOCKS5 代理、绕过列表与超时时间",
+                    five_locale(
+                        "Proxy configuration",
+                        "代理配置",
+                        "代理設定",
+                        "プロキシ設定",
+                        "프록시 구성",
+                    ),
+                    five_locale(
+                        "Configure automatic system proxy, manual HTTP/HTTPS/SOCKS5 proxy, bypass list, and timeout",
+                        "配置自动系统代理、手动 HTTP/HTTPS/SOCKS5 代理、绕过列表与超时时间",
+                        "設定自動系統代理、手動 HTTP/HTTPS/SOCKS5 代理、略過清單與逾時時間",
+                        "自動システムプロキシ、手動 HTTP/HTTPS/SOCKS5 プロキシ、バイパスリスト、タイムアウトを設定します",
+                        "자동 시스템 프록시, 수동 HTTP/HTTPS/SOCKS5 프록시, 우회 목록 및 시간 제한을 구성합니다",
+                    ),
                     &[
                         "proxy",
                         "http",
@@ -968,10 +1373,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "network.mirrors",
-                    "URL mirror rewrite rules",
-                    "URL 镜像重写规则",
-                    "Manage prefix-wrap or host-replace acceleration mirrors, probe latency, and sort by speed",
-                    "管理前缀包裹或域名替换镜像加速规则、手动测速与按延迟排序",
+                    five_locale(
+                        "URL mirror rewrite rules",
+                        "URL 镜像重写规则",
+                        "URL 鏡像重寫規則",
+                        "URL ミラー書き換えルール",
+                        "URL 미러 재작성 규칙",
+                    ),
+                    five_locale(
+                        "Manage prefix-wrap or host-replace acceleration mirrors, probe latency, and sort by speed",
+                        "管理前缀包裹或域名替换镜像加速规则、手动测速与按延迟排序",
+                        "管理前綴包裹或網域替換鏡像加速規則、手動測速與依延遲排序",
+                        "プレフィックス追加やホスト置換の加速ミラー管理、遅延計測、速度順ソートを行います",
+                        "접두사 래핑 또는 호스트 교체 가속 미러 관리, 지연 시간 측정 및 속도순 정렬을 수행합니다",
+                    ),
                     &[
                         "mirror",
                         "rewrite",
@@ -1000,19 +1415,30 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
         },
         BuiltinSettingsModule::Updates => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
-            title_en: en.updates_title.to_owned(),
-            title_zh: zh.updates_title.to_owned(),
-            description_en: en.updates_description.to_owned(),
-            description_zh: zh.updates_description.to_owned(),
+            kind: SettingsModuleKind::Builtin(module),
+            title: localized_from_strings(|s| s.updates_title),
+            description: localized_from_strings(|s| s.updates_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: vec![
                 builtin_item(
                     module,
                     "updates.check",
-                    "Check for updates",
-                    "检查更新",
-                    "Check for new versions, view incremental delta savings, release notes, and restart to apply",
-                    "检查新版本、查看增量差分节省流量、更新日志并重启应用更新",
+                    five_locale(
+                        "Check for updates",
+                        "检查更新",
+                        "檢查更新",
+                        "アップデートを確認",
+                        "업데이트 확인",
+                    ),
+                    five_locale(
+                        "Check for new versions, view incremental delta savings, release notes, and restart to apply",
+                        "检查新版本、查看增量差分节省流量、更新日志并重启应用更新",
+                        "檢查新版本、檢視增量差分節省流量、更新日誌並重新啟動套用更新",
+                        "新バージョン確認、差分節約量やリリースノートの閲覧、再起動による適用を行います",
+                        "새 버전 확인, 증분 델타 절감량 및 릴리스 노트 보기, 재시작으로 적용을 수행합니다",
+                    ),
                     &[
                         "update",
                         "updates",
@@ -1040,10 +1466,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "updates.manual_download",
-                    "Manual download",
-                    "手动下载引导",
-                    "Copy or open mirror direct link, original direct link, and release page in your browser",
-                    "复制或用浏览器打开镜像直链、原始直链与发布页链接进行手动下载",
+                    five_locale(
+                        "Manual download",
+                        "手动下载引导",
+                        "手動下載引導",
+                        "手動ダウンロード",
+                        "수동 다운로드",
+                    ),
+                    five_locale(
+                        "Copy or open mirror direct link, original direct link, and release page in your browser",
+                        "复制或用浏览器打开镜像直链、原始直链与发布页链接进行手动下载",
+                        "複製或使用瀏覽器開啟鏡像直連、原始直連與發佈頁連結進行手動下載",
+                        "ミラー直リンク、オリジナル直リンク、リリースページをコピーまたはブラウザで開きます",
+                        "미러 직접 링크, 원본 직접 링크 및 릴리스 페이지를 복사하거나 브라우저에서 엽니다",
+                    ),
                     &[
                         "manual",
                         "download",
@@ -1062,10 +1498,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "updates.local_package",
-                    "Update from local package",
-                    "从本地安装包更新",
-                    "Import a local .zip or .tar.gz / .tgz archive with optional SHA-256 checksum to verify and stage offline",
-                    "选择本地 .zip 或 .tar.gz / .tgz 离线安装包与可选 SHA-256 校验和进行校验并暂存更新",
+                    five_locale(
+                        "Update from local package",
+                        "从本地安装包更新",
+                        "從本機安裝套件更新",
+                        "ローカルパッケージから更新",
+                        "로컬 패키지에서 업데이트",
+                    ),
+                    five_locale(
+                        "Import a local .zip or .tar.gz / .tgz archive with optional SHA-256 checksum to verify and stage offline",
+                        "选择本地 .zip 或 .tar.gz / .tgz 离线安装包与可选 SHA-256 校验和进行校验并暂存更新",
+                        "選擇本機 .zip 或 .tar.gz / .tgz 離線安裝套件與選用 SHA-256 雜湊值進行驗證並暫存更新",
+                        "ローカルの .zip または .tar.gz / .tgz アーカイブと任意の SHA-256 チェックサムでオフライン検証・ステージングします",
+                        "로컬 .zip 또는 .tar.gz / .tgz 아카이브와 선택적 SHA-256 체크섬으로 오프라인 검증 및 스테이징합니다",
+                    ),
                     &[
                         "offline",
                         "local",
@@ -1087,10 +1533,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "updates.channel",
-                    "Release channel",
-                    "发布通道",
-                    "Switch between Stable, Beta, and Nightly update channels",
-                    "在稳定版、测试版与每日构建更新通道之间切换",
+                    five_locale(
+                        "Release channel",
+                        "发布通道",
+                        "發佈通道",
+                        "リリースチャネル",
+                        "릴리스 채널",
+                    ),
+                    five_locale(
+                        "Switch between Stable, Beta, and Nightly update channels",
+                        "在稳定版、测试版与每日构建更新通道之间切换",
+                        "在穩定版、測試版與每日建置更新通道之間切換",
+                        "安定版・ベータ版・ナイトリー更新チャネルを切り替えます",
+                        "안정, 베타 및 나이틀리 업데이트 채널 간에 전환합니다",
+                    ),
                     &[
                         "channel",
                         "stable",
@@ -1104,10 +1560,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "updates.auto_check",
-                    "Automatic update checks",
-                    "自动检查更新",
-                    "Automatically check for updates and apply staged updates on app exit",
-                    "自动检查可用更新并在应用退出时自动应用已暂存更新",
+                    five_locale(
+                        "Automatic update checks",
+                        "自动检查更新",
+                        "自動檢查更新",
+                        "自動アップデート確認",
+                        "자동 업데이트 확인",
+                    ),
+                    five_locale(
+                        "Automatically check for updates and apply staged updates on app exit",
+                        "自动检查可用更新并在应用退出时自动应用已暂存更新",
+                        "自動檢查可用更新並在應用程式結束時自動套用已暫存更新",
+                        "更新を自動的に確認し、アプリ終了時にステージ済み更新を自動適用します",
+                        "업데이트를 자동으로 확인하고 앱 종료 시 스테이징된 업데이트를 자동 적용합니다",
+                    ),
                     &[
                         "auto",
                         "automatic",
@@ -1122,19 +1588,30 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
         },
         BuiltinSettingsModule::PromptsAndBehavior => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
-            title_en: en.prompts_behavior_title.to_owned(),
-            title_zh: zh.prompts_behavior_title.to_owned(),
-            description_en: en.prompts_behavior_description.to_owned(),
-            description_zh: zh.prompts_behavior_description.to_owned(),
+            kind: SettingsModuleKind::Builtin(module),
+            title: localized_from_strings(|s| s.prompts_behavior_title),
+            description: localized_from_strings(|s| s.prompts_behavior_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
+            group_header: None,
+            placement: SettingsModulePlacement::Primary,
             items: vec![
                 builtin_item(
                     module,
                     "prompts_and_behavior.remembered_decisions",
-                    "Remembered prompt decisions",
-                    "已记忆弹窗决策",
-                    "Review, change, or reset remembered \"Don't ask again\" dialog choices",
-                    "查看、修改或重置已在确认弹窗中记住的“不再提示”决策",
+                    five_locale(
+                        "Remembered prompt decisions",
+                        "已记忆弹窗决策",
+                        "已記憶對話框決策",
+                        "記憶済みの確認ダイアログ設定",
+                        "기억된 확인 대화 상자 결정",
+                    ),
+                    five_locale(
+                        "Review, change, or reset remembered \"Don't ask again\" dialog choices",
+                        "查看、修改或重置已在确认弹窗中记住的“不再提示”决策",
+                        "檢視、修改或重設已在確認對話框中記住的「不再詢問」決策",
+                        "「次回から確認しない」で記憶したダイアログの選択を確認・変更・リセットします",
+                        "확인 대화 상자에서 기억한 \"다시 묻지 않기\" 선택 항목을 검토, 변경 또는 재설정합니다",
+                    ),
                     &[
                         "prompt",
                         "prompts",
@@ -1160,10 +1637,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "prompts_and_behavior.window_close",
-                    "Window close behavior",
-                    "关闭主窗口行为",
-                    "Choose whether closing the main window asks, minimizes to tray, or exits",
-                    "选择关闭主窗口时每次询问、最小化到托盘或直接退出应用",
+                    five_locale(
+                        "Window close behavior",
+                        "关闭主窗口行为",
+                        "關閉主視窗行為",
+                        "メインウィンドウを閉じる時の動作",
+                        "기본 창 닫기 동작",
+                    ),
+                    five_locale(
+                        "Choose whether closing the main window asks, minimizes to tray, or exits",
+                        "选择关闭主窗口时每次询问、最小化到托盘或直接退出应用",
+                        "選擇關閉主視窗時每次詢問、最小化到系統匣或直接結束應用程式",
+                        "メインウィンドウを閉じた際に確認する・トレイに最小化する・終了するを選択します",
+                        "기본 창을 닫을 때 매번 묻기, 트레이로 최소화 또는 종료 중 선택합니다",
+                    ),
                     &[
                         "close",
                         "window",
@@ -1185,10 +1672,20 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                 builtin_item(
                     module,
                     "prompts_and_behavior.devtools",
-                    "UI DevTools",
-                    "UI 调试工具",
-                    "Configure UI inspection tools policy (Enabled, Hotkey only, or Disabled) and quick launch",
-                    "配置 UI 调试与元素检查工具策略（完整启用、仅热键或禁用）并支持快速打开",
+                    five_locale(
+                        "UI DevTools",
+                        "UI 调试工具",
+                        "UI 偵錯工具",
+                        "UI 開発者ツール",
+                        "UI 개발자 도구",
+                    ),
+                    five_locale(
+                        "Configure UI inspection tools policy (Enabled, Hotkey only, or Disabled) and quick launch",
+                        "配置 UI 调试与元素检查工具策略（完整启用、仅热键或禁用）并支持快速打开",
+                        "設定 UI 偵錯與元素檢查工具策略（完整啟用、僅快捷鍵或停用）並支援快速開啟",
+                        "UI 検査ツールのポリシー（有効・ショートカットのみ・無効）とクイック起動を設定します",
+                        "UI 검사 도구 정책(사용, 단축키만 사용 또는 사용 안 함)과 빠른 실행을 구성합니다",
+                    ),
                     &[
                         "devtools",
                         "dev tools",

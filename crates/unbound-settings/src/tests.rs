@@ -14,9 +14,10 @@ use unbound_app::i18n::Locale;
 use super::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_FALLBACK_ACCENT_RGB, DisplaySettings, LocaleOption,
-    MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsSearchIndex,
-    SettingsState, SettingsStrings, SettingsViewState, apply_event,
+    LocalizedText, MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
+    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind,
+    SettingsModulePlacement, SettingsRegistry, SettingsSearchIndex, SettingsState, SettingsStrings,
+    SettingsViewState, apply_event,
 };
 
 #[test]
@@ -42,8 +43,12 @@ fn default_registry_mounts_all_eight_builtin_modules_and_locales() {
 
     for module in registry.modules() {
         assert!(!module.items.is_empty());
-        assert!(!module.title_en.is_empty());
-        assert!(!module.title_zh.is_empty());
+        assert_eq!(module.placement, SettingsModulePlacement::Primary);
+        assert!(module.group_header.is_none());
+        for locale in Locale::ALL {
+            assert!(!module.title_for(locale).is_empty());
+            assert!(!module.description_for(locale).is_empty());
+        }
     }
 
     let locales = registry.locales();
@@ -76,28 +81,27 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
 
     // 注册自定义业务模块并插入到指定位置。
     let custom_id = SettingsModuleId::from("shortcuts");
-    let custom_desc = SettingsModuleDescriptor {
-        id: custom_id.clone(),
-        title_en: "Shortcuts".to_owned(),
-        title_zh: "快捷键".to_owned(),
-        description_en: "Customize keyboard bindings".to_owned(),
-        description_zh: "自定义键盘快捷键绑定".to_owned(),
-        icon: FluentIcon::Keyboard.into(),
-        items: vec![SettingsItemMeta {
-            item_id: "shortcuts.keymap".to_owned(),
-            module_id: custom_id.clone(),
-            subpage_id: None,
-            title_en: "Keymap preset".to_owned(),
-            title_zh: "键位预设".to_owned(),
-            description_en: "Switch between standard and studio keymaps".to_owned(),
-            description_zh: "在标准与专业键位方案间切换".to_owned(),
-            keywords: vec![
-                "hotkey".to_owned(),
-                "keymap".to_owned(),
-                "快捷键".to_owned(),
-            ],
-        }],
-    };
+    let custom_desc = SettingsModuleDescriptor::new(
+        custom_id.clone(),
+        LocalizedText::bilingual("Shortcuts", "快捷键"),
+        LocalizedText::bilingual("Customize keyboard bindings", "自定义键盘快捷键绑定"),
+        FluentIcon::Keyboard,
+    )
+    .with_items(vec![SettingsItemMeta {
+        item_id: "shortcuts.keymap".to_owned(),
+        module_id: custom_id.clone(),
+        subpage_id: None,
+        title: LocalizedText::bilingual("Keymap preset", "键位预设"),
+        description: LocalizedText::bilingual(
+            "Switch between standard and studio keymaps",
+            "在标准与专业键位方案间切换",
+        ),
+        keywords: vec![
+            "hotkey".to_owned(),
+            "keymap".to_owned(),
+            "快捷键".to_owned(),
+        ],
+    }]);
     registry.insert_module_at(1, custom_desc);
     assert_eq!(registry.modules()[1].id, custom_id);
 
@@ -127,10 +131,11 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
             item_id: "appearance.compact_density".to_owned(),
             module_id: SettingsModuleId::Custom("ignored_and_normalized".to_owned()),
             subpage_id: Some("density".to_owned()),
-            title_en: "Compact density".to_owned(),
-            title_zh: "紧凑布局密度".to_owned(),
-            description_en: "Tighten padding for data-heavy panels".to_owned(),
-            description_zh: "收紧数据密集型面板的内边距".to_owned(),
+            title: LocalizedText::bilingual("Compact density", "紧凑布局密度"),
+            description: LocalizedText::bilingual(
+                "Tighten padding for data-heavy panels",
+                "收紧数据密集型面板的内边距",
+            ),
             keywords: vec!["compact".to_owned(), "紧凑".to_owned()],
         }],
     );
@@ -1057,10 +1062,8 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
     // 验证单槽构造器兼容 FluentIcon / FluentColorIcon / DuotonePreset。
     let fluent_mod = SettingsModuleDescriptor::new(
         "plugins",
-        "Plugins",
-        "插件",
-        "Manage extensions",
-        "管理扩展插件",
+        LocalizedText::bilingual("Plugins", "插件"),
+        LocalizedText::bilingual("Manage extensions", "管理扩展插件"),
         FluentIcon::Keyboard,
     );
     assert_eq!(fluent_mod.icon, WidgetIcon::fluent(FluentIcon::Keyboard));
@@ -3573,7 +3576,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
             event: AppEvent,
             ctx: &mut AppContext,
         ) -> EventOutcome {
-            SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state);
+            SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state, &state.registry);
             let node = match event {
                 AppEvent::DragStart { node, .. }
                 | AppEvent::Drag { node, .. }
@@ -3863,4 +3866,320 @@ fn settings_content_pane_hoists_static_header_outside_transition_host_and_scroll
         }
     }
     assert!(settled, "settings content transition must settle to idle");
+}
+
+#[test]
+fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_works() {
+    // 1. 默认注册表维持平铺全部 8 个内置模块。
+    let default_registry = SettingsRegistry::with_default_modules();
+    assert_eq!(default_registry.modules().len(), 8);
+    for builtin in BuiltinSettingsModule::ALL {
+        let id = SettingsModuleId::Builtin(builtin);
+        assert!(default_registry.module_contains_builtin(&id, builtin));
+        for other in BuiltinSettingsModule::ALL {
+            if other != builtin {
+                assert!(!default_registry.module_contains_builtin(&id, other));
+            }
+        }
+    }
+
+    // 2. 复合模块按声明顺序聚合任意多个内置模块，自动去重且保留声明顺序。
+    let mut registry = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("general_appearance".to_owned());
+    let composite = SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Background,
+            BuiltinSettingsModule::Display,
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Motion,
+        ],
+        LocalizedText::bilingual("General & Appearance", "常规与外观"),
+        LocalizedText::bilingual(
+            "Theme, wallpaper, display scaling, and motion preferences",
+            "主题、背景、显示缩放与动效偏好",
+        ),
+        FluentIcon::Palette,
+    );
+    assert_eq!(
+        composite.kind,
+        SettingsModuleKind::Composite {
+            builtins: vec![
+                BuiltinSettingsModule::Appearance,
+                BuiltinSettingsModule::Background,
+                BuiltinSettingsModule::Display,
+                BuiltinSettingsModule::Motion,
+            ],
+        }
+    );
+    registry.register_module(composite);
+
+    let custom_id = SettingsModuleId::Custom("about".to_owned());
+    registry.register_module(SettingsModuleDescriptor::new(
+        custom_id.clone(),
+        LocalizedText::bilingual("About", "关于"),
+        LocalizedText::bilingual("Application version and licenses", "应用版本与开源许可"),
+        FluentIcon::Info,
+    ));
+
+    // 3. module_contains_builtin 准确识别复合模块、自定义模块与未注册模块。
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Appearance));
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Background));
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Display));
+    assert!(registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Motion));
+    assert!(!registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Network));
+    assert!(!registry.module_contains_builtin(&composite_id, BuiltinSettingsModule::Updates));
+    assert!(!registry.module_contains_builtin(&custom_id, BuiltinSettingsModule::Appearance));
+    assert!(!registry.module_contains_builtin(
+        &SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+        BuiltinSettingsModule::Appearance,
+    ));
+}
+
+#[test]
+fn builtin_eight_modules_and_items_have_complete_five_locale_metadata() {
+    let registry = SettingsRegistry::with_default_modules();
+    assert_eq!(registry.modules().len(), 8);
+
+    for module in registry.modules() {
+        for locale in Locale::ALL {
+            let title = module.title_for(locale);
+            let desc = module.description_for(locale);
+            assert!(
+                !title.is_empty(),
+                "module {:?} missing title for {locale:?}",
+                module.id
+            );
+            assert!(
+                !desc.is_empty(),
+                "module {:?} missing description for {locale:?}",
+                module.id
+            );
+        }
+        // 非英文语种至少应有独立本地化译文（不全部退化为英文）。
+        assert_ne!(
+            module.title_for(Locale::ZhTw),
+            module.title_for(Locale::EnUs)
+        );
+        assert_ne!(
+            module.title_for(Locale::JaJp),
+            module.title_for(Locale::EnUs)
+        );
+        assert_ne!(
+            module.title_for(Locale::KoKr),
+            module.title_for(Locale::EnUs)
+        );
+
+        for item in &module.items {
+            for locale in Locale::ALL {
+                assert!(
+                    !item.title_for(locale).is_empty(),
+                    "item {} missing title for {locale:?}",
+                    item.item_id
+                );
+                assert!(
+                    !item.description_for(locale).is_empty(),
+                    "item {} missing description for {locale:?}",
+                    item.item_id
+                );
+            }
+            assert_ne!(
+                item.description_for(Locale::JaJp),
+                item.description_for(Locale::EnUs),
+                "item {} must provide Japanese description",
+                item.item_id
+            );
+            assert_ne!(
+                item.description_for(Locale::KoKr),
+                item.description_for(Locale::EnUs),
+                "item {} must provide Korean description",
+                item.item_id
+            );
+        }
+    }
+}
+
+#[test]
+fn module_descriptor_supports_optional_group_header_and_pinned_bottom_placement() {
+    let primary = SettingsModuleDescriptor::new(
+        "workspace",
+        LocalizedText::bilingual("Workspace", "工作区"),
+        LocalizedText::bilingual("Workspace paths and defaults", "工作区路径与默认项"),
+        FluentIcon::Settings,
+    )
+    .with_group_header(
+        LocalizedText::bilingual("Preferences", "偏好设置")
+            .with(Locale::ZhTw, "偏好設定")
+            .with(Locale::JaJp, "環境設定")
+            .with(Locale::KoKr, "환경 설정"),
+    );
+
+    assert_eq!(primary.placement, SettingsModulePlacement::Primary);
+    assert_eq!(primary.group_header_for(Locale::EnUs), Some("Preferences"));
+    assert_eq!(primary.group_header_for(Locale::ZhCn), Some("偏好设置"));
+    assert_eq!(primary.group_header_for(Locale::ZhTw), Some("偏好設定"));
+    assert_eq!(primary.group_header_for(Locale::JaJp), Some("環境設定"));
+    assert_eq!(primary.group_header_for(Locale::KoKr), Some("환경 설정"));
+
+    let pinned = SettingsModuleDescriptor::new(
+        "about",
+        LocalizedText::bilingual("About", "关于"),
+        LocalizedText::bilingual("Version and diagnostics", "版本与诊断"),
+        FluentIcon::Info,
+    )
+    .with_placement(SettingsModulePlacement::PinnedBottom);
+
+    assert_eq!(pinned.placement, SettingsModulePlacement::PinnedBottom);
+    assert!(pinned.group_header_for(Locale::EnUs).is_none());
+}
+
+#[test]
+fn search_index_matches_all_five_locales_and_attributes_composite_hits_to_composite_entry() {
+    use super::PromptDescriptor;
+
+    // 1. 默认注册表全五语种检索命中验证。
+    let default_registry = SettingsRegistry::with_default_modules();
+    let five_locale_queries = [
+        (Locale::EnUs, "Accent color", "appearance.accent"),
+        (Locale::ZhCn, "应用主题", "appearance.theme"),
+        (Locale::ZhTw, "視窗背景材質", "appearance.backdrop"),
+        (Locale::JaJp, "アクセントカラー", "appearance.accent"),
+        (Locale::KoKr, "부드러운 스크롤", "motion.smooth_scrolling"),
+    ];
+    for (locale, query, expected_item) in five_locale_queries {
+        let hits = SettingsSearchIndex::search(&default_registry, query, locale, 10);
+        assert!(
+            hits.first().is_some_and(|h| h.item_id == expected_item),
+            "locale {locale:?} query `{query}` must rank {expected_item} first, got: {hits:?}"
+        );
+        // 跨语种兜底：英文界面下也能搜到日文/韩文/繁中词条。
+        let cross_hits = SettingsSearchIndex::search(&default_registry, query, Locale::EnUs, 10);
+        assert!(
+            cross_hits.iter().any(|h| h.item_id == expected_item),
+            "cross-locale query `{query}` must match {expected_item}, got: {cross_hits:?}"
+        );
+    }
+
+    // 2. 复合模块聚合多个内置模块（含 PromptsAndBehavior）及额外扩展项。
+    let mut registry = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("general_bundle".to_owned());
+    registry.register_module(SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Background,
+            BuiltinSettingsModule::PromptsAndBehavior,
+        ],
+        LocalizedText::bilingual("General Bundle", "常规聚合")
+            .with(Locale::JaJp, "一般バンドル")
+            .with(Locale::KoKr, "일반 번들"),
+        LocalizedText::bilingual("Aggregated core settings", "聚合核心设置"),
+        FluentIcon::Palette,
+    ));
+    registry.register_extra_items(
+        BuiltinSettingsModule::Appearance,
+        vec![SettingsItemMeta::new(
+            "appearance.custom_density",
+            BuiltinSettingsModule::Appearance,
+            LocalizedText::bilingual("Compact card density", "紧凑卡片密度")
+                .with(Locale::JaJp, "コンパクトカード密度"),
+            LocalizedText::bilingual("Tighten card padding", "收紧卡片内边距"),
+        )],
+    );
+    registry.register_prompt_decision(PromptDescriptor::new(
+        "composite_confirm_delete",
+        "Confirm batch deletion",
+        "批量删除确认",
+    ));
+
+    // 所含内置模块设置项（含五语种检索）均归属至复合模块入口。
+    let backdrop_hits = SettingsSearchIndex::search(&registry, "視窗背景材質", Locale::ZhTw, 10);
+    assert_eq!(
+        backdrop_hits.first().map(|h| h.item_id.as_str()),
+        Some("appearance.backdrop")
+    );
+    assert_eq!(backdrop_hits[0].module_id, composite_id);
+    assert_eq!(backdrop_hits[0].module_title, "General Bundle");
+
+    let theme_hits = SettingsSearchIndex::search(&registry, "アプリテーマ", Locale::JaJp, 10);
+    assert_eq!(
+        theme_hits.first().map(|h| h.item_id.as_str()),
+        Some("appearance.theme")
+    );
+    assert_eq!(theme_hits[0].module_id, composite_id);
+    assert_eq!(theme_hits[0].module_title, "一般バンドル");
+
+    // 复合模块内动态 PromptDescriptor 与通过 BuiltinSettingsModule 注册的扩展项也归属至复合模块。
+    let prompt_hits = SettingsSearchIndex::search(&registry, "批量删除确认", Locale::ZhCn, 10);
+    assert!(prompt_hits.iter().any(|h| {
+        h.item_id == "prompts_and_behavior.decision.composite_confirm_delete"
+            && h.module_id == composite_id
+    }));
+
+    let extra_hits =
+        SettingsSearchIndex::search(&registry, "コンパクトカード密度", Locale::JaJp, 10);
+    assert_eq!(
+        extra_hits.first().map(|h| h.item_id.as_str()),
+        Some("appearance.custom_density")
+    );
+    assert_eq!(extra_hits[0].module_id, composite_id);
+}
+
+#[test]
+fn sync_text_inputs_works_when_composite_module_is_active() {
+    use super::{
+        SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_PICTURE_PICKER_KEY,
+        SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SLIDER_CORNER_N_KEY,
+        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY, SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY,
+        SettingsActionDecoder,
+    };
+    use unbound_app::AppContext;
+    use unbound_math::Vec2;
+
+    let mut registry = SettingsRegistry::empty();
+    let composite_id = SettingsModuleId::Custom("unified_all".to_owned());
+    registry.register_module(SettingsModuleDescriptor::composite(
+        composite_id.clone(),
+        vec![
+            BuiltinSettingsModule::Appearance,
+            BuiltinSettingsModule::Background,
+            BuiltinSettingsModule::Network,
+            BuiltinSettingsModule::Updates,
+        ],
+        LocalizedText::bilingual("Unified", "统一聚合"),
+        LocalizedText::bilingual("All-in-one composite page", "一体化复合页"),
+        FluentIcon::Settings,
+    ));
+
+    let ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+    ctx.set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "accent");
+    ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, "#336699");
+    ctx.set_slider_value(SETTINGS_SLIDER_CORNER_N_KEY, 4.5);
+    ctx.set_path_picker_value(SETTINGS_BG_PICTURE_PICKER_KEY, "/wallpapers/hero.png");
+    ctx.set_text_input_value(SETTINGS_PROXY_HOST_INPUT_KEY, "127.0.0.1");
+    ctx.set_path_picker_value(
+        SETTINGS_UPDATE_LOCAL_PACKAGE_PICKER_KEY,
+        "/tmp/release.tar.gz",
+    );
+    ctx.set_text_input_value(SETTINGS_UPDATE_LOCAL_SHA256_INPUT_KEY, "deadbeef");
+
+    let mut view_state = SettingsViewState {
+        active_module: composite_id,
+        ..SettingsViewState::default()
+    };
+
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+
+    assert_eq!(view_state.search_query, "accent");
+    assert!(view_state.search_dropdown_open);
+    assert_eq!(view_state.hex_input, "#336699");
+    assert!((view_state.corner_custom_n_input - 4.5).abs() < 1e-4);
+    assert_eq!(
+        view_state.background_picture_path_input,
+        "/wallpapers/hero.png"
+    );
+    assert_eq!(view_state.proxy_host_input, "127.0.0.1");
+    assert_eq!(view_state.local_package_path_input, "/tmp/release.tar.gz");
+    assert_eq!(view_state.local_package_sha256_input, "deadbeef");
 }
