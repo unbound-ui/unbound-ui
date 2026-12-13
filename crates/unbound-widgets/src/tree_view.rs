@@ -1130,6 +1130,13 @@ impl TreeViewState {
         !self.chevron_animations.is_empty()
     }
 
+    /// 立即清空全部活跃的节点箭头旋转过渡，使所有箭头静息至当前展开/折叠态（0 帧直达）。
+    ///
+    /// 适用于会话恢复、数据水合或初始化默认展开节点后跳过非交互首帧旋转动画。
+    pub fn snap_chevron_animations(&mut self) {
+        self.chevron_animations.clear();
+    }
+
     /// 查询指定节点当前的展开/折叠箭头旋转角度（度，`0.0` 朝右折叠，`90.0` 朝下展开）。
     ///
     /// 若节点正处于旋转过渡中，返回插值角度；静息态按当前展开状态精确返回 `0.0` 或 `90.0`。
@@ -4353,5 +4360,32 @@ mod tests {
         // 收敛后静息零内存膨胀且步进返回 false。
         assert_eq!(st.active_chevron_animation_count(), 0);
         assert!(!st.advance_with_policy(&desc, 0.016, normal));
+    }
+
+    #[test]
+    fn snap_chevron_animations_clears_active_transitions_to_settled_angles() {
+        let mut st = TreeViewState::new(TREE_ROW);
+        let roots = vec![root(1), root(2)];
+        let kids = |id: u64| match id {
+            1 => vec![leaf(11, 1)],
+            2 => vec![leaf(21, 2)],
+            _ => Vec::new(),
+        };
+        st.rebuild(&roots, kids);
+
+        // 模拟初始化/会话恢复时展开节点 1，此时会写入活跃箭头过渡。
+        assert!(st.set_expanded(1, true, &roots, kids));
+        assert!(st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 1);
+        assert!((st.chevron_angle_deg(1) - 0.0).abs() < f32::EPSILON);
+
+        // 调用 snap_chevron_animations 后应 0 帧清空活跃表并静息至当前展开/折叠终态。
+        st.snap_chevron_animations();
+        assert!(!st.has_active_chevron_animations());
+        assert_eq!(st.active_chevron_animation_count(), 0);
+        assert!((st.chevron_angle_deg(1) - 90.0).abs() < f32::EPSILON);
+        assert!((st.chevron_angle_deg(2) - 0.0).abs() < f32::EPSILON);
+        // 后续步进返回 false，保证静息 0 空转。
+        assert!(!st.step_chevron_animations(0.016, MotionPolicy::normal()));
     }
 }

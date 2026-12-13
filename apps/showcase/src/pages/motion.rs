@@ -1096,7 +1096,7 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
         let y = rect.origin.y + 62.0 + i as f32 * 44.0;
         let row_r = Rect::new(rect.origin.x + 16.0, y, rect.size.x - 32.0, 38.0);
         ctx.canvas
-            .rect(row_r, 6.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
+            .rect(row_r, 6.0, palette.stage_bg, palette.border, 1.0, 0.0);
 
         let sp_code = scheme.encode_text(term);
         let init_char = scheme

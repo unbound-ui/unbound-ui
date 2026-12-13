@@ -808,6 +808,7 @@ impl Default for DemoState {
                 tree.set_row_label(9, "Motion Lab");
                 tree.set_row_label(10, "Parity Diff");
                 tree.set_expanded(1, true, &roots, collapsible_demo_tree_children);
+                tree.snap_chevron_animations();
                 tree
             },
             collapsible_ratio: 0.36,

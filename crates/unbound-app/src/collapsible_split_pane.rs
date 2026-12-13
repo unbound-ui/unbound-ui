@@ -241,6 +241,13 @@ pub fn step_tree_view_chevron_dirty(
 /// 分隔条节点时，立即调用 `animator.snap_to(1.0)` 吸附至展开终态，并返回
 /// `DirtyFlags::PAINT | DirtyFlags::LAYOUT` 以便与 `SplitPaneState` 拖拽无缝衔接；其余事件返回
 /// `DirtyFlags::NONE`。
+///
+/// # 嵌套 `key_scope` 注意事项
+///
+/// 本函数直接将 `event.target` 与传入的 `split_key` 及 `collapsible_split_spacer_key(split_key)`
+/// 比对。若分栏构建于非根 `key_scope` 下，`ViewBuilder::collapsible_split_pane_with` 会将节点键
+/// 作用域化为 `effective_key`，调用方需传入作用域化后的 scoped key；在嵌套 `key_scope` 场景下，
+/// 更推荐优先使用 `SplitPane::on_drag_start` 回调直接触发 `animator.snap_to(1.0)`。
 #[must_use]
 pub fn preempt_collapsible_pane_on_pointer_down(
     split_key: u64,

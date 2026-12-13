@@ -13323,15 +13323,28 @@ impl<'a> ViewBuilder<'a> {
         self.split_pane_with(key, pane, first, second)
     }
 
-    /// 带完整配置（比例范围、热区/细线尺寸、配色与比例变更回调）的可交互分栏容器。
-    #[track_caller]
-    pub fn split_pane_with(
-        &mut self,
+    /// 构造分栏外层容器描述（按方向排列，并在未指定显式尺寸时填满父容器）。
+    fn build_split_pane_outer_desc(desc: &unbound_widgets::SplitPaneDesc) -> RawNodeDesc {
+        let outer_desc = if desc.is_horizontal() {
+            RawNodeDesc::container().row()
+        } else {
+            RawNodeDesc::container().column()
+        };
+        if desc.rect.width() > 0.0 && desc.rect.height() > 0.0 {
+            outer_desc.size(desc.rect.width(), desc.rect.height())
+        } else {
+            outer_desc
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0))
+        }
+    }
+
+    /// 解析分栏作用域键与上一帧有效矩形，并同步受控模式下的 [`unbound_widgets::SplitPaneState`] 比例。
+    fn resolve_split_pane_state(
+        &self,
         key: u64,
-        split_pane: unbound_widgets::SplitPane,
-        first: impl FnOnce(&mut Self),
-        second: impl FnOnce(&mut Self),
-    ) -> NodeId {
+        split_pane: &unbound_widgets::SplitPane,
+    ) -> (u64, unbound_widgets::SplitPaneDesc, f32) {
         let effective_key = if !self.key_scope.is_root() && key != 0 {
             self.key_scope.key(key)
         } else {
@@ -13352,7 +13365,7 @@ impl<'a> ViewBuilder<'a> {
 
         let mut clamped_desc = split_pane.desc.clone();
         clamped_desc.rect = prev_rect;
-        let ratio: f32 = {
+        let ratio = {
             let mut store = self.widget_state.borrow_mut();
             let is_new = store
                 .get::<unbound_widgets::SplitPaneState>(effective_key)
@@ -13368,21 +13381,23 @@ impl<'a> ViewBuilder<'a> {
             }
             state.effective_ratio(&clamped_desc)
         };
+        (effective_key, clamped_desc, ratio)
+    }
+
+    /// 带完整配置（比例范围、热区/细线尺寸、配色与比例变更回调）的可交互分栏容器。
+    #[track_caller]
+    pub fn split_pane_with(
+        &mut self,
+        key: u64,
+        split_pane: unbound_widgets::SplitPane,
+        first: impl FnOnce(&mut Self),
+        second: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let (effective_key, _clamped_desc, ratio) =
+            self.resolve_split_pane_state(key, &split_pane);
         let is_horizontal = split_pane.desc.is_horizontal();
         let handle_size = split_pane.desc.handle_size;
-        let mut outer_desc = if is_horizontal {
-            RawNodeDesc::container().row()
-        } else {
-            RawNodeDesc::container().column()
-        };
-        if split_pane.desc.rect.width() > 0.0 && split_pane.desc.rect.height() > 0.0 {
-            outer_desc =
-                outer_desc.size(split_pane.desc.rect.width(), split_pane.desc.rect.height());
-        } else {
-            outer_desc = outer_desc
-                .width(Dim::percent(100.0))
-                .height(Dim::percent(100.0));
-        }
+        let outer_desc = Self::build_split_pane_outer_desc(&split_pane.desc);
         let node = self.container(key, outer_desc, |ui| {
             // 显式归零最小宽高并开启 `NodeFlags::CLIP`：防止 Taffy 默认 `min-width/height: auto`
             // 被宽子节点撑破 `ratio` 分配并将另一侧面板挤出视口。
@@ -13440,19 +13455,7 @@ impl<'a> ViewBuilder<'a> {
         second: impl FnOnce(&mut Self),
     ) -> NodeId {
         let is_horizontal = split_pane.desc.is_horizontal();
-        let mut outer_desc = if is_horizontal {
-            RawNodeDesc::container().row()
-        } else {
-            RawNodeDesc::container().column()
-        };
-        if split_pane.desc.rect.width() > 0.0 && split_pane.desc.rect.height() > 0.0 {
-            outer_desc =
-                outer_desc.size(split_pane.desc.rect.width(), split_pane.desc.rect.height());
-        } else {
-            outer_desc = outer_desc
-                .width(Dim::percent(100.0))
-                .height(Dim::percent(100.0));
-        }
+        let outer_desc = Self::build_split_pane_outer_desc(&split_pane.desc);
 
         if !animator.should_mount_content() {
             return self.container(key, outer_desc, |ui| {
@@ -13470,39 +13473,8 @@ impl<'a> ViewBuilder<'a> {
             return self.split_pane_with(key, split_pane, first, second);
         }
 
-        let effective_key = if !self.key_scope.is_root() && key != 0 {
-            self.key_scope.key(key)
-        } else {
-            key
-        };
-        let prev_rect = self
-            .widget_rect(effective_key)
-            .filter(|r| r.width() > 0.0 && r.height() > 0.0)
-            .unwrap_or_else(|| {
-                if split_pane.desc.rect.width() > 0.0 && split_pane.desc.rect.height() > 0.0 {
-                    split_pane.desc.rect
-                } else {
-                    self.viewport_rect()
-                }
-            });
-
-        let mut clamped_desc = split_pane.desc.clone();
-        clamped_desc.rect = prev_rect;
-        let ratio: f32 = {
-            let mut store = self.widget_state.borrow_mut();
-            let is_new = store
-                .get::<unbound_widgets::SplitPaneState>(effective_key)
-                .is_none();
-            let state = store.entry::<unbound_widgets::SplitPaneState>(effective_key);
-            if is_new {
-                *state = unbound_widgets::SplitPaneState::new(
-                    clamped_desc.clamp_ratio(split_pane.initial_ratio),
-                );
-            } else if !state.dragging {
-                state.sync_controlled_ratio(&clamped_desc, split_pane.initial_ratio);
-            }
-            state.effective_ratio(&clamped_desc)
-        };
+        let (effective_key, clamped_desc, ratio) =
+            self.resolve_split_pane_state(key, &split_pane);
 
         let geom = compute_collapsible_split_geometry(&clamped_desc, ratio, animator);
         let handle_size = split_pane.desc.handle_size;
