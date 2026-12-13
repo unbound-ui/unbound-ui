@@ -238,6 +238,75 @@ pub struct DummyTexture {
     pub view: vk::ImageView,
 }
 
+/// 爆炸视图按需懒编译的 3D 渲染管线集合（关闭爆炸视图时永不编译）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ExplodedPipelineSet {
+    /// 3D 透视 Uber 图形管线（`depth_test = false, depth_write = false`，复用 `graphics_layout`）。
+    pub exploded_uber: vk::Pipeline,
+    /// 3D 视锥剔除与 64 位距离+层内序排序键计算管线。
+    pub cull_exploded: vk::Pipeline,
+    /// 单 Run 间接绘制命令压缩计算管线（绕开 `MAX_RUNS = 16` 截断）。
+    pub indirect_single: vk::Pipeline,
+}
+
+/// 爆炸视图懒编译管线缓存（独立于 Tier 0 与 Tier 1 后台预热，仅在激活爆炸视图时编译）。
+#[derive(Debug, Default)]
+struct ExplodedPipelineCache {
+    cull_exploded: vk::Pipeline,
+    indirect_single: vk::Pipeline,
+    exploded_vert: vk::ShaderModule,
+    exploded_frag: vk::ShaderModule,
+    by_format: Vec<(vk::Format, vk::Pipeline)>,
+}
+
+impl ExplodedPipelineCache {
+    fn is_compiled(&self) -> bool {
+        self.cull_exploded != vk::Pipeline::null()
+            || self.indirect_single != vk::Pipeline::null()
+            || !self.by_format.is_empty()
+    }
+
+    unsafe fn destroy(&mut self, device: &ash::Device) {
+        for &(_, pipe) in &self.by_format {
+            if pipe != vk::Pipeline::null() {
+                // SAFETY: 调用方保证设备已空闲，管线句柄归本缓存独占。
+                unsafe {
+                    device.destroy_pipeline(pipe, None);
+                }
+            }
+        }
+        self.by_format.clear();
+        if self.cull_exploded != vk::Pipeline::null() {
+            // SAFETY: 同上。
+            unsafe {
+                device.destroy_pipeline(self.cull_exploded, None);
+            }
+            self.cull_exploded = vk::Pipeline::null();
+        }
+        if self.indirect_single != vk::Pipeline::null() {
+            // SAFETY: 同上。
+            unsafe {
+                device.destroy_pipeline(self.indirect_single, None);
+            }
+            self.indirect_single = vk::Pipeline::null();
+        }
+        if self.exploded_vert != vk::ShaderModule::null() {
+            // SAFETY: 同上。
+            unsafe {
+                device.destroy_shader_module(self.exploded_vert, None);
+            }
+            self.exploded_vert = vk::ShaderModule::null();
+        }
+        if self.exploded_frag != vk::ShaderModule::null() {
+            // SAFETY: 同上。
+            unsafe {
+                device.destroy_shader_module(self.exploded_frag, None);
+            }
+            self.exploded_frag = vk::ShaderModule::null();
+        }
+    }
+}
+
 /// 绑定到特定颜色附件格式的 4 条窗口图形管线集合。
 ///
 /// 离屏渲染目标固定使用 [`COLOR_FORMAT`]（`B8G8R8A8_SRGB`）；当窗口交换链仅暴露
@@ -748,6 +817,8 @@ pub struct Pipelines {
     pub atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
     /// 最近一次同步到主描述符集的图集页分配代次。
     synced_atlas_generation: u64,
+    /// 按需懒编译的爆炸视图 3D 管线缓存（关闭爆炸视图时零编译）。
+    exploded: std::sync::Mutex<ExplodedPipelineCache>,
 }
 
 impl core::fmt::Debug for Pipelines {
@@ -1189,6 +1260,7 @@ impl Pipelines {
             dummy_rgba,
             atlases: None,
             synced_atlas_generation: 0,
+            exploded: std::sync::Mutex::new(ExplodedPipelineCache::default()),
         };
         pipelines.bind_dummy_atlases(gpu)?;
 
@@ -1734,12 +1806,108 @@ impl Pipelines {
         self.format_cache.variant_count()
     }
 
+    /// 按需懒编译并返回指定颜色附件格式的爆炸视图 3D 管线集。
+    ///
+    /// 关闭爆炸视图时绝不调用本方法，从而在常规 2D 热路径保持零编译开销。
+    ///
+    /// # Errors
+    /// 透传着色器解码或 Vulkan 管线编译错误。
+    pub fn ensure_exploded_pipelines(
+        &self,
+        gpu: &Gpu,
+        color_format: vk::Format,
+    ) -> Result<ExplodedPipelineSet, GpuError> {
+        let mut guard = self.exploded.lock().unwrap_or_else(|e| e.into_inner());
+        let device = &gpu.device;
+        let cache = gpu.pipeline_cache();
+
+        if guard.cull_exploded == vk::Pipeline::null() {
+            let cull_mod = shader_module(gpu, shader::cull_exploded())?;
+            let indirect_mod = shader_module(gpu, shader::indirect_single())?;
+            let infos = [
+                vk::ComputePipelineCreateInfo::default()
+                    .stage(
+                        vk::PipelineShaderStageCreateInfo::default()
+                            .stage(vk::ShaderStageFlags::COMPUTE)
+                            .module(cull_mod)
+                            .name(c"main"),
+                    )
+                    .layout(self.compute_layout),
+                vk::ComputePipelineCreateInfo::default()
+                    .stage(
+                        vk::PipelineShaderStageCreateInfo::default()
+                            .stage(vk::ShaderStageFlags::COMPUTE)
+                            .module(indirect_mod)
+                            .name(c"main"),
+                    )
+                    .layout(self.compute_layout),
+            ];
+            // SAFETY: 着色器模块、计算布局与管线缓存均有效，编译完成后立即销毁临时着色器模块。
+            let built = unsafe {
+                let res = device
+                    .create_compute_pipelines(cache, &infos, None)
+                    .map_err(|(_, e)| GpuError::from(e));
+                device.destroy_shader_module(cull_mod, None);
+                device.destroy_shader_module(indirect_mod, None);
+                res
+            }?;
+            guard.cull_exploded = built[0];
+            guard.indirect_single = built[1];
+        }
+
+        if let Some(&(_, pipe)) = guard.by_format.iter().find(|(fmt, _)| *fmt == color_format) {
+            return Ok(ExplodedPipelineSet {
+                exploded_uber: pipe,
+                cull_exploded: guard.cull_exploded,
+                indirect_single: guard.indirect_single,
+            });
+        }
+
+        if guard.exploded_vert == vk::ShaderModule::null() {
+            guard.exploded_vert = shader_module(gpu, shader::exploded_uber_vert())?;
+        }
+        if guard.exploded_frag == vk::ShaderModule::null() {
+            guard.exploded_frag = shader_module(gpu, shader::exploded_uber_frag())?;
+        }
+
+        // SAFETY: 着色器模块、图形布局与管线缓存均有效。
+        let exploded_uber = unsafe {
+            build_exploded_graphics_pipeline(
+                device,
+                cache,
+                self.graphics_layout,
+                guard.exploded_vert,
+                guard.exploded_frag,
+                color_format,
+            )?
+        };
+        guard.by_format.push((color_format, exploded_uber));
+        Ok(ExplodedPipelineSet {
+            exploded_uber,
+            cull_exploded: guard.cull_exploded,
+            indirect_single: guard.indirect_single,
+        })
+    }
+
+    /// 返回爆炸视图 3D 懒编译管线是否已触发编译（用于关闭态零编译契约验证）。
+    #[must_use]
+    pub fn is_exploded_pipelines_compiled(&self) -> bool {
+        self.exploded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_compiled()
+    }
+
     /// # Safety
     /// 设备必须处于空闲状态。
     pub unsafe fn destroy(&self, gpu: &Gpu) {
         let device = &gpu.device;
         // 先持锁关闭并销毁所有 Tier 1 管线，保证任何并发预热线程不会触碰即将销毁的布局与着色器模块。
         self.tier1.destroy(device);
+        self.exploded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .destroy(device);
         if let Some(default_set) = self.format_cache.default_set() {
             if default_set.uber_normal != vk::Pipeline::null() {
                 device.destroy_pipeline(default_set.uber_normal, None);
@@ -1791,6 +1959,91 @@ impl Pipelines {
         device.destroy_pipeline_layout(self.compute_layout, None);
         device.destroy_descriptor_set_layout(self.set_layout, None);
     }
+}
+
+/// 构建爆炸视图真 3D 透视 `exploded_uber` 图形管线。
+///
+/// 关键配置：关闭硬件深度测试与写入（`depth_test_enable = false, depth_write_enable = false`），
+/// 由 64 位距离+层内序 GPU 基数排序保证 360° 正反视角严格 Painter's Order 混合。
+unsafe fn build_exploded_graphics_pipeline(
+    device: &ash::Device,
+    cache: vk::PipelineCache,
+    graphics_layout: vk::PipelineLayout,
+    vert: vk::ShaderModule,
+    frag: vk::ShaderModule,
+    color_format: vk::Format,
+) -> Result<vk::Pipeline, GpuError> {
+    let stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(vert)
+            .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(frag)
+            .name(c"main"),
+    ];
+    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+        .topology(vk::PrimitiveTopology::TRIANGLE_STRIP)
+        .primitive_restart_enable(false);
+    let viewport_state = vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1);
+    let raster = vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .depth_bias_enable(false)
+        .line_width(1.0);
+    let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let depth_disabled = vk::PipelineDepthStencilStateCreateInfo::default()
+        .depth_test_enable(false)
+        .depth_write_enable(false)
+        .depth_compare_op(vk::CompareOp::ALWAYS)
+        .depth_bounds_test_enable(false)
+        .stencil_test_enable(false);
+    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+    let color_formats = [color_format];
+    let mut rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&color_formats)
+        .depth_attachment_format(DEPTH_FORMAT);
+    let alpha_blend = [vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(true)
+        .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .color_blend_op(vk::BlendOp::ADD)
+        .src_alpha_blend_factor(vk::BlendFactor::ONE)
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .alpha_blend_op(vk::BlendOp::ADD)
+        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let color_blend = vk::PipelineColorBlendStateCreateInfo::default()
+        .logic_op_enable(false)
+        .attachments(&alpha_blend);
+
+    // SAFETY: 着色器模块、布局与管线缓存均有效。
+    let pipelines = unsafe {
+        device.create_graphics_pipelines(
+            cache,
+            &[vk::GraphicsPipelineCreateInfo::default()
+                .stages(&stages)
+                .vertex_input_state(&vertex_input)
+                .input_assembly_state(&input_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&raster)
+                .multisample_state(&multisample)
+                .depth_stencil_state(&depth_disabled)
+                .color_blend_state(&color_blend)
+                .dynamic_state(&dynamic)
+                .layout(graphics_layout)
+                .push_next(&mut rendering)],
+            None,
+        )
+    }
+    .map_err(|(_, e)| GpuError::from(e))?;
+    Ok(pipelines[0])
 }
 
 /// 针对指定颜色附件格式，单次批量构建首帧必需的 2 条 Tier 0 图形管线（`uber_normal` + `opaque_core`）。

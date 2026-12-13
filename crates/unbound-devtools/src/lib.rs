@@ -34,6 +34,7 @@ use unbound_widgets::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 
 mod console_emit;
 mod emit;
+mod exploded_hud;
 mod i18n;
 mod perf_emit;
 mod vram_emit;
@@ -56,10 +57,21 @@ pub use console_emit::{
 pub use emit::{
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
     DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsPanelLayout, DevToolsPanelOutput,
+    ExplodedHighlightOutput, ExplodedHighlightProjection, ExplodedWorldHighlights,
     compute_char_x_offsets, compute_detail_content_height, compute_panel_layout,
-    compute_tree_content_height, emit_devtools_highlight_overlay,
+    compute_tree_content_height, emit_devtools_exploded_highlight_overlay,
+    emit_devtools_exploded_highlight_overlay_with_text_ctx, emit_devtools_highlight_overlay,
     emit_devtools_highlight_overlay_with_text_ctx, emit_devtools_panel,
-    emit_devtools_panel_with_text_ctx,
+    emit_devtools_panel_with_text_ctx, project_exploded_box_screen_aabb,
+};
+pub use exploded_hud::{
+    EXPLODED_HUD_BOTTOM_HEIGHT, EXPLODED_HUD_KEY_BASE, EXPLODED_HUD_KEY_MASK,
+    EXPLODED_HUD_NARROW_BREAKPOINT, EXPLODED_HUD_TOP_HEIGHT, EXPLODED_HUD_Z_BASE,
+    EXPLODED_HUD_Z_MAX, EXPLODED_Z_SPACING_FINE_STEP, EXPLODED_Z_SPACING_MAX,
+    EXPLODED_Z_SPACING_MIN, EXPLODED_Z_SPACING_STEP, ExplodedCameraPreset, ExplodedGroupingMode,
+    ExplodedHudControl, ExplodedHudLayout, ExplodedHudOutput, ExplodedHudState,
+    ExplodedProjectionMode, decode_exploded_hud_key, emit_exploded_hud,
+    emit_exploded_hud_with_text_ctx, is_exploded_hud_key, z_spacing_from_slider_x,
 };
 pub use widget_adapter::{
     DevToolsWidgetAdapter, ellipsize_text_line, estimate_headless_text_width, is_cjk_wide_char,
@@ -2561,6 +2573,52 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
     }
 }
 
+/// 爆炸视图五段式绘制深度分区（与 `unbound-abi::ZBand` 一一对应）。
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum ExplodedZBand {
+    /// 常规流层（`0..=999`）。
+    #[default]
+    Flow,
+    /// 窗口内容覆盖层（`1_000..=9_999`）。
+    WindowOverlay,
+    /// 锚定浮层 / 菜单 / 弹板层（`10_000..=49_999`）。
+    Popup,
+    /// 模态对话框与抽屉层（`50_000..=59_999`）。
+    Modal,
+    /// 全局顶层提示与拖拽反馈层（`60_000..=64_999`）。
+    TopMost,
+}
+
+impl ExplodedZBand {
+    /// 按 `ZBand` 区间边界将原始 `u16` 绘制深度归类为对应分区。
+    #[inline]
+    #[must_use]
+    pub const fn from_z(z: u16) -> Self {
+        match z {
+            0..=999 => Self::Flow,
+            1_000..=9_999 => Self::WindowOverlay,
+            10_000..=49_999 => Self::Popup,
+            50_000..=59_999 => Self::Modal,
+            _ => Self::TopMost,
+        }
+    }
+
+    /// 返回用于 2D 投影标签展示的分区短名（英文）。
+    #[inline]
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Flow => "Flow",
+            Self::WindowOverlay => "WindowOverlay",
+            Self::Popup => "Popup",
+            Self::Modal => "Modal",
+            Self::TopMost => "TopMost",
+        }
+    }
+}
+
 /// Elements 树中的单个节点只读摘要项（扁平先序排列）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevToolsNodeItem {
@@ -2592,6 +2650,10 @@ pub struct DevToolsNodeItem {
     pub is_hidden: bool,
     /// 节点是否位于 Portal 浮层子树内。
     pub is_portal: bool,
+    /// 节点在 3D 爆炸视图中的压实逻辑层号（常规 2D 模式默认为 `0`）。
+    pub exploded_layer: u16,
+    /// 节点所属的五段式绘制深度分区。
+    pub z_band: ExplodedZBand,
 }
 
 /// 选中节点的四层盒模型度量（顺序统一为 `[top, right, bottom, left]`）。
@@ -2728,6 +2790,10 @@ pub struct DevToolsSelectedDetail {
     pub a11y: Option<A11yNodeInfo>,
     /// 该节点发射的 GPU 图元数量。
     pub primitive_count: u32,
+    /// 节点在 3D 爆炸视图中的压实逻辑层号（常规 2D 模式默认为 `0`）。
+    pub exploded_layer: u16,
+    /// 节点所属的五段式绘制深度分区。
+    pub z_band: ExplodedZBand,
 }
 
 /// 单条输入事件冒泡轨迹记录。
@@ -5209,6 +5275,8 @@ mod tests {
             has_violation: false,
             is_hidden: false,
             is_portal: false,
+            exploded_layer: 0,
+            z_band: crate::ExplodedZBand::Flow,
         }
     }
 

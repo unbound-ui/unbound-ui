@@ -330,9 +330,12 @@ impl<A: Application> AppRuntime<A> {
         let host_pos = self.to_host_pointer(pos);
         self.inspector
             .update(&self.world, self.router.regions(), host_pos);
-        let picked = self
-            .inspector
-            .pick_page_node_key(&self.world, self.router.regions(), pos);
+        let picked = if self.exploded_view.is_active() {
+            self.pick_exploded_inspector_node(pos, true).map(|(k, _)| k)
+        } else {
+            self.inspector
+                .pick_page_node_key(&self.world, self.router.regions(), pos)
+        };
         let viewport = self.full_viewport;
         if let Some(target_key) = picked {
             self.inspector.select_node_and_expand(target_key, viewport);
@@ -1505,10 +1508,20 @@ impl<A: Application> AppRuntime<A> {
                     .last_snapshot()
                     .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key));
                 if let Some(node_key) = node_key {
+                    let now_ms = self.now_ms();
+                    let is_double =
+                        self.exploded_last_tree_click
+                            .is_some_and(|(prev_key, prev_ms)| {
+                                prev_key == node_key && now_ms.saturating_sub(prev_ms) <= 350
+                            });
+                    self.exploded_last_tree_click = Some((node_key, now_ms));
                     let _ = self.handle_devtools_action(
                         unbound_devtools::DevToolsAction::SelectNode(node_key),
                         viewport,
                     );
+                    if is_double && self.exploded_view.is_active() {
+                        let _ = self.focus_exploded_node(node_key);
+                    }
                     changed = true;
                 }
             }
@@ -2096,10 +2109,13 @@ impl<A: Application> AppRuntime<A> {
             if button == PointerButton::Left {
                 self.inspector
                     .update(&self.world, self.router.regions(), host_pos);
-                if let Some(target_key) =
+                let picked = if self.exploded_view.is_active() {
+                    self.pick_exploded_inspector_node(pos, true).map(|(k, _)| k)
+                } else {
                     self.inspector
                         .pick_page_node_key(&self.world, self.router.regions(), pos)
-                {
+                };
+                if let Some(target_key) = picked {
                     self.inspector.select_node_and_expand(target_key, viewport);
                 } else {
                     self.inspector.devtools_mut().pick_mode = false;

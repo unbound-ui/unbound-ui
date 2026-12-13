@@ -50,15 +50,15 @@ use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
     DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsPanel, DevToolsSelectableSpan,
     DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings,
-    DevToolsTab, DevToolsTextSelection, PerformanceSubView, PseudoStateKind, StylePropertyGroup,
-    ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
-    devtools_close_button_key, devtools_console_scroll_key, devtools_context_menu_item_key,
-    devtools_context_menu_key, devtools_copy_source_key, devtools_copy_summary_key,
-    devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
-    devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
-    devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
-    devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
-    devtools_panel_tab_key, devtools_perf_scroll_key, devtools_pick_button_key,
+    DevToolsTab, DevToolsTextSelection, ExplodedZBand, PerformanceSubView, PseudoStateKind,
+    StylePropertyGroup, ancestor_chain_indices, devtools_breadcrumb_node_key,
+    devtools_clear_overrides_key, devtools_close_button_key, devtools_console_scroll_key,
+    devtools_context_menu_item_key, devtools_context_menu_key, devtools_copy_source_key,
+    devtools_copy_summary_key, devtools_detail_scroll_key, devtools_dock_menu_key,
+    devtools_dock_option_key, devtools_dock_toggle_key, devtools_event_filter_key,
+    devtools_event_jump_key, devtools_event_row_key, devtools_events_clear_key,
+    devtools_events_pause_key, devtools_force_state_toggle_key, devtools_forced_pseudo_state_key,
+    devtools_panel_key, devtools_panel_tab_key, devtools_perf_scroll_key, devtools_pick_button_key,
     devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
     devtools_search_next_key, devtools_search_prev_key, devtools_selectable_span_key,
     devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
@@ -1326,6 +1326,321 @@ fn emit_devtools_highlight_overlay_inner(
     out
 }
 
+/// 爆炸视图 3D 盒模型高亮与 2D 投影标签的共享投影上下文。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ExplodedHighlightProjection {
+    /// 列主序（column-major）`view_proj` 矩阵，将宿主本地 3D 逻辑坐标 `(x, y, z, 1)` 映射到 Vulkan NDC。
+    pub view_proj: [[f32; 4]; 4],
+    /// 宿主内容区在全窗口逻辑坐标系中的视口矩形（用于 NDC → 2D 屏幕坐标换算与标签夹紧）。
+    pub host_content_vp: Rect,
+    /// 相邻逻辑层的 Z 轴间距（逻辑像素，范围 `[0.0, 96.0]`）。
+    pub z_spacing: f32,
+    /// 高亮相对目标平面的微小正向 Z 偏移，避免与组件表面发生深度冲突（默认 `0.25`）。
+    pub z_epsilon: f32,
+}
+
+impl ExplodedHighlightProjection {
+    /// 默认 3D 高亮正向平面偏移（`z_target + epsilon`）。
+    pub const DEFAULT_Z_EPSILON: f32 = 0.25;
+
+    /// 构造默认正交恒等投影上下文（将 `host_content_vp` 本地坐标无失真映射至自身屏幕区域，便于测试与 2D 退化）。
+    #[must_use]
+    pub fn identity_for_viewport(host_content_vp: Rect, z_spacing: f32) -> Self {
+        let sx = if host_content_vp.size.x > 1e-3 {
+            2.0 / host_content_vp.size.x
+        } else {
+            0.0
+        };
+        let sy = if host_content_vp.size.y > 1e-3 {
+            2.0 / host_content_vp.size.y
+        } else {
+            0.0
+        };
+        Self {
+            // 列主序：ndc_x = x * sx - 1.0, ndc_y = y * sy - 1.0, ndc_z = 0.5, w = 1.0
+            view_proj: [
+                [sx, 0.0, 0.0, 0.0],
+                [0.0, sy, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [-1.0, -1.0, 0.5, 1.0],
+            ],
+            host_content_vp,
+            z_spacing,
+            z_epsilon: Self::DEFAULT_Z_EPSILON,
+        }
+    }
+}
+
+/// 注入 3D 爆炸段的高亮图元批次（与目标逻辑层号一一对应，保证零命中区）。
+#[derive(Clone, Debug, Default)]
+pub struct ExplodedWorldHighlights {
+    /// 3D 目标平面高亮图元输出（`hit = None`、`sub_hits` 为空）。
+    pub output: WidgetOutput,
+    /// 与 `output.primitives` 严格一一对应的逻辑层号侧表（写入 `ExplodedLayerBuf`）。
+    pub prim_layers: Vec<u16>,
+    /// 本批次高亮使用的相对平面正向偏移 `z_epsilon`。
+    pub z_epsilon: f32,
+}
+
+/// 爆炸视图双通道检查器高亮拆分输出。
+#[derive(Clone, Debug, Default)]
+pub struct ExplodedHighlightOutput {
+    /// 3D 目标平面框体（Selected + Hover 双目标分层同显与诊断线框），注入 `[0..exploded_3d_count)` 尾部。
+    pub world_space_highlights: ExplodedWorldHighlights,
+    /// 2D 屏幕空间单焦点防遮挡信息浮标（含 `L{layer} · {ZBand}`），注入 `[exploded_3d_count..total)` 2D 调试段。
+    pub screen_space_labels: WidgetOutput,
+    /// 当前 2D 浮标对应的投影后 2D 屏幕外接框（screen-space AABB）。
+    pub projected_label_anchor: Option<Rect>,
+    /// 当前 2D 浮标最终排版文本（含 `L{layer} · {ZBand}`）。
+    pub label_text: Option<String>,
+}
+
+/// 将目标 3D 盒模型矩形（位于 `z = layer * z_spacing + z_epsilon`）的四个角点经 `view_proj` 投影至
+/// `host_content_vp` 2D 屏幕空间并求取外接框（screen-space AABB）。
+#[must_use]
+pub fn project_exploded_box_screen_aabb(
+    box_rect: Rect,
+    exploded_layer: u16,
+    projection: &ExplodedHighlightProjection,
+) -> Option<Rect> {
+    let vp = projection.host_content_vp;
+    if vp.size.x <= 1.0 || vp.size.y <= 1.0 {
+        return None;
+    }
+    let z = f32::from(exploded_layer) * projection.z_spacing + projection.z_epsilon;
+    let corners = [
+        (box_rect.origin.x, box_rect.origin.y),
+        (box_rect.max().x, box_rect.origin.y),
+        (box_rect.max().x, box_rect.max().y),
+        (box_rect.origin.x, box_rect.max().y),
+    ];
+    let m = projection.view_proj;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut valid_count = 0usize;
+
+    for (x, y) in corners {
+        let cx = m[0][0] * x + m[1][0] * y + m[2][0] * z + m[3][0];
+        let cy = m[0][1] * x + m[1][1] * y + m[2][1] * z + m[3][1];
+        let cw = m[0][3] * x + m[1][3] * y + m[2][3] * z + m[3][3];
+        if !cw.is_finite() || cw <= 1e-5 {
+            continue;
+        }
+        let nx = cx / cw;
+        let ny = cy / cw;
+        if !nx.is_finite() || !ny.is_finite() {
+            continue;
+        }
+        let sx = vp.origin.x + (nx * 0.5 + 0.5) * vp.size.x;
+        let sy = vp.origin.y + (ny * 0.5 + 0.5) * vp.size.y;
+        min_x = min_x.min(sx);
+        min_y = min_y.min(sy);
+        max_x = max_x.max(sx);
+        max_y = max_y.max(sy);
+        valid_count += 1;
+    }
+
+    if valid_count == 0 || !min_x.is_finite() || !min_y.is_finite() {
+        return None;
+    }
+    Some(Rect::new(
+        min_x,
+        min_y,
+        (max_x - min_x).max(0.0),
+        (max_y - min_y).max(0.0),
+    ))
+}
+
+/// 无头测试入口：发射爆炸视图双通道 3D/2D 拆分高亮（`world_space_highlights` + `screen_space_labels`）。
+#[must_use]
+pub fn emit_devtools_exploded_highlight_overlay(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    projection: &ExplodedHighlightProjection,
+) -> ExplodedHighlightOutput {
+    emit_devtools_exploded_highlight_overlay_inner(snapshot, state, projection, None)
+}
+
+/// 生产主入口：直通 [`TextCtx`] 发射爆炸视图双通道 3D/2D 拆分高亮。
+///
+/// * `world_space_highlights` 携带每图元对应的 `exploded_layer` 与 `z_epsilon`，保持无命中区，
+///   并支持 Selected（稳定高对比外框与轻度填充）与 Hover（四层盒模型 + `2.0px` 高对比边线）双目标分层同显；
+/// * `screen_space_labels` 仅发射 1 枚当前焦点（Hover 优先，无 Hover 时为 Selected）的 2D 清晰标签，
+///   在组件名与尺寸后补充 `L{layer} · {ZBand}`，并按 3D 盒模型四角经 `view_proj` 投影后的 2D 屏幕外接框顶/底边锚定夹紧。
+#[must_use]
+pub fn emit_devtools_exploded_highlight_overlay_with_text_ctx(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    projection: &ExplodedHighlightProjection,
+    text_ctx: &mut TextCtx<'_>,
+) -> ExplodedHighlightOutput {
+    emit_devtools_exploded_highlight_overlay_inner(snapshot, state, projection, Some(text_ctx))
+}
+
+fn emit_devtools_exploded_highlight_overlay_inner(
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    projection: &ExplodedHighlightProjection,
+    text_ctx: Option<&mut TextCtx<'_>>,
+) -> ExplodedHighlightOutput {
+    let mut world = ExplodedWorldHighlights {
+        output: WidgetOutput::default(),
+        prim_layers: Vec::new(),
+        z_epsilon: projection.z_epsilon,
+    };
+    let mut labels = WidgetOutput::default();
+    let mut projected_label_anchor = None;
+    let mut label_text = None;
+
+    if projection.host_content_vp.size.x <= 1.0 || projection.host_content_vp.size.y <= 1.0 {
+        return ExplodedHighlightOutput {
+            world_space_highlights: world,
+            screen_space_labels: labels,
+            projected_label_anchor,
+            label_text,
+        };
+    }
+
+    // 1. 可选布局边界线框（按节点各自 exploded_layer 注入 3D 爆炸段）。
+    if state.show_layout_bounds {
+        let mut drawn = 0usize;
+        for node in &snapshot.nodes {
+            if drawn >= MAX_DIAGNOSTIC_OVERLAY_RECTS {
+                break;
+            }
+            if node.is_hidden || state.hidden_nodes.contains(&node.key) {
+                continue;
+            }
+            let r = node.world_rect;
+            if r.size.x <= 0.5 || r.size.y <= 0.5 {
+                continue;
+            }
+            let before = world.output.primitives.len();
+            push_rgba_outline(
+                &mut world.output.primitives,
+                r,
+                LAYOUT_BOUNDS_BORDER_RGBA,
+                1.5,
+                DEVTOOLS_HIGHLIGHT_Z_BASE + 3,
+            );
+            world
+                .prim_layers
+                .resize(world.output.primitives.len(), node.exploded_layer);
+            if world.output.primitives.len() > before {
+                drawn += 1;
+            }
+        }
+    }
+
+    // 2. 可选静态违规双层红框（查节点 exploded_layer，未找到时回落 0 层）。
+    if state.show_violations {
+        for violation in &snapshot.violations {
+            let r = violation.rect;
+            if r.size.x <= 0.0 || r.size.y <= 0.0 {
+                continue;
+            }
+            let layer = snapshot
+                .nodes
+                .iter()
+                .find(|n| n.key == violation.node_key)
+                .map_or(0, |n| n.exploded_layer);
+            let halo_rect = r.inflate(2.0);
+            push_rgba_rect(
+                &mut world.output.primitives,
+                halo_rect,
+                VIOLATION_HALO_FILL_RGBA,
+                0.0,
+                DEVTOOLS_HIGHLIGHT_Z_BASE,
+            );
+            push_rgba_outline(
+                &mut world.output.primitives,
+                halo_rect,
+                VIOLATION_HALO_BORDER_RGBA,
+                2.0,
+                DEVTOOLS_HIGHLIGHT_Z_BASE + 1,
+            );
+            push_rgba_outline(
+                &mut world.output.primitives,
+                r,
+                VIOLATION_SOLID_BORDER_RGBA,
+                2.0,
+                DEVTOOLS_HIGHLIGHT_Z_BASE + 2,
+            );
+            world
+                .prim_layers
+                .resize(world.output.primitives.len(), layer);
+        }
+    }
+
+    // 3. Selected + Hover 双目标分层同显（3D 目标平面框体）+ 单焦点 2D 投影清晰标签。
+    if state.show_box_model && state.active_panel == DevToolsPanel::Elements {
+        let (selected_target, hovered_target) = resolve_exploded_targets(snapshot, state);
+
+        match (selected_target.as_ref(), hovered_target.as_ref()) {
+            (Some(sel), Some(hov)) if sel.key != hov.key => {
+                // Selected：稳定 1.5px 高对比外框与轻度填充，保持已选中节点的 3D 空间锚点。
+                emit_selected_stable_box_3d(sel, &mut world);
+                // Hover：完整四层盒模型 + 2.0px 高对比边线，避免透视缩小后 1px 线框断裂。
+                emit_box_model_geometry_only(hov, 2.0, &mut world);
+            }
+            (Some(sel), _) => {
+                // 仅 Selected 或 Selected == Hovered 时合并为单一 2.0px 完整四层盒模型。
+                emit_box_model_geometry_only(sel, 2.0, &mut world);
+            }
+            (None, Some(hov)) => {
+                emit_box_model_geometry_only(hov, 2.0, &mut world);
+            }
+            (None, None) => {}
+        }
+
+        // 2D 清晰信息标签：默认单焦点（Hover 优先，无 Hover 时回退 Selected）。
+        if let Some(focus) = hovered_target.as_ref().or(selected_target.as_ref()) {
+            let anchor_3d = if focus.box_model.margin_rect.size.x > 0.0
+                || focus.box_model.margin_rect.size.y > 0.0
+            {
+                focus.box_model.margin_rect
+            } else {
+                focus.box_model.border_rect
+            };
+            let screen_aabb =
+                project_exploded_box_screen_aabb(anchor_3d, focus.exploded_layer, projection)
+                    .unwrap_or_else(|| {
+                        Rect::new(
+                            projection.host_content_vp.origin.x + anchor_3d.origin.x,
+                            projection.host_content_vp.origin.y + anchor_3d.origin.y,
+                            anchor_3d.size.x,
+                            anchor_3d.size.y,
+                        )
+                    });
+            projected_label_anchor = Some(screen_aabb);
+            let formatted = format_exploded_label_text(focus);
+            emit_projected_2d_label(
+                &formatted,
+                screen_aabb,
+                projection.host_content_vp,
+                &mut labels,
+                text_ctx,
+            );
+            label_text = Some(formatted);
+        }
+    }
+
+    // 双通道强制零命中区，绝不干扰 3D 射线拾取或 HUD 2D 预拦截。
+    world.output.hit = None;
+    world.output.sub_hits.clear();
+    labels.hit = None;
+    labels.sub_hits.clear();
+
+    ExplodedHighlightOutput {
+        world_space_highlights: world,
+        screen_space_labels: labels,
+        projected_label_anchor,
+        label_text,
+    }
+}
+
 /// 画布四层盒模型高亮目标元数据。
 struct HighlightTarget<'a> {
     key: u64,
@@ -1335,6 +1650,274 @@ struct HighlightTarget<'a> {
     semantic_id: Option<&'a str>,
     source_loc: &'a str,
     box_model: BoxModelMetrics,
+    exploded_layer: u16,
+    z_band: ExplodedZBand,
+}
+
+fn target_from_selected(selected: &DevToolsSelectedDetail) -> HighlightTarget<'_> {
+    HighlightTarget {
+        key: selected.key,
+        tag: selected.tag.as_str(),
+        label: selected.label.as_str(),
+        display_name: selected.display_name.as_deref(),
+        semantic_id: selected.semantic_id.as_deref(),
+        source_loc: selected.source_loc.as_str(),
+        box_model: selected.box_model,
+        exploded_layer: selected.exploded_layer,
+        z_band: selected.z_band,
+    }
+}
+
+fn target_from_node(node: &DevToolsNodeItem) -> HighlightTarget<'_> {
+    HighlightTarget {
+        key: node.key,
+        tag: node.tag.as_str(),
+        label: node.label.as_str(),
+        display_name: node.display_name.as_deref(),
+        semantic_id: node.semantic_id.as_deref(),
+        source_loc: "",
+        box_model: BoxModelMetrics::from_border_rect(node.world_rect, [0.0; 4], [0.0; 4], [0.0; 4]),
+        exploded_layer: node.exploded_layer,
+        z_band: node.z_band,
+    }
+}
+
+/// 同时解析爆炸视图所需的 Selected 与 Hover 两个独立高亮目标（支持双目标分层同显）。
+fn resolve_exploded_targets<'a>(
+    snapshot: &'a DevToolsSnapshot,
+    state: &DevToolsState,
+) -> (Option<HighlightTarget<'a>>, Option<HighlightTarget<'a>>) {
+    let selected = snapshot.selected.as_ref().map(target_from_selected);
+    let hovered_key = state.hovered_tree_key.or(snapshot.hovered_node_key);
+    let hovered = hovered_key.and_then(|key| {
+        if let Some(sel) = snapshot.selected.as_ref() {
+            if sel.key == key {
+                return Some(target_from_selected(sel));
+            }
+        }
+        snapshot
+            .nodes
+            .iter()
+            .find(|n| n.key == key)
+            .map(target_from_node)
+    });
+    (selected, hovered)
+}
+
+/// 在 3D 目标平面发射已选中节点的稳定高亮外框（`1.5px`）与轻度填充。
+fn emit_selected_stable_box_3d(target: &HighlightTarget<'_>, world: &mut ExplodedWorldHighlights) {
+    let rect = target.box_model.border_rect;
+    if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+        return;
+    }
+    let z_fill = DEVTOOLS_HIGHLIGHT_Z_BASE + 8;
+    let z_line = DEVTOOLS_HIGHLIGHT_Z_BASE + 9;
+    push_rgba_rect(
+        &mut world.output.primitives,
+        rect,
+        [59, 130, 246, 42],
+        0.0,
+        z_fill,
+    );
+    push_rgba_outline(
+        &mut world.output.primitives,
+        rect,
+        [59, 130, 246, 235],
+        1.5,
+        z_line,
+    );
+    world
+        .prim_layers
+        .resize(world.output.primitives.len(), target.exploded_layer);
+}
+
+/// 仅发射四层盒模型 3D 几何（不含 2D 文字浮标），边线厚度支持 `1.5–2.0px` 高对比防断裂。
+fn emit_box_model_geometry_only(
+    target: &HighlightTarget<'_>,
+    line_thickness: f32,
+    world: &mut ExplodedWorldHighlights,
+) {
+    let bm = target.box_model;
+    let z_fill = DEVTOOLS_HIGHLIGHT_Z_BASE + 10;
+    let z_line = DEVTOOLS_HIGHLIGHT_Z_BASE + 18;
+    let stroke = line_thickness.clamp(1.5, 2.0);
+
+    push_rgba_ring(
+        &mut world.output.primitives,
+        bm.margin_rect,
+        bm.border_rect,
+        MARGIN_FILL_RGBA,
+        z_fill,
+    );
+    push_rgba_ring(
+        &mut world.output.primitives,
+        bm.border_rect,
+        bm.padding_rect,
+        BORDER_FILL_RGBA,
+        z_fill + 1,
+    );
+    push_rgba_ring(
+        &mut world.output.primitives,
+        bm.padding_rect,
+        bm.content_rect,
+        PADDING_FILL_RGBA,
+        z_fill + 2,
+    );
+    if bm.content_rect.size.x > 0.0 && bm.content_rect.size.y > 0.0 {
+        push_rgba_rect(
+            &mut world.output.primitives,
+            bm.content_rect,
+            CONTENT_FILL_RGBA,
+            0.0,
+            z_fill + 3,
+        );
+    }
+
+    if bm.margin_rect != bm.border_rect {
+        push_rgba_outline(
+            &mut world.output.primitives,
+            bm.margin_rect,
+            MARGIN_BORDER_RGBA,
+            stroke,
+            z_line,
+        );
+    }
+    if bm.border_rect.size.x > 0.0 && bm.border_rect.size.y > 0.0 {
+        push_rgba_outline(
+            &mut world.output.primitives,
+            bm.border_rect,
+            BORDER_BORDER_RGBA,
+            stroke,
+            z_line + 1,
+        );
+    }
+    if bm.padding_rect != bm.border_rect
+        && bm.padding_rect.size.x > 0.0
+        && bm.padding_rect.size.y > 0.0
+    {
+        push_rgba_outline(
+            &mut world.output.primitives,
+            bm.padding_rect,
+            PADDING_BORDER_RGBA,
+            stroke,
+            z_line + 2,
+        );
+    }
+    if bm.content_rect.size.x > 0.0 && bm.content_rect.size.y > 0.0 {
+        push_rgba_outline(
+            &mut world.output.primitives,
+            bm.content_rect,
+            CONTENT_BORDER_RGBA,
+            stroke,
+            z_line + 3,
+        );
+    }
+    world
+        .prim_layers
+        .resize(world.output.primitives.len(), target.exploded_layer);
+}
+
+fn format_highlight_identity(target: &HighlightTarget<'_>) -> String {
+    let display = target.display_name.map(str::trim).filter(|s| !s.is_empty());
+    let semantic = target.semantic_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(name) = display {
+        let short_name: String = name.chars().take(20).collect();
+        if let Some(sem) = semantic {
+            let short_sem: String = sem.chars().take(18).collect();
+            format!("{short_name} <{}> #{short_sem}", target.tag)
+        } else {
+            format!("{short_name} <{}>", target.tag)
+        }
+    } else if let Some(sem) = semantic {
+        let short_sem: String = sem.chars().take(20).collect();
+        format!("<{}> #{short_sem}", target.tag)
+    } else if !target.label.is_empty() {
+        let short_name: String = target.label.chars().take(20).collect();
+        format!("{} \"{}\"", target.tag, short_name)
+    } else {
+        format!("{}#{:x}", target.tag, target.key & 0xFFFF)
+    }
+}
+
+/// 格式化爆炸视图 2D 投影浮标文本（补充 `L{layer} · {ZBand}`）。
+fn format_exploded_label_text(target: &HighlightTarget<'_>) -> String {
+    let identity = format_highlight_identity(target);
+    let size = target.box_model.border_rect.size;
+    let base = format!(
+        "{identity}  {:.0}x{:.0}  L{} · {}",
+        size.x,
+        size.y,
+        target.exploded_layer,
+        target.z_band.label()
+    );
+    if target.source_loc.is_empty() {
+        base
+    } else {
+        let short_loc = shorten_source_loc(target.source_loc);
+        format!("{base}  {short_loc}")
+    }
+}
+
+/// 在 2D 调试段以投影后屏幕外接框顶/底边锚定并夹紧于 `host_content_vp` 发射清晰信息浮标。
+fn emit_projected_2d_label(
+    label: &str,
+    screen_aabb: Rect,
+    host_content_vp: Rect,
+    out: &mut WidgetOutput,
+    mut text_ctx: Option<&mut TextCtx<'_>>,
+) {
+    let z_tip = DEVTOOLS_HIGHLIGHT_Z_BASE + 30;
+    let tip_h = 22.0;
+    let est_w = (measure_text_line(text_ctx.as_deref_mut(), label, 11.0, 500).x + 16.0)
+        .clamp(84.0, (host_content_vp.size.x - 8.0).max(84.0));
+
+    let min_x = host_content_vp.origin.x + 4.0;
+    let min_y = host_content_vp.origin.y + 4.0;
+    let max_x = (host_content_vp.max().x - est_w - 4.0).max(min_x);
+    let max_y = (host_content_vp.max().y - tip_h - 4.0).max(min_y);
+
+    let tip_x = screen_aabb.origin.x.clamp(min_x, max_x);
+    let preferred_y = screen_aabb.origin.y - tip_h - 4.0;
+    let tip_y = if preferred_y >= min_y {
+        preferred_y.min(max_y)
+    } else {
+        (screen_aabb.max().y + 4.0).clamp(min_y, max_y)
+    };
+    let tip_rect = Rect::new(tip_x, tip_y, est_w, tip_h);
+
+    out.primitives.push(outlined(
+        tip_rect,
+        4.0,
+        Token::HUD_BG,
+        Token::OUTLINE_STRONG,
+        1.0,
+        4.0,
+        z_tip,
+    ));
+    let text_rect = Rect::new(
+        tip_rect.origin.x + 6.0,
+        tip_rect.origin.y,
+        (tip_rect.size.x - 12.0).max(0.0),
+        tip_rect.size.y,
+    );
+    if text_rect.size.x > 2.0 {
+        let quads = shape_text_line(
+            text_ctx,
+            label,
+            text_rect,
+            11.0,
+            500,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        emit_glyphs(
+            &quads,
+            Token::HUD_TEXT,
+            z_tip + 2,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    }
 }
 
 /// 解析当前画布高亮目标：优先悬停节点（`state.hovered_tree_key` / `snapshot.hovered_node_key`），
@@ -1347,44 +1930,15 @@ fn resolve_highlight_target<'a>(
     if let Some(key) = hovered_key {
         if let Some(selected) = snapshot.selected.as_ref() {
             if selected.key == key {
-                return Some(HighlightTarget {
-                    key: selected.key,
-                    tag: selected.tag.as_str(),
-                    label: selected.label.as_str(),
-                    display_name: selected.display_name.as_deref(),
-                    semantic_id: selected.semantic_id.as_deref(),
-                    source_loc: selected.source_loc.as_str(),
-                    box_model: selected.box_model,
-                });
+                return Some(target_from_selected(selected));
             }
         }
         if let Some(node) = snapshot.nodes.iter().find(|n| n.key == key) {
-            return Some(HighlightTarget {
-                key: node.key,
-                tag: node.tag.as_str(),
-                label: node.label.as_str(),
-                display_name: node.display_name.as_deref(),
-                semantic_id: node.semantic_id.as_deref(),
-                source_loc: "",
-                box_model: BoxModelMetrics::from_border_rect(
-                    node.world_rect,
-                    [0.0; 4],
-                    [0.0; 4],
-                    [0.0; 4],
-                ),
-            });
+            return Some(target_from_node(node));
         }
     }
 
-    snapshot.selected.as_ref().map(|selected| HighlightTarget {
-        key: selected.key,
-        tag: selected.tag.as_str(),
-        label: selected.label.as_str(),
-        display_name: selected.display_name.as_deref(),
-        semantic_id: selected.semantic_id.as_deref(),
-        source_loc: selected.source_loc.as_str(),
-        box_model: selected.box_model,
-    })
+    snapshot.selected.as_ref().map(target_from_selected)
 }
 
 /// 在画布上发射四层盒模型非重叠色带、线框与视口钳制浮动标签标牌。
@@ -5878,6 +6432,8 @@ mod tests {
             has_violation: key % 10 == 0,
             is_hidden: false,
             is_portal: false,
+            exploded_layer: 0,
+            z_band: crate::ExplodedZBand::Flow,
         }
     }
 
@@ -5933,6 +6489,8 @@ mod tests {
                 semantic_path: "Window > Toolbar > Save".to_owned(),
             }),
             primitive_count: 4,
+            exploded_layer: 0,
+            z_band: crate::ExplodedZBand::Flow,
         };
         DevToolsSnapshot {
             viewport: Vec2::new(1280.0, 720.0),

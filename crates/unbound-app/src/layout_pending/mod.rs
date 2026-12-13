@@ -305,6 +305,13 @@ impl<A: Application> AppRuntime<A> {
         self.active_address_bars.clear();
         self.frame_address_bar_overlays.clear();
         self.active_search_boxes.clear();
+        let capture_exploded_layers =
+            self.exploded_view.is_active() && !self.exploded_view.is_frozen();
+        if capture_exploded_layers {
+            self.exploded_raw_prim_tags.clear();
+            self.exploded_raw_canvas_tags.clear();
+            self.exploded_raw_region_tags.clear();
+        }
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
         let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
@@ -334,6 +341,8 @@ impl<A: Application> AppRuntime<A> {
                 continue;
             }
             let is_tooltip_entry = self.tooltip_pending_indices.contains(&entry_idx);
+            let prims_before = self.collector.primitives.len();
+            let canvas_before = self.collector.canvas_primitives.len();
             let regions_before = self.collector.regions.len();
             let hit_owners_before = self.collector.hit_owners.len();
             if is_tooltip_entry {
@@ -488,10 +497,56 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.regions.truncate(regions_before);
                 self.collector.hit_owners.truncate(hit_owners_before);
             }
+            if capture_exploded_layers {
+                let prims_after = self.collector.primitives.len();
+                let canvas_after = self.collector.canvas_primitives.len();
+                let regions_after = self.collector.regions.len();
+                if prims_after > prims_before
+                    || canvas_after > canvas_before
+                    || regions_after > regions_before
+                {
+                    let depth = self.world.get(entry.node).map(|n| n.depth).unwrap_or(0);
+                    let tag = crate::exploded_view::RawLayerTag {
+                        z_band: unbound_devtools::ExplodedZBand::from_z(entry.z_base),
+                        z_base: entry.z_base,
+                        depth,
+                        node: entry.node,
+                    };
+                    if prims_after > prims_before {
+                        self.exploded_raw_prim_tags.resize(prims_after, tag);
+                    }
+                    if canvas_after > canvas_before {
+                        self.exploded_raw_canvas_tags.resize(canvas_after, tag);
+                    }
+                    if regions_after > regions_before {
+                        self.exploded_raw_region_tags.resize(regions_after, tag);
+                    }
+                }
+            }
         }
         self.collector.set_active_z_guard(None);
+        let post_menu_prims_before = self.collector.primitives.len();
+        let post_menu_regions_before = self.collector.regions.len();
         self.emit_builtin_text_context_menu(raster_scale);
         self.emit_active_context_menu_tooltip();
+        if capture_exploded_layers {
+            let post_prims_after = self.collector.primitives.len();
+            let post_regions_after = self.collector.regions.len();
+            let popup_tag = crate::exploded_view::RawLayerTag {
+                z_band: unbound_devtools::ExplodedZBand::Popup,
+                z_base: 10_000,
+                depth: 0,
+                node: unbound_world::no_node(),
+            };
+            if post_prims_after > post_menu_prims_before {
+                self.exploded_raw_prim_tags
+                    .resize(post_prims_after, popup_tag);
+            }
+            if post_regions_after > post_menu_regions_before {
+                self.exploded_raw_region_tags
+                    .resize(post_regions_after, popup_tag);
+            }
+        }
         for stale_key in self.registered_address_bar_overlays.drain() {
             if !self.frame_address_bar_overlays.contains(&stale_key) {
                 self.overlays.unregister_hub_overlay(stale_key);

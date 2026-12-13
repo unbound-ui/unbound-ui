@@ -32,6 +32,7 @@ pub mod data;
 pub mod debug;
 pub mod deferred_destroy;
 pub mod device;
+pub mod exploded;
 pub(crate) mod external_texture;
 pub mod frame;
 pub mod inspector;
@@ -142,6 +143,14 @@ pub use vram_inventory::{
     vram_format_needs_linear_source,
 };
 
+pub use exploded::{
+    EXPLODED_FLAG_BACK_FACE_VIEW, EXPLODED_FLAG_HIDE_SHADOWS, EXPLODED_NODE_FLAG_HIDDEN,
+    ExplodedStageStyle, ExplodedViewConfig, ExplodedWireframeConfig, GpuExplodedViewParams,
+    build_fallback_layer_table, build_layer_wireframes, build_stage_primitives,
+    compute_auto_dist_quant_scale, compute_host_scissor, degrade_backdrop_to_proxy,
+    exploded_orbit_eye, exploded_ortho_view_proj, exploded_perspective_view_proj,
+    pack_exploded_layer_entry, resolve_backdrop_layer,
+};
 pub use inspector::{
     ChannelMask, EXTENDED_EXTERNAL_SLOTS, ExtendedExternalSlots, ExternalHeapCache,
     ExternalImageDesc, ExternalMemoryHandleKind, ExternalMemoryImporter, ExternalSemaphoreDesc,
@@ -153,8 +162,8 @@ pub use inspector::{
 };
 pub use pipeline::TextureAddressMode as ExternalTextureAddressMode;
 pub use pipeline::{
-    EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureFilter, MAX_ATLAS_LAYERS,
-    MAX_RGBA_BINDLESS_SLOTS, TextureAddressMode, Tier1WarmupHandle,
+    EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExplodedPipelineSet, ExternalTextureFilter,
+    MAX_ATLAS_LAYERS, MAX_RGBA_BINDLESS_SLOTS, TextureAddressMode, Tier1WarmupHandle,
 };
 pub use pipeline_cache::{
     CACHE_HEADER_BYTES, CacheLoadOutcome, PipelineCacheKey, default_pipeline_cache_path,

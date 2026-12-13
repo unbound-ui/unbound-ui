@@ -73,6 +73,22 @@ embedded!(
 );
 embedded!(backdrop_vert, "backdrop.vert", "backdrop.vert");
 embedded!(backdrop_frag, "backdrop.frag", "backdrop.frag");
+embedded!(
+    exploded_uber_vert,
+    "exploded_uber.vert",
+    "exploded_uber.vert"
+);
+embedded!(
+    exploded_uber_frag,
+    "exploded_uber.frag",
+    "exploded_uber.frag"
+);
+embedded!(cull_exploded, "cull_exploded.comp", "cull_exploded.comp");
+embedded!(
+    indirect_single,
+    "indirect_single.comp",
+    "indirect_single.comp"
+);
 
 /// 视频 YUV/HDR 转 RGBA8（sRGB 编码）计算着色器常量模块。
 pub const VIDEO_CONVERT_COMP: ShaderModule = ShaderModule {
@@ -100,7 +116,7 @@ pub fn tile_atlas_blit() -> ShaderModule {
 
 /// 所有着色器模块列表，用于校验与诊断。
 #[must_use]
-pub fn all() -> [ShaderModule; 20] {
+pub fn all() -> [ShaderModule; 24] {
     [
         uber_vert(),
         uber_frag(),
@@ -122,6 +138,10 @@ pub fn all() -> [ShaderModule; 20] {
         backdrop_frag(),
         VIDEO_CONVERT_COMP,
         TILE_ATLAS_BLIT_COMP,
+        exploded_uber_vert(),
+        exploded_uber_frag(),
+        cull_exploded(),
+        indirect_single(),
     ]
 }
 

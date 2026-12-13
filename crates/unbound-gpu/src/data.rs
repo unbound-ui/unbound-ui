@@ -1574,6 +1574,24 @@ impl PushConstants {
             ..Default::default()
         }
     }
+
+    /// 构建包含帧前缀、爆炸视图 3D 参数 BDA 与扩展检视参数 BDA 的图形 Pass Push Constant 块。
+    ///
+    /// 复用图形 Pass 空闲的 `scratch_bda`（偏移 88）传递 `ExplodedViewParamsBuf` 地址，
+    /// 并保留 `scratch_bda5`（偏移 120）传递 `GpuInspectorParams` 地址，保持 128B 总尺寸零扩容。
+    #[must_use]
+    pub fn from_frame_with_exploded(
+        frame: FramePushConstants,
+        exploded_params_bda: u64,
+        inspector_params_bda: u64,
+    ) -> Self {
+        Self {
+            frame,
+            scratch_bda: exploded_params_bda,
+            scratch_bda5: inspector_params_bda,
+            ..Default::default()
+        }
+    }
 }
 
 /// Dual-Kawase 模糊 Pass 的 Push Constant。
