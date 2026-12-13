@@ -1103,9 +1103,33 @@ fn regression_589_title_bar_smart_routing_and_maximized_4dp_restore() {
 }
 
 #[test]
-fn regression_589_whole_window_drag_self_exclusion_commit_sync_and_geometry_dedup() {
+fn regression_589_whole_window_live_drag_host_sync_commit_and_cancel() {
+    use unbound_app::{MultiWindowWorkspaceHost, TitleBarDragAction, WorkspaceDelegate, WorkspaceTabMeta};
     use unbound_platform::WindowPosition;
-    use unbound_widgets::{DockCandidatePane, DockDragSource, DockDropSemantic};
+    use unbound_workspace::{ContentId, DragPolicy, LayoutNode, LayoutRect, Point2D, TabSlotKind, WindowId as WsWindowId, Workspace, WorkspacePolicy};
+    fn has_content(node: &LayoutNode, target: ContentId) -> bool {
+        match node {
+            LayoutNode::TabGroup(g) => g.slots.iter().any(|s| match &s.kind {
+                TabSlotKind::Page(cid) => *cid == target,
+                TabSlotKind::Nested(inner) => has_content(inner, target),
+            }),
+            LayoutNode::Split(sp) => sp.children.iter().any(|c| has_content(c, target)),
+        }
+    }
+
+    struct DummyDelegate;
+    impl WorkspaceDelegate for DummyDelegate {
+        fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+            WorkspaceTabMeta::new(format!("Tab {}", content_id.raw()))
+        }
+        fn render_content(
+            &mut self,
+            _content_id: ContentId,
+            _ctx: &unbound_app::WorkspaceContentRenderContext,
+            _ui: &mut unbound_app::ViewBuilder<'_>,
+        ) {
+        }
+    }
 
     let cfg_a = WindowConfig {
         title: "Window A".to_owned(),
@@ -1118,116 +1142,64 @@ fn regression_589_whole_window_drag_self_exclusion_commit_sync_and_geometry_dedu
         title: "Window B".to_owned(),
         width: 500,
         height: 400,
-        position: WindowPosition::Physical { x: 200, y: 0 },
+        position: WindowPosition::Physical { x: 600, y: 0 },
         ..WindowConfig::default()
     };
     let mut mw =
         MultiWindowCoordinator::new(cfg_a.clone(), |_: PlatformWindowId, _: &WindowConfig| {
             EmptyDummyApp
         });
-    let win_a = PlatformWindowId(1);
-    let win_b = PlatformWindowId(2);
-    mw.register_headless_window(win_a, cfg_a);
-    mw.register_headless_window(win_b, cfg_b);
-    mw.registry_mut()
-        .get_mut(win_b)
-        .unwrap()
-        .runtime
-        .set_dock_candidate_panes(vec![DockCandidatePane::new(
-            20,
-            Rect::new(0.0, 0.0, 500.0, 400.0),
-        )]);
+    let plat_a = PlatformWindowId(1);
+    let plat_b = PlatformWindowId(2);
+    mw.register_headless_window(plat_a, cfg_a);
+    mw.register_headless_window(plat_b, cfg_b);
 
-    // 1. Whole-window Shell drag over overlapping region excludes win_a and targets win_b with Allowed semantic.
-    let route = mw
-        .begin_cross_window_drag(
-            win_a,
-            DockDragSource::Shell { window_id: win_a.0 },
-            "Window A",
-            Vec2::new(300.0, 200.0),
-            (200, 44),
-        )
-        .expect("whole-window shell drag route");
-    assert_eq!(route.target_window, Some(win_b));
-    assert!(!route.tear_out);
-    assert_ne!(
-        route.target.as_ref().map(|t| t.semantic),
-        Some(DockDropSemantic::Blocked)
-    );
+    let win_a = WsWindowId::new(1);
+    let win_b = WsWindowId::new(2);
+    let ws_a = Workspace::new(win_a, true, ContentId::new(10), WorkspacePolicy::default());
+    let ws_b = Workspace::new(win_b, false, ContentId::new(20), WorkspacePolicy::default());
 
-    // 2. Geometry broadcast deduplication: unchanged drag frames must not increment geometry_broadcast_count.
-    let baseline_broadcasts = mw.geometry_broadcast_count();
-    for step in 1..=8 {
-        let _ = mw.process_cross_window_drag_move(
-            win_a,
-            Vec2::new(300.0 + step as f32 * 2.0, 200.0),
-            1.0 / 120.0,
-        );
-    }
-    assert_eq!(
-        mw.geometry_broadcast_count(),
-        baseline_broadcasts,
-        "geometry_broadcast_count must not grow on unchanged frames"
-    );
+    let policy = DragPolicy {
+        live_dock_dwell_ms: 0,
+        ..DragPolicy::default()
+    };
 
-    // Moving a window marks geometries dirty and broadcasts once on the next move.
-    assert!(mw.set_target_window_outer_position(win_a, 20, 10));
-    let _ = mw.process_cross_window_drag_move(win_a, Vec2::new(320.0, 200.0), 1.0 / 120.0);
-    assert_eq!(mw.geometry_broadcast_count(), baseline_broadcasts + 1);
-
-    // 3. finish_cross_window_drag(false) preserves authoritative route on coordinator AND syncs to source & target runtimes.
-    let finished = mw
-        .finish_cross_window_drag(false)
-        .expect("non-cancelled finish must return committed route");
-    assert_eq!(finished.target_window, Some(win_b));
-    assert_eq!(
-        mw.take_committed_cross_window_drag()
-            .and_then(|r| r.target_window),
-        Some(win_b)
-    );
-    assert_eq!(
-        mw.registry_mut()
-            .get_mut(win_a)
-            .unwrap()
-            .runtime
-            .take_committed_cross_window_drag()
-            .and_then(|r| r.target_window),
-        Some(win_b)
-    );
-    assert_eq!(
-        mw.registry_mut()
-            .get_mut(win_b)
-            .unwrap()
-            .runtime
-            .take_committed_cross_window_drag()
-            .and_then(|r| r.target_window),
-        Some(win_b)
-    );
-
-    // 4. finish_cross_window_drag(true) cancels and clears coordinator and window contexts.
-    let _ = mw.begin_cross_window_drag(
+    let mut host = MultiWindowWorkspaceHost::new(
         win_a,
-        DockDragSource::Shell { window_id: win_a.0 },
-        "Window A",
-        Vec2::new(300.0, 200.0),
-        (200, 44),
+        ws_a,
+        LayoutRect::new(0.0, 0.0, 500.0, 400.0),
+        unbound_app::WorkspaceShellConfig::default(),
+        DummyDelegate,
+    )
+    .with_drag_policy(policy);
+    host.bind_platform_window(win_a, plat_a, Some(0xA001));
+    host.register_window(win_b, ws_b, LayoutRect::new(600.0, 0.0, 500.0, 400.0), false);
+    host.bind_platform_window(win_b, plat_b, Some(0xB002));
+
+    // 1. 整窗标题栏拖动 win_b 移入 win_a 右缘：实时试停且隐藏 win_b，随后取消回滚复显。
+    assert_eq!(
+        host.begin_titlebar_drag(win_b, Point2D::new(700.0, 16.0), 0).unwrap(),
+        TitleBarDragAction::LiveWholeWindowDock
     );
-    assert!(mw.finish_cross_window_drag(true).is_none());
-    assert!(mw.take_committed_cross_window_drag().is_none());
-    assert!(
-        mw.registry_mut()
-            .get_mut(win_a)
-            .unwrap()
-            .runtime
-            .take_committed_cross_window_drag()
-            .is_none()
+    let _ = host.update_drag(Point2D::new(450.0, 200.0), WorkspaceDragModifiers::default(), 16);
+    assert!(has_content(host.window_shell(win_a).unwrap().workspace().root(), ContentId::new(20)));
+    assert!(!host.is_window_visible(win_b));
+    let _ = host.sync_to_coordinator(&mut mw);
+
+    let _ = host.cancel_drag(DragCancelReason::EscapeKey);
+    assert!(!has_content(host.window_shell(win_a).unwrap().workspace().root(), ContentId::new(20)));
+    assert!(host.is_window_visible(win_b));
+    let _ = host.sync_to_coordinator(&mut mw);
+
+    // 2. 再次整窗拖动并松手提交：目标窗保留内容且 win_b 进入单窗围栏延迟回收队列。
+    assert_eq!(
+        host.begin_titlebar_drag(win_b, Point2D::new(700.0, 16.0), 32).unwrap(),
+        TitleBarDragAction::LiveWholeWindowDock
     );
-    assert!(
-        mw.registry_mut()
-            .get_mut(win_b)
-            .unwrap()
-            .runtime
-            .take_committed_cross_window_drag()
-            .is_none()
-    );
+    let _ = host.update_drag(Point2D::new(450.0, 200.0), WorkspaceDragModifiers::default(), 48);
+    assert!(host.commit_drag().is_some());
+    assert!(has_content(host.window_shell(win_a).unwrap().workspace().root(), ContentId::new(20)));
+    assert!(host.pending_deferred_recycles().contains(&win_b));
+    assert_eq!(host.flush_deferred_recycles(), vec![win_b]);
+    let _ = host.sync_to_coordinator(&mut mw);
 }

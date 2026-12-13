@@ -94,32 +94,7 @@ fn platform_window_id(window: &NativeWindow) -> WindowId {
     WindowId(window.id().0 as u64)
 }
 
-#[inline]
-const fn to_workspace_window_id(id: WindowId) -> unbound_workspace::WindowId {
-    unbound_workspace::WindowId::new(id.0)
-}
 
-#[inline]
-const fn drag_kind_for_dock_source(
-    source_window: WindowId,
-    source: unbound_widgets::DockDragSource,
-) -> unbound_workspace::ActiveDragKind {
-    match source {
-        unbound_widgets::DockDragSource::Tab { tab_id, .. } => {
-            unbound_workspace::ActiveDragKind::TabDrag {
-                source_window: to_workspace_window_id(source_window),
-                slot_id: unbound_workspace::SlotId::new(tab_id),
-                duplicate: false,
-            }
-        }
-        unbound_widgets::DockDragSource::Shell { .. } => {
-            unbound_workspace::ActiveDragKind::WindowDrag {
-                source_window: to_workspace_window_id(source_window),
-                dockable: true,
-            }
-        }
-    }
-}
 
 /// 判断交换链重建返回的真实范围是否滞后于当前窗口客户区尺寸（如最小化还原过渡帧）。
 #[must_use]
@@ -1211,7 +1186,7 @@ fn ensure_launch_token(config: &mut WindowConfig) -> WindowLaunchToken {
 const fn is_drag_proxy_purpose(purpose: Option<GhostPurpose>) -> bool {
     matches!(
         purpose,
-        Some(GhostPurpose::DragProxy | GhostPurpose::TearOutPreview)
+        Some(GhostPurpose::DragProxy)
     )
 }
 
@@ -1225,7 +1200,7 @@ fn matches_pending_drag_proxy(config: &WindowConfig, proxy: &crate::DragProxyGho
     {
         if !matches!(
             purpose,
-            GhostPurpose::DragProxy | GhostPurpose::TearOutPreview
+            GhostPurpose::DragProxy
         ) {
             return false;
         }
@@ -1291,55 +1266,8 @@ impl WindowGeometry {
     }
 }
 
-/// Live cross-window drag hover state synchronized to the currently targeted window.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CrossWindowDragTargetState {
-    /// Source window that initiated the active cross-window drag session.
-    pub source_window: WindowId,
-    /// Drag source descriptor (tab or shell).
-    pub source: unbound_widgets::DockDragSource,
-    /// Pointer position in the target window's local logical coordinates.
-    pub local_logical: Vec2,
-    /// Pointer position in global physical screen coordinates.
-    pub screen_physical: Vec2,
-    /// Resolved dock drop target preview for this window, if visible.
-    pub target: Option<unbound_widgets::DockDropTarget>,
-    /// Drag proxy payload associated with the active drag.
-    pub proxy: Option<unbound_widgets::DockDragProxy>,
-    /// Dock overlay state snapshot ready for rendering in the target window's view.
-    pub overlay: unbound_widgets::DockOverlayState,
-}
 
-struct ActiveCrossWindowDrag {
-    source_window: WindowId,
-    source: unbound_widgets::DockDragSource,
-    title: String,
-    proxy_size: (u32, u32),
-    overlay: unbound_widgets::DockOverlayState,
-    excluded_window: Option<WindowId>,
-    last_target_window: Option<WindowId>,
-    last_route: Option<CrossWindowDragRoute>,
-    last_update: Instant,
-}
 
-/// 跨窗拖拽单帧坐标映射与停靠目标仲裁结果。
-#[derive(Clone, Debug, PartialEq)]
-pub struct CrossWindowDragRoute {
-    /// 发起拖拽的源窗口标识。
-    pub source_window: WindowId,
-    /// 指针在桌面屏幕物理坐标系中的位置。
-    pub screen_physical: Vec2,
-    /// 命中的目标窗口标识（`None` 表示位于窗外自由空间 `TearOut`）。
-    pub target_window: Option<WindowId>,
-    /// 命中目标窗口内的局部逻辑坐标（`TearOut` 时为 `None`）。
-    pub target_local_logical: Option<Vec2>,
-    /// 当前是否处于窗外自由空间（`TearOut`）。
-    pub tear_out: bool,
-    /// 当前可见的宿主停靠预览目标（未满整窗 500ms 驻留防抖或 `TearOut` 时为 `None`）。
-    pub target: Option<unbound_widgets::DockDropTarget>,
-    /// 外部拖拽代理描述（含 `detached` 状态与语义提示）。
-    pub proxy: Option<unbound_widgets::DockDragProxy>,
-}
 
 /// 多窗口共享 `VkDevice` 的运行时协调器。
 /// Composite visual payload rendered inside the persistent `GhostPurpose::DragProxy` window.
@@ -1403,10 +1331,6 @@ pub struct MultiWindowCoordinator<A: Application> {
     theme_clock_epoch: Instant,
     /// 最近一次全局主题切换对应的共享触发时间戳（秒），确保并排可见窗口同拍推进。
     shared_theme_trigger: Option<(ThemeSnapshotKey, f64)>,
-    /// Active live cross-window drag routing session, if any.
-    active_cross_window_drag: Option<ActiveCrossWindowDrag>,
-    /// 最近一次非取消结束的跨窗拖拽权威提交路由，供上层通过 [`Self::take_committed_cross_window_drag`] 消费。
-    committed_cross_window_drag: Option<CrossWindowDragRoute>,
     /// 多窗几何快照脏标记（仅在窗口位置/尺寸/可见性/集合变化时置位，避免拖拽每像素重复广播）。
     geometries_dirty: bool,
     /// 最近一次广播给各窗口运行时的几何快照，用于等值去重。
@@ -1425,8 +1349,6 @@ pub struct MultiWindowCoordinator<A: Application> {
     active_drag_proxy_shared_snapshot: Option<Arc<unbound_gpu::SharedSnapshotTexture>>,
     /// 与 `active_drag_proxy_shared_snapshot` 对应的源窗原始快照指针及采样 DPI。
     active_drag_proxy_source_snapshot: Option<(Arc<unbound_widgets::DragSnapshotComposite>, f32)>,
-    /// 当前驱动 `GhostPurpose::TearOutPreview` 幽灵窗贴图的真实帧 RGBA8 快照（若有）。
-    active_tear_out_snapshot: Option<crate::TearOutFrameSnapshot>,
     /// Count of cross-window hover wakes issued to target windows.
     cross_drag_wake_count: u64,
     /// 窗口 `WindowDrag` 期间的可选不透明度覆写表（默认保持 `1.0` 不透明）。
@@ -1558,8 +1480,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             waker: None,
             theme_clock_epoch: Instant::now(),
             shared_theme_trigger: None,
-            active_cross_window_drag: None,
-            committed_cross_window_drag: None,
             geometries_dirty: true,
             last_broadcast_geometries: None,
             geometry_broadcast_count: 0,
@@ -1569,7 +1489,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             active_drag_proxy_content: None,
             active_drag_proxy_shared_snapshot: None,
             active_drag_proxy_source_snapshot: None,
-            active_tear_out_snapshot: None,
             cross_drag_wake_count: 0,
             window_opacities: FxHashMap::default(),
             tab_hover_timer: unbound_workspace::TabHoverActivateTimer::new(),
@@ -2784,133 +2703,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.cross_drag_wake_count
     }
 
-    /// 执行单帧跨窗拖拽坐标映射与候选路由：
-    /// `source_local_logical` → 屏幕物理坐标 → 命中目标 `WindowId` → 目标窗局部逻辑坐标，
-    /// 并驱动 [`unbound_widgets::DockOverlayState`] 与 `TearOut` 拖拽代理协同。
-    ///
-    /// 当拖拽源为整窗（[`unbound_widgets::DockDragSource::Shell`]）时自动排除 `source_id` 自身，
-    /// 避免标题栏整窗拖拽命中自身触发 `"Cannot Dock Here"`。
-    pub fn route_cross_window_drag(
-        &self,
-        source_id: WindowId,
-        source_local_logical: Vec2,
-        overlay: &mut unbound_widgets::DockOverlayState,
-        window_panes: &[(WindowId, Vec<unbound_widgets::DockCandidatePane>)],
-        dt: f32,
-        proxy_title: &str,
-    ) -> Option<CrossWindowDragRoute> {
-        let auto_exclude = match overlay.source() {
-            Some(unbound_widgets::DockDragSource::Shell { .. }) => Some(source_id),
-            _ => None,
-        };
-        self.route_cross_window_drag_excluding(
-            source_id,
-            source_local_logical,
-            overlay,
-            window_panes,
-            dt,
-            proxy_title,
-            auto_exclude,
-        )
-    }
 
-    /// 执行单帧跨窗拖拽坐标映射与候选路由，并允许显式排除指定窗口（例如拆出中的临时活窗或源窗口）。
-    #[allow(clippy::too_many_arguments)]
-    pub fn route_cross_window_drag_excluding(
-        &self,
-        source_id: WindowId,
-        source_local_logical: Vec2,
-        overlay: &mut unbound_widgets::DockOverlayState,
-        window_panes: &[(WindowId, Vec<unbound_widgets::DockCandidatePane>)],
-        dt: f32,
-        proxy_title: &str,
-        exclude_window: Option<WindowId>,
-    ) -> Option<CrossWindowDragRoute> {
-        let screen_physical = self.local_to_screen_physical(source_id, source_local_logical)?;
-        let effective_exclude = match overlay.source() {
-            Some(unbound_widgets::DockDragSource::Shell { .. }) => {
-                exclude_window.or(Some(source_id))
-            }
-            _ => exclude_window,
-        };
-        let hit = self.hit_test_screen_window_excluding(screen_physical, effective_exclude);
 
-        if let Some((target_id, target_local)) = hit {
-            let target_ctx = self.registry.get(target_id)?;
-            let policy = target_ctx.runtime.motion_policy();
-            let vp = target_ctx.runtime.context().viewport;
-            let panes = window_panes
-                .iter()
-                .find(|(id, _)| *id == target_id)
-                .map(|(_, p)| p.clone())
-                .unwrap_or_default();
-            let candidate = unbound_widgets::DockCandidateWindow::new(
-                target_id.0,
-                unbound_math::Rect::new(0.0, 0.0, vp.x, vp.y),
-                panes,
-            );
-            overlay.update(target_local, &[candidate], dt, policy);
-            let target = overlay.visible_target().cloned();
-            let proxy = overlay.drag_proxy(proxy_title, None);
-            Some(CrossWindowDragRoute {
-                source_window: source_id,
-                screen_physical,
-                target_window: Some(target_id),
-                target_local_logical: Some(target_local),
-                tear_out: overlay.is_tear_out(),
-                target,
-                proxy,
-            })
-        } else {
-            let policy = self
-                .registry
-                .get(source_id)
-                .map(|ctx| ctx.runtime.motion_policy())
-                .unwrap_or_default();
-            overlay.update(screen_physical, &[], dt, policy);
-            let proxy = overlay.drag_proxy(proxy_title, Some("Tear Out".to_owned()));
-            Some(CrossWindowDragRoute {
-                source_window: source_id,
-                screen_physical,
-                target_window: None,
-                target_local_logical: None,
-                tear_out: true,
-                target: None,
-                proxy,
-            })
-        }
-    }
 
-    /// Returns the most recent live cross-window drag routing result, if a drag session is active.
-    #[must_use]
-    pub fn active_cross_window_drag_route(&self) -> Option<&CrossWindowDragRoute> {
-        self.active_cross_window_drag
-            .as_ref()
-            .and_then(|drag| drag.last_route.as_ref())
-    }
 
-    /// 取出最近一次正常松手提交的权威跨窗拖拽路由载荷（消费后清空）。
-    pub fn take_committed_cross_window_drag(&mut self) -> Option<CrossWindowDragRoute> {
-        self.committed_cross_window_drag.take()
-    }
 
-    /// 只读查看最近一次正常松手提交的权威跨窗拖拽路由载荷。
-    #[must_use]
-    pub fn committed_cross_window_drag(&self) -> Option<&CrossWindowDragRoute> {
-        self.committed_cross_window_drag.as_ref()
-    }
-
-    /// 更新当前活跃跨窗拖拽路由在屏幕命中测试中应排除的窗口（例如实时拆出的临时活窗）。
-    pub fn set_cross_window_drag_excluded_window(&mut self, window_id: Option<WindowId>) {
-        if let Some(active) = self.active_cross_window_drag.as_mut() {
-            active.excluded_window = match active.source {
-                unbound_widgets::DockDragSource::Shell { .. } => {
-                    window_id.or(Some(active.source_window))
-                }
-                unbound_widgets::DockDragSource::Tab { .. } => window_id,
-            };
-        }
-    }
 
     /// Returns the active cross-screen drag proxy ghost window state, if any.
     #[must_use]
@@ -2960,8 +2757,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 强制取消当前全部活跃拖拽会话（含跨窗停靠路由、悬停切页计时器与反馈胶囊）。
     pub fn force_cancel_drag_session(&mut self) -> unbound_workspace::ActiveDragKind {
         let prev = self.drag_arbitrator.force_cancel();
-        self.committed_cross_window_drag = None;
-        let _ = self.finish_cross_window_drag(true);
         self.tab_hover_timer.reset();
         self.active_drag_hud = None;
         self.active_drag_composite = None;
@@ -3128,16 +2923,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         Some((out, layout, None))
     }
 
-    /// 返回当前同步中的 `TearOutPreview` 真实帧像素快照（若有）。
-    #[must_use]
-    pub fn active_tear_out_snapshot(&self) -> Option<&crate::TearOutFrameSnapshot> {
-        self.active_tear_out_snapshot.as_ref()
-    }
 
-    /// 更新当前 `TearOutPreview` 真实帧像素快照。
-    pub fn set_active_tear_out_snapshot(&mut self, snapshot: Option<crate::TearOutFrameSnapshot>) {
-        self.active_tear_out_snapshot = snapshot;
-    }
 
     /// 使用当前缓存的 `active_drag_hud` 规格统一发射 `DragFeedbackHud` 渲染图元。
     #[must_use]
@@ -3159,157 +2945,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ))
     }
 
-    /// 为内建 `GhostPurpose::TearOutPreview` 幽灵窗生成默认渲染图元：
-    /// - 当存在 [`crate::TearOutFrameSnapshot`] 且宿主已上传为 GPU 纹理句柄时，渲染半透明真实窗口壳 Chrome + 真实快照纹理；
-    /// - 无 GPU 纹理或无快照时，自动回退为结构化窗口骨架（标题栏 + 活动标签胶囊 + 内容区面板）。
-    #[must_use]
-    pub fn emit_tear_out_preview_ghost(
-        &self,
-        rect: unbound_math::Rect,
-        snapshot_texture_handle: Option<u32>,
-        text_ctx: Option<&mut unbound_widgets::TextCtx<'_>>,
-        z: u16,
-    ) -> unbound_widgets::WidgetOutput {
-        use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-        use unbound_theme::Token;
-        use unbound_widgets::primitive::{instance, outlined, surface};
-
-        let mut out = unbound_widgets::WidgetOutput::default();
-        if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
-            return out;
-        }
-
-        // 1. 半透明真实窗口壳 Chrome 外框与阴影。
-        let mut shell_bg = outlined(
-            rect,
-            8.0,
-            Token::SURFACE_RAISED,
-            Token::PRIMARY,
-            1.5,
-            14.0,
-            z,
-        );
-        shell_bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, 0.92);
-        out.primitives.push(shell_bg);
-
-        // 2. 顶部 32dp 标题栏条带 + 标签页胶囊占位。
-        let chrome_h = 32.0_f32.min(rect.size.y * 0.35).max(16.0);
-        let chrome_rect = unbound_math::Rect::new(
-            rect.origin.x + 1.0,
-            rect.origin.y + 1.0,
-            (rect.size.x - 2.0).max(1.0),
-            chrome_h,
-        );
-        let mut chrome_bar = surface(chrome_rect, 6.0, Token::SURFACE_SUNKEN, z.saturating_add(1));
-        chrome_bar.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z.saturating_add(1), 0.94);
-        out.primitives.push(chrome_bar);
-
-        let tab_pill_w = 136.0_f32.min((chrome_rect.size.x - 24.0).max(24.0));
-        let tab_pill = unbound_math::Rect::new(
-            chrome_rect.origin.x + 8.0,
-            chrome_rect.origin.y + 4.0,
-            tab_pill_w,
-            (chrome_h - 8.0).max(8.0),
-        );
-        out.primitives.push(outlined(
-            tab_pill,
-            4.0,
-            Token::SURFACE,
-            Token::OUTLINE,
-            1.0,
-            0.0,
-            z.saturating_add(2),
-        ));
-
-        // 3. 内容视口区域：优先渲染真实帧快照纹理，无 GPU 时回退结构化骨架。
-        let content_rect = unbound_math::Rect::new(
-            rect.origin.x + 2.0,
-            rect.origin.y + chrome_h + 2.0,
-            (rect.size.x - 4.0).max(1.0),
-            (rect.size.y - chrome_h - 4.0).max(1.0),
-        );
-        if let (Some(_snapshot), Some(tex_id)) = (
-            self.active_tear_out_snapshot.as_ref(),
-            snapshot_texture_handle,
-        ) {
-            let mut img = instance(
-                content_rect,
-                [4.0; 4],
-                Token::NONE,
-                Token::NONE,
-                0.0,
-                0.0,
-                PrimType::Image,
-                SubElement::Content,
-                z.saturating_add(2),
-            );
-            img.fill_token_or_uv = u32::from(Token::NONE.raw());
-            img.border_token_or_tex = tex_id;
-            img.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z.saturating_add(2), 0.92);
-            out.primitives.push(img);
-        } else {
-            // 结构化骨架回退：侧栏 + 主内容区横条。
-            let mut body_bg = surface(content_rect, 4.0, Token::SURFACE, z.saturating_add(1));
-            body_bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z.saturating_add(1), 0.88);
-            out.primitives.push(body_bg);
-
-            let pad = 12.0_f32;
-            let bar_w = (content_rect.size.x - pad * 2.0).max(16.0);
-            for row in 0..3 {
-                let y = content_rect.origin.y + pad + row as f32 * 22.0;
-                if y + 10.0 >= content_rect.max().y {
-                    break;
-                }
-                let factor = match row {
-                    0 => 0.55,
-                    1 => 0.82,
-                    _ => 0.68,
-                };
-                let bar = unbound_math::Rect::new(
-                    content_rect.origin.x + pad,
-                    y,
-                    (bar_w * factor).max(12.0),
-                    10.0,
-                );
-                let mut skel = surface(bar, 3.0, Token::SURFACE_SUNKEN, z.saturating_add(2));
-                skel.z_and_opacity =
-                    GpuPrimitiveInstance::pack_z_opacity(z.saturating_add(2), 0.72);
-                out.primitives.push(skel);
-            }
-        }
-
-        // 4. 若同步携带了拖拽反馈胶囊规格，在底部安全内缩处叠加 HUD。
-        if let Some(spec) = self.active_drag_hud.as_ref() {
-            let hud_layout = unbound_widgets::build_drag_hud_layout(spec);
-            let hud_w = hud_layout
-                .preferred_size
-                .x
-                .min((rect.size.x - 16.0).max(40.0));
-            let hud_h = hud_layout
-                .preferred_size
-                .y
-                .min((rect.size.y - 16.0).max(24.0));
-            let hud_rect = unbound_math::Rect::new(
-                rect.origin.x + 8.0,
-                (rect.max().y - hud_h - 8.0).max(rect.origin.y + 8.0),
-                hud_w,
-                hud_h,
-            );
-            let hud_out = unbound_widgets::emit_drag_feedback_hud_with_text(
-                spec,
-                hud_rect,
-                unbound_widgets::DragHudTokens::standard(),
-                &[],
-                &[],
-                text_ctx,
-                z.saturating_add(4),
-            );
-            out.primitives.extend(hud_out.primitives);
-            out.payloads.extend(hud_out.payloads);
-        }
-
-        out
-    }
 
     /// 同步窗口 `WindowDrag` 期间的可选不透明度（默认保持 `1.0` 不透明）。
     pub fn sync_window_drag_opacity(&mut self, window_id: WindowId, opacity: f32) -> bool {
@@ -3527,7 +3162,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 清除当前拖拽反馈胶囊、真实帧快照并关闭关联的拖拽幽灵窗。
     pub fn clear_drag_feedback_hud(&mut self) {
         self.active_drag_hud = None;
-        self.active_tear_out_snapshot = None;
         self.close_drag_proxy_ghost_window();
     }
 
@@ -3562,21 +3196,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.tab_hover_timer.reset();
     }
 
-    fn collect_dock_candidate_panes(
-        &self,
-    ) -> Vec<(WindowId, Vec<unbound_widgets::DockCandidatePane>)> {
-        self.registry
-            .iter()
-            .filter_map(|slot| {
-                let panes = slot.context.runtime.dock_candidate_panes();
-                if panes.is_empty() {
-                    None
-                } else {
-                    Some((slot.id, panes.to_vec()))
-                }
-            })
-            .collect()
-    }
 
     fn clamp_drag_proxy_rect(&self, desired: ScreenRect) -> ScreenRect {
         if self
@@ -3767,7 +3386,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if let Some(ctx) = self.registry.get_mut(pooled_id) {
                 ctx.config.visible = false;
                 ctx.release_drag_proxy_snapshot_slot();
-                ctx.runtime.set_cross_window_drag_target(None);
                 ctx.runtime.set_drag_proxy_content(None);
                 ctx.pacer.set_visible(false);
             }
@@ -3786,201 +3404,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// Starts a live cross-window drag routing session owned by `source_window`.
-    pub fn begin_cross_window_drag(
-        &mut self,
-        source_window: WindowId,
-        source: unbound_widgets::DockDragSource,
-        title: impl Into<String>,
-        pointer_local: Vec2,
-        proxy_size: (u32, u32),
-    ) -> Option<CrossWindowDragRoute> {
-        if !self.drag_arbitrator.allows_workspace_docking() {
-            return None;
-        }
-        if self.active_cross_window_drag.is_some() {
-            let _ = self.finish_cross_window_drag(true);
-        }
-        let drag_kind = drag_kind_for_dock_source(source_window, source);
-        if self.drag_arbitrator.try_begin(drag_kind).is_err() {
-            return None;
-        }
-        let mut overlay = unbound_widgets::DockOverlayState::new();
-        overlay.begin_drag(source, pointer_local);
-        let clamped_size = (proxy_size.0.max(1), proxy_size.1.max(1));
-        self.committed_cross_window_drag = None;
-        for slot in self.registry.iter_mut() {
-            slot.context.runtime.set_committed_cross_window_drag(None);
-        }
-        let excluded_window = match source {
-            unbound_widgets::DockDragSource::Shell { .. } => Some(source_window),
-            unbound_widgets::DockDragSource::Tab { .. } => None,
-        };
-        self.active_cross_window_drag = Some(ActiveCrossWindowDrag {
-            source_window,
-            source,
-            title: title.into(),
-            proxy_size: clamped_size,
-            overlay,
-            excluded_window,
-            last_target_window: None,
-            last_route: None,
-            last_update: Instant::now(),
-        });
-        self.step_active_cross_window_drag(source_window, pointer_local, 0.0)
-    }
 
-    /// Routes a pointer movement during an active cross-window drag session, updating target previews and ghost proxy state.
-    pub fn process_cross_window_drag_move(
-        &mut self,
-        source_id: WindowId,
-        source_local_logical: Vec2,
-        dt: f32,
-    ) -> Option<CrossWindowDragRoute> {
-        self.step_active_cross_window_drag(source_id, source_local_logical, dt)
-    }
 
-    fn step_active_cross_window_drag(
-        &mut self,
-        source_id: WindowId,
-        source_local_logical: Vec2,
-        dt: f32,
-    ) -> Option<CrossWindowDragRoute> {
-        let mut active = self.active_cross_window_drag.take()?;
-        if active.source_window != source_id {
-            self.active_cross_window_drag = Some(active);
-            return None;
-        }
-        let window_panes = self.collect_dock_candidate_panes();
-        let route = self.route_cross_window_drag_excluding(
-            source_id,
-            source_local_logical,
-            &mut active.overlay,
-            &window_panes,
-            dt,
-            &active.title,
-            active.excluded_window,
-        );
-        let Some(route) = route else {
-            self.active_cross_window_drag = Some(active);
-            return None;
-        };
 
-        let prev_target = active.last_target_window;
-        if prev_target != route.target_window {
-            if let Some(old_id) = prev_target {
-                if let Some(old_ctx) = self.registry.get_mut(old_id) {
-                    old_ctx.runtime.set_cross_window_drag_target(None);
-                }
-            }
-        }
-
-        if let (Some(target_id), Some(target_local)) =
-            (route.target_window, route.target_local_logical)
-        {
-            let target_state = CrossWindowDragTargetState {
-                source_window: source_id,
-                source: active.source,
-                local_logical: target_local,
-                screen_physical: route.screen_physical,
-                target: route.target.clone(),
-                proxy: route.proxy.clone(),
-                overlay: active.overlay.clone(),
-            };
-            if let Some(target_ctx) = self.registry.get_mut(target_id) {
-                target_ctx
-                    .runtime
-                    .set_cross_window_drag_target(Some(target_state));
-            }
-            let _ = self.wake_window_for_cross_drag(target_id, Instant::now());
-        } else if let Some(old_id) = prev_target {
-            if let Some(old_ctx) = self.registry.get_mut(old_id) {
-                old_ctx.runtime.set_cross_window_drag_target(None);
-            }
-            let _ = self.wake_window_for_cross_drag(old_id, Instant::now());
-        }
-
-        let proxy_rect = crate::compute_drag_proxy_rect(
-            route.screen_physical,
-            active.proxy_size,
-            crate::DEFAULT_DRAG_PROXY_CURSOR_OFFSET,
-        );
-        if route.tear_out {
-            self.sync_drag_proxy_ghost_state_with_purpose(
-                source_id,
-                &active.title,
-                proxy_rect,
-                true,
-                GhostPurpose::TearOutPreview,
-            );
-        } else if self.floating_host.drag_proxy().is_some() {
-            self.sync_drag_proxy_ghost_state_with_purpose(
-                source_id,
-                &active.title,
-                proxy_rect,
-                false,
-                GhostPurpose::DragProxy,
-            );
-        }
-
-        active.last_target_window = route.target_window;
-        active.last_route = Some(route.clone());
-        active.last_update = Instant::now();
-        self.active_cross_window_drag = Some(active);
-        let _ = self.sync_all_window_geometries_to_runtimes_if_dirty();
-        Some(route)
-    }
-
-    /// Finishes or cancels the active cross-window drag session, clearing target previews and closing the ghost proxy.
-    ///
-    /// - `cancelled == false`：保留最后有效的 [`CrossWindowDragRoute`] 并暂存到
-    ///   [`Self::take_committed_cross_window_drag`]，供上层完成权威整窗/标签 Dock 提交；
-    /// - `cancelled == true`：清零暂存提交载荷并返回 `None`。
-    pub fn finish_cross_window_drag(&mut self, cancelled: bool) -> Option<CrossWindowDragRoute> {
-        let active = self.active_cross_window_drag.take()?;
-        let drag_kind = drag_kind_for_dock_source(active.source_window, active.source);
-        let _ = self.drag_arbitrator.end(drag_kind);
-        self.active_drag_hud = None;
-        self.active_tear_out_snapshot = None;
-        if let Some(old_id) = active.last_target_window {
-            if let Some(old_ctx) = self.registry.get_mut(old_id) {
-                old_ctx.runtime.set_cross_window_drag_target(None);
-            }
-        }
-        for slot in self.registry.iter_mut() {
-            slot.context.runtime.set_cross_window_drag_target(None);
-        }
-        self.close_drag_proxy_ghost_window();
-        self.geometries_dirty = true;
-        self.sync_all_window_geometries_to_runtimes();
-        for slot in self.registry.iter_mut() {
-            slot.context.runtime.set_committed_cross_window_drag(None);
-        }
-        if cancelled {
-            self.committed_cross_window_drag = None;
-            None
-        } else {
-            let committed = active.last_route;
-            self.committed_cross_window_drag = committed.clone();
-            if let Some(route) = committed.as_ref() {
-                if let Some(src_ctx) = self.registry.get_mut(active.source_window) {
-                    src_ctx
-                        .runtime
-                        .set_committed_cross_window_drag(Some(route.clone()));
-                }
-                if let Some(target_id) = route.target_window {
-                    if target_id != active.source_window {
-                        if let Some(dst_ctx) = self.registry.get_mut(target_id) {
-                            dst_ctx
-                                .runtime
-                                .set_committed_cross_window_drag(Some(route.clone()));
-                        }
-                    }
-                }
-            }
-            committed
-        }
-    }
 
     /// 统计当前注册表中处于可见状态的 `Standard` 主窗口数量。
     #[must_use]
@@ -4300,13 +3726,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     pub fn close_window(&mut self, id: WindowId) -> bool {
-        if self
-            .active_cross_window_drag
-            .as_ref()
-            .is_some_and(|drag| drag.source_window == id)
-        {
-            let _ = self.finish_cross_window_drag(true);
-        }
         if let Some(mut devtools_surf) = self.devtools_windows.remove(&id) {
             devtools_surf.wait_all_in_flight_and_unbind_preview();
             let dt_wid = devtools_surf.window_id();
@@ -4934,23 +4353,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     if let Some(ctx) = self.registry.get_mut(source_id) {
                         let _ = ctx.deferred_hide.cancel();
                     }
-                }
-                WindowCommand::BeginCrossWindowDrag {
-                    source,
-                    title,
-                    pointer_local,
-                    proxy_size,
-                } => {
-                    let _ = self.begin_cross_window_drag(
-                        source_id,
-                        source,
-                        title,
-                        pointer_local,
-                        proxy_size,
-                    );
-                }
-                WindowCommand::EndCrossWindowDrag { cancelled } => {
-                    let _ = self.finish_cross_window_drag(cancelled);
                 }
                 WindowCommand::SyncDragProxyGhost {
                     title,
@@ -5778,9 +5180,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     | WindowCommand::SetWindowFullscreen { .. }) => {
                         deferred_floating.push(other);
                     }
-                    other @ (WindowCommand::BeginCrossWindowDrag { .. }
-                    | WindowCommand::EndCrossWindowDrag { .. }
-                    | WindowCommand::SyncDragProxyGhost { .. }
+                    other @ (WindowCommand::SyncDragProxyGhost { .. }
                     | WindowCommand::SyncDragProxyComposite { .. }
                     | WindowCommand::CloseDragProxyGhost
                     | WindowCommand::SetTargetOuterPosition { .. }
@@ -5813,10 +5213,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if let Some(outcome) = outbound_drag_outcome {
             // Atomically clean up cross-window drag & hide the pooled drag proxy on exit/cancel
             // so moving back into the source window never freezes or leaves double-shadows.
-            let cancelled = matches!(outcome, OutboundFileDragOutcome::Cancelled);
-            if self.active_cross_window_drag.is_some() {
-                let _ = self.finish_cross_window_drag(cancelled);
-            }
+            let _ = outcome;
             self.close_drag_proxy_ghost_window();
             self.active_drag_hud = None;
             self.active_drag_composite = None;
@@ -5922,18 +5319,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         for cmd in deferred_cross_drag {
             match cmd {
-                WindowCommand::BeginCrossWindowDrag {
-                    source,
-                    title,
-                    pointer_local,
-                    proxy_size,
-                } => {
-                    let _ =
-                        self.begin_cross_window_drag(id, source, title, pointer_local, proxy_size);
-                }
-                WindowCommand::EndCrossWindowDrag { cancelled } => {
-                    let _ = self.finish_cross_window_drag(cancelled);
-                }
                 WindowCommand::SyncDragProxyGhost {
                     title,
                     screen_rect,
@@ -6856,11 +6241,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         let close_snapshot = matches!(event, PlatformEvent::CloseRequested)
             .then(|| (self.visible_window_count(), self.has_live_tray()));
-        let host_drag_active = self.is_drag_proxy_active()
-            || self
-                .active_cross_window_drag
-                .as_ref()
-                .is_some_and(|drag| drag.source_window == id);
+        let host_drag_active = self.is_drag_proxy_active();
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
@@ -7241,23 +6622,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             self.geometries_dirty = true;
             self.sync_all_window_geometries_to_runtimes();
         }
-        if let Some(local_pos) = drag_move_local {
-            if let Some(dt) = self.active_cross_window_drag.as_ref().and_then(|drag| {
-                (drag.source_window == id)
-                    .then(|| drag.last_update.elapsed().as_secs_f32().clamp(0.0, 0.1))
-            }) {
-                let _ = self.step_active_cross_window_drag(id, local_pos, dt);
-            }
-        }
-        if let Some(cancelled) = drag_finish_cancelled {
-            if self
-                .active_cross_window_drag
-                .as_ref()
-                .is_some_and(|drag| drag.source_window == id)
-            {
-                let _ = self.finish_cross_window_drag(cancelled);
-            }
-        }
+        let _ = (drag_move_local, drag_finish_cancelled);
         if let Some(visible) = visibility_changed {
             self.registry.set_visible(id, visible);
         }
@@ -8234,7 +7599,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             crate::window_runner::sync_caption_hit_contract(&ctx.runtime, metrics, os_scale);
         }
 
-        let pointer_local = ctx.pointer;
         let keep_animating = !hid_deferred_window
             && (ctx.runtime.context().is_scale_osd_animating()
                 || report.dirty.needs_rebuild()
@@ -8261,15 +7625,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             self.geometries_dirty = true;
         }
 
-        if self
-            .active_cross_window_drag
-            .as_ref()
-            .is_some_and(|drag| drag.source_window == id)
-        {
-            let _ = self.step_active_cross_window_drag(id, pointer_local, dt);
-        } else {
-            let _ = self.sync_all_window_geometries_to_runtimes_if_dirty();
-        }
+        let _ = self.sync_all_window_geometries_to_runtimes_if_dirty();
         self.flush_floating_live_sync(id, window);
 
         if self.drain_window_commands_live(id, state, window) == Flow::Exit {
@@ -9310,227 +8666,7 @@ mod tests {
         assert!(wayland.click_through);
     }
 
-    #[test]
-    fn cross_window_drag_maps_coordinates_routes_target_and_handles_tear_out() {
-        struct EmptyApp;
-        impl Application for EmptyApp {
-            type State = ();
-            fn init(&mut self, _ctx: &mut crate::AppContext) {}
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: crate::AppEvent,
-                _ctx: &mut crate::AppContext,
-            ) -> crate::EventOutcome {
-                crate::EventOutcome::default()
-            }
-            fn view(&mut self, _state: &Self::State, _view: &mut crate::ViewBuilder<'_>) {}
-        }
 
-        let primary_cfg = WindowConfig {
-            title: "Primary".to_owned(),
-            width: 400,
-            height: 300,
-            ..WindowConfig::default()
-        };
-        let secondary_cfg = WindowConfig {
-            title: "Secondary".to_owned(),
-            width: 400,
-            height: 300,
-            ..WindowConfig::default()
-        };
-        let mut coord =
-            MultiWindowCoordinator::new(primary_cfg.clone(), |_: WindowId, _: &WindowConfig| {
-                EmptyApp
-            });
-
-        let win_a = WindowId(1);
-        let win_b = WindowId(2);
-        coord.register_headless_window(win_a, primary_cfg);
-        coord.register_headless_window(win_b, secondary_cfg);
-
-        // 窗口 A 位于 (0, 0) 1x 缩放；窗口 B 位于 (500, 100) 2x 缩放。
-        assert!(coord.set_window_screen_origin(win_a, (0, 0)));
-        assert!(coord.set_window_screen_origin(win_b, (500, 100)));
-        assert!(coord.set_window_os_scale(win_b, 2.0));
-
-        // 统一透传减弱动画策略到全部窗口。
-        coord.set_motion_policy_all(unbound_anim::MotionPolicy::reduced());
-        assert!(
-            coord
-                .registry()
-                .get(win_a)
-                .unwrap()
-                .runtime
-                .motion_policy()
-                .reduced_motion
-        );
-        assert!(
-            coord
-                .registry()
-                .get(win_b)
-                .unwrap()
-                .runtime
-                .motion_policy()
-                .reduced_motion
-        );
-
-        let pane_b = unbound_widgets::DockCandidatePane::new(
-            20,
-            unbound_math::Rect::new(0.0, 0.0, 200.0, 150.0),
-        );
-        let window_panes = vec![(win_b, vec![pane_b])];
-
-        let mut overlay = unbound_widgets::DockOverlayState::new();
-        overlay.begin_drag(
-            unbound_widgets::DockDragSource::Tab {
-                window_id: win_a.0,
-                pane_id: 10,
-                tab_id: 1,
-            },
-            Vec2::new(50.0, 50.0),
-        );
-
-        // 从窗口 A 拖到相对 A 的 (700, 250) -> 屏幕物理 (700, 250) -> 落在窗口 B 内 (100, 75) 逻辑坐标。
-        let route = coord
-            .route_cross_window_drag(
-                win_a,
-                Vec2::new(700.0, 250.0),
-                &mut overlay,
-                &window_panes,
-                1.0 / 120.0,
-                "Inspector",
-            )
-            .expect("route");
-        assert_eq!(route.target_window, Some(win_b));
-        assert_eq!(route.target_local_logical, Some(Vec2::new(100.0, 75.0)));
-        assert!(!route.tear_out);
-        assert!(route.target.is_some());
-        assert_eq!(
-            route.target.as_ref().unwrap().kind,
-            unbound_widgets::DockDropKind::Center
-        );
-        // 减弱动画模式下单步即刻收敛到 1.0，零中间帧闪烁。
-        assert_eq!(overlay.preview_opacity(), 1.0);
-        assert!(!route.proxy.as_ref().unwrap().detached);
-
-        // 拖到两窗之外的自由空间 (450, 50) -> 进入 TearOut，无宿主预览框，代理标记 detached。
-        let tear = coord
-            .route_cross_window_drag(
-                win_a,
-                Vec2::new(450.0, 50.0),
-                &mut overlay,
-                &window_panes,
-                1.0 / 120.0,
-                "Inspector",
-            )
-            .expect("tear out route");
-        assert_eq!(tear.target_window, None);
-        assert!(tear.tear_out);
-        assert!(tear.target.is_none());
-        assert!(tear.proxy.as_ref().unwrap().detached);
-    }
-
-    #[test]
-    fn view_builder_docking_overlay_is_non_interactive_and_preserves_focus() {
-        struct OverlayTestApp {
-            overlay: unbound_widgets::DockOverlayState,
-        }
-        impl Application for OverlayTestApp {
-            type State = bool;
-
-            fn init(&mut self, _ctx: &mut crate::AppContext) -> Self::State {
-                true
-            }
-
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: crate::AppEvent,
-                _ctx: &mut crate::AppContext,
-            ) -> crate::EventOutcome {
-                crate::EventOutcome::default()
-            }
-
-            fn view(&mut self, _state: &Self::State, ui: &mut crate::ViewBuilder<'_>) {
-                // 确认 ViewContext 已透传 AppContext 的 MotionPolicy。
-                assert!(ui.ctx.motion_policy.reduced_motion);
-                ui.docking_overlay(
-                    9001,
-                    &self.overlay,
-                    unbound_widgets::DockOverlayTokens::standard(),
-                );
-            }
-        }
-
-        // 1. 区域悬停（Center）在无预览实时停靠模式下不再发射半透明预览框。
-        let win = unbound_widgets::DockCandidateWindow::new(
-            1,
-            unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
-            vec![
-                unbound_widgets::DockCandidatePane::new(
-                    10,
-                    unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
-                )
-                .with_tab_rects(vec![
-                    unbound_math::Rect::new(0.0, 0.0, 120.0, 32.0),
-                    unbound_math::Rect::new(120.0, 0.0, 120.0, 32.0),
-                ]),
-            ],
-        );
-        let mut overlay = unbound_widgets::DockOverlayState::new();
-        overlay.begin_drag(
-            unbound_widgets::DockDragSource::Tab {
-                window_id: 2,
-                pane_id: 99,
-                tab_id: 5,
-            },
-            Vec2::new(200.0, 150.0),
-        );
-        overlay.update(
-            Vec2::new(200.0, 150.0),
-            std::slice::from_ref(&win),
-            1.0 / 120.0,
-            unbound_anim::MotionPolicy::reduced(),
-        );
-
-        let mut rt = AppRuntime::new(OverlayTestApp { overlay }, Vec2::new(400.0, 300.0));
-        rt.set_reduced_motion(true);
-        let _ = rt.frame(1.0 / 60.0);
-        assert!(rt.scene().primitives.is_empty());
-        assert_eq!(rt.focus().focused(), None);
-        assert!(rt.scene().regions.is_empty());
-        assert!(rt.overlays().stack().is_empty());
-
-        // 2. 标签栏内 Reorder 仅发射 2px 主题色插入线，且同样不抢占焦点、点击穿透。
-        let mut reorder_overlay = unbound_widgets::DockOverlayState::new();
-        reorder_overlay.begin_drag(
-            unbound_widgets::DockDragSource::Tab {
-                window_id: 2,
-                pane_id: 99,
-                tab_id: 5,
-            },
-            Vec2::new(120.0, 14.0),
-        );
-        reorder_overlay.update(
-            Vec2::new(120.0, 14.0),
-            &[win],
-            1.0 / 120.0,
-            unbound_anim::MotionPolicy::reduced(),
-        );
-        let mut reorder_rt = AppRuntime::new(
-            OverlayTestApp {
-                overlay: reorder_overlay,
-            },
-            Vec2::new(400.0, 300.0),
-        );
-        reorder_rt.set_reduced_motion(true);
-        let _ = reorder_rt.frame(1.0 / 60.0);
-        assert_eq!(reorder_rt.scene().primitives.len(), 1);
-        assert_eq!(reorder_rt.focus().focused(), None);
-        assert!(reorder_rt.scene().regions.is_empty());
-        assert!(reorder_rt.overlays().stack().is_empty());
-    }
 
     #[test]
     fn hit_test_screen_window_short_circuits_on_external_occlusion_and_desktop_blank() {
@@ -9722,260 +8858,7 @@ mod tests {
         assert_eq!(rt_a.context().window_at_screen_pos(200, 150), Some(win_a));
     }
 
-    #[test]
-    fn live_cross_window_drag_routes_target_and_clears_previous_preview_on_leave() {
-        let cfg_a = WindowConfig {
-            title: "Main".to_owned(),
-            width: 400,
-            height: 300,
-            position: WindowPosition::Physical { x: 0, y: 0 },
-            ..WindowConfig::default()
-        };
-        let cfg_b = WindowConfig {
-            title: "Target B".to_owned(),
-            width: 400,
-            height: 300,
-            position: WindowPosition::Physical { x: 500, y: 0 },
-            ..WindowConfig::default()
-        };
-        let cfg_c = WindowConfig {
-            title: "Target C".to_owned(),
-            width: 400,
-            height: 300,
-            position: WindowPosition::Physical { x: 1000, y: 0 },
-            ..WindowConfig::default()
-        };
-        let mut coord =
-            MultiWindowCoordinator::new(cfg_a.clone(), |id: WindowId, _: &WindowConfig| {
-                TaggedApp {
-                    window_id: id,
-                    events: Vec::new(),
-                }
-            });
-        coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
 
-        let win_a = WindowId(1);
-        let win_b = WindowId(2);
-        let win_c = WindowId(3);
-        coord.register_headless_window(win_a, cfg_a);
-        coord.register_headless_window(win_b, cfg_b);
-        coord.register_headless_window(win_c, cfg_c);
-        coord.set_motion_policy_all(unbound_anim::MotionPolicy::reduced());
-
-        coord
-            .registry_mut()
-            .get_mut(win_b)
-            .unwrap()
-            .runtime
-            .set_dock_candidate_panes(vec![unbound_widgets::DockCandidatePane::new(
-                20,
-                unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
-            )]);
-        coord
-            .registry_mut()
-            .get_mut(win_c)
-            .unwrap()
-            .runtime
-            .set_dock_candidate_panes(vec![unbound_widgets::DockCandidatePane::new(
-                30,
-                unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
-            )]);
-
-        let source = unbound_widgets::DockDragSource::Tab {
-            window_id: win_a.0,
-            pane_id: 10,
-            tab_id: 7,
-        };
-        coord
-            .registry_mut()
-            .get_mut(win_a)
-            .unwrap()
-            .runtime
-            .begin_cross_window_drag(source, "Scene Graph", Vec2::new(100.0, 100.0), (196, 44));
-        assert!(coord.route_window_commands(win_a).is_empty());
-
-        // Move pointer into window B -> window B receives live cross-window drag target state.
-        let route_b = coord
-            .process_cross_window_drag_move(win_a, Vec2::new(700.0, 150.0), 1.0 / 60.0)
-            .expect("route into window B");
-        assert_eq!(route_b.target_window, Some(win_b));
-        let target_b = coord
-            .registry()
-            .get(win_b)
-            .unwrap()
-            .runtime
-            .cross_window_drag_target()
-            .expect("window B should hold active drag target preview");
-        assert_eq!(target_b.source_window, win_a);
-        assert_eq!(target_b.local_logical, Vec2::new(200.0, 150.0));
-        assert!(target_b.target.is_some());
-        assert!(
-            coord
-                .registry()
-                .get(win_c)
-                .unwrap()
-                .runtime
-                .cross_window_drag_target()
-                .is_none()
-        );
-
-        // Move pointer into window C -> window B preview is cleared and window C becomes active.
-        let route_c = coord
-            .process_cross_window_drag_move(win_a, Vec2::new(1200.0, 150.0), 1.0 / 60.0)
-            .expect("route into window C");
-        assert_eq!(route_c.target_window, Some(win_c));
-        assert!(
-            coord
-                .registry()
-                .get(win_b)
-                .unwrap()
-                .runtime
-                .cross_window_drag_target()
-                .is_none()
-        );
-        let target_c = coord
-            .registry()
-            .get(win_c)
-            .unwrap()
-            .runtime
-            .cross_window_drag_target()
-            .expect("window C should hold active drag target preview");
-        assert_eq!(target_c.local_logical, Vec2::new(200.0, 150.0));
-        assert!(target_c.target.is_some());
-
-        // Move into free space (TearOut) -> window C preview is cleared.
-        let tear = coord
-            .process_cross_window_drag_move(win_a, Vec2::new(450.0, 150.0), 1.0 / 60.0)
-            .expect("tear out route");
-        assert!(tear.tear_out);
-        assert!(
-            coord
-                .registry()
-                .get(win_c)
-                .unwrap()
-                .runtime
-                .cross_window_drag_target()
-                .is_none()
-        );
-
-        // Finishing drag clears active session cleanly.
-        let _ = coord.finish_cross_window_drag(false);
-        assert!(coord.active_cross_window_drag_route().is_none());
-    }
-
-    #[test]
-    fn tear_out_spawns_tracks_and_auto_closes_drag_proxy_ghost_across_monitors() {
-        let cfg_a = WindowConfig {
-            title: "Main".to_owned(),
-            width: 400,
-            height: 300,
-            position: WindowPosition::Physical { x: 0, y: 0 },
-            ..WindowConfig::default()
-        };
-        let mut coord =
-            MultiWindowCoordinator::new(cfg_a.clone(), |id: WindowId, _: &WindowConfig| {
-                TaggedApp {
-                    window_id: id,
-                    events: Vec::new(),
-                }
-            });
-        coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
-        coord.set_headless_work_areas(vec![
-            MonitorWorkArea {
-                monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
-                work_area: ScreenRect::new(0, 0, 1920, 1040),
-                scale_factor: 1.0,
-                is_primary: true,
-            },
-            MonitorWorkArea {
-                monitor_bounds: ScreenRect::new(-1920, 0, 1920, 1080),
-                work_area: ScreenRect::new(-1920, 0, 1920, 1040),
-                scale_factor: 1.0,
-                is_primary: false,
-            },
-        ]);
-
-        let win_a = WindowId(1);
-        let ghost_id = WindowId(99);
-        coord.register_headless_window(win_a, cfg_a);
-        assert_eq!(coord.focused_window_id(), Some(win_a));
-
-        let source = unbound_widgets::DockDragSource::Tab {
-            window_id: win_a.0,
-            pane_id: 1,
-            tab_id: 2,
-        };
-        let _ = coord.begin_cross_window_drag(
-            win_a,
-            source,
-            "Shader Preview",
-            Vec2::new(50.0, 50.0),
-            (200, 44),
-        );
-        // Inside source window: no tear-out ghost spawned yet.
-        assert!(coord.drag_proxy_ghost().is_none());
-        assert!(coord.take_window_request().is_none());
-
-        // Drag into free space on the left negative-coordinate monitor -> spawns ghost proxy.
-        let tear = coord
-            .process_cross_window_drag_move(win_a, Vec2::new(-500.0, 200.0), 1.0 / 60.0)
-            .expect("tear out route");
-        assert!(tear.tear_out);
-        let ghost_req = coord
-            .take_window_request()
-            .expect("tear out must queue a ghost drag proxy window");
-        assert_eq!(ghost_req.role, WindowRole::Ghost);
-        assert!(ghost_req.floating_policy.no_activate);
-        assert!(ghost_req.floating_policy.click_through);
-        assert!(ghost_req.floating_policy.always_on_top);
-        assert_eq!(
-            ghost_req.position,
-            WindowPosition::Physical { x: -488, y: 212 }
-        );
-
-        // Register the spawned ghost window and verify it binds and preserves main focus.
-        coord.register_headless_floating_window(ghost_id, ghost_req);
-        assert_eq!(coord.focused_window_id(), Some(win_a));
-        assert_eq!(coord.window_generation(ghost_id), Some(1));
-        assert_eq!(
-            coord.drag_proxy_ghost().and_then(|p| p.window_id),
-            Some(ghost_id)
-        );
-        assert_eq!(coord.window_visible(ghost_id), Some(true));
-
-        // Follow cursor smoothly across negative-coordinate screen without recreating the window.
-        let _ = coord.process_cross_window_drag_move(win_a, Vec2::new(-800.0, 320.0), 1.0 / 60.0);
-        assert_eq!(coord.window_generation(ghost_id), Some(1));
-        assert_eq!(
-            coord.outer_bounds(ghost_id),
-            Some(ScreenRect::new(-788, 332, 200, 44))
-        );
-        assert_eq!(coord.window_visible(ghost_id), Some(true));
-
-        // Returning over window A hides the ghost proxy without destroying it.
-        let back_in = coord
-            .process_cross_window_drag_move(win_a, Vec2::new(150.0, 120.0), 1.0 / 60.0)
-            .expect("back inside window A");
-        assert!(!back_in.tear_out);
-        assert_eq!(back_in.target_window, Some(win_a));
-        assert_eq!(coord.window_visible(ghost_id), Some(false));
-        assert_eq!(coord.window_generation(ghost_id), Some(1));
-
-        // Ending/cancelling the drag automatically closes the ghost proxy window.
-        coord
-            .registry_mut()
-            .get_mut(win_a)
-            .unwrap()
-            .runtime
-            .end_cross_window_drag(true);
-        let _ = coord.route_window_commands(win_a);
-        assert!(coord.drag_proxy_ghost().is_none());
-        assert_eq!(coord.pooled_drag_proxy_window_id(), Some(ghost_id));
-        assert_eq!(coord.window_visible(ghost_id), Some(false));
-        assert!(!coord.registry().get(ghost_id).unwrap().config.visible);
-        assert!(!coord.take_window_close_requests().contains(&ghost_id));
-        assert_eq!(coord.focused_window_id(), Some(win_a));
-    }
 
     #[test]
     fn standard_window_runtime_always_on_top_toggle_and_wayland_degradation() {
@@ -10593,7 +9476,7 @@ mod tests {
             .with_title("Tear Out Preview")
             .with_size(400, 260)
             .at_physical(100, 120)
-            .ghost_with_purpose(GhostPurpose::TearOutPreview);
+            .ghost_with_purpose(GhostPurpose::Custom(99));
         tear_cfg.visible = false;
         coord.register_headless_window(tear_id, tear_cfg);
 
@@ -10620,14 +9503,14 @@ mod tests {
         assert_eq!(coord.window_visible(custom_id), Some(true));
         assert_eq!(
             coord.ghost_purpose(tear_id),
-            Some(GhostPurpose::TearOutPreview)
+            Some(GhostPurpose::Custom(99))
         );
         assert_eq!(
             coord.ghost_purpose(custom_id),
             Some(GhostPurpose::Custom(7))
         );
         assert_eq!(
-            coord.ghosts_by_purpose(GhostPurpose::TearOutPreview),
+            coord.ghosts_by_purpose(GhostPurpose::Custom(99)),
             vec![tear_id]
         );
         assert_eq!(
@@ -10774,7 +9657,7 @@ mod tests {
         let tear_preview_cfg = WindowConfig::default()
             .ghost()
             .with_title("Tear Out Preview")
-            .with_ghost_purpose(GhostPurpose::TearOutPreview)
+            .with_ghost_purpose(GhostPurpose::Custom(99))
             .with_launch_token(tear_preview_token);
         coord.queue_window(tear_preview_cfg);
 
@@ -10798,7 +9681,7 @@ mod tests {
             .expect("custom ghost request should be queued");
         assert_eq!(req_drag.ghost_purpose, Some(GhostPurpose::DragProxy));
         assert_eq!(req_drag.launch_token, Some(drag_proxy_token));
-        assert_eq!(req_tear.ghost_purpose, Some(GhostPurpose::TearOutPreview));
+        assert_eq!(req_tear.ghost_purpose, Some(GhostPurpose::Custom(99)));
         assert_eq!(req_tear.launch_token, Some(tear_preview_token));
         assert_eq!(req_custom.ghost_purpose, Some(GhostPurpose::Custom(77)));
         assert_eq!(req_custom.launch_token, Some(custom_token));
@@ -10838,7 +9721,7 @@ mod tests {
         );
         assert_eq!(
             coord.registry().get(tear_id).unwrap().config.ghost_purpose,
-            Some(GhostPurpose::TearOutPreview)
+            Some(GhostPurpose::Custom(99))
         );
         assert_eq!(
             coord.registry().get(drag_id).unwrap().config.ghost_purpose,
@@ -10869,25 +9752,25 @@ mod tests {
             GhostPurpose::DragProxy,
         );
 
-        // 在尚处 pending_windows 期间再次更新标题、用途为 TearOutPreview 与新几何。
+        // 在尚处 pending_windows 期间再次更新 DragProxy 标题与新几何。
         let pending_rect = ScreenRect::new(260, 180, 260, 56);
         coord.sync_drag_proxy_ghost_state_with_purpose(
             main_id,
             "Detached Pane Preview",
             pending_rect,
             true,
-            GhostPurpose::TearOutPreview,
+            GhostPurpose::DragProxy,
         );
         let state = coord.drag_proxy_ghost().expect("drag proxy state exists");
         assert_eq!(state.title, "Detached Pane Preview");
-        assert_eq!(state.purpose, GhostPurpose::TearOutPreview);
+        assert_eq!(state.purpose, GhostPurpose::DragProxy);
         assert_eq!(state.outer_rect, pending_rect);
 
         let req_cfg = coord
             .take_window_request()
             .expect("pending drag proxy config");
         assert_eq!(req_cfg.title, "Detached Pane Preview");
-        assert_eq!(req_cfg.ghost_purpose, Some(GhostPurpose::TearOutPreview));
+        assert_eq!(req_cfg.ghost_purpose, Some(GhostPurpose::DragProxy));
         assert_eq!(req_cfg.width, 260);
         assert_eq!(req_cfg.height, 56);
         assert_eq!(
@@ -10958,7 +9841,7 @@ mod tests {
             WindowConfig::default()
                 .ghost()
                 .with_title("Ghost B")
-                .with_ghost_purpose(GhostPurpose::TearOutPreview)
+                .with_ghost_purpose(GhostPurpose::Custom(99))
                 .with_launch_token(tok_b),
         );
         coord.queue_window(
@@ -10994,7 +9877,7 @@ mod tests {
             .expect("token B must match created config");
 
         assert_eq!(matched_a.ghost_purpose, Some(GhostPurpose::DragProxy));
-        assert_eq!(matched_b.ghost_purpose, Some(GhostPurpose::TearOutPreview));
+        assert_eq!(matched_b.ghost_purpose, Some(GhostPurpose::Custom(99)));
         assert_eq!(matched_c.ghost_purpose, Some(GhostPurpose::Custom(505)));
         assert!(coord.take_created_config_by_token(tok_a).is_none());
         assert_eq!(
@@ -11052,131 +9935,6 @@ mod tests {
         assert!(coord.drain_deferred_window_closes().is_empty());
     }
 
-    #[test]
-    fn coordinator_enforces_drag_arbitration_hud_sync_and_tab_hover_timer() {
-        let primary_cfg = WindowConfig::default().with_title("Main");
-        let mut coord =
-            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
-                TaggedApp {
-                    window_id: id,
-                    events: Vec::new(),
-                }
-            });
-        let main_id = WindowId(1);
-        coord.register_headless_window(main_id, primary_cfg);
-        coord.set_headless_work_areas(vec![MonitorWorkArea {
-            monitor_bounds: ScreenRect::new(0, 0, 1920, 1080),
-            work_area: ScreenRect::new(0, 0, 1920, 1080),
-            scale_factor: 1.0,
-            is_primary: true,
-        }]);
-
-        // 1. 数据拖拽激活期间：允许文件投放区、强制屏蔽工作区跨窗停靠。
-        let data_drag = unbound_workspace::ActiveDragKind::DataDrag {
-            source_window: Some(unbound_workspace::WindowId::new(1)),
-            is_external: false,
-        };
-        assert_eq!(coord.try_begin_drag_session(data_drag), Ok(()));
-        assert!(coord.allows_file_drop_zone());
-        assert!(!coord.allows_workspace_docking());
-        assert!(
-            coord
-                .begin_cross_window_drag(
-                    main_id,
-                    unbound_widgets::DockDragSource::Tab {
-                        window_id: 1,
-                        pane_id: 1,
-                        tab_id: 7,
-                    },
-                    "Blocked Tab",
-                    Vec2::new(20.0, 20.0),
-                    (180, 44),
-                )
-                .is_none()
-        );
-
-        // 2. 数据拖拽悬停未激活 Tab 满 500ms 触发切页事件。
-        let hover_target = unbound_workspace::TabHoverTarget {
-            window_id: unbound_workspace::WindowId::new(1),
-            group_id: unbound_workspace::NodeId::new(3),
-            slot_id: unbound_workspace::SlotId::new(9),
-        };
-        assert_eq!(
-            coord.update_drag_tab_hover(Some(hover_target), false, 1000),
-            None
-        );
-        assert_eq!(
-            coord.update_drag_tab_hover(Some(hover_target), false, 1499),
-            None
-        );
-        assert_eq!(
-            coord.update_drag_tab_hover(Some(hover_target), false, 1500),
-            Some(unbound_workspace::TabHoverActivated {
-                window_id: unbound_workspace::WindowId::new(1),
-                group_id: unbound_workspace::NodeId::new(3),
-                slot_id: unbound_workspace::SlotId::new(9),
-            })
-        );
-
-        // 3. 同步统一无焦点反馈胶囊至 GhostPurpose::DragProxy，且角落光标自动翻转不越界。
-        let hud_layout = coord.sync_drag_feedback_hud(
-            main_id,
-            Vec2::new(1910.0, 1070.0),
-            unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
-                effect: unbound_workspace::DropEffect::Move,
-                item_count: 2,
-                target_label: Some("Assets".to_owned()),
-                hold_progress: Some(0.5),
-                reject_reason: None,
-            },
-        );
-        assert_eq!(hud_layout.primary_label, "Move 2 items to Assets");
-        let ghost = coord
-            .drag_proxy_ghost()
-            .expect("DragFeedbackHud sync must drive DragProxy ghost");
-        assert_eq!(ghost.purpose, GhostPurpose::DragProxy);
-        assert_eq!(ghost.title, "Move 2 items to Assets");
-        assert!(ghost.outer_rect.x >= 0);
-        assert!(ghost.outer_rect.x + ghost.outer_rect.width as i32 <= 1920);
-        assert!(ghost.outer_rect.y >= 0);
-        assert!(ghost.outer_rect.y + ghost.outer_rect.height as i32 <= 1080);
-
-        // 4. 结束数据拖拽后开启 Tab 拖拽：强制静默文件投放区，且悬停 Tab 切页计时器静音。
-        assert!(coord.end_drag_session(data_drag));
-        assert!(coord.active_drag_hud().is_none());
-        let route = coord.begin_cross_window_drag(
-            main_id,
-            unbound_widgets::DockDragSource::Tab {
-                window_id: 1,
-                pane_id: 1,
-                tab_id: 7,
-            },
-            "Editor Tab",
-            Vec2::new(40.0, 40.0),
-            (180, 44),
-        );
-        assert!(route.is_some());
-        assert!(!coord.allows_file_drop_zone());
-        assert!(coord.allows_workspace_docking());
-        assert_eq!(
-            coord.update_drag_tab_hover(Some(hover_target), false, 3000),
-            None
-        );
-        assert_eq!(
-            coord.update_drag_tab_hover(Some(hover_target), false, 3600),
-            None
-        );
-
-        // 5. 强制取消复位全部拖拽状态。
-        let cancelled = coord.force_cancel_drag_session();
-        assert!(cancelled.is_workspace_drag());
-        assert_eq!(
-            coord.active_drag_kind(),
-            unbound_workspace::ActiveDragKind::None
-        );
-        assert!(coord.allows_file_drop_zone());
-        assert!(coord.allows_workspace_docking());
-    }
 
     #[test]
     fn multi_window_minimized_occluded_and_visibility_restore_force_full_rebuild() {
@@ -11234,83 +9992,6 @@ mod tests {
         assert!(ctx.runtime.needs_full_rebuild());
     }
 
-    #[test]
-    fn shell_drag_excludes_source_window_and_retains_committed_route_unless_cancelled() {
-        let cfg_a = WindowConfig {
-            title: "WinA".to_owned(),
-            width: 400,
-            height: 300,
-            position: WindowPosition::Physical { x: 0, y: 0 },
-            ..WindowConfig::default()
-        };
-        let cfg_b = WindowConfig {
-            title: "WinB".to_owned(),
-            width: 400,
-            height: 300,
-            position: WindowPosition::Physical { x: 100, y: 0 },
-            ..WindowConfig::default()
-        };
-        let mut coord =
-            MultiWindowCoordinator::new(cfg_a.clone(), |id: WindowId, _: &WindowConfig| {
-                TaggedApp {
-                    window_id: id,
-                    events: Vec::new(),
-                }
-            });
-        let win_a = WindowId(1);
-        let win_b = WindowId(2);
-        coord.register_headless_window(win_a, cfg_a);
-        coord.register_headless_window(win_b, cfg_b);
-        // 显式激活 win_a 使其处于 MRU 顶层，再验证不排除命中 win_a、排除 win_a 后命中 win_b。
-        coord.record_window_activated(win_a);
-
-        // 重叠区域 (200, 100) 若不排除源窗会命中 win_a；排除 win_a 后必须穿透命中 win_b。
-        assert_eq!(
-            coord
-                .hit_test_screen_window(Vec2::new(200.0, 100.0))
-                .map(|(id, _)| id),
-            Some(win_a)
-        );
-        assert_eq!(
-            coord
-                .hit_test_screen_window_excluding(Vec2::new(200.0, 100.0), Some(win_a))
-                .map(|(id, _)| id),
-            Some(win_b)
-        );
-
-        // 发起整窗 Shell 拖拽：即使光标落在 win_a 与 win_b 重叠区，也绝不命中 win_a 自身。
-        let route = coord
-            .begin_cross_window_drag(
-                win_a,
-                unbound_widgets::DockDragSource::Shell { window_id: win_a.0 },
-                "WinA",
-                Vec2::new(200.0, 100.0),
-                (200, 44),
-            )
-            .expect("shell drag route");
-        assert_eq!(route.target_window, Some(win_b));
-        assert!(!route.tear_out);
-
-        // 非取消结束：保留权威提交路由供上层 take_committed_cross_window_drag() 消费。
-        let finished = coord.finish_cross_window_drag(false);
-        assert_eq!(finished.as_ref().and_then(|r| r.target_window), Some(win_b));
-        let committed = coord
-            .take_committed_cross_window_drag()
-            .expect("committed route must be retained");
-        assert_eq!(committed.target_window, Some(win_b));
-        assert!(coord.take_committed_cross_window_drag().is_none());
-
-        // 取消结束：不提交并清零。
-        let _ = coord.begin_cross_window_drag(
-            win_a,
-            unbound_widgets::DockDragSource::Shell { window_id: win_a.0 },
-            "WinA",
-            Vec2::new(200.0, 100.0),
-            (200, 44),
-        );
-        assert!(coord.finish_cross_window_drag(true).is_none());
-        assert!(coord.take_committed_cross_window_drag().is_none());
-    }
 
     #[test]
     fn targeted_standard_window_controls_queue_live_syncs_and_activations() {
@@ -11353,59 +10034,6 @@ mod tests {
         assert!(coord.take_pending_window_activations().is_empty());
     }
 
-    #[test]
-    fn cross_window_drag_move_throttles_geometry_broadcasts_when_unchanged() {
-        let cfg_a = WindowConfig {
-            title: "WinA".to_owned(),
-            width: 400,
-            height: 300,
-            position: WindowPosition::Physical { x: 0, y: 0 },
-            ..WindowConfig::default()
-        };
-        let cfg_b = WindowConfig {
-            title: "WinB".to_owned(),
-            width: 400,
-            height: 300,
-            position: WindowPosition::Physical { x: 500, y: 0 },
-            ..WindowConfig::default()
-        };
-        let mut coord =
-            MultiWindowCoordinator::new(cfg_a.clone(), |id: WindowId, _: &WindowConfig| {
-                TaggedApp {
-                    window_id: id,
-                    events: Vec::new(),
-                }
-            });
-        let win_a = WindowId(1);
-        let win_b = WindowId(2);
-        coord.register_headless_window(win_a, cfg_a);
-        coord.register_headless_window(win_b, cfg_b);
-
-        let _ = coord.begin_cross_window_drag(
-            win_a,
-            unbound_widgets::DockDragSource::Tab {
-                window_id: win_a.0,
-                pane_id: 1,
-                tab_id: 1,
-            },
-            "Tab 1",
-            Vec2::new(600.0, 100.0),
-            (180, 44),
-        );
-        let baseline = coord.geometry_broadcast_count();
-        for step in 0..10 {
-            let _ = coord.process_cross_window_drag_move(
-                win_a,
-                Vec2::new(600.0 + step as f32, 100.0),
-                1.0 / 120.0,
-            );
-        }
-        assert_eq!(
-            coord.geometry_broadcast_count(),
-            baseline,
-            "unchanged window geometries must not rebroadcast on every drag pixel"
-        );
-    }
 
     #[test]
     fn swapchain_recreate_retries_when_driver_extent_lags_or_is_empty() {

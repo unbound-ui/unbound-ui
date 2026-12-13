@@ -58,13 +58,10 @@ pub struct DragPolicy {
     #[serde(default = "default_live_dock_dwell_ms")]
     pub live_dock_dwell_ms: u64,
     /// 副窗停靠悬停驻留确认时长（单位：毫秒，默认 `500`）。
-    pub secondary_dock_dwell_ms: u64,
     /// 副窗停靠驻留期间允许的指针抖动半径（单位：dp，默认 `12.0`）。
-    pub secondary_dock_jitter_dp: f64,
     /// 外部文件拖拽悬停在标签上自动激活该标签的等待时长（单位：毫秒，默认 `500`）。
     pub file_hover_activate_tab_ms: u64,
     /// 是否启用冻结基准树驱动的实时停靠布局预览（默认 `true`）。
-    pub enable_live_layout_preview: bool,
     /// 指针移动超过该距离后自动复位嵌套层级选择（单位：dp，默认 `72.0`）。
     pub level_reset_distance_dp: f64,
 }
@@ -80,10 +77,7 @@ impl Default for DragPolicy {
             edge_zone_min_dp: 48.0,
             edge_zone_max_dp: 120.0,
             live_dock_dwell_ms: default_live_dock_dwell_ms(),
-            secondary_dock_dwell_ms: 500,
-            secondary_dock_jitter_dp: 12.0,
             file_hover_activate_tab_ms: 500,
-            enable_live_layout_preview: true,
             level_reset_distance_dp: 72.0,
         }
     }

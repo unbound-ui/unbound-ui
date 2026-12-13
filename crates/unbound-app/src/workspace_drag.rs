@@ -785,7 +785,6 @@ impl WorkspaceDragCoordinator {
             directive.rect.height.round().max(1.0) as u32,
         );
         coordinator.set_active_drag_hud(directive.hud_spec.clone());
-        coordinator.set_active_tear_out_snapshot(directive.snapshot.clone());
         coordinator.sync_drag_proxy_ghost_state_with_purpose(
             source_window,
             &directive.title,
@@ -1220,7 +1219,6 @@ impl WorkspaceDragCoordinator {
                     window_map.insert(*new_window_id, reused_plat_id);
                     let _ = coordinator.set_target_window_outer_position(reused_plat_id, x, y);
                     let _ = coordinator.set_target_window_visible(reused_plat_id, true);
-                    coordinator.set_cross_window_drag_excluded_window(Some(reused_plat_id));
                     return None;
                 }
                 let token = coordinator.allocate_launch_token();
@@ -1247,7 +1245,6 @@ impl WorkspaceDragCoordinator {
                     let x = window_bounds.x.round() as i32;
                     let y = window_bounds.y.round() as i32;
                     let _ = coordinator.set_target_window_outer_position(plat_id, x, y);
-                    coordinator.set_cross_window_drag_excluded_window(Some(plat_id));
                 }
                 None
             }
@@ -1269,7 +1266,6 @@ impl WorkspaceDragCoordinator {
                     // 基线源窗试停期仅隐藏挂起复用，绝不移出 window_map 或加入延迟关窗队列。
                     let _ = coordinator.set_target_window_visible(plat_id, false);
                 }
-                coordinator.set_cross_window_drag_excluded_window(None);
                 None
             }
             LiveTabDragAction::CommittedInPlace {
@@ -1284,7 +1280,6 @@ impl WorkspaceDragCoordinator {
                 {
                     let _ = coordinator.activate_target_window(plat_id);
                 }
-                coordinator.set_cross_window_drag_excluded_window(None);
                 None
             }
             LiveTabDragAction::CommittedEdgeOrNestDock {
@@ -1298,7 +1293,6 @@ impl WorkspaceDragCoordinator {
                 if let Some(plat_id) = window_map.remove(destroyed_window_id) {
                     let _ = coordinator.schedule_deferred_window_close(plat_id);
                 }
-                coordinator.set_cross_window_drag_excluded_window(None);
                 None
             }
             LiveTabDragAction::RolledBack {
@@ -1319,7 +1313,6 @@ impl WorkspaceDragCoordinator {
                         let _ = coordinator.set_target_window_visible(plat_id, true);
                     }
                 }
-                coordinator.set_cross_window_drag_excluded_window(None);
                 None
             }
             LiveTabDragAction::None | LiveTabDragAction::ReorderedInTabStrip { .. } => None,

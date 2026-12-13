@@ -427,7 +427,6 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::TreeView { .. } => self.emit_tree_view(entry, ctx),
                 WidgetSpec::AddressBar { .. } => self.emit_address_bar(entry, ctx),
                 WidgetSpec::ColumnHeaderBar { .. } => self.emit_column_header_bar(entry, ctx),
-                WidgetSpec::Dock { .. } => self.emit_dock(entry, ctx),
                 WidgetSpec::Minimap { .. } => self.emit_minimap(entry, ctx),
                 WidgetSpec::TooltipShell { .. } => self.emit_tooltip_shell(entry, ctx),
                 WidgetSpec::ContextMenu { .. } => self.emit_context_menu(entry, ctx),

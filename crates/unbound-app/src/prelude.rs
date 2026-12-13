@@ -24,7 +24,7 @@ pub use crate::launch::{
     strip_framework_args,
 };
 pub use crate::multi_window::{
-    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, MultiWindowConfig,
+    BeforeRenderHook, MultiWindowConfig,
     MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
     run_multi_window, run_multi_window_with_config,
 };
@@ -79,6 +79,7 @@ pub use crate::workspace_drag::{
     WatchdogVerdict, WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceDragStartError,
     WorkspaceWindowDescriptor,
 };
+pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::workspace_shell::{
     ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY, WORKSPACE_SHELL_BASE_KEY,
     WorkspaceShellConfig, WorkspaceShellEventOutcome, WorkspaceWindowShell,
@@ -266,7 +267,7 @@ pub use unbound_widgets::{
 pub use unbound_widgets::{
     CONTEXT_MENU_ITEM_HEIGHT, Command, CommandPaletteDesc, CommandPaletteState,
     CommandPaletteTokens, ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService,
-    ContextMenuState, DockNode, DockPane, DockState, DockTab, DockTokens, DockTree, DockZone,
+    ContextMenuState, DockNode, DockPane, DockTab, DockTokens, DockTree, DockZone,
     FixedVirtualList, ImageDesc, ImageSource, MENU_ICON_SIZE, MENU_ITEM_RADIUS, MENU_PANEL_PADDING,
     MENU_QUICK_ACTION_ICON_SIZE, MENU_QUICK_ACTION_LABEL_SIZE, MENU_QUICK_ACTION_MIN_WIDTH,
     MENU_QUICK_BAR_HEIGHT, MENU_SEPARATOR_HEIGHT, MENU_SLIDER_ITEM_HEIGHT, MenuComposer,

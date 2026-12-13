@@ -185,7 +185,7 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
     assert_eq!(harness.window_ids().len(), 2);
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(
@@ -212,7 +212,7 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
     assert_eq!(harness.ghost_purpose(live_plat_id), None);
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(
@@ -581,7 +581,7 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
     );
     assert!(
         harness
-            .ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            .ghosts_by_purpose(GhostPurpose::DragProxy)
             .is_empty()
     );
     assert!(

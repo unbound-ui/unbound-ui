@@ -259,7 +259,7 @@ fn multi_monitor_window_lifecycle_tokens_roles_and_empty_secondary_recycle() {
     // 生成浮岛、TearOutPreview 与 DragProxy 幽灵窗并校验角色与用途路由。
     let island_id = harness.spawn_floating_island("Island", ScreenRect::new(200, 200, 240, 120));
     let tear_out_id = harness.spawn_ghost_window(
-        GhostPurpose::TearOutPreview,
+        GhostPurpose::Custom(77),
         "TearOut",
         ScreenRect::new(500, 220, 320, 200),
     );
@@ -275,11 +275,11 @@ fn multi_monitor_window_lifecycle_tokens_roles_and_empty_secondary_recycle() {
     );
     assert_eq!(
         harness.ghost_purpose(tear_out_id),
-        Some(GhostPurpose::TearOutPreview)
+        Some(GhostPurpose::Custom(77))
     );
     assert_eq!(harness.ghost_purpose(hud_id), Some(GhostPurpose::DragProxy));
     assert_eq!(
-        harness.ghosts_by_purpose(GhostPurpose::TearOutPreview),
+        harness.ghosts_by_purpose(GhostPurpose::Custom(77)),
         vec![tear_out_id]
     );
     assert_eq!(
@@ -857,7 +857,7 @@ mod l3_virtual_desktop {
 
         // 生成覆盖在主窗之上的 TearOutPreview 与 DragProxy 幽灵窗。
         let tear_out_id = harness.spawn_ghost_window(
-            GhostPurpose::TearOutPreview,
+            GhostPurpose::Custom(77),
             "TearOut",
             ScreenRect::new(120, 80, 220, 140),
         );

@@ -864,11 +864,11 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
     use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
     use unbound_gpu::data::{CLIP_NONE, PrimType};
     use unbound_text::TextStyle;
-    use unbound_widgets::{DockState, DockTab, DockTree, DockZone};
+    use unbound_widgets::{DockTab, DockTree, DockZone};
 
     struct DoubleSplitState {
         stage: u8,
-        dock: DockState,
+        dock: DockTree,
         second_group: usize,
     }
 
@@ -884,7 +884,7 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
             ]);
             DoubleSplitState {
                 stage: 0,
-                dock: DockState::new(tree),
+                dock: tree,
                 second_group: 0,
             }
         }
@@ -898,7 +898,7 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
             if let AppEvent::Key { pressed: true, .. } = event {
                 state.stage += 1;
                 if state.stage == 1 {
-                    if let Some(g2) = state.dock.tree.insert(
+                    if let Some(g2) = state.dock.insert(
                         0,
                         DockZone::Right,
                         vec![DockTab::new(2003, "Gamma Split")],
@@ -906,7 +906,7 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
                         state.second_group = g2;
                     }
                 } else if state.stage == 2 {
-                    let _ = state.dock.tree.insert(
+                    let _ = state.dock.insert(
                         state.second_group,
                         DockZone::Bottom,
                         vec![DockTab::new(2004, "Delta Nested")],
@@ -932,7 +932,7 @@ fn l2_consecutive_double_split_reflow_preserves_glyph_uvs_and_clips() {
                     }
                 },
                 |ui| {
-                    ui.dock(30, &state.dock);
+                    ui.text(30, format!("Dock panes: {}", state.dock.layout(unbound_math::Rect::new(0.0, 0.0, 400.0, 480.0)).len()), TextStyle::sized(14.0));
                     if state.stage >= 2 {
                         ui.text(23, "Second Split Content", TextStyle::sized(14.0));
                     }
@@ -1009,11 +1009,11 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
     use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
     use unbound_math::Rect;
     use unbound_text::TextStyle;
-    use unbound_widgets::{DockState, DockTab, DockTree, DockZone};
+    use unbound_widgets::{DockTab, DockTree, DockZone};
 
     struct L3SplitState {
         stage: u8,
-        dock: DockState,
+        dock: DockTree,
         second_group: usize,
     }
 
@@ -1026,7 +1026,7 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
             let tree = DockTree::new(vec![DockTab::new(2001, "Alpha Pane")]);
             L3SplitState {
                 stage: 0,
-                dock: DockState::new(tree),
+                dock: tree,
                 second_group: 0,
             }
         }
@@ -1040,7 +1040,7 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
             if let AppEvent::Key { pressed: true, .. } = event {
                 state.stage += 1;
                 if state.stage == 1 {
-                    if let Some(g2) = state.dock.tree.insert(
+                    if let Some(g2) = state.dock.insert(
                         0,
                         DockZone::Right,
                         vec![DockTab::new(2003, "Beta Split")],
@@ -1048,7 +1048,7 @@ fn l3_consecutive_double_split_reflow_renders_all_panes_cleanly() {
                         state.second_group = g2;
                     }
                 } else if state.stage == 2 {
-                    let _ = state.dock.tree.insert(
+                    let _ = state.dock.insert(
                         state.second_group,
                         DockZone::Bottom,
                         vec![DockTab::new(2004, "Gamma Nested")],

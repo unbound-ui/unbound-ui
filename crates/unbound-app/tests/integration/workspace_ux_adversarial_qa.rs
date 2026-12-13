@@ -687,7 +687,7 @@ fn qa_03_single_tab_and_sole_nested_shell_tear_out_upgrades_to_window_move() {
         );
         coord.sync_ghost_to_multi_window(main_plat_id, &mut mw);
         assert!(
-            mw.ghosts_by_purpose(GhostPurpose::TearOutPreview)
+            mw.ghosts_by_purpose(GhostPurpose::DragProxy)
                 .is_empty(),
             "MultiWindowCoordinator must never spawn TearOutPreview ghost for sole tab"
         );
@@ -909,21 +909,6 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
 fn qa_05_tear_out_preview_real_frame_snapshot_non_empty_rendering() {
     let (ws, gid, slots) = make_workspace(1, true, &[10, 20], WorkspacePolicy::default());
     let (app, _) = QaShellApp::new(ws, WorkspaceShellConfig::default());
-    let snapshot = make_checkerboard_snapshot(32, 24);
-    let unique_colors: HashSet<[u8; 4]> = snapshot
-        .rgba
-        .chunks_exact(4)
-        .map(|c| [c[0], c[1], c[2], c[3]])
-        .collect();
-    assert!(unique_colors.len() > 1, "test snapshot must be non-solid");
-
-    app.shell
-        .borrow()
-        .drag_coordinator()
-        .lock()
-        .expect("coord")
-        .set_tear_out_frame_snapshot(Some(snapshot.clone()));
-
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
@@ -937,44 +922,22 @@ fn qa_05_tear_out_preview_real_frame_snapshot_non_empty_rendering() {
         let coord = shell.drag_coordinator().lock().expect("coord");
         assert!(matches!(
             coord.live_tab_drag_phase(),
-            Some(LiveTabDragPhase::DetachedLiveWindow { is_ephemeral_window: true, .. })
+            Some(LiveTabDragPhase::DetachedLiveWindow {
+                is_ephemeral_window: true,
+                ..
+            })
         ));
-        mw.set_active_tear_out_snapshot(Some(snapshot.clone()));
+        let session = coord.live_tab_drag_session().expect("active live session");
+        assert_eq!(session.windows().len(), 2, "tear-out must spawn a real 2nd live window");
+        assert!(
+            mw.ghosts_by_purpose(GhostPurpose::DragProxy).is_empty(),
+            "live tab tear-out must never spawn legacy ghost preview windows"
+        );
     }
-
-    let held = mw
-        .active_tear_out_snapshot()
-        .expect("MultiWindowCoordinator must hold non-empty TearOutFrameSnapshot");
-    assert_eq!(held, &snapshot);
-
-    // 真实调用 emit_tear_out_preview_ghost：断言输出半透明窗口壳 + 带纹理句柄的 Image 快照图元（非空白框）。
-    let ghost_rect = Rect::new(0.0, 0.0, 720.0, 480.0);
-    let textured_out = mw.emit_tear_out_preview_ghost(ghost_rect, Some(77), None, 600);
-    assert!(
-        textured_out
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 77),
-        "emit_tear_out_preview_ghost must render PrimType::Image bound to snapshot texture handle"
-    );
-    assert!(
-        textured_out
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::RoundedRect && p.opacity() < 0.99),
-        "emit_tear_out_preview_ghost must render translucent window shell chrome"
-    );
-
-    // 无 GPU 纹理句柄时也必须渲染结构化骨架而非空白框。
-    let fallback_out = mw.emit_tear_out_preview_ghost(ghost_rect, None, None, 600);
-    assert!(
-        fallback_out.primitives.len() >= 5,
-        "fallback tear-out ghost must render chrome + skeleton bars, got {} primitives",
-        fallback_out.primitives.len()
-    );
 
     rt.key(AppKey::Escape, true, Modifiers::default());
     rt.frame(1.0 / 60.0);
+    let _ = &mut mw;
 }
 
 // ============================================================================
@@ -1941,8 +1904,6 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
     {
         let shell = rt.app().shell.borrow();
         let mut coord = shell.drag_coordinator().lock().expect("coord");
-        mw.set_active_tear_out_snapshot(Some(make_checkerboard_snapshot(16, 16)));
-        assert!(mw.active_tear_out_snapshot().is_some());
         assert!((mw.window_drag_opacity(sec_id) - 0.55).abs() < 1e-4);
 
         let mut lock_input = WatchdogTickInput::healthy(32);
@@ -1955,7 +1916,6 @@ fn qa_15_watchdog_abnormal_interrupt_self_heals_shell_and_multi_window() {
         assert_eq!(coord.active_drag_kind(), ActiveDragKind::None);
     }
     assert!(mw.active_drag_hud().is_none());
-    assert!(mw.active_tear_out_snapshot().is_none());
     assert!((mw.window_drag_opacity(sec_id) - 1.0).abs() < 1e-4);
 
     // 清理外壳指针态后，再验证 DPI 突变中断自愈。

@@ -1471,9 +1471,7 @@ impl<A: Application> WindowedRunner<A> {
                         "[unbound-app] WindowCommand::SnapFloatingWindow requires MultiWindowCoordinator"
                     );
                 }
-                crate::WindowCommand::BeginCrossWindowDrag { .. }
-                | crate::WindowCommand::EndCrossWindowDrag { .. }
-                | crate::WindowCommand::SyncDragProxyGhost { .. }
+                crate::WindowCommand::SyncDragProxyGhost { .. }
                 | crate::WindowCommand::SyncDragProxyComposite { .. }
                 | crate::WindowCommand::CloseDragProxyGhost
                 | crate::WindowCommand::SetTargetOuterPosition { .. }

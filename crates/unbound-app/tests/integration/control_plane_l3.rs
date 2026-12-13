@@ -519,7 +519,7 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
                 };
                 let _ = harness.open_window(secondary);
                 let _ = harness.spawn_ghost_window(
-                    GhostPurpose::TearOutPreview,
+                    GhostPurpose::Custom(77),
                     "TearOut Ghost",
                     ScreenRect::new(180, 100, 160, 120),
                 );
@@ -623,7 +623,7 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
     let ghost = meta
         .windows
         .iter()
-        .find(|w| w.purpose == "tearOutPreview")
+        .find(|w| w.purpose == "custom(77)")
         .expect("tearOutPreview ghost window metadata");
     assert_eq!(ghost.role, "ghost");
     assert!(ghost.visible);
