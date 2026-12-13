@@ -1418,3 +1418,33 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 **磁盘管线缓存五元组失效键（Pipeline Cache 5-Tuple Key）**：
 磁盘持久化 `VkPipelineCache` 头部绑定的五个正交失效维度：`vendor_id`、`device_id`、`driver_version`、`pipeline_cache_uuid` 与编译期全部内嵌 SPIR-V 着色器的聚合 `spirv_sha256` 指纹；任一维度变化、文件截断或载荷校验失败均触发静默丢弃与安全重建。
 *避免使用*：仅按驱动版本或文件名缓存管线、向驱动直接喂入未经校验的磁盘字节流
+
+## 全链路无障碍架构与语义契约（ADR-0047 / ADR-0087 / ADR-0107）
+
+**完整语义属性集（Extended `A11yNode` Attributes）**：
+`unbound_a11y::A11yNode` 与 `SemanticIntent` 直接承载的原生 WCAG / UIA / AT-SPI 协议属性，覆盖三态开关 `toggled`（`Toggled::False/True/Mixed`）、数值范围 `RangeValue`（`numeric_value` / `min_numeric_value` / `max_numeric_value` / `numeric_value_step`）、实时播报区 `LiveRegion`（`Live::Polite` / `Live::Assertive`）、虚拟列表活动后代 `active_descendant`、集合位置 `pos_in_set` / `size_of_set`、模态对话框标记 `modal`、输入框占位符 `placeholder` 与文本选区 `text_selection`，以及滚动范围 `scroll_x/y`。
+*避免使用*：用 `selected` 或 `value = "mixed"` 模拟复选框/开关三态、在控件层拼装第二套平行无障碍结构体
+
+**帧级增量语义 Diff（Frame-Level Incremental Semantics Diff）**：
+`Semantics` 通过 `begin_frame(root)` → 帧内 `upsert`/`mark_frame_alive` → `end_frame()` 追踪每帧存活节点并自动裁剪失活节点的增量更新机制；仅在节点属性或父子结构实际发生变化时标脏，配合传输层 `wants_update()` 惰性门禁，保证首次激活下发完整树、静止帧零冗余更新、变更帧仅下发最小增量 `TreeUpdate`。
+*避免使用*：每帧调用 `Semantics::reset` 清空整树导致屏幕阅读器频繁全量重刷与播报打断
+
+**出口 DPI 物理像素换算（Export-Time DPI Physical Scaling）**：
+框架内部 `A11yNode::bounds` 统一保持窗口内逻辑像素（与 `UiWorld` / DevTools / 控制面同基准），仅在 `take_accessibility_update(scale_factor, window_title, logical_size)` 跨出 AccessKit 边界时统一乘以 `scale_factor` 换算为窗口物理像素，并回填根 `Role::Window` 节点的标题与窗口物理尺寸。
+*避免使用*：在控件发射期混存屏幕物理像素、让根 `Role::Window` 节点保持 `Rect::ZERO` 或空标题
+
+**入站动作两级回流（Two-Tier Inbound `ActionRequest` Routing）**：
+操作系统辅助技术经 `PlatformApp::accessibility_action` 投递至 `AppRuntime::a11y` 的闭环分派机制：`Focus`/`Blur` 严守 ADR-0087 经由 `FocusManager` 单一真相源仲裁；第一级对内置托管控件（`button_action`/`bind_action`、`checkbox`、`switch_bound`、`slider_bound`、`text_input_bound`、`number_input`、`select_bound`、`settings_expander`）与 `ScrollIntoView` 自动执行状态更新与滚动；第二级将未命中托管控件的自定义节点动作及 `ShowContextMenu` 透传为 `AppEvent::A11y` 交由应用归约。
+*避免使用*：在平台运行器中静默丢弃 `accessibility_action`、绕过 `FocusManager` 直接修改语义树焦点
+
+**声明式语义容器与地标（`container_semantic` / `landmark`）**：
+`ViewBuilder` 提供的内联无障碍容器 API，允许调用方在构造自定义布局容器与页面地标（`Main` / `Navigation` / `Banner` / `Complementary` / `ContentInfo`）时同步绑定 `SemanticIntent`，免去手工维护容器与 `declare_semantics` 双重键同步。
+*避免使用*：为未标注的 `NodeFlags::INTERACTIVE` 容器自动伪造匿名空壳 `Role::Button("")`
+
+**无障碍语义缺口诊断（Missing-Semantics Diagnostics / `A11yGapKind`）**：
+`unbound-devtools` 检查器在发现可见节点声明了 `NodeFlags::INTERACTIVE` 或 `NodeFlags::FOCUSABLE` 却未注册 `A11yNode` 时，在选中详情的 `missing_a11y_reason` 与诊断列表（规则 `a11y_missing_semantics`）中显式标红的防盲区机制；它只提示修复，严禁伪造空壳节点掩盖问题。
+*避免使用*：静默忽略缺失语义节点的交互容器、通过伪造占位节点消除告警
+
+**纯装饰原语白名单与静态覆盖率门禁（`DECORATIVE_PRIMITIVE_MODULES` & `check_a11y_coverage.py`）**：
+在 `crates/unbound-widgets/src/catalog.rs` 登记的 11 个纯视觉/底绘原语模块唯一真相源，配合接入 `.github/workflows/gate.yml` 的 `scripts/check_a11y_coverage.py` 静态门禁，强制校验所有非白名单内置控件模块必须在生产代码中产出 `A11yNode` 且严禁出现空标签交互节点。
+*避免使用*：为纯装饰绘制原语强塞空壳 `Role::Group`、新增内置交互控件而不接入无障碍语义
