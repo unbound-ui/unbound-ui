@@ -20,7 +20,7 @@ use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 use unbound_theme::typography::geometry as theme_geo;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, surface, surface_colored};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
@@ -948,7 +948,7 @@ pub fn emit_settings_card(
         a11y.actions = A11yActions::from_iter([A11yAction::Click, A11yAction::Focus]);
     }
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -958,7 +958,14 @@ pub fn emit_settings_card(
         focus_visual,
         ..Default::default()
     }
-    .with_surface(chrome)
+    .with_surface(chrome);
+    if desc.is_click_enabled && !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
+    }
+    out
 }
 
 /// 整形文本并直接发射 `SettingsCard` 输出。
@@ -1058,20 +1065,22 @@ impl UiWidget for SettingsCardDesc {
         Vec2::new(w, self.intrinsic_height())
     }
 
-    fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled || !self.is_click_enabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
-        match event {
-            WidgetInputEvent::PointerDown { .. } => {
-                state.activate();
-                true
-            }
-            WidgetInputEvent::KeyDown(chord) => {
-                state.handle_key(chord.key, self.is_click_enabled, false)
-            }
-            _ => false,
+        // 键盘 `Enter`/`Space` 统一交由 `ActivationPolicy::Button` 驱动，避免双触发。
+        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
+            state.activate();
+            return WidgetReduceOutcome::consumed();
         }
+        WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(

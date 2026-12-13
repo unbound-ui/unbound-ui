@@ -16,7 +16,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest, Placement,
     TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, place_adaptive_popup,
@@ -1231,8 +1231,14 @@ impl UiWidget for PerfStatusBarItemDesc {
         Vec2::new(width, height)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }))
     }
 
     fn emit_laid_out(

@@ -43,6 +43,8 @@ mod guest_adapter;
 #[cfg(feature = "control-plane")]
 mod headless_launch;
 mod key_scope_action;
+mod keyboard_a11y_gates;
+mod keyboard_p1_28_controls;
 mod layout_runtime;
 mod marquee;
 mod media_transport_controls;

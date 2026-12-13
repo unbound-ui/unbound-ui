@@ -13,7 +13,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::button::{BUTTON_LAYER, ButtonSize, ButtonVariant};
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -715,11 +715,13 @@ pub fn render_toggle_split_button_with_part_states(
     ));
     out.push_focus_node(
         unbound_input::FocusNode::new(unbound_input::FocusId::new(main_node))
-            .with_enabled(!disabled),
+            .with_enabled(!disabled)
+            .with_activation(unbound_input::ActivationPolicy::Button),
     );
     out.push_focus_node(
         unbound_input::FocusNode::new(unbound_input::FocusId::new(arrow_node))
-            .with_enabled(!disabled),
+            .with_enabled(!disabled)
+            .with_activation(unbound_input::ActivationPolicy::Button),
     );
     out.focusable = !disabled;
     out
@@ -745,9 +747,15 @@ impl UiWidget for ToggleSplitButtonDesc {
         self.measure_size(text_ctx)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
         let mut desc = self.clone();
         desc.rect = rect;
@@ -757,25 +765,47 @@ impl UiWidget for ToggleSplitButtonDesc {
             WidgetInputEvent::PointerDown { pos, .. } => {
                 if dropdown_r.contains_point(*pos) {
                     state.toggle_menu();
-                    true
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.menu_open))
                 } else if main_r.contains_point(*pos) {
                     state.toggle();
-                    true
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Toggle(state.checked))
                 } else {
-                    false
+                    WidgetReduceOutcome::ignored()
                 }
             }
             WidgetInputEvent::KeyDown(chord) => {
+                if ctx.is_key_repeat || chord.ctrl || chord.alt || chord.meta {
+                    return WidgetReduceOutcome::ignored();
+                }
                 let key = match chord.key {
                     KeyName::Named("Enter") => Some(ToggleSplitKey::Enter),
-                    KeyName::Named("Space") => Some(ToggleSplitKey::Space),
+                    KeyName::Named("Space") | KeyName::Char(' ') => Some(ToggleSplitKey::Space),
                     KeyName::Named("ArrowDown") => Some(ToggleSplitKey::ArrowDown),
                     KeyName::Named("Escape") => Some(ToggleSplitKey::Escape),
                     _ => None,
                 };
-                key.is_some_and(|k| state.handle_key(ToggleSplitPart::Primary, k))
+                let Some(k) = key else {
+                    return WidgetReduceOutcome::ignored();
+                };
+                let part = if ctx.active_sub_key == Some(toggle_split_dropdown_node(ctx.host_key)) {
+                    ToggleSplitPart::Secondary
+                } else {
+                    ToggleSplitPart::Primary
+                };
+                let prev_checked = state.checked;
+                let prev_open = state.menu_open;
+                if !state.handle_key(part, k) {
+                    return WidgetReduceOutcome::ignored();
+                }
+                if state.checked != prev_checked {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Toggle(state.checked))
+                } else if state.menu_open != prev_open {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.menu_open))
+                } else {
+                    WidgetReduceOutcome::consumed()
+                }
             }
-            _ => false,
+            _ => WidgetReduceOutcome::ignored(),
         }
     }
 
@@ -1032,8 +1062,8 @@ mod tests {
             click_count: 1,
             shift: false,
         };
-        assert!(!disabled_desc.reduce(&mut state, rect, &main_click));
-        assert!(!disabled_desc.reduce(&mut state, rect, &drop_click));
+        assert!(!disabled_desc.reduce(&mut state, rect, &main_click, &crate::WidgetReduceCtx::default()).consumed);
+        assert!(!disabled_desc.reduce(&mut state, rect, &drop_click, &crate::WidgetReduceCtx::default()).consumed);
         assert!(!state.checked);
         assert!(!state.menu_open);
 

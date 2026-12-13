@@ -463,7 +463,7 @@ pub fn emit_copy_button(
             .with_cursor(CursorKind::Pointer)
     });
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -471,7 +471,14 @@ pub fn emit_copy_button(
         focusable: !state.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if !state.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }
 
 /// 只读可选中复制输入框状态机（支持选区复制与内嵌复制按钮反馈，禁止内容写入）。

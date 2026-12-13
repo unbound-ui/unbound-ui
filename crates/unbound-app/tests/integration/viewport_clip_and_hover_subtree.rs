@@ -219,7 +219,10 @@ impl Application for HoverSubtreeApp {
                     RawNodeDesc::container()
                         .width(Dim::px(120.0))
                         .height(Dim::px(36.0)),
-                    WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "Toolbar")),
+                    WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(
+                        Rect::ZERO,
+                        "Toolbar",
+                    ))),
                 );
             });
 
@@ -240,7 +243,10 @@ impl Application for HoverSubtreeApp {
                         RawNodeDesc::container()
                             .width(Dim::px(120.0))
                             .height(Dim::px(40.0)),
-                        WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "Card")),
+                        WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(
+                            Rect::ZERO,
+                            "Card",
+                        ))),
                     );
                 });
 
@@ -255,7 +261,10 @@ impl Application for HoverSubtreeApp {
                         RawNodeDesc::container()
                             .width(Dim::px(120.0))
                             .height(Dim::px(36.0)),
-                        WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "Floating")),
+                        WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(
+                            Rect::ZERO,
+                            "Floating",
+                        ))),
                     );
                 });
             });

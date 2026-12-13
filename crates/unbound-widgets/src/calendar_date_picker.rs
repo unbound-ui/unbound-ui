@@ -18,7 +18,7 @@ use crate::date_picker::{
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
-    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput,
 };
 
 /// 标准高度。对齐 WinUI `TextControlThemeMinHeight = 32`。
@@ -323,36 +323,45 @@ impl UiWidget for CalendarDatePickerDesc {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        if self.disabled {
-            return false;
-        }
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                let mut desc = self.clone();
-                desc.rect = rect;
-                if state.open && desc.panel_rect().contains_point(*pos) {
-                    let cal_desc = DatePickerDesc::new(desc.panel_rect()).disabled(desc.disabled);
-                    if state.calendar.handle_click(&cal_desc, *pos) {
-                        if state.calendar.selected != state.date {
-                            state.date = state.calendar.selected;
-                            state.open = false;
-                        }
-                        return true;
-                    }
-                    return false;
-                }
-                if desc.icon_rect().contains_point(*pos) || desc.rect.contains_point(*pos) {
-                    state.toggle();
-                    true
-                } else {
-                    false
-                }
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
             }
-            WidgetInputEvent::Wheel { delta } if state.open => state.calendar.handle_wheel(delta.y),
-            WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
-            _ => false,
-        }
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let mut desc = self.clone();
+                    desc.rect = rect;
+                    if state.open && desc.panel_rect().contains_point(*pos) {
+                        let cal_desc = DatePickerDesc::new(desc.panel_rect()).disabled(desc.disabled);
+                        if state.calendar.handle_click(&cal_desc, *pos) {
+                            if state.calendar.selected != state.date {
+                                state.date = state.calendar.selected;
+                                state.open = false;
+                            }
+                            return WidgetReduceOutcome::consumed();
+                        }
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    if desc.icon_rect().contains_point(*pos) || desc.rect.contains_point(*pos) {
+                        state.toggle();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                WidgetInputEvent::Wheel { delta } if state.open => state.calendar.handle_wheel(delta.y),
+                WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -804,8 +813,8 @@ mod tests {
                 pos: d.icon_rect().center(),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(opened);
         assert!(state.open);
         assert_eq!(
@@ -825,8 +834,8 @@ mod tests {
                 pos: cal_desc.next_rect().center(),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(paged);
         assert!(state.open);
         assert_eq!(
@@ -844,8 +853,8 @@ mod tests {
                 pos: cal_desc.next_rect().center(),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(paged_again);
         assert!(state.open);
         assert_eq!(
@@ -864,8 +873,8 @@ mod tests {
                 pos: cal_desc.header_title_rect().center(),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(drilled);
         assert!(state.open);
         assert_eq!(state.calendar.display_mode, CalendarDisplayMode::Year);

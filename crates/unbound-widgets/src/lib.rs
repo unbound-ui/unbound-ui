@@ -1178,9 +1178,10 @@ pub use containers::{
     WrapDesc, emit_border, emit_card, emit_stack,
 };
 pub use context_menu::{
-    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService, ContextMenuState,
-    MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock, MenuHorizontalDirection,
-    MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken, compose_contributions,
+    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuKeyAction, ContextMenuService,
+    ContextMenuState, MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock,
+    MenuHorizontalDirection, MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken,
+    compose_contributions,
 };
 pub use curve_editor::{
     CurveEditorDesc, CurveEditorState, CurveHandle, GradientEditorState, GradientStop,
@@ -1218,7 +1219,10 @@ pub use drawer::{
     DRAWER_BLUR, DRAWER_RADIUS, DrawerDesc, DrawerOutput, DrawerSide, DrawerState, drawer_rect,
     emit_drawer,
 };
-pub use ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetTickOutcome};
+pub use ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome, WidgetTickOutcome,
+};
 pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
 pub use form::{
     FORM_FIELD_GAP, FORM_INPUT_HEIGHT, FORM_LABEL_GAP, FORM_LINE, FORM_MESSAGE_GAP, FormDesc,
@@ -1591,7 +1595,9 @@ pub use path_picker::{
     evaluate_path_status, normalize_path_input, resolve_path_picker_compact, validate_path,
 };
 pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
-pub use radio_buttons::{RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper};
+pub use radio_buttons::{
+    RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper, reduce_radio_buttons_key,
+};
 pub use relative_panel::{
     RelativeAnchor, RelativeChild, RelativePanelDesc, emit_relative_panel,
     emit_relative_panel_with_shaper, solve_relative_children,
@@ -1646,11 +1652,11 @@ pub use custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, ViewportId,
     clamp_render_scale, compute_viewport_physical_extent, emit_custom_viewport,
 };
-pub use grid_view::{GridViewDesc, emit_grid_view};
+pub use grid_view::{GridViewDesc, emit_grid_view, reduce_grid_view_key};
 pub use headered_content::{HeaderedContentDesc, emit_headered_content};
 pub use image_cropper::{ImageCropperDesc, emit_image_cropper};
 pub use items_view::{ItemsLayout, ItemsViewDesc, emit_items_view};
-pub use list_box::{ListBoxDesc, emit_list_box};
+pub use list_box::{ListBoxDesc, emit_list_box, reduce_list_box_key};
 pub use orbit_view::{OrbitViewDesc, emit_orbit_view};
 pub use pixel_inspector::{
     PixelInspectorDesc, PixelSample, emit_pixel_inspector, emit_pixel_inspector_with_shaper,
@@ -3375,12 +3381,23 @@ impl SceneCollector {
         self.focus_tree.push_node(node);
     }
 
-    /// 回放一组声明式 [`FocusEmit`] 指令，并自动兜底闭合未配对的局部作用域以防止污染后续兄弟节点。
-    fn replay_focus_emits(&mut self, emits: impl IntoIterator<Item = FocusEmit>) {
+    /// 回放一组声明式 [`FocusEmit`] 指令，并自动兜底闭合未配对的局部作用域以防止污染后续兄弟节点；
+    /// 若提供宿主键 `owner_key`，同时将全部子 [`FocusNode`] 与 [`FocusScope`] 标识写入 `hit_owners`。
+    fn replay_focus_emits(
+        &mut self,
+        owner_key: Option<u64>,
+        emits: impl IntoIterator<Item = FocusEmit>,
+    ) {
         let mut open_depth: usize = 0;
         for emit in emits {
             match emit {
                 FocusEmit::BeginScope(scope) => {
+                    if let Some(owner) = owner_key {
+                        let scope_raw = scope.id.as_focus_id().raw();
+                        if scope_raw != 0 {
+                            self.hit_owners.push((scope_raw, owner));
+                        }
+                    }
                     self.focus_tree.begin_scope(scope);
                     open_depth = open_depth.saturating_add(1);
                 }
@@ -3391,6 +3408,12 @@ impl SceneCollector {
                     }
                 }
                 FocusEmit::Node(node) => {
+                    if let Some(owner) = owner_key {
+                        let node_raw = node.id.raw();
+                        if node_raw != 0 {
+                            self.hit_owners.push((node_raw, owner));
+                        }
+                    }
                     self.focus_tree.push_node(node);
                 }
             }
@@ -4393,11 +4416,14 @@ impl SceneCollector {
             FocusEmit::EndScope => false,
         });
         if output.focusable && !root_emitted {
+            if span_key != 0 {
+                self.hit_owners.push((span_key, owner_key));
+            }
             self.focus_tree.push_node(
                 FocusNode::new(FocusId::new(span_key)).with_text_input(output.text_input_mode),
             );
         }
-        self.replay_focus_emits(output.focus_emits);
+        self.replay_focus_emits(Some(owner_key), output.focus_emits);
         let mut last_overlay_z = None;
         for overlay in output.overlays {
             let oz =
@@ -4770,13 +4796,14 @@ impl SceneCollector {
             && (!overlay.focus_emits.is_empty()
                 || overlay.kind == crate::overlay::OverlayKind::Modal);
         if wrap_overlay_scope {
+            self.hit_owners.push((overlay.key, owner_key));
             let mut scope = FocusScope::new(ScopeId::from_raw(overlay.key));
             if overlay.kind == crate::overlay::OverlayKind::Modal {
                 scope = scope.with_navigation(TabNavigationMode::Cycle);
             }
             self.focus_tree.begin_scope(scope);
         }
-        self.replay_focus_emits(overlay.focus_emits);
+        self.replay_focus_emits(Some(owner_key), overlay.focus_emits);
         if wrap_overlay_scope {
             self.focus_tree.end_scope();
         }
@@ -5093,6 +5120,9 @@ impl<D: WidgetDesc> WidgetHarness<D> {
 pub use tree_search_filter::{
     TreeFilterMode, TreeFilterSnapshot, TreeNodeMatch, TreeNodeMatchKind, TreeSearchFilter,
 };
+
+#[cfg(test)]
+mod keyboard_semantics_tests;
 
 #[cfg(test)]
 mod tests {

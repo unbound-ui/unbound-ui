@@ -593,16 +593,13 @@ impl Application for LeafOutlineApp {
                     .bounds(24.0, 140.0, 220.0, 120.0),
                 true,
                 |sc| {
-                    sc.widget(
+                    sc.add_with_layout(
                         455,
                         RawNodeDesc::container()
                             .size(110.0, 32.0)
                             .radius(4.0)
                             .outline_rgba(LEAF_SCROLL_RGBA, 2.0),
-                        WidgetSpec::Button(ButtonDesc::new(
-                            Rect::new(0.0, 0.0, 110.0, 32.0),
-                            "Scroll",
-                        )),
+                        ButtonDesc::new(Rect::new(0.0, 0.0, 110.0, 32.0), "Scroll"),
                     );
                 },
             );

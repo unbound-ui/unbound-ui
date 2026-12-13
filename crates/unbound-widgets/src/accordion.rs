@@ -214,6 +214,55 @@ impl AccordionState {
         }
     }
 
+    /// 归约手风琴标题键盘操作：`Enter`/`Space` 切换展开并产出 `WidgetIntent::Expanded`，
+    /// `ArrowUp`/`ArrowDown`/`Home`/`End` 移动聚焦分区索引。
+    #[must_use]
+    pub fn handle_key(
+        &mut self,
+        desc: &AccordionDesc,
+        focused_index: &mut usize,
+        chord: &unbound_input::KeyChord,
+    ) -> crate::ergonomics::WidgetReduceOutcome {
+        if desc.sections.is_empty()
+            || chord.ctrl
+            || chord.alt
+            || chord.meta
+        {
+            return crate::ergonomics::WidgetReduceOutcome::ignored();
+        }
+        let last = desc.sections.len() - 1;
+        match chord.key {
+            unbound_input::KeyName::Named("ArrowUp") => {
+                *focused_index = focused_index.saturating_sub(1);
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            unbound_input::KeyName::Named("ArrowDown") => {
+                *focused_index = (*focused_index + 1).min(last);
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            unbound_input::KeyName::Named("Home") => {
+                *focused_index = 0;
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            unbound_input::KeyName::Named("End") => {
+                *focused_index = last;
+                crate::ergonomics::WidgetReduceOutcome::consumed()
+            }
+            unbound_input::KeyName::Named("Enter" | "Space")
+            | unbound_input::KeyName::Char(' ') => {
+                let idx = (*focused_index).min(last);
+                if self.toggle(desc, idx) {
+                    crate::ergonomics::WidgetReduceOutcome::with_intent(
+                        crate::ergonomics::WidgetIntent::Expanded(self.is_open(idx)),
+                    )
+                } else {
+                    crate::ergonomics::WidgetReduceOutcome::ignored()
+                }
+            }
+            _ => crate::ergonomics::WidgetReduceOutcome::ignored(),
+        }
+    }
+
     /// 将所有弹簧目标设为各自对应的展开或关闭高度。
     pub fn sync_targets(&mut self, desc: &AccordionDesc) {
         if self.heights.len() < desc.sections.len() {
@@ -391,7 +440,7 @@ pub fn emit_accordion_header(
         .disabled(disabled);
     a11y.expanded = Some(open);
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -399,7 +448,14 @@ pub fn emit_accordion_header(
         focusable: !disabled,
         focus_visual,
         ..Default::default()
+    };
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(section.id))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }
 
 /// 发射单个分区的内容区表面。

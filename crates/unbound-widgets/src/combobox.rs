@@ -155,6 +155,8 @@ impl ComboboxDesc {
 pub enum ComboboxKey {
     Down,
     Up,
+    Home,
+    End,
     Enter,
     Escape,
     Tab,
@@ -498,6 +500,53 @@ impl ComboboxState {
                 }
                 ComboboxOutcome {
                     handled: self.move_highlight(desc, -1),
+                    committed: None,
+                    closed: false,
+                }
+            }
+            ComboboxKey::Home => {
+                if !self.open || self.filtered.is_empty() {
+                    return ComboboxOutcome {
+                        handled: false,
+                        committed: None,
+                        closed: false,
+                    };
+                }
+                let first = self
+                    .filtered
+                    .iter()
+                    .copied()
+                    .find(|&idx| !desc.items.get(idx).is_some_and(|item| item.disabled));
+                if first.is_some() {
+                    self.highlighted = first;
+                    self.ensure_highlighted_visible(desc);
+                }
+                ComboboxOutcome {
+                    handled: first.is_some(),
+                    committed: None,
+                    closed: false,
+                }
+            }
+            ComboboxKey::End => {
+                if !self.open || self.filtered.is_empty() {
+                    return ComboboxOutcome {
+                        handled: false,
+                        committed: None,
+                        closed: false,
+                    };
+                }
+                let last = self
+                    .filtered
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&idx| !desc.items.get(idx).is_some_and(|item| item.disabled));
+                if last.is_some() {
+                    self.highlighted = last;
+                    self.ensure_highlighted_visible(desc);
+                }
+                ComboboxOutcome {
+                    handled: last.is_some(),
                     committed: None,
                     closed: false,
                 }

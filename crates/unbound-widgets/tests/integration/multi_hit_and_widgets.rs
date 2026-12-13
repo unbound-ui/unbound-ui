@@ -390,16 +390,26 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
     );
 
     // 按下 ArrowDown 再按 Enter 选中第二项 "vkCmdDispatch"
-    assert!(ac_desc.reduce(
-        &mut ac_state,
-        rect,
-        &WidgetInputEvent::KeyDown(KeyChord::named("ArrowDown"))
-    ));
-    assert!(ac_desc.reduce(
-        &mut ac_state,
-        rect,
-        &WidgetInputEvent::KeyDown(KeyChord::named("Enter"))
-    ));
+    assert!(
+        ac_desc
+            .reduce(
+                &mut ac_state,
+                rect,
+                &WidgetInputEvent::KeyDown(KeyChord::named("ArrowDown")),
+                &unbound_widgets::WidgetReduceCtx::default()
+            )
+            .consumed
+    );
+    assert!(
+        ac_desc
+            .reduce(
+                &mut ac_state,
+                rect,
+                &WidgetInputEvent::KeyDown(KeyChord::named("Enter")),
+                &unbound_widgets::WidgetReduceCtx::default()
+            )
+            .consumed
+    );
     assert_eq!(ac_state.query, "vkCmdDispatch");
     assert!(!ac_state.open);
 
@@ -427,12 +437,17 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
 
     let mut table_state = table_desc.initial_state();
     let table_rect = Rect::new(0.0, 0.0, 400.0, 200.0);
-    assert!(table_desc.reduce(
-        &mut table_state,
-        table_rect,
-        &WidgetInputEvent::Wheel {
-            delta: Vec2::new(0.0, -2.0)
-        }
-    ));
+    assert!(
+        table_desc
+            .reduce(
+                &mut table_state,
+                table_rect,
+                &WidgetInputEvent::Wheel {
+                    delta: Vec2::new(0.0, -2.0)
+                },
+                &unbound_widgets::WidgetReduceCtx::default()
+            )
+            .consumed
+    );
     assert_eq!(table_state.first_row_index(table_desc.row_height, 10, 4), 2);
 }

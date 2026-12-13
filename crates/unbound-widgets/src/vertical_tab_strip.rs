@@ -34,7 +34,8 @@ use crate::workspace_chrome::{
     workspace_tab_card_node, workspace_tab_close_node,
 };
 use crate::{
-    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent,
+    WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 
 /// 垂直标签栏默认展开宽度（单位：dp）。
@@ -1368,8 +1369,14 @@ impl UiWidget for VerticalTabStripWidget {
         Vec2::new(w, 480.0)
     }
 
-    fn reduce(&self, _state: &mut Self::State, _rect: Rect, _event: &WidgetInputEvent) -> bool {
-        false
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(

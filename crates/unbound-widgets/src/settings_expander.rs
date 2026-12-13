@@ -14,7 +14,10 @@ use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome,
+};
 use crate::primitive::{glyphs as emit_glyphs, instance, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use unbound_theme::typography::geometry as theme_geo;
@@ -970,6 +973,12 @@ pub fn shape_and_emit_settings_expander(
     if let Some(chrome) = items_chrome {
         out = out.with_surface(chrome);
     }
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Custom),
+        );
+    }
     out
 }
 
@@ -1017,9 +1026,15 @@ impl UiWidget for SettingsExpanderDesc {
         Vec2::new(w, self.total_height())
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
         if self.disabled {
-            return false;
+            return WidgetReduceOutcome::ignored();
         }
         let header_rect = Rect::new(
             rect.origin.x,
@@ -1030,10 +1045,24 @@ impl UiWidget for SettingsExpanderDesc {
         match event {
             WidgetInputEvent::PointerDown { pos, .. } if header_rect.contains_point(*pos) => {
                 state.toggle();
-                true
+                WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.expanded))
             }
-            WidgetInputEvent::KeyDown(chord) => state.handle_key(chord.key, false),
-            _ => false,
+            WidgetInputEvent::KeyDown(chord) => {
+                if ctx.is_key_repeat
+                    || chord.ctrl
+                    || chord.alt
+                    || chord.meta
+                    || chord.shift
+                {
+                    return WidgetReduceOutcome::ignored();
+                }
+                if state.handle_key(chord.key, false) {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.expanded))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
         }
     }
 

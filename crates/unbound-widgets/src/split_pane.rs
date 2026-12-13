@@ -17,7 +17,7 @@ use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::primitive::{instance, outlined, surface};
 use crate::scroll::ScrollAxis;
 use crate::switch::CONTROL_LAYER;
@@ -1090,73 +1090,82 @@ impl UiWidget for SplitPane {
         )
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut desc = self.desc.clone();
-        desc.rect = rect;
-        let prev_ratio = state.effective_ratio(&desc);
-        let prev_dragging = state.dragging;
-        let prev_collapsed = state.collapsed;
-        let prev_snapped = state.snapped;
-        let mut committed: Option<f32> = None;
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.desc.clone();
+            desc.rect = rect;
+            let prev_ratio = state.effective_ratio(&desc);
+            let prev_dragging = state.dragging;
+            let prev_collapsed = state.collapsed;
+            let prev_snapped = state.snapped;
+            let mut committed: Option<f32> = None;
 
-        match event {
-            WidgetInputEvent::PointerDown {
-                pos, click_count, ..
-            } => {
-                // 直接以当前帧布局容器 `rect` 与当前生效比例计算分隔条位置，
-                // 避免 `view()` 阶段采集的上一帧 `gutter_rect` 在比例刚变更后滞后一帧导致连续拖动未命中。
-                let base_gutter = state.layout(&desc).gutter;
-                let hit_gutter = desc.interactive_gutter(base_gutter);
-                if hit_gutter.contains_point(*pos) {
-                    if *click_count >= 2 {
-                        let reset_ratio = state.reset_to_equal(&desc);
-                        if (reset_ratio - prev_ratio).abs() > 1e-5 {
-                            committed = Some(reset_ratio);
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos, click_count, ..
+                } => {
+                    // 直接以当前帧布局容器 `rect` 与当前生效比例计算分隔条位置，
+                    // 避免 `view()` 阶段采集的上一帧 `gutter_rect` 在比例刚变更后滞后一帧导致连续拖动未命中。
+                    let base_gutter = state.layout(&desc).gutter;
+                    let hit_gutter = desc.interactive_gutter(base_gutter);
+                    if hit_gutter.contains_point(*pos) {
+                        if *click_count >= 2 {
+                            let reset_ratio = state.reset_to_equal(&desc);
+                            if (reset_ratio - prev_ratio).abs() > 1e-5 {
+                                committed = Some(reset_ratio);
+                            }
+                        } else {
+                            state.begin_drag(&desc, *pos);
                         }
-                    } else {
-                        state.begin_drag(&desc, *pos);
                     }
                 }
-            }
-            WidgetInputEvent::PointerDrag { pos } => {
-                if state.dragging {
-                    state.drag_to_preview(&desc, *pos);
-                }
-            }
-            WidgetInputEvent::PointerUp { .. } => {
-                if state.dragging {
-                    committed = state.commit_drag(&desc);
-                }
-            }
-            WidgetInputEvent::KeyDown(chord)
-                if self.keyboard_resize && !chord.ctrl && !chord.alt && !chord.meta =>
-            {
-                let split_key = match (desc.is_horizontal(), chord.key) {
-                    (true, KeyName::Named("ArrowLeft")) => Some(SplitKey::Back),
-                    (true, KeyName::Named("ArrowRight")) => Some(SplitKey::Forward),
-                    (false, KeyName::Named("ArrowUp")) => Some(SplitKey::Back),
-                    (false, KeyName::Named("ArrowDown")) => Some(SplitKey::Forward),
-                    _ => None,
-                };
-                if let Some(k) = split_key {
-                    if reduce_split_key(&desc, state, k) {
-                        committed = Some(state.effective_ratio(&desc));
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if state.dragging {
+                        state.drag_to_preview(&desc, *pos);
                     }
                 }
+                WidgetInputEvent::PointerUp { .. } => {
+                    if state.dragging {
+                        committed = state.commit_drag(&desc);
+                    }
+                }
+                WidgetInputEvent::KeyDown(chord)
+                    if self.keyboard_resize && !chord.ctrl && !chord.alt && !chord.meta =>
+                {
+                    let split_key = match (desc.is_horizontal(), chord.key) {
+                        (true, KeyName::Named("ArrowLeft")) => Some(SplitKey::Back),
+                        (true, KeyName::Named("ArrowRight")) => Some(SplitKey::Forward),
+                        (false, KeyName::Named("ArrowUp")) => Some(SplitKey::Back),
+                        (false, KeyName::Named("ArrowDown")) => Some(SplitKey::Forward),
+                        _ => None,
+                    };
+                    if let Some(k) = split_key {
+                        if reduce_split_key(&desc, state, k) {
+                            committed = Some(state.effective_ratio(&desc));
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
 
-        let new_ratio = state.effective_ratio(&desc);
-        self.notify_if_changed(prev_ratio, new_ratio);
-        if let Some(ratio) = committed {
-            self.notify_commit(ratio);
-        }
-        (new_ratio - prev_ratio).abs() > 1e-5
-            || state.dragging != prev_dragging
-            || state.collapsed != prev_collapsed
-            || state.snapped != prev_snapped
-            || committed.is_some()
+            let new_ratio = state.effective_ratio(&desc);
+            self.notify_if_changed(prev_ratio, new_ratio);
+            if let Some(ratio) = committed {
+                self.notify_commit(ratio);
+            }
+            (new_ratio - prev_ratio).abs() > 1e-5
+                || state.dragging != prev_dragging
+                || state.collapsed != prev_collapsed
+                || state.snapped != prev_snapped
+                || committed.is_some()
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(
@@ -1450,16 +1459,16 @@ mod tests {
                 pos: Vec2::new(500.0, 100.0),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(state.dragging);
         let changed = widget.reduce(
             &mut state,
             rect,
             &WidgetInputEvent::PointerDrag {
                 pos: Vec2::new(980.0, 100.0),
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(changed);
         assert!((state.effective_ratio(&widget.desc) - 0.8).abs() < 1e-3);
         assert!(
@@ -1475,8 +1484,8 @@ mod tests {
             rect,
             &WidgetInputEvent::PointerUp {
                 pos: Vec2::new(980.0, 100.0),
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(!state.dragging);
         assert!((state.ratio - 0.8).abs() < 1e-3);
         assert_eq!(commit_calls.load(Ordering::Relaxed), 1);
@@ -1501,8 +1510,8 @@ mod tests {
                 pos: Vec2::new(gutter_x, 20.0),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(!state.dragging);
 
         // 点击有效热区并拖至距离中线 8px 处（阈值 6*2=12px），应磁吸至 0.5。
@@ -1513,16 +1522,16 @@ mod tests {
                 pos: Vec2::new(gutter_x, 200.0),
                 click_count: 1,
                 shift: false,
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(state.dragging);
         let _ = widget.reduce(
             &mut state,
             rect,
             &WidgetInputEvent::PointerDrag {
                 pos: Vec2::new(508.0, 200.0),
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(state.snapped);
         assert!((state.effective_ratio(&widget.desc) - 0.5).abs() < 1e-4);
 
@@ -1532,16 +1541,16 @@ mod tests {
             rect,
             &WidgetInputEvent::PointerDrag {
                 pos: Vec2::new(700.0, 200.0),
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(!state.snapped);
         let _ = widget.reduce(
             &mut state,
             rect,
             &WidgetInputEvent::PointerUp {
                 pos: Vec2::new(700.0, 200.0),
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(state.ratio > 0.65);
 
         let new_gutter_x = state.layout(&widget.desc).gutter.center().x;
@@ -1552,8 +1561,8 @@ mod tests {
                 pos: Vec2::new(new_gutter_x, 200.0),
                 click_count: 2,
                 shift: false,
-            },
-        );
+            }, &crate::WidgetReduceCtx::default()
+        ).consumed;
         assert!(!state.dragging);
         assert!((state.ratio - 0.5).abs() < 1e-4);
     }
@@ -1600,7 +1609,7 @@ mod tests {
         let enabled = SplitPane::horizontal().with_ratio(0.5);
         assert!(enabled.keyboard_resize);
         let mut enabled_state = enabled.initial_state();
-        assert!(enabled.reduce(&mut enabled_state, rect, &WidgetInputEvent::KeyDown(chord),));
+        assert!(enabled.reduce(&mut enabled_state, rect, &WidgetInputEvent::KeyDown(chord), &crate::WidgetReduceCtx::default()).consumed);
         assert!(enabled_state.ratio > 0.5);
 
         let disabled = SplitPane::horizontal()
@@ -1608,7 +1617,7 @@ mod tests {
             .with_keyboard_resize(false);
         assert!(!disabled.keyboard_resize);
         let mut disabled_state = disabled.initial_state();
-        assert!(!disabled.reduce(&mut disabled_state, rect, &WidgetInputEvent::KeyDown(chord),));
+        assert!(!disabled.reduce(&mut disabled_state, rect, &WidgetInputEvent::KeyDown(chord), &crate::WidgetReduceCtx::default()).consumed);
         assert!((disabled_state.ratio - 0.5).abs() < 1e-6);
     }
 }

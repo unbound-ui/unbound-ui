@@ -4,7 +4,6 @@ use super::EmitCtx;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
-use crate::WidgetSpec;
 use crate::push_resolved_widget_output;
 use crate::resolve_widget_icon;
 use unbound_gpu::data::GpuClipNode;
@@ -13,14 +12,13 @@ use unbound_math::Rect;
 impl<A: Application> AppRuntime<A> {
     /// 发射双模路径地址栏并同步本帧交互几何缓存。
     #[inline(never)]
-    pub(super) fn emit_address_bar(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::AddressBar {
-            desc,
-            state: bar_state,
-        } = &entry.spec
-        else {
-            return;
-        };
+    pub(super) fn emit_address_bar(
+        &mut self,
+        entry: &PendingWidget,
+        ctx: EmitCtx,
+        desc: &unbound_widgets::AddressBarDesc,
+        bar_state: &unbound_widgets::AddressBarState,
+    ) {
         let rect = ctx.rect;
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;
@@ -162,7 +160,7 @@ impl<A: Application> AppRuntime<A> {
             }
             None
         };
-        let mut effective_state = (**bar_state).clone();
+        let mut effective_state = bar_state.clone();
         if effective_state.hovered_hit.is_none() {
             effective_state.hovered_hit = resolve_sub_hit(self.ctx.hovered);
         }

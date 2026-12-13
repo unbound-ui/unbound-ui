@@ -26,7 +26,7 @@ use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
 use crate::primitive::{glyphs, outlined, surface};
@@ -3210,7 +3210,14 @@ pub fn emit_navigation_view(
     out.a11y = Some(root_a11y);
     out.focusable = !disabled;
     out.text_input_mode = if !disabled && state.search_focused {
-        unbound_input::TextInputMode::active(true)
+        let sr = layout.search_rect.unwrap_or(desc.rect);
+        let cursor_area = [
+            sr.origin.x + 8.0,
+            sr.origin.y + 4.0,
+            2.0,
+            (sr.height() - 8.0).max(12.0),
+        ];
+        unbound_input::TextInputMode::active_with_cursor_area(true, cursor_area)
     } else {
         unbound_input::TextInputMode::None
     };
@@ -3223,7 +3230,10 @@ pub fn emit_navigation_view(
     };
     let nav_scope = unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
         .with_navigation(unbound_input::TabNavigationMode::Once)
-        .with_roving(unbound_input::RovingPolicy::linear(focus_orientation, true))
+        .with_roving(
+            unbound_input::RovingPolicy::linear(focus_orientation, true)
+                .with_activation(unbound_input::RovingActivation::ManualActivate),
+        )
         .with_self_focusable(true)
         .with_landmark(true)
         .with_enabled(!disabled);
@@ -3256,7 +3266,8 @@ pub fn emit_navigation_view(
                 let item_key = navigation_view_row_node(node, item_id);
                 o.push_focus_node(
                     unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
-                        .with_enabled(!disabled && row.is_enabled()),
+                        .with_enabled(!disabled && row.is_enabled())
+                        .with_activation(unbound_input::ActivationPolicy::Button),
                 );
             }
         }
@@ -3781,31 +3792,40 @@ impl UiWidget for NavigationViewDesc {
         Vec2::new(w, h)
     }
 
-    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
-        let mut laid = self.clone();
-        laid.rect = rect;
-        state.sync_viewport(&laid, rect.width());
-        let layout = laid.compute_layout(state);
-        state.scroll_max =
-            (layout.menu_content_height - layout.menu_viewport_rect.height()).max(0.0);
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut laid = self.clone();
+            laid.rect = rect;
+            state.sync_viewport(&laid, rect.width());
+            let layout = laid.compute_layout(state);
+            state.scroll_max =
+                (layout.menu_content_height - layout.menu_viewport_rect.height()).max(0.0);
 
-        match event {
-            WidgetInputEvent::PointerDown { pos, .. } => {
-                state.handle_pointer_down(&laid, &layout, *pos)
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    state.handle_pointer_down(&laid, &layout, *pos)
+                }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    state.handle_pointer_drag(&laid, &layout, *pos)
+                }
+                WidgetInputEvent::PointerUp { pos } => state.handle_pointer_up(*pos),
+                WidgetInputEvent::Wheel { delta } => state.scroll_by(-delta.y),
+                WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
+                WidgetInputEvent::TextInput(text) if state.search_focused => {
+                    state
+                        .reduce_search_text(TextInputEvent::Insert(text.clone()))
+                        .changed
+                }
+                _ => false,
             }
-            WidgetInputEvent::PointerDrag { pos } => {
-                state.handle_pointer_drag(&laid, &layout, *pos)
-            }
-            WidgetInputEvent::PointerUp { pos } => state.handle_pointer_up(*pos),
-            WidgetInputEvent::Wheel { delta } => state.scroll_by(-delta.y),
-            WidgetInputEvent::KeyDown(chord) => state.handle_key_down(&laid, &layout, *chord),
-            WidgetInputEvent::TextInput(text) if state.search_focused => {
-                state
-                    .reduce_search_text(TextInputEvent::Insert(text.clone()))
-                    .changed
-            }
-            _ => false,
-        }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
     }
 
     fn emit_laid_out(

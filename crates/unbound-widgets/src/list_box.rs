@@ -5,20 +5,23 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec};
+use unbound_input::{
+    ActivationPolicy, CursorKind, FocusId, FocusNode, HitRegion, KeyChord, KeyDisplayDialect,
+    KeyName, Shape, ShortcutDisplaySpec,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::SearchMatcher;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::ergonomics::TextCtx;
+use crate::ergonomics::{TextCtx, WidgetIntent, WidgetReduceOutcome};
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::shortcut_hint::{
     emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
 };
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
 
 /// 标准行高。
 pub const LIST_BOX_ROW_HEIGHT: f32 = 32.0;
@@ -261,6 +264,74 @@ impl ListBoxDesc {
     }
 }
 
+/// 列表框第 `index` 行对应的稳定子节点键。
+#[must_use]
+pub const fn list_box_item_node(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x700 + index as u64)
+}
+
+/// 归约列表框键盘导航与激活意图（`Up`/`Down`/`Home`/`End`/`PageUp`/`PageDown`/`Enter`/`Space`）。
+pub fn reduce_list_box_key(
+    desc: &ListBoxDesc,
+    selected: &mut Option<usize>,
+    chord: &KeyChord,
+) -> WidgetReduceOutcome {
+    if desc.disabled || desc.items.is_empty() || chord.ctrl || chord.alt || chord.meta {
+        return WidgetReduceOutcome::ignored();
+    }
+    let len = desc.items.len();
+    let page = (desc.rect.height() / desc.row_height.max(1.0))
+        .floor()
+        .max(1.0) as usize;
+    match chord.key {
+        KeyName::Named("ArrowUp") => {
+            let next = match *selected {
+                Some(cur) => cur.saturating_sub(1),
+                None => len.saturating_sub(1),
+            };
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("ArrowDown") => {
+            let next = match *selected {
+                Some(cur) => (cur + 1).min(len - 1),
+                None => 0,
+            };
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("Home") => {
+            *selected = Some(0);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
+        }
+        KeyName::Named("End") => {
+            let last = len - 1;
+            *selected = Some(last);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
+        }
+        KeyName::Named("PageUp") => {
+            let cur = selected.unwrap_or(0);
+            let next = cur.saturating_sub(page);
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("PageDown") => {
+            let cur = selected.unwrap_or(0);
+            let next = (cur + page).min(len - 1);
+            *selected = Some(next);
+            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        }
+        KeyName::Named("Enter" | "Space") | KeyName::Char(' ') => {
+            let active = selected.unwrap_or(0).min(len - 1);
+            *selected = Some(active);
+            WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                sub_key: Some(active as u64),
+            })
+        }
+        _ => WidgetReduceOutcome::ignored(),
+    }
+}
+
 /// 输出单选列表框的图元、命中区域与语义节点。
 #[must_use]
 pub fn emit_list_box(
@@ -442,12 +513,27 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(
-            A11yNode::new(Role::ListBox, "List box", rect)
+        a11y: Some({
+            let mut root = A11yNode::new(Role::ListBox, "List box", rect)
                 .clickable()
-                .disabled(disabled),
-        ),
+                .disabled(disabled);
+            root.active_descendant = desc
+                .selected
+                .filter(|&index| index < desc.items.len())
+                .map(|index| list_box_item_node(node, index));
+            root
+        }),
         focusable: !disabled,
+        focus_emits: (!disabled)
+            .then(|| {
+                FocusEmit::Node(
+                    FocusNode::new(FocusId::new(node))
+                        .with_enabled(true)
+                        .with_activation(ActivationPolicy::Custom),
+                )
+            })
+            .into_iter()
+            .collect(),
         focus_visual,
         ..Default::default()
     };
@@ -455,7 +541,7 @@ fn emit_list_box_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     if !disabled {
         for (index, label) in desc.items.iter().enumerate() {
             if let Some(row) = desc.row_rect(index) {
-                let key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x700 + index as u64);
+                let key = list_box_item_node(node, index);
                 let mut option = A11yNode::new(Role::ListItem, label.clone(), row).clickable();
                 option.selected = desc.selected == Some(index);
                 if let Some(spec) = desc.shortcut_for_row(index).filter(|s| !s.is_empty()) {
