@@ -1298,6 +1298,40 @@ pub(crate) mod win32 {
         apply_borderless_dwm_with_config(hwnd, cfg, false);
     }
 
+    /// 在 `WM_DPICHANGED` 或从最小化恢复时幂等重刷 DWM 全客户区玻璃边距。
+    ///
+    /// 仅当窗口已开启系统后景扩展（`backdrop_extended == true`）且未禁用 DWM 帧扩展
+    /// （如非软光栅路径）时，调用 `DwmExtendFrameIntoClientArea(hwnd, &MARGINS(-1, -1, -1, -1))`；
+    /// 刻意不发送 `SWP_FRAMECHANGED`，避免触发非客户区重算导致闪烁或重入。
+    pub(crate) fn resync_dwm_glass_margins_if_needed(
+        hwnd: isize,
+        trigger: super::DwmMarginResyncTrigger,
+    ) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        let frame_ext_disabled = is_dwm_frame_extension_disabled(hwnd);
+        let backdrop_extended = subclass_metrics(hwnd)
+            .is_some_and(|metrics| metrics.backdrop_extended.load(Ordering::Acquire));
+        let Some((left, right, top, bottom)) =
+            super::resolve_dwm_margin_resync(trigger, backdrop_extended, frame_ext_disabled)
+        else {
+            return false;
+        };
+        let margins = MARGINS {
+            cxLeftWidth: left,
+            cxRightWidth: right,
+            cyTopHeight: top,
+            cyBottomHeight: bottom,
+        };
+        let hwnd_ptr = hwnd_from_isize(hwnd);
+        let ok = unsafe { DwmExtendFrameIntoClientArea(hwnd_ptr, &margins) }.is_ok();
+        if ok {
+            record_dwm_margins_state(hwnd, (left, right, top, bottom));
+        }
+        ok
+    }
+
     /// 安装 Win32 自定义边框子类化并启用 DWM 属性。
     pub fn install_frame_subclass(hwnd: isize, metrics: Arc<FrameHitMetrics>) -> bool {
         let hwnd_ptr = hwnd_from_isize(hwnd);
@@ -1681,6 +1715,55 @@ pub const fn resolve_first_show_dwm_action(
         FirstShowDwmAction::RestoreBackdrop
     } else {
         FirstShowDwmAction::None
+    }
+}
+
+/// 触发幂等重刷全客户区 DWM 玻璃边距（`MARGINS(-1, -1, -1, -1)`）的窗口事件来源。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DwmMarginResyncTrigger {
+    /// 跨显示器或系统缩放变更（`WM_DPICHANGED`）。
+    DpiChanged,
+    /// 窗口尺寸消息（`WM_SIZE`），携带此前是否处于最小化态以及 Win32 `SIZE_*` 类型值。
+    SizeEvent {
+        /// 本次 `WM_SIZE` 到达前窗口是否处于最小化状态。
+        was_minimized: bool,
+        /// Win32 `WM_SIZE` 的 `wparam` 类型（`0 = SIZE_RESTORED`、`1 = SIZE_MINIMIZED`、`2 = SIZE_MAXIMIZED`）。
+        size_type: u32,
+    },
+}
+
+/// 决策在 `WM_DPICHANGED` 或 `WM_SIZE` 路径中是否应幂等重刷 DWM 全客户区玻璃边距。
+///
+/// 仅当同时满足以下条件时返回 `Some((-1, -1, -1, -1))`：
+/// - 窗口已启用后景玻璃扩展（`backdrop_extended == true`）且未禁用 DWM 帧扩展（`!frame_ext_disabled`）；
+/// - 触发源为 `WM_DPICHANGED`，或为从最小化态（`was_minimized == true`）恢复至
+///   `SIZE_RESTORED (0)` / `SIZE_MAXIMIZED (2)` 的 `WM_SIZE`。
+///
+/// 常规高频拖拽缩放（`was_minimized == false`）与进入最小化（`SIZE_MINIMIZED`）一律返回 `None`，
+/// 且调用方仅执行幂等 `DwmExtendFrameIntoClientArea` 而**不发送 `SWP_FRAMECHANGED`**，避免重入闪烁。
+#[must_use]
+pub const fn resolve_dwm_margin_resync(
+    trigger: DwmMarginResyncTrigger,
+    backdrop_extended: bool,
+    frame_ext_disabled: bool,
+) -> Option<(i32, i32, i32, i32)> {
+    const SIZE_RESTORED_RAW: u32 = 0;
+    const SIZE_MAXIMIZED_RAW: u32 = 2;
+
+    if !backdrop_extended || frame_ext_disabled {
+        return None;
+    }
+    let should_resync = match trigger {
+        DwmMarginResyncTrigger::DpiChanged => true,
+        DwmMarginResyncTrigger::SizeEvent {
+            was_minimized,
+            size_type,
+        } => was_minimized && (size_type == SIZE_RESTORED_RAW || size_type == SIZE_MAXIMIZED_RAW),
+    };
+    if should_resync {
+        Some((-1, -1, -1, -1))
+    } else {
+        None
     }
 }
 
@@ -2753,5 +2836,142 @@ mod tests {
     #[test]
     fn commit_software_present_surface_rejects_null_hwnd() {
         assert!(!commit_software_present_surface(0));
+    }
+
+    #[test]
+    fn resolve_dwm_margin_resync_triggers_only_on_dpi_change_and_restore_from_minimized() {
+        const SIZE_RESTORED_RAW: u32 = 0;
+        const SIZE_MINIMIZED_RAW: u32 = 1;
+        const SIZE_MAXIMIZED_RAW: u32 = 2;
+
+        // 开启后景扩展且未禁用帧扩展时：DPI 变更与从最小化恢复（还原/最大化）返回全客户区玻璃边距。
+        assert_eq!(
+            resolve_dwm_margin_resync(DwmMarginResyncTrigger::DpiChanged, true, false),
+            Some((-1, -1, -1, -1))
+        );
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: true,
+                    size_type: SIZE_RESTORED_RAW,
+                },
+                true,
+                false,
+            ),
+            Some((-1, -1, -1, -1))
+        );
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: true,
+                    size_type: SIZE_MAXIMIZED_RAW,
+                },
+                true,
+                false,
+            ),
+            Some((-1, -1, -1, -1))
+        );
+
+        // 高频常规缩放（非最小化恢复）与进入最小化绝不触发重刷。
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: false,
+                    size_type: SIZE_RESTORED_RAW,
+                },
+                true,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: false,
+                    size_type: SIZE_MAXIMIZED_RAW,
+                },
+                true,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: true,
+                    size_type: SIZE_MINIMIZED_RAW,
+                },
+                true,
+                false,
+            ),
+            None
+        );
+
+        // 未启用后景扩展或已禁用帧扩展（软光栅路径）一律跳过。
+        assert_eq!(
+            resolve_dwm_margin_resync(DwmMarginResyncTrigger::DpiChanged, false, false),
+            None
+        );
+        assert_eq!(
+            resolve_dwm_margin_resync(DwmMarginResyncTrigger::DpiChanged, true, true),
+            None
+        );
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: true,
+                    size_type: SIZE_RESTORED_RAW,
+                },
+                true,
+                true,
+            ),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_dwm_margin_resync_matches_win32_size_constants() {
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
+        };
+
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: true,
+                    size_type: SIZE_RESTORED,
+                },
+                true,
+                false,
+            ),
+            Some((-1, -1, -1, -1))
+        );
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: true,
+                    size_type: SIZE_MAXIMIZED,
+                },
+                true,
+                false,
+            ),
+            Some((-1, -1, -1, -1))
+        );
+        assert_eq!(
+            resolve_dwm_margin_resync(
+                DwmMarginResyncTrigger::SizeEvent {
+                    was_minimized: true,
+                    size_type: SIZE_MINIMIZED,
+                },
+                true,
+                false,
+            ),
+            None
+        );
+        assert!(!win32::resync_dwm_glass_margins_if_needed(
+            0,
+            DwmMarginResyncTrigger::DpiChanged,
+        ));
     }
 }
