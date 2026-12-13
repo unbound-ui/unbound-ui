@@ -3192,21 +3192,29 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             _ => {}
         }
 
-        if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
-            return Flow::Exit;
-        }
-
-        let (cmd_flow, _, handled_close_or_hide) = self.drain_runtime_commands_inner(
-            state,
-            window,
-            !from_close_requested_dispatch,
-        );
-        if cmd_flow == Flow::Exit {
-            return Flow::Exit;
-        }
-        if fallback_close_on_unhandled && !handled_close_or_hide {
-            self.destroy_vulkan();
-            return Flow::Exit;
+        if from_close_requested_dispatch {
+            // `CloseRequested` 同帧须先以防重入护栏排空窗口命令并结算兜底关窗，
+            // 再执行托盘事件排空，防止托盘排空提前消耗命令导致竞态。
+            let (cmd_flow, _, handled_close_or_hide) =
+                self.drain_runtime_commands_inner(state, window, false);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            if fallback_close_on_unhandled && !handled_close_or_hide {
+                self.destroy_vulkan();
+                return Flow::Exit;
+            }
+            if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
+                return Flow::Exit;
+            }
+        } else {
+            if self.drain_tray_and_sync_residency(state, window) == Flow::Exit {
+                return Flow::Exit;
+            }
+            let (cmd_flow, _, _) = self.drain_runtime_commands_inner(state, window, true);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
         }
 
         let _ = self.poll_deferred_hide_timeout(state, window, Instant::now());

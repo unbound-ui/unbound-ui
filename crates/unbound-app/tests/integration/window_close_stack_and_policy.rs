@@ -6,6 +6,7 @@
 //! - 校验 `AppEvent::CloseRequested` 回调内再次推入 `WindowCommand::RequestClose` 的同帧防循环重入护栏。
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use unbound_app::prelude::{
     AppContext, AppEvent, Application, DirtyFlags, EventOutcome, MockTrayBackend,
@@ -102,6 +103,7 @@ struct ClosePolicyApp {
     mount_tray_in_init: bool,
     behavior: CloseBehavior,
     mount_title_bar: bool,
+    shared_close_requests: Arc<AtomicUsize>,
 }
 
 impl ClosePolicyApp {
@@ -110,12 +112,14 @@ impl ClosePolicyApp {
         mount_tray_in_init: bool,
         behavior: CloseBehavior,
         mount_title_bar: bool,
+        shared_close_requests: Arc<AtomicUsize>,
     ) -> Self {
         Self {
             policy,
             mount_tray_in_init,
             behavior,
             mount_title_bar,
+            shared_close_requests,
         }
     }
 }
@@ -146,6 +150,7 @@ impl Application for ClosePolicyApp {
     ) -> EventOutcome {
         if matches!(event, AppEvent::CloseRequested) {
             state.close_requests += 1;
+            self.shared_close_requests.fetch_add(1, Ordering::SeqCst);
             return match state.behavior {
                 CloseBehavior::BubbleNoCommand => EventOutcome::new(DirtyFlags::NONE),
                 CloseBehavior::StopIntercept => EventOutcome::stopping(DirtyFlags::PAINT),
@@ -199,8 +204,15 @@ fn new_single_runner(
 ) -> (WindowedRunner<ClosePolicyApp>, PlatformState) {
     let config = WindowConfig::default().with_title("Single Close Policy");
     let backend = MockTrayBackend::new();
+    let shared_close_requests = Arc::new(AtomicUsize::new(0));
     let runner = WindowedRunner::with_tray_backend(
-        ClosePolicyApp::new(policy, mount_tray_in_init, behavior, mount_title_bar),
+        ClosePolicyApp::new(
+            policy,
+            mount_tray_in_init,
+            behavior,
+            mount_title_bar,
+            shared_close_requests,
+        ),
         &config,
         Arc::new(backend),
     );
@@ -213,11 +225,23 @@ fn new_multi_coordinator(
     mount_tray: bool,
     behavior: CloseBehavior,
     mount_title_bar: bool,
-) -> (MultiWindowCoordinator<ClosePolicyApp>, WindowId) {
+) -> (
+    MultiWindowCoordinator<ClosePolicyApp>,
+    WindowId,
+    Arc<AtomicUsize>,
+) {
     let main_cfg = WindowConfig::default().with_title("Multi Close Policy");
+    let shared_close_requests = Arc::new(AtomicUsize::new(0));
+    let factory_counter = Arc::clone(&shared_close_requests);
     let mut coord =
         MultiWindowCoordinator::new(main_cfg.clone(), move |_: WindowId, _: &WindowConfig| {
-            ClosePolicyApp::new(policy, false, behavior, mount_title_bar)
+            ClosePolicyApp::new(
+                policy,
+                false,
+                behavior,
+                mount_title_bar,
+                Arc::clone(&factory_counter),
+            )
         });
     let main_id = WindowId(1);
     coord.register_headless_window(main_id, main_cfg);
@@ -237,7 +261,7 @@ fn new_multi_coordinator(
             .mount_tray(tray_cfg)
             .expect("mount tray on multi window");
     }
-    (coord, main_id)
+    (coord, main_id, shared_close_requests)
 }
 
 #[test]
@@ -317,7 +341,7 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
 
     // 1. Bubble 且未发命令：默认兜底自动关闭窗口（多窗 + 单窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, close_requests) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
             false,
             CloseBehavior::BubbleNoCommand,
@@ -332,16 +356,8 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
             .push_window_command(WindowCommand::RequestClose);
         let to_close = coord.route_window_commands(main_id);
         assert_eq!(to_close, vec![main_id]);
-        assert_eq!(
-            coord
-                .registry()
-                .get(main_id)
-                .expect("main still in registry until caller closes")
-                .runtime
-                .state()
-                .close_requests,
-            1
-        );
+        assert!(coord.registry().get(main_id).is_none());
+        assert_eq!(close_requests.load(Ordering::SeqCst), 1);
 
         let (mut runner, mut state) = new_single_runner(
             WindowClosePolicy::ExitOnLastWindow,
@@ -359,7 +375,7 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
 
     // 2. Stop：应用成功拦截，窗口保持存活（多窗 + 单窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
             false,
             CloseBehavior::StopIntercept,
@@ -403,7 +419,7 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
 
     // 3. Bubble 但自行发出 SetVisible(false)：不触发默认关窗兜底（多窗 + 单窗有托盘保活）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
             false,
             CloseBehavior::BubbleHideVisibleFalse,
@@ -453,7 +469,7 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
 
     // 4. Bubble 但自行发出 HideAfterCleanPresent：不触发默认关窗兜底（多窗 + 单窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
             false,
             CloseBehavior::BubbleHideAfterCleanPresent,
@@ -504,7 +520,7 @@ fn exit_on_last_window_request_close_covers_bubble_stop_and_self_hide_multi_and_
 fn hide_to_tray_request_close_hides_with_live_tray_and_exits_without_tray_multi_and_single() {
     // 1. 有存活托盘：RequestClose 隐藏窗口而非销毁（多窗 + 单窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::HideToTray,
             true,
             CloseBehavior::BubbleNoCommand,
@@ -544,7 +560,7 @@ fn hide_to_tray_request_close_hides_with_live_tray_and_exits_without_tray_multi_
 
     // 2. 无存活托盘：安全关闭防僵尸（多窗 + 单窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, close_requests) = new_multi_coordinator(
             WindowClosePolicy::HideToTray,
             false,
             CloseBehavior::StopIntercept,
@@ -560,16 +576,8 @@ fn hide_to_tray_request_close_hides_with_live_tray_and_exits_without_tray_multi_
             .push_window_command(WindowCommand::RequestClose);
         let to_close = coord.route_window_commands(main_id);
         assert_eq!(to_close, vec![main_id]);
-        assert_eq!(
-            coord
-                .registry()
-                .get(main_id)
-                .expect("main window")
-                .runtime
-                .state()
-                .close_requests,
-            0
-        );
+        assert!(coord.registry().get(main_id).is_none());
+        assert_eq!(close_requests.load(Ordering::SeqCst), 0);
 
         let (mut runner, mut state) = new_single_runner(
             WindowClosePolicy::HideToTray,
@@ -591,7 +599,7 @@ fn hide_to_tray_request_close_hides_with_live_tray_and_exits_without_tray_multi_
 fn custom_policy_request_close_requires_explicit_close_multi_and_single() {
     // 1. Custom 策略下未发 WindowCommand::Close（即使返回 Bubble）：不自动关窗（多窗 + 单窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::Custom,
             false,
             CloseBehavior::BubbleNoCommand,
@@ -639,7 +647,7 @@ fn custom_policy_request_close_requires_explicit_close_multi_and_single() {
 
     // 2. Custom 策略下应用主动发出 WindowCommand::Close：执行强制硬关窗（多窗 + 单窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, close_requests) = new_multi_coordinator(
             WindowClosePolicy::Custom,
             false,
             CloseBehavior::BubbleExplicitHardClose,
@@ -654,16 +662,8 @@ fn custom_policy_request_close_requires_explicit_close_multi_and_single() {
             .push_window_command(WindowCommand::RequestClose);
         let to_close = coord.route_window_commands(main_id);
         assert_eq!(to_close, vec![main_id]);
-        assert_eq!(
-            coord
-                .registry()
-                .get(main_id)
-                .expect("main window")
-                .runtime
-                .state()
-                .close_requests,
-            1
-        );
+        assert!(coord.registry().get(main_id).is_none());
+        assert_eq!(close_requests.load(Ordering::SeqCst), 1);
 
         let (mut runner, mut state) = new_single_runner(
             WindowClosePolicy::Custom,
@@ -684,7 +684,7 @@ fn custom_policy_request_close_requires_explicit_close_multi_and_single() {
 fn title_bar_close_button_click_honors_close_policies_end_to_end() {
     // HideToTray + 存活托盘：点击标题栏关闭按钮应通过 RequestClose 隐藏到托盘而非销毁窗口。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::HideToTray,
             true,
             CloseBehavior::BubbleNoCommand,
@@ -753,7 +753,7 @@ fn title_bar_close_button_click_honors_close_policies_end_to_end() {
 fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() {
     // 1. 回调重入推入 RequestClose + 返回 Propagation::Stop（多窗与单窗均只派发 1 次且保活）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
             false,
             CloseBehavior::ReentrantRequestCloseStop,
@@ -811,7 +811,7 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
 
     // 2. 回调重入推入 RequestClose + 返回 Propagation::Bubble（ExitOnLastWindow：只派发 1 次并兜底关窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, close_requests) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
             false,
             CloseBehavior::ReentrantRequestCloseBubble,
@@ -826,16 +826,8 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
             .push_window_command(WindowCommand::RequestClose);
         let to_close = coord.route_window_commands(main_id);
         assert_eq!(to_close, vec![main_id]);
-        assert_eq!(
-            coord
-                .registry()
-                .get(main_id)
-                .expect("main window")
-                .runtime
-                .state()
-                .close_requests,
-            1
-        );
+        assert!(coord.registry().get(main_id).is_none());
+        assert_eq!(close_requests.load(Ordering::SeqCst), 1);
 
         let (mut runner, mut state) = new_single_runner(
             WindowClosePolicy::ExitOnLastWindow,
@@ -862,7 +854,7 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
 
     // 3. 回调重入推入 RequestClose + 返回 Propagation::Bubble（Custom：只派发 1 次且不自动关窗）。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::Custom,
             false,
             CloseBehavior::ReentrantRequestCloseBubble,
@@ -904,7 +896,7 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
 
     // 4. 同帧队列中连续推入两条 RequestClose：同帧仅派发 1 次 CloseRequested。
     {
-        let (mut coord, main_id) = new_multi_coordinator(
+        let (mut coord, main_id, _) = new_multi_coordinator(
             WindowClosePolicy::ExitOnLastWindow,
             false,
             CloseBehavior::StopIntercept,
@@ -946,4 +938,53 @@ fn reentrant_request_close_in_close_requested_dispatches_once_without_looping() 
         assert!(!runner.step_tray_residency_headless(&mut state));
         assert_eq!(runner.runtime().state().close_requests, 1);
     }
+}
+
+#[test]
+fn hide_to_tray_multi_visible_windows_closes_aux_then_hides_last_primary() {
+    let (mut coord, main_id, close_requests) = new_multi_coordinator(
+        WindowClosePolicy::HideToTray,
+        true,
+        CloseBehavior::BubbleNoCommand,
+        false,
+    );
+    let aux_id = WindowId(2);
+    let aux_cfg = WindowConfig::default().with_title("Multi Policy Aux");
+    coord.register_headless_window(aux_id, aux_cfg);
+    assert!(coord.has_live_tray());
+    assert_eq!(coord.visible_window_count(), 2);
+
+    // 存在 2 个可见窗口时向副窗推入 RequestClose（应用返回 Bubble 未手写处理）：
+    // 应关闭并销毁副窗（移出注册表），主窗保持可见。
+    coord
+        .registry_mut()
+        .get_mut(aux_id)
+        .expect("aux window")
+        .runtime
+        .context_mut()
+        .push_window_command(WindowCommand::RequestClose);
+    let to_close_aux = coord.route_window_commands(aux_id);
+    assert_eq!(to_close_aux, vec![aux_id]);
+    assert!(coord.registry().get(aux_id).is_none());
+    assert!(coord.registry().get(main_id).is_some());
+    assert_eq!(coord.visible_window_count(), 1);
+    assert_eq!(close_requests.load(Ordering::SeqCst), 1);
+
+    // 再向唯一剩余的可见主窗推入 RequestClose：应隐藏到托盘而非销毁。
+    coord
+        .registry_mut()
+        .get_mut(main_id)
+        .expect("main window")
+        .runtime
+        .context_mut()
+        .push_window_command(WindowCommand::RequestClose);
+    let to_close_main = coord.route_window_commands(main_id);
+    assert!(to_close_main.is_empty());
+    let main_ctx = coord
+        .registry()
+        .get(main_id)
+        .expect("primary window stays registered while hidden to tray");
+    assert_eq!(coord.visible_window_count(), 0);
+    assert!(main_ctx.pacer.is_suspended());
+    assert_eq!(close_requests.load(Ordering::SeqCst), 1);
 }

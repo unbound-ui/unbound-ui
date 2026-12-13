@@ -1001,17 +1001,80 @@ pub fn run_headless_control_host_with_hooks<A: Application>(
             let _ = runtime.tick(1.0 / 60.0);
             let _ = runtime.frame(0.0);
         }
-        if runtime
-            .drain_window_commands()
-            .iter()
-            .any(|cmd| matches!(cmd, crate::WindowCommand::Close | crate::WindowCommand::RequestClose))
-        {
+        if drain_single_window_control_host_should_exit(&mut runtime) {
             break;
         }
         std::thread::sleep(Duration::from_millis(16));
     }
 
     Ok(())
+}
+
+/// 排空单窗无头控制面宿主的窗口命令并按 `WindowClosePolicy` 仲裁是否退出。
+///
+/// `WindowCommand::Close` 为已裁决的强制硬关窗；`WindowCommand::RequestClose` 复用
+/// `decide_window_close` + `request_close_outcome()` + 同帧防重入闭环，仅在策略裁决退出、
+/// 应用显式发出 `WindowCommand::Close`、或非 `Custom` 策略下应用未返回 `Propagation::Stop`
+/// 且未自行关闭/隐藏时返回 `true`。
+fn drain_single_window_control_host_should_exit<A: Application>(
+    runtime: &mut AppRuntime<A>,
+) -> bool {
+    drain_single_window_control_host_commands(runtime, true).0
+}
+
+fn drain_single_window_control_host_commands<A: Application>(
+    runtime: &mut AppRuntime<A>,
+    allow_request_close: bool,
+) -> (bool, bool) {
+    let mut should_exit = false;
+    let mut handled_close_or_hide = false;
+    let mut handled_request_close = false;
+    for cmd in runtime.drain_window_commands() {
+        match cmd {
+            crate::WindowCommand::Close => {
+                should_exit = true;
+                handled_close_or_hide = true;
+            }
+            crate::WindowCommand::SetVisible(false)
+            | crate::WindowCommand::HideAfterCleanPresent => {
+                handled_close_or_hide = true;
+            }
+            crate::WindowCommand::RequestClose => {
+                if !allow_request_close || handled_request_close {
+                    continue;
+                }
+                handled_request_close = true;
+                let policy = runtime.window_close_policy();
+                match crate::decide_window_close(policy, 1, runtime.has_live_tray()) {
+                    crate::CloseAction::HideToTray => {
+                        handled_close_or_hide = true;
+                    }
+                    crate::CloseAction::Exit => {
+                        should_exit = true;
+                        handled_close_or_hide = true;
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        let outcome = runtime.request_close_outcome();
+                        let (nested_exit, nested_handled_close_or_hide) =
+                            drain_single_window_control_host_commands(runtime, false);
+                        if nested_exit {
+                            should_exit = true;
+                            handled_close_or_hide = true;
+                        } else if nested_handled_close_or_hide {
+                            handled_close_or_hide = true;
+                        } else if policy != crate::WindowClosePolicy::Custom
+                            && outcome.propagation != crate::Propagation::Stop
+                        {
+                            should_exit = true;
+                            handled_close_or_hide = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (should_exit, handled_close_or_hide)
 }
 
 /// 校验无头冒烟自检模式下单窗运行时的基础不变量（视口有效且语义树快照可正常构建）。
@@ -1219,12 +1282,7 @@ fn run_headless_offscreen_control_host<A: Application>(
             let _ = reply_tx.send(res);
         }
 
-        if harness
-            .runtime_mut()
-            .drain_window_commands()
-            .iter()
-            .any(|cmd| matches!(cmd, crate::WindowCommand::Close | crate::WindowCommand::RequestClose))
-        {
+        if drain_single_window_control_host_should_exit(harness.runtime_mut()) {
             break;
         }
         if !had_mutating_step {

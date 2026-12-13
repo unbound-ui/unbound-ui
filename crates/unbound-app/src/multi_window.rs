@@ -216,89 +216,7 @@ impl<A: Application> WindowContext<A> {
     /// 基于给定应用实例与窗口配置创建独立窗口上下文。
     #[must_use]
     pub fn new(app: A, config: &WindowConfig) -> Self {
-        let (w, h) = (config.width.max(1), config.height.max(1));
-        let viewport = Vec2::new(w as f32, h as f32);
-        let initial_outer_bounds = match config.position {
-            WindowPosition::Physical { x, y } | WindowPosition::Logical { x, y } => {
-                ScreenRect::new(x, y, w, h)
-            }
-            _ => ScreenRect::new(0, 0, w, h),
-        };
-        let mut runtime = AppRuntime::new(app, viewport);
-        runtime.set_window_outer_bounds(initial_outer_bounds);
-        // 若应用在 init() 中已通过 ctx.set_backdrop 显式指定后景材质，则以应用偏好为准，不再被 config.backdrop 覆写。
-        if runtime.backdrop().is_none() && config.backdrop.is_some() {
-            runtime.set_backdrop(config.backdrop);
-        }
-        runtime.set_clipboard(Box::new(unbound_platform::SystemClipboard::new()));
-        let ctx = runtime.context();
-        let theme_driver = ThemeTransitionDriver::new(
-            ThemeSet::for_product_with_system_accent(
-                ctx.preset,
-                ctx.accent,
-                ctx.resolved_system_accent(),
-            ),
-            ctx.theme,
-        );
-        let surface_alpha = match runtime.backdrop().or(config.backdrop) {
-            Some(material) if material != WindowBackdropMaterial::None => {
-                SurfaceAlpha::PreMultiplied
-            }
-            _ => config.surface_alpha,
-        };
-        Self {
-            runtime,
-            pacer: FramePacer::new(config.refresh),
-            renderer: None,
-            surface: None,
-            swapchain: None,
-            config: config.clone(),
-            pointer: Vec2::ZERO,
-            modifiers: Modifiers::default(),
-            last_frame: Instant::now(),
-            swapchain_dirty: false,
-            committed_request: (w, h),
-            surface_alpha,
-            scene_generation: 0,
-            frame_dropped: false,
-            os_scale: 1.0,
-            frame_metrics: None,
-            theme_driver,
-            appearance: WindowAppearance::new(),
-            external_gpu_slots: FxHashMap::default(),
-            blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
-            bc7_fallback_pages: FxHashMap::default(),
-            bc7_fallback_standalone: FxHashMap::default(),
-            popup_host: PopupHostRegistry::new(),
-            screen_origin: (initial_outer_bounds.x, initial_outer_bounds.y),
-            outer_bounds: initial_outer_bounds,
-            normal_bounds: Some(initial_outer_bounds),
-            min_size: config.effective_min_size(),
-            max_size: config.effective_max_size(),
-            was_suspended: false,
-            residency: {
-                let mut residency = crate::WindowResidencyState::new();
-                residency.set_visible(config.visible);
-                residency
-            },
-            app_icon: crate::icon::AppIcon::framework_default(),
-            applied_icon_dark: None,
-            splash_icon_light_slot: None,
-            splash_icon_dark_slot: None,
-            splash: None,
-            startup_handle: None,
-            deferred_show_on_first_frame: false,
-            deferred_reveal: crate::DeferredRevealState::new(),
-            deferred_hide: crate::DeferredHideState::new(),
-            first_frame_presented: false,
-            software_surface_committed: false,
-            viewport_pass_factories: Vec::new(),
-            ime_allowed: None,
-            ime_cursor_sync: crate::window_runner::ImeCursorSyncState::new(),
-            explicit_ime_area_set: false,
-            native_hwnd: None,
-            drag_proxy_bound_snapshot: None,
-        }
+        *Self::new_boxed(app, config)
     }
 
     /// 直接在堆上构造独立窗口上下文，避免调用方在栈上传递或移动完整 `WindowContext<A>`。
@@ -314,6 +232,7 @@ impl<A: Application> WindowContext<A> {
         };
         let mut runtime = AppRuntime::new(app, viewport);
         runtime.set_window_outer_bounds(initial_outer_bounds);
+        // 若应用在 init() 中已通过 ctx.set_backdrop 显式指定后景材质，则以应用偏好为准，不再被 config.backdrop 覆写。
         if runtime.backdrop().is_none() && config.backdrop.is_some() {
             runtime.set_backdrop(config.backdrop);
         }
@@ -4179,7 +4098,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     ctx.runtime.request_close_outcome().propagation == crate::Propagation::Stop
                 });
                 let (_, handled_close_or_hide) = self.route_window_commands_inner(id, false);
-                if policy == crate::WindowClosePolicy::ExitOnLastWindow
+                if policy != crate::WindowClosePolicy::Custom
                     && !stopped
                     && !handled_close_or_hide
                     && self.registry.get(id).is_some()
@@ -4886,7 +4805,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                 if nested_handled_close_or_hide {
                                     handled_close_or_hide = true;
                                 }
-                                if policy == crate::WindowClosePolicy::ExitOnLastWindow
+                                if policy != crate::WindowClosePolicy::Custom
                                     && !stopped
                                     && !nested_handled_close_or_hide
                                     && self.registry.get(source_id).is_some()
@@ -6214,7 +6133,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         if nested_flow == Flow::Exit {
                             return (Flow::Exit, explicit_visible, true);
                         }
-                        if policy == crate::WindowClosePolicy::ExitOnLastWindow
+                        if policy != crate::WindowClosePolicy::Custom
                             && !stopped
                             && !nested_handled_close_or_hide
                             && self.registry.get(id).is_some()
@@ -7458,11 +7377,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     }
                     crate::CloseAction::DispatchToApp => {
                         // 先交由目标窗口应用层拦截或放行；紧随其后的命令排空阶段执行显式关窗命令，
-                        // 若策略为默认 `ExitOnLastWindow` 且应用未拦截也未自行关闭/隐藏，则执行兜底关窗。
+                        // 若策略不为 `Custom`（含 `ExitOnLastWindow` 与 `HideToTray` 多可见窗分支）
+                        // 且应用未拦截也未自行关闭/隐藏，则执行兜底关窗。
                         from_close_requested_dispatch = true;
                         let outcome = ctx.runtime.request_close_outcome();
                         ctx.pacer.note_activity(Instant::now());
-                        if policy == crate::WindowClosePolicy::ExitOnLastWindow
+                        if policy != crate::WindowClosePolicy::Custom
                             && outcome.propagation != crate::Propagation::Stop
                         {
                             fallback_close_on_unhandled = true;
@@ -7536,35 +7456,49 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return Flow::Continue;
         }
-        let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
-        if tray_dirty {
-            dirty = true;
-        }
-        if tray_flow == Flow::Exit {
-            return Flow::Exit;
-        }
-        self.flush_floating_live_sync(id, window);
-        let (cmd_flow, _, handled_close_or_hide) = self.drain_window_commands_live_inner(
-            id,
-            state,
-            window,
-            !from_close_requested_dispatch,
-        );
-        if cmd_flow == Flow::Exit {
-            return Flow::Exit;
-        }
-        if fallback_close_on_unhandled
-            && !handled_close_or_hide
-            && self.registry.get(id).is_some()
-        {
-            window.request_close();
-            if self.close_window(id) {
-                self.pending_window_close_requests.push(id);
-            }
-            if self.registry.is_empty() {
+        if from_close_requested_dispatch {
+            // `CloseRequested` 同帧须先以防重入护栏排空窗口命令并结算兜底关窗，
+            // 再执行托盘事件排空，避免托盘排空提前消耗命令并击穿防重入或误触发默认强关。
+            self.flush_floating_live_sync(id, window);
+            let (cmd_flow, _, handled_close_or_hide) =
+                self.drain_window_commands_live_inner(id, state, window, false);
+            if cmd_flow == Flow::Exit {
                 return Flow::Exit;
             }
-            return Flow::Continue;
+            if fallback_close_on_unhandled
+                && !handled_close_or_hide
+                && self.registry.get(id).is_some()
+            {
+                window.request_close();
+                if self.close_window(id) {
+                    self.pending_window_close_requests.push(id);
+                }
+                if self.registry.is_empty() {
+                    return Flow::Exit;
+                }
+                return Flow::Continue;
+            }
+            let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
+            if tray_dirty {
+                dirty = true;
+            }
+            if tray_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+        } else {
+            let (tray_dirty, tray_flow) = self.drain_tray_and_sync_residency(id, state, window);
+            if tray_dirty {
+                dirty = true;
+            }
+            if tray_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            self.flush_floating_live_sync(id, window);
+            let (cmd_flow, _, _) =
+                self.drain_window_commands_live_inner(id, state, window, true);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
         }
         let _ = self.poll_deferred_hide_timeout(id, Instant::now(), state, window);
         if self.should_exit_windowless_now() {
