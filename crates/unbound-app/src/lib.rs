@@ -7430,8 +7430,6 @@ impl<'a> ViewBuilder<'a> {
         let has_surface = fill_color.is_visible()
             || (desc.border_width > 0.0 && border_color.is_visible())
             || desc.shadow_blur > 0.0;
-        let outline_color = desc.resolved_outline_color();
-        let has_outline = desc.outline_width > 0.0 && outline_color.is_visible();
         let is_interactive = desc.has(NodeFlags::INTERACTIVE);
         let is_focusable = desc.has(NodeFlags::FOCUSABLE);
         let pointer_through = desc.has(NodeFlags::POINTER_THROUGH);
@@ -7570,24 +7568,7 @@ impl<'a> ViewBuilder<'a> {
                 z_base: next_z_base,
             });
         }
-        if has_outline {
-            let outline_z = next_z_base.saturating_add(desc.resolved_outline_z_offset());
-            self.pending.push(PendingWidget {
-                key: effective_key
-                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    .wrapping_add(2),
-                node,
-                spec: WidgetSpec::BoxOutline {
-                    color: outline_color,
-                    width: desc.outline_width,
-                    offset: desc.outline_offset,
-                    radii: desc.radius,
-                    opacity: desc.opacity,
-                    z: outline_z,
-                },
-                z_base: next_z_base,
-            });
-        }
+        self.emit_node_outline_if_visible(effective_key, node, &desc, next_z_base);
         if has_transform {
             self.pending.push(PendingWidget {
                 key: 0,
@@ -7903,13 +7884,59 @@ impl<'a> ViewBuilder<'a> {
         if let Some(fp) = measure_fp {
             self.world.set_measure_fingerprint(node, fp);
         }
+        let outline_z_base = self.resolved_node_z_base(&desc);
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
             spec,
             z_base: self.z_base,
         });
+        self.emit_node_outline_if_visible(effective_key, node, &desc, outline_z_base);
         node
+    }
+
+    /// 计算节点在当前上下文中的有效绘制基准深度（兼容 Portal 提权）。
+    fn resolved_node_z_base(&self, desc: &RawNodeDesc) -> u16 {
+        if desc.z_index >= PORTAL_Z_BASE {
+            u16::try_from(desc.z_index)
+                .unwrap_or(u16::MAX)
+                .max(self.z_base)
+        } else {
+            self.z_base
+        }
+    }
+
+    /// 当节点声明可见外框时发射脱离布局的 [`WidgetSpec::BoxOutline`] 图元（ADR-0084）。
+    ///
+    /// 供 `container_dyn`、`widget` 与 `add_with_layout` 共享调用，确保容器与全部声明式叶子控件
+    /// 均遵守纯外扩同心圆角、逃逸自身 `ClipScopeEnd` 且继承祖先滚动视口裁剪的统一契约。
+    fn emit_node_outline_if_visible(
+        &mut self,
+        effective_key: u64,
+        node: NodeId,
+        desc: &RawNodeDesc,
+        z_base: u16,
+    ) {
+        let outline_color = desc.resolved_outline_color();
+        if desc.outline_width <= 0.0 || !outline_color.is_visible() {
+            return;
+        }
+        let outline_z = z_base.saturating_add(desc.resolved_outline_z_offset());
+        self.pending.push(PendingWidget {
+            key: effective_key
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(2),
+            node,
+            spec: WidgetSpec::BoxOutline {
+                color: outline_color,
+                width: desc.outline_width,
+                offset: desc.outline_offset,
+                radii: desc.radius,
+                opacity: desc.opacity,
+                z: outline_z,
+            },
+            z_base,
+        });
     }
 
     /// 添加任意支持自动固有尺寸测量与布局的声明式 [`UiWidget`]。
@@ -7942,12 +7969,14 @@ impl<'a> ViewBuilder<'a> {
             self.registered_selects
                 .push((effective_key, select_desc.clone()));
         }
+        let outline_z_base = self.resolved_node_z_base(&desc);
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
             spec: WidgetSpec::UiWidget(Arc::new(widget)),
             z_base: self.z_base,
         });
+        self.emit_node_outline_if_visible(effective_key, node, &desc, outline_z_base);
         node
     }
 
@@ -8798,7 +8827,7 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// - 若 `desc.viewport` 为零，自动填充当前窗口逻辑视口矩形；
     /// - 通过 [`unbound_widgets::TextCtx`] 精确测量胶囊宽度并设置不可收缩布局约束，
-    ///   同步写入 `fill`/`border_color` 令牌供外部布局与诊断检查可见；
+    ///   同步写入 `fill`/`outline_color` 令牌供外部布局与诊断检查可见（外框不进入 Taffy 盒模型）；
     /// - 支持链式调用 `bind_action(key, action)` 绑定点击跳转完整性能面板动作，
     ///   鼠标悬停时自动展开鼠标穿透亚克力详情浮层，离开即隐藏且空载零自激重绘。
     #[track_caller]
@@ -8842,7 +8871,7 @@ impl<'a> ViewBuilder<'a> {
             .fill_token(u32::from(bg_token.raw()))
             .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
         if border_token != unbound_theme::Token::NONE {
-            layout = layout.border(u32::from(border_token.raw()), 1.0);
+            layout = layout.outline(border_token.raw(), 1.0);
         }
         layout.flex_shrink = 0.0;
         self.add_with_layout(key, layout, desc)
