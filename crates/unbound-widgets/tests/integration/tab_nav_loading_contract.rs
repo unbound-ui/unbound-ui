@@ -285,20 +285,14 @@ fn motion_policy_speed_scale_and_reduced_motion_alignment() {
     assert!(sk.tick_with_policy(0.05, true, MotionPolicy::normal()));
     assert!(!sk.tick_with_policy(0.05, true, MotionPolicy::reduced()));
     let sk_desc = SkeletonDesc::new(Rect::new(0.0, 0.0, 120.0, 16.0)).animated();
-    assert_eq!(
-        sk_desc
-            .render_with_policy(&sk, MotionPolicy::normal())
-            .primitives
-            .len(),
-        2
-    );
-    assert_eq!(
-        sk_desc
-            .render_with_policy(&sk, MotionPolicy::reduced())
-            .primitives
-            .len(),
-        1
-    );
+    let normal_sk = sk_desc.render_with_policy(&sk, MotionPolicy::normal());
+    assert_eq!(normal_sk.primitives.len(), 1);
+    assert_eq!(normal_sk.payloads.len(), 1);
+    assert!(normal_sk.payloads[0].is_mirrored_gradient());
+
+    let reduced_sk = sk_desc.render_with_policy(&sk, MotionPolicy::reduced());
+    assert_eq!(reduced_sk.primitives.len(), 1);
+    assert!(reduced_sk.payloads.is_empty());
 
     let mut sp = SpinnerState::new();
     assert!(sp.tick_with_policy(0.05, true, MotionPolicy::normal()));

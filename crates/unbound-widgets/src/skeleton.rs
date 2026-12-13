@@ -8,7 +8,9 @@
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_anim::{MotionPolicy, MotionToken, Tween};
-use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::{
+    BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
@@ -36,6 +38,8 @@ pub struct SkeletonDesc {
     pub radius: f32,
     /// 是否启用扫光动画。
     pub animated: bool,
+    /// 可选外部注入的全局同步扫光相位 `[0.0, 1.0)`；为 `None` 时回退消费 [`SkeletonState::phase`]。
+    pub shared_phase: Option<f32>,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -49,6 +53,7 @@ impl SkeletonDesc {
             // 块级圆角对齐 WinUI `ControlCornerRadius = 4`。
             radius: 4.0,
             animated: false,
+            shared_phase: None,
             z: 400,
         }
     }
@@ -57,6 +62,13 @@ impl SkeletonDesc {
     #[must_use]
     pub fn animated(mut self) -> Self {
         self.animated = true;
+        self
+    }
+
+    /// 注入外部统一全局扫光相位（如 `ShimmerClock`），使同屏多块骨架保持同相扫光。
+    #[must_use]
+    pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
+        self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
         self
     }
 
@@ -101,28 +113,60 @@ impl SkeletonDesc {
 
     /// 在给定 [`MotionPolicy`] 下输出骨架块。
     ///
-    /// 当 `policy.reduced_motion == true` 时，即使 `self.animated == true` 也自动降级为静态占位块。
+    /// - 动效启用时发射单个带 [`PrimFlags::GRADIENT_LINEAR`] 与对称钟形包络
+    ///   （`GRADIENT_FLAG_MIRRORED`）的圆角矩形图元与 1 条渐变载荷，跨帧图元数与载荷数恒定，
+    ///   兼容 Tier 2 直接补丁通道且天然沿圆角精确裁切；
+    /// - 当 `policy.reduced_motion == true` 或 `self.animated == false` 时，回退为 1 个静态底色块。
     #[must_use]
     pub fn render_with_policy(&self, state: &SkeletonState, policy: MotionPolicy) -> WidgetOutput {
         let show_shimmer = self.animated && !policy.reduced_motion;
-        let mut primitives = Vec::with_capacity(if show_shimmer { 2 } else { 1 });
-        primitives.push(surface(
-            self.rect,
-            self.radius,
-            Token::SURFACE_SUNKEN,
-            self.z,
-        ));
-        if show_shimmer {
-            primitives.push(surface(
-                self.shimmer_rect(state.phase()),
-                self.radius,
-                Token::CONTROL_HOVER,
-                self.z.saturating_add(1),
-            ));
+        if !show_shimmer {
+            return WidgetOutput {
+                primitives: vec![surface(
+                    self.rect,
+                    self.radius,
+                    Token::SURFACE_SUNKEN,
+                    self.z,
+                )],
+                payloads: Vec::new(),
+                hit: None,
+                // 装饰性控件：由外围实时区域（live region）负责播报。
+                a11y: None,
+                focusable: false,
+                ..Default::default()
+            };
         }
+
+        let effective_phase = self.shared_phase.unwrap_or_else(|| state.phase());
+        let t = if effective_phase.is_finite() {
+            effective_phase.rem_euclid(1.0)
+        } else {
+            0.0
+        };
+        // 宽幅柔和流光带自左侧平滑滑入并完全滑出右侧，配合 `GRADIENT_FLAG_MIRRORED` 钟形包络无硬边。
+        let band_w = (SKELETON_SHIMMER * 2.0).clamp(0.25, 0.9);
+        let start_x = -band_w + t * (1.0 + band_w);
+        let end_x = start_x + band_w;
+
+        let payload = GpuPayload::gradient_linear_mirrored(
+            [start_x, 0.0],
+            [end_x, 0.18],
+            u32::from(Token::SURFACE_SUNKEN.raw()),
+            u32::from(Token::CONTROL_HOVER.raw()),
+            1.0,
+        );
+
+        let mut prim = surface(self.rect, self.radius, Token::SURFACE_SUNKEN, self.z);
+        prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+            PrimType::RoundedRect,
+            BlendMode::Normal,
+            PrimFlags::with_sub(SubElement::Background, PrimFlags::GRADIENT_LINEAR).bits(),
+        );
+        prim.extra_payload_idx = 0;
+
         WidgetOutput {
-            primitives,
-            payloads: Vec::new(),
+            primitives: vec![prim],
+            payloads: vec![payload],
             hit: None,
             // 装饰性控件：由外围实时区域（live region）负责播报。
             a11y: None,
@@ -855,13 +899,185 @@ impl LoadingRevealMode {
     }
 }
 
+/// 分级加载门控当前所处的视觉层级（T1 初始占位 vs T2 慢加载升级占位）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LoadingTier {
+    /// 第一级可见占位（T1）。
+    #[default]
+    Initial,
+    /// 第二级慢加载升级占位（T2）。
+    Escalated,
+}
+
+/// 加载占位视觉策略（声明加载期应展示的占位形态）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadingVisualStrategy {
+    /// 解析矢量加载环（[`SpinnerDesc`]）。
+    Spinner,
+    /// 结构化骨架屏预设（[`SkeletonPreset`]）。
+    Skeleton(SkeletonPreset),
+    /// 宿主自定义占位视图（由调用方自行绘制）。
+    Custom,
+    /// 分级升级策略：T1 展示 `initial`，自 T1 显现后超过 `escalate_after_ms`（到达 T2）自动升级为 `slow`。
+    Escalating {
+        /// T1 阶段初始视觉策略。
+        initial: Box<LoadingVisualStrategy>,
+        /// T2 阶段慢加载升级视觉策略。
+        slow: Box<LoadingVisualStrategy>,
+        /// 自 T1 显现起算升级至 T2 的等待时长（毫秒）。
+        escalate_after_ms: u32,
+    },
+}
+
+impl LoadingVisualStrategy {
+    /// 构造由 T1 初始形态升级至 T2 慢加载形态的策略。
+    #[must_use]
+    pub fn escalating(initial: Self, slow: Self, escalate_after_ms: u32) -> Self {
+        Self::Escalating {
+            initial: Box::new(initial),
+            slow: Box::new(slow),
+            escalate_after_ms,
+        }
+    }
+
+    /// 返回该视觉策略内建的 T1 -> T2 升级等待时长（毫秒）；非升级策略返回 `None`。
+    #[must_use]
+    pub const fn escalate_after_ms(&self) -> Option<u32> {
+        match self {
+            Self::Escalating {
+                escalate_after_ms, ..
+            } => Some(*escalate_after_ms),
+            Self::Spinner | Self::Skeleton(_) | Self::Custom => None,
+        }
+    }
+
+    /// 按当前 [`LoadingTier`] 解析实际应呈现的叶子视觉策略。
+    #[must_use]
+    pub fn active_for_tier(&self, tier: LoadingTier) -> &Self {
+        match self {
+            Self::Escalating { initial, slow, .. } => match tier {
+                LoadingTier::Initial => initial.active_for_tier(tier),
+                LoadingTier::Escalated => slow.active_for_tier(tier),
+            },
+            other => other,
+        }
+    }
+}
+
+/// 分级加载策略：统一声明静默防闪烁延迟（T1）、慢加载升级窗（T2）、共享最短停留预算与视觉策略。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadingTierPolicy {
+    /// T1 延迟显现阈值（毫秒）；`0` 表示立即进入第一级可见态。
+    pub delay_ms: u32,
+    /// T1 与 T2 共享的单次最短停留时长（毫秒），自首次显现（T1）起算。
+    pub min_visible_ms: u32,
+    /// 可选 T2 升级等待时长（毫秒，自 T1 首次显现起算）；`None` 表示单级不升级。
+    pub escalate_after_ms: Option<u32>,
+    /// 就绪后从占位符衔接至真实内容的过渡方式。
+    pub reveal_mode: LoadingRevealMode,
+    /// 视觉呈现策略。
+    pub visual: LoadingVisualStrategy,
+}
+
+impl LoadingTierPolicy {
+    /// 静默等待 `delay_ms` 后展示解析矢量 `Spinner`（单级不升级）。
+    #[must_use]
+    pub fn silent_then_spinner(delay_ms: u32) -> Self {
+        Self {
+            delay_ms,
+            min_visible_ms: DEFAULT_LOADING_MIN_VISIBLE_MS,
+            escalate_after_ms: None,
+            reveal_mode: LoadingRevealMode::Entrance,
+            visual: LoadingVisualStrategy::Spinner,
+        }
+    }
+
+    /// 静默等待 `delay_ms` 后展示结构化骨架屏（单级不升级）。
+    #[must_use]
+    pub fn silent_then_skeleton(delay_ms: u32, preset: SkeletonPreset) -> Self {
+        Self {
+            delay_ms,
+            min_visible_ms: DEFAULT_LOADING_MIN_VISIBLE_MS,
+            escalate_after_ms: None,
+            reveal_mode: LoadingRevealMode::Entrance,
+            visual: LoadingVisualStrategy::Skeleton(preset),
+        }
+    }
+
+    /// 三段分级加载：静默至 `t1_ms` 显示 `Spinner`，持续至 `t2_ms`（自加载起点计）升级为结构化骨架屏。
+    ///
+    /// 若 `t2_ms <= t1_ms`，则 T1 显现瞬间即处于 T2 骨架屏层级（`escalate_after_ms = 0`）。
+    #[must_use]
+    pub fn tiered_spinner_to_skeleton(t1_ms: u32, t2_ms: u32, preset: SkeletonPreset) -> Self {
+        let escalate_after_ms = t2_ms.saturating_sub(t1_ms);
+        Self {
+            delay_ms: t1_ms,
+            min_visible_ms: DEFAULT_LOADING_MIN_VISIBLE_MS,
+            escalate_after_ms: Some(escalate_after_ms),
+            reveal_mode: LoadingRevealMode::Entrance,
+            visual: LoadingVisualStrategy::escalating(
+                LoadingVisualStrategy::Spinner,
+                LoadingVisualStrategy::Skeleton(preset),
+                escalate_after_ms,
+            ),
+        }
+    }
+
+    /// 零延迟立即展示 `Spinner`。
+    #[must_use]
+    pub fn immediate_spinner() -> Self {
+        Self::silent_then_spinner(0)
+    }
+
+    /// 零延迟立即展示结构化骨架屏。
+    #[must_use]
+    pub fn immediate_skeleton(preset: SkeletonPreset) -> Self {
+        Self::silent_then_skeleton(0, preset)
+    }
+
+    /// 设置 T1 与 T2 共享的单次最短停留时长（毫秒）。
+    #[must_use]
+    pub const fn with_min_visible_ms(mut self, min_visible_ms: u32) -> Self {
+        self.min_visible_ms = min_visible_ms;
+        self
+    }
+
+    /// 设置就绪后的衔接过渡模式。
+    #[must_use]
+    pub const fn with_reveal_mode(mut self, reveal_mode: LoadingRevealMode) -> Self {
+        self.reveal_mode = reveal_mode;
+        self
+    }
+
+    /// 导出对应的纯值 [`LoadingGateConfig`]（供 [`LoadingGateState`] 消费）。
+    #[must_use]
+    pub fn gate_config(&self) -> LoadingGateConfig {
+        let escalate = self.escalate_after_ms.or_else(|| self.visual.escalate_after_ms());
+        LoadingGateConfig {
+            delay_ms: self.delay_ms,
+            min_visible_ms: self.min_visible_ms,
+            escalate_after_ms: escalate,
+            reveal_mode: self.reveal_mode,
+        }
+    }
+
+    /// 解析给定 [`LoadingTier`] 下应呈现的视觉策略。
+    #[must_use]
+    pub fn active_visual(&self, tier: LoadingTier) -> &LoadingVisualStrategy {
+        self.visual.active_for_tier(tier)
+    }
+}
+
 /// 防闪烁加载门控配置。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LoadingGateConfig {
     /// 延迟显现阈值（毫秒）；`0` 表示立即显示占位符。
     pub delay_ms: u32,
     /// 占位符显现后的最短停留时长（毫秒）；`0` 表示不强制最短停留。
+    /// 在 T1 与 T2 之间共享单次预算（自首次显现即 T1 起算）。
     pub min_visible_ms: u32,
+    /// 可选 T2 慢加载升级等待时长（毫秒，自 T1 首次显现起算）；`None` 表示不启用分级升级。
+    pub escalate_after_ms: Option<u32>,
     /// 就绪后从占位符衔接至真实内容的过渡方式。
     pub reveal_mode: LoadingRevealMode,
 }
@@ -871,6 +1087,7 @@ impl Default for LoadingGateConfig {
         Self {
             delay_ms: DEFAULT_LOADING_DELAY_MS,
             min_visible_ms: DEFAULT_LOADING_MIN_VISIBLE_MS,
+            escalate_after_ms: None,
             reveal_mode: LoadingRevealMode::Entrance,
         }
     }
@@ -883,8 +1100,15 @@ impl LoadingGateConfig {
         Self {
             delay_ms: 0,
             min_visible_ms: DEFAULT_LOADING_MIN_VISIBLE_MS,
+            escalate_after_ms: None,
             reveal_mode: LoadingRevealMode::Entrance,
         }
+    }
+
+    /// 从 [`LoadingTierPolicy`] 提取对应的门控时间窗配置。
+    #[must_use]
+    pub fn from_tier_policy(policy: &LoadingTierPolicy) -> Self {
+        policy.gate_config()
     }
 
     /// 设置延迟显现阈值（毫秒）。
@@ -894,10 +1118,17 @@ impl LoadingGateConfig {
         self
     }
 
-    /// 设置占位符最短停留时长（毫秒）。
+    /// 设置占位符最短停留时长（毫秒，T1 与 T2 共享单次预算）。
     #[must_use]
     pub const fn with_min_visible_ms(mut self, min_visible_ms: u32) -> Self {
         self.min_visible_ms = min_visible_ms;
+        self
+    }
+
+    /// 设置 T1 -> T2 升级等待时长（毫秒，自 T1 首次显现起算）。
+    #[must_use]
+    pub const fn with_escalate_after_ms(mut self, escalate_after_ms: Option<u32>) -> Self {
+        self.escalate_after_ms = escalate_after_ms;
         self
     }
 
@@ -914,6 +1145,10 @@ impl LoadingGateConfig {
 
     fn min_visible_secs(self) -> f32 {
         (self.min_visible_ms as f32) * 0.001
+    }
+
+    fn escalate_secs(self) -> Option<f32> {
+        self.escalate_after_ms.map(|ms| (ms as f32) * 0.001)
     }
 }
 
@@ -932,14 +1167,17 @@ pub enum LoadingGatePhase {
 
 /// 内置防闪烁加载门控状态机。
 ///
-/// 统一治理延迟显现（默认 `250ms`，支持 `0ms` 立即显现）、最短停留防闪烁（默认 `200ms`）、
-/// 就绪后消费 `unbound-anim` [`MotionToken`] 与 [`MotionPolicy`] 的平滑衔接过渡，
-/// 并对外输出 `content_ready` 信号以联动持久化滚动区恢复。
+/// 统一治理静默延迟显现（T1，默认 `250ms`，支持 `0ms` 立即显现）、慢加载分级升级（T2）、
+/// 跨 T1/T2 共享单次最短停留防闪烁（默认 `200ms`）、
+/// 离散 0-FPS 精确单次唤醒（[`Self::next_discrete_wake_ms`]）与连续动效分离
+/// （[`Self::needs_continuous_animation`]），以及就绪后消费 `unbound-anim`
+/// [`MotionToken`] / [`MotionPolicy`] 的平滑衔接过渡。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoadingGateState {
     config: LoadingGateConfig,
     loading: bool,
     phase: LoadingGatePhase,
+    tier: LoadingTier,
     delay_elapsed: f32,
     visible_elapsed: f32,
     reveal_tween: Tween,
@@ -967,6 +1205,7 @@ impl LoadingGateState {
             config,
             loading: false,
             phase: LoadingGatePhase::Ready,
+            tier: LoadingTier::Initial,
             delay_elapsed: 0.0,
             visible_elapsed: 0.0,
             reveal_tween: Tween::settled(1.0, config.reveal_mode.motion_token()),
@@ -975,12 +1214,24 @@ impl LoadingGateState {
         }
     }
 
+    /// 基于 [`LoadingTierPolicy`] 创建初始处于 [`LoadingGatePhase::Ready`] 的加载门控状态机。
+    #[must_use]
+    pub fn from_tier_policy(policy: &LoadingTierPolicy) -> Self {
+        Self::with_config(policy.gate_config())
+    }
+
     /// 创建初始即处于加载中的门控状态机（当 `delay_ms == 0` 时立即进入 `Visible`）。
     #[must_use]
     pub fn loading(config: LoadingGateConfig) -> Self {
         let mut state = Self::with_config(config);
         state.set_loading(true);
         state
+    }
+
+    /// 基于 [`LoadingTierPolicy`] 创建初始即处于加载中的门控状态机。
+    #[must_use]
+    pub fn loading_with_tier_policy(policy: &LoadingTierPolicy) -> Self {
+        Self::loading(policy.gate_config())
     }
 
     /// 返回当前门控配置。
@@ -994,8 +1245,12 @@ impl LoadingGateState {
         self.config = config;
         if self.phase == LoadingGatePhase::PendingDelay && self.config.delay_ms == 0 {
             self.phase = LoadingGatePhase::Visible;
+            self.tier = LoadingTier::Initial;
             self.visible_elapsed = 0.0;
             self.reveal_tween = Tween::settled(0.0, self.config.reveal_mode.motion_token());
+            self.update_escalation();
+        } else if self.phase == LoadingGatePhase::Visible {
+            self.update_escalation();
         }
     }
 
@@ -1008,9 +1263,11 @@ impl LoadingGateState {
         if loading {
             self.delay_elapsed = 0.0;
             self.visible_elapsed = 0.0;
+            self.tier = LoadingTier::Initial;
             self.reveal_tween = Tween::settled(0.0, self.config.reveal_mode.motion_token());
             if self.config.delay_ms == 0 {
                 self.phase = LoadingGatePhase::Visible;
+                self.update_escalation();
             } else {
                 self.phase = LoadingGatePhase::PendingDelay;
             }
@@ -1021,6 +1278,7 @@ impl LoadingGateState {
         match self.phase {
             LoadingGatePhase::PendingDelay => {
                 self.phase = LoadingGatePhase::Ready;
+                self.tier = LoadingTier::Initial;
                 self.delay_elapsed = 0.0;
                 self.visible_elapsed = 0.0;
                 self.reveal_tween.snap_to(1.0);
@@ -1054,6 +1312,18 @@ impl LoadingGateState {
     #[must_use]
     pub const fn phase(&self) -> LoadingGatePhase {
         self.phase
+    }
+
+    /// 当前可见占位所处的分级层级（T1 [`LoadingTier::Initial`] 或 T2 [`LoadingTier::Escalated`]）。
+    #[must_use]
+    pub const fn tier(&self) -> LoadingTier {
+        self.tier
+    }
+
+    /// 是否已升级至 T2 慢加载层级。
+    #[must_use]
+    pub const fn is_escalated(&self) -> bool {
+        matches!(self.tier, LoadingTier::Escalated)
     }
 
     /// 外围无障碍容器是否应播报 `busy` 状态（`PendingDelay` 与 `Visible` 阶段为 `true`）。
@@ -1128,24 +1398,72 @@ impl LoadingGateState {
         &self.spinner
     }
 
-    /// 判断当前门控在给定 [`MotionPolicy`] 下是否仍需要持续请求下一帧。
+    /// 返回下一次离散时间阈值的精确剩余等待毫秒数（供运行时以 `AnimationDemand::After` 实现 0-FPS 单次唤醒）。
+    ///
+    /// - `PendingDelay` 阶段：返回距离 T1 显现的精确剩余毫秒数；
+    /// - `Visible` 阶段：返回距离 T1 -> T2 升级或（数据已就绪时）距离 `min_visible_ms` 满期的最近剩余毫秒数；
+    /// - `Ready`、`Revealing` 或无待触发离散阈值时返回 `None`。
     #[must_use]
-    pub fn is_animating(&self, policy: MotionPolicy) -> bool {
+    pub fn next_discrete_wake_ms(&self) -> Option<u32> {
+        const EPS_SECS: f32 = 1e-6;
         match self.phase {
-            LoadingGatePhase::Ready => false,
-            LoadingGatePhase::PendingDelay => true,
-            LoadingGatePhase::Visible => {
-                if !policy.reduced_motion {
-                    true
+            LoadingGatePhase::Ready | LoadingGatePhase::Revealing => None,
+            LoadingGatePhase::PendingDelay => {
+                let rem = self.config.delay_secs() - self.delay_elapsed;
+                if rem > EPS_SECS {
+                    Some((rem * 1000.0).ceil().max(1.0) as u32)
                 } else {
-                    self.visible_elapsed < self.config.min_visible_secs() || !self.loading
+                    None
                 }
             }
-            LoadingGatePhase::Revealing => !policy.reduced_motion && !self.reveal_tween.is_settled(),
+            LoadingGatePhase::Visible => {
+                let esc_rem = if self.tier == LoadingTier::Initial {
+                    self.config.escalate_secs().and_then(|esc_secs| {
+                        let rem = esc_secs - self.visible_elapsed;
+                        (rem > EPS_SECS).then(|| (rem * 1000.0).ceil().max(1.0) as u32)
+                    })
+                } else {
+                    None
+                };
+                let min_rem = if !self.loading {
+                    let rem = self.config.min_visible_secs() - self.visible_elapsed;
+                    (rem > EPS_SECS).then(|| (rem * 1000.0).ceil().max(1.0) as u32)
+                } else {
+                    None
+                };
+                match (esc_rem, min_rem) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            }
         }
     }
 
-    /// 在给定 [`MotionPolicy`] 下推进 `dt` 秒；若仍需请求连续帧则返回 `true`，收敛或休眠后返回 `false`。
+    /// 判断当前门控是否需要连续 60fps 帧循环动画。
+    ///
+    /// 仅在 `Visible` 或未收敛 `Revealing` 且 `!policy.reduced_motion` 时为 `true`；
+    /// `PendingDelay`、`Ready` 与 `reduced_motion == true` 恒为 `false`（绝不空转）。
+    #[must_use]
+    pub fn needs_continuous_animation(&self, policy: MotionPolicy) -> bool {
+        if policy.reduced_motion {
+            return false;
+        }
+        match self.phase {
+            LoadingGatePhase::Ready | LoadingGatePhase::PendingDelay => false,
+            LoadingGatePhase::Visible => true,
+            LoadingGatePhase::Revealing => !self.reveal_tween.is_settled(),
+        }
+    }
+
+    /// 判断当前门控在给定 [`MotionPolicy`] 下是否仍存在活跃动画或待触发离散计时。
+    #[must_use]
+    pub fn is_animating(&self, policy: MotionPolicy) -> bool {
+        self.needs_continuous_animation(policy) || self.next_discrete_wake_ms().is_some()
+    }
+
+    /// 在给定 [`MotionPolicy`] 下推进 `dt` 秒；若仍存在活跃动画或待触发计时则返回 `true`，收敛或休眠后返回 `false`。
     pub fn tick(&mut self, dt: f32, policy: MotionPolicy) -> bool {
         let clean_dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
 
@@ -1157,8 +1475,10 @@ impl LoadingGateState {
                 if self.delay_elapsed >= delay_secs {
                     let overflow = (self.delay_elapsed - delay_secs).max(0.0);
                     self.phase = LoadingGatePhase::Visible;
+                    self.tier = LoadingTier::Initial;
                     self.visible_elapsed = overflow;
                     self.reveal_tween = Tween::settled(0.0, self.config.reveal_mode.motion_token());
+                    self.update_escalation();
                     self.advance_placeholder_anim(overflow, policy);
                     if !self.loading && self.visible_elapsed >= self.config.min_visible_secs() {
                         self.begin_reveal(policy);
@@ -1168,6 +1488,7 @@ impl LoadingGateState {
             }
             LoadingGatePhase::Visible => {
                 self.visible_elapsed += clean_dt;
+                self.update_escalation();
                 self.advance_placeholder_anim(clean_dt, policy);
                 let min_visible_secs = self.config.min_visible_secs();
                 if !self.loading && self.visible_elapsed >= min_visible_secs {
@@ -1194,6 +1515,17 @@ impl LoadingGateState {
                 }
                 true
             }
+        }
+    }
+
+    fn update_escalation(&mut self) {
+        if self.tier == LoadingTier::Initial
+            && self
+                .config
+                .escalate_secs()
+                .is_some_and(|esc_secs| self.visible_elapsed >= esc_secs)
+        {
+            self.tier = LoadingTier::Escalated;
         }
     }
 
@@ -1237,6 +1569,8 @@ pub struct LoadingPlaceholder {
     pub preset: Option<SkeletonPreset>,
     /// 是否启用扫光/旋转动画（受 `MotionPolicy::reduced_motion` 约束）。
     pub animated: bool,
+    /// 可选外部注入的全局同步扫光相位 `[0.0, 1.0)`。
+    pub shared_phase: Option<f32>,
     /// 容器附加不透明度乘子 `[0.0, 1.0]`。
     pub opacity: f32,
     /// 外围实时区域无障碍标签（默认 `"Loading"`）。
@@ -1253,6 +1587,7 @@ impl LoadingPlaceholder {
             rect,
             preset: None,
             animated: true,
+            shared_phase: None,
             opacity: 1.0,
             label: "Loading".to_owned(),
             z: 400,
@@ -1277,6 +1612,13 @@ impl LoadingPlaceholder {
     #[must_use]
     pub const fn with_animated(mut self, animated: bool) -> Self {
         self.animated = animated;
+        self
+    }
+
+    /// 注入外部统一全局扫光相位（如 `ShimmerClock`）。
+    #[must_use]
+    pub fn with_shared_phase(mut self, phase: Option<f32>) -> Self {
+        self.shared_phase = phase.map(|p| if p.is_finite() { p.rem_euclid(1.0) } else { 0.0 });
         self
     }
 
@@ -1316,6 +1658,42 @@ impl LoadingPlaceholder {
             gate.is_busy(),
             policy,
         )
+    }
+
+    /// 按 [`LoadingTierPolicy`] 与 [`LoadingGateState`] 当前层级（T1/T2）发射对应的占位形态。
+    #[must_use]
+    pub fn render_for_tier_policy(
+        &self,
+        tier_policy: &LoadingTierPolicy,
+        gate: &LoadingGateState,
+        motion: MotionPolicy,
+    ) -> WidgetOutput {
+        match tier_policy.active_visual(gate.tier()) {
+            LoadingVisualStrategy::Spinner => {
+                let scaled = self.clone().with_optional_preset(None);
+                scaled.render_for_gate(gate, motion)
+            }
+            LoadingVisualStrategy::Skeleton(preset) => {
+                let scaled = self.clone().with_preset(preset.clone());
+                scaled.render_for_gate(gate, motion)
+            }
+            LoadingVisualStrategy::Custom => {
+                let mut a11y = A11yNode::new(Role::Status, self.label.clone(), self.rect)
+                    .with_live(Live::Polite);
+                if gate.is_busy() {
+                    a11y = a11y.with_value("busy").with_tag("busy");
+                }
+                WidgetOutput {
+                    primitives: Vec::new(),
+                    payloads: Vec::new(),
+                    hit: None,
+                    a11y: Some(a11y),
+                    focusable: false,
+                    ..Default::default()
+                }
+            }
+            LoadingVisualStrategy::Escalating { .. } => self.render_for_gate(gate, motion),
+        }
     }
 
     /// 发射结构化骨架预设或解析矢量 `Spinner` 默认回退，并附着外围 `Live::Polite` / `busy` 无障碍节点。
@@ -1364,12 +1742,20 @@ impl LoadingPlaceholder {
 
         let animate = self.animated && !policy.reduced_motion;
         let blocks = preset.layout(self.rect, animate, self.z);
-        let mut primitives = Vec::with_capacity(blocks.len() * if animate { 2 } else { 1 });
+        let mut primitives = Vec::with_capacity(blocks.len());
+        let mut payloads = Vec::with_capacity(if animate { blocks.len() } else { 0 });
 
         if alpha > 0.0 {
             for block in &blocks {
-                let block_out = block.render_with_policy(skeleton_state, policy);
+                let block_with_phase = block.with_shared_phase(self.shared_phase);
+                let block_out = block_with_phase.render_with_policy(skeleton_state, policy);
+                let payload_base = payloads.len() as u32;
+                let has_payloads = !block_out.payloads.is_empty();
+                payloads.extend(block_out.payloads);
                 for mut prim in block_out.primitives {
+                    if has_payloads {
+                        prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+                    }
                     let scaled = prim.opacity() * alpha;
                     prim.z_and_opacity =
                         GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), scaled);
@@ -1380,7 +1766,7 @@ impl LoadingPlaceholder {
 
         WidgetOutput {
             primitives,
-            payloads: Vec::new(),
+            payloads,
             hit: None,
             a11y: Some(a11y),
             focusable: false,
@@ -1393,14 +1779,15 @@ impl LoadingPlaceholder {
 mod tests {
     use accesskit::{Live, Role};
     use unbound_anim::MotionPolicy;
-    use unbound_gpu::data::PrimType;
+    use unbound_gpu::data::{PrimFlags, PrimType};
     use unbound_math::Rect;
     use unbound_theme::Token;
 
     use crate::skeleton::{
         DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LoadingGateConfig,
-        LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode, SKELETON_PERIOD,
-        SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState, emit_skeleton,
+        LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode, LoadingTier,
+        LoadingTierPolicy, LoadingVisualStrategy, SKELETON_PERIOD, SkeletonBlockSpec, SkeletonDesc,
+        SkeletonPreset, SkeletonState, emit_skeleton,
     };
     use crate::spinner::SpinnerState;
 
@@ -1421,13 +1808,37 @@ mod tests {
     }
 
     #[test]
-    fn an_animated_block_adds_a_shimmer() {
-        let output = emit_skeleton(&desc().animated(), &SkeletonState::new());
-        assert_eq!(output.primitives.len(), 2);
+    fn an_animated_block_uses_mirrored_linear_gradient_with_constant_prim_and_payload_count() {
+        let mut state = SkeletonState::new();
+        let output0 = emit_skeleton(&desc().animated(), &state);
+        assert_eq!(output0.primitives.len(), 1);
+        assert_eq!(output0.payloads.len(), 1);
+        let (_, _, flags) =
+            unbound_gpu::data::GpuPrimitiveInstance::unpack_type(output0.primitives[0].prim_type_and_flags);
+        assert_ne!(flags & PrimFlags::GRADIENT_LINEAR.bits(), 0);
+        assert!(output0.payloads[0].is_mirrored_gradient());
         assert_eq!(
-            output.primitives[1].fill_token_or_uv,
-            u32::from(Token::CONTROL_HOVER.raw())
+            output0.payloads[0].gradient_tokens(),
+            (
+                u32::from(Token::SURFACE_SUNKEN.raw()),
+                u32::from(Token::CONTROL_HOVER.raw()),
+            )
         );
+
+        // 推进相位后图元与载荷数量保持恒定（兼容 Tier 2），仅扫光坐标平移。
+        assert!(state.tick(SKELETON_PERIOD * 0.4, true));
+        let output1 = emit_skeleton(&desc().animated(), &state);
+        assert_eq!(output1.primitives.len(), 1);
+        assert_eq!(output1.payloads.len(), 1);
+        assert!(output1.payloads[0].p0[0] > output0.payloads[0].p0[0]);
+
+        // 外部注入 shared_phase 应覆盖内部 SkeletonState::phase。
+        let shared = emit_skeleton(&desc().animated().with_shared_phase(Some(0.75)), &SkeletonState::new());
+        let mut ref_state = SkeletonState::new();
+        ref_state.set_phase(0.75);
+        let expected = emit_skeleton(&desc().animated(), &ref_state);
+        assert_eq!(shared.payloads[0].p0, expected.payloads[0].p0);
+        assert_eq!(shared.payloads[0].p1, expected.payloads[0].p1);
     }
 
     #[test]
@@ -1520,7 +1931,12 @@ mod tests {
                 .with_preset(preset.clone())
                 .with_label("Loading content");
             let out = container.render(&sk_state, &sp_state, true, MotionPolicy::normal());
-            assert_eq!(out.primitives.len(), blocks.len() * 2);
+            assert_eq!(out.primitives.len(), blocks.len());
+            assert_eq!(out.payloads.len(), blocks.len());
+            for (idx, prim) in out.primitives.iter().enumerate() {
+                assert_eq!(prim.extra_payload_idx, idx as u32);
+                assert!(out.payloads[idx].is_mirrored_gradient());
+            }
             let Some(a11y) = out.a11y else {
                 panic!("loading container must emit outer live region accessibility node");
             };
@@ -1529,9 +1945,10 @@ mod tests {
             assert_eq!(a11y.value, "busy");
             assert!(a11y.tags.iter().any(|tag| tag == "busy"));
 
-            // 减弱动效下扫光降级为静态占位块（每块 1 图元）。
+            // 减弱动效下扫光降级为静态占位块（每块 1 图元、0 载荷）。
             let reduced_out = container.render(&sk_state, &sp_state, true, MotionPolicy::reduced());
             assert_eq!(reduced_out.primitives.len(), blocks.len());
+            assert!(reduced_out.payloads.is_empty());
         }
     }
 
@@ -1684,5 +2101,118 @@ mod tests {
         assert_eq!(gate.placeholder_opacity(), 0.0);
         assert_eq!(gate.content_offset_y(reduced), 0.0);
         assert!(!gate.tick(0.016, reduced));
+    }
+
+    #[test]
+    fn tiered_loading_policy_escalates_t1_to_t2_with_shared_min_visible_budget() {
+        let policy = MotionPolicy::normal();
+        let tier_policy =
+            LoadingTierPolicy::tiered_spinner_to_skeleton(200, 700, SkeletonPreset::list(3))
+                .with_min_visible_ms(400);
+        let mut gate = LoadingGateState::loading_with_tier_policy(&tier_policy);
+
+        // 静默延迟期：不请求连续 60fps 动画，但精确报告 200ms 离散唤醒。
+        assert_eq!(gate.phase(), LoadingGatePhase::PendingDelay);
+        assert_eq!(gate.tier(), LoadingTier::Initial);
+        assert!(!gate.needs_continuous_animation(policy));
+        assert_eq!(gate.next_discrete_wake_ms(), Some(200));
+
+        // 推进 80ms：仍处静默期，剩余 120ms。
+        assert!(gate.tick(0.08, policy));
+        assert_eq!(gate.phase(), LoadingGatePhase::PendingDelay);
+        assert!(!gate.needs_continuous_animation(policy));
+        assert_eq!(gate.next_discrete_wake_ms(), Some(120));
+
+        // 再推进 120ms：进入 T1（Spinner），剩余 T2 升级等待 500ms（700 - 200）。
+        assert!(gate.tick(0.12, policy));
+        assert_eq!(gate.phase(), LoadingGatePhase::Visible);
+        assert_eq!(gate.tier(), LoadingTier::Initial);
+        assert!(!gate.is_escalated());
+        assert!(gate.needs_continuous_animation(policy));
+        assert_eq!(gate.next_discrete_wake_ms(), Some(500));
+        assert_eq!(
+            tier_policy.active_visual(gate.tier()),
+            &LoadingVisualStrategy::Spinner
+        );
+
+        // 推进 500ms 到达 T2（累计可见 500ms >= 400ms 共享 min_visible_ms）：升级为骨架屏。
+        assert!(gate.tick(0.50, policy));
+        assert_eq!(gate.phase(), LoadingGatePhase::Visible);
+        assert_eq!(gate.tier(), LoadingTier::Escalated);
+        assert!(gate.is_escalated());
+        assert_eq!(gate.next_discrete_wake_ms(), None);
+        assert!(matches!(
+            tier_policy.active_visual(gate.tier()),
+            LoadingVisualStrategy::Skeleton(_)
+        ));
+
+        // 由于 T1 已累计满足 400ms 共享 min_visible_ms 预算，T2 刚升级后数据就绪可直接 Revealing，不再二次罚等。
+        gate.set_loading(false);
+        assert_eq!(gate.phase(), LoadingGatePhase::Revealing);
+        assert!(gate.content_ready());
+        assert!(gate.needs_continuous_animation(policy));
+
+        // 收敛后彻底归零。
+        assert!(!gate.tick(1.0, policy));
+        assert_eq!(gate.phase(), LoadingGatePhase::Ready);
+        assert!(!gate.needs_continuous_animation(policy));
+        assert_eq!(gate.next_discrete_wake_ms(), None);
+    }
+
+    #[test]
+    fn tiered_loading_under_reduced_motion_keeps_discrete_wakes_and_snaps_on_ready() {
+        let reduced = MotionPolicy::reduced();
+        let tier_policy =
+            LoadingTierPolicy::tiered_spinner_to_skeleton(150, 450, SkeletonPreset::text_block(3))
+                .with_min_visible_ms(200);
+        let mut gate = LoadingGateState::loading_with_tier_policy(&tier_policy);
+
+        // 减弱动效下全程不请求连续帧，但 T1/T2 离散唤醒计时精确有效。
+        assert!(!gate.needs_continuous_animation(reduced));
+        assert_eq!(gate.next_discrete_wake_ms(), Some(150));
+
+        // 到达 T1：仍为静态帧，离散唤醒指向 T2（300ms 后）。
+        assert!(gate.tick(0.15, reduced));
+        assert_eq!(gate.phase(), LoadingGatePhase::Visible);
+        assert_eq!(gate.tier(), LoadingTier::Initial);
+        assert!(!gate.needs_continuous_animation(reduced));
+        assert_eq!(gate.next_discrete_wake_ms(), Some(300));
+
+        // 在 T1 显现 50ms 时数据就绪（< 200ms 共享 min_visible_ms），离散唤醒取较早的 min_visible 剩余 150ms。
+        assert!(gate.tick(0.05, reduced));
+        gate.set_loading_with_policy(false, reduced);
+        assert_eq!(gate.phase(), LoadingGatePhase::Visible);
+        assert_eq!(gate.next_discrete_wake_ms(), Some(150));
+
+        // 推进 150ms 满 min_visible_ms：减弱动效下 0ms 瞬切至 Ready，无 Revealing 帧。
+        assert!(!gate.tick(0.15, reduced));
+        assert_eq!(gate.phase(), LoadingGatePhase::Ready);
+        assert!(gate.content_ready());
+        assert!(!gate.needs_continuous_animation(reduced));
+        assert_eq!(gate.next_discrete_wake_ms(), None);
+    }
+
+    #[test]
+    fn loading_placeholder_renders_spinner_in_t1_and_skeleton_in_t2() {
+        let bounds = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let policy = MotionPolicy::normal();
+        let tier_policy =
+            LoadingTierPolicy::tiered_spinner_to_skeleton(0, 300, SkeletonPreset::list(2));
+        let mut gate = LoadingGateState::loading_with_tier_policy(&tier_policy);
+        let placeholder = LoadingPlaceholder::new(bounds).with_shared_phase(Some(0.25));
+
+        // T1：Spinner（2 个 PrimType::Arc）。
+        let t1_out = placeholder.render_for_tier_policy(&tier_policy, &gate, policy);
+        assert_eq!(t1_out.primitives.len(), 2);
+        assert!(t1_out.primitives.iter().all(|p| p.prim_type() == PrimType::Arc));
+
+        // 推进 300ms 升级至 T2：SkeletonPreset::list(2)（每个块 1 图元 + 1 对称流光载荷）。
+        assert!(gate.tick(0.30, policy));
+        assert_eq!(gate.tier(), LoadingTier::Escalated);
+        let t2_out = placeholder.render_for_tier_policy(&tier_policy, &gate, policy);
+        assert!(!t2_out.primitives.is_empty());
+        assert_eq!(t2_out.primitives.len(), t2_out.payloads.len());
+        assert!(t2_out.primitives.iter().all(|p| p.prim_type() == PrimType::RoundedRect));
+        assert!(t2_out.payloads.iter().all(|pl| pl.is_mirrored_gradient()));
     }
 }

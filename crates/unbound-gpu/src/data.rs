@@ -898,6 +898,11 @@ impl ExternalTextureFilter {
 
 /// 渐变载荷标志：置位时从 `GpuPayload::extra` 与 `GpuPayload::_reserved[0]` 读取直接 sRGB RGBA8 色标。
 pub const GRADIENT_FLAG_DIRECT_RGBA: u32 = 1 << 0;
+/// 渐变载荷标志：置位时对线性渐变参数 `t` 施加对称钟形包络（`smoothstep(0, 1, 1 - |2t - 1|)`），
+/// 实现两端柔和羽化（`0 -> 高光 -> 0`），用于骨架屏流光带。
+pub const GRADIENT_FLAG_MIRRORED: u32 = 1 << 1;
+/// [`GRADIENT_FLAG_MIRRORED`] 的语义别名（与术语表及着色器约定一致）。
+pub const GRADIENT_MIRRORED: u32 = GRADIENT_FLAG_MIRRORED;
 
 /// 三角形外边抗锯齿掩码：边 `p0 -> p1` 为多边形外轮廓边。
 pub const TRIANGLE_EDGE_AA_0: u32 = 1 << 0;
@@ -1078,6 +1083,47 @@ impl GpuPayload {
             flags: GRADIENT_FLAG_DIRECT_RGBA,
             _reserved: [pack_rgba8(end_rgba), 0, 0],
         }
+    }
+
+    /// 构造带对称钟形包络（[`GRADIENT_FLAG_MIRRORED`]）的主题令牌线性渐变载荷。
+    ///
+    /// 在片元着色器中将 `t ∈ [0, 1]` 折叠为 `smoothstep(0, 1, 1 - |2t - 1|)`，
+    /// 使两端平滑羽化回 `token0`，中段峰值柔和过渡至 `token1`。
+    #[must_use]
+    pub fn gradient_linear_mirrored(
+        from: [f32; 2],
+        to: [f32; 2],
+        token0: u32,
+        token1: u32,
+        exponent: f32,
+    ) -> Self {
+        Self::gradient_linear(from, to, token0, token1, exponent).with_gradient_mirrored()
+    }
+
+    /// 构造带对称钟形包络（[`GRADIENT_FLAG_MIRRORED`]）的直接 sRGB RGBA8 线性渐变载荷。
+    #[must_use]
+    pub fn gradient_linear_rgba_mirrored(
+        from: [f32; 2],
+        to: [f32; 2],
+        start_rgba: [u8; 4],
+        end_rgba: [u8; 4],
+        exponent: f32,
+    ) -> Self {
+        Self::gradient_linear_rgba(from, to, start_rgba, end_rgba, exponent)
+            .with_gradient_mirrored()
+    }
+
+    /// 为渐变载荷置位对称钟形包络标志（[`GRADIENT_FLAG_MIRRORED`]）。
+    #[must_use]
+    pub const fn with_gradient_mirrored(mut self) -> Self {
+        self.flags |= GRADIENT_FLAG_MIRRORED;
+        self
+    }
+
+    /// 判断当前渐变载荷是否启用了对称钟形包络（[`GRADIENT_FLAG_MIRRORED`]）。
+    #[must_use]
+    pub const fn is_mirrored_gradient(&self) -> bool {
+        (self.flags & GRADIENT_FLAG_MIRRORED) != 0
     }
 
     /// 判断当前渐变载荷是否使用直接 RGBA8 双色编码。
@@ -2372,7 +2418,25 @@ mod tests {
 
         let token_g = GpuPayload::gradient_linear([0.0, 0.0], [1.0, 1.0], 2, 5, 1.0);
         assert!(!token_g.is_direct_rgba_gradient());
+        assert!(!token_g.is_mirrored_gradient());
         assert_eq!(token_g.gradient_rgba_stops(), None);
+
+        // 对称钟形包络渐变载荷（主题令牌与直接 RGBA8 双路径均正交兼容）。
+        assert_eq!(GRADIENT_MIRRORED, GRADIENT_FLAG_MIRRORED);
+        assert_eq!(GRADIENT_FLAG_DIRECT_RGBA & GRADIENT_FLAG_MIRRORED, 0);
+        let mirrored_token =
+            GpuPayload::gradient_linear_mirrored([-0.4, 0.0], [0.4, 0.15], 11, 22, 1.0);
+        assert!(mirrored_token.is_mirrored_gradient());
+        assert!(!mirrored_token.is_direct_rgba_gradient());
+        assert_eq!(mirrored_token.gradient_tokens(), (11, 22));
+        assert_eq!(mirrored_token.gradient_exponent(), 1.0);
+
+        let mirrored_rgba =
+            GpuPayload::gradient_linear_rgba_mirrored([0.0, 0.5], [1.0, 0.5], start, end, 1.2);
+        assert!(mirrored_rgba.is_mirrored_gradient());
+        assert!(mirrored_rgba.is_direct_rgba_gradient());
+        assert_eq!(mirrored_rgba.gradient_rgba_stops(), Some((start, end)));
+        assert_eq!(mirrored_rgba.gradient_exponent(), 1.2);
 
         // 棋盘格载荷。
         let cb =

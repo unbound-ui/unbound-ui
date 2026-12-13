@@ -1149,7 +1149,23 @@ impl DividerDesc {
 // ============================================================================
 
 impl UiWidget for ButtonDesc {
-    type State = ();
+    type State = crate::spinner::SpinnerState;
+
+    fn tick(
+        &self,
+        state: &mut Self::State,
+        dt: f32,
+        policy: unbound_anim::MotionPolicy,
+    ) -> WidgetTickOutcome {
+        if !self.loading {
+            return WidgetTickOutcome::IDLE;
+        }
+        state.tick(dt, policy)
+    }
+
+    fn supports_tier2_direct_patch(&self) -> bool {
+        self.loading
+    }
 
     fn reduce(
         &self,
@@ -1221,11 +1237,14 @@ impl UiWidget for ButtonDesc {
         node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
+        if desc.loading {
+            desc.loading_phase = state.phase();
+        }
         desc.centre_label =
             desc.effective_widget_icon() != crate::shell::WidgetIcon::None || desc.dropdown_chevron;
         let has_widget_icon = desc.effective_widget_icon() != crate::shell::WidgetIcon::None;

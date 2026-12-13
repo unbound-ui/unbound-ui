@@ -56,23 +56,34 @@ fn a_loading_button_refuses_clicks_and_paints_an_indicator() {
     let idle = emit(&desc());
     let loading = emit(&desc().with_loading(true));
 
-    assert_eq!(loading.primitives.len(), idle.primitives.len() + 1);
+    assert_eq!(loading.primitives.len(), idle.primitives.len() + 2);
+    assert_eq!(loading.payloads.len(), idle.payloads.len() + 2);
     assert!(loading.hit.is_none(), "loading must not accept clicks");
     assert!(!loading.focusable);
     assert!(loading.a11y.as_ref().expect("still reachable").disabled);
 
-    let indicator = loading
+    let arcs: Vec<_> = loading
         .primitives
         .iter()
-        .find(|primitive| {
-            primitive.prim_type() == PrimType::Stroke
+        .filter(|primitive| {
+            primitive.prim_type() == PrimType::Arc
                 && sub_element(primitive) == SubElement::Content as u8
         })
-        .expect("the spinner must be a Content stroke");
+        .collect();
+    assert_eq!(
+        arcs.len(),
+        2,
+        "the loading indicator must emit track + active analytic arcs"
+    );
 
-    assert_eq!(indicator.size[0], BUTTON_LOADING_SIZE);
-    assert_eq!(indicator.size[1], BUTTON_LOADING_SIZE);
-    assert_eq!(indicator.local_pos[0], desc().rect.origin.x + 8.0);
+    assert_eq!(desc().loading_rect().width(), BUTTON_LOADING_SIZE);
+    let expected_center = desc().loading_rect().center();
+    for arc in arcs {
+        let cx = arc.local_pos[0] + arc.size[0] * 0.5;
+        let cy = arc.local_pos[1] + arc.size[1] * 0.5;
+        assert!((cx - expected_center.x).abs() < 1e-3);
+        assert!((cy - expected_center.y).abs() < 1e-3);
+    }
 }
 
 #[test]

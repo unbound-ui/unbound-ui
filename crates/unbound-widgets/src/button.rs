@@ -54,6 +54,9 @@ pub const BUTTON_CONTENT_GAP: f32 = 8.0;
 /// 加载指示器直径。
 pub const BUTTON_LOADING_SIZE: f32 = 12.0;
 
+/// 按钮内加载弧扫掠角度（约 108°，对齐 `SpinnerDesc` 解析矢量圆弧比例）。
+const BUTTON_LOADING_SWEEP: f32 = core::f32::consts::TAU * 0.30;
+
 /// 按钮内原生矢量图标（[`FluentIcon`]）的标准占位边长（逻辑像素）。
 pub const BUTTON_SHELL_ICON_SIZE: f32 = 16.0;
 
@@ -249,6 +252,8 @@ pub struct ButtonDesc {
     pub dropdown_chevron: bool,
     /// 显示加载指示器并禁用交互。
     pub loading: bool,
+    /// 加载指示器归一化旋转相位 `[0.0, 1.0)`（由 `UiWidget::tick` 推进；`reduced_motion` 下固定为 `0.0` 静态弧）。
+    pub loading_phase: f32,
     /// 解析投影模糊半径。`0.0` 表示不绘制阴影。
     pub shadow: f32,
     /// 按墨水边界居中标签。
@@ -296,6 +301,7 @@ impl ButtonDesc {
             icon_trailing: false,
             dropdown_chevron: false,
             loading: false,
+            loading_phase: 0.0,
             shadow: BUTTON_SHADOW,
             centre_label: true,
             focus_ring_gap: FOCUS_RING_GAP,
@@ -668,6 +674,17 @@ impl ButtonDesc {
         self
     }
 
+    /// 显式指定加载圆弧的归一化旋转相位 `[0.0, 1.0)`（非有限值归零）。
+    #[must_use]
+    pub fn with_loading_phase(mut self, phase: f32) -> Self {
+        self.loading_phase = if phase.is_finite() {
+            phase.rem_euclid(1.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
     /// 修改阴影模糊半径的同款按钮（`0.0` 表示无阴影）。
     #[must_use]
     pub fn with_shadow(mut self, shadow: f32) -> Self {
@@ -923,17 +940,40 @@ pub fn emit_button_with_tokens(
 
     if desc.loading {
         let indicator = desc.loading_rect();
-        primitives.push(instance(
-            indicator,
-            [BUTTON_LOADING_SIZE * 0.5; 4],
-            Token::NONE,
-            fg_token,
-            2.0,
+        let center = [indicator.center().x, indicator.center().y];
+        let stroke = 2.0;
+        let radius = (BUTTON_LOADING_SIZE - stroke) * 0.5;
+        let phase = if desc.loading_phase.is_finite() {
+            desc.loading_phase.rem_euclid(1.0)
+        } else {
+            0.0
+        };
+        let start_angle = phase * core::f32::consts::TAU - core::f32::consts::FRAC_PI_2;
+        // 背景轨道环 + 解析矢量旋转弧（恒定 2 个 `PrimType::Arc` 图元与 2 条载荷，兼容 Tier 2）。
+        crate::primitive::arc_stroke(
+            center,
+            radius,
             0.0,
-            PrimType::Stroke,
-            SubElement::Content,
+            core::f32::consts::TAU,
+            stroke,
+            fg_token,
+            0.25,
             z,
-        ));
+            &mut primitives,
+            &mut payloads,
+        );
+        crate::primitive::arc_stroke(
+            center,
+            radius,
+            start_angle,
+            BUTTON_LOADING_SWEEP,
+            stroke,
+            fg_token,
+            1.0,
+            z,
+            &mut primitives,
+            &mut payloads,
+        );
         cursor += BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
     } else if leading_shell_icon {
         widget_icon_at(
@@ -1660,5 +1700,54 @@ mod tests {
         assert!((out.icons[0].rect.height() - 20.0).abs() < 0.01);
         assert!((out.icons[0].rect.origin.x - 9.0).abs() < 0.01);
         assert!((out.icons[0].rect.origin.y - 9.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn loading_button_emits_analytic_rotating_arcs_and_ticks_with_tier2_and_reduced_motion() {
+        use crate::{UiWidget, WidgetTickOutcome};
+        use unbound_anim::MotionPolicy;
+
+        let idle_btn = desc();
+        assert!(!idle_btn.supports_tier2_direct_patch());
+        let mut state = idle_btn.initial_state();
+        assert_eq!(
+            idle_btn.tick(&mut state, 0.016, MotionPolicy::normal()),
+            WidgetTickOutcome::IDLE
+        );
+
+        let loading_btn = desc().with_loading(true);
+        assert!(loading_btn.supports_tier2_direct_patch());
+
+        // 正常动效下推进旋转相位并保活重绘，且不触发布局。
+        let outcome = loading_btn.tick(&mut state, 0.12, MotionPolicy::normal());
+        assert_eq!(
+            outcome,
+            WidgetTickOutcome {
+                repaint: true,
+                relayout: false,
+                keep_animating: true,
+            }
+        );
+        assert!(state.phase() > 0.0);
+
+        // 相位变化时图元数与载荷数严格恒定（兼容 Tier 2），仅旋转弧中角更新。
+        let out0 = emit_button(1, &loading_btn.clone().with_loading_phase(0.0), ControlState::default(), &mut []);
+        let out1 = emit_button(1, &loading_btn.clone().with_loading_phase(state.phase()), ControlState::default(), &mut []);
+        assert_eq!(out0.primitives.len(), out1.primitives.len());
+        assert_eq!(out0.payloads.len(), out1.payloads.len());
+        let arc_count = out0
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Arc)
+            .count();
+        assert_eq!(arc_count, 2);
+        assert_ne!(out0.payloads[1].p2[0], out1.payloads[1].p2[0]);
+
+        // 减弱动效下复位为静态弧（相位归零）并停止连续帧。
+        let reduced_first = loading_btn.tick(&mut state, 0.016, MotionPolicy::reduced());
+        assert_eq!(reduced_first, WidgetTickOutcome::repaint_once());
+        assert_eq!(state.phase(), 0.0);
+        let reduced_next = loading_btn.tick(&mut state, 0.016, MotionPolicy::reduced());
+        assert_eq!(reduced_next, WidgetTickOutcome::IDLE);
     }
 }

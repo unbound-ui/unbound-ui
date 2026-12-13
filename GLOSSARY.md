@@ -1573,3 +1573,21 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **纯装饰原语白名单与静态覆盖率门禁（`DECORATIVE_PRIMITIVE_MODULES` & `check_a11y_coverage.py`）**：
 在 `crates/unbound-widgets/src/catalog.rs` 登记的 11 个纯视觉/底绘原语模块唯一真相源，配合接入 `.github/workflows/gate.yml` 的 `scripts/check_a11y_coverage.py` 静态门禁，强制校验所有非白名单内置控件模块必须在生产代码中产出 `A11yNode` 且严禁出现空标签交互节点。
 *避免使用*：为纯装饰绘制原语强塞空壳 `Role::Group`、新增内置交互控件而不接入无障碍语义
+
+## 骨架屏流光与分级加载（ADR-0113）
+
+**分级加载策略（`LoadingTierPolicy`）**：
+声明异步加载生命周期时间窗与视觉形态映射的统一策略结构，涵盖静默防闪烁延迟（T1）、慢加载升级窗（T2）、跨 T1/T2 共享的单次最短停留预算（`min_visible_ms`）以及就绪揭示模式；通过 `LoadingGateState::next_discrete_wake_ms` 与 `needs_continuous_animation` 解耦 0-FPS 离散唤醒与连续动画。
+*避免使用*：在业务视图里分散维护多套加载计时器、在 T1 与 T2 之间重复计提最短停留时间
+
+**加载视觉策略（`LoadingVisualStrategy`）**：
+描述加载占位区应呈现何种视觉形态的策略枚举，包含解析矢量 `Spinner`、结构化骨架屏 `Skeleton(SkeletonPreset)`、宿主自定义占位 `Custom` 以及按时长自 T1 升级至 T2 的 `Escalating` 组合；它只声明视觉形态与升级阈值，不持有运行时计时状态。
+*避免使用*：用布尔标志硬编码猜测展示转圈还是骨架屏
+
+**全局流光时钟（`ShimmerClock`）**：
+由运行时统一维护的骨架屏扫光归一化相位时钟（`[0.0, 1.0)`），通过 `SkeletonDesc::with_shared_phase` 注入同屏全部活跃骨架块，使多区域骨架保持同相流畅波动，并在无活跃骨架或 `MotionPolicy::reduced_motion == true` 时自动停表归零以维持静止零功耗。
+*避免使用*：每个骨架块各自独立起表导致同屏扫光相位错乱、在无骨架可见时持续空转时钟
+
+**对称钟形包络渐变（`GRADIENT_MIRRORED`）**：
+`GpuPayload::flags` 中的线性渐变修饰标志（对应常量 `GRADIENT_FLAG_MIRRORED = 1 << 1`），指示片元着色器对钳制后的线性参数 `t ∈ [0, 1]` 施加对称钟形包络 `smoothstep(0, 1, 1 - |2t - 1|)`，使单个圆角矩形图元即可呈现两端柔和羽化、中段平滑高光的骨架流光带（`0 → 高光 → 0`）；它不是双色单向渐变，也无需叠加第二个扫光矩形图元。
+*避免使用*：叠加硬边小矩形块模拟扫光、用多段图元拼装羽化流光带
