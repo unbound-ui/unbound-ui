@@ -18,12 +18,12 @@ use unbound_asset::{
     VideoFramePayload, VideoPixelFormat,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload, PAGE_SIZE};
-use unbound_gpu::device::CompressedTextureCapabilities;
+use unbound_gpu::device::{CompressedTextureCapabilities, GpuError};
 use unbound_gpu::frame::{ExternalTextureFormat, ManagedExternalTextureDesc};
 use unbound_gpu::pipeline::EXTERNAL_TEXTURE_BASE;
 use unbound_gpu::{
     ExternalImageDesc, ExternalTextureFilter, MAX_SUB_REGION_BLUR_SLOTS, TextureAddressMode,
-    TextureBlurParams, TextureBlurSourceKey, VideoUploadTier,
+    TextureBlurParams, TextureBlurSourceKey, TileAtlasPagePreset, VideoUploadTier,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextEngine;
@@ -31,7 +31,7 @@ use unbound_widgets::{ImageAssetResolver, ResolvedImage};
 
 use crate::DirtyFlags;
 use crate::bc7_assets::{Bc7AssetPool, Bc7GpuOp, CompressedAssetState};
-use crate::tile_assets::{TileAtlasOp, TileAtlasPool};
+use crate::tile_assets::{TileAtlasHandle, TileAtlasOp, TileAtlasPool};
 use crate::video::{
     VideoSurfaceHandle, VideoSurfaceManager, VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState,
 };
@@ -365,6 +365,8 @@ pub struct AssetHub {
     video_surfaces: VideoSurfaceManager,
     bc7: Bc7AssetPool,
     tile_atlas: TileAtlasPool,
+    /// 当前绑定 GPU 物理设备的 8 字节 LUID（用于跨 API 外部显存同设备准入判定）。
+    gpu_device_luid: Option<[u8; 8]>,
     staging_trim_requested: bool,
 }
 
@@ -413,6 +415,7 @@ impl AssetHub {
             video_surfaces: VideoSurfaceManager::new(),
             bc7: Bc7AssetPool::new(),
             tile_atlas: TileAtlasPool::default(),
+            gpu_device_luid: None,
             staging_trim_requested: false,
         }
     }
@@ -1651,6 +1654,79 @@ impl AssetHub {
         self.tile_atlas.set_gpu_backed(gpu_backed);
     }
 
+    /// 返回当前挂载 GPU 物理设备的 8 字节 LUID（未挂载 GPU 或驱动未上报 LUID 时返回 `None`）。
+    ///
+    /// 调用方可在外部显存零拷贝导入或 GPU-to-GPU 图集写入前比对 LUID，判定同设备准入。
+    #[must_use]
+    pub const fn gpu_device_luid(&self) -> Option<[u8; 8]> {
+        self.gpu_device_luid
+    }
+
+    /// 更新当前挂载 GPU 物理设备的 8 字节 LUID（由窗口运行器或离屏测试器在初始化/销毁时同步）。
+    pub fn set_gpu_device_luid(&mut self, luid: Option<[u8; 8]>) {
+        self.gpu_device_luid = luid;
+    }
+
+    /// 按指定页预设配置内置瓦片图集池规格（例如 [`TileAtlasPagePreset::Thumbnail128`]）。
+    pub fn configure_tile_atlas_preset(&mut self, preset: TileAtlasPagePreset) {
+        self.tile_atlas.reconfigure_preset(preset);
+    }
+
+    /// 配置内置瓦片图集池的单帧 CPU 字节上传预算上限。
+    pub fn set_tile_atlas_upload_budget_per_frame(&mut self, budget: usize) {
+        self.tile_atlas.set_upload_budget_per_frame(budget);
+    }
+
+    /// 配置内置瓦片图集池的单帧 GPU-to-GPU 外部采样写入预算上限。
+    pub fn set_tile_atlas_gpu_blit_budget_per_frame(&mut self, budget: usize) {
+        self.tile_atlas.set_gpu_blit_budget_per_frame(budget);
+    }
+
+    /// 分配瓦片句柄并入队外部显存纹理到图集格的 GPU-to-GPU 统一采样写入任务（零 CPU 回读）。
+    ///
+    /// # Errors
+    /// 当外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn blit_tile_from_external(
+        &mut self,
+        source: ExternalImageDesc,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        self.tile_atlas.blit_tile_from_external(source)
+    }
+
+    /// 分配瓦片句柄并入队外部显存纹理到指定内容尺寸图集格的 GPU-to-GPU 采样写入任务。
+    ///
+    /// # Errors
+    /// 当内容尺寸越界、外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn blit_tile_from_external_with_content_size(
+        &mut self,
+        content_width: u32,
+        content_height: u32,
+        source: ExternalImageDesc,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        self.tile_atlas.blit_tile_from_external_with_content_size(
+            content_width,
+            content_height,
+            source,
+        )
+    }
+
+    /// 使用外部显存纹理 GPU-to-GPU 原地覆写已有瓦片句柄。
+    ///
+    /// # Errors
+    /// 当句柄无效、外部图像描述非法或图集分配失败时返回 [`GpuError`]。
+    pub fn update_tile_from_external(
+        &mut self,
+        handle: TileAtlasHandle,
+        source: ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        self.tile_atlas.update_tile_from_external(handle, source)
+    }
+
+    /// 入队显式驱逐外部共享显存缓存键的操作，由渲染器在下一帧初释放未被引用的共享堆。
+    pub fn evict_external_heaps(&mut self, keys: Vec<u64>) {
+        self.tile_atlas.evict_external_heaps(keys);
+    }
+
     /// 取出并清空本帧待由窗口运行器执行的固定格 RGBA8 瓦片图集 GPU 操作队列。
     pub fn take_tile_atlas_ops(&mut self) -> Vec<TileAtlasOp> {
         self.tile_atlas.take_ops()
@@ -2173,6 +2249,42 @@ mod tests {
             .expect("tile resolves after slot commit");
         assert_eq!(resolved.bindless_slot, 72);
         assert_eq!(resolved.page_id, 0);
+
+        // 验证 LUID 同步、Thumbnail128 切换、预算配置与外部 Blit/驱逐操作转发。
+        assert_eq!(hub.gpu_device_luid(), None);
+        hub.set_gpu_device_luid(Some([1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(hub.gpu_device_luid(), Some([1, 2, 3, 4, 5, 6, 7, 8]));
+        hub.configure_tile_atlas_preset(TileAtlasPagePreset::Thumbnail128);
+        assert_eq!(hub.tile_atlas().layout().tile_px, 128);
+        assert_eq!(hub.tile_atlas().layout().cells_per_page(), 225);
+        hub.set_tile_atlas_upload_budget_per_frame(16);
+        hub.set_tile_atlas_gpu_blit_budget_per_frame(56);
+        assert_eq!(hub.tile_atlas().upload_budget().budget_per_frame(), 16);
+        assert_eq!(hub.tile_atlas().gpu_blit_budget().budget_per_frame(), 56);
+        let ext_desc = ExternalImageDesc::from_format(
+            128,
+            128,
+            ExternalTextureFormat::Rgba8Unorm,
+            unbound_gpu::ExternalMemoryHandleKind::OpaqueWin32,
+            0x9999,
+            128 * 128 * 4,
+        )
+        .with_heap_cache_key(77);
+        let _ext_handle = hub
+            .blit_tile_from_external(ext_desc)
+            .expect("blit tile from external through AssetHub");
+        hub.evict_external_heaps(vec![77]);
+        let ext_ops = hub.take_tile_atlas_ops();
+        assert!(
+            ext_ops
+                .iter()
+                .any(|op| matches!(op, TileAtlasOp::BlitCellFromExternal { source, .. } if *source == ext_desc))
+        );
+        assert!(
+            ext_ops.iter().any(
+                |op| matches!(op, TileAtlasOp::EvictExternalHeaps { keys } if keys == &vec![77])
+            )
+        );
         assert_eq!(resolved.cell_index, 0);
 
         hub.invalidate_all_tile_atlas();
@@ -2314,6 +2426,8 @@ mod tests {
             handle_kind: unbound_gpu::ExternalMemoryHandleKind::D3D12Resource,
             raw_handle: 0x1234,
             allocation_size: 32 * 32 * 8,
+            memory_offset: 0,
+            heap_cache_key: None,
         };
         let win32_handle = hub.import_external_image_win32(win32_desc);
         assert_eq!(

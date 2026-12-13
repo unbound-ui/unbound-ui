@@ -38,6 +38,7 @@ use crate::data::{
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
 use crate::external_texture::ExternalTextureManager;
+use crate::inspector::ExternalHeapCache;
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
@@ -731,6 +732,10 @@ pub struct Renderer {
     vram_preview_slot: Option<u32>,
     /// 由渲染器全权托管生命周期的外部 RGBA8 纹理子管理器。
     external_textures: ExternalTextureManager,
+    /// 按可选通用 `heap_cache_key` 复用的外部共享显存引用计数缓存。
+    external_heap_cache: ExternalHeapCache,
+    /// 已驱逐且待在飞帧围栏退役后释放的外部共享显存句柄队列。
+    deferred_evicted_heaps: DeferredDestroyQueue<vk::DeviceMemory>,
     /// 双路径视频表面上传管理器（Tier 1 零拷贝导入 + Tier 2 异步 Staging 环 + 延迟销毁）。
     video: crate::video::VideoSurfaceManager,
     /// 自定义离屏 3D 视口渲染 Pass 子管理器。
@@ -1220,6 +1225,8 @@ impl Renderer {
             external_slots: ExternalTextureSlots::default(),
             vram_preview_slot: None,
             external_textures: ExternalTextureManager::new(),
+            external_heap_cache: ExternalHeapCache::new(),
+            deferred_evicted_heaps: DeferredDestroyQueue::new(),
             video,
             custom_viewport: CustomViewportManager::new(),
             bc7_atlas,
@@ -2007,8 +2014,11 @@ impl Renderer {
         }
         // 围栏等待完成后，至少 `frames_in_flight` 帧前解绑的托管外部纹理已不再被 GPU 引用。
         let completed_generation = self.frame_index.saturating_add(1);
-        self.external_textures
-            .reclaim_deferred(&self.gpu, completed_generation);
+        self.external_textures.reclaim_deferred(
+            &self.gpu,
+            &mut self.external_heap_cache,
+            completed_generation,
+        );
         self.video.reclaim_deferred(&self.gpu, completed_generation);
         self.custom_viewport
             .reclaim_deferred(&self.gpu, completed_generation);
@@ -2031,11 +2041,19 @@ impl Renderer {
             &self.gpu,
             &self.pipelines,
             &mut self.external_slots,
+            &mut self.external_heap_cache,
             completed_generation,
             frame_slot,
             self.frame_index,
             frame_count,
         );
+        self.deferred_evicted_heaps
+            .drain_ready_with(completed_generation, |memory| {
+                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用已驱逐的共享显存。
+                unsafe {
+                    self.gpu.device.free_memory(memory, None);
+                }
+            });
         self.sync_lut_slot(frame_slot)?;
         self.sync_inspector_params_slot(frame_slot)?;
         self.pipelines.sync_atlas_bindings(&self.gpu);
@@ -2447,7 +2465,9 @@ impl Renderer {
             self.frame_index,
             frames_in_flight,
         )?;
-        // ---- 0. BC7 异步 Staging 批量上传与帧内零拷贝纹理模糊 ----------------
+        // ---- 0. 非阻塞外部纹理布局过渡、BC7/图集批量上传与帧内纹理模糊 -------
+        self.external_textures
+            .record_pending_transitions(&self.gpu, cmd);
         self.bc7_atlas.record_pending_uploads(
             &self.gpu,
             cmd,
@@ -3099,32 +3119,52 @@ impl Renderer {
         &mut self,
         desc: crate::inspector::ExternalImageDesc,
     ) -> Result<crate::inspector::ImportedExternalTexture, GpuError> {
-        let (image, memory, view) =
-            crate::inspector::ExternalMemoryImporter::import_win32_sampled_image(&self.gpu, &desc)?;
-        let sampler = self.pipelines.sampler_for(
-            crate::pipeline::ExternalTextureFilter::Linear,
-            crate::pipeline::TextureAddressMode::ClampToEdge,
-        );
-        let slot = match self.register_external_texture(view, sampler) {
+        let imported_img =
+            crate::inspector::ExternalMemoryImporter::import_win32_sampled_image_non_blocking(
+                &self.gpu,
+                &desc,
+                &mut self.external_heap_cache,
+            )?;
+        let filter = if imported_img.support.is_depth || !imported_img.support.linear_filter {
+            crate::pipeline::ExternalTextureFilter::Nearest
+        } else {
+            crate::pipeline::ExternalTextureFilter::Linear
+        };
+        let sampler = self
+            .pipelines
+            .sampler_for(filter, crate::pipeline::TextureAddressMode::ClampToEdge);
+        let slot = match self.register_external_texture(imported_img.view, sampler) {
             Ok(slot) => slot,
             Err(err) => {
-                // SAFETY: 尚未绑定至任何命令缓冲区，失败时立即销毁刚导入的句柄。
+                // SAFETY: 尚未绑定至任何命令缓冲区，失败时立即销毁刚导入的句柄并归还堆租约。
                 unsafe {
-                    self.gpu.device.destroy_image_view(view, None);
-                    self.gpu.device.destroy_image(image, None);
-                    self.gpu.device.free_memory(memory, None);
+                    self.gpu.device.destroy_image_view(imported_img.view, None);
+                    self.gpu.device.destroy_image(imported_img.image, None);
+                    if let Some(lease_id) = imported_img.heap_lease {
+                        if let Some(freed_mem) = self.external_heap_cache.release_lease(lease_id) {
+                            self.gpu.device.free_memory(freed_mem, None);
+                        }
+                    } else {
+                        self.gpu.device.free_memory(imported_img.memory, None);
+                    }
                 }
                 return Err(err);
             }
         };
         let imported = crate::inspector::ImportedExternalTexture {
             bindless_slot: slot,
-            image,
-            memory,
-            view,
+            image: imported_img.image,
+            memory: imported_img.memory,
+            view: imported_img.view,
             extent: (desc.width, desc.height),
         };
-        self.external_textures.register_imported(imported);
+        self.external_textures.register_imported_non_blocking(
+            imported,
+            imported_img.heap_lease,
+            imported_img.support.aspect_mask(),
+            imported_img.mip_levels,
+            imported_img.array_layers,
+        );
         Ok(imported)
     }
 
@@ -3702,6 +3742,72 @@ impl Renderer {
     pub fn destroy_tile_atlas_page(&mut self, page_id: u32) -> Result<(), GpuError> {
         self.tile_atlas
             .destroy_page(page_id, self.frame_index, self.frames.len() as u32)
+    }
+
+    /// 暂存一次外部显存纹理到 `TileAtlas` 单元格的 GPU-to-GPU 统一采样写入任务（零 CPU 回读）。
+    ///
+    /// 外部源图像为不占 Bindless 槽位的瞬态对象，在下一帧初单个命令缓冲区内由轻量计算着色器
+    /// 采样写入目标图集格及 2px Halo，并随帧末延迟销毁队列安全回收。
+    ///
+    /// # Errors
+    /// 当目标页或格索引非法、当前平台/设备不支持外部显存导入或源格式不可采样时返回 [`GpuError`]。
+    pub fn stage_tile_atlas_cell_blit_from_external(
+        &mut self,
+        page_id: u32,
+        cell_index: u32,
+        desc: crate::inspector::ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        self.tile_atlas.stage_cell_blit_from_external(
+            &self.gpu,
+            &mut self.external_heap_cache,
+            page_id,
+            cell_index,
+            desc,
+        )
+    }
+
+    /// 暂存一次借用 `vk::Image` / `vk::ImageView` 到 `TileAtlas` 单元格的 GPU-to-GPU 采样写入任务。
+    ///
+    /// 调用方须保证传入句柄在下一帧渲染提交完成前保持有效。
+    ///
+    /// # Errors
+    /// 当目标页或格索引非法或源格式不可采样时返回 [`GpuError`]。
+    pub fn stage_tile_atlas_cell_blit_from_borrowed_image(
+        &mut self,
+        page_id: u32,
+        cell_index: u32,
+        image: vk::Image,
+        view: vk::ImageView,
+        format: vk::Format,
+        old_layout: vk::ImageLayout,
+    ) -> Result<(), GpuError> {
+        self.tile_atlas.stage_cell_blit_from_borrowed_image(
+            &self.gpu, page_id, cell_index, image, view, format, old_layout,
+        )
+    }
+
+    /// 显式驱逐指定 `heap_cache_key` 对应的外部共享显存缓存条目。
+    ///
+    /// 引用计数已归零的条目会立即转入延迟释放队列，待在飞帧围栏退役后释放；
+    /// 仍有活跃租约引用的条目将在最后一个租约释放时自动释放。返回本次转入延迟释放队列的堆数量。
+    pub fn evict_external_heaps(&mut self, keys: &[u64]) -> usize {
+        let ready = self.external_heap_cache.evict_heaps(keys);
+        let count = ready.len();
+        let frames_in_flight = self.frames.len() as u32;
+        for memory in ready {
+            self.deferred_evicted_heaps
+                .defer(self.frame_index, frames_in_flight, memory);
+        }
+        count
+    }
+
+    /// 动态探测指定 `VkFormat` 在当前物理设备上的外部采样能力（`SAMPLED_IMAGE` / 线性过滤 / 深度 / sRGB）。
+    #[must_use]
+    pub fn probe_external_sampled_format(
+        &self,
+        format: vk::Format,
+    ) -> crate::inspector::SampledFormatSupport {
+        crate::inspector::ExternalMemoryImporter::probe_sampled_format_support(&self.gpu, format)
     }
 
     /// 当前活跃的 RGBA8 瓦片图集页数量。
@@ -6638,14 +6744,26 @@ impl Renderer {
         // 清空全部存活及延迟销毁队列中的托管外部纹理，避免任何显存或句柄泄漏。
         // SAFETY: 设备已空闲且管线描述符集已销毁。
         unsafe {
-            this.external_textures.destroy(&this.gpu);
+            this.external_textures
+                .destroy(&this.gpu, &mut this.external_heap_cache);
         }
         {
             let gpu = &this.gpu;
             // SAFETY: 设备已空闲，排空并释放全部 BC7 与 RGBA8 瓦片图集页、独立纹理、延迟队列与 Staging 环缓冲。
             unsafe {
                 this.bc7_atlas.destroy_all(gpu);
-                this.tile_atlas.destroy_all(gpu);
+                this.tile_atlas
+                    .destroy_all(gpu, &mut this.external_heap_cache);
+            }
+        }
+        // 排空所有已驱逐与仍驻留缓存中的外部共享显存句柄。
+        // SAFETY: 设备已空闲，且所有引用这些堆的外部图像已销毁。
+        unsafe {
+            this.deferred_evicted_heaps.drain_all_with(|memory| {
+                this.gpu.device.free_memory(memory, None);
+            });
+            for memory in this.external_heap_cache.drain_all() {
+                this.gpu.device.free_memory(memory, None);
             }
         }
         // SAFETY: 设备已空闲且 `self` 正在被消费。

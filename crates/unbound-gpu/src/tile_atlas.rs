@@ -21,7 +21,11 @@ use ash::vk;
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::frame::align_up;
+use crate::inspector::{
+    ExternalHeapCache, ExternalImageDesc, ExternalMemoryImporter, HeapLeaseId, SampledFormatSupport,
+};
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
+use crate::shader;
 use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 
 /// 默认瓦片有效内容边长（像素）。
@@ -32,6 +36,18 @@ pub const DEFAULT_TILE_HALO_PX: u32 = 4;
 
 /// 默认物理单格边长（`512 + 4 * 2 = 520` 像素）。
 pub const DEFAULT_CELL_PX: u32 = DEFAULT_TILE_PX + DEFAULT_TILE_HALO_PX * 2;
+
+/// 缩略图预设（`Thumbnail128`）单格有效内容边长（像素）。
+pub const THUMBNAIL128_TILE_PX: u32 = 128;
+
+/// 缩略图预设（`Thumbnail128`）单边 Halo 防渗色边距（像素）。
+pub const THUMBNAIL128_HALO_PX: u32 = 2;
+
+/// 缩略图预设（`Thumbnail128`）物理单格边长（`128 + 2 * 2 = 132` 像素）。
+pub const THUMBNAIL128_CELL_PX: u32 = THUMBNAIL128_TILE_PX + THUMBNAIL128_HALO_PX * 2;
+
+/// 缩略图预设（`Thumbnail128`）每行/每列固定格数量（`15×15 = 225` 格/页）。
+pub const THUMBNAIL128_GRID_DIM: u32 = 15;
 
 /// RGBA8 单像素字节数。
 pub const RGBA8_BYTES_PER_PIXEL: usize = 4;
@@ -56,20 +72,50 @@ pub enum TileAtlasPagePreset {
     Standard2080,
     /// `4160×4160` 大页（8×8 = 64 格/页，按 `520×520` 对齐，约 66 MiB/页）。
     Large4160,
+    /// `1980×1980` 缩略图页（`128px` 内容 + `2px` Halo = `132px/cell`，15×15 = 225 格/页，约 15 MiB/页）。
+    Thumbnail128,
 }
 
 impl TileAtlasPagePreset {
-    /// 返回预设页每行/每列的固定格数量（4 或 8）。
+    /// 返回预设页每行/每列的固定格数量（4、8 或 15）。
     #[inline]
     #[must_use]
     pub const fn grid_dim(self) -> u32 {
         match self {
             Self::Standard2080 => 4,
             Self::Large4160 => 8,
+            Self::Thumbnail128 => THUMBNAIL128_GRID_DIM,
         }
     }
 
-    /// 返回预设页总固定格数（16 或 64）。
+    /// 返回预设单格有效内容边长（像素：`Standard2080`/`Large4160` 为 `512`，`Thumbnail128` 为 `128`）。
+    #[inline]
+    #[must_use]
+    pub const fn tile_px(self) -> u32 {
+        match self {
+            Self::Standard2080 | Self::Large4160 => DEFAULT_TILE_PX,
+            Self::Thumbnail128 => THUMBNAIL128_TILE_PX,
+        }
+    }
+
+    /// 返回预设单边 Halo 防渗色边距（像素：`Standard2080`/`Large4160` 为 `4`，`Thumbnail128` 为 `2`）。
+    #[inline]
+    #[must_use]
+    pub const fn halo_px(self) -> u32 {
+        match self {
+            Self::Standard2080 | Self::Large4160 => DEFAULT_TILE_HALO_PX,
+            Self::Thumbnail128 => THUMBNAIL128_HALO_PX,
+        }
+    }
+
+    /// 返回预设物理单格边长（像素：`Standard2080`/`Large4160` 为 `520`，`Thumbnail128` 为 `132`）。
+    #[inline]
+    #[must_use]
+    pub const fn cell_px(self) -> u32 {
+        self.tile_px() + self.halo_px() * 2
+    }
+
+    /// 返回预设页总固定格数（16、64 或 225）。
     #[inline]
     #[must_use]
     pub const fn cells_per_page(self) -> u32 {
@@ -84,13 +130,13 @@ impl TileAtlasPagePreset {
         self.grid_dim() * cell_px
     }
 
-    /// 以默认 `512px` 瓦片内容 + `4px` Halo（`520×520` 单格）构造 [`TileAtlasLayout`]。
+    /// 构造与当前预设对应的 [`TileAtlasLayout`]。
     #[inline]
     #[must_use]
     pub const fn to_layout(self) -> TileAtlasLayout {
         TileAtlasLayout {
-            tile_px: DEFAULT_TILE_PX,
-            halo_px: DEFAULT_TILE_HALO_PX,
+            tile_px: self.tile_px(),
+            halo_px: self.halo_px(),
             grid_dim: self.grid_dim(),
         }
     }
@@ -844,6 +890,9 @@ struct TileAtlasImage {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    /// 供 Compute 采样着色器 `imageStore` 写入的 `R8G8B8A8_UNORM` 存储视图。
+    storage_view: vk::ImageView,
+    storage_view_owned: bool,
     width: u32,
     height: u32,
     format: vk::Format,
@@ -863,12 +912,19 @@ impl TileAtlasImage {
     ) -> Result<Self, GpuError> {
         let width = layout.page_px();
         let height = width;
+        let is_srgb = format == vk::Format::R8G8B8A8_SRGB;
+        let create_flags = if is_srgb {
+            vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE
+        } else {
+            vk::ImageCreateFlags::empty()
+        };
         // SAFETY: 顺序创建图像、设备本地显存与图像视图；任一步骤失败均完整回滚。
         unsafe {
             let device = &gpu.device;
             let image = device
                 .create_image(
                     &vk::ImageCreateInfo::default()
+                        .flags(create_flags)
                         .image_type(vk::ImageType::TYPE_2D)
                         .format(format)
                         .extent(vk::Extent3D {
@@ -880,7 +936,11 @@ impl TileAtlasImage {
                         .array_layers(1)
                         .samples(vk::SampleCountFlags::TYPE_1)
                         .tiling(vk::ImageTiling::OPTIMAL)
-                        .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+                        .usage(
+                            vk::ImageUsageFlags::SAMPLED
+                                | vk::ImageUsageFlags::TRANSFER_DST
+                                | vk::ImageUsageFlags::STORAGE,
+                        )
                         .initial_layout(vk::ImageLayout::UNDEFINED),
                     None,
                 )
@@ -914,19 +974,22 @@ impl TileAtlasImage {
                 device.free_memory(memory, None);
                 return Err(GpuError::from(err));
             }
-            let view = match device.create_image_view(
-                &vk::ImageViewCreateInfo::default()
-                    .image(image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
-                    .format(format)
-                    .subresource_range(
-                        vk::ImageSubresourceRange::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
-                            .level_count(1)
-                            .layer_count(1),
-                    ),
-                None,
-            ) {
+            let mut sampled_usage = vk::ImageViewUsageCreateInfo::default()
+                .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST);
+            let mut view_info = vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(format)
+                .subresource_range(
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .level_count(1)
+                        .layer_count(1),
+                );
+            if is_srgb {
+                view_info = view_info.push_next(&mut sampled_usage);
+            }
+            let view = match device.create_image_view(&view_info, None) {
                 Ok(view) => view,
                 Err(err) => {
                     device.destroy_image(image, None);
@@ -934,10 +997,38 @@ impl TileAtlasImage {
                     return Err(GpuError::from(err));
                 }
             };
+            let (storage_view, storage_view_owned) = if is_srgb {
+                let mut storage_usage =
+                    vk::ImageViewUsageCreateInfo::default().usage(vk::ImageUsageFlags::STORAGE);
+                let storage_info = vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .level_count(1)
+                            .layer_count(1),
+                    )
+                    .push_next(&mut storage_usage);
+                match device.create_image_view(&storage_info, None) {
+                    Ok(sv) => (sv, true),
+                    Err(err) => {
+                        device.destroy_image_view(view, None);
+                        device.destroy_image(image, None);
+                        device.free_memory(memory, None);
+                        return Err(GpuError::from(err));
+                    }
+                }
+            } else {
+                (view, false)
+            };
             Ok(Self {
                 image,
                 memory,
                 view,
+                storage_view,
+                storage_view_owned,
                 width,
                 height,
                 format,
@@ -954,6 +1045,9 @@ impl TileAtlasImage {
     unsafe fn destroy(self, gpu: &Gpu) {
         // SAFETY: 由调用方保证无在飞引用。
         unsafe {
+            if self.storage_view_owned {
+                gpu.device.destroy_image_view(self.storage_view, None);
+            }
             gpu.device.destroy_image_view(self.view, None);
             gpu.device.destroy_image(self.image, None);
             gpu.device.free_memory(self.memory, None);
@@ -1021,14 +1115,327 @@ impl TileStagingSlot {
     }
 }
 
+/// `tile_atlas_blit.comp` 推送常量（32 字节，与 GLSL 布局逐字对齐）。
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+struct TileAtlasBlitPush {
+    dst_x: u32,
+    dst_y: u32,
+    tile_px: u32,
+    halo_px: u32,
+    flags: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+
+const TILE_BLIT_FLAG_IS_DEPTH: u32 = 1 << 0;
+const TILE_BLIT_FLAG_ENCODE_SRGB: u32 = 1 << 1;
+
+/// 瞬态外部 Blit 源图像的显存所有权形态。
+#[derive(Copy, Clone, Debug)]
+enum TransientExternalMemory {
+    /// 本次 Blit 独占的外部显存句柄（随帧末延迟队列 `vkFreeMemory`）。
+    Owned(vk::DeviceMemory),
+    /// 引用共享 [`ExternalHeapCache`] 的租约（随帧末延迟队列递减引用计数）。
+    CachedHeap(HeapLeaseId),
+    /// 由调用方外部借用的测试/本地图像（不负责销毁图像或释放显存）。
+    Borrowed,
+}
+
+/// 不占 512 Bindless 外部纹理槽的瞬态外部源图像（随帧末 `DeferredDestroyQueue` 安全回收）。
+#[derive(Debug)]
+struct TransientExternalBlitSource {
+    image: vk::Image,
+    view: vk::ImageView,
+    memory: TransientExternalMemory,
+    owns_image_and_view: bool,
+    external_queue_transfer: bool,
+    old_layout: vk::ImageLayout,
+    support: SampledFormatSupport,
+    mip_levels: u32,
+    array_layers: u32,
+}
+
+impl TransientExternalBlitSource {
+    /// # Safety
+    /// 调用方须确保已无在飞命令缓冲区引用该瞬态图像。
+    unsafe fn destroy(self, gpu: &Gpu, heap_cache: &mut ExternalHeapCache) {
+        // SAFETY: 调用方保证无在飞引用。
+        unsafe {
+            if self.owns_image_and_view {
+                gpu.device.destroy_image_view(self.view, None);
+                gpu.device.destroy_image(self.image, None);
+            }
+            match self.memory {
+                TransientExternalMemory::Owned(mem) => {
+                    gpu.device.free_memory(mem, None);
+                }
+                TransientExternalMemory::CachedHeap(lease_id) => {
+                    if let Some(freed_mem) = heap_cache.release_lease(lease_id) {
+                        gpu.device.free_memory(freed_mem, None);
+                    }
+                }
+                TransientExternalMemory::Borrowed => {}
+            }
+        }
+    }
+}
+
+/// 排队等待在帧初单命令缓冲区内批量执行 GPU-to-GPU 采样写入的任务项。
+#[derive(Debug)]
+struct PendingExternalBlit {
+    page_id: u32,
+    dst_x: u32,
+    dst_y: u32,
+    tile_px: u32,
+    halo_px: u32,
+    source: TransientExternalBlitSource,
+}
+
+/// 统一轻量化 `tile_atlas_blit.comp` 计算管线与每在飞帧槽位独立描述符池。
+#[derive(Debug)]
+struct TileAtlasBlitPipeline {
+    descriptor_set_layout: vk::DescriptorSetLayout,
+    pipeline_layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
+    sampler_linear: vk::Sampler,
+    sampler_nearest: vk::Sampler,
+    frame_pools: Vec<(vk::DescriptorPool, u32)>,
+}
+
+const DEFAULT_BLIT_DESCRIPTOR_POOL_CAPACITY: u32 = 128;
+
+impl TileAtlasBlitPipeline {
+    fn create(gpu: &Gpu, frames_in_flight: usize) -> Result<Self, GpuError> {
+        let device = &gpu.device;
+        let bindings = [
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(1)
+                .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE),
+        ];
+        // SAFETY: 按顺序创建描述符布局、管线布局、计算管线、采样器与帧描述符池，失败时完整回滚。
+        unsafe {
+            let descriptor_set_layout = device
+                .create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                    None,
+                )
+                .map_err(GpuError::from)?;
+            let push_ranges = [vk::PushConstantRange::default()
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                .offset(0)
+                .size(core::mem::size_of::<TileAtlasBlitPush>() as u32)];
+            let set_layouts = [descriptor_set_layout];
+            let pipeline_layout = match device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&set_layouts)
+                    .push_constant_ranges(&push_ranges),
+                None,
+            ) {
+                Ok(pl) => pl,
+                Err(err) => {
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+            let words = shader::tile_atlas_blit()
+                .words()
+                .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+            let module = match device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
+            {
+                Ok(m) => m,
+                Err(err) => {
+                    device.destroy_pipeline_layout(pipeline_layout, None);
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+            let entry = c"main";
+            let stage_info = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::COMPUTE)
+                .module(module)
+                .name(entry);
+            let pipeline_info = [vk::ComputePipelineCreateInfo::default()
+                .stage(stage_info)
+                .layout(pipeline_layout)];
+            let pipeline = match device.create_compute_pipelines(
+                vk::PipelineCache::null(),
+                &pipeline_info,
+                None,
+            ) {
+                Ok(mut pipes) => pipes.remove(0),
+                Err((_, err)) => {
+                    device.destroy_shader_module(module, None);
+                    device.destroy_pipeline_layout(pipeline_layout, None);
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+            device.destroy_shader_module(module, None);
+
+            let sampler_linear = match device.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .max_lod(0.0),
+                None,
+            ) {
+                Ok(s) => s,
+                Err(err) => {
+                    device.destroy_pipeline(pipeline, None);
+                    device.destroy_pipeline_layout(pipeline_layout, None);
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+            let sampler_nearest = match device.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::NEAREST)
+                    .min_filter(vk::Filter::NEAREST)
+                    .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                    .max_lod(0.0),
+                None,
+            ) {
+                Ok(s) => s,
+                Err(err) => {
+                    device.destroy_sampler(sampler_linear, None);
+                    device.destroy_pipeline(pipeline, None);
+                    device.destroy_pipeline_layout(pipeline_layout, None);
+                    device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+
+            let slot_count = frames_in_flight.max(1);
+            let mut frame_pools = Vec::with_capacity(slot_count);
+            for _ in 0..slot_count {
+                match Self::create_descriptor_pool(gpu, DEFAULT_BLIT_DESCRIPTOR_POOL_CAPACITY) {
+                    Ok(pool) => frame_pools.push((pool, DEFAULT_BLIT_DESCRIPTOR_POOL_CAPACITY)),
+                    Err(err) => {
+                        for (p, _) in frame_pools {
+                            device.destroy_descriptor_pool(p, None);
+                        }
+                        device.destroy_sampler(sampler_nearest, None);
+                        device.destroy_sampler(sampler_linear, None);
+                        device.destroy_pipeline(pipeline, None);
+                        device.destroy_pipeline_layout(pipeline_layout, None);
+                        device.destroy_descriptor_set_layout(descriptor_set_layout, None);
+                        return Err(err);
+                    }
+                }
+            }
+
+            Ok(Self {
+                descriptor_set_layout,
+                pipeline_layout,
+                pipeline,
+                sampler_linear,
+                sampler_nearest,
+                frame_pools,
+            })
+        }
+    }
+
+    fn create_descriptor_pool(gpu: &Gpu, max_sets: u32) -> Result<vk::DescriptorPool, GpuError> {
+        let cap = max_sets.max(16);
+        let pool_sizes = [
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(cap),
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::STORAGE_IMAGE)
+                .descriptor_count(cap),
+        ];
+        // SAFETY: 参数均有效且非零。
+        unsafe {
+            gpu.device
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(cap)
+                        .pool_sizes(&pool_sizes),
+                    None,
+                )
+                .map_err(GpuError::from)
+        }
+    }
+
+    fn acquire_reset_pool(
+        &mut self,
+        gpu: &Gpu,
+        frame_slot: usize,
+        required_sets: u32,
+        current_frame: u64,
+        frames_in_flight: u32,
+        deferred_pools: &mut DeferredDestroyQueue<vk::DescriptorPool>,
+    ) -> Result<vk::DescriptorPool, GpuError> {
+        let idx = frame_slot % self.frame_pools.len().max(1);
+        let (pool, cap) = self.frame_pools[idx];
+        if required_sets > cap {
+            let new_cap = required_sets
+                .next_power_of_two()
+                .max(DEFAULT_BLIT_DESCRIPTOR_POOL_CAPACITY);
+            let new_pool = Self::create_descriptor_pool(gpu, new_cap)?;
+            let old_pool = core::mem::replace(&mut self.frame_pools[idx], (new_pool, new_cap)).0;
+            deferred_pools.defer(current_frame, frames_in_flight, old_pool);
+            Ok(new_pool)
+        } else {
+            // SAFETY: 当前 `frame_slot` 对应前序帧围栏已退役，可安全整池重置。
+            unsafe {
+                gpu.device
+                    .reset_descriptor_pool(pool, vk::DescriptorPoolResetFlags::empty())
+                    .map_err(GpuError::from)?;
+            }
+            Ok(pool)
+        }
+    }
+
+    /// # Safety
+    /// 调用方须确保设备已完全空闲。
+    unsafe fn destroy(self, gpu: &Gpu) {
+        // SAFETY: 设备已空闲。
+        unsafe {
+            for (pool, _) in self.frame_pools {
+                gpu.device.destroy_descriptor_pool(pool, None);
+            }
+            gpu.device.destroy_sampler(self.sampler_nearest, None);
+            gpu.device.destroy_sampler(self.sampler_linear, None);
+            gpu.device.destroy_pipeline(self.pipeline, None);
+            gpu.device
+                .destroy_pipeline_layout(self.pipeline_layout, None);
+            gpu.device
+                .destroy_descriptor_set_layout(self.descriptor_set_layout, None);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct TileAtlasManager {
     config: TileAtlasConfig,
     pages: HashMap<u32, TileAtlasImage>,
     staging_slots: Vec<TileStagingSlot>,
     pending_uploads: Vec<PendingTileUpload>,
+    pending_blits: Vec<PendingExternalBlit>,
+    blit_pipeline: Option<TileAtlasBlitPipeline>,
     deferred_images: DeferredDestroyQueue<TileAtlasImage>,
     deferred_staging: DeferredDestroyQueue<Buffer>,
+    deferred_transient_blits: DeferredDestroyQueue<TransientExternalBlitSource>,
+    deferred_descriptor_pools: DeferredDestroyQueue<vk::DescriptorPool>,
 }
 
 impl TileAtlasManager {
@@ -1045,8 +1452,12 @@ impl TileAtlasManager {
             pages: HashMap::new(),
             staging_slots,
             pending_uploads: Vec::new(),
+            pending_blits: Vec::new(),
+            blit_pipeline: None,
             deferred_images: DeferredDestroyQueue::new(),
             deferred_staging: DeferredDestroyQueue::new(),
+            deferred_transient_blits: DeferredDestroyQueue::new(),
+            deferred_descriptor_pools: DeferredDestroyQueue::new(),
         }
     }
 
@@ -1277,6 +1688,132 @@ impl TileAtlasManager {
         Ok(())
     }
 
+    /// 非阻塞导入外部共享纹理并排队等待在帧初单命令缓冲区内经统一采样着色器写入指定图集格。
+    ///
+    /// * 外部源 `VkImage` 为瞬态图像，**不占用 512 Bindless 外部纹理槽**；
+    /// * 共享堆显存走 `heap_cache` 引用计数复用，帧末由 `DeferredDestroyQueue` 安全回收；
+    /// * 非 Windows 或不支持 `VK_KHR_external_memory_win32` 的无头软光栅环境下返回结构化
+    ///   [`GpuError::UnsupportedFeatures`] 以供调用方平滑降级。
+    ///
+    /// # Errors
+    /// 当 `page_id` 不存在、`cell_index` 越界、外部扩展缺失、格式不支持 `SAMPLED_IMAGE`
+    /// 或底层导入失败时返回 [`GpuError`]。
+    pub fn stage_cell_blit_from_external(
+        &mut self,
+        gpu: &Gpu,
+        heap_cache: &mut ExternalHeapCache,
+        page_id: u32,
+        cell_index: u32,
+        desc: ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        let Some(page) = self.pages.get(&page_id) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "RGBA8 tile atlas page {page_id} does not exist"
+            )));
+        };
+        let page_layout = page.layout;
+        let Some((dst_x, dst_y)) = page_layout.cell_origin(cell_index) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile cell_index {cell_index} out of range (max {})",
+                page_layout.cells_per_page()
+            )));
+        };
+        let imported = ExternalMemoryImporter::import_win32_sampled_image_non_blocking(
+            gpu, &desc, heap_cache,
+        )?;
+        let memory = match imported.heap_lease {
+            Some(lease_id) => TransientExternalMemory::CachedHeap(lease_id),
+            None => TransientExternalMemory::Owned(imported.memory),
+        };
+        self.pending_blits.push(PendingExternalBlit {
+            page_id,
+            dst_x,
+            dst_y,
+            tile_px: page_layout.tile_px,
+            halo_px: page_layout.halo_px,
+            source: TransientExternalBlitSource {
+                image: imported.image,
+                view: imported.view,
+                memory,
+                owns_image_and_view: true,
+                external_queue_transfer: true,
+                old_layout: vk::ImageLayout::UNDEFINED,
+                support: imported.support,
+                mip_levels: imported.mip_levels,
+                array_layers: imported.array_layers,
+            },
+        });
+        Ok(())
+    }
+
+    /// 将调用方已创建的本地采样图像排队通过统一 Compute 采样着色器写入指定图集格（不占 Bindless 槽）。
+    ///
+    /// 主要用于跨平台离屏集成测试（如 Lavapipe 验证 RGBA / Depth / sRGB / Halo 像素正确性）。
+    ///
+    /// # Errors
+    /// 当 `page_id` 不存在、`cell_index` 越界或物理设备不支持该格式 `SAMPLED_IMAGE` 时返回 [`GpuError`]。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_cell_blit_from_borrowed_image(
+        &mut self,
+        gpu: &Gpu,
+        page_id: u32,
+        cell_index: u32,
+        image: vk::Image,
+        view: vk::ImageView,
+        format: vk::Format,
+        old_layout: vk::ImageLayout,
+    ) -> Result<(), GpuError> {
+        let Some(page) = self.pages.get(&page_id) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "RGBA8 tile atlas page {page_id} does not exist"
+            )));
+        };
+        let page_layout = page.layout;
+        let Some((dst_x, dst_y)) = page_layout.cell_origin(cell_index) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "tile cell_index {cell_index} out of range (max {})",
+                page_layout.cells_per_page()
+            )));
+        };
+        let support = ExternalMemoryImporter::probe_sampled_format_support(gpu, format);
+        if !support.sampled_image {
+            return Err(GpuError::InvalidArgument(format!(
+                "physical device does not support OPTIMAL SAMPLED_IMAGE for format {format:?}"
+            )));
+        }
+        self.pending_blits.push(PendingExternalBlit {
+            page_id,
+            dst_x,
+            dst_y,
+            tile_px: page_layout.tile_px,
+            halo_px: page_layout.halo_px,
+            source: TransientExternalBlitSource {
+                image,
+                view,
+                memory: TransientExternalMemory::Borrowed,
+                owns_image_and_view: false,
+                external_queue_transfer: false,
+                old_layout,
+                support,
+                mip_levels: 1,
+                array_layers: 1,
+            },
+        });
+        Ok(())
+    }
+
+    /// 当前排队等待帧初 GPU-to-GPU 采样写入的任务数量。
+    #[must_use]
+    pub fn pending_blit_count(&self) -> usize {
+        self.pending_blits.len()
+    }
+
+    /// 当前处于延迟销毁队列中等待在飞帧退役的瞬态外部 Blit 源图像数量。
+    #[must_use]
+    pub fn deferred_transient_blit_count(&self) -> usize {
+        self.deferred_transient_blits.len()
+    }
+
     /// 将指定瓦片图集页从活跃表移除并推入延迟销毁队列。
     ///
     /// 为规避在飞命令缓冲区引用同一描述符集时触发 `VUID-vkUpdateDescriptorSets-None-03047`，
@@ -1297,6 +1834,16 @@ impl TileAtlasManager {
             )));
         };
         self.pending_uploads.retain(|u| u.page_id != page_id);
+        let mut kept_blits = Vec::with_capacity(self.pending_blits.len());
+        for blit in self.pending_blits.drain(..) {
+            if blit.page_id == page_id {
+                self.deferred_transient_blits
+                    .defer(current_frame, frames_in_flight, blit.source);
+            } else {
+                kept_blits.push(blit);
+            }
+        }
+        self.pending_blits = kept_blits;
         self.deferred_images
             .defer(current_frame, frames_in_flight, page);
         Ok(())
@@ -1318,10 +1865,32 @@ impl TileAtlasManager {
         current_frame: u64,
         frames_in_flight: u32,
     ) -> Result<(), GpuError> {
-        if self.pending_uploads.is_empty() {
+        if self.pending_uploads.is_empty() && self.pending_blits.is_empty() {
             return Ok(());
         }
+        if !self.pending_uploads.is_empty() {
+            self.record_pending_cpu_uploads(gpu, cmd, frame_slot, current_frame, frames_in_flight)?;
+        }
+        if !self.pending_blits.is_empty() {
+            self.record_pending_external_blits(
+                gpu,
+                cmd,
+                frame_slot,
+                current_frame,
+                frames_in_flight,
+            )?;
+        }
+        Ok(())
+    }
 
+    fn record_pending_cpu_uploads(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
         let copy_align = gpu
             .properties
             .limits
@@ -1635,6 +2204,255 @@ impl TileAtlasManager {
         Ok(())
     }
 
+    /// 在帧初同一命令缓冲区内通过统一轻量化 Compute 采样着色器批量将瞬态外部纹理写入目标图集格。
+    fn record_pending_external_blits(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        frame_slot: usize,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(), GpuError> {
+        let pending = core::mem::take(&mut self.pending_blits);
+        let mut active: Vec<PendingExternalBlit> = Vec::with_capacity(pending.len());
+        for blit in pending {
+            if self.pages.contains_key(&blit.page_id) {
+                active.push(blit);
+            } else {
+                self.deferred_transient_blits
+                    .defer(current_frame, frames_in_flight, blit.source);
+            }
+        }
+        if active.is_empty() {
+            return Ok(());
+        }
+
+        if self.blit_pipeline.is_none() {
+            self.blit_pipeline = Some(TileAtlasBlitPipeline::create(
+                gpu,
+                self.staging_slots.len(),
+            )?);
+        }
+        let Some(blit_pipe) = self.blit_pipeline.as_mut() else {
+            return Err(GpuError::Allocation(
+                "tile atlas blit compute pipeline unavailable".into(),
+            ));
+        };
+        let pool = blit_pipe.acquire_reset_pool(
+            gpu,
+            frame_slot,
+            active.len() as u32,
+            current_frame,
+            frames_in_flight,
+            &mut self.deferred_descriptor_pools,
+        )?;
+
+        let set_layouts = vec![blit_pipe.descriptor_set_layout; active.len()];
+        // SAFETY: `pool` 刚刚重置且容量 >= `active.len()`。
+        let descriptor_sets = unsafe {
+            gpu.device
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(pool)
+                        .set_layouts(&set_layouts),
+                )
+                .map_err(GpuError::from)?
+        };
+
+        // 1. 收集本批次涉及的去重目标图集页，并与所有瞬态源图像一并发出前置管线屏障。
+        let mut touched_pages: Vec<(u32, vk::Image, vk::ImageLayout)> = Vec::new();
+        for blit in &active {
+            if !touched_pages.iter().any(|(id, _, _)| *id == blit.page_id) {
+                let page = &self.pages[&blit.page_id];
+                touched_pages.push((blit.page_id, page.image, page.image_layout));
+            }
+        }
+
+        let mut pre_barriers: Vec<vk::ImageMemoryBarrier2<'_>> =
+            Vec::with_capacity(active.len() + touched_pages.len());
+
+        for blit in &active {
+            let src = &blit.source;
+            if src.external_queue_transfer
+                || src.old_layout != vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+            {
+                let mut barrier = vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                    .src_access_mask(vk::AccessFlags2::NONE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                    .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                    .old_layout(src.old_layout)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .image(src.image)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(src.support.aspect_mask())
+                            .level_count(src.mip_levels.max(1))
+                            .layer_count(src.array_layers.max(1)),
+                    );
+                if src.external_queue_transfer {
+                    barrier = barrier
+                        .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                        .dst_queue_family_index(gpu.families.graphics);
+                }
+                pre_barriers.push(barrier);
+            }
+        }
+
+        for &(_, image, old_layout) in &touched_pages {
+            let (src_stage, src_access) = if old_layout == vk::ImageLayout::UNDEFINED {
+                (vk::PipelineStageFlags2::TOP_OF_PIPE, vk::AccessFlags2::NONE)
+            } else {
+                (
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER
+                        | vk::PipelineStageFlags2::CLEAR
+                        | vk::PipelineStageFlags2::COPY,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::TRANSFER_WRITE,
+                )
+            };
+            pre_barriers.push(
+                vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(src_stage)
+                    .src_access_mask(src_access)
+                    .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                    .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+                    .old_layout(old_layout)
+                    .new_layout(vk::ImageLayout::GENERAL)
+                    .image(image)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .level_count(1)
+                            .layer_count(1),
+                    ),
+            );
+        }
+
+        // SAFETY: 向当前帧命令缓冲区录制前置屏障、Compute Dispatch 与后置屏障。
+        unsafe {
+            if !pre_barriers.is_empty() {
+                gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&pre_barriers),
+                );
+            }
+
+            gpu.device
+                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, blit_pipe.pipeline);
+
+            for (blit, &desc_set) in active.iter().zip(descriptor_sets.iter()) {
+                let page = &self.pages[&blit.page_id];
+                let sampler = if blit.source.support.is_depth || !blit.source.support.linear_filter
+                {
+                    blit_pipe.sampler_nearest
+                } else {
+                    blit_pipe.sampler_linear
+                };
+                let src_info = [vk::DescriptorImageInfo::default()
+                    .sampler(sampler)
+                    .image_view(blit.source.view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+                let dst_info = [vk::DescriptorImageInfo::default()
+                    .image_view(page.storage_view)
+                    .image_layout(vk::ImageLayout::GENERAL)];
+                let writes = [
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(desc_set)
+                        .dst_binding(0)
+                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .image_info(&src_info),
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(desc_set)
+                        .dst_binding(1)
+                        .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                        .image_info(&dst_info),
+                ];
+                gpu.device.update_descriptor_sets(&writes, &[]);
+
+                let mut flags = 0u32;
+                if blit.source.support.is_depth {
+                    flags |= TILE_BLIT_FLAG_IS_DEPTH;
+                }
+                if blit.source.support.is_srgb || page.format == vk::Format::R8G8B8A8_SRGB {
+                    flags |= TILE_BLIT_FLAG_ENCODE_SRGB;
+                }
+                let push = TileAtlasBlitPush {
+                    dst_x: blit.dst_x,
+                    dst_y: blit.dst_y,
+                    tile_px: blit.tile_px,
+                    halo_px: blit.halo_px,
+                    flags,
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
+                };
+                let push_bytes = core::slice::from_raw_parts(
+                    (&raw const push).cast::<u8>(),
+                    core::mem::size_of::<TileAtlasBlitPush>(),
+                );
+
+                gpu.device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    blit_pipe.pipeline_layout,
+                    0,
+                    &[desc_set],
+                    &[],
+                );
+                gpu.device.cmd_push_constants(
+                    cmd,
+                    blit_pipe.pipeline_layout,
+                    vk::ShaderStageFlags::COMPUTE,
+                    0,
+                    push_bytes,
+                );
+                let cell_px = blit.tile_px.saturating_add(blit.halo_px.saturating_mul(2));
+                let groups = cell_px.div_ceil(8).max(1);
+                gpu.device.cmd_dispatch(cmd, groups, groups, 1);
+            }
+
+            let post_barriers: Vec<vk::ImageMemoryBarrier2<'_>> = touched_pages
+                .iter()
+                .map(|&(_, image, _)| {
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                        .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+                        .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                        .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                        .old_layout(vk::ImageLayout::GENERAL)
+                        .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                        .image(image)
+                        .subresource_range(
+                            vk::ImageSubresourceRange::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .level_count(1)
+                                .layer_count(1),
+                        )
+                })
+                .collect();
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&post_barriers),
+            );
+        }
+
+        for (page_id, _, _) in touched_pages {
+            if let Some(page) = self.pages.get_mut(&page_id) {
+                page.image_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            }
+        }
+
+        // 所有瞬态外部源图像在当前命令缓冲区录制完毕后即推入延迟销毁队列，
+        // 与 `oneshot_staging` 对齐使用 `current_frame + 1` 确保等本帧围栏彻底退役后才回收。
+        let defer_gen = current_frame.saturating_add(1);
+        for blit in active {
+            self.deferred_transient_blits
+                .defer(defer_gen, frames_in_flight, blit.source);
+        }
+
+        Ok(())
+    }
+
     /// 回收已完成全部在飞帧引用的延迟销毁图集页、旧 Staging 缓冲并推进空闲帧弹性缩容。
     ///
     /// 当延迟销毁图集页的在飞帧围栏退役后，严格按
@@ -1646,6 +2464,7 @@ impl TileAtlasManager {
         gpu: &Gpu,
         pipelines: &Pipelines,
         external_slots: &mut ExternalTextureSlots,
+        heap_cache: &mut ExternalHeapCache,
         completed_generation: u64,
         frame_slot: usize,
         current_frame: u64,
@@ -1663,6 +2482,16 @@ impl TileAtlasManager {
             .drain_ready_with(completed_generation, |buffer| {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该旧 Staging 缓冲。
                 unsafe { gpu.destroy_buffer(&buffer) };
+            });
+        self.deferred_transient_blits
+            .drain_ready_with(completed_generation, |source| {
+                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该瞬态外部源图像。
+                unsafe { source.destroy(gpu, heap_cache) };
+            });
+        self.deferred_descriptor_pools
+            .drain_ready_with(completed_generation, |pool| {
+                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该旧描述符池。
+                unsafe { gpu.device.destroy_descriptor_pool(pool, None) };
             });
 
         // 推进本退役帧槽位的空闲帧缩容统计。
@@ -1726,8 +2555,24 @@ impl TileAtlasManager {
     ///
     /// # Safety
     /// 调用方须确保已执行 `gpu.wait_idle()` 且设备处于完全空闲状态。
-    pub unsafe fn destroy_all(&mut self, gpu: &Gpu) {
+    pub unsafe fn destroy_all(&mut self, gpu: &Gpu, heap_cache: &mut ExternalHeapCache) {
         self.pending_uploads.clear();
+        for blit in self.pending_blits.drain(..) {
+            // SAFETY: 设备已空闲。
+            unsafe { blit.source.destroy(gpu, heap_cache) };
+        }
+        self.deferred_transient_blits.drain_all_with(|source| {
+            // SAFETY: 设备已空闲。
+            unsafe { source.destroy(gpu, heap_cache) };
+        });
+        self.deferred_descriptor_pools.drain_all_with(|pool| {
+            // SAFETY: 设备已空闲。
+            unsafe { gpu.device.destroy_descriptor_pool(pool, None) };
+        });
+        if let Some(blit_pipe) = self.blit_pipeline.take() {
+            // SAFETY: 设备已空闲。
+            unsafe { blit_pipe.destroy(gpu) };
+        }
         for (_, page) in self.pages.drain() {
             // SAFETY: 设备已空闲。
             unsafe { page.destroy(gpu) };
@@ -1845,6 +2690,8 @@ mod tests {
             image: vk::Image::null(),
             memory: vk::DeviceMemory::null(),
             view: vk::ImageView::null(),
+            storage_view: vk::ImageView::null(),
+            storage_view_owned: false,
             width: page_px,
             height: page_px,
             format: vk::Format::R8G8B8A8_UNORM,
@@ -1972,5 +2819,50 @@ mod tests {
         queue.drain_ready_with(3, |buf| reclaimed.push(buf));
         assert_eq!(reclaimed, vec!["frame0-oneshot"]);
         assert!(queue.is_empty());
+    }
+    #[test]
+    fn thumbnail128_preset_geometry_capacity_and_default_preserved() {
+        // 默认预设仍为 Standard2080，不破坏既有调用方。
+        assert_eq!(
+            TileAtlasPagePreset::default(),
+            TileAtlasPagePreset::Standard2080
+        );
+
+        let thumb = TileAtlasPagePreset::Thumbnail128;
+        assert_eq!(thumb.tile_px(), 128);
+        assert_eq!(thumb.halo_px(), 2);
+        assert_eq!(thumb.cell_px(), 132);
+        assert_eq!(thumb.grid_dim(), 15);
+        assert_eq!(thumb.cells_per_page(), 225);
+
+        let layout = thumb.to_layout();
+        assert_eq!(layout.tile_px, 128);
+        assert_eq!(layout.halo_px, 2);
+        assert_eq!(layout.cell_px(), 132);
+        assert_eq!(layout.grid_dim, 15);
+        assert_eq!(layout.cells_per_page(), 225);
+        assert_eq!(layout.page_px(), 1980);
+        assert_eq!(layout.cell_byte_len(), 132 * 132 * 4);
+        assert_eq!(layout.page_vram_bytes(), 1980 * 1980 * 4);
+
+        // 验证 225 格全部可无冲突分配并正确计算边界格坐标与内缩 Halo UV。
+        let mut alloc: TileAtlasAllocator<u32> = TileAtlasAllocator::new(layout, 1, 60);
+        for key in 0..225u32 {
+            let outcome = alloc.allocate_or_evict(key).expect("allocate cell");
+            assert_eq!(outcome.location.page_id, 0);
+            assert_eq!(outcome.location.cell_index, key);
+            assert_eq!(outcome.created_page, key == 0);
+            assert_eq!(outcome.evicted, None);
+        }
+        assert_eq!(alloc.page_count(), 1);
+        assert_eq!(alloc.resident_count(), 225);
+        assert_eq!(layout.cell_origin(224), Some((14 * 132, 14 * 132)));
+        assert_eq!(layout.cell_origin(225), None);
+
+        let uv0 = layout.cell_uv_bounds(0).expect("cell 0 uv");
+        assert!((uv0[0] - 2.0 / 1980.0).abs() < 1e-6);
+        assert!((uv0[1] - 2.0 / 1980.0).abs() < 1e-6);
+        assert!((uv0[2] - 130.0 / 1980.0).abs() < 1e-6);
+        assert!((uv0[3] - 130.0 / 1980.0).abs() < 1e-6);
     }
 }

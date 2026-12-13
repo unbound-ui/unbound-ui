@@ -321,6 +321,9 @@ impl<A: Application> OffscreenTestHarness<A> {
         runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         runtime.asset_hub_mut().set_bc7_gpu_backed(true);
         runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        runtime
+            .asset_hub_mut()
+            .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
 
         let ctx = runtime.context();
         let theme_driver = ThemeTransitionDriver::new(
@@ -486,6 +489,7 @@ impl<A: Application> OffscreenTestHarness<A> {
         self.runtime
             .asset_hub_mut()
             .set_tile_atlas_gpu_backed(false);
+        self.runtime.asset_hub_mut().set_gpu_device_luid(None);
         self.theme_driver.invalidate_uploaded();
         self.runtime.clear_icon_atlas();
         self.runtime.request_full_rebuild();
@@ -524,6 +528,9 @@ impl<A: Application> OffscreenTestHarness<A> {
         self.runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         self.runtime.asset_hub_mut().set_bc7_gpu_backed(true);
         self.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        self.runtime
+            .asset_hub_mut()
+            .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
 
         self.renderer = Some(renderer);
         self.atlases = atlases;
@@ -1417,6 +1424,21 @@ impl<A: Application> OffscreenTestHarness<A> {
                         needs_rebuild = true;
                     }
                 }
+                TileAtlasOp::BlitCellFromExternal {
+                    page_id,
+                    cell_index,
+                    source,
+                } => {
+                    if renderer
+                        .stage_tile_atlas_cell_blit_from_external(page_id, cell_index, source)
+                        .is_ok()
+                    {
+                        needs_rebuild = true;
+                    }
+                }
+                TileAtlasOp::EvictExternalHeaps { keys } => {
+                    let _ = renderer.evict_external_heaps(&keys);
+                }
                 TileAtlasOp::DestroyPage { page_id } => {
                     let _ = renderer.destroy_tile_atlas_page(page_id);
                     needs_rebuild = true;
@@ -1624,6 +1646,9 @@ impl OffscreenSurface {
         runtime.asset_hub_mut().set_bc7_capabilities(bc7_caps);
         runtime.asset_hub_mut().set_bc7_gpu_backed(true);
         runtime.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        runtime
+            .asset_hub_mut()
+            .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
         runtime.invalidate();
 
         let ctx = runtime.context();

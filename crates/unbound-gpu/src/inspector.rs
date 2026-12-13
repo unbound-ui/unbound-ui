@@ -69,6 +69,10 @@ pub struct ExternalImageDesc {
     pub raw_handle: isize,
     /// 导入分配的字节大小。
     pub allocation_size: u64,
+    /// 绑定外部 `VkDeviceMemory` 时的起始字节偏移（用于共享堆 Placed Resource 子分配，默认 `0`）。
+    pub memory_offset: u64,
+    /// 可选共享堆缓存键（`Some(key)` 时按 `key` 复用并引用计数共享 `VkDeviceMemory`）。
+    pub heap_cache_key: Option<u64>,
 }
 
 impl ExternalImageDesc {
@@ -92,7 +96,61 @@ impl ExternalImageDesc {
             handle_kind,
             raw_handle,
             allocation_size,
+            memory_offset: 0,
+            heap_cache_key: None,
         }
+    }
+
+    /// 使用原始 Vulkan `VkFormat` 枚举值构造外部共享纹理导入描述符（默认 1 Mip、1 图层、0 偏移）。
+    #[must_use]
+    pub const fn from_vk_format(
+        width: u32,
+        height: u32,
+        vk_format: ash::vk::Format,
+        handle_kind: ExternalMemoryHandleKind,
+        raw_handle: isize,
+        allocation_size: u64,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            mip_levels: 1,
+            array_layers: 1,
+            vk_format_raw: vk_format.as_raw(),
+            handle_kind,
+            raw_handle,
+            allocation_size,
+            memory_offset: 0,
+            heap_cache_key: None,
+        }
+    }
+
+    /// 设置外部显存绑定字节偏移（`memory_offset`）。
+    #[must_use]
+    pub const fn with_memory_offset(mut self, memory_offset: u64) -> Self {
+        self.memory_offset = memory_offset;
+        self
+    }
+
+    /// 设置 Mipmap 层级总数。
+    #[must_use]
+    pub const fn with_mip_levels(mut self, mip_levels: u32) -> Self {
+        self.mip_levels = mip_levels;
+        self
+    }
+
+    /// 设置数组图层数。
+    #[must_use]
+    pub const fn with_array_layers(mut self, array_layers: u32) -> Self {
+        self.array_layers = array_layers;
+        self
+    }
+
+    /// 设置共享 `VkDeviceMemory` 堆缓存键。
+    #[must_use]
+    pub const fn with_heap_cache_key(mut self, heap_cache_key: u64) -> Self {
+        self.heap_cache_key = Some(heap_cache_key);
+        self
     }
 
     /// 若 `vk_format_raw` 对应托管外部纹理格式则返回强类型枚举。
@@ -103,7 +161,17 @@ impl ExternalImageDesc {
         ))
     }
 
-    /// 校验导入描述符的几何、格式与句柄合法性。
+    /// 判断本次导入是否应附加 `VkMemoryDedicatedAllocateInfo`。
+    ///
+    /// 当存在非零 `memory_offset` 或启用共享 `heap_cache_key` 时，不得使用专用分配。
+    #[must_use]
+    pub const fn should_use_dedicated_allocation(&self) -> bool {
+        self.handle_kind.requires_dedicated_allocation()
+            && self.memory_offset == 0
+            && self.heap_cache_key.is_none()
+    }
+
+    /// 校验导入描述符的几何、格式、偏移与句柄合法性。
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.width == 0 || self.height == 0 {
             return Err("external image dimensions must be non-zero");
@@ -119,6 +187,9 @@ impl ExternalImageDesc {
         }
         if self.allocation_size == 0 {
             return Err("external memory allocation_size must be > 0");
+        }
+        if self.memory_offset >= self.allocation_size {
+            return Err("external memory_offset must be less than allocation_size");
         }
         Ok(())
     }
@@ -1104,6 +1175,267 @@ pub struct ImportedExternalTexture {
     pub extent: (u32, u32),
 }
 
+/// 物理设备对指定 `VkFormat` 的最优平铺采样能力探测结果。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SampledFormatSupport {
+    /// 是否支持 `VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT`（`OPTIMAL` 平铺）。
+    pub sampled_image: bool,
+    /// 是否支持 `VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT`（`OPTIMAL` 平铺）。
+    pub linear_filter: bool,
+    /// 该格式是否属于深度 / 深度模板格式（采样视图需使用 `VK_IMAGE_ASPECT_DEPTH_BIT` 且强制 `NEAREST`）。
+    pub is_depth: bool,
+    /// 该格式是否属于硬件 sRGB 解码格式（采样后返回线性光）。
+    pub is_srgb: bool,
+}
+
+impl SampledFormatSupport {
+    /// 由 `vkGetPhysicalDeviceFormatProperties` 结果与格式元数据构造采样能力快照。
+    #[must_use]
+    pub const fn from_vk_properties(
+        format: ash::vk::Format,
+        props: ash::vk::FormatProperties,
+    ) -> Self {
+        let optimal = props.optimal_tiling_features;
+        let is_depth = is_depth_format(format);
+        let sampled_image =
+            (optimal.as_raw() & ash::vk::FormatFeatureFlags::SAMPLED_IMAGE.as_raw()) != 0;
+        let linear_filter = !is_depth
+            && (optimal.as_raw()
+                & ash::vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR.as_raw())
+                != 0;
+        Self {
+            sampled_image,
+            linear_filter,
+            is_depth,
+            is_srgb: is_srgb_format(format),
+        }
+    }
+
+    /// 返回该格式创建采样 `VkImageView` 时应使用的图像方面标志。
+    #[must_use]
+    pub const fn aspect_mask(self) -> ash::vk::ImageAspectFlags {
+        if self.is_depth {
+            ash::vk::ImageAspectFlags::DEPTH
+        } else {
+            ash::vk::ImageAspectFlags::COLOR
+        }
+    }
+}
+
+/// 判断给定 `VkFormat` 是否为深度或深度模板格式。
+#[must_use]
+pub const fn is_depth_format(format: ash::vk::Format) -> bool {
+    matches!(
+        format,
+        ash::vk::Format::D16_UNORM
+            | ash::vk::Format::X8_D24_UNORM_PACK32
+            | ash::vk::Format::D32_SFLOAT
+            | ash::vk::Format::D16_UNORM_S8_UINT
+            | ash::vk::Format::D24_UNORM_S8_UINT
+            | ash::vk::Format::D32_SFLOAT_S8_UINT
+    )
+}
+
+/// 判断给定 `VkFormat` 是否为硬件自动 sRGB 解码格式。
+#[must_use]
+pub const fn is_srgb_format(format: ash::vk::Format) -> bool {
+    matches!(
+        format,
+        ash::vk::Format::R8_SRGB
+            | ash::vk::Format::R8G8_SRGB
+            | ash::vk::Format::R8G8B8_SRGB
+            | ash::vk::Format::B8G8R8_SRGB
+            | ash::vk::Format::R8G8B8A8_SRGB
+            | ash::vk::Format::B8G8R8A8_SRGB
+            | ash::vk::Format::A8B8G8R8_SRGB_PACK32
+            | ash::vk::Format::BC1_RGB_SRGB_BLOCK
+            | ash::vk::Format::BC1_RGBA_SRGB_BLOCK
+            | ash::vk::Format::BC2_SRGB_BLOCK
+            | ash::vk::Format::BC3_SRGB_BLOCK
+            | ash::vk::Format::BC7_SRGB_BLOCK
+            | ash::vk::Format::ETC2_R8G8B8_SRGB_BLOCK
+            | ash::vk::Format::ETC2_R8G8B8A1_SRGB_BLOCK
+            | ash::vk::Format::ETC2_R8G8B8A8_SRGB_BLOCK
+            | ash::vk::Format::ASTC_4X4_SRGB_BLOCK
+            | ash::vk::Format::ASTC_5X4_SRGB_BLOCK
+            | ash::vk::Format::ASTC_5X5_SRGB_BLOCK
+            | ash::vk::Format::ASTC_6X5_SRGB_BLOCK
+            | ash::vk::Format::ASTC_6X6_SRGB_BLOCK
+            | ash::vk::Format::ASTC_8X5_SRGB_BLOCK
+            | ash::vk::Format::ASTC_8X6_SRGB_BLOCK
+            | ash::vk::Format::ASTC_8X8_SRGB_BLOCK
+            | ash::vk::Format::ASTC_10X5_SRGB_BLOCK
+            | ash::vk::Format::ASTC_10X6_SRGB_BLOCK
+            | ash::vk::Format::ASTC_10X8_SRGB_BLOCK
+            | ash::vk::Format::ASTC_10X10_SRGB_BLOCK
+            | ash::vk::Format::ASTC_12X10_SRGB_BLOCK
+            | ash::vk::Format::ASTC_12X12_SRGB_BLOCK
+    )
+}
+
+/// 返回给定格式用于采样视图时的 `VkImageAspectFlags`（深度格式为 `DEPTH`，其余为 `COLOR`）。
+#[must_use]
+pub const fn image_aspect_for_sampled_format(format: ash::vk::Format) -> ash::vk::ImageAspectFlags {
+    if is_depth_format(format) {
+        ash::vk::ImageAspectFlags::DEPTH
+    } else {
+        ash::vk::ImageAspectFlags::COLOR
+    }
+}
+
+/// 共享外部显存堆缓存的唯一租约编号（消除同 `heap_cache_key` 驱逐后重建的 ABA 风险）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HeapLeaseId(pub u64);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct HeapLeaseEntry<M> {
+    key: u64,
+    memory: M,
+    allocation_size: u64,
+    ref_count: usize,
+    evicted: bool,
+}
+
+/// 基于 `heap_cache_key: u64` 的共享外部 `VkDeviceMemory` 引用计数缓存。
+///
+/// * 多个同堆外部图像通过 `acquire_or_insert` 共享同一底层 `VkDeviceMemory` 并递增引用计数；
+/// * 调用 `evict_heaps(keys)` 时：引用计数为 `0` 的条目立即出表返回以供释放，仍被在飞图像引用
+///   的条目仅标记为已驱逐，待最后一帧延迟销毁队列调用 `release_lease` 归零后安全释放；
+/// * 泛型参数 `M` 默认 `ash::vk::DeviceMemory`，便于在纯 CPU 单元测试中完整验证引用计数与驱逐契约。
+#[derive(Debug)]
+pub struct ExternalHeapCache<M = ash::vk::DeviceMemory> {
+    active_keys: std::collections::HashMap<u64, HeapLeaseId>,
+    leases: std::collections::HashMap<HeapLeaseId, HeapLeaseEntry<M>>,
+    next_lease_id: u64,
+}
+
+impl<M> Default for ExternalHeapCache<M> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<M> ExternalHeapCache<M> {
+    /// 创建空的共享外部显存堆缓存。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            active_keys: std::collections::HashMap::new(),
+            leases: std::collections::HashMap::new(),
+            next_lease_id: 1,
+        }
+    }
+
+    /// 当前活跃索引中的共享堆键数量（不含已驱逐但仍在飞等待释放的旧租约）。
+    #[must_use]
+    pub fn active_key_count(&self) -> usize {
+        self.active_keys.len()
+    }
+
+    /// 当前尚未释放底层显存的租约总数（含已驱逐但仍有在飞引用的租约）。
+    #[must_use]
+    pub fn live_lease_count(&self) -> usize {
+        self.leases.len()
+    }
+
+    /// 查询指定租约当前的引用计数。
+    #[must_use]
+    pub fn lease_ref_count(&self, lease_id: HeapLeaseId) -> Option<usize> {
+        self.leases.get(&lease_id).map(|e| e.ref_count)
+    }
+
+    /// 查询指定 `heap_cache_key` 当前活跃租约的引用计数。
+    #[must_use]
+    pub fn key_ref_count(&self, key: u64) -> Option<usize> {
+        let lease_id = self.active_keys.get(&key).copied()?;
+        self.lease_ref_count(lease_id)
+    }
+
+    /// 当前所有存活租约估算的共享堆总字节数。
+    #[must_use]
+    pub fn cached_bytes(&self) -> u64 {
+        self.leases
+            .values()
+            .fold(0u64, |acc, e| acc.saturating_add(e.allocation_size))
+    }
+
+    /// 按 `key` 复用或创建共享显存租约并递增引用计数。
+    pub fn acquire_or_insert<E>(
+        &mut self,
+        key: u64,
+        create: impl FnOnce() -> Result<(M, u64), E>,
+    ) -> Result<(HeapLeaseId, M), E>
+    where
+        M: Copy,
+    {
+        if let Some(&lease_id) = self.active_keys.get(&key)
+            && let Some(entry) = self.leases.get_mut(&lease_id)
+        {
+            entry.ref_count = entry.ref_count.saturating_add(1);
+            return Ok((lease_id, entry.memory));
+        }
+
+        let (memory, allocation_size) = create()?;
+        let lease_id = HeapLeaseId(self.next_lease_id);
+        self.next_lease_id = self.next_lease_id.wrapping_add(1).max(1);
+        self.leases.insert(
+            lease_id,
+            HeapLeaseEntry {
+                key,
+                memory,
+                allocation_size,
+                ref_count: 1,
+                evicted: false,
+            },
+        );
+        self.active_keys.insert(key, lease_id);
+        Ok((lease_id, memory))
+    }
+
+    /// 释放一个图像对指定共享堆租约的引用；若该租约已被驱逐且引用计数归零，返回底层显存以供释放。
+    pub fn release_lease(&mut self, lease_id: HeapLeaseId) -> Option<M> {
+        let should_remove = {
+            let entry = self.leases.get_mut(&lease_id)?;
+            entry.ref_count = entry.ref_count.saturating_sub(1);
+            entry.ref_count == 0 && entry.evicted
+        };
+        if should_remove {
+            self.leases.remove(&lease_id).map(|e| e.memory)
+        } else {
+            None
+        }
+    }
+
+    /// 显式驱逐指定的共享堆缓存键列表。
+    ///
+    /// * 引用计数已归零的堆会立即移除并在返回列表中交回底层显存句柄；
+    /// * 仍被在飞图像引用的堆会从活跃索引解绑并标记 `evicted = true`，待最后一次 `release_lease` 回收。
+    pub fn evict_heaps(&mut self, keys: &[u64]) -> Vec<M> {
+        let mut ready_to_free = Vec::new();
+        for &key in keys {
+            let Some(lease_id) = self.active_keys.remove(&key) else {
+                continue;
+            };
+            let free_now = if let Some(entry) = self.leases.get_mut(&lease_id) {
+                entry.evicted = true;
+                entry.ref_count == 0
+            } else {
+                false
+            };
+            if free_now && let Some(entry) = self.leases.remove(&lease_id) {
+                ready_to_free.push(entry.memory);
+            }
+        }
+        ready_to_free
+    }
+
+    /// 排空并返回全部存活的底层显存句柄（用于设备空闲销毁阶段）。
+    pub fn drain_all(&mut self) -> Vec<M> {
+        self.active_keys.clear();
+        self.leases.drain().map(|(_, entry)| entry.memory).collect()
+    }
+}
+
 /// 跨进程 / 跨 API（D3D11/D3D12/Vulkan）Win32 NT 显存句柄零拷贝导入辅助器。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ExternalMemoryImporter;
@@ -1136,18 +1468,27 @@ impl ExternalMemoryImporter {
         }
     }
 
-    /// 判断指定 `VkFormat` 是否受外部单色 2D Bindless 纹理采样导入路径支持（含 `B8G8R8A8_UNORM`）。
+    /// 基于物理设备 `vkGetPhysicalDeviceFormatProperties` 动态探测指定 `VkFormat` 的采样与过滤能力。
+    #[must_use]
+    pub fn probe_sampled_format_support(
+        gpu: &crate::device::Gpu,
+        format: ash::vk::Format,
+    ) -> SampledFormatSupport {
+        if format == ash::vk::Format::UNDEFINED {
+            return SampledFormatSupport::default();
+        }
+        // SAFETY: `gpu.physical` 为已初始化的有效物理设备句柄。
+        let props = unsafe {
+            gpu.instance
+                .get_physical_device_format_properties(gpu.physical, format)
+        };
+        SampledFormatSupport::from_vk_properties(format, props)
+    }
+
+    /// 判断指定 `VkFormat` 是否非 `UNDEFINED`（完整采样能力由物理设备动态探测决定）。
     #[must_use]
     pub const fn is_supported_sampled_format(format: ash::vk::Format) -> bool {
-        matches!(
-            format,
-            ash::vk::Format::R8G8B8A8_UNORM
-                | ash::vk::Format::B8G8R8A8_UNORM
-                | ash::vk::Format::R8G8B8A8_SRGB
-                | ash::vk::Format::B8G8R8A8_SRGB
-                | ash::vk::Format::R16G16B16A16_SFLOAT
-                | ash::vk::Format::R32_SFLOAT
-        )
+        format.as_raw() != ash::vk::Format::UNDEFINED.as_raw()
     }
 
     /// 校验外部图像描述符并返回对应的 Vulkan 格式与句柄标志。
@@ -1160,17 +1501,38 @@ impl ExternalMemoryImporter {
         Ok((format, handle_type))
     }
 
-    /// 校验用于 Bindless 2D 采样的外部图像描述符（显式接受 `Bgra8Unorm` 等受支持格式）。
+    /// 校验用于 2D 采样的外部图像描述符（仅做静态参数校验，不再硬编码格式白名单）。
     pub fn prepare_sampled_import(
         desc: &ExternalImageDesc,
     ) -> Result<(ash::vk::Format, ash::vk::ExternalMemoryHandleTypeFlags), &'static str> {
-        let (format, handle_type) = Self::prepare_import(desc)?;
-        if !Self::is_supported_sampled_format(format) {
-            return Err(
-                "unsupported external sampled image format; expected R8G8B8A8/B8G8R8A8/R16G16B16A16_SFLOAT/R32_SFLOAT",
-            );
+        Self::prepare_import(desc)
+    }
+
+    /// 结合物理设备 `vkGetPhysicalDeviceFormatProperties` 动态校验外部采样图像格式是否支持
+    /// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT`。
+    ///
+    /// # Errors
+    /// 当描述符非法或物理设备不支持该格式的 `SAMPLED_IMAGE` 最优平铺采样时返回 [`crate::device::GpuError::InvalidArgument`]。
+    pub fn prepare_sampled_import_for_gpu(
+        gpu: &crate::device::Gpu,
+        desc: &ExternalImageDesc,
+    ) -> Result<
+        (
+            ash::vk::Format,
+            ash::vk::ExternalMemoryHandleTypeFlags,
+            SampledFormatSupport,
+        ),
+        crate::device::GpuError,
+    > {
+        let (format, handle_type) = Self::prepare_import(desc)
+            .map_err(|msg| crate::device::GpuError::InvalidArgument(msg.to_string()))?;
+        let support = Self::probe_sampled_format_support(gpu, format);
+        if !support.sampled_image {
+            return Err(crate::device::GpuError::InvalidArgument(format!(
+                "physical device does not support OPTIMAL SAMPLED_IMAGE for external format {format:?}"
+            )));
         }
-        Ok((format, handle_type))
+        Ok((format, handle_type, support))
     }
 
     /// 通过 `VK_KHR_external_semaphore_win32` 导入外部 Win32 信号量句柄。
@@ -1246,7 +1608,7 @@ impl ExternalMemoryImporter {
         image_flags: ash::vk::ImageCreateFlags,
         usage: ash::vk::ImageUsageFlags,
     ) -> Result<RawImportedWin32Image, crate::device::GpuError> {
-        use crate::device::{GpuError, MemoryKind};
+        use crate::device::GpuError;
         use ash::vk;
 
         if !gpu.features.external_memory_win32 {
@@ -1281,6 +1643,8 @@ impl ExternalMemoryImporter {
                 )));
             }
             let max_extent = fmt_props.image_format_properties.max_extent;
+            let max_mips = fmt_props.image_format_properties.max_mip_levels;
+            let max_layers = fmt_props.image_format_properties.max_array_layers;
             let ext_features = ext_fmt_props
                 .external_memory_properties
                 .external_memory_features;
@@ -1293,6 +1657,18 @@ impl ExternalMemoryImporter {
                 return Err(GpuError::InvalidArgument(format!(
                     "external image extent {}x{} exceeds driver limit {}x{}",
                     desc.width, desc.height, max_extent.width, max_extent.height
+                )));
+            }
+            if desc.mip_levels > max_mips {
+                return Err(GpuError::InvalidArgument(format!(
+                    "external image mip_levels {} exceeds driver limit {max_mips}",
+                    desc.mip_levels
+                )));
+            }
+            if desc.array_layers > max_layers {
+                return Err(GpuError::InvalidArgument(format!(
+                    "external image array_layers {} exceeds driver limit {max_layers}",
+                    desc.array_layers
                 )));
             }
 
@@ -1322,6 +1698,16 @@ impl ExternalMemoryImporter {
                 .map_err(GpuError::from)?;
 
             let requirements = device.get_image_memory_requirements(image);
+            if desc.memory_offset > 0
+                && requirements.alignment > 0
+                && desc.memory_offset % requirements.alignment != 0
+            {
+                device.destroy_image(image, None);
+                return Err(GpuError::InvalidArgument(format!(
+                    "external memory_offset {} is not aligned to required alignment {}",
+                    desc.memory_offset, requirements.alignment
+                )));
+            }
             let mut allowed_type_bits = requirements.memory_type_bits;
             let is_opaque = matches!(
                 handle_type,
@@ -1341,13 +1727,11 @@ impl ExternalMemoryImporter {
                 }
                 allowed_type_bits &= handle_props.memory_type_bits;
             }
-            let Some(type_index) =
-                gpu.memory_type_index_for_bits(allowed_type_bits, MemoryKind::DeviceLocal)
+            let Some(type_index) = gpu.external_memory_type_index_for_bits(allowed_type_bits)
             else {
                 device.destroy_image(image, None);
                 return Err(GpuError::Allocation(
-                    "no compatible device-local memory type for imported Win32 external image"
-                        .into(),
+                    "no driver-compatible memory type for imported Win32 external image".into(),
                 ));
             };
 
@@ -1355,12 +1739,15 @@ impl ExternalMemoryImporter {
                 .handle_type(handle_type)
                 .handle(desc.raw_handle as vk::HANDLE);
             let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
-            let alloc_size = requirements.size.max(desc.allocation_size);
+            let alloc_size = requirements
+                .size
+                .saturating_add(desc.memory_offset)
+                .max(desc.allocation_size);
             let mut alloc_info = vk::MemoryAllocateInfo::default()
                 .allocation_size(alloc_size)
                 .memory_type_index(type_index)
                 .push_next(&mut import_win32);
-            if desc.handle_kind.requires_dedicated_allocation() {
+            if desc.should_use_dedicated_allocation() {
                 alloc_info = alloc_info.push_next(&mut dedicated);
             }
 
@@ -1371,7 +1758,7 @@ impl ExternalMemoryImporter {
                     return Err(GpuError::from(err));
                 }
             };
-            if let Err(err) = device.bind_image_memory(image, memory, 0) {
+            if let Err(err) = device.bind_image_memory(image, memory, desc.memory_offset) {
                 device.destroy_image(image, None);
                 device.free_memory(memory, None);
                 return Err(GpuError::from(err));
@@ -1402,14 +1789,240 @@ impl ExternalMemoryImporter {
         ]))
     }
 
-    /// 导入单色采样外部纹理，创建 `VkImageView` 并过渡至 `SHADER_READ_ONLY_OPTIMAL`。
+    /// 非阻塞导入 Win32 外部采样图像（支持 `memory_offset`、`heap_cache_key` 共享堆复用与动态格式探测），
+    /// 不调用 `begin_single_time` / `end_single_time` / `queue_wait_idle`，布局过渡交由帧初命令缓冲区录制。
     #[cfg(windows)]
-    pub(crate) fn import_win32_sampled_image(
+    pub(crate) fn import_win32_sampled_image_non_blocking(
         gpu: &crate::device::Gpu,
         desc: &ExternalImageDesc,
-    ) -> Result<(ash::vk::Image, ash::vk::DeviceMemory, ash::vk::ImageView), crate::device::GpuError>
-    {
-        Self::import_win32_sampled_image_synced(gpu, desc, None)
+        heap_cache: &mut ExternalHeapCache,
+    ) -> Result<ImportedNonBlockingWin32Image, crate::device::GpuError> {
+        use crate::device::GpuError;
+        use ash::vk;
+
+        if !gpu.features.external_memory_win32 {
+            return Err(GpuError::UnsupportedFeatures(vec![
+                "VK_KHR_external_memory_win32",
+            ]));
+        }
+        let (vk_format, handle_type, support) = Self::prepare_sampled_import_for_gpu(gpu, desc)?;
+
+        // SAFETY: 已校验扩展、格式采样特性与描述符；任一步骤失败均完整回滚图像与堆引用。
+        unsafe {
+            let mut ext_fmt_info =
+                vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle_type);
+            let fmt_info = vk::PhysicalDeviceImageFormatInfo2::default()
+                .format(vk_format)
+                .ty(vk::ImageType::TYPE_2D)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(vk::ImageUsageFlags::SAMPLED)
+                .push_next(&mut ext_fmt_info);
+            let mut ext_fmt_props = vk::ExternalImageFormatProperties::default();
+            let mut fmt_props = vk::ImageFormatProperties2::default().push_next(&mut ext_fmt_props);
+            if let Err(err) = gpu.instance.get_physical_device_image_format_properties2(
+                gpu.physical,
+                &fmt_info,
+                &mut fmt_props,
+            ) {
+                return Err(GpuError::InvalidArgument(format!(
+                    "physical device does not support importing external format {vk_format:?} ({handle_type:?}): {err:?}"
+                )));
+            }
+            let max_extent = fmt_props.image_format_properties.max_extent;
+            let max_mips = fmt_props.image_format_properties.max_mip_levels;
+            let max_layers = fmt_props.image_format_properties.max_array_layers;
+            let ext_features = ext_fmt_props
+                .external_memory_properties
+                .external_memory_features;
+            if !ext_features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {
+                return Err(GpuError::InvalidArgument(format!(
+                    "external format {vk_format:?} ({handle_type:?}) lacks IMPORTABLE feature"
+                )));
+            }
+            if desc.width > max_extent.width || desc.height > max_extent.height {
+                return Err(GpuError::InvalidArgument(format!(
+                    "external image extent {}x{} exceeds driver limit {}x{}",
+                    desc.width, desc.height, max_extent.width, max_extent.height
+                )));
+            }
+            if desc.mip_levels > max_mips || desc.array_layers > max_layers {
+                return Err(GpuError::InvalidArgument(format!(
+                    "external image mips/layers {}/{} exceed driver limit {max_mips}/{max_layers}",
+                    desc.mip_levels, desc.array_layers
+                )));
+            }
+
+            let device = &gpu.device;
+            let mut ext_image_info =
+                vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
+            let image = device
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(vk_format)
+                        .extent(vk::Extent3D {
+                            width: desc.width,
+                            height: desc.height,
+                            depth: 1,
+                        })
+                        .mip_levels(desc.mip_levels)
+                        .array_layers(desc.array_layers)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(vk::ImageUsageFlags::SAMPLED)
+                        .initial_layout(vk::ImageLayout::UNDEFINED)
+                        .push_next(&mut ext_image_info),
+                    None,
+                )
+                .map_err(GpuError::from)?;
+
+            let requirements = device.get_image_memory_requirements(image);
+            if desc.memory_offset > 0
+                && requirements.alignment > 0
+                && desc.memory_offset % requirements.alignment != 0
+            {
+                device.destroy_image(image, None);
+                return Err(GpuError::InvalidArgument(format!(
+                    "external memory_offset {} is not aligned to required alignment {}",
+                    desc.memory_offset, requirements.alignment
+                )));
+            }
+
+            let mut allowed_type_bits = requirements.memory_type_bits;
+            let is_opaque = matches!(
+                handle_type,
+                vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32
+                    | vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32_KMT
+            );
+            if !is_opaque {
+                let ext_win32 = ash::khr::external_memory_win32::Device::new(&gpu.instance, device);
+                let mut handle_props = vk::MemoryWin32HandlePropertiesKHR::default();
+                if let Err(err) = ext_win32.get_memory_win32_handle_properties(
+                    handle_type,
+                    desc.raw_handle as vk::HANDLE,
+                    &mut handle_props,
+                ) {
+                    device.destroy_image(image, None);
+                    return Err(GpuError::from(err));
+                }
+                allowed_type_bits &= handle_props.memory_type_bits;
+            }
+            let Some(type_index) = gpu.external_memory_type_index_for_bits(allowed_type_bits)
+            else {
+                device.destroy_image(image, None);
+                return Err(GpuError::Allocation(
+                    "no driver-compatible memory type for imported Win32 external image".into(),
+                ));
+            };
+
+            let alloc_size = requirements
+                .size
+                .saturating_add(desc.memory_offset)
+                .max(desc.allocation_size);
+
+            let (memory, heap_lease) = if let Some(cache_key) = desc.heap_cache_key {
+                match heap_cache.acquire_or_insert(cache_key, || {
+                    let mut import_win32 = vk::ImportMemoryWin32HandleInfoKHR::default()
+                        .handle_type(handle_type)
+                        .handle(desc.raw_handle as vk::HANDLE);
+                    let alloc_info = vk::MemoryAllocateInfo::default()
+                        .allocation_size(alloc_size)
+                        .memory_type_index(type_index)
+                        .push_next(&mut import_win32);
+                    let mem = device
+                        .allocate_memory(&alloc_info, None)
+                        .map_err(GpuError::from)?;
+                    Ok((mem, alloc_size))
+                }) {
+                    Ok((lease_id, mem)) => (mem, Some(lease_id)),
+                    Err(err) => {
+                        device.destroy_image(image, None);
+                        return Err(err);
+                    }
+                }
+            } else {
+                let mut import_win32 = vk::ImportMemoryWin32HandleInfoKHR::default()
+                    .handle_type(handle_type)
+                    .handle(desc.raw_handle as vk::HANDLE);
+                let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+                let mut alloc_info = vk::MemoryAllocateInfo::default()
+                    .allocation_size(alloc_size)
+                    .memory_type_index(type_index)
+                    .push_next(&mut import_win32);
+                if desc.should_use_dedicated_allocation() {
+                    alloc_info = alloc_info.push_next(&mut dedicated);
+                }
+                match device.allocate_memory(&alloc_info, None) {
+                    Ok(mem) => (mem, None),
+                    Err(err) => {
+                        device.destroy_image(image, None);
+                        return Err(GpuError::from(err));
+                    }
+                }
+            };
+
+            let cleanup_memory =
+                |heap_cache: &mut ExternalHeapCache,
+                 memory: vk::DeviceMemory,
+                 heap_lease: Option<HeapLeaseId>| {
+                    if let Some(lease_id) = heap_lease {
+                        if let Some(freed) = heap_cache.release_lease(lease_id) {
+                            device.free_memory(freed, None);
+                        }
+                    } else {
+                        device.free_memory(memory, None);
+                    }
+                };
+
+            if let Err(err) = device.bind_image_memory(image, memory, desc.memory_offset) {
+                device.destroy_image(image, None);
+                cleanup_memory(heap_cache, memory, heap_lease);
+                return Err(GpuError::from(err));
+            }
+
+            let view = match device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk_format)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(support.aspect_mask())
+                            .level_count(desc.mip_levels)
+                            .layer_count(1),
+                    ),
+                None,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    device.destroy_image(image, None);
+                    cleanup_memory(heap_cache, memory, heap_lease);
+                    return Err(GpuError::from(err));
+                }
+            };
+
+            Ok(ImportedNonBlockingWin32Image {
+                image,
+                memory,
+                heap_lease,
+                view,
+                support,
+                mip_levels: desc.mip_levels,
+                array_layers: desc.array_layers,
+            })
+        }
+    }
+
+    /// 非 Windows 平台不支持 Win32 外部显存导入，返回结构化不支持错误。
+    #[cfg(not(windows))]
+    pub(crate) fn import_win32_sampled_image_non_blocking(
+        _gpu: &crate::device::Gpu,
+        _desc: &ExternalImageDesc,
+        _heap_cache: &mut ExternalHeapCache,
+    ) -> Result<ImportedNonBlockingWin32Image, crate::device::GpuError> {
+        Err(crate::device::GpuError::UnsupportedFeatures(vec![
+            "VK_KHR_external_memory_win32",
+        ]))
     }
 
     /// 导入单色采样外部纹理，并在布局过渡提交阶段绑定可选的 Win32 跨 API 同步扩展
@@ -1430,8 +2043,7 @@ impl ExternalMemoryImporter {
                 .validate()
                 .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
         }
-        Self::prepare_sampled_import(desc)
-            .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+        let (_, _, support) = Self::prepare_sampled_import_for_gpu(gpu, desc)?;
 
         let raw = Self::import_win32_image_and_memory(
             gpu,
@@ -1449,7 +2061,7 @@ impl ExternalMemoryImporter {
                     .format(raw.vk_format)
                     .subresource_range(
                         vk::ImageSubresourceRange::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .aspect_mask(support.aspect_mask())
                             .level_count(desc.mip_levels)
                             .layer_count(1),
                     ),
@@ -1490,7 +2102,7 @@ impl ExternalMemoryImporter {
                 .image(raw.image)
                 .subresource_range(
                     vk::ImageSubresourceRange::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .aspect_mask(support.aspect_mask())
                         .level_count(desc.mip_levels)
                         .layer_count(desc.array_layers),
                 )];
@@ -1550,6 +2162,17 @@ pub(crate) struct RawImportedWin32Image {
     pub(crate) vk_format: ash::vk::Format,
 }
 
+/// 非阻塞导入的 Win32 外部采样图像（可选关联共享堆租约，不占 Bindless 槽位）。
+pub(crate) struct ImportedNonBlockingWin32Image {
+    pub(crate) image: ash::vk::Image,
+    pub(crate) memory: ash::vk::DeviceMemory,
+    pub(crate) heap_lease: Option<HeapLeaseId>,
+    pub(crate) view: ash::vk::ImageView,
+    pub(crate) support: SampledFormatSupport,
+    pub(crate) mip_levels: u32,
+    pub(crate) array_layers: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1604,6 +2227,8 @@ mod tests {
             handle_kind: ExternalMemoryHandleKind::D3D11Texture,
             raw_handle: 0x1234,
             allocation_size: 1920 * 1080 * 4,
+            memory_offset: 0,
+            heap_cache_key: None,
         };
         assert!(valid.validate().is_ok());
         assert!(valid.handle_kind.requires_dedicated_allocation());
@@ -1774,11 +2399,24 @@ mod tests {
         };
         assert!(undefined.validate().is_err());
 
-        let unsupported_sampled = ExternalImageDesc {
+        // 取消 6 格式白名单后，Depth / BC7 等格式在静态准备阶段均放行，交由物理设备动态探测。
+        let depth_sampled = ExternalImageDesc {
             vk_format_raw: ash::vk::Format::D32_SFLOAT.as_raw(),
             ..bgra
         };
-        assert!(ExternalMemoryImporter::prepare_sampled_import(&unsupported_sampled).is_err());
+        assert!(ExternalMemoryImporter::prepare_sampled_import(&depth_sampled).is_ok());
+        assert!(is_depth_format(ash::vk::Format::D32_SFLOAT));
+        assert_eq!(
+            image_aspect_for_sampled_format(ash::vk::Format::D32_SFLOAT),
+            ash::vk::ImageAspectFlags::DEPTH
+        );
+
+        let bc7_srgb = ExternalImageDesc {
+            vk_format_raw: ash::vk::Format::BC7_SRGB_BLOCK.as_raw(),
+            ..bgra
+        };
+        assert!(ExternalMemoryImporter::prepare_sampled_import(&bc7_srgb).is_ok());
+        assert!(is_srgb_format(ash::vk::Format::BC7_SRGB_BLOCK));
     }
 
     #[test]
@@ -1824,5 +2462,175 @@ mod tests {
             Err(crate::device::GpuError::UnsupportedFeatures(ref list))
                 if list.as_slice() == ["VK_KHR_external_semaphore_win32"]
         ));
+    }
+    #[test]
+    fn external_image_desc_validates_memory_offset_mips_layers_and_dedicated_policy() {
+        let placed = ExternalImageDesc::from_vk_format(
+            512,
+            512,
+            ash::vk::Format::BC7_UNORM_BLOCK,
+            ExternalMemoryHandleKind::D3D12Heap,
+            0x3000,
+            1024 * 1024,
+        )
+        .with_memory_offset(65536)
+        .with_mip_levels(4)
+        .with_array_layers(6)
+        .with_heap_cache_key(0xDEAD_BEEF);
+
+        assert!(placed.validate().is_ok());
+        assert_eq!(placed.memory_offset, 65536);
+        assert_eq!(placed.mip_levels, 4);
+        assert_eq!(placed.array_layers, 6);
+        assert_eq!(placed.heap_cache_key, Some(0xDEAD_BEEF));
+        assert!(!placed.should_use_dedicated_allocation());
+
+        // memory_offset >= allocation_size 必须拒绝。
+        let bad_offset = ExternalImageDesc {
+            memory_offset: placed.allocation_size,
+            ..placed
+        };
+        assert!(bad_offset.validate().is_err());
+
+        // D3D12Resource 仅在 0 偏移且无共享堆键时使用专用分配。
+        let dedicated_res = ExternalImageDesc::from_vk_format(
+            256,
+            256,
+            ash::vk::Format::R8G8B8A8_UNORM,
+            ExternalMemoryHandleKind::D3D12Resource,
+            0x4000,
+            256 * 256 * 4,
+        );
+        assert!(dedicated_res.should_use_dedicated_allocation());
+        assert!(
+            !dedicated_res
+                .with_memory_offset(4096)
+                .should_use_dedicated_allocation()
+        );
+        assert!(
+            !dedicated_res
+                .with_heap_cache_key(7)
+                .should_use_dedicated_allocation()
+        );
+    }
+
+    #[test]
+    fn external_heap_cache_ref_counting_eviction_and_aba_isolation() {
+        let mut cache: ExternalHeapCache<u32> = ExternalHeapCache::new();
+        let mut next_mem = 100u32;
+
+        // 首次导入键 1 -> 创建内存 100，ref_count = 1。
+        let (lease_a1, mem_a1) = cache
+            .acquire_or_insert(1, || -> Result<(u32, u64), ()> {
+                next_mem += 1;
+                Ok((next_mem, 4096))
+            })
+            .expect("first acquire");
+        assert_eq!(mem_a1, 101);
+        assert_eq!(cache.active_key_count(), 1);
+        assert_eq!(cache.live_lease_count(), 1);
+        assert_eq!(cache.key_ref_count(1), Some(1));
+
+        // 复用键 1 -> 不调用创建闭包，返回同一内存 101，ref_count = 2。
+        let (lease_a2, mem_a2) = cache
+            .acquire_or_insert(1, || -> Result<(u32, u64), ()> {
+                panic!("should reuse cached heap");
+            })
+            .expect("second acquire");
+        assert_eq!(lease_a2, lease_a1);
+        assert_eq!(mem_a2, 101);
+        assert_eq!(cache.key_ref_count(1), Some(2));
+
+        // 释放一次引用 -> ref_count = 1，仍驻留。
+        assert_eq!(cache.release_lease(lease_a1), None);
+        assert_eq!(cache.key_ref_count(1), Some(1));
+
+        // 在仍有在飞引用时驱逐键 1 -> 立即从 active_keys 移除，但暂不释放内存 101。
+        let freed_now = cache.evict_heaps(&[1]);
+        assert!(freed_now.is_empty());
+        assert_eq!(cache.active_key_count(), 0);
+        assert_eq!(cache.live_lease_count(), 1);
+
+        // 同键 1 重新导入 -> 分配新租约与新内存 102（零 ABA 串扰）。
+        let (lease_b, mem_b) = cache
+            .acquire_or_insert(1, || -> Result<(u32, u64), ()> {
+                next_mem += 1;
+                Ok((next_mem, 8192))
+            })
+            .expect("re-acquire after evict");
+        assert_ne!(lease_b, lease_a1);
+        assert_eq!(mem_b, 102);
+        assert_eq!(cache.active_key_count(), 1);
+        assert_eq!(cache.live_lease_count(), 2);
+
+        // 旧租约最后一次释放 -> 归零且已驱逐，立即返回旧内存 101 供释放。
+        assert_eq!(cache.release_lease(lease_a2), Some(101));
+        assert_eq!(cache.live_lease_count(), 1);
+
+        // 新租约归零但未驱逐 -> 继续缓存驻留；随后显式驱逐即刻释放 102。
+        assert_eq!(cache.release_lease(lease_b), None);
+        assert_eq!(cache.key_ref_count(1), Some(0));
+        assert_eq!(cache.evict_heaps(&[1]), vec![102]);
+        assert_eq!(cache.active_key_count(), 0);
+        assert_eq!(cache.live_lease_count(), 0);
+    }
+
+    #[test]
+    fn sampled_format_support_probes_optimal_features_and_depth_nearest() {
+        let color_props = ash::vk::FormatProperties {
+            linear_tiling_features: ash::vk::FormatFeatureFlags::empty(),
+            optimal_tiling_features: ash::vk::FormatFeatureFlags::SAMPLED_IMAGE
+                | ash::vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
+            buffer_features: ash::vk::FormatFeatureFlags::empty(),
+        };
+        let bc7_srgb =
+            SampledFormatSupport::from_vk_properties(ash::vk::Format::BC7_SRGB_BLOCK, color_props);
+        assert!(bc7_srgb.sampled_image);
+        assert!(bc7_srgb.linear_filter);
+        assert!(!bc7_srgb.is_depth);
+        assert!(bc7_srgb.is_srgb);
+        assert_eq!(bc7_srgb.aspect_mask(), ash::vk::ImageAspectFlags::COLOR);
+
+        // 深度格式即使驱动报告线性过滤位也强制 NEAREST（linear_filter = false）与 DEPTH 方面。
+        let depth =
+            SampledFormatSupport::from_vk_properties(ash::vk::Format::D32_SFLOAT, color_props);
+        assert!(depth.sampled_image);
+        assert!(!depth.linear_filter);
+        assert!(depth.is_depth);
+        assert!(!depth.is_srgb);
+        assert_eq!(depth.aspect_mask(), ash::vk::ImageAspectFlags::DEPTH);
+
+        let unsupported = SampledFormatSupport::from_vk_properties(
+            ash::vk::Format::R8G8B8A8_UNORM,
+            ash::vk::FormatProperties::default(),
+        );
+        assert!(!unsupported.sampled_image);
+    }
+
+    #[test]
+    fn choose_external_memory_type_falls_back_across_driver_heaps() {
+        use ash::vk::{MemoryPropertyFlags as F, MemoryType};
+        let types = [
+            MemoryType::default().property_flags(F::DEVICE_LOCAL),
+            MemoryType::default().property_flags(F::HOST_VISIBLE | F::HOST_COHERENT),
+            MemoryType::default().property_flags(F::HOST_VISIBLE | F::HOST_CACHED),
+        ];
+        // 优先 DEVICE_LOCAL。
+        assert_eq!(
+            crate::device::choose_external_memory_type(&types, 0b111),
+            Some(0)
+        );
+        // 仅允许宿主一致内存时回退至 index 1。
+        assert_eq!(
+            crate::device::choose_external_memory_type(&types, 0b110),
+            Some(1)
+        );
+        // 仅允许非一致类型时回退至首个被允许位 index 2。
+        assert_eq!(
+            crate::device::choose_external_memory_type(&types, 0b100),
+            Some(2)
+        );
+        // 空掩码返回 None。
+        assert_eq!(crate::device::choose_external_memory_type(&types, 0), None);
     }
 }

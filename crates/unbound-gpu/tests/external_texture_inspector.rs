@@ -150,6 +150,8 @@ fn non_windows_import_external_image_win32_returns_unsupported() {
         handle_kind: ExternalMemoryHandleKind::D3D12Resource,
         raw_handle: 0x1234,
         allocation_size: 16 * 16 * 8,
+        memory_offset: 0,
+        heap_cache_key: None,
     };
     let err = renderer.import_external_image_win32(desc);
     assert!(matches!(err, Err(GpuError::UnsupportedFeatures(_))));

@@ -73,6 +73,21 @@ fn choose_memory_type(types: &[vk::MemoryType], bits: u32, kind: MemoryKind) -> 
     }
 }
 
+/// 为跨 API / 外部显存句柄选择驱动兼容的内存类型索引（带多级回退探测）。
+///
+/// 优先选择设备本地内存（`DEVICE_LOCAL`）；若外部句柄的 `memoryTypeBits` 仅允许宿主可见
+/// 或其他驱动特定堆，则依次回退至 `HOST_VISIBLE | HOST_COHERENT` 与首个被允许的合法位索引。
+#[must_use]
+pub fn choose_external_memory_type(types: &[vk::MemoryType], bits: u32) -> Option<u32> {
+    choose_memory_type(types, bits, MemoryKind::DeviceLocal)
+        .or_else(|| choose_memory_type(types, bits, MemoryKind::HostVisible))
+        .or_else(|| {
+            (0..types.len())
+                .find(|&index| index < 32 && (bits & (1u32 << index)) != 0)
+                .map(|index| index as u32)
+        })
+}
+
 /// 渲染器与驱动协商启用的全部能力快照。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuFeatures {
@@ -2510,6 +2525,12 @@ impl Gpu {
     #[must_use]
     pub fn memory_type_index_for_bits(&self, bits: u32, kind: MemoryKind) -> Option<u32> {
         choose_memory_type(self.memory_types(), bits, kind)
+    }
+
+    /// 为外部显存导入句柄查找驱动兼容的内存类型索引（优先设备本地，缺失时安全回退）。
+    #[must_use]
+    pub fn external_memory_type_index_for_bits(&self, bits: u32) -> Option<u32> {
+        choose_external_memory_type(self.memory_types(), bits)
     }
 
     /// 创建缓冲区并绑定其设备内存。

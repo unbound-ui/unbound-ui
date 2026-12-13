@@ -86,9 +86,21 @@ pub fn video_convert() -> ShaderModule {
     VIDEO_CONVERT_COMP
 }
 
+/// 外部纹理至固定格瓦片图集（TileAtlas）GPU-to-GPU 采样写入计算着色器常量模块。
+pub const TILE_ATLAS_BLIT_COMP: ShaderModule = ShaderModule {
+    name: "tile_atlas_blit.comp",
+    spirv: include_bytes!(concat!(env!("OUT_DIR"), "/spv/tile_atlas_blit.comp.spv")),
+};
+
+/// 获取瓦片图集 GPU-to-GPU 采样写入计算着色器模块。
+#[must_use]
+pub fn tile_atlas_blit() -> ShaderModule {
+    TILE_ATLAS_BLIT_COMP
+}
+
 /// 所有着色器模块列表，用于校验与诊断。
 #[must_use]
-pub fn all() -> [ShaderModule; 19] {
+pub fn all() -> [ShaderModule; 20] {
     [
         uber_vert(),
         uber_frag(),
@@ -109,6 +121,7 @@ pub fn all() -> [ShaderModule; 19] {
         backdrop_vert(),
         backdrop_frag(),
         VIDEO_CONVERT_COMP,
+        TILE_ATLAS_BLIT_COMP,
     ]
 }
 

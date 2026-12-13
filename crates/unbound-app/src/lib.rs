@@ -324,9 +324,10 @@ pub use theme_driver::{
     ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver, make_theme_snapshot_key,
 };
 pub use tile_assets::{
-    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES, DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME, ResolvedTile,
-    TileAtlasEntryState, TileAtlasHandle, TileAtlasOp, TileAtlasPool, TileUploadBudgetThrottler,
-    fill_tile_cell_rgba8, fill_tile_cell_with_halo_rgba8,
+    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES, DEFAULT_TILE_GPU_BLIT_BUDGET_PER_FRAME,
+    DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME, ResolvedTile, TileAtlasEntryState, TileAtlasHandle,
+    TileAtlasOp, TileAtlasPool, TileUploadBudgetThrottler, fill_tile_cell_rgba8,
+    fill_tile_cell_with_halo_rgba8,
 };
 pub use tray::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, ManagedTrayHost, TrayCustomMenuHost,
@@ -22206,6 +22207,12 @@ impl<A: Application> AppRuntime<A> {
     /// 可变访问资产中心。
     pub fn asset_hub_mut(&mut self) -> &mut AssetHub {
         &mut self.asset_hub
+    }
+
+    /// 返回当前挂载 GPU 物理设备的 8 字节 LUID（供外部显存同设备准入判定）。
+    #[must_use]
+    pub const fn gpu_device_luid(&self) -> Option<[u8; 8]> {
+        self.asset_hub.gpu_device_luid()
     }
 
     /// 最近一帧的布局 world。
