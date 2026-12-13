@@ -1134,7 +1134,13 @@ impl<A: Application> VirtualDesktopHarness<A> {
         let ids = self.window_ids();
         let mut reports = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some((dirty, report)) = self.coordinator.step_headless_frame(id, dt) {
+            if let Some((dirty, mut report)) = self.coordinator.step_headless_frame(id, dt) {
+                if !report.atlas_uploads.is_empty() {
+                    let uploads = core::mem::take(&mut report.atlas_uploads);
+                    if let Some(ctx) = self.coordinator.registry_mut().get_mut(id) {
+                        ctx.runtime.requeue_atlas_uploads(uploads);
+                    }
+                }
                 reports.push((id, dirty, report));
             }
         }
@@ -1147,7 +1153,14 @@ impl<A: Application> VirtualDesktopHarness<A> {
         let mut step_dts = Vec::new();
         let report = self.clock.advance_ms_with(ms, |dt| step_dts.push(dt));
         for dt in step_dts {
-            let _ = self.step_frame(dt);
+            for (id, _, frame_report) in self.step_frame(dt) {
+                if !frame_report.atlas_uploads.is_empty() {
+                    if let Some(ctx) = self.coordinator.registry_mut().get_mut(id) {
+                        ctx.runtime
+                            .requeue_atlas_uploads(frame_report.atlas_uploads);
+                    }
+                }
+            }
         }
         report
     }
@@ -1272,7 +1285,15 @@ impl<A: Application> VirtualDesktopHarness<A> {
             .collect();
         for _ in 0..outcome.frames_stepped {
             for id in &other_ids {
-                let _ = self.coordinator.step_headless_frame(*id, frame_dt);
+                if let Some((_, frame_report)) = self.coordinator.step_headless_frame(*id, frame_dt)
+                {
+                    if !frame_report.atlas_uploads.is_empty() {
+                        if let Some(ctx) = self.coordinator.registry_mut().get_mut(*id) {
+                            ctx.runtime
+                                .requeue_atlas_uploads(frame_report.atlas_uploads);
+                        }
+                    }
+                }
             }
         }
         if self.coordinator.active_cross_window_drag_route().is_some() {
