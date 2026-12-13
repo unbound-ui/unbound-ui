@@ -155,6 +155,7 @@ pub use prompt_decisions::{
     PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
     window_close_prompt_descriptor,
 };
+pub mod resizable_popup;
 pub mod resource;
 pub mod router;
 pub mod scale_osd;
@@ -172,6 +173,7 @@ pub mod theme_driver;
 pub mod tile_assets;
 pub mod tray;
 pub mod tray_menu_host;
+pub mod ui_state_scope;
 pub mod video;
 pub mod viewport_2d_state;
 pub mod window_content_overlay;
@@ -319,8 +321,15 @@ pub use performance::{
 };
 pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
-    PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedScrollEntry, PersistedUiStateSnapshot,
-    ScrollPersistenceManager, ScrollRestoreTicket,
+    PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedPopupSize, PersistedScrollEntry,
+    PersistedUiStateSnapshot, ScrollPersistenceManager, ScrollRestoreTicket,
+    clamp_popup_size_to_bounds,
+};
+pub use resizable_popup::{
+    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
+    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
+    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
+    compute_resized_size,
 };
 pub use resource::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
@@ -378,6 +387,7 @@ pub use tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
+pub use ui_state_scope::{PopupSizeStore, UiStateScope};
 pub use unbound_abi::{Edges, FillColor, NodeCursorIcon};
 pub use unbound_devtools::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
@@ -16300,6 +16310,8 @@ pub struct AppRuntime<A: Application> {
     /// 窗口级统一加载环旋转相位 `[0.0, 1.0)`。
     spinner_phase: f32,
     scroll_persistence: ScrollPersistenceManager,
+    /// 共享弹窗拖拽缩放会话引擎（ADR-0112：Preview/Commit 隔离、光标锁定与原生弹出窗切换抑制）。
+    popup_resize_session: PopupResizeSession,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
     edge_autoscroll: Option<EdgeAutoScrollLease>,
@@ -16626,6 +16638,7 @@ impl<A: Application> AppRuntime<A> {
             shimmer_phase: 0.0,
             spinner_phase: 0.0,
             scroll_persistence: ScrollPersistenceManager::new(),
+            popup_resize_session: PopupResizeSession::new(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
             edge_autoscroll: None,
@@ -19704,7 +19717,7 @@ impl<A: Application> AppRuntime<A> {
         } else {
             self.router.pointer_move(pos)
         };
-        if self.router.pointer().capture().is_none() {
+        if self.router.pointer().capture().is_none() && !self.popup_resize_session.is_dragging() {
             self.app_cursor_override = None;
         }
         // Sync router hover state to `ctx` so `reduce_pointer` and rendering see the latest hover target.
@@ -24173,18 +24186,171 @@ impl<A: Application> AppRuntime<A> {
         &self.logical_viewports
     }
 
-    /// 导出当前运行时所有 `ScrollPersistence::Persist` 区域的纯数据持久化快照（零磁盘 I/O）。
+    /// 导出当前运行时所有 `ScrollPersistence::Persist` 区域与 `UiStateScope::Persistent`
+    /// 弹窗尺寸的纯数据持久化快照（零磁盘 I/O）。
     #[must_use]
     pub fn export_persisted_ui_state(&self) -> PersistedUiStateSnapshot {
-        self.scroll_persistence.export()
+        let mut snapshot = self.scroll_persistence.export();
+        snapshot.popup_sizes = self.widget_state.borrow().popup_sizes().export_persisted();
+        snapshot
     }
 
-    /// 将持久化快照水合至运行时，并为每个语义键挂起 `ScrollRestoreTicket` 延迟恢复票据。
+    /// 将持久化快照水合至运行时：同步恢复持久化弹窗期望尺寸（过滤非法浮点与非正值），
+    /// 并为每个滚动语义键挂起 `ScrollRestoreTicket` 延迟恢复票据。
     pub fn hydrate_persisted_ui_state(&mut self, snapshot: PersistedUiStateSnapshot) {
         let now_ms = self.now_ms();
+        self.widget_state
+            .borrow_mut()
+            .popup_sizes_mut()
+            .hydrate_persisted(&snapshot.popup_sizes);
         self.scroll_persistence.hydrate(snapshot, now_ms);
         self.force_rebuild = true;
         self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
+
+    /// 释放指定作用域并级联清理 `WidgetStateStore` 冻结态及其关联的全部 `UiStateScope::Scoped` 弹窗尺寸。
+    pub fn release_scope(&mut self, scope_id: u64) -> usize {
+        let released = self.widget_state.borrow_mut().release_scope(scope_id);
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        released
+    }
+
+    /// 只读访问共享弹窗拖拽缩放会话引擎。
+    #[must_use]
+    pub const fn popup_resize_session(&self) -> &PopupResizeSession {
+        &self.popup_resize_session
+    }
+
+    /// 查询当前是否正处于弹窗拖拽缩放会话中。
+    #[must_use]
+    pub const fn is_popup_resizing(&self) -> bool {
+        self.popup_resize_session.is_dragging()
+    }
+
+    /// 查询指定弹窗节点当前是否正在拖拽缩放（可用于触发 ADR-0106 材质降级）。
+    #[must_use]
+    pub const fn is_popup_resizing_node(&self, popup_key: u64) -> bool {
+        self.popup_resize_session.is_dragging_popup(popup_key)
+    }
+
+    /// 查询当前是否因弹窗拖拽缩放而抑制 `WindowCommand::SyncNativePopup` 原生弹出窗切换。
+    #[must_use]
+    pub const fn is_native_popup_sync_suppressed(&self) -> bool {
+        self.popup_resize_session.suppresses_native_popup_sync()
+    }
+
+    /// 启动弹窗拖拽缩放会话，立即锁定对应方向的缩放光标并置位原生弹出窗切换抑制标志。
+    pub fn begin_popup_resize(
+        &mut self,
+        popup_key: u64,
+        spec: &ResizableSpec,
+        handle: ResizeHandle,
+        mode: ResizeBehaviorMode,
+        start_pointer: Vec2,
+        start_size: Vec2,
+    ) -> CursorKind {
+        let cursor = self.popup_resize_session.begin_drag(
+            popup_key,
+            spec,
+            handle,
+            mode,
+            start_pointer,
+            start_size,
+        );
+        self.app_cursor_override = Some(cursor);
+        self.ctx.cursor = cursor;
+        self.mark(DirtyFlags::PAINT);
+        cursor
+    }
+
+    /// 拖拽移动过程中更新弹窗预览尺寸（仅更新 Preview 态，不写作用域存储，不置持久化脏标）。
+    pub fn update_popup_resize_preview(&mut self, current_pointer: Vec2) -> Option<Vec2> {
+        let preview = self.popup_resize_session.drag_to_preview(current_pointer)?;
+        if let Some(cursor) = self.popup_resize_session.active_cursor() {
+            self.app_cursor_override = Some(cursor);
+            self.ctx.cursor = cursor;
+        }
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        Some(preview)
+    }
+
+    /// 指针释放时一次性提交弹窗缩放结果至目标 `UiStateScope` 存储，并释放光标锁定与原生窗抑制。
+    pub fn commit_popup_resize(&mut self) -> Option<PopupResizeCommit> {
+        let commit = {
+            let mut store = self.widget_state.borrow_mut();
+            self.popup_resize_session
+                .commit_drag(store.popup_sizes_mut())
+        }?;
+        self.app_cursor_override = None;
+        self.sync_router_context();
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        Some(commit)
+    }
+
+    /// 取消当前进行中的弹窗拖拽缩放会话（丢弃预览尺寸，不写存储且不置脏标）。
+    pub fn cancel_popup_resize(&mut self) -> bool {
+        if self.popup_resize_session.cancel_drag().is_none() {
+            return false;
+        }
+        self.app_cursor_override = None;
+        self.sync_router_context();
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        true
+    }
+
+    /// 双击边缘或角点时复位弹窗默认尺寸（仅 `Persistent` 作用域实际移除记录时置持久化脏标）。
+    pub fn reset_popup_size(
+        &mut self,
+        popup_key: u64,
+        spec: &ResizableSpec,
+    ) -> Option<PopupResizeReset> {
+        let reset = {
+            let mut store = self.widget_state.borrow_mut();
+            self.popup_resize_session
+                .double_click_reset(popup_key, spec, store.popup_sizes_mut())
+        }?;
+        self.force_rebuild = true;
+        self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        Some(reset)
+    }
+
+    /// 解析指定弹窗当帧应使用的期望尺寸（拖拽期间优先返回 Preview 尺寸，屏蔽外部覆盖）。
+    #[must_use]
+    pub fn resolve_popup_desired_size(&self, popup_key: u64, spec: &ResizableSpec) -> Option<Vec2> {
+        let store = self.widget_state.borrow();
+        self.popup_resize_session
+            .resolve_desired_size(popup_key, spec, store.popup_sizes())
+    }
+
+    /// 查询持久化弹窗尺寸是否存在尚未消费的变更脏标。
+    #[must_use]
+    pub fn is_persisted_popup_sizes_dirty(&self) -> bool {
+        self.widget_state
+            .borrow()
+            .popup_sizes()
+            .is_persistent_dirty()
+    }
+
+    /// 消费并返回持久化弹窗尺寸脏标（供宿主触发防抖落盘与跨窗同步）。
+    #[must_use]
+    pub fn take_persisted_popup_sizes_dirty(&mut self) -> bool {
+        self.widget_state
+            .borrow_mut()
+            .popup_sizes_mut()
+            .take_persistent_dirty()
+    }
+
+    /// 返回持久化弹窗尺寸单调递增版本号。
+    #[must_use]
+    pub fn persisted_popup_sizes_revision(&self) -> u64 {
+        self.widget_state
+            .borrow()
+            .popup_sizes()
+            .persistent_revision()
     }
 
     /// 显式标记指定持久化滚动区异步内容已就绪，允许票据在下一帧立即落位。
@@ -25707,6 +25873,9 @@ impl<A: Application> AppRuntime<A> {
 
     /// 检查当前活跃浮层是否越出主窗口客户区，并生成 `SyncNativePopup` / `CloseNativePopup` 命令。
     fn sync_native_popups(&mut self) {
+        if self.popup_resize_session.suppresses_native_popup_sync() {
+            return;
+        }
         let vp_w = self.ctx.viewport.x;
         let vp_h = self.ctx.viewport.y;
         let scale = self.ctx.effective_scale();
@@ -27101,6 +27270,11 @@ impl<A: Application> AppRuntime<A> {
                     st.end_drag();
                 }
             }
+        }
+        if self.popup_resize_session.cancel_drag().is_some() {
+            self.app_cursor_override = None;
+            self.force_rebuild = true;
+            return DirtyFlags::ALL;
         }
         if let Some(split_key) = self.active_split_drag.take() {
             let mut store = self.widget_state.borrow_mut();
@@ -29345,9 +29519,14 @@ impl<A: Application> AppRuntime<A> {
                 .filter(|&k| !unbound_devtools::is_devtools_key(k)),
         );
         self.ctx.pressed = self.effective_pressed_node();
-        self.ctx.cursor = self
-            .app_cursor_override
-            .unwrap_or_else(|| self.router.cursor());
+        if let Some(resize_cursor) = self.popup_resize_session.active_cursor() {
+            self.app_cursor_override = Some(resize_cursor);
+            self.ctx.cursor = resize_cursor;
+        } else {
+            self.ctx.cursor = self
+                .app_cursor_override
+                .unwrap_or_else(|| self.router.cursor());
+        }
     }
 
     /// 在布局发射完成、图元定稿前对 `FocusTree` 执行帧内调和与 `PendingFocus` 兑现。

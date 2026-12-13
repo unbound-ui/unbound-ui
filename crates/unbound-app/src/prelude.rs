@@ -312,7 +312,17 @@ pub use unbound_widgets::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 
 pub use unbound_text::{SpanColor, TextSpan};
 
-pub use crate::persistence::{PersistedScrollEntry, PersistedUiStateSnapshot, ScrollRestoreTicket};
+pub use crate::persistence::{
+    PersistedPopupSize, PersistedScrollEntry, PersistedUiStateSnapshot, ScrollRestoreTicket,
+    clamp_popup_size_to_bounds,
+};
+pub use crate::resizable_popup::{
+    ActivePopupResizeDrag, DEFAULT_RESIZABLE_MIN_SIZE, DEFAULT_RESIZE_CORNER_SIZE_DP,
+    DEFAULT_RESIZE_EDGE_THICKNESS_DP, PopupResizeCommit, PopupResizeReset, PopupResizeSession,
+    ResizableSpec, ResizeBehaviorMode, ResizeEdges, ResizeHandle, compute_handle_rects,
+    compute_resized_size,
+};
+pub use crate::ui_state_scope::{PopupSizeStore, UiStateScope};
 pub use unbound_widgets::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
     AvoidanceOverflowPolicy, AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole,

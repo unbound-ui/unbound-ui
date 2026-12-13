@@ -94,6 +94,7 @@ mod text_zoom_layout;
 mod tooltip_rich;
 mod transform_obb_rdrag;
 mod tray;
+mod ui_state_scope;
 mod video_surface;
 mod viewport_clip_and_hover_subtree;
 mod virtual_desktop_harness;

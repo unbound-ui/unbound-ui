@@ -21,6 +21,8 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::ui_state_scope::PopupSizeStore;
+
 /// 窗口级不透明覆盖层（`WindowContentOverlay`）遮蔽底层工作区时使用的保留冻结作用域 ID。
 pub const WINDOW_OCCLUSION_FREEZE_SCOPE_ID: u64 = u64::MAX;
 
@@ -505,6 +507,8 @@ pub struct WidgetStateStore {
     touch_log: Vec<u64>,
     /// 当前活跃的子树记忆化捕获深度（大于 0 时向 `touch_log` 追加键）。
     touch_capture_depth: u32,
+    /// 按四级 `UiStateScope` 分层托管的弹窗期望尺寸存储（ADR-0112，与 `release_scope` 级联联动）。
+    popup_sizes: PopupSizeStore,
 }
 
 impl core::fmt::Debug for WidgetStateStore {
@@ -518,6 +522,8 @@ impl core::fmt::Debug for WidgetStateStore {
             .field("tracked_scopes", &self.scope_keys.len())
             .field("scoped_freezes", &self.scoped_freezes.len())
             .field("occluding_last_frame", &self.occluding_last_frame)
+            .field("popup_sizes_persistent", &self.popup_sizes.persistent_len())
+            .field("popup_sizes_session", &self.popup_sizes.session_len())
             .finish()
     }
 }
@@ -648,9 +654,21 @@ impl WidgetStateStore {
     pub fn release_scope(&mut self, scope_id: u64) -> usize {
         self.scope_keys.remove(&scope_id);
         self.scope_visited.remove(&scope_id);
+        let _ = self.popup_sizes.release_scope(scope_id);
         self.scoped_freezes
             .remove(&scope_id)
             .map_or(0, |freeze| freeze.len())
+    }
+
+    /// 只读访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的弹窗期望尺寸存储。
+    #[must_use]
+    pub const fn popup_sizes(&self) -> &PopupSizeStore {
+        &self.popup_sizes
+    }
+
+    /// 可变访问按四级 [`crate::ui_state_scope::UiStateScope`] 托管的弹窗期望尺寸存储。
+    pub const fn popup_sizes_mut(&mut self) -> &mut PopupSizeStore {
+        &mut self.popup_sizes
     }
 
     /// 判断指定作用域当前是否处于激活冻结态。
@@ -861,6 +879,9 @@ impl WidgetStateStore {
         if !unmounted.is_empty() {
             self.entries
                 .retain(|(key, _), _| unmounted.binary_search(key).is_err());
+            for &key in &unmounted {
+                let _ = self.popup_sizes.clear_ephemeral(key);
+            }
         }
 
         self.mounted_last_frame.clone_from(&self.visited);
@@ -877,6 +898,7 @@ impl WidgetStateStore {
     /// 丢弃为 `key` 存储的所有值。
     pub fn remove(&mut self, key: u64) {
         self.entries.retain(|(entry_key, _), _| *entry_key != key);
+        let _ = self.popup_sizes.clear_ephemeral(key);
         self.visited.remove(&key);
         self.mounted_last_frame.remove(&key);
         for keys in self.scope_visited.values_mut() {
