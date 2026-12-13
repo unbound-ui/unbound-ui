@@ -77,9 +77,10 @@ enum MeasurableText<'a> {
     Alert(&'a unbound_widgets::AlertDesc),
 }
 
-fn build_measurable_text_map(
-    pending: &[crate::PendingWidget],
-) -> FxHashMap<NodeId, MeasurableText<'_>> {
+fn build_measurable_text_map<'a>(
+    pending: &'a [crate::PendingWidget],
+    world: &UiWorld,
+) -> FxHashMap<NodeId, MeasurableText<'a>> {
     pending
         .iter()
         .filter_map(|entry| match &entry.spec {
@@ -92,7 +93,13 @@ fn build_measurable_text_map(
             WidgetSpec::UiWidget(w) => w
                 .as_any()
                 .downcast_ref::<unbound_widgets::AlertDesc>()
-                .filter(|desc| desc.rect.height() <= 0.0)
+                .filter(|desc| {
+                    desc.rect.height() <= 0.0
+                        && world
+                            .get(entry.node)
+                            .is_some_and(|n| n.desc.has(unbound_abi::NodeFlags::WRAP))
+                        && world.text(entry.node).is_some()
+                })
                 .map(|desc| (entry.node, MeasurableText::Alert(desc))),
             _ => None,
         })
@@ -158,7 +165,7 @@ fn solve_pending_layout(
     font_scale: f32,
     dirty_boundaries: Option<&[NodeId]>,
 ) -> LayoutStats {
-    let text_map = build_measurable_text_map(pending);
+    let text_map = build_measurable_text_map(pending, world);
     let viewport_width = viewport.x;
     let stats = match dirty_boundaries {
         None => {
