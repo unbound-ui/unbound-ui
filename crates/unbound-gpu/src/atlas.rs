@@ -161,11 +161,71 @@ impl AtlasPage {
                     return Err(GpuError::from(err));
                 }
             };
+            let cmd = match gpu.begin_single_time() {
+                Ok(cmd) => cmd,
+                Err(err) => {
+                    device.destroy_image_view(view, None);
+                    device.destroy_image(image, None);
+                    device.free_memory(memory, None);
+                    return Err(err);
+                }
+            };
+            let subresource_range = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .base_mip_level(0)
+                .level_count(1)
+                .base_array_layer(0)
+                .layer_count(1);
+            let to_clear = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::NONE)
+                .src_access_mask(vk::AccessFlags2::NONE)
+                .dst_stage_mask(vk::PipelineStageFlags2::CLEAR)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresource_range(subresource_range)];
+            let to_read = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresource_range(subresource_range)];
+            device.cmd_pipeline_barrier2(
+                *cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_clear),
+            );
+            device.cmd_clear_color_image(
+                *cmd,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &vk::ClearColorValue {
+                    float32: [0.0, 0.0, 0.0, 0.0],
+                },
+                &[subresource_range],
+            );
+            device.cmd_pipeline_barrier2(
+                *cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+            );
+            if let Err(err) = gpu.end_single_time(cmd) {
+                device.destroy_image_view(view, None);
+                device.destroy_image(image, None);
+                device.free_memory(memory, None);
+                return Err(err);
+            }
             Ok(Self {
                 image,
                 memory,
                 view,
-                layout: vk::ImageLayout::UNDEFINED,
+                layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 allocation_bytes: requirements.size,
             })
         }

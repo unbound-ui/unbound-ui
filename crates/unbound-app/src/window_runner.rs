@@ -150,6 +150,8 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
     let camera = Camera::ui((w as f32, h as f32), effective_scale);
     let active_theme = runtime.context().theme;
     let active_palette = runtime.active_palette();
+    let theme_lut = unbound_theme::ThemeLut::from_palette(&active_palette);
+    let _ = renderer.write_theme_lut(&theme_lut);
     let backdrops = crate::collect_backdrops_for_theme(
         &report.backdrops,
         effective_scale,

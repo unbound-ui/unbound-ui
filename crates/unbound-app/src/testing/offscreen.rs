@@ -745,7 +745,10 @@ impl<A: Application> OffscreenTestHarness<A> {
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(self.runtime.clear_alpha());
             appearance.set_backdrop_strength(self.runtime.backdrop_strength());
+            #[cfg(target_os = "windows")]
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
+            #[cfg(not(target_os = "windows"))]
+            let caps = crate::appearance::AppearanceCaps::detect(false);
             let _ = appearance.set_intent(
                 self.runtime.backdrop_intent(),
                 caps,
@@ -797,9 +800,18 @@ impl<A: Application> OffscreenTestHarness<A> {
                 ctx.theme_transition,
             )
         };
-        let outcome =
-            self.theme_driver
-                .sync_preset(key, sys_accent, transition_cfg, Some(renderer));
+        let now_secs = self.theme_driver.elapsed_secs();
+        let outcome = self.theme_driver.sync_preset_at(
+            key,
+            sys_accent,
+            transition_cfg,
+            now_secs,
+            now_secs,
+            true,
+        );
+        if outcome.lut_updated {
+            let _ = renderer.write_theme_lut(self.theme_driver.lut());
+        }
         self.runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
     }
 
@@ -1709,9 +1721,18 @@ impl OffscreenSurface {
                     ctx.theme_transition,
                 )
             };
-            let outcome =
-                self.theme_driver
-                    .sync_preset(key, sys_accent, transition_cfg, Some(&mut renderer));
+            let now_secs = self.theme_driver.elapsed_secs();
+            let outcome = self.theme_driver.sync_preset_at(
+                key,
+                sys_accent,
+                transition_cfg,
+                now_secs,
+                now_secs,
+                true,
+            );
+            if outcome.lut_updated {
+                let _ = renderer.write_theme_lut(self.theme_driver.lut());
+            }
             runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
 
             if !report.atlas_uploads.is_empty() {
@@ -1744,7 +1765,10 @@ impl OffscreenSurface {
             let mut appearance = crate::appearance::WindowAppearance::new();
             appearance.set_host_clear_alpha(runtime.clear_alpha());
             appearance.set_backdrop_strength(runtime.backdrop_strength());
+            #[cfg(target_os = "windows")]
             let caps = crate::appearance::AppearanceCaps::new(Some(26100), true, true);
+            #[cfg(not(target_os = "windows"))]
+            let caps = crate::appearance::AppearanceCaps::detect(false);
             let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
             crate::sync_scene_inspector_params(&mut renderer, scene_data);
             runtime.sync_renderer_exploded_view(&mut renderer);

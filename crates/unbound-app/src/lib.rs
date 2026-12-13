@@ -21358,6 +21358,13 @@ impl<A: Application> AppRuntime<A> {
         self.deferred_tile_atlas_ops.clear();
     }
 
+    /// 将未被 GPU 消费的图集上传批次重新回灌至暂存队列，确保下次 [`Self::collect_atlas_uploads`] 一并排出。
+    pub fn requeue_atlas_uploads(&mut self, uploads: Vec<AtlasUpload>) {
+        if !uploads.is_empty() {
+            self.deferred_atlas_uploads.extend(uploads);
+        }
+    }
+
     /// 返回当前 CPU 侧场景内容的单调递增修订号。
     ///
     /// 渲染宿主可将该修订号与上次成功上传至 GPU 的修订号比对；若控制面 `settle` 或
@@ -37498,6 +37505,42 @@ mod tests {
         assert!(report.external_texture_ops.is_empty());
         assert!(report.bc7_ops.is_empty());
         assert!(report.tile_atlas_ops.is_empty());
+    }
+
+    #[test]
+    fn requeue_atlas_uploads_restores_batch_for_next_collect() {
+        struct EmptyApp;
+        impl Application for EmptyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+            fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(EmptyApp, Vec2::new(320.0, 200.0));
+        let upload = AtlasUpload {
+            kind: unbound_gpu::atlas::AtlasKind::R8,
+            layer: 0,
+            x: 4,
+            y: 8,
+            width: 2,
+            height: 2,
+            data: vec![0xFF; 4],
+        };
+        rt.requeue_atlas_uploads(vec![upload]);
+        let drained = rt.frame(0.0);
+        assert_eq!(drained.atlas_uploads.len(), 1);
+        assert_eq!(drained.atlas_uploads[0].x, 4);
+        assert_eq!(drained.atlas_uploads[0].y, 8);
+        let next = rt.frame(0.0);
+        assert!(next.atlas_uploads.is_empty());
     }
 
     #[test]

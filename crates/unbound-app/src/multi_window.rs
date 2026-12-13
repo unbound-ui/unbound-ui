@@ -1740,7 +1740,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let _ = ctx.runtime.tick(dt);
         // 使用无 GPU 消费方的逻辑帧推进，将字形/图标/纹理上传批次暂存至 `deferred_*`，
         // 避免随后离屏 `render_window` 调用 `runtime.frame(0.0)` 时因图集脏块已被吞掉而缺字。
-        let report = ctx.runtime.step_logic_frame(0.0);
+        let mut report = ctx.runtime.step_logic_frame(0.0);
+        if !report.atlas_uploads.is_empty() {
+            let uploads = core::mem::take(&mut report.atlas_uploads);
+            ctx.runtime.requeue_atlas_uploads(uploads);
+        }
         Some((before_render_dirty, report))
     }
 

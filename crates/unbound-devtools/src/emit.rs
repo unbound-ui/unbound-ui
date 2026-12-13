@@ -4359,9 +4359,10 @@ fn emit_styles_tab(
             (copy_rect.origin.x - source_row.origin.x - 8.0).max(0.0),
             source_row.size.y,
         );
+        let display_loc = elide_source_loc_front(emitter, loc_text, loc_rect.size.x, 10.5, 400);
         emitter.push_selectable(
             out,
-            loc_text,
+            display_loc.as_str(),
             loc_rect,
             10.5,
             400,
@@ -6382,6 +6383,56 @@ fn shorten_source_loc(loc: &str) -> &str {
     loc.rsplit(['/', '\\']).next().unwrap_or(loc)
 }
 
+/// 按可用像素宽度对源码路径做前部省略号截断，优先保留末尾文件名与行列号并确保不超出绘制区。
+fn elide_source_loc_front(
+    emitter: &mut SpanTextEmitter<'_, '_>,
+    text: &str,
+    max_width: f32,
+    size: f32,
+    weight: u16,
+) -> String {
+    const ELLIPSIS: &str = "\u{2026}";
+    if text.is_empty() || max_width <= 2.0 {
+        return String::new();
+    }
+    if emitter.measure_width(text, size, weight) <= max_width {
+        return text.to_owned();
+    }
+    if emitter.measure_width(ELLIPSIS, size, weight) > max_width {
+        return String::new();
+    }
+
+    let char_starts: Vec<usize> = text.char_indices().map(|(idx, _)| idx).collect();
+    let mut lo = 1usize;
+    let mut hi = char_starts.len();
+    let mut best_start: Option<usize> = None;
+    let mut candidate = String::with_capacity(text.len() + ELLIPSIS.len());
+
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        candidate.clear();
+        candidate.push_str(ELLIPSIS);
+        candidate.push_str(&text[char_starts[mid]..]);
+        if emitter.measure_width(&candidate, size, weight) <= max_width {
+            best_start = Some(char_starts[mid]);
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+
+    let Some(start) = best_start else {
+        return ELLIPSIS.to_owned();
+    };
+    let suffix = &text[start..];
+    // 若截断点落在目录名中间且后续仍有路径分隔符，则对齐至分隔符起点（如 `…\unbound-app\src\lib.rs:7233:17`）。
+    let aligned_suffix = match suffix.find(['/', '\\']) {
+        Some(sep_pos) if sep_pos > 0 && sep_pos + 1 < suffix.len() => &suffix[sep_pos..],
+        _ => suffix,
+    };
+    format!("{ELLIPSIS}{aligned_suffix}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::emit_devtools_panel_with_shaper;
@@ -7515,5 +7566,41 @@ mod tests {
         assert!(search_icons.contains(&FluentIcon::ChevronUp));
         assert!(search_icons.contains(&FluentIcon::ChevronDown));
         assert!(search_icons.contains(&FluentIcon::Close));
+    }
+
+    #[test]
+    fn source_loc_row_elides_front_and_preserves_full_copy_value() {
+        let full_loc =
+            r"C:\Users\developer\workspace\unbound-ui\crates\unbound-app\src\lib.rs:7233:17";
+        let mut snapshot = make_rich_snapshot(4);
+        snapshot.selected = Some(DevToolsSelectedDetail {
+            source_loc: full_loc.to_owned(),
+            ..snapshot.selected.unwrap()
+        });
+        let mut state = DevToolsState::new();
+        state.open = true;
+
+        let emitted = emit_devtools_panel(&snapshot, &state);
+        let source_span = emitted
+            .selectable_spans
+            .iter()
+            .find(|s| s.tab_section == crate::DevToolsSpanSection::StylesSource)
+            .expect("source location selectable span must be emitted");
+
+        assert_eq!(source_span.value_text.as_deref(), Some(full_loc));
+        assert!(
+            source_span.text.starts_with('\u{2026}'),
+            "long source path should be front-elided with ellipsis, got {:?}",
+            source_span.text
+        );
+        assert!(
+            source_span.text.ends_with("lib.rs:7233:17"),
+            "elided source path must preserve trailing filename and line:col, got {:?}",
+            source_span.text
+        );
+        assert!(
+            source_span.text.len() < full_loc.len(),
+            "elided display text should be shorter than full path"
+        );
     }
 }
