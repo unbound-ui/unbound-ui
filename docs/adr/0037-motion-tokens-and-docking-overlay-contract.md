@@ -10,7 +10,7 @@
 ## Decision
 
 1. **两级动效令牌与无平台依赖策略 (`unbound-anim`)**：
-   - 在 `crates/unbound-anim/src/tokens.rs` 中建立**基础令牌 + 语义令牌**体系：基础层定义 `DurationToken`（`Instant` 0ms / `Quick` 90ms / `Short` 120ms / `Medium` 180ms / `Slow` 280ms）与 `EasingToken`（对齐 Fluent 的 `FastOutSlowIn`、`Accelerate`、`Decelerate`、`Linear`）；语义层定义 `MotionToken`（覆盖微交互、停靠预览、浮层切入/退出、面板调整与主题过渡）及基于单调 `dt` 推进的 `Tween` 插值器，与现有 `Spring` / `Animator` 互补并存。
+   - 在 `crates/unbound-anim/src/tokens.rs` 中建立**基础令牌 + 语义令牌**体系：基础层定义 `DurationToken`（`Instant` 0ms / `Quick` 90ms / `Short` 120ms / `PanelCollapse` 160ms / `Medium` 180ms / `PageSlide` 200ms / `PageEntrance` 220ms / `PageDrillIn` 250ms / `Slow` 280ms）与 `EasingToken`（对齐 Fluent 的 `FastOutSlowIn`、`Accelerate`、`Decelerate`、`Linear`）；语义层定义 `MotionToken`（覆盖微交互、停靠预览、浮层切入/退出、面板展开 `PanelResize` 与折叠 `PanelCollapse`、页面转场与主题过渡）及基于单调 `dt` 推进的 `Tween` 与可折叠面板三态状态机 `CollapsiblePaneAnimator`（入场复用 `PageEntrance` 220ms `Decelerate`、展开复用 `PanelResize` 180ms `FastOutSlowIn`、折叠使用 `PanelCollapse` 160ms `FastOutSlowIn`，支持中途反相剩余行程等比缩放与 `snap_to` 立即吸附），与现有 `Spring` / `Animator` 互补并存。
    - 保持 `unbound-anim` 零平台依赖，通过纯值 `MotionPolicy { reduced_motion: bool, speed_scale: f32 /* 0.05..=2.0 */ }` 统一治理：`reduced_motion == true` 时所有时长令牌坍缩为 `0ms`、`Tween` 与 `Spring` 同步瞬切至终态（除非显式声明为必要非空间淡变）。
 2. **纯区域高亮停靠预览叠加层 (`unbound-widgets::docking_overlay`)**：
    - 摒弃传统五向指南针图标按钮，采用**直接悬停区域预览**：根据跨窗统一坐标系下的候选窗口/面板几何，直接发射半透明预览矩形（`Edge` / `RootEdge` 半区、`Center` 避开标签栏的内容区、`Reorder` 2px 标签栏插入线）与紧贴光标的提示胶囊（`HintPill`，钳制在叠加层边界内），窗外 `TearOut` 自由空间不绘制宿主框而交由外部幽灵窗/拖拽代理（`DockDragProxy`）表达。

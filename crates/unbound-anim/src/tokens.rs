@@ -23,6 +23,8 @@ pub enum DurationToken {
     Quick,
     /// 120 ms：停靠预览叠加层与轻浮层进入。
     Short,
+    /// 160 ms：可折叠面板收起过渡。
+    PanelCollapse,
     /// 180 ms：面板尺寸调整、展开器展开与中等区域过渡。
     Medium,
     /// 200 ms：Win11 同级页面滑动转场。
@@ -43,6 +45,7 @@ impl DurationToken {
             Self::Instant => 0,
             Self::Quick => 90,
             Self::Short => 120,
+            Self::PanelCollapse => 160,
             Self::Medium => 180,
             Self::PageSlide => 200,
             Self::PageEntrance => 220,
@@ -58,6 +61,7 @@ impl DurationToken {
             Self::Instant => 0.0,
             Self::Quick => 0.09,
             Self::Short => 0.12,
+            Self::PanelCollapse => 0.16,
             Self::Medium => 0.18,
             Self::PageSlide => 0.20,
             Self::PageEntrance => 0.22,
@@ -150,6 +154,8 @@ pub enum MotionToken {
     OverlayExit,
     /// 分割面板或抽屉尺寸调整（180 ms / FastOutSlowIn）。
     PanelResize,
+    /// 可折叠面板收起过渡（160 ms / FastOutSlowIn）。
+    PanelCollapse,
     /// 主题明暗或强调色全局过渡（280 ms / Decelerate）。
     ThemeTransition,
     /// Win11 同级页面横向/纵向滑动转场（200 ms / Decelerate）。
@@ -169,6 +175,7 @@ impl MotionToken {
         match self {
             Self::MicroInteraction | Self::OverlayExit => DurationToken::Quick,
             Self::OverlayPreview | Self::OverlayEnter => DurationToken::Short,
+            Self::PanelCollapse => DurationToken::PanelCollapse,
             Self::PanelResize | Self::ExpanderExpand => DurationToken::Medium,
             Self::PageSlide => DurationToken::PageSlide,
             Self::PageEntrance => DurationToken::PageEntrance,
@@ -187,9 +194,10 @@ impl MotionToken {
     #[must_use]
     pub const fn easing(self) -> EasingToken {
         match self {
-            Self::MicroInteraction | Self::PanelResize | Self::ExpanderExpand => {
-                EasingToken::FastOutSlowIn
-            }
+            Self::MicroInteraction
+            | Self::PanelResize
+            | Self::PanelCollapse
+            | Self::ExpanderExpand => EasingToken::FastOutSlowIn,
             Self::OverlayPreview
             | Self::OverlayEnter
             | Self::ThemeTransition
@@ -490,6 +498,7 @@ mod tests {
         assert_eq!(DurationToken::Instant.millis(), 0);
         assert_eq!(DurationToken::Quick.millis(), 90);
         assert_eq!(DurationToken::Short.millis(), 120);
+        assert_eq!(DurationToken::PanelCollapse.millis(), 160);
         assert_eq!(DurationToken::Medium.millis(), 180);
         assert_eq!(DurationToken::PageSlide.millis(), 200);
         assert_eq!(DurationToken::PageEntrance.millis(), 220);
@@ -499,6 +508,7 @@ mod tests {
         assert!((DurationToken::Instant.secs() - 0.0).abs() < 1e-6);
         assert!((DurationToken::Quick.secs() - 0.09).abs() < 1e-6);
         assert!((DurationToken::Short.secs() - 0.12).abs() < 1e-6);
+        assert!((DurationToken::PanelCollapse.secs() - 0.16).abs() < 1e-6);
         assert!((DurationToken::Medium.secs() - 0.18).abs() < 1e-6);
         assert!((DurationToken::PageSlide.secs() - 0.20).abs() < 1e-6);
         assert!((DurationToken::PageEntrance.secs() - 0.22).abs() < 1e-6);
@@ -511,6 +521,11 @@ mod tests {
         assert_eq!(MotionToken::PageDrillIn.easing(), EasingToken::Decelerate);
         assert_eq!(MotionToken::PageEntrance.duration_ms(), 220);
         assert_eq!(MotionToken::PageEntrance.easing(), EasingToken::Decelerate);
+        assert_eq!(MotionToken::PanelCollapse.duration_ms(), 160);
+        assert_eq!(
+            MotionToken::PanelCollapse.easing(),
+            EasingToken::FastOutSlowIn
+        );
         assert_eq!(MotionToken::ExpanderExpand.duration_ms(), 180);
         assert_eq!(
             MotionToken::ExpanderExpand.easing(),
@@ -539,6 +554,7 @@ mod tests {
             DurationToken::Instant,
             DurationToken::Quick,
             DurationToken::Short,
+            DurationToken::PanelCollapse,
             DurationToken::Medium,
             DurationToken::Slow,
         ] {
