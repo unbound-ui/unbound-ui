@@ -3,6 +3,7 @@
 pub mod mirror;
 pub mod profile;
 pub mod proxy;
+pub mod remote_mirrors;
 pub mod transport;
 
 pub use mirror::{
@@ -30,6 +31,10 @@ pub use proxy::{
     MIN_TIMEOUT_SECS, ManualProxyEndpoint, NetworkProxyConfig, ProxyAuth, ProxyMode, ProxyProtocol,
     WinInetProxySettings, detect_system_proxy, is_loopback_host, parse_wininet_proxy_settings,
     redact_proxy_url,
+};
+pub use remote_mirrors::{
+    MAX_SIGNED_MIRROR_RULES, MAX_SIGNED_MIRRORS_BYTES, SIGNED_MIRRORS_SCHEMA_VERSION,
+    SignedMirrorCatalog,
 };
 pub use transport::{
     BackoffSleeper, DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_DOWNLOAD_CONNECTIONS,

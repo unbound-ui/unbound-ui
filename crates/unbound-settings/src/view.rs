@@ -51,9 +51,9 @@ use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
 use super::state::{
-    AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, NetworkProfileMode,
-    ProxyMode, ProxyProtocol, SettingsState, UpdateChannel, UpdateDownloadLinks,
-    UpdateInstallCapability, UpdatePhaseState, UpdateVerificationLevel,
+    AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode,
+    NetworkProfileMode, ProxyMode, ProxyProtocol, SettingsState, UpdateChannel,
+    UpdateDownloadLinks, UpdateInstallCapability, UpdatePhaseState, UpdateVerificationLevel,
 };
 
 /// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
@@ -234,6 +234,9 @@ pub const SETTINGS_SELECT_CORNER_PRESET_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 26 << 16);
 /// 圆角系统尺度下拉选择框确定性键。
 pub const SETTINGS_SELECT_CORNER_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 27 << 16);
+/// 镜像路由策略下拉选择框确定性键。
+pub const SETTINGS_SELECT_MIRROR_ROUTING_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 28 << 16);
 /// 清空全部通用弹窗决策按钮确定性键（所见即所清，不含 `DedicatedControl` 项）。
 pub const SETTINGS_PROMPT_CLEAR_ALL_KEY: u64 = encode_action_key(KIND_PROMPT_DECISION_CLEAR_ALL, 0);
 /// UI 调试工具「打开 (F12)」按钮确定性键。
@@ -905,6 +908,18 @@ impl SettingsActionDecoder {
             };
             let mut draft = state.network.clone();
             draft.proxy.mode = mode;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_MIRROR_ROUTING_KEY, 3) {
+            let mode = match idx {
+                0 => MirrorRoutingMode::Auto,
+                1 => MirrorRoutingMode::DirectOnly,
+                2 => MirrorRoutingMode::MirrorFirst,
+                _ => return None,
+            };
+            let mut draft = state.network.clone();
+            draft.mirror_routing_mode = mode;
             draft.is_dirty = true;
             return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
         }
@@ -4162,6 +4177,39 @@ fn render_network_module(
                                     .shell_icon(FluentIcon::Restore),
                                 SettingsEvent::NetworkRestoreBuiltinMirrorsRequested,
                             );
+                        });
+                    });
+                },
+            );
+
+            card.row(
+                mix_key(mod_key, 0x310),
+                strings.network_mirror_routing_label,
+                strings.network_mirror_routing_desc,
+                |right, _| {
+                    let options = vec![
+                        strings.network_mirror_routing_auto.to_owned(),
+                        strings.network_mirror_routing_direct.to_owned(),
+                        strings.network_mirror_routing_mirror_first.to_owned(),
+                    ];
+                    let selected = match net.mirror_routing_mode {
+                        MirrorRoutingMode::Auto => 0,
+                        MirrorRoutingMode::DirectOnly => 1,
+                        MirrorRoutingMode::MirrorFirst => 2,
+                    };
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let base_net = net.clone();
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_MIRROR_ROUTING_KEY, desc, move |idx| {
+                            let mut draft = base_net.clone();
+                            draft.mirror_routing_mode = match idx {
+                                1 => MirrorRoutingMode::DirectOnly,
+                                2 => MirrorRoutingMode::MirrorFirst,
+                                _ => MirrorRoutingMode::Auto,
+                            };
+                            draft.is_dirty = true;
+                            SettingsEvent::NetworkSettingsDraftChanged(draft)
                         });
                     });
                 },

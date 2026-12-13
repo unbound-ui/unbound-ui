@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{UpdaterError, UpdaterResult};
 use crate::network::mirror::{MirrorRoutingMode, UrlMirrorRule};
 use crate::network::proxy::NetworkProxyConfig;
+use crate::network::remote_mirrors::SignedMirrorCatalog;
 
 /// 默认共享网络档案命名空间。
 pub const DEFAULT_NETWORK_NAMESPACE: &str = "unbound-ui";
@@ -88,6 +89,9 @@ pub struct SharedNetworkProfile {
     /// 置为 `true` 后，用户对内置镜像的任何编辑、排序、禁用或删除均会被永久尊重，不再强行复活。
     #[serde(default)]
     pub builtin_mirrors_seeded: bool,
+    /// 最近一次应用的签名远程镜像目录单调修订号（防回滚；`0` 表示尚未应用过远程目录）。
+    #[serde(default)]
+    pub remote_mirrors_revision: u64,
 }
 
 const fn default_schema_version() -> u32 {
@@ -102,6 +106,7 @@ impl Default for SharedNetworkProfile {
             mirror_routing_mode: MirrorRoutingMode::default(),
             mirror_rules: UrlMirrorRule::builtin_github_mirrors(),
             builtin_mirrors_seeded: true,
+            remote_mirrors_revision: 0,
         }
     }
 }
@@ -116,6 +121,7 @@ impl SharedNetworkProfile {
             mirror_routing_mode: self.mirror_routing_mode,
             mirror_rules: self.mirror_rules.clone(),
             builtin_mirrors_seeded: self.builtin_mirrors_seeded,
+            remote_mirrors_revision: self.remote_mirrors_revision,
         }
     }
 
@@ -241,6 +247,59 @@ impl SharedNetworkProfile {
         self.schema_version = NETWORK_PROFILE_SCHEMA_VERSION;
         self.builtin_mirrors_seeded = true;
         restored_count
+    }
+
+    /// 将已通过 Ed25519 验签的远程镜像目录应用到当前档案（严格防回滚，完整保留用户自定义规则）。
+    ///
+    /// - 若 `catalog.revision <= self.remote_mirrors_revision`，拒绝应用以防回滚攻击；
+    /// - 保留所有非内置用户自定义规则；
+    /// - 若用户此前显式禁用了某条同 ID 内置镜像，则保留其禁用状态；
+    /// - 返回更新后的内置镜像规则数量。
+    pub fn apply_signed_mirror_catalog(
+        &mut self,
+        catalog: &SignedMirrorCatalog,
+    ) -> UpdaterResult<usize> {
+        if catalog.revision <= self.remote_mirrors_revision {
+            return Err(UpdaterError::InvalidConfig(format!(
+                "remote mirror catalog revision {} is not newer than current revision {} (rollback rejected)",
+                catalog.revision, self.remote_mirrors_revision
+            )));
+        }
+
+        let disabled_builtin_ids: HashSet<String> = self
+            .mirror_rules
+            .iter()
+            .filter(|rule| rule.is_builtin_github_mirror() && !rule.enabled)
+            .map(|rule| rule.id.clone())
+            .collect();
+        let custom_rules: Vec<UrlMirrorRule> = self
+            .mirror_rules
+            .iter()
+            .filter(|rule| !rule.is_builtin_github_mirror())
+            .cloned()
+            .collect();
+
+        let mut next_builtins = Vec::with_capacity(catalog.mirrors.len());
+        for rule in &catalog.mirrors {
+            let mut updated = rule.clone();
+            updated.last_latency_ms = None;
+            if disabled_builtin_ids.contains(&updated.id) {
+                updated.enabled = false;
+            }
+            next_builtins.push(updated);
+        }
+
+        let applied_count = next_builtins.len();
+        let mut candidate = self.clone();
+        candidate.mirror_rules = next_builtins;
+        candidate.mirror_rules.extend(custom_rules);
+        candidate.remote_mirrors_revision = catalog.revision;
+        candidate.schema_version = NETWORK_PROFILE_SCHEMA_VERSION;
+        candidate.builtin_mirrors_seeded = true;
+        candidate.validate()?;
+
+        *self = candidate;
+        Ok(applied_count)
     }
 
     /// 导出为脱敏 TOML 文本（已剥离代理密码）。
@@ -1019,5 +1078,57 @@ mirror_rules = []
         let cleared = SharedNetworkProfile::from_toml_str(v3_cleared_toml).unwrap();
         assert_eq!(cleared.schema_version, 4);
         assert!(cleared.mirror_rules.is_empty());
+    }
+
+    #[test]
+    fn apply_signed_mirror_catalog_preserves_custom_rules_and_rejects_rollback() {
+        let mut profile = SharedNetworkProfile::default();
+        profile.mirror_rules[0].enabled = false;
+        let disabled_id = profile.mirror_rules[0].id.clone();
+
+        let custom = UrlMirrorRule {
+            id: "custom-corp".to_string(),
+            name: "Corp Mirror".to_string(),
+            enabled: true,
+            mode: crate::network::mirror::MirrorRuleMode::PrefixWrap,
+            match_patterns: vec!["github.com".to_string()],
+            target: "https://corp.example.com/".to_string(),
+            priority: 5,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            last_latency_ms: None,
+            builtin: false,
+        };
+        profile.mirror_rules.push(custom.clone());
+
+        let mut catalog_mirrors = UrlMirrorRule::builtin_github_mirrors();
+        catalog_mirrors[0].target = "https://edge-fast.gh-proxy.org/".to_string();
+        let catalog = SignedMirrorCatalog {
+            schema_version: crate::network::remote_mirrors::SIGNED_MIRRORS_SCHEMA_VERSION,
+            revision: 3,
+            published_at: "2026-12-13T12:00:00Z".to_string(),
+            mirrors: catalog_mirrors,
+            signature_ed25519: "00".repeat(64),
+        };
+
+        let applied = profile.apply_signed_mirror_catalog(&catalog).unwrap();
+        assert_eq!(applied, catalog.mirrors.len());
+        assert_eq!(profile.remote_mirrors_revision, 3);
+        // 保留自定义规则
+        assert!(profile.mirror_rules.iter().any(|r| r.id == custom.id));
+        // 保留用户对同 ID 内置规则的显式禁用偏好
+        let disabled_rule = profile
+            .mirror_rules
+            .iter()
+            .find(|r| r.id == disabled_id)
+            .unwrap();
+        assert!(!disabled_rule.enabled);
+        assert_eq!(disabled_rule.target, "https://edge-fast.gh-proxy.org/");
+
+        // 同修订号或更低修订号必须触发防回滚拒绝
+        assert!(profile.apply_signed_mirror_catalog(&catalog).is_err());
+        let mut older = catalog.clone();
+        older.revision = 2;
+        assert!(profile.apply_signed_mirror_catalog(&older).is_err());
     }
 }
