@@ -1731,13 +1731,16 @@ impl<'a> ViewBuilder<'a> {
                 div_desc.flex_shrink = 0.0;
                 card.container(mix_key(dialog.key, 7), div_desc, |_| {});
 
-                // 底部操作按钮行（右对齐，支持 2~3 个操作：可选第三安全操作、取消、确认）。
+                // 底部操作按钮行（右对齐，支持 2~3 个操作：可选第三安全操作、取消、确认；
+                // 开启自动换行，避免窄视口或长本地化文案下按钮横向挤压或裁切）。
                 let mut footer_desc = RawNodeDesc::container()
                     .row()
                     .width(Dim::percent(100.0))
                     .align(Align::Center)
                     .justify(Justify::FlexEnd)
-                    .gap(MODAL_ACTION_GAP);
+                    .gap(MODAL_ACTION_GAP)
+                    .flags(NodeFlags::WRAP);
+                footer_desc.min_width = Dim::px(0.0);
                 footer_desc.flex_shrink = 0.0;
                 card.container(mix_key(dialog.key, 8), footer_desc, |footer| {
                     if let Some(sec) = &dialog.secondary {

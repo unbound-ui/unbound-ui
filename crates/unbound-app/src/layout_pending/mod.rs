@@ -109,8 +109,9 @@ fn measure_text_node(
     match item {
         MeasurableText::Plain(text, style) => {
             let scaled = scale_text_style(style, font_scale);
-            let wrapped = text_engine.wrap(text, &scaled, width);
-            Vec2::new(wrapped.width, wrapped.height)
+            let (_, measured_w, _, measured_h) =
+                text::wrap_plain_text_with_hard_break(text_engine, text, &scaled, width);
+            Vec2::new(measured_w, measured_h)
         }
         MeasurableText::Rich(desc) => {
             let scaled_base = scale_text_style(&desc.effective_base_style(), font_scale);

@@ -33,8 +33,8 @@ use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
 };
 use unbound_app::{
-    AppContext as RuntimeAppContext, AppEvent, Application, DirtyFlags, EventOutcome, LayoutQuery,
-    ViewBuilder,
+    AppContext as RuntimeAppContext, AppEvent, Application, DirtyFlags, Edges, EventOutcome,
+    LayoutDirection, LayoutQuery, ViewBuilder,
 };
 pub use unbound_app::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
@@ -69,7 +69,7 @@ use unbound_widgets::overlay::BackdropRequest;
 use unbound_widgets::title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT,
     TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarBackdropMode,
-    TitleBarChrome, TitleBarHeight, WindowCaptionButton, WindowCaptionKind,
+    TitleBarChrome, TitleBarHeight, WindowCaptionButton, WindowCaptionButtons, WindowCaptionKind,
 };
 use unbound_widgets::{AlignX, AlignY, ControlState, PointerPhase, UiWidget, emit_scale_osd};
 
@@ -270,6 +270,21 @@ impl TitleBarConfig {
     #[must_use]
     pub fn resolved_height(&self) -> f32 {
         if self.enabled { self.height.px() } else { 0.0 }
+    }
+
+    /// 解析标题栏窗口控制按钮组的生效逻辑像素宽度（来源于 [`WindowCaptionButtons::total_width`]；
+    /// 禁用自绘标题栏或无可见按钮时返回 `0.0`）。
+    #[must_use]
+    pub fn resolved_caption_buttons_width(&self) -> f32 {
+        if !self.enabled {
+            return 0.0;
+        }
+        WindowCaptionButtons::new()
+            .height(self.height.px())
+            .show_minimize(self.show_minimize)
+            .show_maximize(self.show_maximize)
+            .show_close(self.show_close)
+            .total_width()
     }
 
     /// 根据当前后景填充模式与窗口系统后景激活态解析标题栏是否保持透明。
@@ -494,6 +509,8 @@ pub struct AppContext {
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     reduced_motion: bool,
     title_bar_height: f32,
+    caption_buttons_width: f32,
+    layout_direction: LayoutDirection,
     console_drawer_height: f32,
     backdrop_active: bool,
     window_focused: bool,
@@ -523,6 +540,56 @@ impl AppContext {
             self.viewport.size.x,
             (self.viewport.size.y - self.title_bar_height - self.console_drawer_height).max(0.0),
         )
+    }
+
+    /// 返回当前生效的自绘标题栏逻辑像素高度（禁用自绘标题栏时返回 `0.0`）。
+    #[must_use]
+    pub const fn title_bar_height(&self) -> f32 {
+        self.title_bar_height
+    }
+
+    /// 返回当前标题栏窗口控制按钮组的动态逻辑像素宽度（无自定义标题栏或无可见三键时返回 `0.0`）。
+    #[must_use]
+    pub const fn caption_buttons_width(&self) -> f32 {
+        self.caption_buttons_width
+    }
+
+    /// 返回当前阅读布局方向（LTR / RTL）。
+    #[must_use]
+    pub const fn layout_direction(&self) -> LayoutDirection {
+        self.layout_direction
+    }
+
+    /// 设置当前阅读布局方向（供 RTL 场景下同步标题栏安全区避让方向）。
+    pub fn set_layout_direction(&mut self, direction: LayoutDirection) {
+        self.layout_direction = direction;
+    }
+
+    /// 返回当前标题栏与系统三键的安全区内边距（自动感知 LTR/RTL 阅读方向）。
+    ///
+    /// - 无自定义标题栏时返回 [`Edges::ZERO`]；
+    /// - LTR 下：`top = title_bar_height`，`right = caption_buttons_width`，`left = 0.0`，`bottom = 0.0`；
+    /// - RTL 下：`top = title_bar_height`，`left = caption_buttons_width`，`right = 0.0`，`bottom = 0.0`。
+    #[must_use]
+    pub fn title_bar_safe_insets(&self) -> Edges {
+        let top = if self.title_bar_height.is_finite() && self.title_bar_height > 0.0 {
+            self.title_bar_height
+        } else {
+            0.0
+        };
+        let caption_w =
+            if self.caption_buttons_width.is_finite() && self.caption_buttons_width > 0.0 {
+                self.caption_buttons_width
+            } else {
+                0.0
+            };
+        if top <= 0.0 && caption_w <= 0.0 {
+            return Edges::ZERO;
+        }
+        match self.layout_direction {
+            LayoutDirection::Ltr => Edges::ltrb(0.0, top, caption_w, 0.0),
+            LayoutDirection::Rtl => Edges::ltrb(caption_w, top, 0.0, 0.0),
+        }
     }
 
     /// 当前指针逻辑像素坐标。
@@ -3811,6 +3878,7 @@ fn run_app_headless<A: UnboundApp>(
         title_bar.enabled = false;
     }
     let title_bar_height = title_bar.resolved_height();
+    let caption_buttons_width = title_bar.resolved_caption_buttons_width();
     let (width, height) = launch.resolve_viewport(config.width, config.height);
 
     #[cfg(feature = "control-plane")]
@@ -3872,6 +3940,8 @@ fn run_app_headless<A: UnboundApp>(
         pending_corner_preference: None,
         reduced_motion: true,
         title_bar_height,
+        caption_buttons_width,
+        layout_direction: LayoutDirection::Ltr,
         console_drawer_height: 0.0,
         backdrop_active: false,
         window_focused: true,
@@ -4168,6 +4238,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         PlatformWindow::new(&win_cfg).map_err(|err| format!("failed to open window: {err}"))?;
 
     let title_bar_height = title_bar.resolved_height();
+    let caption_buttons_width = title_bar.resolved_caption_buttons_width();
     let wake = WakeHandle::new();
     let startup_handle = StartupHandle::new(wake.clone());
     let init_error = Arc::new(Mutex::new(None));
@@ -4185,6 +4256,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         pending_corner_preference: None,
         reduced_motion: false,
         title_bar_height,
+        caption_buttons_width,
+        layout_direction: LayoutDirection::Ltr,
         console_drawer_height: 0.0,
         backdrop_active: false,
         window_focused: true,
@@ -4298,10 +4371,13 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
     /// 基于 [`AppConfig`] 与高层 [`UnboundApp`] 创建适配器实例。
     #[must_use]
     pub fn new(config: AppConfig, app: A) -> Self {
-        let title_bar_height = if config.custom_title_bar {
-            config.title_bar.resolved_height()
+        let (title_bar_height, caption_buttons_width) = if config.custom_title_bar {
+            (
+                config.title_bar.resolved_height(),
+                config.title_bar.resolved_caption_buttons_width(),
+            )
         } else {
-            0.0
+            (0.0, 0.0)
         };
         let resolved_theme =
             resolve_theme_preference(config.theme_preference, None, config.initial_theme);
@@ -4319,6 +4395,8 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             pending_corner_preference: None,
             reduced_motion: false,
             title_bar_height,
+            caption_buttons_width,
+            layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
             backdrop_active: false,
             window_focused: true,
@@ -4378,6 +4456,11 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.corner_settings = rt_ctx.corner_settings();
         self.ui_ctx.window_focused = rt_ctx.window_focused;
         self.ui_ctx.window_maximized = rt_ctx.window_maximized;
+        self.ui_ctx.layout_direction = rt_ctx.i18n.borrow().direction();
+        if rt_ctx.title_bar_height() > 0.0 || rt_ctx.caption_buttons_width() > 0.0 {
+            self.ui_ctx.title_bar_height = rt_ctx.title_bar_height();
+            self.ui_ctx.caption_buttons_width = rt_ctx.caption_buttons_width();
+        }
         self.ui_ctx.supports_global_window_positioning =
             rt_ctx.supports_global_window_positioning();
         self.ui_ctx.scale_osd.set_config(rt_ctx.scale_osd_config());
@@ -4485,6 +4568,11 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
         self.ui_ctx.viewport = Rect::new(0.0, 0.0, view.ctx.viewport.x, view.ctx.viewport.y);
         self.ui_ctx.theme = view.ctx.theme;
+        self.ui_ctx.layout_direction = view.ctx.direction;
+        if view.ctx.title_bar_height() > 0.0 || view.ctx.caption_buttons_width() > 0.0 {
+            self.ui_ctx.title_bar_height = view.ctx.title_bar_height();
+            self.ui_ctx.caption_buttons_width = view.ctx.caption_buttons_width();
+        }
         let scale = view.ctx.effective_scale;
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
@@ -4622,6 +4710,8 @@ mod tests {
             pending_corner_preference: None,
             reduced_motion: true,
             title_bar_height: 32.0,
+            caption_buttons_width: WindowCaptionButtons::new().total_width(),
+            layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
             backdrop_active: false,
             window_focused: true,
@@ -4967,6 +5057,8 @@ mod tests {
             pending_corner_preference: None,
             reduced_motion: true,
             title_bar_height: 32.0,
+            caption_buttons_width: WindowCaptionButtons::new().total_width(),
+            layout_direction: LayoutDirection::Ltr,
             console_drawer_height: 0.0,
             backdrop_active: false,
             window_focused: true,
@@ -5129,5 +5221,63 @@ mod tests {
         });
         assert!(!rt.app().ui_context().supports_global_window_positioning());
         assert!(rt.app().ui_context().is_maximized());
+    }
+
+    #[test]
+    fn facade_app_context_exposes_dynamic_caption_width_and_ltr_rtl_safe_insets() {
+        struct NoopApp;
+        impl UnboundApp for NoopApp {
+            fn title(&self) -> &str {
+                "SafeInsetsFacade"
+            }
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+
+        // 1. 默认三键自绘标题栏（LTR）：宽度动态来源于 WindowCaptionButtons::total_width()。
+        let expected_3btn = WindowCaptionButtons::new().total_width();
+        let adapter_default = FacadeAppAdapter::new(AppConfig::default(), NoopApp);
+        assert_eq!(
+            adapter_default.ui_context().caption_buttons_width(),
+            expected_3btn
+        );
+        assert_eq!(
+            adapter_default.ui_context().title_bar_safe_insets(),
+            Edges::ltrb(0.0, DEFAULT_TITLE_BAR_HEIGHT, expected_3btn, 0.0)
+        );
+
+        // 2. 仅两键（隐藏最小化）且通过运行时切换为 RTL：安全区自动切换至左侧。
+        let expected_2btn = WindowCaptionButtons::new()
+            .show_minimize(false)
+            .total_width();
+        let cfg_2btn = AppConfig {
+            title_bar: TitleBarConfig::default()
+                .height(TitleBarHeight::Tall)
+                .show_minimize(false),
+            ..AppConfig::default()
+        };
+        let adapter_2btn = FacadeAppAdapter::new(cfg_2btn, NoopApp);
+        let mut rt = unbound_app::AppRuntime::new(adapter_2btn, Vec2::new(800.0, 600.0));
+        rt.context_mut()
+            .i18n
+            .borrow_mut()
+            .set_rtl_override(Some(true));
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.app().ui_context().caption_buttons_width(), expected_2btn);
+        assert_eq!(
+            rt.app().ui_context().title_bar_safe_insets(),
+            Edges::ltrb(expected_2btn, TitleBarHeight::Tall.px(), 0.0, 0.0)
+        );
+
+        // 3. 关闭自定义标题栏时返回 0.0 与全零安全区。
+        let cfg_disabled = AppConfig {
+            custom_title_bar: false,
+            ..AppConfig::default()
+        };
+        let adapter_disabled = FacadeAppAdapter::new(cfg_disabled, NoopApp);
+        assert_eq!(adapter_disabled.ui_context().caption_buttons_width(), 0.0);
+        assert_eq!(
+            adapter_disabled.ui_context().title_bar_safe_insets(),
+            Edges::ZERO
+        );
     }
 }

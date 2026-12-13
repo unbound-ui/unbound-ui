@@ -333,7 +333,7 @@ pub use tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
-pub use unbound_abi::{FillColor, NodeCursorIcon};
+pub use unbound_abi::{Edges, FillColor, NodeCursorIcon};
 pub use unbound_devtools::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
     DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
@@ -1926,6 +1926,8 @@ pub struct AppContext {
     pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
     pub active_title_bar_height: f32,
+    /// 本帧主标题栏窗口控制按钮组的实际逻辑宽度（来源于 `WindowCaptionButtons::total_width()`，未注册或无可见三键时为 `0.0`）。
+    pub active_caption_buttons_width: f32,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
     pub window_fullscreen: bool,
     /// 当前原生窗口是否被完全遮挡或虚拟桌面隐藏（由窗口运行器自动同步）。
@@ -2121,6 +2123,26 @@ impl AppContext {
         self.active_title_bar_height
     }
 
+    /// 返回本帧主标题栏窗口控制按钮组的实际逻辑宽度（无自定义标题栏或无可见三键时返回 `0.0`）。
+    #[must_use]
+    pub const fn caption_buttons_width(&self) -> f32 {
+        self.active_caption_buttons_width
+    }
+
+    /// 返回当前主标题栏与系统三键的安全区内边距（自动感知 LTR/RTL 阅读方向）。
+    ///
+    /// - 无自定义标题栏时返回 [`Edges::ZERO`]；
+    /// - LTR 下：`top = title_bar_height`，`right = caption_buttons_width`，`left = 0.0`，`bottom = 0.0`；
+    /// - RTL 下：`top = title_bar_height`，`left = caption_buttons_width`，`right = 0.0`，`bottom = 0.0`。
+    #[must_use]
+    pub fn title_bar_safe_insets(&self) -> Edges {
+        compute_title_bar_safe_insets(
+            self.active_title_bar_height,
+            self.active_caption_buttons_width,
+            self.i18n.borrow().direction(),
+        )
+    }
+
     /// 构造默认应用上下文（供测试与扩展设置系统 crate 复用）。
     #[must_use]
     pub fn new(viewport: Vec2) -> Self {
@@ -2172,6 +2194,7 @@ impl AppContext {
             corner_settings: unbound_theme::CornerSettings::default(),
             pending_corner_preference: None,
             active_title_bar_height: 0.0,
+            active_caption_buttons_width: 0.0,
             window_fullscreen: false,
             window_occluded: false,
             supports_global_window_positioning:
@@ -4749,6 +4772,8 @@ pub struct ViewContext {
     pub backdrop_active: bool,
     /// 当前生效的主标题栏逻辑高度（与 [`AppContext::active_title_bar_height`] 同步）。
     pub active_title_bar_height: f32,
+    /// 当前生效的主标题栏窗口控制按钮组逻辑宽度（与 [`AppContext::active_caption_buttons_width`] 同步）。
+    pub active_caption_buttons_width: f32,
     /// 当前激活的标准语言区域。
     pub locale: Locale,
     /// 当前激活区域的阅读布局方向（LTR / RTL）。
@@ -4794,6 +4819,22 @@ impl ViewContext {
     #[must_use]
     pub const fn title_bar_height(&self) -> f32 {
         self.active_title_bar_height
+    }
+
+    /// 返回当前生效的主标题栏窗口控制按钮组逻辑宽度（无自定义标题栏或无可见三键时返回 `0.0`）。
+    #[must_use]
+    pub const fn caption_buttons_width(&self) -> f32 {
+        self.active_caption_buttons_width
+    }
+
+    /// 返回当前主标题栏与系统三键的安全区内边距（自动感知 [`Self::direction`]）。
+    #[must_use]
+    pub fn title_bar_safe_insets(&self) -> Edges {
+        compute_title_bar_safe_insets(
+            self.active_title_bar_height,
+            self.active_caption_buttons_width,
+            self.direction,
+        )
     }
 
     /// 返回因声明式祖先悬停冒泡而同步进入悬停态的同层祖先节点切片。
@@ -6974,7 +7015,7 @@ impl<'a> ViewBuilder<'a> {
             .maximized(is_maximized)
             .labels(desc.caption_labels);
         let root_key = desc.id;
-        self.register_title_bar_binding_with_meta(
+        self.register_title_bar_binding_with_caption_width(
             root_key,
             desc.minimize_id,
             desc.maximize_id,
@@ -6982,6 +7023,7 @@ impl<'a> ViewBuilder<'a> {
             desc.software_drag,
             i32::from(unbound_widgets::title_bar::TITLE_BAR_CHROME_Z),
             desc.height,
+            caption.total_width(),
         );
         let mut bar_desc = RawNodeDesc::container()
             .row()
@@ -7207,7 +7249,7 @@ impl<'a> ViewBuilder<'a> {
             .labels(desc.caption_labels);
         let root_key = desc.id;
         let overlay_z = i32::from(unbound_widgets::WorkspaceZLayer::TitleBarControls.z_base());
-        self.register_title_bar_binding_with_meta(
+        self.register_title_bar_binding_with_caption_width(
             root_key,
             desc.minimize_id,
             desc.maximize_id,
@@ -7215,6 +7257,7 @@ impl<'a> ViewBuilder<'a> {
             desc.software_drag,
             overlay_z,
             desc.height,
+            caption.total_width(),
         );
         let mut bar_desc = RawNodeDesc::container()
             .row()
@@ -7254,6 +7297,15 @@ impl<'a> ViewBuilder<'a> {
         key: u64,
         desc: unbound_widgets::WindowCaptionButtons,
     ) -> NodeId {
+        let caption_w = desc.total_width().max(0.0);
+        for binding in self.title_bar_bindings.values_mut() {
+            if binding.minimize_id == desc.minimize_id
+                && binding.maximize_id == desc.maximize_id
+                && binding.close_id == desc.close_id
+            {
+                binding.caption_buttons_width = caption_w;
+            }
+        }
         let window_maximized = self.ctx.window_maximized;
         let mut caption_row_desc = RawNodeDesc::container()
             .row()
@@ -12859,6 +12911,34 @@ impl<'a> ViewBuilder<'a> {
         z_order: i32,
         height: f32,
     ) {
+        self.register_title_bar_binding_with_caption_width(
+            root_key,
+            minimize_id,
+            maximize_id,
+            close_id,
+            software_drag,
+            z_order,
+            height,
+            0.0,
+        );
+    }
+
+    /// 注册带 Z 序、高度与窗口控制按钮组动态宽度的标题栏绑定。
+    ///
+    /// `caption_buttons_width` 须动态来源于 `WindowCaptionButtons::total_width()`，
+    /// 供运行时同步至 `AppContext` / `ViewContext` 的安全区查询 API（ADR-0029）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn register_title_bar_binding_with_caption_width(
+        &mut self,
+        root_key: u64,
+        minimize_id: u64,
+        maximize_id: u64,
+        close_id: u64,
+        software_drag: bool,
+        z_order: i32,
+        height: f32,
+        caption_buttons_width: f32,
+    ) {
         *self.title_bar_binding_seq = self.title_bar_binding_seq.saturating_add(1);
         let seq = *self.title_bar_binding_seq;
         self.title_bar_bindings.insert(
@@ -12870,7 +12950,16 @@ impl<'a> ViewBuilder<'a> {
                 software_drag,
                 z_order,
                 seq,
-                height: height.max(0.0),
+                height: if height.is_finite() {
+                    height.max(0.0)
+                } else {
+                    0.0
+                },
+                caption_buttons_width: if caption_buttons_width.is_finite() {
+                    caption_buttons_width.max(0.0)
+                } else {
+                    0.0
+                },
             },
         );
     }
@@ -13979,6 +14068,33 @@ struct TitleBarBinding {
     pub z_order: i32,
     pub seq: u64,
     pub height: f32,
+    pub caption_buttons_width: f32,
+}
+
+/// 根据标题栏高度、三键动态宽度与阅读方向计算标题栏安全区内边距（ADR-0029）。
+#[must_use]
+fn compute_title_bar_safe_insets(
+    height: f32,
+    caption_buttons_width: f32,
+    direction: LayoutDirection,
+) -> Edges {
+    let top = if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        0.0
+    };
+    let caption_w = if caption_buttons_width.is_finite() && caption_buttons_width > 0.0 {
+        caption_buttons_width
+    } else {
+        0.0
+    };
+    if top <= 0.0 && caption_w <= 0.0 {
+        return Edges::ZERO;
+    }
+    match direction {
+        LayoutDirection::Ltr => Edges::ltrb(0.0, top, caption_w, 0.0),
+        LayoutDirection::Rtl => Edges::ltrb(caption_w, top, 0.0, 0.0),
+    }
 }
 
 /// 事件是否继续沿命中路径向上冒泡。
@@ -20431,6 +20547,7 @@ impl<A: Application> AppRuntime<A> {
                 window_fullscreen: self.ctx.window_fullscreen,
                 backdrop_active: self.ctx.backdrop_active,
                 active_title_bar_height: self.ctx.active_title_bar_height,
+                active_caption_buttons_width: self.ctx.active_caption_buttons_width,
                 locale: self.ctx.i18n.borrow().active_locale_enum(),
                 direction: self.ctx.i18n.borrow().direction(),
                 os_scale: self.ctx.os_scale,
@@ -20546,6 +20663,7 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             self.ctx.active_title_bar_height = self.active_title_bar_height();
+            self.ctx.active_caption_buttons_width = self.active_caption_buttons_width();
             if let Some(cam_opt) = canvas_camera_override {
                 self.ctx.canvas_camera = cam_opt;
             }
@@ -22466,6 +22584,13 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn active_title_bar_height(&self) -> f32 {
         self.primary_title_bar_binding().map_or(0.0, |b| b.height)
+    }
+
+    /// 返回当前帧主标题栏窗口控制按钮组的逻辑宽度（未注册标题栏或无可见三键时返回 `0.0`）。
+    #[must_use]
+    pub fn active_caption_buttons_width(&self) -> f32 {
+        self.primary_title_bar_binding()
+            .map_or(0.0, |b| b.caption_buttons_width)
     }
 
     /// 应用实例本身，供测试与调试覆盖层检查。
@@ -34367,6 +34492,220 @@ mod tests {
                 unbound_widgets::TITLE_BAR_CLOSE_ID,
             )),
             "overlay title bar must supersede base title bar as primary binding"
+        );
+    }
+
+    #[test]
+    fn title_bar_safe_insets_syncs_dynamic_caption_width_and_ltr_rtl_direction() {
+        use unbound_abi::Edges;
+
+        struct SafeInsetsApp {
+            has_title_bar: bool,
+            show_minimize: bool,
+            observed_view_caption_w: f32,
+            observed_view_insets: Edges,
+        }
+
+        impl Application for SafeInsetsApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                self.observed_view_caption_w = ui.ctx.caption_buttons_width();
+                self.observed_view_insets = ui.ctx.title_bar_safe_insets();
+                if self.has_title_bar {
+                    ui.title_bar_custom(
+                        unbound_widgets::TitleBarDesc::new("Safe Insets")
+                            .height_preset(unbound_widgets::TitleBarHeight::Tall)
+                            .show_minimize(self.show_minimize),
+                        TitleBarSlots::default(),
+                    );
+                }
+            }
+        }
+
+        // 1. 无自定义标题栏时安全区与三键宽度均为零。
+        let mut rt_none = AppRuntime::new(
+            SafeInsetsApp {
+                has_title_bar: false,
+                show_minimize: true,
+                observed_view_caption_w: -1.0,
+                observed_view_insets: Edges::all(1.0),
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt_none.frame(0.016);
+        assert_eq!(rt_none.context().caption_buttons_width(), 0.0);
+        assert_eq!(rt_none.context().title_bar_safe_insets(), Edges::ZERO);
+
+        // 2. 标准三键标题栏（LTR）：宽度动态等于 WindowCaptionButtons::total_width()，安全区预留在右侧。
+        let expected_3btn_w = unbound_widgets::title_bar::WindowCaptionButtons::new().total_width();
+        let mut rt_ltr = AppRuntime::new(
+            SafeInsetsApp {
+                has_title_bar: true,
+                show_minimize: true,
+                observed_view_caption_w: 0.0,
+                observed_view_insets: Edges::ZERO,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt_ltr.frame(0.016);
+        assert_eq!(rt_ltr.active_caption_buttons_width(), expected_3btn_w);
+        assert_eq!(rt_ltr.context().caption_buttons_width(), expected_3btn_w);
+        assert_eq!(
+            rt_ltr.context().title_bar_safe_insets(),
+            Edges::ltrb(
+                0.0,
+                unbound_widgets::TITLE_BAR_FUSED_HEIGHT,
+                expected_3btn_w,
+                0.0
+            )
+        );
+        // 下一帧 ViewContext 同步收到相同安全区数值。
+        rt_ltr.invalidate();
+        let _ = rt_ltr.frame(0.016);
+        assert_eq!(rt_ltr.app().observed_view_caption_w, expected_3btn_w);
+        assert_eq!(
+            rt_ltr.app().observed_view_insets,
+            Edges::ltrb(
+                0.0,
+                unbound_widgets::TITLE_BAR_FUSED_HEIGHT,
+                expected_3btn_w,
+                0.0
+            )
+        );
+
+        // 3. 隐藏最小化按钮（仅 2 键）且切换至 RTL：宽度动态缩减，安全区自动切至左侧。
+        let expected_2btn_w = unbound_widgets::title_bar::WindowCaptionButtons::new()
+            .show_minimize(false)
+            .total_width();
+        let mut rt_rtl = AppRuntime::new(
+            SafeInsetsApp {
+                has_title_bar: true,
+                show_minimize: false,
+                observed_view_caption_w: 0.0,
+                observed_view_insets: Edges::ZERO,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        rt_rtl.context_mut().i18n.borrow_mut().set_rtl_override(Some(true));
+        let _ = rt_rtl.frame(0.016);
+        assert_eq!(rt_rtl.context().caption_buttons_width(), expected_2btn_w);
+        assert_eq!(
+            rt_rtl.context().title_bar_safe_insets(),
+            Edges::ltrb(
+                expected_2btn_w,
+                unbound_widgets::TITLE_BAR_FUSED_HEIGHT,
+                0.0,
+                0.0
+            )
+        );
+        rt_rtl.invalidate();
+        let _ = rt_rtl.frame(0.016);
+        assert_eq!(
+            rt_rtl.app().observed_view_insets,
+            Edges::ltrb(
+                expected_2btn_w,
+                unbound_widgets::TITLE_BAR_FUSED_HEIGHT,
+                0.0,
+                0.0
+            )
+        );
+    }
+
+    #[test]
+    fn multiline_text_hard_breaks_long_url_and_alert_dialog_footer_wraps_in_narrow_viewport() {
+        const URL_TEXT_KEY: u64 = 0x7E20;
+        const DIALOG_KEY: u64 = 0x7E30;
+        const SEC_BTN_KEY: u64 = 0x7E31;
+        const CANCEL_BTN_KEY: u64 = 0x7E32;
+        const CONFIRM_BTN_KEY: u64 = 0x7E33;
+        const LONG_URL: &str = "https://example.com/very/long/unbroken/resource/path/that/exceeds/container/width?token=0123456789abcdef0123456789abcdef";
+
+        struct WrapAndDialogApp;
+
+        impl Application for WrapAndDialogApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("wrap_root"), |col| {
+                    let narrow_box = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::px(180.0));
+                    col.container(ui_key!("narrow_url_box"), narrow_box, |box_ui| {
+                        box_ui.text(URL_TEXT_KEY, LONG_URL, TextStyle::sized(14.0));
+                    });
+                    col.alert_dialog(
+                        StandardAlertDialog::new(
+                            DIALOG_KEY,
+                            "Authorization Required",
+                            LONG_URL,
+                        )
+                        .secondary_action(SEC_BTN_KEY, "Inspect Source Details")
+                        .cancel_action(CANCEL_BTN_KEY, "Deny Remote Request")
+                        .confirm_action(CONFIRM_BTN_KEY, "Allow Once For Session"),
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(WrapAndDialogApp, Vec2::new(300.0, 480.0));
+        let _ = rt.frame(0.016);
+
+        // 1. 多行文本节点在 180px 容器内应对长无空格 URL 硬断行，宽度不超容器且高度大于单行。
+        let url_rect = rt
+            .widget_rect(URL_TEXT_KEY)
+            .expect("multiline URL text must be laid out");
+        assert!(
+            url_rect.width() <= 180.5,
+            "multiline text with long URL must not overflow 180px container, got {}",
+            url_rect.width()
+        );
+        assert!(
+            url_rect.height() >= 36.0,
+            "multiline text with long URL must wrap into at least 2 lines, got height {}",
+            url_rect.height()
+        );
+
+        // 2. StandardAlertDialog 底部按钮栏应启用 NodeFlags::WRAP，窄视口下按钮折行不挤压。
+        let footer_key = mix_key(DIALOG_KEY, 8);
+        let footer_node = *rt
+            .node_keys
+            .get(&footer_key)
+            .expect("alert dialog footer node must exist");
+        let footer_desc = rt.world.get(footer_node).expect("footer node data").desc;
+        assert!(
+            footer_desc.has(NodeFlags::WRAP),
+            "StandardAlertDialog footer must enable NodeFlags::WRAP"
+        );
+        let sec_rect = rt.widget_rect(SEC_BTN_KEY).expect("secondary button rect");
+        let confirm_rect = rt.widget_rect(CONFIRM_BTN_KEY).expect("confirm button rect");
+        assert!(
+            confirm_rect.origin.y > sec_rect.origin.y + 4.0,
+            "long buttons in narrow alert dialog must wrap onto a new row (sec_y={}, confirm_y={})",
+            sec_rect.origin.y,
+            confirm_rect.origin.y
         );
     }
 
