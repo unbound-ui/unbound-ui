@@ -27,6 +27,12 @@ const SECOND_PANE_KEY: u64 = collapsible_split_second_key(SPLIT_KEY);
 const FIRST_CHILD_KEY: u64 = 91_431;
 const SECOND_CHILD_KEY: u64 = 91_432;
 
+/// 模拟真实宿主帧循环：先派发 `AppEvent::Tick { dt }` 推进动效，再重建视图与布局。
+fn step_frame<A: Application>(rt: &mut AppRuntime<A>, dt: f32) {
+    let _ = rt.tick(dt);
+    let _ = rt.frame(0.0);
+}
+
 struct CollapsibleSplitTestState {
     ratio: f32,
     animator: CollapsiblePaneAnimator,
@@ -157,7 +163,7 @@ fn collapsible_split_pane_appear_collapse_push_geometry_and_zero_jump_handoff() 
     let target_extent = (1000.0 - 6.0) * 0.30;
     rt.state_mut().animator.appear();
     rt.invalidate();
-    rt.frame(0.02);
+    step_frame(&mut rt, 0.02);
 
     assert!(first_mounted.load(Ordering::Relaxed));
     assert_eq!(
@@ -202,7 +208,7 @@ fn collapsible_split_pane_appear_collapse_push_geometry_and_zero_jump_handoff() 
     );
 
     // 3. 步进至精确收敛帧（220ms 走完）：切回静态 SplitPane 零像素跳变，且下一帧严格返回 DirtyFlags::NONE。
-    rt.frame(0.25);
+    step_frame(&mut rt, 0.25);
     assert!(!rt.state().animator.is_animating());
     assert!((rt.state().animator.progress() - 1.0).abs() < 1e-6);
     assert_eq!(
@@ -218,17 +224,17 @@ fn collapsible_split_pane_appear_collapse_push_geometry_and_zero_jump_handoff() 
     assert!((second_settled.width() - (1000.0 - 6.0 - target_extent)).abs() < 0.5);
 
     // 收敛后下一帧：静息 0 唤醒。
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 
     // 4. 触发折叠（Collapse，160ms FastOutSlowIn）：收敛至 0.0 后延迟卸载第一个面板并归零唤醒。
     rt.state_mut().animator.collapse();
     rt.invalidate();
-    rt.frame(0.08);
+    step_frame(&mut rt, 0.08);
     assert!(rt.state().animator.is_animating());
     assert!(first_mounted.load(Ordering::Relaxed));
 
-    rt.frame(0.12);
+    step_frame(&mut rt, 0.12);
     assert!(!rt.state().animator.is_animating());
     assert!((rt.state().animator.progress() - 0.0).abs() < 1e-6);
     assert_eq!(
@@ -242,7 +248,7 @@ fn collapsible_split_pane_appear_collapse_push_geometry_and_zero_jump_handoff() 
     let second_after_collapse = rt.widget_rect(SECOND_PANE_KEY).expect("second full");
     assert!((second_after_collapse.width() - 1000.0).abs() < 1.0);
 
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 }
 
@@ -254,7 +260,7 @@ fn collapsible_split_pane_mid_flight_reversal_preserves_progress_and_scales_dura
 
     rt.state_mut().animator.expand();
     rt.invalidate();
-    rt.frame(0.09);
+    step_frame(&mut rt, 0.09);
     let mid = rt.state().animator.progress();
     assert!(
         mid > 0.1 && mid < 0.9,
@@ -269,11 +275,11 @@ fn collapsible_split_pane_mid_flight_reversal_preserves_progress_and_scales_dura
     assert!((rt.state().animator.duration_secs() - expected_duration).abs() < 1e-4);
 
     rt.invalidate();
-    rt.frame(expected_duration + 0.01);
+    step_frame(&mut rt, expected_duration + 0.01);
     assert!(!rt.state().animator.is_animating());
     assert!((rt.state().animator.progress() - 0.0).abs() < 1e-6);
 
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 }
 
@@ -288,7 +294,7 @@ fn collapsible_split_pane_divider_drag_preempts_animation_and_hands_off_seamless
     // 启动展开动画并步进到中途位置。
     rt.state_mut().animator.expand();
     rt.invalidate();
-    rt.frame(0.05);
+    step_frame(&mut rt, 0.05);
     assert!(rt.state().animator.is_animating());
     let moving_spacer = rt.widget_rect(SPACER_KEY).expect("moving spacer");
     let start = moving_spacer.center();
@@ -305,10 +311,10 @@ fn collapsible_split_pane_divider_drag_preempts_animation_and_hands_off_seamless
 
     rt.pointer_move(Vec2::new(start.x + 25.0, start.y));
     rt.pointer_move(Vec2::new(650.0, start.y));
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
 
     rt.pointer_up(Vec2::new(650.0, start.y), PointerButton::Left);
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
 
     let commits = commit_log.lock().expect("lock");
     assert_eq!(
@@ -332,7 +338,7 @@ fn collapsible_split_pane_reduced_motion_snaps_immediately_with_zero_idle_wakeup
 
     rt.state_mut().animator.appear();
     rt.invalidate();
-    rt.frame(0.0);
+    step_frame(&mut rt, 0.0);
 
     assert!(!rt.state().animator.is_animating());
     assert!((rt.state().animator.progress() - 1.0).abs() < 1e-6);
@@ -341,7 +347,7 @@ fn collapsible_split_pane_reduced_motion_snaps_immediately_with_zero_idle_wakeup
         DirtyFlags::PAINT | DirtyFlags::LAYOUT
     );
 
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 }
 
@@ -410,7 +416,7 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
     rt.frame(0.0);
 
     // 静息态无活跃箭头动画，返回 DirtyFlags::NONE。
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 0);
 
@@ -423,19 +429,19 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
             .toggle_expanded(1, &roots, demo_tree_children)
     );
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 1);
-    rt.frame(0.06);
+    step_frame(&mut rt, 0.06);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
     assert!(!rt.state().last_tick_dirty.contains(DirtyFlags::LAYOUT));
     let mid_angle = rt.state().tree.borrow().chevron_angle_deg(1);
     assert!(mid_angle > 0.0 && mid_angle < 90.0);
 
     // 收敛帧返回最后一次 DirtyFlags::PAINT 并清空活跃表，下一帧严格 DirtyFlags::NONE。
-    rt.frame(0.20);
+    step_frame(&mut rt, 0.20);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 0);
     assert!((rt.state().tree.borrow().chevron_angle_deg(1) - 90.0).abs() < 1e-4);
 
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 
     // 减弱动画模式：收起节点 1 在 0ms 瞬切回 0° 且下一帧严格 DirtyFlags::NONE。
@@ -446,11 +452,11 @@ fn tree_view_chevron_frame_tick_marks_paint_only_and_zero_wakeups_after_settle()
             .get_mut()
             .toggle_expanded(1, &roots, demo_tree_children)
     );
-    rt.frame(0.0);
+    step_frame(&mut rt, 0.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::PAINT);
     assert_eq!(rt.state().tree.borrow().active_chevron_animation_count(), 0);
     assert!((rt.state().tree.borrow().chevron_angle_deg(1) - 0.0).abs() < 1e-4);
 
-    rt.frame(1.0 / 60.0);
+    step_frame(&mut rt, 1.0 / 60.0);
     assert_eq!(rt.state().last_tick_dirty, DirtyFlags::NONE);
 }
