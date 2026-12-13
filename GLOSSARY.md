@@ -1440,3 +1440,13 @@ CPU 侧两级零布局快路径体系：Tier 1（`Tier1ZeroLayout`）在纯 `Dir
 **Swapchain Damage Ring（交换链每图脏区历史环）与 `render_damage`**：
 GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状态的多缓冲局部重绘机制（`SwapchainDamageRing` + `DamageRect`）。合并且通过 `PartialRedrawGuards` 全部守卫校验后的物理像素脏区 `render_damage` 经 `PushConstants::scratch_bda5`（4×`u16` 小端编码，不突破 128B 上限）传入 `cull.comp` 剔除静态图元，并配合 `LOAD_OP_LOAD` + `cmd_set_scissor` + Pass 内 `cmd_clear_attachments` 消除半透明残影，最终由 `render_into_swapchain_ring` 透传给 `present_outcome_with_damage`（可选启用 `VK_KHR_incremental_present`）；命中任一守卫（首帧、缩放、毛玻璃、3D 视口、>40% 面积等）即确定性回退全帧 `LOAD_OP_CLEAR`。
 *避免使用*：常驻额外全屏离屏颜色表面加 Blit 拷贝、扩容 `PushConstants` 超过 128B、在未渲染过的交换链图像上直接执行 `LOAD_OP_LOAD`
+
+## 通知家族与顶层 Toast 浮层（ADR-0060 / ADR-0069 / ADR-0085）
+
+**顶层 Toast 浮层通道（`OverlayKind::Toast`）**：
+`Toast` 卡片经 `OverlaySurface::toast(...)` 直接发射至 `ZBand::TopMost`、底板交由 `SurfaceChrome::overlay` 解析（含 `.with_opacity(entry.opacity())` 渐隐调制），且同一堆栈内多张不重叠卡片共享单一 `toast_split_z` 的零兼容层顶层浮层通道。
+*避免使用*：在常规流 `ZBand::Flow` 硬编码 `z = 560` 实色矩形模拟 Toast、把划词选区高亮留在底层流导致被毛玻璃遮挡
+
+**Toast 独立子控件交互态（`ToastControlStates`）**：
+将单张 Toast 卡片的交互状态解耦为 `card`、`close`、`copy`、`action` 四个正交 `ControlState` 的状态聚合结构，确保关闭按钮、复制按钮与动作按钮各自拥有独立的悬停/按下 `Subtle` 底板反馈，互不串扰。
+*避免使用*：整卡复用单一 `ControlState` 导致悬停关闭按钮时整张卡片或复制按钮同时变色
