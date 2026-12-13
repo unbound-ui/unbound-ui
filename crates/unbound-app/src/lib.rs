@@ -762,6 +762,22 @@ fn compute_rich_text_line_measure_fingerprint(
     if fp == 0 { 1 } else { fp }
 }
 
+/// 计算 [`AlertDesc`] 自动换行测量指纹（覆盖标题、正文、按钮配置与显式尺寸，确保文案或按钮变化时触发重排）。
+#[must_use]
+fn compute_alert_measure_fingerprint(desc: &unbound_widgets::AlertDesc) -> u64 {
+    use core::hash::{Hash as _, Hasher as _};
+    let mut hasher = rustc_hash::FxHasher::default();
+    0x414C_5254_u32.hash(&mut hasher);
+    desc.title.hash(&mut hasher);
+    desc.message.hash(&mut hasher);
+    desc.copyable.hash(&mut hasher);
+    desc.dismissible.hash(&mut hasher);
+    desc.rect.width().to_bits().hash(&mut hasher);
+    desc.rect.height().to_bits().hash(&mut hasher);
+    let fp = hasher.finish();
+    if fp == 0 { 1 } else { fp }
+}
+
 /// 计算支持局部缩放控件的确定性测量指纹（纳入有效缩放倍率）。
 #[must_use]
 fn compute_zoom_measure_fingerprint(effective_zoom: f32) -> u64 {
@@ -8539,6 +8555,11 @@ impl<'a> ViewBuilder<'a> {
         if let Some(zoom) = effective_zoom {
             self.world
                 .set_measure_fingerprint(node, compute_zoom_measure_fingerprint(zoom));
+        } else if let Some(alert_desc) =
+            (&widget as &dyn Any).downcast_ref::<unbound_widgets::AlertDesc>()
+        {
+            self.world
+                .set_measure_fingerprint(node, compute_alert_measure_fingerprint(alert_desc));
         }
         if let Some(select_desc) =
             (&widget as &dyn Any).downcast_ref::<unbound_widgets::SelectDesc>()
@@ -9179,10 +9200,21 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式提示横幅快捷方式。
+    /// 声明式提示横幅快捷方式（未指定固定宽度时自动撑满父容器宽度并按可用文本宽度动态折行撑高）。
     #[track_caller]
     pub fn alert(&mut self, key: u64, desc: AlertDesc) -> NodeId {
-        self.add(key, desc)
+        let mut node_desc = RawNodeDesc::container();
+        if desc.rect.width() > 0.0 {
+            node_desc = node_desc.width(Dim::px(desc.rect.width()));
+        } else {
+            node_desc = node_desc.width(Dim::percent(100.0)).flags(NodeFlags::WRAP);
+            node_desc.min_width = Dim::px(0.0);
+        }
+        if desc.rect.height() > 0.0 {
+            node_desc = node_desc.height(Dim::px(desc.rect.height()));
+        }
+        node_desc.flex_shrink = 0.0;
+        self.add_with_layout(key, node_desc, desc)
     }
 
     /// 声明式顶部全宽状态横幅快捷方式。
@@ -25058,7 +25090,17 @@ impl<A: Application> AppRuntime<A> {
             };
             for entry in &self.pending {
                 let intrinsic = match &entry.spec {
-                    WidgetSpec::UiWidget(w) => Some(w.intrinsic_size_erased(&mut text_ctx)),
+                    WidgetSpec::UiWidget(w) => {
+                        if w.as_any()
+                            .downcast_ref::<unbound_widgets::AlertDesc>()
+                            .is_some_and(|alert| alert.rect.height() <= 0.0)
+                        {
+                            // 未锁定固定高度的 Alert 交由布局求解期按父容器可用宽度动态折行测高。
+                            None
+                        } else {
+                            Some(w.intrinsic_size_erased(&mut text_ctx))
+                        }
+                    }
                     WidgetSpec::Progress { desc, .. } => Some(
                         unbound_widgets::UiWidget::intrinsic_size(desc, &mut text_ctx),
                     ),
