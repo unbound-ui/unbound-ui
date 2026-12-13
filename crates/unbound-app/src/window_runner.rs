@@ -1062,8 +1062,12 @@ impl<A: Application> WindowedRunner<A> {
             return;
         }
         let surface_ctx = self.runtime.context().surface_context();
-        let mut dirty = theme_changed || self.tray_menu_last_surface_ctx != Some(surface_ctx);
-        if theme_changed {
+        let theme_updated = theme_changed
+            || self
+                .tray_menu_last_surface_ctx
+                .is_some_and(|prev| prev.theme != surface_ctx.theme);
+        let mut dirty = theme_updated || self.tray_menu_last_surface_ctx != Some(surface_ctx);
+        if theme_updated {
             let tray_mode = crate::tray::tray_theme_mode_from_kind(surface_ctx.theme);
             if self.tray_menu_host.sync_theme(tray_mode) {
                 dirty = true;

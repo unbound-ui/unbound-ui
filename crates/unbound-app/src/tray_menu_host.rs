@@ -1000,7 +1000,8 @@ impl TrayCustomMenuHost {
             &mut text_ctx,
         );
 
-        // 解析菜单项前导图标、勾选/单选与子菜单指示器延迟图标流。
+        // 推进独立 `IconAtlas` 帧时钟并解析菜单项前导图标、勾选/单选与子菜单指示器延迟图标流。
+        icon_atlas.begin_frame(atlas_clock);
         crate::resolve_widget_output_icons(
             &mut output,
             icon_atlas,

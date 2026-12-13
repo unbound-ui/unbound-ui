@@ -5968,6 +5968,34 @@ impl<A: Application> MultiWindowCoordinator<A> {
         })
     }
 
+    /// 若自绘托盘菜单当前处于打开态且归属指定窗口，且主程序主题或表面材质上下文发生变化，则同步主题并触发重绘。
+    fn sync_open_tray_menu_appearance(&mut self, owner_id: WindowId, theme_changed: bool) {
+        if !self.tray_menu_host.is_open() || self.tray_menu_owner != Some(owner_id) {
+            return;
+        }
+        let Some(ctx) = self.registry.get(owner_id) else {
+            return;
+        };
+        let surface_ctx = ctx.runtime.context().surface_context();
+        let theme_updated = theme_changed
+            || self
+                .tray_menu_last_surface_ctx
+                .is_some_and(|prev| prev.theme != surface_ctx.theme);
+        let mut dirty = theme_updated || self.tray_menu_last_surface_ctx != Some(surface_ctx);
+        if theme_updated {
+            let tray_mode = crate::tray::tray_theme_mode_from_kind(surface_ctx.theme);
+            if self.tray_menu_host.sync_theme(tray_mode) {
+                dirty = true;
+            }
+        }
+        if dirty {
+            self.tray_menu_dirty = true;
+            if let Some(win_id) = self.tray_menu_host.prewarmed_window_id() {
+                let _ = self.pending_floating_live_syncs.entry(win_id).or_default();
+            }
+        }
+    }
+
     /// 隐藏预热托盘菜单窗并同步平台可见性与帧节拍器，确保事件循环彻底回归 0 FPS 休眠。
     fn hide_tray_menu_window(&mut self, state: &mut PlatformState, window: &NativeWindow) {
         window.set_visible(false);
@@ -6818,6 +6846,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut geometry_changed = false;
         let mut visibility_changed: Option<bool> = None;
         let mut force_close_self = false;
+        let mut tray_appearance_sync: Option<bool> = None;
         match event {
             PlatformEvent::Resized(_) => {
                 if window.is_minimized() {
@@ -6984,6 +7013,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     });
                 }
                 ctx.sync_appearance(window);
+                tray_appearance_sync = Some(true);
             }
             PlatformEvent::SystemAccentChanged { color } => {
                 let accent =
@@ -6991,11 +7021,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let _ = ctx.runtime.notify_system_accent_changed(accent);
                 ctx.sync_appearance(window);
                 window.request_redraw();
+                tray_appearance_sync = Some(true);
             }
             PlatformEvent::TransparencyChanged { enabled } => {
                 let _ = ctx.runtime.notify_system_transparency_changed(enabled);
                 ctx.sync_appearance(window);
                 window.request_redraw();
+                tray_appearance_sync = Some(false);
             }
             PlatformEvent::WallpaperChanged => {
                 let _ = ctx.runtime.notify_system_wallpaper_changed();
@@ -7017,6 +7049,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let _ = ctx.runtime.notify_high_contrast_changed(enabled);
                 ctx.sync_appearance(window);
                 window.request_redraw();
+                tray_appearance_sync = Some(true);
             }
             PlatformEvent::FileHover(ev) => {
                 if self.drag_arbitrator.allows_file_drop_zone() {
@@ -7162,6 +7195,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
         }
         let mut dirty = ctx.runtime.dirty() != crate::DirtyFlags::NONE;
+        if let Some(theme_changed) = tray_appearance_sync {
+            self.sync_open_tray_menu_appearance(id, theme_changed);
+        }
         if let Some(focused) = focused_event {
             if !self.is_window_no_activate(id) {
                 if focused {
@@ -7553,22 +7589,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         };
         let theme_changed = ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
-        if self.tray_menu_host.is_open() && self.tray_menu_owner == Some(id) {
-            let surface_ctx = ctx.runtime.context().surface_context();
-            let mut dirty = theme_changed || self.tray_menu_last_surface_ctx != Some(surface_ctx);
-            if theme_changed {
-                let tray_mode = crate::tray::tray_theme_mode_from_kind(surface_ctx.theme);
-                if self.tray_menu_host.sync_theme(tray_mode) {
-                    dirty = true;
-                }
-            }
-            if dirty {
-                self.tray_menu_dirty = true;
-                if let Some(win_id) = self.tray_menu_host.prewarmed_window_id() {
-                    let _ = self.pending_floating_live_syncs.entry(win_id).or_default();
-                }
-            }
-        }
+        self.sync_open_tray_menu_appearance(id, theme_changed);
+        let Some(ctx) = self.registry.get_mut(id) else {
+            return Flow::Continue;
+        };
 
         let mut device_lost = false;
         let mut wait_failed = false;
