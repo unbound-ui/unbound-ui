@@ -3210,7 +3210,14 @@ pub fn emit_navigation_view(
     out.a11y = Some(root_a11y);
     out.focusable = !disabled;
     out.text_input_mode = if !disabled && state.search_focused {
-        unbound_input::TextInputMode::active(true)
+        let sr = layout.search_rect.unwrap_or(desc.rect);
+        let cursor_area = [
+            sr.origin.x + 8.0,
+            sr.origin.y + 4.0,
+            2.0,
+            (sr.height() - 8.0).max(12.0),
+        ];
+        unbound_input::TextInputMode::active_with_cursor_area(true, cursor_area)
     } else {
         unbound_input::TextInputMode::None
     };
@@ -3223,7 +3230,10 @@ pub fn emit_navigation_view(
     };
     let nav_scope = unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
         .with_navigation(unbound_input::TabNavigationMode::Once)
-        .with_roving(unbound_input::RovingPolicy::linear(focus_orientation, true))
+        .with_roving(
+            unbound_input::RovingPolicy::linear(focus_orientation, true)
+                .with_activation(unbound_input::RovingActivation::ManualActivate),
+        )
         .with_self_focusable(true)
         .with_landmark(true)
         .with_enabled(!disabled);
@@ -3256,7 +3266,8 @@ pub fn emit_navigation_view(
                 let item_key = navigation_view_row_node(node, item_id);
                 o.push_focus_node(
                     unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
-                        .with_enabled(!disabled && row.is_enabled()),
+                        .with_enabled(!disabled && row.is_enabled())
+                        .with_activation(unbound_input::ActivationPolicy::Button),
                 );
             }
         }

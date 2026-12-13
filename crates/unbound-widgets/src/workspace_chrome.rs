@@ -2607,7 +2607,14 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         for key in focus_order {
             let mut focus_node = FocusNode::new(FocusId::new(key));
             if key == input_key {
-                focus_node = focus_node.with_text_input(TextInputMode::active(true));
+                let cursor_area = [
+                    geom.input_rect.origin.x + 8.0,
+                    geom.input_rect.origin.y + 4.0,
+                    2.0,
+                    (geom.input_rect.size.y - 8.0).max(12.0),
+                ];
+                focus_node = focus_node
+                    .with_text_input(TextInputMode::active_with_cursor_area(true, cursor_area));
             }
             overlay.push_focus_node(focus_node);
         }

@@ -36,6 +36,27 @@ impl CollapsibleState {
         self.open = !self.open;
     }
 
+    /// 归约折叠面板标题键盘操作：`Enter`/`Space`（无修饰键）切换展开并产出 `WidgetIntent::Expanded`。
+    #[must_use]
+    pub fn handle_key(
+        &mut self,
+        chord: &unbound_input::KeyChord,
+    ) -> crate::ergonomics::WidgetReduceOutcome {
+        if chord.modifiers.ctrl || chord.modifiers.alt || chord.modifiers.meta {
+            return crate::ergonomics::WidgetReduceOutcome::ignored();
+        }
+        match chord.key {
+            unbound_input::KeyName::Named("Enter" | "Space")
+            | unbound_input::KeyName::Char(' ') => {
+                self.toggle();
+                crate::ergonomics::WidgetReduceOutcome::with_intent(
+                    crate::ergonomics::WidgetIntent::Expanded(self.open),
+                )
+            }
+            _ => crate::ergonomics::WidgetReduceOutcome::ignored(),
+        }
+    }
+
     /// 朝目标状态 `open` 步进动画。
     pub fn tick(&mut self, dt: f32) -> bool {
         let target = if self.open { 1.0 } else { 0.0 };
@@ -204,7 +225,7 @@ pub fn emit_collapsible(
         .disabled(state.disabled);
     a11y.expanded = Some(desc.open);
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -212,5 +233,12 @@ pub fn emit_collapsible(
         focusable: !state.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if !state.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }

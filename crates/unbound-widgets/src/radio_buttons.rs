@@ -6,8 +6,8 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{
-    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
-    ScopeId, Shape, TabNavigationMode,
+    ActivationPolicy, CursorKind, FocusId, FocusNode, FocusScope, HitRegion, KeyChord, KeyName,
+    RovingActivation, RovingOrientation, RovingPolicy, ScopeId, Shape, TabNavigationMode,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -296,13 +296,17 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
     };
     let scope = FocusScope::new(ScopeId::from_raw(node))
         .with_navigation(TabNavigationMode::Once)
-        .with_roving(RovingPolicy::linear(RovingOrientation::Both, true))
+        .with_roving(
+            RovingPolicy::linear(RovingOrientation::Both, true)
+                .with_activation(RovingActivation::FollowFocus),
+        )
         .with_enabled(!disabled);
     out.with_focus_scope(scope, |o| {
         for idx in 0..desc.items.len() {
             o.push_focus_node(
                 FocusNode::new(FocusId::new(radio_button_item_node(node, idx)))
-                    .with_enabled(!disabled),
+                    .with_enabled(!disabled)
+                    .with_activation(ActivationPolicy::Button),
             );
         }
     });
@@ -313,6 +317,35 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
 #[must_use]
 pub const fn radio_button_item_node(node: u64, index: usize) -> u64 {
     node ^ (0x5241_4449_4F00 ^ (index as u64))
+}
+
+/// 归约单选组方向键与 `Home`/`End` 导航（遵循 `FollowFocus`：移焦即同步产出 `SelectIndex` 意图）。
+#[must_use]
+pub fn reduce_radio_buttons_key(
+    desc: &RadioButtonsDesc,
+    selected: &mut usize,
+    chord: &KeyChord,
+) -> crate::ergonomics::WidgetReduceOutcome {
+    if desc.disabled || desc.items.is_empty() {
+        return crate::ergonomics::WidgetReduceOutcome::ignored();
+    }
+    if chord.modifiers.ctrl || chord.modifiers.alt || chord.modifiers.meta {
+        return crate::ergonomics::WidgetReduceOutcome::ignored();
+    }
+    let count = desc.items.len();
+    let current = (*selected).min(count - 1);
+    let next = match chord.key {
+        KeyName::Named("ArrowDown" | "ArrowRight") => (current + 1) % count,
+        KeyName::Named("ArrowUp" | "ArrowLeft") => (current + count - 1) % count,
+        KeyName::Named("Home") => 0,
+        KeyName::Named("End") => count - 1,
+        KeyName::Named("Space") | KeyName::Char(' ') => current,
+        _ => return crate::ergonomics::WidgetReduceOutcome::ignored(),
+    };
+    *selected = next;
+    crate::ergonomics::WidgetReduceOutcome::with_intent(
+        crate::ergonomics::WidgetIntent::SelectIndex(next),
+    )
 }
 
 #[cfg(test)]

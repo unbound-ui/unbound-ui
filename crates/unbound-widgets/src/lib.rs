@@ -1178,7 +1178,8 @@ pub use containers::{
     WrapDesc, emit_border, emit_card, emit_stack,
 };
 pub use context_menu::{
-    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService, ContextMenuState,
+    ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuKeyAction, ContextMenuService,
+    ContextMenuState,
     MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock, MenuHorizontalDirection,
     MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken, compose_contributions,
 };
@@ -5117,6 +5118,9 @@ impl<D: WidgetDesc> WidgetHarness<D> {
 pub use tree_search_filter::{
     TreeFilterMode, TreeFilterSnapshot, TreeNodeMatch, TreeNodeMatchKind, TreeSearchFilter,
 };
+
+#[cfg(test)]
+mod keyboard_semantics_tests;
 
 #[cfg(test)]
 mod tests {

@@ -948,7 +948,7 @@ pub fn emit_settings_card(
         a11y.actions = A11yActions::from_iter([A11yAction::Click, A11yAction::Focus]);
     }
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
@@ -958,7 +958,14 @@ pub fn emit_settings_card(
         focus_visual,
         ..Default::default()
     }
-    .with_surface(chrome)
+    .with_surface(chrome);
+    if desc.is_click_enabled && !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
+    }
+    out
 }
 
 /// 整形文本并直接发射 `SettingsCard` 输出。
@@ -1065,22 +1072,15 @@ impl UiWidget for SettingsCardDesc {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            if self.disabled || !self.is_click_enabled {
-                return WidgetReduceOutcome::ignored();
-            }
-            match event {
-                WidgetInputEvent::PointerDown { .. } => {
-                    state.activate();
-                    true
-                }
-                WidgetInputEvent::KeyDown(chord) => {
-                    state.handle_key(chord.key, self.is_click_enabled, false)
-                }
-                _ => false,
-            }
-        };
-        WidgetReduceOutcome::from_consumed(consumed)
+        if self.disabled || !self.is_click_enabled {
+            return WidgetReduceOutcome::ignored();
+        }
+        // 键盘 `Enter`/`Space` 统一交由 `ActivationPolicy::Button` 驱动，避免双触发。
+        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
+            state.activate();
+            return WidgetReduceOutcome::consumed();
+        }
+        WidgetReduceOutcome::ignored()
     }
 
     fn emit_laid_out(

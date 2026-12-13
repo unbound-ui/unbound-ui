@@ -250,6 +250,12 @@ pub fn emit_toggle_button_with_glyphs(
     a11y.selected = is_checked;
     out.a11y = Some(a11y);
     out.focusable = !disabled;
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
+    }
     out
 }
 

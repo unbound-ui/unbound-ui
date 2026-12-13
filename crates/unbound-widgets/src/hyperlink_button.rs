@@ -6,7 +6,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
+use unbound_input::{ActivationPolicy, CursorKind, FocusId, FocusNode, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -153,7 +153,7 @@ pub fn emit_hyperlink_button(
         a11y = a11y.with_value(uri);
     }
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
@@ -161,7 +161,13 @@ pub fn emit_hyperlink_button(
         focusable: !disabled,
         focus_visual,
         ..Default::default()
+    };
+    if !disabled {
+        out.push_focus_node(
+            FocusNode::new(FocusId::new(node)).with_activation(ActivationPolicy::Link),
+        );
     }
+    out
 }
 
 impl UiWidget for HyperlinkButtonDesc {
@@ -181,16 +187,8 @@ impl UiWidget for HyperlinkButtonDesc {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            match event {
-                WidgetInputEvent::PointerDown { .. } => true,
-                WidgetInputEvent::KeyDown(chord) => {
-                    matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"))
-                }
-                _ => false,
-            }
-        };
-        WidgetReduceOutcome::from_consumed(consumed)
+        // 键盘激活统一交由 `ActivationPolicy::Link`（仅 `Enter` 激活、放行 `Space`），避免双触发。
+        WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }))
     }
 
     fn emit_laid_out(

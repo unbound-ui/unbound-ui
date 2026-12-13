@@ -408,7 +408,7 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
     a11y.selected = active_selected;
     a11y.disabled = control.disabled;
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         icons,
         hit: (!control.disabled).then(|| {
@@ -419,7 +419,14 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
         focusable: !control.disabled,
         focus_visual,
         ..Default::default()
+    };
+    if !control.disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Button),
+        );
     }
+    out
 }
 
 impl UiWidget for IconButtonDesc {

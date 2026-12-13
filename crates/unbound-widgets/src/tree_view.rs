@@ -1189,6 +1189,59 @@ impl TreeViewState {
         false
     }
 
+    /// 将焦点移至树形视图首行并确保可见。
+    pub fn focus_first(&mut self) -> bool {
+        let Some(first) = self.order.first().copied() else {
+            return false;
+        };
+        self.select(first.id, false);
+        self.reveal(0);
+        true
+    }
+
+    /// 将焦点移至树形视图末行并确保可见。
+    pub fn focus_last(&mut self) -> bool {
+        let Some(last) = self.order.last().copied() else {
+            return false;
+        };
+        let last_index = self.order.len() - 1;
+        self.select(last.id, false);
+        self.reveal(last_index);
+        true
+    }
+
+    /// 统一处理树形视图键盘导航与激活（`Up`/`Down`/`Home`/`End`/`Right`/`Left`/`Enter`/`Space`）。
+    pub fn handle_key<F>(
+        &mut self,
+        chord: &unbound_input::KeyChord,
+        roots: &[TreeRow],
+        children_of: F,
+    ) -> bool
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        if self.renaming.is_some() || chord.ctrl || chord.alt || chord.meta {
+            return false;
+        }
+        match chord.key {
+            unbound_input::KeyName::Named("ArrowDown") => self.focus_step(1),
+            unbound_input::KeyName::Named("ArrowUp") => self.focus_step(-1),
+            unbound_input::KeyName::Named("Home") => self.focus_first(),
+            unbound_input::KeyName::Named("End") => self.focus_last(),
+            unbound_input::KeyName::Named("ArrowRight") => {
+                self.expand_or_first_child(roots, children_of)
+            }
+            unbound_input::KeyName::Named("ArrowLeft") => {
+                self.focus_parent_or_collapse(roots, children_of)
+            }
+            unbound_input::KeyName::Named("Enter" | "Space")
+            | unbound_input::KeyName::Char(' ') => {
+                self.focused.is_some_and(|id| self.activate(id))
+            }
+            _ => false,
+        }
+    }
+
     /// 开始内联重命名。
     pub fn begin_rename(&mut self, id: u64, current: impl Into<String>) -> bool {
         if self.row(id).is_none() {

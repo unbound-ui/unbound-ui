@@ -290,10 +290,16 @@ impl AlertDialogState {
     }
 
     /// 处理单个按键。
+    ///
+    /// 已废弃无条件将 `Enter` 映射为 `Confirmed` 的不安全语义：`Enter` 现返回
+    /// [`AlertDialogOutcome::Ignored`]，统一交由运行时 `DefaultActionPolicy` 安全裁决。
+    #[deprecated(
+        note = "Unconditional Enter confirmation is unsafe; defer Enter to runtime DefaultActionPolicy."
+    )]
     pub fn handle_key(&mut self, key: AlertDialogKey) -> AlertDialogOutcome {
         match key {
             AlertDialogKey::Escape => AlertDialogOutcome::Cancelled,
-            AlertDialogKey::Enter => AlertDialogOutcome::Confirmed,
+            AlertDialogKey::Enter => AlertDialogOutcome::Ignored,
             AlertDialogKey::Tab | AlertDialogKey::ShiftTab => {
                 self.focus = match self.focus {
                     AlertFocus::Cancel => AlertFocus::Confirm,
@@ -445,13 +451,21 @@ pub fn emit_alert_dialog(
             cancel_key,
             actions[0].clone(),
             A11yNode::new(Role::Button, desc.cancel_label.clone(), layout.cancel).clickable(),
-            true,
+            false,
+        );
+        raw_output.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(cancel_key))
+                .with_activation(unbound_input::ActivationPolicy::Button),
         );
         raw_output.with_sub_control(
             confirm_key,
             actions[1].clone(),
             A11yNode::new(Role::Button, desc.confirm_label.clone(), layout.confirm).clickable(),
-            true,
+            false,
+        );
+        raw_output.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(confirm_key))
+                .with_activation(unbound_input::ActivationPolicy::Button),
         );
     }
     let effective_override = desc.surface_override.or_else(|| {
@@ -510,19 +524,22 @@ mod tests {
     }
 
     #[test]
-    fn enter_and_escape_report_the_two_outcomes() {
+    #[expect(deprecated)]
+    fn enter_is_ignored_for_runtime_default_action_policy_and_escape_cancels() {
         let mut state = AlertDialogState::new(&desc());
         assert_eq!(
             state.handle_key(AlertDialogKey::Escape),
             AlertDialogOutcome::Cancelled
         );
+        // `Enter` 不再无条件返回 `Confirmed`，由运行时 `DefaultActionPolicy` 统一安全裁决。
         assert_eq!(
             state.handle_key(AlertDialogKey::Enter),
-            AlertDialogOutcome::Confirmed
+            AlertDialogOutcome::Ignored
         );
     }
 
     #[test]
+    #[expect(deprecated)]
     fn tab_moves_between_the_two_actions() {
         let mut state = AlertDialogState::new(&desc());
         assert_eq!(

@@ -1852,12 +1852,15 @@ pub fn emit_tabs_add_dropdown(
     }
 }
 
-/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环 `ManualActivate` 漫游）。
 #[must_use]
 pub const fn tabs_focus_scope(node: u64) -> FocusScope {
     FocusScope::new(ScopeId::from_raw(node))
         .with_navigation(TabNavigationMode::Once)
-        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+        .with_roving(
+            RovingPolicy::linear(RovingOrientation::Horizontal, true)
+                .with_activation(unbound_input::RovingActivation::ManualActivate),
+        )
 }
 
 /// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏（支持 `+ | v` 独立下拉按钮态）。
@@ -1916,7 +1919,13 @@ pub fn emit_tabs_with_split_add_control_states(
         if let (Some(mut hit), Some(a11y)) = (tab_out.hit.clone(), tab_out.a11y.clone()) {
             hit.node = item_key;
             hit.z = base_z;
-            out.with_sub_control(item_key, hit, a11y, tab_out.focusable);
+            out.with_sub_control(item_key, hit, a11y, false);
+            if tab_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(item_key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
         }
         out.append_child_primitives(tab_out);
 
@@ -1928,7 +1937,13 @@ pub fn emit_tabs_with_split_add_control_states(
                 (close_out.hit.clone(), close_out.a11y.clone())
             {
                 close_hit.z = close_hit_z;
-                out.with_sub_control(close_key, close_hit, close_a11y, close_out.focusable);
+                out.with_sub_control(close_key, close_hit, close_a11y, false);
+                if close_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(close_key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
             }
             out.append_child_primitives(close_out);
         }
@@ -1942,7 +1957,13 @@ pub fn emit_tabs_with_split_add_control_states(
         let add_out = emit_tabs_add_scrolled(add_key, desc, st.scroll_x, add_control, tokens);
         if let (Some(mut add_hit), Some(add_a11y)) = (add_out.hit.clone(), add_out.a11y.clone()) {
             add_hit.z = base_z;
-            out.with_sub_control(add_key, add_hit, add_a11y, add_out.focusable);
+            out.with_sub_control(add_key, add_hit, add_a11y, false);
+            if add_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(add_key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
         }
         out.append_child_primitives(add_out);
 
@@ -1962,12 +1983,13 @@ pub fn emit_tabs_with_split_add_control_states(
                 (dropdown_out.hit.clone(), dropdown_out.a11y.clone())
             {
                 dropdown_hit.z = base_z;
-                out.with_sub_control(
-                    dropdown_key,
-                    dropdown_hit,
-                    dropdown_a11y,
-                    dropdown_out.focusable,
-                );
+                out.with_sub_control(dropdown_key, dropdown_hit, dropdown_a11y, false);
+                if dropdown_out.focusable {
+                    out.push_focus_node(
+                        unbound_input::FocusNode::new(unbound_input::FocusId::new(dropdown_key))
+                            .with_activation(unbound_input::ActivationPolicy::Button),
+                    );
+                }
             }
             out.append_child_primitives(dropdown_out);
         }

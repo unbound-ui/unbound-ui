@@ -21,7 +21,7 @@ use unbound_theme::typography::{font_size, geometry, weight};
 
 use crate::primitive::{glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
-use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
+use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, WidgetOutput};
 
 /// Pivot 高度。对齐 WinUI `PivotHeaderItem` 的 `Height = 48`。
 pub const PIVOT_HEIGHT: f32 = 48.0;
@@ -328,42 +328,48 @@ impl UiWidget for PivotDesc {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            match event {
-                WidgetInputEvent::PointerDown { pos, .. } => {
-                    let mut laid = self.clone();
-                    laid.rect = rect;
-                    for index in 0..laid.items.len() {
-                        if laid.item_rect(index).contains_point(*pos) {
-                            if state.selected != index {
-                                state.selected = index;
-                                return WidgetReduceOutcome::consumed();
-                            }
-                            return WidgetReduceOutcome::ignored();
+        match event {
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                let mut laid = self.clone();
+                laid.rect = rect;
+                for index in 0..laid.items.len() {
+                    if laid.item_rect(index).contains_point(*pos) {
+                        if state.selected != index {
+                            state.selected = index;
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(
+                                index,
+                            ));
                         }
-                    }
-                    false
-                }
-                WidgetInputEvent::KeyDown(chord) => {
-                    let last = self.items.len().saturating_sub(1);
-                    let next = match chord.key {
-                        KeyName::Named("ArrowLeft" | "ArrowUp") => state.selected.saturating_sub(1),
-                        KeyName::Named("ArrowRight" | "ArrowDown") => (state.selected + 1).min(last),
-                        KeyName::Named("Home") => 0,
-                        KeyName::Named("End") => last,
-                        _ => return WidgetReduceOutcome::ignored(),
-                    };
-                    if next != state.selected {
-                        state.selected = next;
-                        true
-                    } else {
-                        false
+                        return WidgetReduceOutcome::ignored();
                     }
                 }
-                _ => false,
+                WidgetReduceOutcome::ignored()
             }
-        };
-        WidgetReduceOutcome::from_consumed(consumed)
+            WidgetInputEvent::KeyDown(chord) => {
+                if self.items.is_empty()
+                    || chord.modifiers.ctrl
+                    || chord.modifiers.alt
+                    || chord.modifiers.meta
+                {
+                    return WidgetReduceOutcome::ignored();
+                }
+                let last = self.items.len().saturating_sub(1);
+                let next = match chord.key {
+                    KeyName::Named("ArrowLeft" | "ArrowUp") => state.selected.saturating_sub(1),
+                    KeyName::Named("ArrowRight" | "ArrowDown") => (state.selected + 1).min(last),
+                    KeyName::Named("Home") => 0,
+                    KeyName::Named("End") => last,
+                    _ => return WidgetReduceOutcome::ignored(),
+                };
+                if next != state.selected {
+                    state.selected = next;
+                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
     }
 
     fn emit_laid_out(

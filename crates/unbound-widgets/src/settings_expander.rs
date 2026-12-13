@@ -15,7 +15,8 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::ergonomics::{
-    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome,
 };
 use crate::primitive::{glyphs as emit_glyphs, instance, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
@@ -972,6 +973,12 @@ pub fn shape_and_emit_settings_expander(
     if let Some(chrome) = items_chrome {
         out = out.with_surface(chrome);
     }
+    if !disabled {
+        out.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Custom),
+        );
+    }
     out
 }
 
@@ -1024,28 +1031,38 @@ impl UiWidget for SettingsExpanderDesc {
         state: &mut Self::State,
         rect: Rect,
         event: &WidgetInputEvent,
-        _ctx: &WidgetReduceCtx,
+        ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        let consumed = {
-            if self.disabled {
-                return WidgetReduceOutcome::ignored();
+        if self.disabled {
+            return WidgetReduceOutcome::ignored();
+        }
+        let header_rect = Rect::new(
+            rect.origin.x,
+            rect.origin.y,
+            rect.width(),
+            self.header_height(),
+        );
+        match event {
+            WidgetInputEvent::PointerDown { pos, .. } if header_rect.contains_point(*pos) => {
+                state.toggle();
+                WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.expanded))
             }
-            let header_rect = Rect::new(
-                rect.origin.x,
-                rect.origin.y,
-                rect.width(),
-                self.header_height(),
-            );
-            match event {
-                WidgetInputEvent::PointerDown { pos, .. } if header_rect.contains_point(*pos) => {
-                    state.toggle();
-                    true
+            WidgetInputEvent::KeyDown(chord) => {
+                if ctx.is_key_repeat
+                    || chord.modifiers.ctrl
+                    || chord.modifiers.alt
+                    || chord.modifiers.meta
+                {
+                    return WidgetReduceOutcome::ignored();
                 }
-                WidgetInputEvent::KeyDown(chord) => state.handle_key(chord.key, false),
-                _ => false,
+                if state.handle_key(chord.key, false) {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(state.expanded))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
             }
-        };
-        WidgetReduceOutcome::from_consumed(consumed)
+            _ => WidgetReduceOutcome::ignored(),
+        }
     }
 
     fn emit_laid_out(
