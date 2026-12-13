@@ -207,6 +207,8 @@ pub struct DevToolsStrings {
     pub menu_select_parent: &'static str,
     /// 右键菜单：切换盒模型高亮。
     pub menu_toggle_box_model: &'static str,
+    /// 右键菜单：切换 3D 爆炸视图。
+    pub menu_toggle_exploded_view: &'static str,
     /// 右键菜单：按标签过滤。
     pub menu_filter_by_tag: &'static str,
     /// 右键菜单：复制选中文本。
@@ -353,6 +355,8 @@ pub struct DevToolsStrings {
     pub perf_jump_element: &'static str,
     /// 工具提示：拾取页面元素。
     pub tooltip_pick: &'static str,
+    /// 工具提示：切换 3D 爆炸视图。
+    pub tooltip_exploded_view: &'static str,
     /// 工具提示：切换盒模型叠层。
     pub tooltip_box_model: &'static str,
     /// 工具提示：切换几何体检。
@@ -747,6 +751,7 @@ impl DevToolsStrings {
         menu_copy_display_name: "Copy Display Name",
         menu_select_parent: "Select Parent",
         menu_toggle_box_model: "Toggle Box Model",
+        menu_toggle_exploded_view: "Toggle 3D Exploded View (Ctrl+Shift+E)",
         menu_filter_by_tag: "Filter by Tag",
         menu_copy_selection: "Copy Selection",
         menu_copy_tab_summary: "Copy Tab Summary",
@@ -820,6 +825,7 @@ impl DevToolsStrings {
         perf_culled: "Culled",
         perf_jump_element: "Inspect",
         tooltip_pick: "Pick element (Ctrl+Shift+C)",
+        tooltip_exploded_view: "Toggle 3D exploded view (Ctrl+Shift+E)",
         tooltip_box_model: "Toggle box model overlay",
         tooltip_health: "Toggle layout health audit",
         tooltip_dock: "Dock side",
@@ -1060,6 +1066,7 @@ impl DevToolsStrings {
         menu_copy_display_name: "复制显示名称",
         menu_select_parent: "选中父节点",
         menu_toggle_box_model: "切换盒模型高亮",
+        menu_toggle_exploded_view: "切换 3D 爆炸视图 (Ctrl+Shift+E)",
         menu_filter_by_tag: "按标签过滤",
         menu_copy_selection: "复制选中文本",
         menu_copy_tab_summary: "复制当前页签摘要",
@@ -1133,6 +1140,7 @@ impl DevToolsStrings {
         perf_culled: "已剔除",
         perf_jump_element: "定位元素",
         tooltip_pick: "拾取元素 (Ctrl+Shift+C)",
+        tooltip_exploded_view: "切换 3D 爆炸视图 (Ctrl+Shift+E)",
         tooltip_box_model: "切换盒模型叠层",
         tooltip_health: "切换几何体检",
         tooltip_dock: "停靠位置",
