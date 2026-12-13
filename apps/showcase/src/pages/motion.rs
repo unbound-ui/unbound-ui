@@ -1251,7 +1251,7 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
                     TreeRowIcon::fluent(FluentIcon::Folder)
                 }
             } else {
-                TreeRowIcon::fluent(FluentIcon::Document)
+                TreeRowIcon::fluent(FluentIcon::Documents)
             };
             let row_out = emit_tree_row_with_options(
                 &tree_desc,

@@ -4003,6 +4003,31 @@ pub fn reduce_showcase_component(
     }
 }
 
+/// 可折叠分栏演示树视图的顶层分支节点。
+pub fn collapsible_demo_tree_roots() -> Vec<unbound_world::virtualize::TreeRow> {
+    use unbound_world::virtualize::TreeRow;
+    vec![
+        TreeRow::new(1, 0, true),
+        TreeRow::new(5, 0, true),
+        TreeRow::new(8, 0, true),
+    ]
+}
+
+/// 可折叠分栏演示树视图的子节点查询函数。
+pub fn collapsible_demo_tree_children(id: u64) -> Vec<unbound_world::virtualize::TreeRow> {
+    use unbound_world::virtualize::TreeRow;
+    match id {
+        1 => vec![
+            TreeRow::new(2, 1, false),
+            TreeRow::new(3, 1, false),
+            TreeRow::new(4, 1, false),
+        ],
+        5 => vec![TreeRow::new(6, 1, false), TreeRow::new(7, 1, false)],
+        8 => vec![TreeRow::new(9, 1, false), TreeRow::new(10, 1, false)],
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod search_tests {
     use super::*;
@@ -4125,30 +4150,5 @@ mod search_tests {
         state.search.inner.push_history("Buttons", "Buttons");
         state.search.inner.clear_history();
         assert!(state.search.inner.history.is_empty());
-    }
-}
-
-/// 可折叠分栏演示树视图的顶层分支节点。
-pub fn collapsible_demo_tree_roots() -> Vec<unbound_world::virtualize::TreeRow> {
-    use unbound_world::virtualize::TreeRow;
-    vec![
-        TreeRow::new(1, 0, true),
-        TreeRow::new(5, 0, true),
-        TreeRow::new(8, 0, true),
-    ]
-}
-
-/// 可折叠分栏演示树视图的子节点查询函数。
-pub fn collapsible_demo_tree_children(id: u64) -> Vec<unbound_world::virtualize::TreeRow> {
-    use unbound_world::virtualize::TreeRow;
-    match id {
-        1 => vec![
-            TreeRow::new(2, 1, false),
-            TreeRow::new(3, 1, false),
-            TreeRow::new(4, 1, false),
-        ],
-        5 => vec![TreeRow::new(6, 1, false), TreeRow::new(7, 1, false)],
-        8 => vec![TreeRow::new(9, 1, false), TreeRow::new(10, 1, false)],
-        _ => Vec::new(),
     }
 }

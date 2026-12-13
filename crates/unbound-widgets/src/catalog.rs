@@ -2207,13 +2207,24 @@ where
                 Token::SURFACE,
                 Token::SURFACE_SUNKEN,
             );
-            let splitter = crate::split_pane::emit_split_pane(
-                node,
-                &desc,
-                &split_state,
-                state,
-                SplitPaneTokens::standard(),
-            );
+            let splitter = if variant_idx % 2 == 1 {
+                crate::split_pane::emit_split_pane_with_gutter(
+                    node,
+                    &desc,
+                    &split_state,
+                    state,
+                    SplitPaneTokens::standard(),
+                    None,
+                )
+            } else {
+                crate::split_pane::emit_split_pane(
+                    node,
+                    &desc,
+                    &split_state,
+                    state,
+                    SplitPaneTokens::standard(),
+                )
+            };
             merge_output(&mut out, splitter);
             let g_left = shape("Left Pane", Vec2::new(o.x + 12.0, o.y + 12.0), 12.0);
             let g_right = shape(
