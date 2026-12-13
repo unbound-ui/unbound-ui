@@ -1685,7 +1685,7 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
 }
 
 #[test]
-fn settings_sidebar_aligns_win11_40px_pitch_and_16px_header_inset() {
+fn settings_sidebar_aligns_win11_40px_pitch_and_12px_symmetric_inset() {
     use super::NoopSettingsHooks;
     use super::view::{
         SETTINGS_SEARCH_INPUT_KEY, SettingsViewConfig, encode_action_key, render_settings_view,
@@ -1743,24 +1743,31 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_16px_header_inset() {
         .widget_rect(encode_action_key(0x0001, 1))
         .expect("second nav item must render");
 
-    // 标题与搜索框相对导航项左缘额外内缩 12px（与导航项内图标左缘严格对齐，含侧栏 1px 边框 + 4px 内边距）。
+    // 侧栏统一使用 SETTINGS_SIDEBAR_PADDING_X = 12px 左右对称内边距（加 1px 边框 = 13px），
+    // 标题、搜索框与导航选中胶囊左右边缘严格齐平。
+    let expected_inset = 1.0 + unbound_theme::typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
     assert!(
-        (nav0.origin.x - (sidebar_rect.origin.x + 5.0)).abs() < 1.0,
-        "nav item x ({}) should be sidebar.x ({}) + 5.0 (1px border + 4px padding)",
+        (nav0.origin.x - (sidebar_rect.origin.x + expected_inset)).abs() < 1.0,
+        "nav item x ({}) should be sidebar.x ({}) + {expected_inset} (1px border + 12px padding)",
         nav0.origin.x,
         sidebar_rect.origin.x
     );
+    let right_inset = sidebar_rect.max().x - nav0.max().x;
     assert!(
-        (title_rect.origin.x - (nav0.origin.x + 12.0)).abs() < 1.0,
-        "sidebar title x ({}) should align with nav icon left edge ({})",
-        title_rect.origin.x,
-        nav0.origin.x + 12.0
+        (right_inset - expected_inset).abs() < 1.0,
+        "nav item right inset ({right_inset}) should be symmetric with left inset ({expected_inset})"
     );
     assert!(
-        (search_rect.origin.x - (nav0.origin.x + 12.0)).abs() < 1.0,
-        "sidebar search x ({}) should align with nav icon left edge ({})",
+        (title_rect.origin.x - nav0.origin.x).abs() < 1.0,
+        "sidebar title x ({}) should align with nav capsule left edge ({})",
+        title_rect.origin.x,
+        nav0.origin.x
+    );
+    assert!(
+        (search_rect.origin.x - nav0.origin.x).abs() < 1.0,
+        "sidebar search x ({}) should align with nav capsule left edge ({})",
         search_rect.origin.x,
-        nav0.origin.x + 12.0
+        nav0.origin.x
     );
     assert!(
         ((nav1.origin.y - nav0.origin.y) - 40.0).abs() < 1.0,

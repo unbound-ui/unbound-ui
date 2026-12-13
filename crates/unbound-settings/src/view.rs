@@ -1792,11 +1792,12 @@ fn render_sidebar(
     strings: &SettingsStrings,
 ) {
     let sidebar_key = mix_key(root_key, 0x51de_ba20);
+    let sidebar_pad_x = typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
     let mut sidebar_desc = RawNodeDesc::container()
         .column()
         .width(Dim::percent(100.0))
         .height(Dim::percent(100.0))
-        .padding(Edges::ltrb(4.0, 16.0, 4.0, 16.0))
+        .padding(Edges::ltrb(sidebar_pad_x, 16.0, sidebar_pad_x, 16.0))
         .gap(10.0)
         .fill_token(u32::from(Token::NAV_BG.raw()))
         .border(u32::from(Token::DIVIDER.raw()), 1.0);
@@ -1804,11 +1805,11 @@ fn render_sidebar(
     sidebar_desc.min_height = Dim::px(0.0);
 
     root.container(sidebar_key, sidebar_desc, |sb| {
-        // 标题与搜索框相对 4px 侧栏外边距额外左右内缩 12px（距窗左 16px，与导航项图标左缘严格对齐）。
+        // 侧栏统一消费 `SETTINGS_SIDEBAR_PADDING_X`（12px 左右对称内边距），标题与搜索框额外水平内缩归零。
         let mut header_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .padding(Edges::ltrb(12.0, 0.0, 12.0, 0.0))
+            .padding(Edges::all(0.0))
             .gap(10.0);
         header_desc.flex_shrink = 0.0;
         sb.landmark_scope(ScopeId::from_raw(mix_key(sidebar_key, 0x10f6)), |sb| {
